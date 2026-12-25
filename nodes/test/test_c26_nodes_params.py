@@ -343,7 +343,7 @@ def test_audio_transcribe_decodes_each_call_by_its_own_settings(monkeypatch):
     first, second = glb._whisper.requests
     assert _RecordingWhisper.built == 1
     assert (first['language'], first['beam_size'], 'max_speech_duration_s' in first['vad_parameters']) == (
-        'en',
+        'auto',
         5,
         False,
     )

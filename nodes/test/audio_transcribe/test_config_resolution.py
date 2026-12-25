@@ -83,11 +83,11 @@ def _declared_defaults():
 # -----------------------------------------------------------------------------
 
 
-def test_unconfigured_node_resolves_to_base_english():
+def test_unconfigured_node_resolves_to_base_auto():
     config = _resolve({})
 
     assert config['model'] == 'base'
-    assert config['language'] == 'en'
+    assert config['language'] == 'auto'
 
 
 def test_resolution_covers_every_key_iglobal_reads():

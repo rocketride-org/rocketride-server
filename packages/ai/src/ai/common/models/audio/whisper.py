@@ -838,7 +838,7 @@ class WhisperLoader(BaseLoader):
             stream: Optional CUDA stream (not used)
             language: Per-request decode language. Falls back to the value carried on
                 preprocessed/the bundle, so callers that do not pass it keep the
-                previous load-time behaviour.
+                previous load-time behaviour. 'auto' or empty detects it from the audio.
             beam_size: Per-request beam size.
             vad_filter: Per-request VAD toggle.
             vad_parameters: Merged over _VAD_DEFAULTS rather than replacing them, so
@@ -864,6 +864,8 @@ class WhisperLoader(BaseLoader):
         # Per-request language wins; fall back to whatever the model was loaded with.
         if language is None:
             language = preprocessed.get('language', models.get('language', 'en'))
+        # faster-whisper detects the language itself when it is given None
+        decode_language = None if not language or language == 'auto' else language
 
         # Merge, not replace: setting only `threshold` must keep our 500ms min-silence
         # instead of inheriting upstream's 2000ms. `is None`, not truthiness — 0 is real.
@@ -890,7 +892,7 @@ class WhisperLoader(BaseLoader):
                     # Transcribe with Silero VAD
                     segments_gen, info = whisper_model.transcribe(
                         audio,
-                        language=language,
+                        language=decode_language,
                         beam_size=beam_size,
                         vad_filter=vad_filter,
                         vad_parameters=vad_options,
