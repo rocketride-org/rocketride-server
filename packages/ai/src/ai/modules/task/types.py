@@ -260,9 +260,10 @@ class TaskError(RuntimeError):
         # argument a refusal names when it names several (T1: each field an
         # update moved), ``field`` the first
         INVALID_ARGUMENT: ('field', 'fields', 'requires'),
-        # True when an engine may have had the request: it may have run in part, and cost money
+        # True when an engine may have had the request: it may have run in part, and cost money.
+        # ENGINE_UNAVAILABLE also says why the engine is down (``reason='crash'``)
         STOPPED: ('mayHaveRun',),
-        ENGINE_UNAVAILABLE: ('mayHaveRun',),
+        ENGINE_UNAVAILABLE: ('reason', 'mayHaveRun'),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):

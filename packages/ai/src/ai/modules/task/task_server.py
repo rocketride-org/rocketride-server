@@ -119,6 +119,7 @@ from ai.constants import (
     CONST_ENGINE_RESTART_BACKOFF,
     CONST_ENGINE_RESTART_MAX_PER_HOUR,
     CONST_TTL_CHECK,
+    CONST_DATA_PIPE_TIMEOUT,
     CONST_TTL_MIN_SLEEP,
     CONST_MAX_UNAUTHED_CONNS_PER_IP,
     CONST_MAX_UNAUTHED_IPS,
@@ -389,6 +390,162 @@ class _StartGate:
         return self.failed[version][0] if version in self.failed else 0
 
 
+class _RejoinReleases:
+    """Tracks in-flight and failed unkeyed IGlobal releases so a control never rejoins an engine before cleanup settles."""
+
+    def __init__(
+        self,
+        start_release: Callable[[TaskEngine, TaskControl], Optional[asyncio.Task]],
+    ) -> None:
+        """Bind to the server's release starter with declared tracking tables."""
+        self._start_release = start_release
+        self._pending: Dict[Tuple[int, str], Set[asyncio.Task]] = {}
+        self._failed: Dict[int, Set[str]] = {}
+
+    def track(self, engine: TaskEngine, control_key: str, task: asyncio.Task) -> None:
+        """Track an unkeyed release task and record its outcome when it completes."""
+        key = (id(engine), control_key)
+        bucket = self._pending.setdefault(key, set())
+        bucket.add(task)
+
+        def _done(
+            t: asyncio.Task,
+            k: Tuple[int, str] = key,
+            eng: TaskEngine = engine,
+            ck: str = control_key,
+        ) -> None:
+            tasks = self._pending.get(k)
+            if tasks is not None:
+                tasks.discard(t)
+                if not tasks and self._pending.get(k) is tasks:
+                    self._pending.pop(k, None)
+            succeeded = not t.cancelled() and t.exception() is None and bool(t.result())
+            self._record_outcome(eng, ck, succeeded)
+
+        task.add_done_callback(_done)
+
+    def _record_outcome(self, engine: TaskEngine, control_key: str, succeeded: bool) -> None:
+        eng_id = id(engine)
+        if succeeded or engine.state is not EngineState.RUNNING:
+            failed = self._failed.get(eng_id)
+            if failed is not None:
+                failed.discard(control_key)
+                if not failed:
+                    self._failed.pop(eng_id, None)
+        else:
+            self._failed.setdefault(eng_id, set()).add(control_key)
+
+    def forget_engine(self, engine: TaskEngine) -> None:
+        """Clear pending and failed release state for an engine leaving the registry."""
+        eng_id = id(engine)
+        self._failed.pop(eng_id, None)
+        for key in [k for k in self._pending if k[0] == eng_id]:
+            self._pending.pop(key, None)
+
+    def has_pending(self, engine: TaskEngine, control_key: str) -> bool:
+        """Return True when ``(engine, control_key)`` still has an in-flight release task."""
+        return bool(self._pending.get((id(engine), control_key)))
+
+    def has_failed(self, engine: TaskEngine, control_key: str) -> bool:
+        """Return True when the last unkeyed release for ``(engine, control_key)`` failed."""
+        return control_key in self._failed.get(id(engine), ())
+
+    async def _shield(self, task: asyncio.Task, control: TaskControl, engine_key: str, deadline: float) -> bool:
+        # A release that already finished answers for itself, whatever an earlier wait left of the deadline
+        if task.done():
+            return not task.cancelled() and task.exception() is None and bool(task.result())
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'Task "{control.id}" timed out waiting for retired resources on engine "{engine_key}" to release',
+                address=control.address,
+                engineKey=engine_key,
+            )
+        try:
+            return bool(await asyncio.wait_for(asyncio.shield(task), timeout=remaining))
+        except asyncio.TimeoutError:
+            raise TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'Task "{control.id}" timed out waiting for retired resources on engine "{engine_key}" to release',
+                address=control.address,
+                engineKey=engine_key,
+            ) from None
+        except asyncio.CancelledError:
+            cur = asyncio.current_task()
+            if not task.cancelled() or (cur is not None and cur.cancelling()):
+                raise
+            return False
+        except Exception:
+            return False
+
+    async def settle(
+        self,
+        engine: TaskEngine,
+        control: TaskControl,
+        deadline: float,
+        *,
+        initial_task: Optional[asyncio.Task] = None,
+        on_retry: Optional[Callable[[asyncio.Task], None]] = None,
+    ) -> bool:
+        """Wait for retired-IGlobal releases on ``(engine, control.key)``, retrying once if needed.
+
+        Returns True when the engine is clear to rejoin (all releases succeeded or
+        the engine is no longer RUNNING). Returns False when a release still fails
+        on a running engine. Raises ``TaskError(ENGINE_UNAVAILABLE)`` on timeout.
+        """
+        if engine.state is not EngineState.RUNNING:
+            self._record_outcome(engine, control.key, True)
+            return True
+
+        key = (id(engine), control.key)
+        failed = self.has_failed(engine, control.key)
+        seen: Set[asyncio.Task] = set()
+
+        if initial_task is not None:
+            seen.add(initial_task)
+            ok = await self._shield(initial_task, control, engine.engine_key, deadline)
+            bucket = self._pending.get(key)
+            if initial_task.done() and bucket is not None:
+                bucket.discard(initial_task)
+                if not bucket and self._pending.get(key) is bucket:
+                    self._pending.pop(key, None)
+            self._record_outcome(engine, control.key, ok)
+            failed = not ok
+
+        while True:
+            bucket = self._pending.get(key)
+            pending = [t for t in list(bucket or ()) if t not in seen]
+            if not pending:
+                break
+            for task in pending:
+                seen.add(task)
+                ok = await self._shield(task, control, engine.engine_key, deadline)
+                if task.done() and bucket is not None:
+                    bucket.discard(task)
+                    if not bucket and self._pending.get(key) is bucket:
+                        self._pending.pop(key, None)
+                self._record_outcome(engine, control.key, ok)
+                failed = not ok
+
+        if engine.state is not EngineState.RUNNING:
+            self._record_outcome(engine, control.key, True)
+            return True
+
+        if not failed and (on_retry is None or seen):
+            return True
+
+        retry = self._start_release(engine, control)
+        if retry is None:
+            self._record_outcome(engine, control.key, True)
+            return True
+        if on_retry is not None:
+            on_retry(retry)
+        ok = await self._shield(retry, control, engine.engine_key, deadline)
+        self._record_outcome(engine, control.key, ok)
+        return ok or engine.state is not EngineState.RUNNING
+
+
 class EngineRegistry(Mapping):
     """
     The engine pool: running engines by content key, with the per-key start lock inside (plan 7.2).
@@ -406,7 +563,7 @@ class EngineRegistry(Mapping):
     first starts the engine, the rest attach to it.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, on_unregister: Optional[Callable[[TaskEngine], None]] = None) -> None:
         """An empty pool with no start in progress."""
         self._engines: Dict[str, TaskEngine] = {}
         self._starts: Dict[str, _StartGate] = {}
@@ -414,6 +571,7 @@ class EngineRegistry(Mapping):
         # (a concurrent request attaches to the one start); the same gate
         # mechanism, a second table, both inside the registry (ALB seam 2)
         self._control_starts: Dict[str, _StartGate] = {}
+        self._on_unregister = on_unregister
 
     # ==== Mapping =================================================================
 
@@ -442,6 +600,8 @@ class EngineRegistry(Mapping):
         Returns:
             True when ``engine`` was the registered one and is now gone.
         """
+        if self._on_unregister is not None:
+            self._on_unregister(engine)
         if self._engines.get(engine.engine_key) is not engine:
             return False
         self._engines.pop(engine.engine_key, None)
@@ -1161,6 +1321,7 @@ IDENTITY_PUSH_SEND_TIMEOUT = 1.0
 # A connection that misses it loses that event; its own transport handles a
 # dead peer.
 CONST_EVENT_SEND_TIMEOUT = 5.0
+CONST_REJOIN_RELEASE_TIMEOUT = 10.0
 
 # The ``reason`` of the ``apaevt_task`` end a control's listeners get when a
 # restart moves it off its engine: its run ended because it was restarted, and
@@ -1312,7 +1473,10 @@ class TaskServer(DAPBase):
         """
         # Initialize registries for connection and task management
         self._task_control = ControlRegistry()  # Control registry: control id, with the name index inside
-        self._engines = EngineRegistry()  # Engine pool: content key -> engine, start lock inside
+        self._rejoin_releases = _RejoinReleases(self._release_control_globals)
+        self._engines = EngineRegistry(
+            on_unregister=self._rejoin_releases.forget_engine
+        )  # Engine pool: content key -> engine, start lock inside
         # Every engine whose stop began and has not ended: mid-stop (out of the pool already), or left running by a
         # stop that gave up, its key kept or taken by a newer engine. Kept here until a stop ends it, so a revoked
         # connection it was handed still reaches it (_stop_engine_now, connection_changed)
@@ -1706,6 +1870,26 @@ class TaskServer(DAPBase):
             deadline = now - idle + control.ttl
             if deadline > now:
                 heapq.heappush(self._control_expiry, (deadline, gen, key))
+                continue
+
+            # An open pipe on a live engine is a request in flight between
+            # frames while the engine still holds it, bounded by the engine's
+            # zombie-pipe reap timeout (CONST_DATA_PIPE_TIMEOUT) so an abandoned
+            # pipe cannot hold a control past its reap (R04-C04-08-b1).
+            live_pipe_until = max(
+                (
+                    record.last_activity + CONST_DATA_PIPE_TIMEOUT
+                    for held in control.open_pipes.values()
+                    for record in held
+                    if record.engine.is_live
+                ),
+                default=0.0,
+            )
+            if live_pipe_until > now:
+                recheck = max(
+                    min(live_pipe_until, now + max(control.ttl, CONST_TTL_MIN_SLEEP)), now + CONST_TTL_MIN_SLEEP
+                )
+                heapq.heappush(self._control_expiry, (recheck, gen, key))
                 continue
 
             # An isolated run its caller watches (a monitor that names it, a
@@ -4739,6 +4923,8 @@ class TaskServer(DAPBase):
         task = asyncio.ensure_future(engine.release_globals(control.key, global_key))
         self._release_tasks.add(task)
         task.add_done_callback(self._release_tasks.discard)
+        if global_key is None:
+            self._rejoin_releases.track(engine, control.key, task)
         return task
 
     def global_key_changed(self, control: TaskControl, old_key: str) -> None:
@@ -4879,6 +5065,7 @@ class TaskServer(DAPBase):
         # Step 2: a control that holds nothing there any more has nothing to
         # release. Its slots there are keyed by the control itself, so unlike
         # the global key this needs no reading before the drain is forgotten
+        removed = [drain for drain in control.draining if drain.engine is engine]
         control.draining = [drain for drain in control.draining if drain.engine is not engine]
         if control.key not in engine.holds:
             return
@@ -4896,7 +5083,25 @@ class TaskServer(DAPBase):
             return
 
         # Step 4: an engine that keeps running loses this control's IGlobals
-        self._release_control_globals(engine, control)
+        # and any active profiler session this control started
+        # (skip a duplicate frame if the drain's own unkeyed release is already in flight or succeeded)
+        already_released = any(
+            drain.release is not None
+            and (
+                not drain.release.done()
+                or (
+                    not drain.release.cancelled() and drain.release.exception() is None and bool(drain.release.result())
+                )
+            )
+            for drain in removed
+        )
+        if not already_released:
+            self._release_control_globals(engine, control)
+        await engine.release_profiler(control.key)
+        # Its session there ended with the hold (or waits in the engine's retired releases): a later crash of that
+        # engine, which other holders keep running, is not this control's lost session
+        if control.profile_engine is engine:
+            control.profile_engine = None
 
     async def release_holds(self, control: TaskControl, reason: str, *, graceful: bool = False) -> None:
         """
@@ -5219,26 +5424,32 @@ class TaskServer(DAPBase):
         if not control:
             raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
 
-        # Its run ends here for its task-channel listeners unless an end already
-        # reached them (R58): its engine goes on serving other holders, stops
-        # only below, once the control has left the registry and its end
-        # reaches nobody, or is still tearing down. Whether one did is the
-        # control's own record (_announce_ended), not the engine's state. The
-        # control is told while it is still registered, and a removal that
-        # finished meanwhile leaves this one nothing to remove
-        if control.task is not None:
-            await self._announce_ended(control, reason)
-            if self._task_control.get(key) is not control:
-                raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
+        # Mark stopping before the first await so concurrent use()/resolve_target()
+        # never hands back a control whose removal is already under way (R04-C04-05-b1).
+        control.stopping += 1
+        try:
+            # Its run ends here for its task-channel listeners unless an end already
+            # reached them (R58): its engine goes on serving other holders, stops
+            # only below, once the control has left the registry and its end
+            # reaches nobody, or is still tearing down. Whether one did is the
+            # control's own record (_announce_ended), not the engine's state. The
+            # control is told while it is still registered, and a removal that
+            # finished meanwhile leaves this one nothing to remove
+            if control.task is not None:
+                await self._announce_ended(control, reason)
+                if self._task_control.get(key) is not control:
+                    raise TaskError(TaskError.NOT_REGISTERED, 'Your pipeline is not running')
 
-        # Subscriptions go first: a subscription a client installs for a
-        # replacement run during the await below must survive. Then every
-        # hold (its engine's, and any engine it still finishes requests on),
-        # through the one rule that stops an engine when it was the last.
-        # A withdrawal's reason is kept for the openers of its pipes
-        self.note_cut(control, reason)
-        self._forget_control(control, keep_hold=True)
-        await self.release_holds(control, reason, graceful=graceful)
+            # Subscriptions go first: a subscription a client installs for a
+            # replacement run during the await below must survive. Then every
+            # hold (its engine's, and any engine it still finishes requests on),
+            # through the one rule that stops an engine when it was the last.
+            # A withdrawal's reason is kept for the openers of its pipes
+            self.note_cut(control, reason)
+            self._forget_control(control, keep_hold=True)
+            await self.release_holds(control, reason, graceful=graceful)
+        finally:
+            control.stopping -= 1
 
         # Notify dashboard subscribers
         await self.broadcast_server_event(
@@ -5410,8 +5621,8 @@ class TaskServer(DAPBase):
         Returns:
             A notice dict for the caller to route to the owner's output/run log and OPS stream, or None when sealed.
         """
-        # The server is stopping: nothing restarts behind the seal (stop_listener_restarts)
-        if getattr(self, '_restarts_stopped', False):
+        # The server is stopping: nothing restarts once shutdown begins (stop_listener_restarts or uvicorn exit)
+        if self.is_stopping():
             return None
         # Budget per non-aging listener control so same-shape listeners never share one hourly cap
         listeners = [
@@ -5493,6 +5704,8 @@ class TaskServer(DAPBase):
         """
         # Step 1: the backoff
         await asyncio.sleep(delay)
+        if self.is_stopping():
+            return
 
         # Step 2: the holders still dormant on this engine. A control a
         # restart moved to another engine is not one: its spec comes back on
@@ -5508,6 +5721,8 @@ class TaskServer(DAPBase):
         # Step 3: one start, every holder moved onto it
         try:
             for control in holders:
+                if self.is_stopping():
+                    return
                 await self.ensure_engine(control)
         except Exception as e:
             self.debug_message(f'Automatic restart of engine "{engine.engine_key}" failed: {e}')
@@ -7839,7 +8054,8 @@ class TaskServer(DAPBase):
 
                 Raises:
                     TaskPermissionDenied: The control was removed while this
-                        call's spec was checked (``_put_in_place`` refuses the same way).
+                        call's spec was checked (``_put_in_place`` refuses the same way),
+                        or while its engine came up.
                     TaskError: TASK_STOPPED when a stop began ending the control, before or while its engine
                         came up.
                     OutOfCreditsError: The engine would be built and the
@@ -7855,8 +8071,11 @@ class TaskServer(DAPBase):
                 self._refuse_stopping(existing)
                 # Its engine up (unless the gate already holds it for the twin) and, on a wait, its run confirmed
                 await self._bring_up(existing, start=wake, wait=wait_for_running)
-                # Asked again after the waits: a stop that began during them is not answered with
+                # Asked again after the waits: a stop that began during them, or a removal, is not answered with
+                # (R04-C04-05-b1)
                 self._refuse_stopping(existing)
+                if self._task_control.get(existing.key) is not existing:
+                    raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
                 return await _return_results(existing, reused=True)
 
             async def _answer(existing: TaskControl, checked: TaskControl, *, move: bool, wake: bool) -> Dict[str, Any]:
@@ -8553,6 +8772,17 @@ class TaskServer(DAPBase):
                 running.age_hold(control.key)
             self.debug_message(f'Task "{control.id}" restarted onto engine "{shape.key}"; its next request starts it')
             await self.settle_drains(control)
+            # An engine still draining an open pipe keeps its hold, so release_hold
+            # did not retire the moved-off configuration's IGlobals yet: mark them
+            # released now so open bindings finish on them and end them at close,
+            # and a later restart back to the same configuration builds fresh ones.
+            if running is not None and control.finishing_on(running):
+                release_task = self._release_control_globals(running, control)
+                if release_task is not None:
+                    control.draining = [
+                        replace(drain, release=release_task) if drain.engine is running else drain
+                        for drain in control.draining
+                    ]
             return 'engine'
 
         # Step 5: a control already moved takes the new shape for its next request
@@ -9252,6 +9482,17 @@ class TaskServer(DAPBase):
             nonlocal built
             # Step 1: the pair captured before the gate must still be the control's
             _require_captured()
+            # Step 1a: no new engine starts once server shutdown has begun
+            if self.is_stopping():
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" was not started: the server is stopping',
+                    address=control.address,
+                    engineKey=shape.key,
+                )
+            # Re-run caller pre-start checks under the gate (e.g. profiler crash veto during rejoin/lock wait)
+            if authorize is not None:
+                authorize(shape)
             # Step 2: the engine of that shape, for this control
             built = True
             return self._new_engine(control, shape, prechecked_hosted=True)
@@ -9261,7 +9502,7 @@ class TaskServer(DAPBase):
             nonlocal took_hold
             # A control removed while this request waited (a restart's
             # barrier, the start gate) takes no hold: nothing could release it
-            if self._task_control.get(control.key) is not control:
+            if self._task_control.get(control.key) is not control or getattr(control, 'stopping', 0):
                 raise TaskError(
                     TaskError.ENGINE_UNAVAILABLE,
                     f'Task "{control.id}" was removed while its engine was being started again',
@@ -9273,6 +9514,20 @@ class TaskServer(DAPBase):
             # A restart while this request waited in the gate: the pair it
             # captured is not the control's any more, whatever its key
             _require_captured()
+            # A release of this control's retired resources on this engine that began after the rejoin's wait
+            # (_await_rejoin_releases) is still in flight: a hold taken now could have a new binding's IGlobal
+            # slots ended by it. Checked here, under the gate with no await, so the caller sends the request again
+            if not built and self._rejoin_releases.has_pending(engine, control.key):
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    f'Task "{control.id}" rejoined engine "{engine.engine_key}" while its retired resources there '
+                    'were being released; send the request again',
+                    address=control.address,
+                    engineKey=engine.engine_key,
+                )
+            # Re-run caller pre-start checks under the gate before joining an existing engine
+            if not built and authorize is not None:
+                authorize(shape)
             # A restart moved the spec to another engine while this request
             # waited: the engine of the old key is not the spec's any more
             if shape.key != control.spec_engine_key:
@@ -9302,19 +9557,12 @@ class TaskServer(DAPBase):
             if not control.finishing_on(previous):
                 previous.release(control.key)
             # The engine of its spec may be one it still drains (a restart
-            # back onto it): that hold is the control's own again, and the
-            # key its requests opened under there goes when nothing else runs on it
-            rejoined = [drain for drain in control.draining if drain.engine is engine]
+            # back onto it): that hold is the control's own again (its retired
+            # IGlobals were already released before _acquire_engine).
             control.draining = [drain for drain in control.draining if drain.engine is not engine]
             engine.acquire(control.key, control.ttl, control.ages_engine)
             control.task = engine
             control.moved_to = None
-            # A drain's requests opened under the configuration the control
-            # had THEN: slots built for them are this control's own under the
-            # new keying, so one release covers every caller of them, and the
-            # old global key is read only to notice that it changed
-            if any(drain.global_key != control.global_key for drain in rejoined):
-                self._release_control_globals(engine, control)
             # This request's hold is what moved the control onto the engine
             took_hold = True
             # A join (an engine another holder already runs) is told begun by
@@ -9340,6 +9588,8 @@ class TaskServer(DAPBase):
         control.engine_starting += 1
         try:
             try:
+                if moved is not None:
+                    await self._await_rejoin_releases(control, shape.key)
                 engine = await self._acquire_engine(
                     shape.key,
                     _build,
@@ -9392,6 +9642,36 @@ class TaskServer(DAPBase):
             joining.set()
             if control.restarting is joining:
                 control.restarting = None
+
+    async def _await_rejoin_releases(self, control: TaskControl, engine_key: str) -> None:
+        """Wait for retired-IGlobal releases on ``engine_key`` before rejoining it, bounded by one deadline."""
+        deadline = time.monotonic() + CONST_REJOIN_RELEASE_TIMEOUT
+
+        def _release_failed_error() -> TaskError:
+            return TaskError(
+                TaskError.ENGINE_UNAVAILABLE,
+                f'Task "{control.id}" could not release retired resources on engine "{engine_key}"',
+                address=control.address,
+                engineKey=engine_key,
+            )
+
+        for drain in [d for d in control.draining if d.engine.engine_key == engine_key]:
+
+            def _update_drain(retry: asyncio.Task, eng: TaskEngine = drain.engine) -> None:
+                control.draining = [replace(d, release=retry) if d.engine is eng else d for d in control.draining]
+
+            if not await self._rejoin_releases.settle(
+                drain.engine,
+                control,
+                deadline,
+                initial_task=drain.release,
+                on_retry=_update_drain,
+            ):
+                raise _release_failed_error()
+
+        pooled = self._engines.get(engine_key)
+        if pooled is not None and not await self._rejoin_releases.settle(pooled, control, deadline):
+            raise _release_failed_error()
 
     @staticmethod
     def _restarts_as_own_person(control: TaskControl, account_info: Optional[AccountInfo]) -> bool:
@@ -9758,7 +10038,8 @@ class TaskServer(DAPBase):
         Raises:
             OutOfCreditsError: The engine would be built and the control's paying org may not spend; nothing is
                 built and the control stays dormant (moved, when a restart moved it) for its next request.
-            TaskError: The refusals of ``ensure_engine``; the control stays as they leave it.
+            TaskError: The refusals of ``ensure_engine``; the control stays as they leave it. ENGINE_START_FAILED
+                when a wait's engine never confirms running, as for a new control's start (R04-C05-07-b1).
         """
         # Step 1: an attach is activity on the control: its idle ttl runs from this call, before a start below can
         # take long
@@ -9774,7 +10055,17 @@ class TaskServer(DAPBase):
         # (TaskEngine.wait_for_running). The idle clock runs from the settled start, not from before a start that may
         # have outlasted the ttl
         if wait:
-            await control.task.wait_for_running(start=True)
+            engine = control.task
+            try:
+                await engine.wait_for_running(start=True)
+            except TimeoutError as exc:
+                # An attach's wait fails as a new control's does, never with a bare TimeoutError (R04-C05-07-b1)
+                raise TaskError(
+                    TaskError.ENGINE_START_FAILED,
+                    f'The engine {engine.engine_key!r} did not confirm running: {exc}',
+                    address=control.address,
+                    engineKey=engine.engine_key,
+                ) from exc
             control.touch()
 
     def _isolates(self, control: TaskControl, launch: Optional[Dict[str, Any]], account_info: AccountInfo) -> bool:

@@ -73,7 +73,12 @@ from starlette.routing import BaseRoute, compile_path
 import rocketlib
 from rocketlib import debug, warning
 from rocketride import CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT
-from ai.constants import CONST_DEFAULT_WEB_PORT, CONST_DEFAULT_WEB_HOST, CONST_WEB_WS_MAX_SIZE
+from ai.constants import (
+    CONST_DEFAULT_WEB_PORT,
+    CONST_DEFAULT_WEB_HOST,
+    CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT,
+    CONST_WEB_WS_MAX_SIZE,
+)
 from ai.web import exception, error, Result
 from ai.account import account, AccountInfo, Reporter
 from ai.common.retired_tokens import RETIRED_TASK_TOKEN_AUTH_MESSAGE, is_retired_task_token
@@ -736,6 +741,7 @@ class WebServer:
             ws_max_size=CONST_WEB_WS_MAX_SIZE,
             ws_ping_interval=CONST_WS_PING_INTERVAL,
             ws_ping_timeout=CONST_WS_PING_TIMEOUT,
+            timeout_graceful_shutdown=CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT,
         )
 
         # Keep OAuth codes, ``?auth=`` credentials and signed fetch tokens out

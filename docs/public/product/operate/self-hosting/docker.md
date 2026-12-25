@@ -28,6 +28,7 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
   -v rocketride-data:/opt/data \
   -v rocketride-home:/home/rocketride \
   --restart unless-stopped \
+  --stop-timeout 30 \
   -e RR_APIKEY=rr_local \
   ghcr.io/rocketride-org/rocketride-engine:latest
 ```
@@ -182,6 +183,7 @@ first, then run the whole block at once: it runs in a subshell with
     -v rocketride-data:/opt/data \
     -v rocketride-home:/home/rocketride \
     --restart unless-stopped \
+    --stop-timeout 30 \
     -e RR_APIKEY=rr_local \
     ghcr.io/rocketride-org/rocketride-engine:latest
 
@@ -279,6 +281,7 @@ services:
       - rocketride-home:/home/rocketride
     env_file: .env # the engine's own settings: RR_APIKEY=<key>, and any other RR_* setting
     restart: unless-stopped
+    stop_grace_period: 30s
 
 volumes:
   rocketride-data:

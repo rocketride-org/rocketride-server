@@ -76,7 +76,14 @@ from typing import TYPE_CHECKING, Any, Dict, FrozenSet, List, Optional, Tuple
 
 from ai.common.dap import DAPConn, TransportBase
 from .. import caller_stamp
-from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
+from .engine_access import (
+    engine_for,
+    is_stop_pass_through,
+    refuse_data_to_self_driven,
+    stopped_error,
+    stopped_in_flight,
+    wait_running,
+)
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
@@ -467,6 +474,7 @@ class SubmitCommands(DAPConn):
             # is final when the binding ends (R327)
             owners = self._server.trace_owners
             team, version = control.publication()
+            index_map = getattr(control, 'index_map', None)
             trace_id = task.trace_ref(trace_number)
             trace_level = caller_stamp.level_of(process_arguments, control)
             owners.claim(
@@ -480,13 +488,23 @@ class SubmitCommands(DAPConn):
                 version=version,
                 app_id=control.app_id,
                 request_seq=request_seq,
+                index_map=index_map,
                 trace_level=trace_level,
             )
             task.bind_tree(correlation_id, trace_id)
             control.stats.totalCount += 1
             succeeded = False
+            stopped = stopped_in_flight(self._server, control)
+
             try:
-                answered = await task._send_data(_stamped(process_arguments))
+                try:
+                    answered = await task._send_data(_stamped(process_arguments))
+                except Exception as exc:
+                    if not is_stop_pass_through(exc) and stopped():
+                        if session is not None:
+                            require_session(self, epoch, _SESSION_CHANGED)
+                        raise stopped_error(control, self._server) from None
+                    raise
                 closed_body = dict(answered.get('body') or {})
                 # The tree ran under another id than the one claimed (the
                 # engine was relaunched between the claim and the send, so its
@@ -504,6 +522,7 @@ class SubmitCommands(DAPConn):
                         team=team,
                         version=version,
                         app_id=control.app_id,
+                        index_map=index_map,
                         trace_level=trace_level,
                     )
                     owners.release(ran_as)
@@ -513,6 +532,10 @@ class SubmitCommands(DAPConn):
                 # failed. A write or close the engine refused raised above:
                 # the engine has already put the pipe back (DataConn._process)
                 succeeded = 'error' not in closed_body
+                if not succeeded and stopped():
+                    if session is not None:
+                        require_session(self, epoch, _SESSION_CHANGED)
+                    raise stopped_error(control, self._server)
                 if not succeeded:
                     from .cmd_data import _object_error_text, record_object_error
 

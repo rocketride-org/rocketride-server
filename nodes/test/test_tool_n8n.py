@@ -1349,3 +1349,17 @@ def test_a_stream_refused_mid_way_refuses_the_batch_it_ends_in(monkeypatch):
     with pytest.raises(ValueError, match='not triggered'):
         inst.flush()
     assert sent == [({'data': 'caption'}, None)]
+
+
+def test_pipeline_flush_raises_on_sync_ack_without_respond_node(monkeypatch):
+    """A sync pipeline step whose workflow only acked raises instead of emitting the tool-face note dict (R15-C05-07-b2)."""
+    inst = _bin_inst(mode='sync', default_workflow='rocketride-demo', payload_mode='simple')
+    inst.instance = _FakeInstance(listeners=('text', 'answers', 'documents'))
+    monkeypatch.setattr(
+        instance_mod.n8n_client, 'trigger_webhook', lambda *a, **kw: {'message': 'Workflow was started'}
+    )
+
+    _collect(inst.writeText, 'hello n8n')
+    with pytest.raises(ValueError, match='Respond to Webhook'):
+        inst.flush()
+    assert inst.instance.calls == []

@@ -657,6 +657,25 @@ class TestReaderView:
         assert served[1]['body'] == {'userId': 'user-2', 'state': 1}
         assert served[2]['body'] == {'userId': 'user-1', 'advisoryUsage': {'m': 2}, 'state': 2}
 
+    @pytest.mark.asyncio
+    async def test_segment_missing_mid_walk_raises_while_offset_zero_stays_empty_final(self, reader_stub, monkeypatch):
+        """A segment deleted mid-walk (offset > 0) raises FileNotFoundError instead of faking completion."""
+        built = cmd_mod.RunLogReader
+
+        class MissingSegment(built):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self.segment_raw = AsyncMock(side_effect=FileNotFoundError('segment 0 not found'))
+
+        monkeypatch.setattr(cmd_mod, 'RunLogReader', MissingSegment)
+        conn = _make_conn(_account_info(user_id='user-1'))
+
+        with pytest.raises(FileNotFoundError, match='segment 0 not found'):
+            await conn._log_segment({}, _args(segment=0, offset=183, maxBytes=262144))
+
+        body = (await conn._log_segment({}, _args(segment=0, offset=0, maxBytes=262144)))['body']
+        assert body == {'segment': 0, 'offset': 0, 'data': '', 'size': 0, 'nextOffset': None, 'final': True}
+
 
 # ============================================================================
 # Who reads a tree, and which lines: the one rule (run_view)

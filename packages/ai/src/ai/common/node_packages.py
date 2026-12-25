@@ -119,6 +119,11 @@ def is_requirement_file(path: str) -> bool:
     return base == 'overrides.txt' or fnmatch.fnmatchcase(base, 'requirement*.txt')
 
 
+def requirements_digest(files: dict) -> str:
+    """content_digest of only the requirement and override files in ``files``."""
+    return content_digest({rel: data for rel, data in files.items() if is_requirement_file(rel)})
+
+
 def zip_content_digest(archive: zipfile.ZipFile, name: str) -> str:
     """Streaming equivalent of ``content_digest(node_files(archive, name))``.
 

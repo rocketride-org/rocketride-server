@@ -238,13 +238,14 @@ def test_the_client_sets_an_explicit_request_timeout(monkeypatch):
 def test_timeout_error_maps_to_timed_out_message(monkeypatch):
     """APITimeoutError is mapped before APIError so callers see a timeout message instead of a generic error."""
     import httpx
+    import openai
 
     server = StandInServer({_TYPE: {'apikey': _KEY, 'url': 'http://localhost:11434/v1'}})
     node = _node(monkeypatch, server)
 
     node.beginGlobal()
     try:
-        err = node_chat.APITimeoutError(request=httpx.Request('POST', 'http://localhost:11434/v1/chat/completions'))
+        err = openai.APITimeoutError(request=httpx.Request('POST', 'http://localhost:11434/v1/chat/completions'))
         mapped = node._chat.map_exception(err)
         assert isinstance(mapped, ValueError)
         assert 'timed out' in str(mapped).lower()

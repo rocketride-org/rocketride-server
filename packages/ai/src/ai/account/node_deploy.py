@@ -45,7 +45,12 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 import json5
 from rocketlib import warning
 
-from ai.common.node_packages import NodePackageInvalid, is_requirement_file, zip_content_digest
+from ai.common.node_packages import (
+    NodePackageInvalid,
+    is_requirement_file,
+    requirements_digest,
+    zip_content_digest,
+)
 from ai.common.node_summary import ScanResistantCacheIndex
 from ai.constants import CONST_NODES_CONTRACT
 
@@ -343,11 +348,14 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
         elif name in _ENGINE_IMPORTED_MODULES:
             _check_compiles(archive, entry, name)
 
+    # Only the requirement and override files are read whole: the node's digest streams the rest
+    requirements = {name: archive.read(entry) for name, entry in files.items() if is_requirement_file(name)}
     return {
         'nodeId': node_id,
         'module': module,
         # The digest of the node's files, the one an unpacked copy records
         'sha256': zip_content_digest(archive, module),
+        'requirementsSha256': requirements_digest(requirements),
         'services': services,
         'icons': icons,
     }

@@ -69,9 +69,10 @@ STREAM_PENDING_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 # its last frame): the same limit, as an unstreamed write of the value has
 STREAM_VALUE_MAX_BYTES = CONST_WEB_WS_MAX_SIZE
 
-# The owner of the engine's profile session, the same for every data link: the server strips any owner a
-# client names, so the session is the engine's, and a stop through any link ends it, also through the link
-# a reconnect of the data channel brings (a per-link owner would refuse every stop after one)
+# The owner of the engine's profile session when the server names none (a proxied start or stop names
+# its control, control:<key>), the same for every data link: the server strips any owner a client names, and
+# a stop through any link ends it, also through the link a reconnect of the data channel brings (a per-link
+# owner would refuse every stop after one)
 PROFILE_OWNER = 'data:engine'
 
 # The engine's own references, taken at import: rebinding a public name of
@@ -623,6 +624,8 @@ class DataConn(DAPConn):
     through the familiar DAP interface.
     """
 
+    _profile_owner: Optional[str] = None
+
     def __init__(self, server: 'DataServer', **kwargs) -> None:
         """Initialize a new DataConnection instance.
 
@@ -671,6 +674,9 @@ class DataConn(DAPConn):
 
         # Pipe timeout for zombie detection
         self._pipe_timeout = CONST_DATA_PIPE_TIMEOUT
+
+        # Active cProfile owner claimed through this data connection, so disconnect releases it
+        self._profile_owner: Optional[str] = None
 
         # Connection shutdown event
         self._shutdown_event = asyncio.Event()
@@ -1123,8 +1129,9 @@ class DataConn(DAPConn):
         nobody is left to close it, so no node's close hook may commit what
         it holds and no node's flush may produce output for it.
         """
-        # Release the engine's cProfile session
-        profiler.release(PROFILE_OWNER)
+        # Release the cProfile session this connection started (a control's, or the engine's PROFILE_OWNER)
+        profiler.release(self._profile_owner or PROFILE_OWNER)
+        self._profile_owner = None
 
         # Signal shutdown to monitoring task
         self._shutdown_event.set()
@@ -3450,17 +3457,22 @@ class DataConn(DAPConn):
         Returns:
             Dict[str, Any]: DAP response with status, session, owner, start_time
         """
-        # The session is the engine's (PROFILE_OWNER): any stop any data link carries ends it
+        # The owner the server names (control:<key>), else the engine's (PROFILE_OWNER), so a stop
+        # through any data link ends it, also after the data channel reconnected
         args = request.get('arguments') or {}
         session = args.get('session', None)
-        result = profiler.start(PROFILE_OWNER, session)
+        owner = args.get('_owner') or PROFILE_OWNER
+        result = profiler.start(owner, session)
+        if result.get('status') == 'started':
+            self._profile_owner = owner
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Stop the active cProfile session on this engine subprocess.
 
-        A stop through any data link ends it, also after the data channel reconnected (``PROFILE_OWNER``).
+        The owner is the one the server names (``control:<key>``), else the engine's (``PROFILE_OWNER``):
+        neither is per data link, so a stop works also after the data channel reconnected.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -3471,9 +3483,21 @@ class DataConn(DAPConn):
             Dict[str, Any]: DAP response with status, session, runtime
         """
         args = request.get('arguments') or {}
+        owner = args.get('_owner') or PROFILE_OWNER
         expected_session = args.get('session') or None
-        result = profiler.stop(PROFILE_OWNER, expected_session=expected_session)
+        result = profiler.stop(owner, expected_session=expected_session)
+        if result.get('status') == 'completed':
+            self._profile_owner = None
         return self.build_response(request, body=result)
+
+    async def on_rrext_cprofile_release(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """Release an active cProfile session owned by the named owner without building a report."""
+        args = request.get('arguments') or {}
+        owner = args.get('_owner') or PROFILE_OWNER
+        profiler.release(owner)
+        if self._profile_owner == owner:
+            self._profile_owner = None
+        return self.build_response(request, body={'status': 'released'})
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """

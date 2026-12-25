@@ -1,5 +1,6 @@
 """Tests for ALLOWED_MODULES allowlist and WebServer.use() validation."""
 
+import contextlib
 import logging
 import os
 import signal
@@ -70,6 +71,75 @@ class TestAccessLogRedaction:
 
         for name in UVICORN_LOGGERS:
             assert len(redactors(name)) == 1, (name, logging.getLogger(name).filters)
+
+    def test_configure_server_bounds_graceful_shutdown(self):
+        from ai.constants import CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT
+
+        ws = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
+        assert ws.server.config.timeout_graceful_shutdown == CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT
+        assert ws.server.config.timeout_graceful_shutdown > 0
+
+    @pytest.mark.asyncio
+    async def test_server_stop_cancels_inflight_start_and_runs_shutdown_hook(self, monkeypatch):
+        """Refs #4532: stopping the server cancels a stuck in-flight start after the grace timeout and runs shutdown."""
+        import asyncio
+
+        monkeypatch.setattr('ai.web.server.CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT', 0.15)
+        in_flight = asyncio.Event()
+        rolled_back = asyncio.Event()
+        shutdown_ran = asyncio.Event()
+
+        async def on_shutdown():
+            shutdown_ran.set()
+
+        ws = WebServer(config={'host': '127.0.0.1', 'port': 0}, on_shutdown=on_shutdown, load_env=False)
+        # No signal handlers: under the engine the saved SIGTERM handler cannot be restored
+        # (_build_signal_safe_capture skips it), so this stopped server's handle_exit would stay
+        # installed, and sse_starlette, which reads SIGTERM's handler, would end every later SSE stream
+        ws.server.install_signal_handlers = lambda: None
+        ws.server.capture_signals = contextlib.nullcontext
+
+        async def stuck_start():
+            in_flight.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                rolled_back.set()
+                raise
+
+        ws.add_route('/test-stuck-start', stuck_start, ['GET'], public=True)
+
+        serve_task = asyncio.create_task(ws.server.serve())
+        writer = None
+        try:
+            for _ in range(200):
+                if ws.server.started:
+                    break
+                await asyncio.sleep(0.01)
+            assert ws.server.started
+            port = ws.get_port()
+            assert port > 0
+
+            _reader, writer = await asyncio.open_connection('127.0.0.1', port)
+            writer.write(b'GET /test-stuck-start HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n')
+            await writer.drain()
+
+            await asyncio.wait_for(in_flight.wait(), timeout=2.0)
+            ws.server.should_exit = True
+
+            await asyncio.wait_for(serve_task, timeout=3.0)
+            assert rolled_back.is_set()
+            assert shutdown_ran.is_set()
+        finally:
+            if writer is not None:
+                writer.close()
+            if not serve_task.done():
+                ws.server.force_exit = True
+                serve_task.cancel()
+                try:
+                    await serve_task
+                except BaseException:
+                    pass
 
 
 # ============================================================================

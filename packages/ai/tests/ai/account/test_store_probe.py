@@ -156,7 +156,7 @@ def test_s3_probe_runs_on_a_client_of_its_own_with_short_timeouts_and_one_attemp
     _s3_objects(boto.client_obj)
     _probe(S3Store('s3://bucket-x/tenant', None))
     config = boto.module.client.call_args.kwargs['config']
-    assert (config.connect_timeout, config.read_timeout) == (5, 5)
+    assert (config.connect_timeout, config.read_timeout) == (PROBE_TIMEOUT_SECONDS + 1, PROBE_TIMEOUT_SECONDS + 1)
     assert config.retries == {'mode': 'standard', 'total_max_attempts': 1}
 
 
@@ -190,6 +190,70 @@ def test_s3_probe_refusal_does_not_wait_for_a_call_still_blocked(boto, monkeypat
 def test_s3_probe_passes_an_existing_bucket(boto):
     _s3_objects(boto.client_obj)
     assert _probe(S3Store('s3://bucket-x', None)) is None
+
+
+@pytest.mark.full
+def test_s3_probe_real_http_honors_probe_budget_without_sdk_timeout_race(monkeypatch):
+    """Real botocore HTTP probe succeeds within PROBE_TIMEOUT_SECONDS and reports the limit (not ReadTimeoutError) past it."""
+    import http.server
+    import json
+
+    objects: dict[str, bytes] = {}
+    delay = [5.5]
+    stop = threading.Event()
+
+    class _SlowS3(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_PUT(self):
+            n = int(self.headers.get('Content-Length', '0'))
+            body = self.rfile.read(n)
+            if stop.wait(delay[0]):
+                return
+            objects[self.path] = body
+            self.send_response(200)
+            self.send_header('ETag', '"ok"')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def do_GET(self):
+            data = objects.get(self.path, b'')
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_DELETE(self):
+            objects.pop(self.path, None)
+            self.send_response(204)
+            self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _SlowS3)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        secret = json.dumps(
+            {
+                'access_key_id': 'test',
+                'secret_access_key': 'test',
+                'region': 'us-east-1',
+                'endpoint': f'http://127.0.0.1:{port}',
+            }
+        )
+        monkeypatch.setattr(s3_module, 'PROBE_TIMEOUT_SECONDS', 7.0)
+        store = S3Store('s3://qa/allowed', secret)
+        assert _probe(store) is None
+
+        delay[0] = 9.0
+        with pytest.raises(StoreUnavailable) as exc:
+            _probe(store)
+        assert exc.value.missing is False
+        assert exc.value.reason == "no answer within 7.0 s, the start-up check's limit"
+    finally:
+        stop.set()
+        srv.shutdown()
+        srv.server_close()
 
 
 def test_s3_probe_keeps_credentials_in_the_bucket_value_out_of_the_reason(boto):
@@ -402,7 +466,12 @@ def test_azure_probe_sends_every_request_with_short_timeouts_and_no_retry():
     store, clients, service = _azure_store(None)
     assert _probe(store) is None
     (client,) = clients.values()
-    limits = {'timeout': 5, 'connection_timeout': 5, 'read_timeout': 5, 'retry_total': 0}
+    limits = {
+        'timeout': PROBE_TIMEOUT_SECONDS + 1,
+        'connection_timeout': PROBE_TIMEOUT_SECONDS + 1,
+        'read_timeout': PROBE_TIMEOUT_SECONDS + 1,
+        'retry_total': 0,
+    }
     assert client.upload_blob.call_args.kwargs == {'overwrite': True, **limits}
     assert client.download_blob.call_args.kwargs == limits
     assert client.delete_blob.call_args.kwargs == limits

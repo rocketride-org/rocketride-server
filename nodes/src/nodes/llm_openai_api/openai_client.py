@@ -40,13 +40,13 @@ import httpx
 from pydantic import PrivateAttr
 from rocketlib import warning
 from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, SettingMissing, UNBOUND_MODEL
+from ai.common.provider_errors import first_use_error
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
 from openai import (
     APIConnectionError,
     APIError,
     APIStatusError,
-    APITimeoutError,
     AuthenticationError,
     DefaultAsyncHttpxClient,
     DefaultHttpxClient,
@@ -266,6 +266,7 @@ class Chat(ChatBase):
 
         # Init the base
         super().__init__(provider, connConfig, bag)
+        self._provider = provider
 
         # Every client is built inside the try: a chat that fails to build closes the
         # clients it built, as the engine calls no endGlobal after a failed start
@@ -361,24 +362,16 @@ class Chat(ChatBase):
         """
         Determine if the error is retryable.
         """
-        if isinstance(error, (AuthenticationError, APIError)):
-            return False
         if isinstance(error, (RateLimitError, APIConnectionError)):
             return True
+        if isinstance(error, (AuthenticationError, APIError)):
+            return False
         return super().is_retryable_error(error)
 
-    def map_exception(self, error):
-        """
-        Convert unfriendly openai exceptions to friendlier ones.
-        """
-        if isinstance(error, AuthenticationError):
-            return ValueError('Invalid API key.')
-        if isinstance(error, APITimeoutError):
-            return ValueError('Request to the API timed out.')
-        if isinstance(error, APIError):
-            return ValueError('An error occurred with the API.')
-        if isinstance(error, RateLimitError):
-            return ValueError('Rate limit exceeded. Please try again later.')
-        if isinstance(error, APIConnectionError):
-            return ValueError('Failed to connect to the API.')
-        return super().map_exception(error)
+    def map_exception(self, error: Exception) -> Exception:
+        """Name what went wrong on a call in one sentence, and where to fix it."""
+        if self._provider == 'rocketride.llm_nebius':
+            node, service = 'Nebius', 'Nebius'
+        else:
+            node, service = 'OpenAI-Compatible API', 'the endpoint'
+        return first_use_error(error, node, service) or super().map_exception(error)

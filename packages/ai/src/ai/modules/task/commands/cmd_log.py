@@ -623,6 +623,7 @@ class LogCommands(DAPConn):
         if segment is None:
             raise ValueError('segment is required')
 
+        offset = int(args.get('offset') or 0)
         try:
             # The chunk as this reader may be served it: the lines of their view, another user's figures
             # removed from the status records (F74), the stored offsets kept (the client follows nextOffset,
@@ -630,13 +631,17 @@ class LogCommands(DAPConn):
             reader = str(self._account_info.userId or '')
             body = await self._reader_for(args).segment_raw(
                 int(segment),
-                offset=int(args.get('offset') or 0),
+                offset=offset,
                 max_bytes=int(args.get('maxBytes') or 0),
                 view=lambda raw, start, end: reader_view_segment(raw, start, end, reader, view=view),
             )
         except FileNotFoundError:
-            # A missing segment (evicted / never existed) is an empty final
-            # chunk, not an error — the client's coverage map handles it.
+            # Continuing a walk past offset 0 on a segment that vanished mid-walk
+            # must fail rather than report an empty final chunk as a complete read.
+            if offset > 0:
+                raise
+            # A missing segment at offset 0 (evicted / never existed) is an empty
+            # final chunk, not an error — the client's coverage map handles it.
             body = {
                 'segment': int(segment),
                 'offset': 0,

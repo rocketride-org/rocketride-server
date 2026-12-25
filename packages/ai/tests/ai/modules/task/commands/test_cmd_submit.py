@@ -838,6 +838,34 @@ async def test_a_session_replaced_while_the_frame_runs_keeps_its_caller_and_gets
     assert all(binding is first for _, _, binding in callers)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['exception', 'body_error'])
+async def test_inline_submit_failing_after_control_stopped_mid_flight_reports_task_stopped(
+    catalog, engines, deployments, monkeypatch, mode
+):
+    """Terminating a control mid-flight during inline submit() on a shared engine surfaces TASK_STOPPED (R06-C04-02-b1)."""
+    ts = _server()
+    a = await sharing._start(ts, _pipeline(), user='user-a')
+    conn = _conn(ts, _caller('user-a'))
+
+    async def fail_after_stop(self, request, **kwargs):
+        if request.get('arguments', {}).get('subcommand') == 'release':
+            return {'body': {}}
+        b = next(c for c in ts._task_control.values() if c is not a)
+        assert b.task is a.task
+        await ts.stop_task(b.key)
+        if mode == 'exception':
+            raise RuntimeError('Exception: no_binding: this request names no binding the server knows')
+        return {'body': {'error': 'Exception: no_binding: this request names no binding the server knows'}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', fail_after_stop)
+    with pytest.raises(TaskError) as err:
+        await _submit(conn, pipeline=_pipeline(project_id='docBrainCopy'), data=b'hello')
+    assert err.value.code == TaskError.STOPPED
+    assert 'no_binding' not in str(err.value)
+    assert a.key in a.task.holds
+
+
 # =============================================================================
 # ENDPOINTS-SCOPED API KEYS (R15-C06-04-b2)
 # =============================================================================

@@ -287,7 +287,8 @@ async def test_every_later_frame_of_a_pipe_whose_run_was_withdrawn_is_told_why(
         assert told.code == TaskError.ENGINE_UNAVAILABLE
         assert (told.reason, told.address) == (reason, control.address)
         assert str(told).startswith(_revoked_cause(reason, control.address))
-        assert told.wire_fields() == {'mayHaveRun': True}
+        # The reason rides the packet too (TASK_ENGINE_UNAVAILABLE carries reason, R14-C05-08-b1)
+        assert told.wire_fields() == {'reason': reason, 'mayHaveRun': True}
 
 
 @pytest.mark.asyncio

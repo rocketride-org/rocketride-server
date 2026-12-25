@@ -616,7 +616,7 @@ async def test_the_current_status_carries_the_controls_own_measured_counts():
     control.own_advisory = lambda: counts
     projected = []
 
-    def project(body, shared, tokens=None, advisory=None):
+    def project(body, shared, tokens=None, advisory=None, *, multi_holder=False):
         projected.append(advisory)
         return {**body, 'advisoryUsage': dict(advisory or {})}
 

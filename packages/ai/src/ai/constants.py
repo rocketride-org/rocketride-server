@@ -205,6 +205,7 @@ CONST_LOG_KF_OPEN_CEILING = 4096
 # =============================================================================
 CONST_CLEANUP_DELAY_TIME = 5 * 60  # seconds grace period to keep completed tasks (5 minutes)
 CONST_TEARDOWN_WAIT_TIMEOUT = 30.0  # seconds TaskServer.stop_task waits for a user stop's teardown; then cleanup has it
+CONST_RELEASE_GLOBALS_TIMEOUT = 10.0  # seconds TaskEngine.release_globals waits for a child's release reply
 CONST_CLEANUP_SLEEP_TIME = 1 * 60  # seconds between cleanup scans (1 minute)
 
 # =============================================================================
@@ -218,6 +219,7 @@ CONST_AUTH_MAX_ATTEMPTS_PER_CONN = 5  # max rrext_account_authenticate calls per
 CONST_DEFAULT_WEB_PORT = 5565  # default web server port
 CONST_DEFAULT_WEB_HOST = 'localhost'  # default bind address (localhost only; use 0.0.0.0 in Docker/K8s)
 CONST_WEB_WS_MAX_SIZE = 250 * 1024 * 1024  # maximum WebSocket message size in bytes (250MB)
+CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT = 10  # seconds uvicorn waits for in-flight tasks before cancelling on shutdown
 
 # =============================================================================
 # Data Connection Configuration

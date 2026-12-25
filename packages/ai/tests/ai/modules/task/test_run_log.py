@@ -2720,6 +2720,29 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
 
 
 @pytest.mark.asyncio
+async def test_store_write_failures_emit_server_warnings(istore, spool_root, monkeypatch):
+    """Segment upload and catalog write failures emit rocketlib.warning() at default log level (R14-C05-04-b2)."""
+    import rocketlib
+
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    warnings: list[str] = []
+    monkeypatch.setattr(rocketlib, 'warning', lambda msg, *a, **kw: warnings.append(str(msg)))
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('hello')))
+
+    async def refuse_put(_path, _data):
+        raise PermissionError('read-only store')
+
+    monkeypatch.setattr(writer._store, 'put_bytes', refuse_put)
+    await writer.end_run('ok')
+
+    assert any('upload of segment' in w and 'read-only store' in w for w in warnings)
+    assert any('control write failed' in w and 'read-only store' in w for w in warnings)
+
+
+@pytest.mark.asyncio
 async def test_run_log_drops_status_metrics_and_samples_status_counts(istore, spool_root, monkeypatch):
     """Regression R14-C07-03-b1: apaevt_status_metrics is never persisted and
     apaevt_status_counts obeys CONST_LOG_STATUS_SAMPLE_SECONDS.
