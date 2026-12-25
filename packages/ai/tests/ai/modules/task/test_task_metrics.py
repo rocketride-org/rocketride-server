@@ -8390,8 +8390,9 @@ async def test_a_spawned_tree_is_read_once_more_when_the_pipeline_goes_down(fake
     assert tm._cpu_seconds == pytest.approx(3.0), "the shutdown's CPU after the report is not billed"
 
 
-async def test_a_spawned_shared_engines_tail_is_split_as_of_the_down_report(fake_psutil, monkeypatch):
-    """A and B measured the same up to the report: B's request, open and idle until the engine's end, pays no less."""
+@pytest.mark.parametrize('after', [2000.0, 3200.0], ids=['idle-after', 'busy-after'])
+async def test_a_spawned_shared_engines_tail_is_split_as_of_the_down_report(fake_psutil, monkeypatch, after):
+    """A and B measured the same up to the report: B's request, open until the engine's end, pays no less and no more."""
     clock = [1000.0]
     monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
     tm, _ = _make_metrics(fake_psutil, sample_interval=1.0)
@@ -8414,6 +8415,8 @@ async def test_a_spawned_shared_engines_tail_is_split_as_of_the_down_report(fake
     await tm._closing_task
     tm.request_ended('a')
     clock[0] += 3.0
+    tm.merge_subprocess_metrics(_snapshot(0.0, 0.0, t1=(2000.0, 0.0, 0.0, False), t2=(after, 0.0, 0.0, False)))
+    # The process still runs: its output closes before it exits
     await tm._final_sample()
     tm._bill_cpu()
     assert [tm._in_flight[key].charged_ms for key in 'ab'] == [pytest.approx(2000.0), pytest.approx(2000.0)]

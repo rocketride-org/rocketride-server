@@ -1587,9 +1587,8 @@ class TaskMetrics:
             raise
         except Exception as e:  # noqa: BLE001 - the tail is lost at worst, and the gate closes
             debug(f'[TaskMetrics] The last reading before the gate closed failed: {e}')
-        if not self._billing_gated:
-            # The last sample measured nothing: what the requests used since the one before it is no weight
-            self._close_after(closes_at, {})
+        # When the sample measured nothing: what the requests used since the one before it is no weight
+        self._close_after(closes_at, {})
 
     def _close_gate(self, weights: Dict[str, float]) -> None:
         """
@@ -1606,13 +1605,16 @@ class TaskMetrics:
         """
         Close the gate after a sample that was billed, when it began after the down report.
 
-        Another one queued behind it would bill the shutdown.
+        Another one queued behind it would bill the shutdown. A gate that is
+        closed already keeps the weights it closed with: a spawned engine still
+        running at the final sample is read once more, and what its requests
+        measured by then is the shutdown's too.
 
         Args:
             closes_at: The down report's time as the sample began (``_billing_closes_at``), None without one.
             weights: What each control's requests had measured at the sample's end.
         """
-        if closes_at is not None and closes_at == self._billing_closes_at:
+        if not self._billing_gated and closes_at is not None and closes_at == self._billing_closes_at:
             self._close_gate(weights)
 
     def _control_weights(self) -> Dict[str, float]:
