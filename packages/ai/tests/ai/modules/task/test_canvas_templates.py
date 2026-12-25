@@ -27,8 +27,8 @@ fixed components and slots the person fills with a service of a class. Each
 template is filled with every service its dialog offers for each slot (of the
 slot's class, not deprecated, taking and giving the lanes the template wires
 to the slot; one slot at a time, the others at their first service), with the
-config the canvas writes (each node's constant markers, and the standard name
-of its connection type for a node that takes one) and the settings the dialog
+config the canvas writes (each node's constant markers, and the default name
+of its connection for a node that takes one) and the settings the dialog
 asks for, and must pass the check a pipe passes before it is published
 (``publish_problem``: its components' configs, its shape, its source), wire
 only lanes its nodes give and take, and be able to answer: no node left
@@ -42,8 +42,9 @@ from typing import Any, Dict, List, Tuple
 from rocketlib import IJson, getServiceDefinitions
 
 from ai.common.node_config import node_schema
+from ai.connections.catalogue import catalogue_types
 from ai.credentials.credential_types import credential_types
-from ai.credentials.keyring import standard_name
+from ai.credentials.keyring import default_connection_name
 from ai.modules.task.component_checks import publish_problem
 from ai.modules.task.pipeline import PIPELINE_FORMAT_SCHEMA
 from ai.modules.task.task_credentials import node_credential, node_scopes, unchosen
@@ -88,7 +89,7 @@ def _config(provider: str) -> Dict[str, Any]:
         provider: The node's provider.
 
     Returns:
-        Its constant markers, with its connection type's standard name first when it takes a connection.
+        Its constant markers, with its connection's default name first when it takes a connection.
     """
     markers = {}
     for prop in (node_schema(provider) or {}).get('properties') or []:
@@ -102,7 +103,9 @@ def _config(provider: str) -> Dict[str, Any]:
     decl = node_credential(provider, markers)
     if decl is None:
         return markers
-    return {'connection': standard_name(credential_types().get(decl.type).label), **markers}
+    fields = (catalogue_types().get(decl.type) or {}).get('properties')
+    name = default_connection_name(credential_types().get(decl.type).label, fields, decl.credential_modes)
+    return {'connection': name, **markers}
 
 
 def _fits(template: Dict[str, Any], slot: str, service: Dict[str, Any]) -> bool:

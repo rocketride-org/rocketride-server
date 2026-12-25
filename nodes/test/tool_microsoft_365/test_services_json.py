@@ -54,13 +54,13 @@ def test_service_shape(path):
     assert 'preconfig' not in doc and 'fields' not in doc and 'shape' not in doc
     for prop in doc['properties']:
         assert isinstance(prop, str)
-    # every service exposes its own access tier; an (app) service its acting user, a sign-in service none
+    # every service exposes its own access tier and names no user: the user an app acts for is the connection's
     props = doc['properties']
     prefix = doc['prefix']
     assert any(name.startswith(f'{prefix}.') and name.endswith('Access') for name in props)
-    app = path.name.endswith('_app.json')
-    assert ('microsoft.userPrincipalName' in props) is app
-    assert doc['credentials']['type'] == ('microsoft_users' if app else 'microsoft')
+    assert 'microsoft.userPrincipalName' not in props
+    assert doc['credentials']['type'] == 'microsoft'
+    assert doc['credentials']['properties'] == ['microsoft.credentialMode']
     # every declared gate flag (<prefix>.allow*) is rendered in the form, else operators can't enable it
     for name in doc['propertyDefinitions']:
         if name.startswith(f'{prefix}.allow'):

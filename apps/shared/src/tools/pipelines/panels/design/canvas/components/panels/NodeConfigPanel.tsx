@@ -278,7 +278,7 @@ export default function NodeConfigPanel({ node, onClose }: INodeConfigPanelProps
 	// the gear uses: it clears as the gear does when the connections change
 	const checked = savedCheck ? nodeConnectionProblem(connectionService, savedCheck.config, connections, savedCheck.word) : null;
 	// Its sentence and button, else the server's refusal the check could not word, until the connections change
-	const connectionNotice = checked ? { text: sentenceOf(checked.text), action: connectionActionOf(checked, connectionService?.credentials?.type ?? '', connectionName, node.data.provider) } : standingRefusal(savedCheck, connections);
+	const connectionNotice = checked ? { text: sentenceOf(checked.text), action: connectionActionOf(checked, connectionService?.credentials?.type ?? '', connectionName, node.data.provider, connectionService?.credentials?.credentialModes) } : standingRefusal(savedCheck, connections);
 
 	/**
 	 * The Connection field (or the pane) chose a name: the node gives it once

@@ -33,7 +33,7 @@ def resolve_backend(logical_type: Any) -> str:
     return BACKEND_OPENSEARCH if 'opensearch' in str(logical_type).lower() else BACKEND_ELASTICSEARCH
 
 
-def normalize_opensearch_host(host: str, use_auth: bool, setting: str = 'Host') -> str:
+def normalize_opensearch_host(host: str, use_auth: bool, setting: str = "OpenSearch connection's URL") -> str:
     """
     The host with its scheme: http when it names none, https whenever basic authentication is on.
 
@@ -42,8 +42,8 @@ def normalize_opensearch_host(host: str, use_auth: bool, setting: str = 'Host') 
     The scheme comes back lowercase.
 
     Args:
-        host: The host as configured, with or without a scheme.
-        use_auth: Whether the client signs in (basic authentication, with the node's OpenSearch connection).
+        host: The OpenSearch connection's URL, with or without a scheme.
+        use_auth: Whether the client signs in (the connection's basic credential mode).
         setting: The setting the host came from, named when it is refused.
 
     Returns:

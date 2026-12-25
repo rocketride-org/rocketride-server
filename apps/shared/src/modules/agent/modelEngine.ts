@@ -30,12 +30,14 @@
  * (`rocketride.rocket-agent-<provider>`: webhook source, the provider's node, answers), and every
  * send names it with the model as a per-call parameter. The key is never in code or in the browser:
  * the node holds none. Its config names its connection by the type's standard name (`"connection":
- * "Anthropic"`), and the server finds that name as the caller's own connection, else their home team's,
- * else their organization's.
+ * "Anthropic"`; for a node that takes one credential mode of a type with modes, the standard name with that
+ * mode's title, `"Google API key"`, the shell's `connectionNameFor`), and the server finds that name as the
+ * caller's own connection, else their home team's, else their organization's.
  */
 
 import { Answer, Question } from 'rocketride';
 import type { AnswerError, CredentialRecord, CredentialTypeInfo, MissingCredential, PIPELINE_RESULT, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
+import { connectionNameFor } from 'shell';
 
 import { isAuthRequiredRefusal, isConsentReason, missingNodesOf, refusalDialogOf } from '../../tools/pipelines/authRequired';
 import { usedConnection, whoseOf } from './connections';
@@ -94,7 +96,9 @@ function providerOf(name: string, summary: ServiceSummary, definition: ServiceDe
 	const id = name.slice(SERVICE_PREFIX.length);
 	const field = definition.properties?.find((property) => property.name === 'model');
 	const models = modelsOf(field);
-	return models && { id, service: name, title: summary.title || name, credentialType, models };
+	// The modes its node takes, as its definition (else its summary) carries them
+	const modes = definition.credentials?.credentialModes ?? summary.credentials?.credentialModes;
+	return models && { id, service: name, title: summary.title || name, credentialType, ...(modes && modes.length > 0 ? { credentialModes: modes } : {}), models };
 }
 
 /** The model selector's branch for an id the node does not list (tools/sync_models patcher.py CUSTOM_BRANCH): no model of its own. */
@@ -189,9 +193,14 @@ function readProviderRead(c: RocketRideClient): Promise<ProviderRead> {
 }
 
 
-/** The name a provider's pipeline gives its connection: its type's standard name, or undefined when the type has none. */
+/**
+ * The name a provider's pipeline gives its connection, and the name a key added for it is given: its type's
+ * standard name, with the title of the one credential mode its node takes for a type with modes (`Google API
+ * key`), as the shell's `connectionNameFor` derives it for both; undefined when the type has none.
+ */
 function connectionNameOf(provider: Provider, types: readonly CredentialTypeInfo[]): string | undefined {
-	return types.find((type) => type.type === provider.credentialType)?.standardName ?? undefined;
+	const type = types.find((candidate) => candidate.type === provider.credentialType);
+	return (type && connectionNameFor(type, provider.credentialModes)) ?? undefined;
 }
 
 /** The type's display name, or its id when the types do not list it. */
@@ -219,7 +228,8 @@ function notReadyText(row: CredentialRecord): string {
 function offerOf(provider: Provider, types: readonly CredentialTypeInfo[], rows: readonly CredentialRecord[]): ProviderOffer | undefined {
 	const connectionName = connectionNameOf(provider, types);
 	if (!connectionName) return undefined;
-	const row = usedConnection(rows, provider.credentialType, connectionName);
+	// A connection of the name in a credential mode the provider's node does not take is not its connection
+	const row = usedConnection(rows, provider.credentialType, connectionName, provider.credentialModes);
 	const typeLabel = labelOf(provider.credentialType, types);
 	const connectionText = row ? `${row.name} · ${whoseOf(row.scope)}${notReadyText(row)}` : `No ${typeLabel} connection`;
 	return { ...provider, connectionName, connection: offerConnectionOf(row), connectionText, typeLabel };

@@ -1215,7 +1215,7 @@ async def list_components(
     """List the components ready to use now, with your connections, a page at a time.
 
     Ready means a component needs no connection, takes its secret in its own settings, or runs on
-    a connection whose type's standard name (``connectionName``) finds an active one for you. A
+    a connection whose default name (``connectionName``) finds an active one for you. A
     component that runs on a connection names it in its config: write ``"connection": "<name>"``
     there, with ``connectionName`` or another connection of ``connectionType``.
 
@@ -1243,11 +1243,12 @@ async def list_components(
         entry = {'name': name, 'category': summary.get('classType'), 'summary': summary.get('description')}
         spec = catalog.get(name)
         if spec is not None and spec.connection is not None:
-            if credentials_mod.evaluate(spec, connections)['status'] != credentials_mod.CONNECTED:
+            state = credentials_mod.evaluate(spec, connections)
+            if state['status'] != credentials_mod.CONNECTED:
                 waiting += 1
                 continue
             entry['connectionType'] = spec.connection
-            entry['connectionName'] = spec.connection_name
+            entry['connectionName'] = state['connectionName']
         components.append(entry)
     result: Dict[str, Any] = {'components': components[offset : offset + limit], **_page(components, offset, limit)}
     if waiting:
@@ -1267,7 +1268,7 @@ async def describe_component(client: Any, name: str) -> Dict[str, Any]:
     Returns:
         The component's definition, plus ``credentials``, its connection readiness and setup
         steps, for one that runs on a connection. Its config names the connection: write
-        ``"connection": "<name>"`` there (``credentials.connectionName`` is the standard name).
+        ``"connection": "<name>"`` there (``credentials.connectionName`` is its default name).
     """
     from . import credentials as credentials_mod
     from .errors import ToolError

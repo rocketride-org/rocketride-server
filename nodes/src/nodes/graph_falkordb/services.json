@@ -87,18 +87,38 @@
 	// Optional:
 	//		Local property definitions. The address and the login are the
 	//		node's FalkorDB connection's: the graph_falkordb_connection.*
-	//		fields, which only the credentials block below uses. The graph and
-	//		the query settings are the node's own, at the root.
+	//		fields, which only the credentials block below uses (its
+	//		credential mode selector, each mode's own fields, and the password
+	//		every mode shares). The graph and the query settings are the
+	//		node's own, at the root.
 	//
 	"propertyDefinitions": {
+		"graph_falkordb_connection.credentialMode": {
+			"name": "credentialMode",
+			"type": "string",
+			"title": "Connect with",
+			"default": "server",
+			"enum": {
+				"server": {
+					"title": "Host and port",
+					"properties": ["graph_falkordb_connection.host", "graph_falkordb_connection.port", "graph_falkordb_connection.username", "graph_falkordb_connection.tls"]
+				},
+				"url": {
+					"title": "URL",
+					"properties": ["graph_falkordb_connection.url"]
+				}
+			}
+		},
 		"graph_falkordb_connection.host": {
 			"type": "string",
 			"title": "Host",
-			"description": "The FalkorDB server's host name or address, such as db.example.com or r-xxxx.instance-yyyy.cloud. Give a host and port, or a URL, not both. The node sends the login only to this server."
+			"required": true,
+			"description": "The FalkorDB server's host name or address, such as db.example.com or r-xxxx.instance-yyyy.cloud. The node sends the login only to this server."
 		},
 		"graph_falkordb_connection.port": {
 			"type": "integer",
 			"title": "Port",
+			"required": true,
 			"minimum": 1,
 			"maximum": 65535,
 			"description": "The port the FalkorDB server answers the Redis protocol on: 6379 unless the server says otherwise (FalkorDB Cloud assigns one per instance).",
@@ -127,6 +147,7 @@
 			"type": "string",
 			"title": "FalkorDB URL",
 			"secret": true,
+			"required": true,
 			"format": "url",
 			"description": "A connection string in place of a host and port: redis://, rediss://, falkor:// or falkors:// (rediss:// and falkors:// use TLS), as the FalkorDB Cloud console shows it, such as falkor://default:password@r-xxxx.instance-yyyy.cloud:53939. It may carry the login, so it is kept secret. The node sends the login only to this server."
 		},
@@ -228,18 +249,18 @@
 	],
 	//
 	// Optional:
-	//		The node's FalkorDB connection, which it always takes: either its
-	//		host, port, username, password and TLS or its URL ("oneOf": a
-	//		connection holds exactly one of the two; an empty password is a
-	//		server with no auth). The node fetches it when it starts, with
-	//		self.server.credentials('falkordb'), and connects with the
-	//		connection's values only; the graph stays the node's.
+	//		The node's FalkorDB connection, which it always takes. Its
+	//		credential mode says how it connects: "server", its host, port,
+	//		username and TLS, or "url", its URL; the password goes with
+	//		either (empty for a server with no auth). The node fetches it
+	//		when it starts, with self.server.credentials('falkordb'), reads
+	//		the mode to choose, and connects with the connection's values
+	//		only; the graph stays the node's.
 	//
 	"credentials": {
 		"type": "falkordb",
 		"label": "FalkorDB",
 		"description": "A FalkorDB server over the Redis protocol: its host and port, with a username, password and TLS where it takes them, or a redis://, rediss://, falkor:// or falkors:// URL that may carry the login. The node sends the login only to that server.",
-		"properties": ["graph_falkordb_connection.host", "graph_falkordb_connection.port", "graph_falkordb_connection.username", "graph_falkordb_connection.password", "graph_falkordb_connection.tls", "graph_falkordb_connection.url"],
-		"oneOf": [["host", "port"], ["url"]]
+		"properties": ["graph_falkordb_connection.credentialMode", "graph_falkordb_connection.password"]
 	}
 }

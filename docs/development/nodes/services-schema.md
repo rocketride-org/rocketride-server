@@ -256,7 +256,11 @@ Each entry is one of:
   connection's form only (the `google` and `microsoft` types, in
   `core/services.common.google.json` and `core/services.common.microsoft.json`),
   never a node setting: the person signs in on the connection screen, the grant
-  is stored as the connection's secret field, and the server refreshes it.
+  is stored as the connection's secret field, and the server refreshes it. A
+  connection is a sign-in when its credential mode holds such a field (see
+  [`credentialMode`](#credentialmode-a-connection-that-signs-in-more-than-one-way)).
+  Name the field `grant`, so the node reads `creds.fields['grant']` whichever
+  form it is in.
 - **`type: "upload"`** — a file upload; `"options": {"accept": "..."}`
   restricts the accepted file type.
 - **`env`** — never declared: no field names a variable its value would be
@@ -392,9 +396,17 @@ that go with it: a host, a port, a user) is a field of that type's form:
   any service's properties are written; **`label`** is what people see, and the
   type's **standard name** is made from it (characters other than letters,
   digits, space, `-`, `_` and `.` become spaces: `SharePoint (app)` gives
-  `SharePoint app`). Optional: **`description`**, **`oneOf`**, **`when`**
-  ([below](#credentialswhen-one-auth-mode-on-a-connection)) and **`scopes`**
-  ([below](#credentialsscopes-what-a-connection-may-narrow)).
+  `SharePoint app`). Optional: **`description`**, **`credentialModes`**
+  ([below](#credentialmode-a-connection-that-signs-in-more-than-one-way)),
+  **`when`** ([below](#credentialswhen-one-auth-mode-on-a-connection)) and
+  **`scopes`** ([below](#credentialsscopes-what-a-connection-may-narrow)). Any
+  other member is refused when the service loads.
+- **A form's fields** are its top-level fields and, when the connection can sign
+  in more than one way, the fields of each credential mode under its one
+  `credentialMode` selector
+  ([below](#credentialmode-a-connection-that-signs-in-more-than-one-way)). A
+  form holds no group, and no other selector whose branches hold fields: the
+  node and the server read a connection's fields in those two places only.
 - **The pipeline names the connection.** A node that takes a connection holds
   its name at the root of its config, `"connection": "<name>"`, by convention
   first. `connection` is no property of the node: a services file that declares
@@ -422,17 +434,21 @@ that go with it: a host, a port, a user) is a field of that type's form:
 - **A node whose other mode needs no secret at all** (a database with
   authentication off, a request with no auth) keeps a selector with that mode
   and a connection mode, and its block's `when` names the connection mode. A
-  node with two ways in that both need a secret (a bot token or a webhook URL)
-  takes both as fields of its one connection type and uses what the
-  connection holds.
+  connection with two ways in that both need a secret (a personal token or an
+  app's key) states which in its form's `credentialMode` selector, and the node
+  reads the mode the connection holds
+  ([below](#credentialmode-a-connection-that-signs-in-more-than-one-way)).
 - A pipeline that stores a value in a setting the node does not declare (a
   key field, for instance) is refused at validate, start and publish, naming
   the setting.
 
 The node declares the type's form itself, in the same block. Every node that
 names the same type declares the same form: the same fields, defined the same
-and listed in the same order, and the same label, description and `"oneOf"`
-groups. Nothing is merged: the engine refuses two forms of one type that
+and listed in the same order, the same credential modes with the same fields in
+each, and the same label and description. Put a definition several nodes share
+in a `core/services.common.*.json` file. Which modes a node takes
+(`credentialModes`) is the node's own, like its `scopes`, and is not compared.
+Nothing is merged: the engine refuses two forms of one type that
 differ in any of these, naming both nodes and how they differ. Write the label
 and description out in each form: a form without a label takes its node's
 title, which differs between nodes. Two such forms among the folders the
@@ -454,13 +470,13 @@ one pass over:
    `packages/ai/tests/rocketlib/test_credential_types.py` compares it with the
    engine.
 3. `packages/ai/tests/ai/credentials/test_credential_types.py`: the forms as the
-   server reads them: fields, secret and required fields, `oneOf` groups, the
-   trim, and whether the type has scopes.
+   server reads them: fields, secret and required fields, credential modes and
+   each mode's fields, the trim, and whether the type has scopes.
 4. `packages/server/engine-lib/test/store/tests/services.cpp`: the engine's
    credential-type sections (a type answers its form's members only, merged
-   forms and their `oneOf` groups, a form's own rules, a shared type's regions,
-   a call's custom service). This is C++: the gate rebuilds compile-tests for
-   it.
+   forms and their credential modes, a form's own rules, a shared type's
+   regions, a call's custom service). This is C++: the gate rebuilds
+   compile-tests for it.
 5. `tools/sync_models/src/sync_models.config.json` and
    `tools/sync_models/test/test_new_providers.py`: a node on a connection takes
    no `apikey` or endpoint from `extra_profile_fields`.
@@ -494,6 +510,99 @@ operator's `RR_OUTBOUND_CA_FILE`, not a connection's field. The forms lint's
 `ca-role` rule fails a `caCertificate` or `sslrootcert` field without the
 marker, a marker on anything but a plain text field, and any other role.
 
+## `credentialMode`: a connection that signs in more than one way
+
+A connection that can sign in more than one way (a personal access token, or a
+GitHub App's ID and private key) states which in one selector among its form's
+fields, named `credentialMode`. Its value is the connection's credential mode,
+which the connection stores; nothing infers it from which fields are filled.
+Each branch of the selector holds the fields of that mode alone, and the fields
+every mode shares stay at the top level beside it:
+
+```jsonc
+"propertyDefinitions": {
+	"github.credentialMode": {
+		"name": "credentialMode", "type": "string", "title": "Sign in with", "default": "pat",
+		"enum": {
+			"pat": { "title": "Personal access token", "properties": ["github.pat"] },
+			"app": { "title": "GitHub App", "properties": ["github.appId", "github.privateKey", "github.installationId"] }
+		}
+	}
+},
+"credentials": {
+	"type": "github",
+	"label": "GitHub",
+	"description": "The GitHub API, with a personal access token or a GitHub App.",
+	"properties": ["github.apiUrl", "github.credentialMode"]
+}
+```
+
+The selector is written as any [enum with property sets](#property-notations).
+When the service loads, the engine refuses:
+
+- a selector whose branches hold fields that is not named `credentialMode`, and
+  a field named `credentialMode` that is not such a selector, so a form has one
+  at most;
+- a group anywhere in the form, and inside a mode anything but plain fields (an
+  array field is a plain field; a group, or a selector whose branches hold
+  fields, is not);
+- a mode's own field with the short name of a top-level field, and a mode with
+  the name of one: the node reads them all by short name.
+
+A property listed identically in every branch is resolved once beside the
+selector and is a top-level field. Write such a field at the top level instead.
+`oneOf`, which named groups of fields a connection held one of, no longer
+exists: the engine refuses it as an unknown member of the block.
+
+**Stored keys.** A top-level field is stored under its name (`apiUrl`), a
+mode's own field under `<mode>.<field>` (`app.privateKey`), and the mode under
+`credentialMode`. A connection created through the server or the shell holds
+them so. The server refuses a save that states no mode, lacks a field its mode
+requires, or holds a field of another mode; `"required": true` on a mode's
+field means required in that mode only.
+
+**What the node reads.** `self.server.credentials('<type>')` hands the node
+flat fields by short name: `credentialMode`, the top-level fields and the
+chosen mode's own fields (`creds.fields['privateKey']`), never another mode's.
+There is no other call: the node reads the mode and branches on it.
+
+```python
+creds = self.server.credentials('github')
+if creds.fields.get('credentialMode') == 'app':
+    client = github_app(creds.fields['appId'], creds.fields['privateKey'])
+else:
+    client = github_token(creds.fields['pat'])
+```
+
+**Sign-in.** A connection is a sign-in when its credential mode holds a field of
+`"type": "oauth2"`. Name that field `grant`, so the node reads
+`creds.fields['grant']`. For Google and Microsoft it lives in the `user` mode
+(stored as `user.grant`); a connection of the same type in another mode (a
+service account's key) is no sign-in.
+
+**`credentialModes`: the modes a node takes.** A node that takes only some of
+its type's modes lists them in its `credentials` block, beside `scopes`,
+`matches`, `when` and `needs`:
+
+```jsonc
+"credentials": { "type": "google", ..., "credentialModes": ["user", "serviceAccount"] }
+```
+
+It is a non-empty list of the type's mode names, each once; left out, the node
+takes every mode. It is the node's own member, not part of the form, so nodes
+of one type may list different modes while they declare the identical form.
+The engine checks its shape when the service loads; the server checks that
+each name is a mode of the type, and refuses a connection in a mode the node
+does not list at validate, at start and when the node fetches the credential.
+A connection that states none of its type's modes (one saved before the type
+had modes) is refused for every node of the type, whether or not the node lists
+`credentialModes`: its owner saves it again with one.
+
+The forms lint (`scripts/lint-node-forms.py`) holds every form to these rules
+before a build does: `credential-mode`, `group`, `mode-field`, `mode-shadow`
+and `credential-modes`, and a `oneOf` under `block-member`. Its `secret` and
+`ca-role` rules read a mode's fields as they read the top-level ones.
+
 ## `credentials.when`: one auth mode on a connection
 
 A node's `credentials` block may carry `when`, which makes the declaration
@@ -506,7 +615,7 @@ keep working with none:
 "credentials": {
   "type": "http",
   "label": "HTTP API",
-  "properties": ["http_request.apiUrl", "http_request.apiAuth", "http_request.apiToken"],
+  "properties": ["http_request.apiUrl", "http_request.credentialMode", "http_request.apiHeaders"],
   "when": { "authType": ["connection"] }
 }
 ```

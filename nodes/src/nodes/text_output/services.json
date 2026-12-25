@@ -67,18 +67,23 @@
 	},
 	//
 	// Optional:
-	//     Local property definitions. The SMB server and the login are the
-	//     node's SMB share connection's: the text_output_connection.*
-	//     fields, which only the credentials block below uses. The store
-	//     path and the anonymize switch stay the node's, in the
-	//     "parameters" group. No field names an environment variable, so no
-	//     value set on the server is offered for one.
+	//     Local property definitions. The SMB server, the store path (the
+	//     share and the folder under it) and the login are the node's SMB
+	//     share connection's: the text_output_connection.* fields, which only
+	//     the credentials block below uses. The anonymize switch stays the
+	//     node's, in the "parameters" group. No field names an environment
+	//     variable, so no value set on the server is offered for one.
 	//
 	"propertyDefinitions": {
 		"text_output_connection.server": {
 			"type": "string",
 			"title": "Server Name",
 			"description": "Host name or IP address of the SMB server hosting the share, e.g. files.example.com or 10.0.0.12. The node sends the login only to this server.",
+			"required": true
+		},
+		"text_output_connection.storePath": {
+			"base": "storePath",
+			"description": "The share on the server, then the folder under it the node writes to, e.g. exports or exports/text. Between 3 and 256 characters; not rooted, with no empty or dot folders and none of <>:\"|?*. Each object's text is written under it, at the object's own path.",
 			"required": true
 		},
 		"text_output_connection.username": {
@@ -106,7 +111,6 @@
 		{
 			"name": "parameters",
 			"properties": [
-				"storePath",
 				{
 					"base": "anonymize",
 					"hidden": false
@@ -118,15 +122,15 @@
 	//
 	// Optional:
 	//     The node's SMB share connection, which it always takes: the SMB
-	//     server and the user name and password it signs in with. The node
-	//     fetches it when it starts, with self.server.credentials('smb'), and
-	//     sends the login only to that server; the store path stays the
-	//     node's.
+	//     server, the store path on it (the share and the folder under it)
+	//     and the user name and password it signs in with. The node fetches
+	//     it when it starts, with self.server.credentials('smb'), and sends
+	//     the login only to that server.
 	//
 	"credentials": {
 		"type": "smb",
 		"label": "SMB share",
-		"description": "An SMB file server: its host name or address, with a domain user name and password the node signs in with. The node sends the login only to that server.",
-		"properties": ["text_output_connection.server", "text_output_connection.username", "text_output_connection.password"]
+		"description": "An SMB file server: its host name or address, the share and the folder on it the node writes to, with a domain user name and password the node signs in with. The node sends the login only to that server.",
+		"properties": ["text_output_connection.server", "text_output_connection.storePath", "text_output_connection.username", "text_output_connection.password"]
 	}
 }

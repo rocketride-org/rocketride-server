@@ -133,11 +133,7 @@ SCHEMAS = {
     'rocketride.tool_crustdata': (['defaultLimit'], [], {}),
     'rocketride.aparavi_aql': (['db_description'], ['db_description'], {}),
     'rocketride.tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
-    'rocketride.mcp_client': (
-        ['serverName', 'allowedTools'],
-        ['serverName', 'allowedTools'],
-        {'streamable-http': {'endpoint': 'https://mcp.example'}},
-    ),
+    'rocketride.mcp_client': (['serverName', 'allowedTools'], ['serverName', 'allowedTools'], {}),
     'rocketride.tool_butterbase': (['serverName'], ['serverName'], {}),
     'rocketride.tool_skills': (['skills', 'folder'], ['skills', 'folder'], {}),
     'rocketride.media_inspect': (
@@ -154,11 +150,7 @@ SCHEMAS = {
         {},
     ),
     'rocketride.tool_python': (['timeout', 'allowedModules'], ['timeout', 'allowedModules'], {}),
-    'rocketride.tool_guild': (
-        ['agent', 'resultMode', 'timeout'],
-        [],
-        {'owner': 'acme', 'workspace': 'ws'},
-    ),
+    'rocketride.tool_guild': (['agent', 'resultMode', 'timeout'], [], {}),
     'rocketride.authoritative_overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
     'rocketride.chunker': (
         ['strategy', 'sentence.chunk_size', 'sentence.chunk_overlap']

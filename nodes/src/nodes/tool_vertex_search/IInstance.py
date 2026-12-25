@@ -115,5 +115,4 @@ class IInstance(IInstanceBase):
         except Exception as e:
             # One sentence naming the cause and the field to fix; the SDK's text goes to the debug log only
             debug(f'tool_vertex_search: search failed: {type(e).__name__}: {e}')
-            auth_type = getattr(self.IGlobal, 'auth_type', 'service_account')
-            return [{'error': f'Failed to search Vertex AI: {sentence(TITLE, e, NOT_FOUND, auth_type)}'}]
+            return [{'error': f'Failed to search Vertex AI: {sentence(TITLE, e, NOT_FOUND)}'}]

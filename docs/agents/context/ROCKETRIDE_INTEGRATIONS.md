@@ -358,8 +358,10 @@ As a pipeline step (adapted from the shipped round-trip template). Pipeline file
 
 The node always takes an n8n connection (type `n8n`, standard name `n8n`), which holds the n8n
 URL, the optional public API key (`X-N8N-API-KEY`, needed only for listing, inspecting, polling
-and `async` mode) and the credential the workflow's Webhook node checks. The node's settings
-hold none of them.
+and `async` mode), whether its TLS certificate is checked (disable only for a self-signed local
+n8n over HTTPS), and the auth the workflow's Webhook node checks: its credential mode, `none` /
+`header` (header name and value) / `basic` (user and password) / `bearer` / `jwt` (token). The
+node's settings hold none of them.
 
 Key config fields (see the `tool_n8n` schema for the full set):
 
@@ -370,8 +372,6 @@ Key config fields (see the `tool_n8n` schema for the full set):
 | `payloadMode` | `simple` | `simple` sends `{"data": "<text>"}`; `structured` sends `{text, documents:[{content, metadata}]}` preserving document boundaries |
 | `mode` | `sync` | `sync` waits for the webhook response; `async` triggers then polls executions via the public API |
 | `syncTimeout` / `asyncTimeout` | `30` / `120` | Max seconds to wait (sync 1-3600, async 5-3600) |
-| `webhookAuth` | `none` | The kind of auth the workflow's Webhook node checks: `none` / `header` / `basic` / `bearer` / `jwt`; the credential itself is the connection's |
-| `verifyTls` | on | Disable only for a self-signed local n8n over HTTPS |
 | `readOnly` | on | Blocks activate/deactivate operations |
 
 Three rules the target workflow must follow:

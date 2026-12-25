@@ -69,6 +69,31 @@ const record = (id: string, provider = 'rocketride.db_postgres'): DirectDatabase
 	database: 'sales',
 });
 
+/**
+ * ClickHouse's full definition, as the catalogue serves it from
+ * nodes/src/nodes/db_clickhouse/services.json: no setting of its own for the
+ * database, and a connection that narrows nothing. The database is a field of
+ * its connection.
+ */
+const CLICKHOUSE = {
+	credentials: { type: 'clickhouse', label: 'ClickHouse' },
+	properties: [
+		{ name: 'clickhouse.db_description', path: 'db_description', type: 'string' },
+		{ name: 'clickhouse.table', path: 'table', type: 'string' },
+		{ name: 'clickhouse.max_attempts', path: 'max_attempts', type: 'integer' },
+		{ name: 'clickhouse.allow_execute', path: 'allow_execute', type: 'boolean' },
+	],
+};
+
+/** A direct ClickHouse record: it names no database, which its connection holds. */
+const CLICKHOUSE_RECORD: DirectDatabase = {
+	id: 'c19',
+	name: 'Analytics',
+	mode: 'direct',
+	provider: 'rocketride.db_clickhouse',
+	connection: { type: 'clickhouse', name: 'Sales DB', level: 'user' },
+};
+
 /** A pipeline-bound record. */
 const PIPELINE: PipelineDatabase = { id: 'p1', name: 'Orders', mode: 'pipeline', address: 'acme.orders', pipelineName: 'Orders', nodeId: 'db_postgres_1' };
 
@@ -211,6 +236,33 @@ describe('a direct record\'s temp pipeline', () => {
 		const spec = calls[0]![1] as { pipeline: { components: Array<{ id: string }> } };
 		assert.deepEqual(spec.pipeline.components.map((c) => c.id), ['tools_1', 'tools_2']);
 		await releaseDirectEndpoint(client, endpoint.key);
+	});
+
+	it('starts a ClickHouse record, whose database is its connection\'s, naming only the connection', async () => {
+		const { client, calls } = replyingClient([{ converged: 'started', credentials: { db_clickhouse_1: MINE } }]);
+		client.getService = async () => CLICKHOUSE as never;
+		const endpoint = await resolveEndpoint(client, CLICKHOUSE_RECORD);
+		const spec = calls[0]![1] as { pipeline: { components: Array<{ id: string; config: Record<string, unknown> }> } };
+		assert.equal(spec.pipeline.components[1]!.id, 'db_clickhouse_1');
+		assert.deepEqual(spec.pipeline.components[1]!.config, { connection: 'Sales DB', allow_execute: true });
+		await releaseDirectEndpoint(client, endpoint.key);
+	});
+
+	it('refuses a ClickHouse record saved with a database of its own, starting nothing', async () => {
+		const { client, calls } = replyingClient();
+		client.getService = async () => CLICKHOUSE as never;
+		await assert.rejects(
+			resolveEndpoint(client, { ...CLICKHOUSE_RECORD, database: 'sales' }),
+			/^Error: Analytics names the database sales, but its database node opens the database its connection names: edit it and save it again$/,
+		);
+		assert.deepEqual(calls, []);
+	});
+
+	it('refuses a record that names no database when its node has a setting for one, starting nothing', async () => {
+		const { client, calls } = replyingClient();
+		const { database: _dropped, ...bare } = record('c20');
+		await assert.rejects(resolveEndpoint(client, bare), /^Error: Bound names no database, and its database node needs one: edit it and name the database$/);
+		assert.deepEqual(calls, []);
 	});
 
 	it('runs for the app that opened it, and for none when no app is named', async () => {

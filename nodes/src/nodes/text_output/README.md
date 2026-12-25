@@ -18,11 +18,11 @@ The node consumes text, writes non-empty output as UTF-8 `.txt` files on the con
 
 ## Configuration
 
-Name the node's SMB share connection (see [Authentication](#authentication)) and set the destination path first; anonymization settings only matter when sensitive content should be masked before export.
+Name the node's SMB share connection (see [Authentication](#authentication)): it holds the server, the destination path and the login. The node's own settings hold only the anonymization switch.
 
 ### SMB destination
 
-The node requires a store path between 3 and 256 characters. The first store-path segment identifies the share; it may be followed by folders. The path cannot be rooted, contain empty or dot folders, or contain `<>:"|?*`. The server is the connection's; the node checks its name as a hostname or IP address when it starts.
+The destination is the connection's: its server and its store path, between 3 and 256 characters. The first store-path segment identifies the share; it may be followed by folders. The path cannot be rooted, contain empty or dot folders, or contain `<>:"|?*`. The node checks the server's name as a hostname or IP address, and the store path by these rules, when it starts. One published pipeline serves every caller's own share: each caller's connection names its server and store path.
 
 When the pipeline starts, the node fetches its connection, refuses to run without both a username and a password, then signs in to the connection's server as that user, verifies the share, and checks the full destination path. Choose a share that the running task can reach.
 
@@ -32,11 +32,11 @@ The node writes the incoming text unchanged. It is one component of a pipeline a
 
 ## Authentication
 
-The node always signs in with an **SMB share** connection (Settings > Agent Connections > Add connection > SMB share), named in the node's settings. The connection holds the SMB server's host name or IP address, a user name and a password; the login goes only to that server. A username and password are both required; the username must contain a domain-like prefix (`DOMAIN\user`) and the password may be at most 127 characters. An empty username or password, or one of only whitespace, stops the node at start, and no write reaches the share without both: the node never signs in with the engine's own account. Every SMB call the node makes names the connection's user and runs on a session the node opened for that configuration: each configuration keeps its connections and sessions apart from every other in the process, even one naming the same server and user, and closes them when it ends, or at once when its start fails.
+The node always signs in with an **SMB share** connection (Settings > Agent Connections > Add connection > SMB share), named in the node's settings. The connection holds the SMB server's host name or IP address, the store path on it (the share, then the folder the node writes under), a user name and a password; the login goes only to that server. A username and password are both required; the username must contain a domain-like prefix (`DOMAIN\user`) and the password may be at most 127 characters. An empty username or password, or one of only whitespace, stops the node at start, and no write reaches the share without both: the node never signs in with the engine's own account. Every SMB call the node makes names the connection's user and runs on a session the node opened for that configuration: each configuration keeps its connections and sessions apart from every other in the process, even one naming the same server and user, and closes them when it ends, or at once when its start fails.
 
 Guest shares are not supported: a share that takes no username or password cannot be written to.
 
-Saving the node checks its own settings only: the server and login are the connection's, which only a start fetches, so saving never signs in. A rejected credential, a share the account may not enter or one that is not there is reported when the pipeline starts.
+Saving the node checks its own settings only: the server, the store path and the login are the connection's, which only a start fetches, so saving never signs in. A store path that breaks the rules above, a rejected credential, a share the account may not enter or one that is not there is reported when the pipeline starts.
 
 ## Limitations
 
@@ -46,7 +46,7 @@ This node is excluded from SaaS and remote deployments. It opens a direct SMB co
 
 ### Incremental writes
 
-For each object, the node writes `<store path>/<the object's own path>.txt`, the name's own extension kept (`report.pdf` is written as `report.pdf.txt`, so `report.pdf` and `report.docx` in one folder are two files): a scheme (`rocketride.webhook://`), a drive and leading separators are dropped from the object's path, a character the share refuses becomes `_`, and over-long path components are hash-truncated. Two objects whose paths differ only by such a character (`a:b.txt` and `a_b.txt` in one folder) are therefore written to one file, `a_b.txt.txt`, and the later write replaces the earlier one with no error: keep such names apart at the source. For an object that carries instance tags (a scanned file), it records a transformation key containing object flags, the source change key, and the target file’s modification time and size, and skips the object when that key still matches; an object without tags (a webhook's text) is written each time. Empty text is skipped, while write or SMB errors are stored as the object’s completion error.
+For each object, the node writes `<the connection's store path>/<the object's own path>.txt`, the name's own extension kept (`report.pdf` is written as `report.pdf.txt`, so `report.pdf` and `report.docx` in one folder are two files): a scheme (`rocketride.webhook://`), a drive and leading separators are dropped from the object's path, a character the share refuses becomes `_`, and over-long path components are hash-truncated. Two objects whose paths differ only by such a character (`a:b.txt` and `a_b.txt` in one folder) are therefore written to one file, `a_b.txt.txt`, and the later write replaces the earlier one with no error: keep such names apart at the source. For an object that carries instance tags (a scanned file), it records a transformation key containing object flags, the source change key, and the target file’s modification time and size, and skips the object when that key still matches; an object without tags (a webhook's text) is written each time. Empty text is skipped, while write or SMB errors are stored as the object’s completion error.
 
 ## Upstream docs
 
@@ -59,7 +59,6 @@ For each object, the node writes `<store path>/<the object's own path>.txt`, the
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `parameters.storePath` | `string` | **Store path**<br/>This path defines the exact specific folder in the filesystem.<br/><br/>Format for Windows : C:\foldername (for local filesystem) or \\file.core.net\foldername (for shared folders)<br/><br/>Format for Linux : /file.core.net/foldername<br/><br/>Format for AWS/S3 : bucketname/foldername<br/>Format for Azure blob : containername/foldername<br/>Format for SharePoint: sitename/drivename/foldername<br/>Format for onedrive: account/foldername |  |
 | `parameters.anonymize` | `boolean` | **Anonymize Classified Information**<br/>Enable it if you want to mask any sensitive data in the text. If you leave it disabled, the text will be output as it is.<br/><br/>For example, if you enable it, then the text "SSN: 064 70 6733" will become "SSN: ***********". If you disable it, the text will remain "SSN: 064 70 6733". | `false` |
 
 ## Dependencies

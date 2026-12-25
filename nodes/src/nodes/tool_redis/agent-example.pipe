@@ -58,7 +58,7 @@
       "id": "llm_gemini_1",
       "provider": "rocketride.llm_gemini",
       "config": {
-        "connection": "Google Gemini",
+        "connection": "Google API key",
         "model": "models/gemini-3.6-flash"
       },
       "control": [

@@ -37,7 +37,7 @@ chat -> agent (Gemini)     ->
 - All answers are collected into a single response for comparison
 - Uses RocketRide, CrewAI, and LangChain agent frameworks
 
-**Required connections:** the three LLM nodes hold no key and name `OpenAI`, `Anthropic` and `Google Gemini`: have a connection of each type by that name in Settings > Agent Connections.
+**Required connections:** the three LLM nodes hold no key and name `OpenAI`, `Anthropic` and `Google API key` (a Google connection in its API key mode): have a connection of each type by that name in Settings > Agent Connections.
 
 ---
 
@@ -180,7 +180,7 @@ chat -> Guild.ai -> response
 - Each run starts a billed Guild session. On timeout the step raises but does **not** cancel the session on Guild's side (it keeps running and billing), so re-running the pipeline starts a new one — raise the node's session timeout rather than re-running a slow session
 - See the [tool_guild README](../nodes/src/nodes/tool_guild/README.md) for creating a Guild trigger API key
 
-**Configure:** replace the written `owner`, `workspace` and `agent` values (`your-guild-owner`, `your-workspace`, `your-agent`) with your Guild owner, workspace and agent. The node holds no key: it names a Guild connection, `"connection": "Guild"`; add one by that name, holding the trigger API key, in Settings > Agent Connections.
+**Configure:** replace the written `agent` value (`your-agent`) with your Guild agent. The node holds no key and no workspace: it names a Guild connection, `"connection": "Guild"`; add one by that name, holding your Guild workspace owner, workspace and trigger API key, in Settings > Agent Connections.
 
 ### guild-delegate-agent.pipe
 
@@ -198,7 +198,7 @@ chat -> agent (RocketRide Wave) -> response
 - Guild's runtime injects credentials, so the delegated agent acts without the pipeline ever holding the raw keys
 - Each `run_agent` call starts a billed, non-idempotent Guild session; the instructions tell the agent to call it once and not retry blindly
 
-**Configure:** replace the Guild node's written `owner`, `workspace` and `agent` values with your own. The LLM node names `Anthropic` and the Guild node names `Guild`: in Settings > Agent Connections, have an Anthropic connection and a Guild connection (holding the trigger API key) by those names.
+**Configure:** replace the Guild node's written `agent` value with your own. The LLM node names `Anthropic` and the Guild node names `Guild`: in Settings > Agent Connections, have an Anthropic connection and a Guild connection (holding your Guild workspace owner, workspace and trigger API key) by those names.
 
 ### tool-pipe-nested.pipe and tool-pipe-diamond.pipe
 

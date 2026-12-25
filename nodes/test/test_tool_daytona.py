@@ -295,7 +295,7 @@ class _ArrivalLock:
             return self._changed.wait_for(lambda: self._arrived >= count, timeout=timeout)
 
 
-_CFG = {'target': '', 'snapshot': '', 'language': 'python', 'auto_stop_minutes': 5}
+_CFG = {'snapshot': '', 'language': 'python', 'auto_stop_minutes': 5}
 
 #: The node's Daytona connection in these tests: a key on Daytona's cloud API, no region
 _CONNECTION = {'apikey': 'dtn-key'}
@@ -868,10 +868,10 @@ def test_different_settings_keep_different_sandboxes(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# The client's settings: the connection's and the node's, never DAYTONA_* from the environment (R424)
+# The client's settings: the connection's, never DAYTONA_* from the environment (R424)
 # ---------------------------------------------------------------------------
 
-#: What the environment offers in place of the connection's key and endpoint and the node's region.
+#: What the environment offers in place of the connection's key, endpoint and region.
 _DAYTONA_ENVIRONMENT = {
     'DAYTONA_API_KEY': 'key-from-environment',
     'DAYTONA_API_URL': 'https://api-url-from-environment.example/api',
@@ -897,10 +897,10 @@ def test_a_blank_api_url_is_daytonas_cloud_api_and_a_blank_target_is_left_out(mo
 
 
 def test_a_set_api_url_and_target_are_passed_as_given(monkeypatch):
-    """The happy path: the connection's endpoint and the node's region reach the SDK unchanged."""
+    """The happy path: the connection's endpoint and region reach the SDK unchanged."""
     for name, value in _DAYTONA_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
-    kwargs = _config_kwargs(monkeypatch, {**_CONNECTION, 'api_url': 'https://daytona.internal/api'}, target='eu')
+    kwargs = _config_kwargs(monkeypatch, {**_CONNECTION, 'api_url': 'https://daytona.internal/api', 'target': 'eu'})
     assert kwargs == {'api_key': 'dtn-key', 'api_url': 'https://daytona.internal/api', 'target': 'eu'}
 
 
@@ -914,21 +914,21 @@ def test_no_connection_is_refused_in_the_nodes_words(monkeypatch):
     assert 'DAYTONA_API_KEY' not in message and 'key-from-environment' not in message
 
 
-def _real_client(monkeypatch, **cfg):
-    """The real SDK client beginGlobal builds over ``cfg``; its constructor sends nothing."""
+def _real_client(monkeypatch, connection=_CONNECTION, **cfg):
+    """The real SDK client beginGlobal builds over ``cfg`` on ``connection``; its constructor sends nothing."""
     daytona = pytest.importorskip('daytona')
-    glb = _begin(monkeypatch, _FakeClient(), **cfg)
+    glb = _begin(monkeypatch, _FakeClient(), connection, **cfg)
     monkeypatch.setattr(glb_mod, 'Daytona', daytona.Daytona)
     monkeypatch.setattr(glb_mod, 'DaytonaConfig', daytona.DaytonaConfig)
     glb.beginGlobal()
     return glb.client
 
 
-def test_the_real_sdk_takes_the_nodes_endpoint_and_region(monkeypatch):
-    """With the region set the SDK never opens its environment fallback: every value is the connection's or the node's."""
+def test_the_real_sdk_takes_the_connections_endpoint_and_region(monkeypatch):
+    """With the region set the SDK never opens its environment fallback: every value is the connection's."""
     for name, value in _DAYTONA_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
-    client = _real_client(monkeypatch, target='eu')
+    client = _real_client(monkeypatch, {**_CONNECTION, 'target': 'eu'})
     assert client._api_url == 'https://app.daytona.io/api'
     assert client._target == 'eu'
     assert client._api_key == 'dtn-key'

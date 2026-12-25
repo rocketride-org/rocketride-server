@@ -76,3 +76,26 @@ test("the short model list is each ready provider's default, plus the model aske
 	assert.deepEqual(names([ANTHROPIC, typed]), ['m-anthropic']);
 	assert.deepEqual(names([ANTHROPIC, typed], { provider: 'compatible', model: 'mine' }), ['m-anthropic', 'mine*']);
 });
+
+test("a key alone connects a provider whose type has credential modes when its node takes one mode that is a key, under that mode's path", () => {
+	const google = {
+		type: 'google',
+		label: 'Google',
+		standardName: 'Google',
+		fields: [
+			{
+				name: 'credentialMode',
+				path: 'credentialMode',
+				type: 'string',
+				default: 'user',
+				enum: {
+					user: { title: 'Google account', properties: [{ name: 'grant', path: 'user.grant', type: 'oauth2', secret: true, required: true }] },
+					apiKey: { title: 'API key', properties: [{ name: 'apikey', path: 'apiKey.apikey', type: 'string', secret: true, required: true }] },
+				},
+			},
+		],
+	} as unknown as IConnectionType;
+	const gemini: ProviderOffer = { ...offer('gemini'), credentialType: 'google', credentialModes: ['apiKey'] };
+	const workspace: ProviderOffer = { ...offer('workspace'), credentialType: 'google' };
+	assert.deepEqual([...keyFieldsOf([gemini, workspace], [google])], [['gemini', 'apiKey.apikey']], 'a node that takes every mode needs the connection screen');
+});

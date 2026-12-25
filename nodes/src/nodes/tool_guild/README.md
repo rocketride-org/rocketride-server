@@ -55,10 +55,10 @@ its ID in the resulting error. Starting a session is not retried, avoiding dupli
 
 ## Configuration
 
-Name the node's Guild connection and set the workspace identity and default agent before
-enabling either face. The key and the endpoint are the connection's (see
-[Agent Connections](#agent-connections)); the workspace, agent and run options are read from
-the node config only.
+Name the node's Guild connection and set the default agent before enabling either face. The
+workspace (its owner and name), the key and the endpoint are the connection's (see
+[Agent Connections](#agent-connections)); the agent and run options are read from the node
+config only.
 
 ### Agent and Result mode
 
@@ -100,14 +100,16 @@ node holds no key of its own.
 
 The node uses the key a **Guild** connection holds (Settings → Agent Connections → Add
 connection → Guild, for yourself, your team or the workspace), named in the node's config
-(`"connection": "Guild"`). The connection holds the key's id and secret and, optionally, a
-custom endpoint (an enterprise or self-hosted Guild; empty is Guild Cloud) and the PEM
-certificate of a private CA, trusted beside the usual roots, never instead of them. The
-workspace owner, workspace, agent and run options stay the node's own settings. The node
+(`"connection": "Guild"`). The connection holds the **Workspace owner** and **Workspace** the
+agents run in (the two path segments of the Guild app URL, `app.guild.ai/<owner>/<workspace>`),
+the key's id and secret and, optionally, a custom endpoint (an enterprise or self-hosted Guild;
+empty is Guild Cloud) and the PEM certificate of a private CA, trusted beside the usual roots,
+never instead of them. The agent and run options stay the node's own settings. The node
 fetches the connection when the pipeline starts and keeps its HTTP session, for that caller
 only, until the pipeline ends; the key goes only to the connection's endpoint. A pipeline whose
 node has no connection to be had fails to start with a sentence naming what to do, and a
-connection whose key lacks its id or its secret fails the start without quoting it.
+connection whose workspace owner or workspace is empty, or whose key lacks its id or its
+secret, fails the start without quoting the key.
 
 ## Notes
 
@@ -220,16 +222,15 @@ Example: [`examples/guild-delegate-agent.pipe`](../../../../examples/guild-deleg
 
 | Field | Type | Description |
 |---|---|---|
-| Workspace owner | `string` | The owner segment of the workspace URL (`app.guild.ai/<owner>/<workspace>`). |
-| Workspace | `string` | The workspace segment of that URL. |
 | Agent | `string` | Agent to run as the pipeline step, and the default for `run_agent`. Required for the pipeline step. |
 | Result mode | `enum` | Default `wait`. `start` returns a session id without waiting - useful for fire-and-forget tool calls. The pipeline step always waits. |
 | Session timeout (seconds) | `integer` | Default 300, range 5-3600. How long to poll before raising. |
 | Max sessions per run | `integer` | Default 10, range 1-1000. Cap on billed Guild sessions per pipeline run. |
 
-There is no process-environment fallback. The owner, workspace and agent are written in their
-fields; the key, the endpoint, its CA and TLS verification are the Guild connection's. The run
-options (result mode, session timeout, max sessions) are read from the node config too.
+There is no process-environment fallback. The agent is written in its field; the workspace
+owner, the workspace, the key, the endpoint, its CA and TLS verification are the Guild
+connection's. The run options (result mode, session timeout, max sessions) are read from the
+node config too.
 
 Out-of-range or non-numeric timeouts fall back to their defaults rather than failing the run.
 
@@ -290,8 +291,6 @@ API triggers are set up.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `owner` | `string` | **Workspace owner**<br/>The owner name that the workspace lives under, as it appears in the Guild app URL (app.guild.ai/<owner>/<workspace>). Sessions are started at /api/workspaces/<owner>/<workspace>. |  |
-| `workspace` | `string` | **Workspace**<br/>The Guild workspace holding the agent to run, as it appears in the app URL. |  |
 | `agent` | `string` | **Agent**<br/>Agent to run as the pipeline step, and the default for the run_agent tool. Required for the pipeline step; an agent calling <node-id>.run_agent may pass an agent per call. | `""` |
 | `resultMode` | `string` | **Result mode**<br/>Guild runs agents asynchronously; 'wait' polls the session until it finishes. 'start' returns the session id without waiting, useful for fire-and-forget tool calls, but the pipeline step always waits (a session id is of no use downstream). | `"wait"` |
 | `timeout` | `integer` | **Session timeout (seconds)**<br/>Max seconds to wait for a session to finish before raising. Guild's own turn timeout is 3600s; a timeout here does NOT cancel the session on Guild's side: the session id is reported so the run stays traceable. | `300` |
