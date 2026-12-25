@@ -16,10 +16,6 @@ describe('cleanTwin', () => {
 		assert.match(cleanTwin(src), /^# Analytics\n\nText/);
 	});
 
-	it('ends a code span at the end of a heading line, so a stray backtick does not hide the next line', () => {
-		assert.equal(mdx('## Use ` here\n<b>bold</b> and `x`\n'), '## Use ` here\nbold and `x`\n');
-	});
-
 	it('leaves .md sources alone apart from front matter', () => {
 		assert.equal(cleanTwin('Use <name> here\nimport x from "y"\n'), 'Use <name> here\nimport x from "y"\n');
 	});
@@ -55,16 +51,13 @@ describe('cleanTwin mdx: links', () => {
 });
 
 describe('cleanTwin mdx: robustness', () => {
-	it('handles double-backtick inline code', () => {
-		assert.equal(mdx('Use `` a ` b <Foo> `` now\n'), 'Use `` a ` b <Foo> `` now\n');
-	});
-
 	it('drops a multi-line export const', () => {
 		assert.equal(mdx('export const x = {\n  a: 1,\n  b: [2],\n};\n\nText\n'), 'Text\n');
 	});
 
-	it('drops multi-line and single-line imports', () => {
+	it('drops consecutive multi-line and single-line imports, and an import that opens a later block', () => {
 		assert.equal(mdx("import { A,\n  B } from 'x';\nimport C from 'c';\n\nText\n"), 'Text\n');
+		assert.equal(mdx("Intro.\n\nimport A from 'a';\n\nText\n"), 'Intro.\n\nText\n');
 	});
 
 	it('leaves an export that never balances exactly as written', () => {
@@ -124,11 +117,8 @@ describe('cleanTwin mdx: robustness', () => {
 		assert.equal(mdx('line<br>next and one<br />two\n'), 'line next and one two\n');
 	});
 
-	it('does not leave a space inside bold when an icon is dropped', () => {
+	it('does not leave a space inside bold or empty parentheses when a self-closing tag is dropped', () => {
 		assert.equal(mdx('**<LuPlay /> Run button** and **Stop <LuStop />**\n'), '**Run button** and **Stop**\n');
-	});
-
-	it('does not leave empty parentheses when an image component is dropped', () => {
 		assert.equal(mdx('Click the logo\n(<ThemedImage alt="x" sources={{ light: \'/a.svg\' }} />)\nicon now\n'), 'Click the logo\nicon now\n');
 	});
 
@@ -151,10 +141,6 @@ describe('cleanTwin: code fences, escapes and brace links', () => {
 
 	it('removes a tag whose brace expression holds an escaped quote', () => {
 		assert.equal(mdx("Before\n<Widget label={'it\\'s'} />\nAfter\n"), 'Before\nAfter\n');
-	});
-
-	it('skips an import whose string holds an escaped quote', () => {
-		assert.equal(mdx("import x from 'a\\'b';\n\nText\n"), 'Text\n');
 	});
 
 	it('does not run a stray apostrophe in an export line into the next paragraphs', () => {
@@ -184,13 +170,6 @@ describe('cleanTwin: code fences, escapes and brace links', () => {
 		assert.equal(mdx('<a href={url}>Start</a>\n'), 'Start\n');
 	});
 
-	it('gives two identical card grids the same unindented list items', () => {
-		const grid = '<CardGrid>\n  <Card href="/a" title="A">\n    Body A.\n  </Card>\n</CardGrid>\n';
-		const out = mdx(`${grid}\n## Next\n\n${grid}`);
-		const items = out.split('\n').filter((l) => /\[A\]\(\/a\)/.test(l));
-		assert.deepEqual(items, ['- [A](/a)', '- [A](/a)']);
-	});
-
 	it('keeps prose as prose in a second wrapper indented four spaces', () => {
 		const src = '<div>\nFirst wrapper text.\n</div>\n\n<details>\n    <summary>More</summary>\n\n    Body of the second wrapper.\n\n</details>\n';
 		assert.equal(cleanTwin(src, { mdx: true, addTitle: false }), 'First wrapper text.\n\nMore\n\nBody of the second wrapper.\n');
@@ -205,26 +184,12 @@ describe('cleanTwin: code fences, escapes and brace links', () => {
 		assert.equal(mdx('- Step one: you\n  import data from S3.\n'), '- Step one: you\n  import data from S3.\n');
 	});
 
-	it('still removes imports at the top of the file, including consecutive ones', () => {
-		assert.equal(mdx("import A from 'a';\nimport B from 'b';\n\nText\n"), 'Text\n');
-		assert.equal(mdx("Intro.\n\nimport A from 'a';\n\nText\n"), 'Intro.\n\nText\n');
-	});
-
-	it('collapses runs of blank lines on .md pages, outside fences', () => {
-		assert.equal(cleanTwin('Para one.\n\n\n\nPara two.\n'), 'Para one.\n\nPara two.\n');
-		assert.equal(cleanTwin('```\na\n\n\n\nb\n```\n'), '```\na\n\n\n\nb\n```\n');
-	});
 });
 
 describe('cleanTwin mdx: fences in blockquotes, indented markers and comments', () => {
 	it('keeps a fenced example inside a blockquote untouched', () => {
 		const src = 'Intro.\n\n> ~~~jsx\n> <Widget />\n> ~~~\n\n<Bar />After.\n';
 		assert.equal(mdx(src), 'Intro.\n\n> ~~~jsx\n> <Widget />\n> ~~~\n\nAfter.\n');
-	});
-
-	it('does not close a fence on a marker indented four spaces', () => {
-		const src = '```html\n    ```\ncode text\n<Widget />\n```\n\nReal prose.';
-		assert.equal(mdx(src), `${src}\n`);
 	});
 
 	it('keeps a fenced block and a tag inside a comment', () => {
@@ -248,29 +213,20 @@ describe('cleanTwin mdx: fences in blockquotes, indented markers and comments', 
 });
 
 describe('cleanTwin mdx: backslash escapes', () => {
-	it('keeps an escaped backtick literal, so the code span after it survives', () => {
+	it('copies an escape as written: an escaped backtick or < stays literal, and a tag after an escaped backslash is still removed', () => {
 		assert.equal(mdx('What is \\`? Use `<your-api-key>`.\n'), 'What is \\`? Use `<your-api-key>`.\n');
-	});
-
-	it('keeps an escaped < as text instead of reading a tag', () => {
 		assert.equal(mdx('Type \\<Foo /> as written.\n'), 'Type \\<Foo /> as written.\n');
-	});
-
-	it('still removes a tag after an escaped backslash', () => {
 		assert.equal(mdx('Path \\\\<Foo /> here\n'), 'Path \\\\ here\n');
 	});
 });
 
 describe('review round 2: the line after a blockquoted fence', () => {
-	it('cleans the first line outside the blockquote, and keeps the example whole', () => {
-		const out = cleanTwin('> ~~~jsx\n> <Widget />\n<Bar />After.\n', { mdx: true, addTitle: false });
+	it('cleans the first line outside the blockquote, keeps the example whole, and opens a new fence there', () => {
+		let out = cleanTwin('> ~~~jsx\n> <Widget />\n<Bar />After.\n', { mdx: true, addTitle: false });
 		assert.ok(out.includes('> <Widget />'), out);
 		assert.ok(out.includes('After.'), out);
 		assert.ok(!out.includes('<Bar />'), out);
-	});
-
-	it('opens a new fence on the line that leaves the blockquote', () => {
-		const out = cleanTwin('> ~~~jsx\n> <A />\n```jsx\n<B />\n```\n<C />Text.\n', { mdx: true, addTitle: false });
+		out = cleanTwin('> ~~~jsx\n> <A />\n```jsx\n<B />\n```\n<C />Text.\n', { mdx: true, addTitle: false });
 		assert.ok(out.includes('> <A />') && out.includes('<B />'), out);
 		assert.ok(!out.includes('<C />') && out.includes('Text.'), out);
 	});

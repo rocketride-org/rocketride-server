@@ -8,9 +8,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4] / 'src'))
 
 import pytest
 
-# The MCP protocol revision this surface pins its tests against.
-PINNED_PROTOCOL_VERSION = '2026-07-28'
-
 # The five tools every engine lists, in registration order (tools.register_all).
 EXPECTED_TOOL_NAMES = ('search', 'execute_read', 'execute_write', 'execute_destructive', 'upload_file')
 

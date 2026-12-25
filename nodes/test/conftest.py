@@ -271,12 +271,6 @@ from .framework import discover_testable_nodes, gate, scope, warmup, NodeTestCon
 from .framework.runner import connection_group  # noqa: E402
 
 
-@pytest.fixture(scope='session')
-def testable_nodes() -> List[NodeTestConfig]:
-    """Discover all nodes with test configurations."""
-    return discover_testable_nodes()
-
-
 @pytest_asyncio.fixture
 async def node_test_runner(client):
     """

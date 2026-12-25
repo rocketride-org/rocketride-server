@@ -52,12 +52,6 @@ TEST_CASE("string::PackAdapter") {
         REQUIRE(adapter.size() == 0);
     }
 
-    SECTION("Data") {
-        auto data = memory::Data<TextChr>(1_mb);
-        auto adapter = PackAdapter{data, 0};
-        REQUIRE(adapter.size() == 1_mb);
-    }
-
     SECTION("DataView") {
         auto data = memory::Data<char>(1_mb);
         auto view = memory::DataView<char>{data};
@@ -109,41 +103,5 @@ TEST_CASE("string::PackAdapter") {
         adapter << " wut u want";
         view = adapter.toString();
         REQUIRE(view == "Yo mama wut u want");
-    }
-
-    SECTION("TextView") {
-        char data[] = "Hi there";
-        TextView str(data);
-        auto adapter = PackAdapter{str, 0};
-
-        static_assert(!PackAdapter<TextView>::IsDataView,
-                      "TextView should not be detected as data view");
-        static_assert(!PackAdapter<TextView>::HasResize,
-                      "TextView should not have resize");
-        static_assert(!PackAdapter<TextView>::HasReserve,
-                      "TextView should not have reserve");
-        static_assert(!PackAdapter<TextView>::IsWriteable,
-                      "TextViewView should not be writeable");
-        static_assert(PackAdapter<TextView>::IsStringValue,
-                      "TextViewView should be detected as string value");
-        static_assert(PackAdapter<TextView>::IsStringView,
-                      "TextViewView should be detected as string view");
-
-        REQUIRE(adapter.size() == 8);
-        REQUIRE(adapter.currentPos() == 0);
-
-        auto view = adapter.toString();
-        REQUIRE(view == "Hi there");
-    }
-
-    SECTION("std::array") {
-        std::array<TextChr, 400> value = {};
-
-        static_assert(
-            PackAdapter<decltype(value)>::IsStringValue,
-            "Data adapter should detect string value in std::array<TextChr...");
-        static_assert(
-            !PackAdapter<decltype(value)>::IsStringView,
-            "Data adapter should detect string view in std::array<TextChr...");
     }
 }

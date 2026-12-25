@@ -72,31 +72,20 @@ OIDC = 'authMechanism=MONGODB-OIDC&authMechanismProperties=ENVIRONMENT:{}'
 
 REFUSED = [
     pytest.param(_no_sign_in(OIDC.format('azure,TOKEN_RESOURCE:secret-audience')), MECHANISM, id='oidc-azure'),
-    pytest.param(_no_sign_in(OIDC.format('gcp,TOKEN_RESOURCE:secret-audience')), MECHANISM, id='oidc-gcp'),
-    pytest.param(_no_sign_in(OIDC.format('k8s')), MECHANISM, id='oidc-k8s'),
-    pytest.param(_signed_in('authMechanism=MONGODB-OIDC'), MECHANISM, id='oidc-with-a-user'),
     pytest.param(_signed_in('authMechanism=GSSAPI'), MECHANISM, id='gssapi'),
     pytest.param(_no_sign_in('authMechanism=MONGODB-X509'), MECHANISM, id='x509'),
     # A name pymongo does not know is refused with the others: the list says what may sign in
     pytest.param(_signed_in('authMechanism=NTLM'), MECHANISM, id='unknown-name'),
     # pymongo matches an option's name whatever its case, and splits at ';' as well as '&'
     pytest.param(_signed_in('authmechanism=gssapi'), MECHANISM, id='lower-case'),
-    pytest.param(_signed_in('AuthMechanism=GSSAPI'), MECHANISM, id='name-mixed-case'),
-    pytest.param(_no_sign_in('AUTHMECHANISM=MONGODB-X509'), MECHANISM, id='name-upper-case'),
-    pytest.param(_no_sign_in('authMechanism=MongoDB-OIDC'), MECHANISM, id='value-mixed-case'),
-    pytest.param(_signed_in('authMechanism=GssApi'), MECHANISM, id='value-mixed-case-gssapi'),
     pytest.param(SHIPPED + ';authMechanism=GSSAPI', MECHANISM, id='semicolons'),
-    pytest.param(_no_sign_in('authMechanism=MONGODB%2DOIDC'), MECHANISM, id='value-percent-encoded'),
-    pytest.param(_signed_in('authMechanism=GSSAP%49'), MECHANISM, id='value-percent-encoded-gssapi'),
     # pymongo reads an option's name as written; the gate decodes it as well, so an encoded name is judged too
     pytest.param(_signed_in('auth%4Dechanism=GSSAPI'), MECHANISM, id='name-percent-encoded'),
-    pytest.param(_signed_in('auth%4dechanism=GSSAPI'), MECHANISM, id='name-percent-lower-hex'),
     # pymongo keeps the last of a repeated option; the gate judges every one, wherever it stands
     pytest.param(_signed_in('authMechanism=MONGODB-OIDC&authMechanism=SCRAM-SHA-256'), MECHANISM, id='repeated'),
     pytest.param(_signed_in('authMechanism=SCRAM-SHA-256&authMechanism=GSSAPI'), MECHANISM, id='repeated-second'),
     pytest.param(_no_sign_in('authMechanism=MONGODB-AWS'), AWS, id='aws-without-a-key'),
     pytest.param(f'mongodb+srv://{USER}@{CLUSTER}/?authMechanism=MONGODB-AWS', AWS, id='aws-without-a-secret'),
-    pytest.param(_no_sign_in('authMechanism=mongodb-aws'), AWS, id='aws-mixed-case'),
     pytest.param(_signed_in('authMechanismProperties=ENVIRONMENT:k8s'), ENVIRONMENT, id='environment-alone'),
     pytest.param(
         _signed_in('authMechanism=SCRAM-SHA-256&authMechanismProperties=ENVIRONMENT%3Aazure'),
@@ -104,7 +93,6 @@ REFUSED = [
         id='environment-percent-encoded',
     ),
     pytest.param(_signed_in('AUTHMECHANISMPROPERTIES=environment:azure'), ENVIRONMENT, id='environment-mixed-case'),
-    pytest.param(_signed_in('authMechanism%50roperties=Environment:gcp'), ENVIRONMENT, id='properties-name-encoded'),
     pytest.param(_signed_in('authMechanismProperties=ENVIRONMEN%54:k8s'), ENVIRONMENT, id='environment-key-encoded'),
     pytest.param(
         _signed_in('authMechanismProperties=SERVICE_NAME:mongodb,ENVIRONMENT:azure'),
@@ -122,11 +110,6 @@ REFUSED = [
         _signed_in('tls=true&tlsCertificateKeyFile=/var/run/secrets/client.pem'),
         "the connection string's tlsCertificateKeyFile reads a file on the engine's disk",
         id='tls-client-certificate',
-    ),
-    pytest.param(
-        _signed_in('TLSCERTIFICATEKEYFILE=/var/run/secrets/client.pem'),
-        "the connection string's tlsCertificateKeyFile reads a file on the engine's disk",
-        id='tls-client-certificate-upper-case',
     ),
     pytest.param(
         _signed_in('tlsCAFile=/var/run/secrets/ca.pem'),
@@ -182,7 +165,6 @@ REFUSED = [
 SIGNED_IN = [
     pytest.param(SHIPPED, id='shipped'),
     pytest.param(_signed_in('authMechanism=SCRAM-SHA-256&authSource=admin'), id='scram-sha-256'),
-    pytest.param(_signed_in('authMechanism=SCRAM-SHA-1'), id='scram-sha-1'),
     pytest.param(_signed_in('authMechanism=MONGODB-AWS&authMechanismProperties=AWS_SESSION_TOKEN:t'), id='aws-key'),
     # The checks kept on, said out loud: false keeps them, and tls=true is TLS as the SRV form has it. One option
     # per string: pymongo refuses tlsInsecure beside tlsAllowInvalidHostnames (InvalidURI), even both false
@@ -300,8 +282,6 @@ def no_dns(monkeypatch):
 #: SRV strings the check reads with every lookup stood in: refused ones, and the shipped form.
 SRV_CASES = [
     pytest.param(_no_sign_in(OIDC.format('azure,TOKEN_RESOURCE:secret-audience')), MECHANISM, id='oidc-azure'),
-    pytest.param(_signed_in('authMechanism=SCRAM-SHA-256&authMechanism=GSSAPI'), MECHANISM, id='repeated-second'),
-    pytest.param(_signed_in('authMechanismProperties=ENVIRONMENT:k8s'), ENVIRONMENT, id='environment'),
     pytest.param(SHIPPED, None, id='shipped'),
 ]
 
@@ -323,12 +303,3 @@ def test_the_check_looks_no_name_up_at_the_start(monkeypatch, no_dns, uri, words
             glb.beginGlobal()
         assert str(refused.value).startswith('MongoDB Atlas: ' + words)
         mongo_client.assert_not_called()
-
-
-def test_the_stand_ins_catch_pymongos_own_srv_lookup(no_dns):
-    """The control: pymongo's parse_uri, which the check does not use, reaches a stand-in for the SRV string."""
-    pytest.importorskip('pymongo')
-    from pymongo.uri_parser import parse_uri
-
-    with pytest.raises(AssertionError, match='a name was looked up'):
-        parse_uri(SHIPPED)

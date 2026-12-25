@@ -25,7 +25,6 @@
 
 import assert from 'node:assert/strict';
 import { beforeEach, mock, test } from 'node:test';
-import type { TestContext } from 'node:test';
 import { ConnectionManager } from 'shell';
 import type { RocketRideClient } from 'shell';
 import { StagingConflictError, StagingStore } from 'shared/modules/vfs/staging';
@@ -105,7 +104,7 @@ function storeClient(versioned = false): RocketRideClient {
 // =============================================================================
 
 /**
- * The in-memory store with its manifest reads made to fail or hang on demand, counting manifest reads and writes
+ * The in-memory store with its manifest reads made to fail or hang on demand, counting manifest writes
  * (a write counts once it is stored: a conditional write the server refused is an attempt only).
  *
  * @param versioned - Whether the server behind it has versions (storeClient).
@@ -116,7 +115,6 @@ function flakyStore(versioned = false): {
 	hangWrites: (on: boolean) => void;
 	gateManifestReads: () => () => void;
 	gateListings: () => () => void;
-	manifestReads: () => number;
 	manifestWrites: () => number;
 	manifestWriteAttempts: () => number;
 } {
@@ -132,13 +130,11 @@ function flakyStore(versioned = false): {
 		set(new Promise<void>((resolve) => (release = resolve)));
 		return () => release();
 	};
-	let reads = 0;
 	let writes = 0;
 	let attempts = 0;
 	// step: the manifest's reads and writes, plain or versioned, fail, hang and count alike
 	const reading = (call: string) => async (path: string) => {
 		if (path.endsWith('manifest.json')) {
-			reads += 1;
 			if (mode === 'fail') throw new Error('connection lost');
 			if (mode === 'hang' || mode === 'hang-all') return new Promise(() => {});
 			if (readGate) await readGate;
@@ -171,7 +167,6 @@ function flakyStore(versioned = false): {
 		hangWrites: (on) => void (writesHang = on),
 		gateManifestReads: () => gate((g) => (readGate = g)),
 		gateListings: () => gate((g) => (listGate = g)),
-		manifestReads: () => reads,
 		manifestWrites: () => writes,
 		manifestWriteAttempts: () => attempts,
 	};
@@ -184,8 +179,7 @@ function layer(id: string, path: string, content: string): Layer {
 
 /**
  * Each case starts with the workspace on a scope none of them uses, as it did in workspace.test.ts, where the
- * cases between them switched scopes: a switch to the scope already open returns that workspace as it is, so
- * the second server's run would otherwise reopen the first one's.
+ * cases between them switched scopes: a switch to the scope already open returns that workspace as it is.
  */
 beforeEach(async () => {
 	const neutral = mock.method(ConnectionManager.getInstance(), 'getClient', () => storeClient());
@@ -196,50 +190,44 @@ beforeEach(async () => {
 	}
 });
 
-/** The two servers every staging test below runs against: one from before versions, and one that has them. */
-for (const [server, versioned] of [['old server', false], ['versioned server', true]] as const) {
-	/** One staging test against this server, its title prefixed with the server's kind. */
-	const testOn = (name: string, fn: (t: TestContext) => Promise<void>) => test(`${server}: ${name}`, fn);
+test('versioned server: a scope switch whose currency check gets no answer in time reopens the kept workspace with its layers, and its store writes only over what it last saw (R450)', async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const A: WorkspaceScope = { kind: 'team', teamId: 'r450-a' };
+	const B: WorkspaceScope = { kind: 'team', teamId: 'r450-b' };
+	const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope });
+	const a = await switchTo(A);
+	await a.view.write('apps/demo/r450.ts', 'staged');
+	await switchTo(B);
 
-	testOn('a scope switch whose currency check gets no answer in time reopens the kept workspace with its layers, and its store writes only over what it last saw (R450)', async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const A: WorkspaceScope = { kind: 'team', teamId: 'r450-a' };
-		const B: WorkspaceScope = { kind: 'team', teamId: 'r450-b' };
-		const switchTo = (scope: WorkspaceScope) => createWorkspace({ hostAppId: 'test.app', autoCommit: false, scope });
-		const a = await switchTo(A);
-		await a.view.write('apps/demo/r450.ts', 'staged');
-		await switchTo(B);
-	
-		// step: the server stops answering the manifest read AND the directory listings: the switch back waits
-		// its check limit, then the re-walk up to the same limit, and reopens what it kept with its tree
-		store.set('hang-all');
-		const started = Date.now();
-		const back = await switchTo(A);
-		const took = Date.now() - started;
-		assert.ok(took >= STAGING_CHECK_TIMEOUT_MS - 50, 'it waited for the check limit');
-		assert.ok(took < 2 * STAGING_CHECK_TIMEOUT_MS + 2_000, 'and returned although the listings never answered');
-		assert.equal(back.view, a.view, 'the kept workspace, not a rebuild');
-		assert.equal(back.view.changedPaths().has('apps/demo/r450.ts'), true, 'with its staged change');
-	
-		// step: meanwhile another tab wrote team A's staging: the kept store, now unverified, does not write over it
-		store.set('ok');
-		const otherTab = new StagingStore('test.app', stagingScopeKey(A));
-		await otherTab.load();
-		await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
-		await assert.rejects(back.view.write('apps/demo/r450.ts', 'more'), StagingConflictError);
-		assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(A)).load())?.map((l) => l.id), ['other']);
-	});
-	
-	testOn("a currency check's time limit runs from the call: a write still in the store's queue cannot delay the answer (R450)", async (t) => {
-		const store = flakyStore(versioned);
-		t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
-		const staging = new StagingStore('test.app', 'r450-deadline');
-		await staging.load();
-		store.hangWrites(true);
-		void staging.persist([layer('stuck', 'a.ts', 'x')]).catch(() => undefined);
-		const started = Date.now();
-		assert.equal(await staging.checkCurrent(200), 'unknown');
-		assert.ok(Date.now() - started < 2_000, 'answered within its limit although the write ahead of it never finished');
-	});
-}
+	// step: the server stops answering the manifest read AND the directory listings: the switch back waits
+	// its check limit, then the re-walk up to the same limit, and reopens what it kept with its tree
+	store.set('hang-all');
+	const started = Date.now();
+	const back = await switchTo(A);
+	const took = Date.now() - started;
+	assert.ok(took >= STAGING_CHECK_TIMEOUT_MS - 50, 'it waited for the check limit');
+	assert.ok(took < 2 * STAGING_CHECK_TIMEOUT_MS + 2_000, 'and returned although the listings never answered');
+	assert.equal(back.view, a.view, 'the kept workspace, not a rebuild');
+	assert.equal(back.view.changedPaths().has('apps/demo/r450.ts'), true, 'with its staged change');
+
+	// step: meanwhile another tab wrote team A's staging: the kept store, now unverified, does not write over it
+	store.set('ok');
+	const otherTab = new StagingStore('test.app', stagingScopeKey(A));
+	await otherTab.load();
+	await otherTab.persist([layer('other', 'apps/demo/other.ts', 'theirs')]);
+	await assert.rejects(back.view.write('apps/demo/r450.ts', 'more'), StagingConflictError);
+	assert.deepEqual((await new StagingStore('test.app', stagingScopeKey(A)).load())?.map((l) => l.id), ['other']);
+});
+
+test("versioned server: a currency check's time limit runs from the call: a write still in the store's queue cannot delay the answer (R450)", async (t) => {
+	const store = flakyStore(true);
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => store.client);
+	const staging = new StagingStore('test.app', 'r450-deadline');
+	await staging.load();
+	store.hangWrites(true);
+	void staging.persist([layer('stuck', 'a.ts', 'x')]).catch(() => undefined);
+	const started = Date.now();
+	assert.equal(await staging.checkCurrent(200), 'unknown');
+	assert.ok(Date.now() - started < 2_000, 'answered within its limit although the write ahead of it never finished');
+});

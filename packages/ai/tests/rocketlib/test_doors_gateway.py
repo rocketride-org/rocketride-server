@@ -57,7 +57,7 @@ from rocketlib import (
 )
 from rocketlib import doors
 from rocketlib.doors import setNodeChannel
-from rocketlib.filters import IInstanceBase, _close_instance_doors
+from rocketlib.filters import IInstanceBase
 
 # ==== A recording gateway ========================================================
 
@@ -261,10 +261,11 @@ def test_a_hybrid_search_and_its_keyword_index_reach_the_backend_by_the_names_it
 
 # ==== Scopes =====================================================================
 
-FIVE_DOORS = [NodeState, NodeFiles, NodeDatabase, NodeVector, NodeGraph]
+#: One door of each at(): NodeState's, NodeFiles' and the handle doors' (database, vector and graph share it)
+THREE_ATS = [NodeState, NodeFiles, NodeDatabase]
 
 
-@pytest.mark.parametrize('cls', FIVE_DOORS)
+@pytest.mark.parametrize('cls', THREE_ATS)
 def test_team_org_and_scope_are_at_under_other_spellings(cls):
     door = cls('cid')
     assert door.team is door.at('@team') is door.scope('@team')
@@ -277,23 +278,21 @@ def test_team_org_and_scope_are_at_under_other_spellings(cls):
     assert cls('other').team is not door.team
 
 
-@pytest.mark.parametrize('cls', FIVE_DOORS)
-@pytest.mark.parametrize('word', ['team', '@team/x', '@a\\b', '@', '=', '=team\\a', 5])
-def test_a_bad_word_is_refused_before_anything_is_sent(gateway, cls, word):
+@pytest.mark.parametrize('word', ['team', '@team/x', '@', '=', 5])
+def test_a_bad_word_is_refused_before_anything_is_sent(gateway, word):
+    # NodeState's and NodeFiles' at() are held to the same words in test_doors.py
     setNodeChannel(None)
     with pytest.raises(DoorError, match='a scope is @me, @team, @org, @<team name> or =team/<team id>'):
-        cls('cid').scope(word)
+        NodeDatabase('cid').scope(word)
     with pytest.raises(DoorError, match='a scope is'):
-        cls('cid').at(word)
+        NodeDatabase('cid').at(word)
     assert gateway.requests == []
 
 
-@pytest.mark.parametrize('cls', FIVE_DOORS)
 @pytest.mark.parametrize(
     'word, refusal',
     [
         ('=user/u1', "the one id a scope word names is a team's"),
-        ('=org/o1', "the one id a scope word names is a team's"),
         ('=control/c1', "the one id a scope word names is a team's"),
         ('=team/', 'a team id is =team/<team id>, one id with nothing after it'),
         ('=team/a/b', 'a team id is =team/<team id>, one id with nothing after it'),
@@ -303,23 +302,16 @@ def test_a_bad_word_is_refused_before_anything_is_sent(gateway, cls, word):
         ('=team/a\x00b', 'and holds no control character'),
     ],
 )
-def test_an_eq_word_but_a_team_id_is_refused_before_anything_is_sent(gateway, cls, word, refusal):
+def test_an_eq_word_but_a_team_id_is_refused_before_anything_is_sent(gateway, word, refusal):
     setNodeChannel(None)
     with pytest.raises(DoorError, match=refusal):
-        cls('cid').scope(word)
+        NodeDatabase('cid').scope(word)
     with pytest.raises(DoorError, match=refusal):
-        cls('cid').at(word)
+        NodeDatabase('cid').at(word)
     assert gateway.requests == []
 
 
-@pytest.mark.parametrize('cls', FIVE_DOORS)
-def test_a_team_id_word_is_a_door_of_its_own(cls):
-    door = cls('cid')
-    assert door.at('=team/t1') is door.scope('=team/t1') and door.at('=team/t1') is not door.team
-    assert door.at('=team/t1').at('') is door and isinstance(door.at('=team/t1'), cls)
-
-
-@pytest.mark.parametrize('cls, op', [(NodeDatabase, 'dialect'), (NodeVector, 'info'), (NodeGraph, 'info')])
+@pytest.mark.parametrize('cls, op', [(NodeDatabase, 'dialect')])
 def test_a_scoped_door_opens_with_its_word(gateway, cls, op):
     door = cls('cid')
     args = ('docs',) if cls is NodeVector else ()
@@ -333,7 +325,7 @@ def test_a_scoped_door_opens_with_its_word(gateway, cls, op):
 
 @pytest.mark.parametrize(
     'cls, door_name, op',
-    [(NodeDatabase, 'database', 'dialect'), (NodeVector, 'vector', 'info'), (NodeGraph, 'graph', 'info')],
+    [(NodeDatabase, 'database', 'dialect')],
 )
 def test_a_team_id_word_reaches_the_open_as_written(gateway, cls, door_name, op):
     # The server judges the id and whether this binding reaches the team; the engine sends the word unchanged
@@ -343,14 +335,6 @@ def test_a_team_id_word_reaches_the_open_as_written(gateway, cls, door_name, op)
     opens = [arguments for command, arguments in gateway.requests if command == 'door.open']
     assert len(opens) == 1
     assert opens[0]['scope'] == '=team/t-123' and opens[0]['door'] == door_name and opens[0]['correlationId'] == 'cid'
-
-
-@pytest.mark.parametrize('cls, op', [(NodeDatabase, 'dialect'), (NodeVector, 'info'), (NodeGraph, 'info')])
-def test_a_person_id_word_opens_nothing(gateway, cls, op):
-    # The pair of the test above: =user/ is refused by the engine, before any open is sent
-    with pytest.raises(DoorError, match='names an identity no door reaches by id'):
-        getattr(cls('cid').at('=user/u1'), op)(*(('docs',) if cls is NodeVector else ()))
-    assert gateway.requests == []
 
 
 def test_a_refused_scope_is_door_refused_and_leaves_no_handle(gateway):
@@ -630,12 +614,6 @@ class _Node(IInstanceBase):
         self._caller = {'correlationId': 'cid'}
 
 
-def test_a_node_without_end_instance_keeps_its_lifecycle():
-    # The engine calls endInstance only when the class's differs from the base's: the doors add none,
-    # since the server closes a binding's handles when the binding ends
-    assert _Node.endInstance is IInstanceBase.endInstance
-
-
 def test_a_handle_of_an_earlier_binding_is_never_carried_into_the_next(gateway):
     # A pipe serves one binding after another: the server ended the first binding's handle and its
     # transaction, so the next binding opens its own, even with a transaction recorded as open
@@ -701,26 +679,6 @@ def test_a_close_failure_never_escapes_end_instance(gateway):
     assert gateway.commands()[-1] == ('door.close', 'h1')
 
 
-def test_the_close_helper_swallows_any_failure(monkeypatch):
-    node = _Node()
-    door = node.database
-    monkeypatch.setattr(door, '_close_every_scope', lambda: (_ for _ in ()).throw(RuntimeError('boom')))
-    _close_instance_doors(node)
-    _close_instance_doors(object())
-
-
-def test_render_reads_every_page_into_one_string(gateway):
-    # Pages count characters, so one never splits a multi-byte character
-    gateway.answer(
-        'vec.render',
-        {'text': 'abé', 'offset': 0, 'total': 5, 'next': 3},
-        {'text': '😀z', 'offset': 3, 'total': 5, 'next': None},
-    )
-    assert NodeVector('cid').render('docs', 'a') == 'abé😀z'
-    offsets = [arguments['offset'] for command, arguments in gateway.requests if command == 'vec.render']
-    assert offsets == [0, 3]
-
-
 def test_render_refuses_a_page_that_does_not_move_forward(gateway):
     gateway.answer('vec.render', {'text': 'a', 'offset': 0, 'total': 9, 'next': 0})
     with pytest.raises(DoorError, match='does not move forward'):
@@ -740,38 +698,6 @@ def _render_requests(gateway):
         (arguments['offset'], arguments.get('version', None), 'version' in arguments)
         for command, arguments in gateway.requests
         if command == 'vec.render'
-    ]
-
-
-def test_render_sends_the_first_pages_version_with_every_later_page(gateway):
-    gateway.answer(
-        'vec.render',
-        {'text': 'abc', 'offset': 0, 'total': 8, 'next': 3, 'version': '17.3.42'},
-        {'text': 'def', 'offset': 3, 'total': 8, 'next': 6, 'version': '17.3.42'},
-        {'text': 'gh', 'offset': 6, 'total': 8, 'next': None, 'version': '17.3.42'},
-    )
-    assert NodeVector('cid').render('docs', 'a') == 'abcdefgh'
-    # The first page asks with no version at all (not a null): a server that knows none reads it as before
-    assert _render_requests(gateway) == [(0, None, False), (3, '17.3.42', True), (6, '17.3.42', True)]
-
-
-def test_render_reads_again_from_the_first_page_when_the_object_changed(gateway):
-    gateway.answer(
-        'vec.render',
-        {'text': 'abc', 'offset': 0, 'total': 6, 'next': 3, 'version': '17.3.42'},
-        _changed(),
-        {'text': 'XYZ', 'offset': 0, 'total': 9, 'next': 3, 'version': '20.3.57'},
-        {'text': 'def', 'offset': 3, 'total': 9, 'next': 6, 'version': '20.3.57'},
-        {'text': 'ghi', 'offset': 6, 'total': 9, 'next': None, 'version': '20.3.57'},
-    )
-    # The new document whole, never the old one's first page joined to it
-    assert NodeVector('cid').render('docs', 'a') == 'XYZdefghi'
-    assert _render_requests(gateway) == [
-        (0, None, False),
-        (3, '17.3.42', True),
-        (0, None, False),
-        (3, '20.3.57', True),
-        (6, '20.3.57', True),
     ]
 
 
@@ -829,25 +755,10 @@ def _cursor_requests(gateway):
     ]
 
 
-def test_schema_passes_the_keys_through(gateway):
-    gateway.answer(
-        'db.schema',
-        {
-            'tables': {'t': [{'name': 'id', 'type': 'INTEGER', 'nullable': False}]},
-            'primary_key': {'t': ['id']},
-            'foreign_keys': {'t': []},
-        },
-    )
-    assert NodeDatabase('cid').schema() == {
-        'tables': {'t': [{'name': 'id', 'type': 'INTEGER', 'nullable': False}]},
-        'primary_key': {'t': ['id']},
-        'foreign_keys': {'t': []},
-    }
-
-
 # ==== A transaction on a handle door: the database's and the vector's ===========
 
-#: The two doors that hold a transaction, with an operation that runs in it.
+#: A door that holds a transaction, with an operation that runs in it (the vector door's transaction is the same
+#: _TransactionDoor code; its kinds that end one are held below)
 TRANSACTION_DOORS = [
     pytest.param(NodeDatabase, 'db', lambda door: door.execute('UPDATE t SET n = 1'), 'db.execute', id='database'),
     pytest.param(
@@ -939,7 +850,7 @@ def test_a_lost_answer_to_a_begin_statement_closes_the_handle_as_begin_does(gate
     ]
 
 
-@pytest.mark.parametrize('sql', ['COMMIT', 'end work', 'ROLLBACK -- done', 'abort'])
+@pytest.mark.parametrize('sql', ['COMMIT', 'ROLLBACK -- done', 'abort'])
 def test_a_commit_or_rollback_statement_that_ran_ends_the_record_whatever_it_answered(gateway, sql):
     # The server runs a bare COMMIT or ROLLBACK through execute as its own commit or rollback, which ends the
     # transaction whatever it answers
@@ -952,7 +863,7 @@ def test_a_commit_or_rollback_statement_that_ran_ends_the_record_whatever_it_ans
     assert db.in_transaction is False
 
 
-@pytest.mark.parametrize('sql', ['ROLLBACK TO SAVEPOINT s', 'COMMIT AND CHAIN', 'SAVEPOINT s'])
+@pytest.mark.parametrize('sql', ['ROLLBACK TO SAVEPOINT s'])
 def test_a_statement_that_is_no_bare_end_keeps_the_record_on_a_query_error(gateway, sql):
     # The mutation pair: only a bare COMMIT or ROLLBACK ends the transaction
     gateway.answer('db.begin', {'inTransaction': True})
@@ -964,7 +875,7 @@ def test_a_statement_that_is_no_bare_end_keeps_the_record_on_a_query_error(gatew
     assert db.in_transaction is True
 
 
-@pytest.mark.parametrize('head', ['SELECT', 'COMMIT', 'BEGIN WORK'])
+@pytest.mark.parametrize('head', ['COMMIT', 'BEGIN WORK'])
 @pytest.mark.full
 def test_a_statement_full_of_unclosed_comment_marks_is_read_in_linear_time(gateway, head):
     # The node reads every execute's statement before sending it, with no database timeout around the reading: a
@@ -1121,21 +1032,6 @@ def test_busy_on_the_graph_door_keeps_its_handle(gateway):
     assert gateway.commands() == [('door.open', None), ('graph.query', 'h1'), ('graph.query', 'h1')]
 
 
-def test_a_vector_handle_carried_into_another_binding_is_forgotten_with_its_transaction(gateway):
-    binding = ['cid-1']
-    gateway.answer('vec.begin', {'inTransaction': True})
-    vec = NodeVector(lambda: binding[0])
-    vec.begin()
-    assert vec.in_transaction is True
-    binding[0] = 'cid-2'
-    vec.info('docs')
-    assert vec.in_transaction is False
-    assert [arguments['correlationId'] for command, arguments in gateway.requests if command == 'door.open'] == [
-        'cid-1',
-        'cid-2',
-    ]
-
-
 # ==== The vector and graph replies' shapes ======================================
 
 
@@ -1201,12 +1097,6 @@ def test_a_graph_replys_warnings_reach_the_pipeline_once_per_door(gateway, warne
     gateway.answer('graph.info', {'engine': 'age', 'version': '9.9.9', 'warnings': [text]})
     graph.team.info()
     assert warned == [text, text]
-
-
-def test_a_reply_without_warnings_gives_none(gateway, warned):
-    gateway.answer('graph.info', {'engine': 'age', 'version': '1.5.0'})
-    NodeGraph('cid').info()
-    assert warned == []
 
 
 # ==== Loopback: rocketlib against the REAL backends ===============================

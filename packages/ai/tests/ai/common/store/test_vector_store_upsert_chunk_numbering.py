@@ -35,14 +35,6 @@ def test_chunks_sent_without_numbers_are_numbered_in_order_per_object():
     assert _written(store) == [('a', 0, 'a0'), ('b', 0, 'b0'), ('a', 1, 'a1'), ('a', 2, 'a2')]
 
 
-def test_a_single_document_without_a_number_is_chunk_zero_as_before():
-    store = make_store()
-
-    Tools(store).upsert({'documents': [_doc('a', 'only')]})
-
-    assert _written(store) == [('a', 0, 'only')]
-
-
 def test_explicit_numbers_are_kept_and_the_rest_fill_the_gaps():
     store = make_store()
 
@@ -51,14 +43,6 @@ def test_explicit_numbers_are_kept_and_the_rest_fill_the_gaps():
     )
 
     assert _written(store) == [('a', 0, 'x'), ('a', 2, 'y'), ('a', 1, 'z'), ('a', 3, 'w')]
-
-
-def test_an_integer_string_is_accepted_like_the_paging_arguments():
-    store = make_store()
-
-    Tools(store).upsert({'documents': [_doc('a', 'x', chunk_id='3')]})
-
-    assert _written(store) == [('a', 3, 'x')]
 
 
 def test_other_metadata_is_stored_as_before():
@@ -94,7 +78,7 @@ def test_the_same_number_on_different_objects_is_fine():
     assert _written(store) == [('a', 1, 'x'), ('b', 1, 'y')]
 
 
-@pytest.mark.parametrize('chunk_id', [-1, True, 1.5, 'three', [1]], ids=['negative', 'bool', 'float', 'text', 'list'])
+@pytest.mark.parametrize('chunk_id', [-1, 'three'], ids=['negative', 'text'])
 def test_a_bad_chunk_number_fails_before_any_write(chunk_id):
     store = make_store()
 

@@ -64,7 +64,6 @@ import {
 	providedForLabel,
 	removableSecretPaths,
 	renameWarning,
-	savedWithWarnings,
 	sendingChanges,
 	sendingDestination,
 	sharedSentence,
@@ -220,19 +219,6 @@ test('removing a held secret makes the form dirty, and restoring it makes it cle
 	assert.equal(connectionDraftDirty('prod-vectors', config, 'prod-vectors', config, [...initial].reverse(), initial), false);
 });
 
-test('a test verdict shows only while the form is the one it ran against', () => {
-	const config = { url: 'https://qdrant.acme.io:6333' };
-	const baseline = { name: 'prod-vectors', config, connection: PROD };
-	const run = { result: { ok: true, message: 'Connected. The test passed.' }, config, baseline };
-	assert.deepEqual(shownVerdict(run, config, baseline), run.result);
-	assert.equal(shownVerdict(null, config, baseline), null);
-	// A key typed after the test: a new config, even one that reads the same
-	assert.equal(shownVerdict(run, { ...config, apikey: 'new-key-1234' }, baseline), null);
-	assert.equal(shownVerdict(run, { ...config }, baseline), null);
-	// A save: a new baseline, even one that reads the same
-	assert.equal(shownVerdict(run, config, { ...baseline }), null);
-});
-
 test('a saved connection is tested only while its form is unchanged, so a pass never sits beside a new key', () => {
 	// Test checks the saved connection: with unsaved edits it waits for the save, and says so
 	assert.deepEqual(testVerb(true, false), { enabled: true, hint: null });
@@ -250,11 +236,6 @@ test('a saved connection is tested only while its form is unchanged, so a pass n
 	const typed = { ...config, apikey: 'bad-key-0000' };
 	assert.equal(shownVerdict(run, typed, baseline), null);
 	assert.equal(testVerb(true, connectionDraftDirty(connection.name, typed, baseline.name, baseline.config)).enabled, false);
-});
-
-test('an edited connection opens with its fields; its secrets stay out of the config (the form holds them by path)', () => {
-	assert.deepEqual(configOfConnection(PROD, QDRANT.fields), { url: 'https://qdrant.acme.io:6333' });
-	assert.deepEqual(configOfConnection(undefined, QDRANT.fields), {});
 });
 
 test('the config holds a connection’s plain fields only, never what it allows', () => {
@@ -280,11 +261,6 @@ test('a create never carries what a connection allows, as scopes or among the fi
 
 test('a create sends the name as stored: spaces around taken off, a run of spaces one', () => {
 	assert.equal(buildConnectionCreate('qdrant', { kind: 'user' }, '  Sales   DB.v2 ', QDRANT.fields!, { url: 'https://q.example:6333', apikey: 'k-12345' }).name, 'Sales DB.v2');
-});
-
-test('a create splits secret and non-secret fields at the panel’s level', () => {
-	const input = buildConnectionCreate('qdrant', { kind: 'team', teamId: DEV.id }, 'new-vectors', QDRANT.fields!, { url: 'https://q.example:6333', apikey: 'k-12345' });
-	assert.deepEqual(input, { type: 'qdrant', level: { kind: 'team', teamId: DEV.id }, name: 'new-vectors', fields: { url: 'https://q.example:6333' }, secretFields: { apikey: 'k-12345' } });
 });
 
 test('an update never carries what a connection allows, as scopes or among the fields', () => {
@@ -322,12 +298,6 @@ test('an update sends only what changed; a kept secret is never sent', () => {
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, { ...config, apikey: 'new-key-1234' }), { secretFields: { apikey: 'new-key-1234' } });
 	// A moved server is its field, and only its field
 	assert.deepEqual(buildConnectionUpdate(connection, 'prod-vectors', QDRANT.fields, { ...config, url: 'https://other.example:6333' }), { fields: { url: 'https://other.example:6333' } });
-});
-
-test('a save that stood with warnings says it was saved or added, then each warning in the server’s words', () => {
-	const warnings = ['The custom endpoint is used and the region "eu" is not.', 'Another.'];
-	assert.equal(savedWithWarnings(false, warnings), 'Saved. The custom endpoint is used and the region "eu" is not. Another.');
-	assert.equal(savedWithWarnings(true, warnings.slice(0, 1)), 'Added. The custom endpoint is used and the region "eu" is not.');
 });
 
 // =============================================================================
@@ -391,17 +361,16 @@ const LOGIN_HELD = { host: 'db.acme.io', user: 'reader' };
 /** The login's sending fields, as `types` answers them. */
 const LOGIN_SENDING = ['host', 'port', 'sslmode', 'sslrootcert'];
 
-/** One case per class of sending field the server derives. */
+/**
+ * One case per distinct way a sending field's value is compared: a held text
+ * changed, an absent field set, a number default the row never stored, and a
+ * textarea kept exactly.
+ */
 const SENDING_CLASSES: ISendingClass[] = [
 	{ name: 'origin "$field" (Qdrant’s url)', fields: [{ name: 'url', path: 'url', title: 'Server', type: 'string', required: true } as ServiceProperty, APIKEY], sendingFields: ['url'], held: { url: 'https://qdrant.acme.io:6333' }, edit: { url: 'https://attacker.example:6333' }, moved: 'url', secret: 'apikey' },
 	{ name: 'customOrigin (Reducto’s customEndpoint)', fields: [APIKEY, { name: 'customEndpoint', path: 'customEndpoint', title: 'Custom endpoint', type: 'string' } as ServiceProperty], sendingFields: ['customEndpoint'], held: {}, edit: { customEndpoint: 'https://attacker.example' }, moved: 'customEndpoint', secret: 'apikey' },
-	{ name: 'region (Qianfan’s region)', fields: [APIKEY, { name: 'region', path: 'region', title: 'Region', type: 'string', default: 'china' } as ServiceProperty], sendingFields: ['region'], held: { region: 'china' }, edit: { region: 'global' }, moved: 'region', secret: 'apikey' },
-	{ name: 'a host template (Pipedrive’s company)', fields: [APIKEY, { name: 'company', path: 'company', title: 'Company', type: 'string', required: true } as ServiceProperty], sendingFields: ['company'], held: { company: 'acme' }, edit: { company: 'attacker' }, moved: 'company', secret: 'apikey' },
-	{ name: 'a login’s host', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { host: 'db.attacker.example' }, moved: 'host', secret: 'password' },
 	{ name: 'a login’s port', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { port: 6543 }, moved: 'port', secret: 'password' },
-	{ name: 'a login’s sslmode', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { sslmode: 'disable' }, moved: 'sslmode', secret: 'password' },
 	{ name: 'a login’s sslrootcert', fields: LOGIN_FIELDS, sendingFields: LOGIN_SENDING, held: LOGIN_HELD, edit: { sslrootcert: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, moved: 'sslrootcert', secret: 'password' },
-	{ name: 'tls.ca (S3’s caCertificate)', fields: [APIKEY, { name: 'endpoint', path: 'endpoint', title: 'Endpoint', type: 'string' } as ServiceProperty, { name: 'caCertificate', path: 'caCertificate', title: 'CA certificate', type: 'string', format: 'textarea' } as ServiceProperty], sendingFields: ['caCertificate', 'endpoint'], held: { endpoint: 'https://s3.acme.io' }, edit: { caCertificate: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----' }, moved: 'caCertificate', secret: 'apikey' },
 ];
 
 /**

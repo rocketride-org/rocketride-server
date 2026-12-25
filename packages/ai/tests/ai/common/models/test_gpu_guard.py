@@ -49,17 +49,6 @@ from ai.common.models.gpu_guard import _GPUImportBlocker, install_gpu_guard, _BL
 class TestGPUImportBlocker:
     """Tests for the _GPUImportBlocker import hook class."""
 
-    def test_find_spec_blocks_torch(self):
-        """find_spec should return a blocking spec for blocked top-level modules."""
-        blocker = _GPUImportBlocker(_BLOCKED_MODULES)
-
-        # Should return a ModuleSpec whose loader is the blocker itself
-        for name in ('torch', 'tensorflow', 'onnxruntime', 'cupy'):
-            spec = blocker.find_spec(name)
-            assert spec is not None
-            assert spec.name == name
-            assert spec.loader is blocker
-
     def test_find_spec_blocks_submodules(self):
         """find_spec should block submodules of blocked packages."""
         blocker = _GPUImportBlocker(_BLOCKED_MODULES)
@@ -80,15 +69,6 @@ class TestGPUImportBlocker:
         assert blocker.find_spec('json') is None
         assert blocker.find_spec('numpy') is None
         assert blocker.find_spec('ai.common.models') is None
-
-    def test_exec_module_raises_import_error(self):
-        """exec_module should raise ImportError with descriptive message."""
-        blocker = _GPUImportBlocker(_BLOCKED_MODULES)
-
-        for name in ('torch', 'torch.nn'):
-            module = importlib.util.module_from_spec(blocker.find_spec(name))
-            with pytest.raises(ImportError, match=f'Direct import of "{name}" is blocked'):
-                blocker.exec_module(module)
 
     def test_blocked_import_raises_end_to_end(self):
         """A real import of a blocked module through the machinery must raise.

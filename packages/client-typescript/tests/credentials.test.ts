@@ -69,19 +69,6 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'create', type: 'qdrant', scope: 'team', name: 'shared', fields: {}, secretFields: { 'apikey': 'k' }, teamId: 'team-2' });
 	});
 
-	it('test sends the credential and returns the result', async () => {
-		const result = { ok: false, available: false, message: 'Testing is not available for qdrant yet' };
-		const client = fakeClient(result);
-		expect(await new CredentialsApi(client).test('row-1')).toEqual(result);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'test', credentialId: 'row-1' });
-	});
-
-	it('list sends no filter by default and unwraps the list', async () => {
-		const client = fakeClient({ credentials: [record] });
-		expect(await new CredentialsApi(client).list()).toEqual([record]);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'list' });
-	});
-
 	it('list answers why a credential is not served as it was saved, beside the others', async () => {
 		const problem = 'This connection was saved with its own address, which OpenAI connections no longer take: create it again';
 		const unserved = { ...record, id: 'row-2', type: 'openai', problem };

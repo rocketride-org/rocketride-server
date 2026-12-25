@@ -2,38 +2,20 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import markdown from '../../scripts/lib/markdown.js';
 
-const { fenceOpener, fenceCloses, fenceLeft, codeSpanEnd, codeSpanStop, frontMatterTitle } = markdown;
+const { fenceOpener, fenceCloses, fenceLeft, codeSpanEnd, frontMatterTitle } = markdown;
 
 describe('fenceOpener', () => {
-	it('reads backtick and tilde fences with their length', () => {
-		assert.deepEqual(fenceOpener('```js'), { ch: '`', len: 3, indent: 0, quote: 0 });
-		assert.deepEqual(fenceOpener('  ~~~~'), { ch: '~', len: 4, indent: 2, quote: 0 });
-	});
-
 	it('does not open on a backtick in the info string of a backtick fence', () => {
 		assert.equal(fenceOpener('```a`b'), null);
 		assert.deepEqual(fenceOpener('~~~a`b'), { ch: '~', len: 3, indent: 0, quote: 0 });
 	});
 
-	it('does not open on prose, or on a CRLF line that is not a fence', () => {
-		assert.equal(fenceOpener('text ```'), null);
-		assert.deepEqual(fenceOpener('```\r'), { ch: '`', len: 3, indent: 0, quote: 0 });
-	});
-
-	it('reads a fence inside a blockquote, with how many markers precede it', () => {
+	it('reads a fence inside a blockquote with how many markers precede it, but not after four spaces of indentation', () => {
 		assert.deepEqual(fenceOpener('> ~~~jsx'), { ch: '~', len: 3, indent: 0, quote: 1 });
 		assert.deepEqual(fenceOpener('>```'), { ch: '`', len: 3, indent: 0, quote: 1 });
 		assert.deepEqual(fenceOpener('> > ```js'), { ch: '`', len: 3, indent: 0, quote: 2 });
 		assert.equal(fenceOpener('> text ```'), null);
-	});
-
-	it('does not read a line indented four spaces before > as a blockquote', () => {
 		assert.equal(fenceOpener('    > ```'), null);
-	});
-
-	it('reports the indentation of the marker, a tab counting to the next multiple of four', () => {
-		assert.equal(fenceOpener('     ```bash').indent, 5);
-		assert.equal(fenceOpener('  \t```').indent, 4);
 	});
 });
 
@@ -69,35 +51,24 @@ describe('fenceCloses', () => {
 		assert.equal(fenceCloses('> > ~~~', quoted), false);
 		assert.equal(fenceCloses('> ~~~', quoted), true);
 		assert.equal(fenceCloses('>~~~', quoted), true);
-	});
-
-	it('does not take a line outside the blockquote for the closer', () => {
-		assert.equal(fenceCloses('', fenceOpener('> ~~~jsx')), false);
-		assert.equal(fenceCloses('~~~', fenceOpener('> ~~~jsx')), false);
+		// A line outside the blockquote is never the closer
+		assert.equal(fenceCloses('', quoted), false);
+		assert.equal(fenceCloses('~~~', quoted), false);
 		assert.equal(fenceCloses('> ```', fenceOpener('> > ```')), false);
-	});
-
-	it('does not close a top-level fence on a blockquoted marker', () => {
+		// Nor does a blockquoted marker close a top-level fence
 		assert.equal(fenceCloses('> ```', fenceOpener('```md')), false);
 	});
 });
 
 describe('fenceLeft', () => {
-	it('says a blockquoted fence ended before a line with fewer markers', () => {
+	it('ends a blockquoted fence before a line with fewer markers, and never a top-level one', () => {
 		const quoted = fenceOpener('> ~~~jsx');
 		assert.equal(fenceLeft('Real prose.', quoted), true);
 		assert.equal(fenceLeft('', quoted), true);
 		assert.equal(fenceLeft('> x', fenceOpener('> > ```')), true);
-	});
-
-	it('keeps a line in the same blockquote inside the fence', () => {
-		const quoted = fenceOpener('> ~~~jsx');
 		assert.equal(fenceLeft('> <Widget />', quoted), false);
 		assert.equal(fenceLeft('>', quoted), false);
 		assert.equal(fenceLeft('> > deeper', quoted), false);
-	});
-
-	it('never ends a top-level fence', () => {
 		assert.equal(fenceLeft('', fenceOpener('```md')), false);
 		assert.equal(fenceLeft('text', { ch: '`', len: 3 }), false);
 	});
@@ -121,21 +92,11 @@ describe('codeSpanEnd', () => {
 	});
 });
 
-describe('codeSpanStop', () => {
-	it('returns the span end, or just the backtick run when it never closes', () => {
-		assert.equal(codeSpanStop('`a` b', 0), 3);
-		assert.equal(codeSpanStop('``a b', 0), 2);
-	});
-});
-
 describe('frontMatterTitle', () => {
-	it('reads a plain, quoted or CRLF title', () => {
+	it('reads a plain, quoted or CRLF title, and returns null without front matter or without a title', () => {
 		assert.equal(frontMatterTitle('---\ntitle: My Page\n---\nBody'), 'My Page');
 		assert.equal(frontMatterTitle('---\ntitle: "Quoted: Page"\n---\n'), 'Quoted: Page');
 		assert.equal(frontMatterTitle('---\r\ntitle: Win\r\n---\r\nBody'), 'Win');
-	});
-
-	it('returns null without front matter or without a title', () => {
 		assert.equal(frontMatterTitle('# Just a heading\n'), null);
 		assert.equal(frontMatterTitle('---\ndescription: x\n---\n'), null);
 	});

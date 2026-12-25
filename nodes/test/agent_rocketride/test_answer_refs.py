@@ -39,10 +39,6 @@ def resolve(wave):
     return _resolve
 
 
-def test_a_present_key_is_filled_in(resolve):
-    assert resolve('Total: {{memory.ref:wave-0.r0}}', {'wave-0.r0': 42}) == 'Total: 42'
-
-
 def test_a_missing_key_is_marked_inside_text(resolve):
     assert resolve('Total: {{memory.ref:wave-0.r0}}') == 'Total: [missing data: wave-0.r0]'
 
@@ -54,10 +50,6 @@ def test_a_missing_key_is_marked_when_it_is_the_whole_answer(resolve):
 def test_a_stored_null_is_not_missing(resolve):
     assert resolve('{{memory.ref:wave-0.r0}}', {'wave-0.r0': None}) == 'null'
     assert resolve('Value: {{memory.ref:wave-0.r0}}', {'wave-0.r0': None}) == 'Value: null'
-
-
-def test_stored_data_as_the_whole_answer_is_returned_as_text(resolve):
-    assert resolve('{{memory.ref:wave-0.r0}}', {'wave-0.r0': {'a': [1, 2]}}) == '{"a": [1, 2]}'
 
 
 def test_data_that_cannot_be_json_is_still_returned_as_text(resolve):

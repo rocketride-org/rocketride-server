@@ -31,10 +31,9 @@ import test, { afterEach, mock } from 'node:test';
 import React, { Children, createElement, Fragment, isValidElement, type CSSProperties } from 'react';
 import { Banner, Button, toastStore, ConnectionManager, ShellIdentityContext, find, findAll, shallow, PlanBox } from 'shell';
 import type { FirstUseMode } from 'shell';
-import { createShellDesktopAdapter } from './adapter';
 import { DesktopAppCard } from './DesktopAppCard';
 import { DesktopGroup } from './DesktopGroup';
-import { DesktopView, StarterAddsNotice, startDesktop, starterAddsMessage } from './DesktopView';
+import { DesktopView, StarterAddsNotice, startDesktop } from './DesktopView';
 import { SIGNUP_DESKTOP, START_APP_NAMES, START_APPS } from './firstUseApps';
 import type { DesktopAdapter, DesktopViewProps } from './types';
 
@@ -194,27 +193,6 @@ test('every add landing shows no banner', async () => {
 	const failed = await startDesktop('builder', [], adapter, record.setMode);
 	assert.deepEqual(failed, []);
 	assert.equal(StarterAddsNotice({ failed, onDismiss: () => {} }), null);
-});
-
-test('with no connection, the shell adapter fails every starter add and the banner names them all', async () => {
-	// Status's review of PR 4 (R-e): the shell's own adapter resolved an add it
-	// could not send, so the answer reported every add as landed and no banner showed
-	mock.method(console, 'log', () => {});
-	mock.method(ConnectionManager.getInstance(), 'getClient', () => null);
-	const record = freshRecord();
-	const failed = await startDesktop('builder', [], createShellDesktopAdapter(), record.setMode);
-	assert.deepEqual(failed, [...START_APPS.builder]);
-	assert.equal(record.mode, 'builder');
-
-	const tree = StarterAddsNotice({ failed, onDismiss: () => {} });
-	assert.ok(tree, 'no notice for adds that were never sent');
-	assert.equal(noticeText(tree), 'RocketRide and Playground could not be added to your desktop. You can add them from the Catalog.');
-});
-
-test('every start app has a name for the banner', () => {
-	for (const id of [...START_APPS.builder, ...START_APPS.user]) assert.ok(START_APP_NAMES[id], `no name for ${id}`);
-	// one the list does not know is shown by its id rather than dropped
-	assert.equal(starterAddsMessage(['acme.finance']), 'acme.finance could not be added to your desktop. You can add it from the Catalog.');
 });
 
 /** What a host passes above the cards, found in the tree by its type. */

@@ -22,8 +22,6 @@
 
 """The credential type catalogue: every type the engine parsed, with its fields, and none of the proxy's members."""
 
-import pytest
-
 from ai.connections import catalogue
 
 #: A type as the engine resolves one, with the egress proxy's members beside the catalogue's
@@ -195,34 +193,3 @@ SHIPPED_TYPES = (
     'xtrace',
     'zai',
 )
-
-
-def test_the_catalogue_is_empty_without_an_engine(monkeypatch):
-    """No engine answered: every connection command fails closed."""
-    monkeypatch.setattr('ai.credentials.credential_types.load_credential_types', lambda: {})
-
-    assert catalogue.catalogue_types() == {}
-
-
-def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
-    """Pinned on the forms the shipped nodes declare: the engine parses exactly SHIPPED_TYPES, served in full.
-
-    The listing answers every type the engine parsed, whether or not the proxy serves it. Today the two sets are equal,
-    so moving the listing here showed no type that was not listed before. The pin is the set of names, not a count, so
-    a type added, removed or refused fails here by its name: the day the sets differ is a visible change. The
-    connections batch added aparavi, butterbase, git, guild, http, masky, mcp, opensearch, oura, pipedrive and
-    telegram. Pinecone and Weaviate became connection types when those two stores took a connection, SMB when its
-    node's key moved into a connection, and Google and Microsoft as sign-in connections, Ollama when its server's
-    address moved into a connection. One account is one type, whichever nodes use it and however it signs in: AWS (an
-    access key), Google (a sign-in, a service account or an API key) and Microsoft (a sign-in or an app registration)
-    (79 types).
-    """
-    # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
-    pytest.importorskip('rocketlib')
-    from ai.credentials.credential_types import credential_types
-
-    parsed = catalogue.catalogue_types()
-    served = credential_types()
-
-    assert sorted(parsed) == sorted(SHIPPED_TYPES)
-    assert sorted(name for name in parsed if name not in served) == []

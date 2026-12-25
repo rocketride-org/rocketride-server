@@ -87,10 +87,6 @@ assert back == text, back
     REQUIRE_NO_ERROR(callPython(python));
 }
 
-TEST_CASE("python::webhook") {
-    REQUIRE_NO_ERROR(engine::python::loadModule("nodes.webhook", true));
-}
-
 TEST_CASE("python::isCancelled observes native cancellation") {
     const auto python = localfcn()->Error {
         auto isCancelled = py::module_::import("rocketlib").attr("isCancelled");

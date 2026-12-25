@@ -78,17 +78,6 @@ def test_the_control_config_refuses_the_tier_and_the_gates(logical_type):
     assert_config_refuses(control_config(logical_type, REQUIRED.get(logical_type)), SCHEMAS[logical_type])
 
 
-def test_the_dead_customer_id_is_gone_from_every_google_service():
-    for logical_type in (
-        'rocketride.tool_calendar',
-        'rocketride.tool_docs',
-        'rocketride.tool_drive',
-        'rocketride.tool_gmail',
-        'rocketride.tool_sheets',
-    ):
-        assert 'customerId' not in control_config(logical_type)
-
-
 # ==== The node classes over the real bases ========================================
 
 

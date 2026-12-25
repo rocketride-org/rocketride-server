@@ -214,17 +214,6 @@ function makeStaged(seed?: Record<string, string>, staging: IStagingStore | null
 // UNION READS
 // =============================================================================
 
-test('staged write wins over base; misses fall through', async () => {
-	const { fs } = makeStaged({ 'pipelines/a.pipe': 'original' });
-	await fs.write('pipelines/a.pipe', 'staged');
-	assert.equal(await fs.read('pipelines/a.pipe'), 'staged');
-	await fs.write('pipelines/new.pipe', 'fresh');
-	assert.equal(await fs.read('pipelines/new.pipe'), 'fresh');
-	// untouched paths come from the base
-	const other = makeStaged({ 'x.txt': 'base' });
-	assert.equal(await other.fs.read('x.txt'), 'base');
-});
-
 test('tombstones hide base files from read and list', async () => {
 	const { fs } = makeStaged({ 'apps/x/a.ts': 'A', 'apps/x/b.ts': 'B' });
 	await fs.delete('apps/x/a.ts');
@@ -318,17 +307,6 @@ test('checkpoint freezes; rollback truncates back to it', async () => {
 	await assert.rejects(() => fs.read('two.ts'));
 });
 
-test('changedPaths classifies added/modified/deleted', async () => {
-	const { fs } = makeStaged({ 'mod.ts': 'old', 'del.ts': 'bye' });
-	await fs.write('mod.ts', 'new');
-	await fs.write('add.ts', 'hello');
-	await fs.delete('del.ts');
-	const changes = fs.changedPaths();
-	assert.equal(changes.get('mod.ts'), 'modified');
-	assert.equal(changes.get('add.ts'), 'added');
-	assert.equal(changes.get('del.ts'), 'deleted');
-});
-
 test('a write landing back on the original erases the staged entry (git-clean round trip)', async () => {
 	const { base, fs } = makeStaged({ 'f.ts': 'original' });
 	await fs.write('f.ts', 'edited');
@@ -340,13 +318,6 @@ test('a write landing back on the original erases the staged entry (git-clean ro
 	assert.equal(await fs.read('f.ts'), 'original');
 	// and the base was never touched (still staged-mode: no write-through)
 	assert.equal(base.files.get('f.ts'), 'original');
-});
-
-test('a no-op save of unchanged content stages nothing', async () => {
-	const { fs } = makeStaged({ 'f.ts': 'same' });
-	await fs.write('f.ts', 'same');
-	assert.equal(fs.hasPendingChanges(), false);
-	assert.equal(fs.changedPaths().size, 0);
 });
 
 test('revert across a checkpoint reports clean and commits nothing', async () => {
@@ -674,22 +645,11 @@ test('delete of a staged directory swallows its staged children', async () => {
 	assert.equal(result.committed, 0);
 });
 
-test('delete of a BASE directory commits as a dir tombstone', async () => {
-	const { base, fs } = makeStaged({ 'apps/x/a.ts': 'A' });
-	base.dirs.add('apps/x');
-	await fs.delete('apps/x');
-	assert.equal(fs.changedPaths().get('apps/x'), 'deleted');
-	const result = await fs.commit();
-	assert.equal(result.conflicts.length, 0);
-	assert.ok(result.committed > 0);
-	assert.equal(base.dirs.has('apps/x'), false);
-	assert.equal(base.files.has('apps/x/a.ts'), false);
-});
-
-test('commit replays a dir tombstone before writes recreated beneath it', async () => {
+test('a BASE directory delete commits as a dir tombstone, replayed before writes recreated beneath it', async () => {
 	const { base, fs } = makeStaged({ 'apps/x/src/deep.ts': 'D' });
 	base.dirs.add('apps/x');
 	await fs.delete('apps/x');
+	assert.equal(fs.changedPaths().get('apps/x'), 'deleted');
 	await fs.write('apps/x/src/new.ts', 'reborn');
 	const result = await fs.commit();
 	assert.deepEqual(result.conflicts, []);

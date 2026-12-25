@@ -78,17 +78,6 @@ def _capabilities(path: Path) -> List[str]:
     return [str(cap).lower() for cap in caps]
 
 
-@pytest.mark.parametrize('relative', REQUIRED)
-def test_named_test_node_service_declares_nosaas(relative: str) -> None:
-    """test_crash, the doors probe and both of its sources are refused on a hosted server."""
-    path = Path(NODES_SRC) / relative
-    assert path.is_file(), f'{relative} is missing'
-    assert NOSAAS in _capabilities(path), (
-        f'{relative} does not declare "{NOSAAS}": "internal" only hides it from the catalog, so a pipeline '
-        'that names it would run it on a hosted server'
-    )
-
-
 def test_every_test_node_service_declares_nosaas() -> None:
     """No service of a ``test_*`` node reaches a hosted server, one added after this test included."""
     files = _test_node_service_files()

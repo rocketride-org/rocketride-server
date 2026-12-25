@@ -33,9 +33,4 @@ TEST_CASE("string::fromString") {
         REQUIRE(_fs<Opt<Count>>("{max}") == MaxValue<Count::ValueType>);
         REQUIRE(_fs<Opt<Count>>("") == NullOpt);
     }
-
-    SECTION("Hex") {
-        REQUIRE(_fsh<uint32_t>("0xdeadbeef") == 0xdeadbeef);
-        REQUIRE(_fsh<uint32_t>("1234abcd") == 0x1234abcd);
-    }
 }

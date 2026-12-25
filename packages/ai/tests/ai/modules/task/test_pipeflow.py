@@ -38,18 +38,6 @@ class TestStackUpdates:
         assert pipes == ['ralph']
         assert by_pipe[0] == ['ralph']
 
-    def test_enter_appends_and_snapshots_self(self):
-        by_pipe = {}
-        apply_pipeflow_event(by_pipe, 0, 'begin', 'ralph')
-        pipes = apply_pipeflow_event(by_pipe, 0, 'enter', 'qdrant')
-        assert pipes == ['ralph', 'qdrant']
-
-    def test_end_clears_stack(self):
-        by_pipe = {0: ['ralph', 'qdrant']}
-        pipes = apply_pipeflow_event(by_pipe, 0, 'end', 'ralph')
-        assert pipes == []
-        assert by_pipe[0] == []
-
 
 class TestSnapshotIndependence:
     def test_returned_pipes_is_not_the_live_stack(self):

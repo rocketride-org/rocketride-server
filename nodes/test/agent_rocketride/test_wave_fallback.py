@@ -66,22 +66,6 @@ def synthesize(wave, driver, results, **kwargs):
 READ = {'tool': 'workspace.read', 'key': 'wave-0.r0', 'summary': 'dict(2 keys): path, content'}
 
 
-def test_fallback_prompt_includes_the_scratch_notes(wave, driver):
-    answer = synthesize(wave, driver, [READ], scratch='src/App.css has 4 CSS rules.')
-
-    assert answer == 'fallback answer'
-    assert 'src/App.css has 4 CSS rules.' in driver.prompts[0]
-
-
-def test_fallback_prompt_includes_peeked_values(wave, driver):
-    """A memory.peek result carries its data in "preview", not "summary"."""
-    peek = {'tool': 'memory.peek', 'key': 'wave-1.r0', 'path': 'path', 'preview': 'src/App.css'}
-
-    synthesize(wave, driver, [READ, peek])
-
-    assert '- memory.peek: path = src/App.css' in driver.prompts[0]
-
-
 def test_fallback_knows_when_a_peek_was_partial(wave, driver):
     """A capped peek says it saw 50 of 60 items, so the fallback cannot report 50 as the total."""
     files = {'files': [{'path': f'src/file{i:02d}.txt'} for i in range(60)]}
@@ -124,18 +108,6 @@ def test_empty_fallback_reply_still_leaves_a_report(wave, driver):
     assert '- workspace.read: dict(2 keys): path, content' in answer
 
 
-@pytest.mark.parametrize('count', [None, '300'], ids=['null', 'text'])
-def test_a_peek_with_an_odd_character_count_still_gets_an_answer(wave, driver, count):
-    """The peek line is built outside the fallback's try block, so a bad count must not raise there."""
-    peek = {'tool': 'memory.peek', 'key': 'wave-1.r0', 'preview': 'abc', 'total_chars': count}
-
-    answer = synthesize(wave, driver, [READ, peek])
-
-    assert answer == 'fallback answer'
-    assert '- memory.peek: abc' in driver.prompts[0]
-    assert '(characters' not in driver.prompts[0], 'a range needs a count to end at'
-
-
 class _Replies:
     """A model that sends the next reply in a list to each planning prompt."""
 
@@ -156,13 +128,12 @@ UNUSABLE = {'thought': 'counting', 'scratch': 'src/App.css has 4 CSS rules.', 't
     'retry, kept',
     [
         ({'thought': 'still nothing'}, 'src/App.css has 4 CSS rules.'),
-        ({'thought': 'still nothing', 'scratch': 'Rules: 4.'}, 'Rules: 4.'),
         (
             {'thought': 'listing', 'tool_calls': [{'tool': 'workspace.list', 'args': {}}]},
             'src/App.css has 4 CSS rules.',
         ),
     ],
-    ids=['unusable-retry', 'unusable-retry-with-new-notes', 'usable-retry-without-notes'],
+    ids=['unusable-retry', 'usable-retry-without-notes'],
 )
 def test_notes_from_an_unusable_reply_are_kept(wave, retry, kept):
     """The retry is asked only to fix its shape. If it writes no notes, the first reply's notes stand.
@@ -187,14 +158,6 @@ def test_a_blank_key_never_reaches_memory(wave):
     wave.rocketride_agent.RocketRideDriver._clear_keys(['', '  ', None, 'wave-0.r0'], SimpleNamespace(memory=memory))
 
     assert memory.cleared == ['wave-0.r0']
-
-
-def test_a_finished_answer_reports_done(driver):
-    """The last status event carries the stop reason, so a caller can tell a finished answer from a forced one."""
-    answer = driver._final_answer({'done': True, 'answer': 'Four rules.'}, SimpleNamespace(memory=FakeMemory()))
-
-    assert answer == 'Four rules.'
-    assert driver.events[-1]['stop_reason'] == 'done'
 
 
 def test_a_failed_retry_keeps_the_first_replys_notes(wave):

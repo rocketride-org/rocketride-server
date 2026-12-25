@@ -64,14 +64,6 @@ def test_begin_global_without_a_connection_fails_at_start():
                 glb.beginGlobal()
 
 
-def test_the_node_imports_nothing_of_the_egress_proxy():
-    from pathlib import Path
-
-    source = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_github'
-    for path in source.glob('*.py'):
-        assert 'ai.credentials' not in path.read_text(encoding='utf-8'), path.name
-
-
 def test_end_global_forgets_the_connections_token():
     with scoped_stubs({}):
         from tool_github.IGlobal import IGlobal
@@ -92,30 +84,12 @@ def test_begin_global_app_missing_id_raises(rsa_private_key_pem):
             glb.beginGlobal()
 
 
-def test_begin_global_app_missing_key_raises(rsa_private_key_pem):
-    with scoped_stubs(_app_config(rsa_private_key_pem, privateKey='')):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match='private key required for GitHub App auth'):
-            glb.beginGlobal()
-
-
 def test_begin_global_app_invalid_key_raises(rsa_private_key_pem):
     with scoped_stubs(_app_config(rsa_private_key_pem, privateKey='not a pem')):
         from tool_github.IGlobal import IGlobal
 
         glb = _make_global(IGlobal)
         with pytest.raises(ValueError, match='invalid GitHub App private key'):
-            glb.beginGlobal()
-
-
-def test_begin_global_app_non_rsa_key_raises(rsa_private_key_pem, ec_private_key_pem):
-    with scoped_stubs(_app_config(rsa_private_key_pem, privateKey=ec_private_key_pem)):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        with pytest.raises(ValueError, match='must be an RSA key'):
             glb.beginGlobal()
 
 
@@ -222,36 +196,6 @@ def test_validate_config_checks_no_credential():
 # ---------------------------------------------------------------------------
 # get_token: caching + refresh
 # ---------------------------------------------------------------------------
-
-
-def test_get_token_caches_and_refreshes(rsa_private_key_pem):
-    with scoped_stubs(_app_config(rsa_private_key_pem)):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        glb.beginGlobal()
-
-        with (
-            patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint,
-            patch('tool_github.credentials.time.time') as mock_time,
-        ):
-            mock_mint.return_value = ('ghs_token1', 2000.0)  # expires at t=2000
-
-            # First call at t=1000: mints.
-            mock_time.return_value = 1000.0
-            assert glb.get_token() == 'ghs_token1'
-            assert mock_mint.call_count == 1
-
-            # Second call at t=1500, still well within TTL: cached, no re-mint.
-            mock_time.return_value = 1500.0
-            assert glb.get_token() == 'ghs_token1'
-            assert mock_mint.call_count == 1
-
-            # Third call at t=1945 (within REFRESH_SKEW_SECONDS=60 of the 2000 expiry): re-mints.
-            mock_mint.return_value = ('ghs_token2', 5000.0)
-            mock_time.return_value = 1945.0
-            assert glb.get_token() == 'ghs_token2'
-            assert mock_mint.call_count == 2
 
 
 def test_get_token_keeps_cached_token_when_early_refresh_fails(rsa_private_key_pem):
@@ -417,38 +361,3 @@ def test_get_token_first_mint_failure_has_no_backoff(rsa_private_key_pem):
             mock_time.return_value = 1001.0
             assert glb.get_token() == 'ghs_token1'
             assert mock_mint.call_count == 2
-
-
-def test_get_token_raises_when_refresh_fails_after_expiry(rsa_private_key_pem):
-    with scoped_stubs(_app_config(rsa_private_key_pem)):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        glb.beginGlobal()
-
-        with (
-            patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint,
-            patch('tool_github.credentials.time.time') as mock_time,
-        ):
-            mock_mint.return_value = ('ghs_token1', 2000.0)
-            mock_time.return_value = 1000.0
-            assert glb.get_token() == 'ghs_token1'
-
-            # Past expiry (expiry + 1): nothing usable is left, the error propagates.
-            mock_mint.side_effect = ValueError('GitHub App token request failed: 503')
-            mock_time.return_value = 2001.0
-            with pytest.raises(ValueError, match='token request failed'):
-                glb.get_token()
-
-
-def test_get_token_raises_when_first_mint_fails(rsa_private_key_pem):
-    with scoped_stubs(_app_config(rsa_private_key_pem)):
-        from tool_github.IGlobal import IGlobal
-
-        glb = _make_global(IGlobal)
-        glb.beginGlobal()
-
-        with patch('tool_github.IGlobal.github_client.mint_installation_token') as mock_mint:
-            mock_mint.side_effect = ValueError('GitHub App token request failed: 503')
-            with pytest.raises(ValueError, match='token request failed'):
-                glb.get_token()

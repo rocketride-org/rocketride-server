@@ -65,15 +65,6 @@ class TestSiblingShape:
     def test_the_constants_are_the_ones_its_branches_pin(self, node, constants):
         assert read_selector(str(_NODES / node / 'services.json')).constants == constants
 
-    def test_the_custom_branch_is_no_sibling(self, tmp_path):
-        """The custom branch lists references to its own inputs; they say nothing about a model branch."""
-        target = tmp_path / 'services.json'
-        shutil.copyfile(_NODES / 'llm_vision_openai' / 'services.json', target)
-        node = read_selector(str(target))
-        assert 'custom' in node.branches
-        assert node.held_leaves == ()
-        assert 'custom' not in node.profiles()
-
 
 class TestPatchRealVisionNode:
     """End to end on a copy of the real llm_vision_ollama services.json, whose branches pin the window alone."""

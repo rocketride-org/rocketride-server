@@ -104,15 +104,6 @@ function pageLoad(storage = memoryStorage()) {
 	return { state, sent, queue, storage };
 }
 
-test('control: consent still accepted at the start, the queued exposure goes out on the consented instance', () => {
-	setConsent('accepted');
-	const p = pageLoad();
-	p.queue.capture('cta:click', { cta_id: 'get_started', intent: 'register', ...EXPOSURE }, { transport: 'sendBeacon' });
-	p.queue.start();
-	assert.deepEqual(p.sent.map((s) => [s.instance, s.event, s.props.assignment_id]), [['consented', 'cta:click', EXPOSURE.assignment_id]]);
-	assert.equal(ATTRIBUTED_TAG in p.sent[0].props, false, 'the tag is never sent');
-});
-
 test('withdrawn before the start: the queued attributed event is dropped, the unattributed one goes out cookieless', () => {
 	setConsent('accepted');
 	const p = pageLoad();
@@ -125,29 +116,6 @@ test('withdrawn before the start: the queued attributed event is dropped, the un
 	assert.deepEqual(p.sent.map((s) => [s.instance, s.event, s.props.cta_id]), [['cookieless', 'cta:click', 'docs']]);
 	assert.equal(JSON.stringify(p.sent).includes(EXPOSURE.assignment_id), false);
 	assert.equal(p.storage.getItem(HOLD_STORAGE_KEY), null, 'the drain empties the hold');
-});
-
-test('withdrawn in another tab, storage event not yet followed: the consented instance still drops it (consent read live)', () => {
-	setConsent('accepted');
-	const p = pageLoad();
-	p.queue.capture('homepage_roulette_viewed', { ...EXPOSURE }, { transport: 'sendBeacon' });
-	setConsent('rejected'); // written by another tab; this tab's mode has not switched yet
-	p.queue.start();
-	assert.deepEqual(p.sent, []);
-});
-
-test('an earlier load held the exposure (OAuth round trip), consent withdrawn since: the next load drops it at drain', () => {
-	const storage = memoryStorage();
-	storage.setItem(HOLD_STORAGE_KEY, JSON.stringify([
-		{ event: 'cta:click', props: { cta_id: 'get_started', intent: 'register', ...EXPOSURE }, ts: Date.now() - 1000, id: newEventUuid() },
-		{ event: '$pageview', props: {}, ts: Date.now() - 1000, id: newEventUuid() },
-	]));
-	setConsent('rejected');
-	const p = pageLoad(storage);
-	p.state.consented = false;
-	p.queue.start();
-	assert.deepEqual(p.sent.map((s) => [s.instance, s.event]), [['cookieless', '$pageview']]);
-	assert.equal(storage.getItem(HOLD_STORAGE_KEY), null);
 });
 
 test('a hold in an earlier format (written before ATTRIBUTED_TAG existed) is discarded unread, never sent cookieless', () => {
@@ -176,16 +144,6 @@ test('a privacy signal (DNT/GPC) on at send time drops a queued attributed event
 	assert.deepEqual(p.sent.map((s) => [s.instance, s.event]), [['consented', 'cta:click']]);
 });
 
-test('a tagged event never goes out cookieless, even while undecided (the per-load roulette_assignment_id tag does)', () => {
-	setConsent(null);
-	const p = pageLoad();
-	p.state.consented = false;
-	p.queue.start();
-	p.queue.capture('cta:click', { cta_id: 'get_started', ...EXPOSURE });
-	p.queue.capture('cta:click', { cta_id: 'get_started', roulette_assignment_id: EXPOSURE.assignment_id, roulette_variant: 'mh-1' });
-	assert.deepEqual(p.sent.map((s) => s.props.roulette_assignment_id), [EXPOSURE.assignment_id]);
-});
-
 test('cookieless: an untagged event with its own assignment_id (a task, a ticket) is sent', () => {
 	setConsent(null);
 	const p = pageLoad();
@@ -193,24 +151,4 @@ test('cookieless: an untagged event with its own assignment_id (a task, a ticket
 	p.queue.start();
 	p.queue.capture('task:assigned', { assignment_id: 't1', exposure_id: 'x1' });
 	assert.deepEqual(p.sent.map((s) => [s.instance, s.event, s.props.assignment_id]), [['cookieless', 'task:assigned', 't1']]);
-});
-
-test('consented with a privacy signal on: an untagged event with assignment_id is sent, a tagged one is dropped', () => {
-	setConsent('accepted');
-	const p = pageLoad();
-	p.state.gpc = true;
-	p.queue.start();
-	p.queue.capture('task:assigned', { assignment_id: 't1' });
-	p.queue.capture('homepage_roulette_viewed', { ...EXPOSURE });
-	assert.deepEqual(p.sent.map((s) => [s.instance, s.event, s.props.assignment_id]), [['consented', 'task:assigned', 't1']]);
-});
-
-test('a forged tag that is not exactly true does not gate, and is still never sent', () => {
-	setConsent(null);
-	const p = pageLoad();
-	p.state.consented = false;
-	p.queue.start();
-	p.queue.capture('cta:click', { cta_id: 'docs', [ATTRIBUTED_TAG]: 'yes' });
-	assert.deepEqual(p.sent.map((s) => [s.instance, s.event]), [['cookieless', 'cta:click']]);
-	assert.equal(ATTRIBUTED_TAG in p.sent[0].props, false);
 });

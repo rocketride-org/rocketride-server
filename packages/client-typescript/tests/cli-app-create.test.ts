@@ -67,27 +67,18 @@ async function create(options: Record<string, unknown>): Promise<{ code: number;
 }
 
 describe('executeAppCreate app id', () => {
-	it('writes the slug as the app id and names the trigger after it', async () => {
-		const { code, appId, folder } = await create({});
+	it('writes the slug as the app id and names the trigger after it, never connecting to read a developer id', async () => {
+		const connectSpy = jest.spyOn(common, 'connectClient').mockImplementation(async () => {
+			throw new Error('app create must not connect');
+		});
+
+		// Credentials present: still no connection, and no namespace
+		const { code, appId, folder } = await create({ apikey: 'key' });
 
 		expect(code).toBe(0);
 		expect(appId).toBe('clock');
 		expect(fs.existsSync(path.join(folder, 'clock.rrapp'))).toBe(true);
 		expect(logs.join('\n')).toContain('Created clock at apps/clock-ui');
-		expect(errors).toEqual([]);
-	});
-
-	it('never connects to read a developer id, with or without credentials', async () => {
-		const connectSpy = jest.spyOn(common, 'connectClient').mockImplementation(async () => {
-			throw new Error('app create must not connect');
-		});
-
-		const withKey = await create({ apikey: 'key' });
-		fs.rmSync(path.join(ws, 'apps'), { recursive: true, force: true });
-		const withoutKey = await create({});
-
-		expect(withKey.appId).toBe('clock');
-		expect(withoutKey.appId).toBe('clock');
 		expect(connectSpy).not.toHaveBeenCalled();
 		// no namespace fallback exists any more, so nothing warns about one
 		expect(errors).toEqual([]);

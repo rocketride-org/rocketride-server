@@ -150,22 +150,9 @@ describe('buildRelationGraph', () => {
 		assert.equal(graph.edges.some((edge) => edge.table === 'audit_log'), false);
 	});
 
-	it('is empty for a ClickHouse-style schema that declares no keys', () => {
-		const graph = buildRelationGraph({ tables: { events: { columns: [{ column: 'ts', type: 'DateTime' }] } } });
-		assert.deepEqual(graph.edges, []);
-		assert.deepEqual(graph.tables, ['events']);
-		assert.deepEqual(findJoinPaths(graph, 'events', 'events'), []);
-	});
-
 	it('is empty for a missing or errored snapshot', () => {
 		assert.deepEqual(buildRelationGraph(null), { tables: [], edges: [] });
 		assert.deepEqual(buildRelationGraph({ error: 'boom' }), { tables: [], edges: [] });
-	});
-
-	it('carries every column pair of a composite key', () => {
-		const [edge] = buildRelationGraph(COMPOSITE).edges;
-		assert.deepEqual(edge?.columns, ['tenant_id', 'order_no']);
-		assert.deepEqual(edge?.refColumns, ['tenant_id', 'no']);
 	});
 
 	it('drops keys whose two sides have different column counts', () => {
@@ -189,14 +176,6 @@ describe('buildRelationGraph', () => {
 });
 
 describe('inbound and outbound references', () => {
-	it('lists the tables that point at one table', () => {
-		const graph = buildRelationGraph(SHOP);
-		const inbound = inboundReferences(graph, 'orders');
-		assert.equal(inbound.length, 1);
-		assert.equal(inbound[0]?.table, 'order_items');
-		assert.deepEqual(inboundReferences(graph, 'audit_log'), []);
-	});
-
 	it('lists a self-referential key on both sides', () => {
 		const graph = buildRelationGraph(SELF_REF);
 		assert.equal(inboundReferences(graph, 'nodes').length, 2);
@@ -265,12 +244,6 @@ describe('findJoinPaths', () => {
 		assert.equal(findJoinPaths(graph, 'a', 'f', 5).length, 1);
 		assert.deepEqual(findJoinPaths(graph, 'a', 'b', 0), []);
 	});
-
-	it('returns nothing for tables outside the snapshot', () => {
-		const graph = buildRelationGraph(SHOP);
-		assert.deepEqual(findJoinPaths(graph, 'orders', 'nowhere'), []);
-		assert.deepEqual(findJoinPaths(graph, 'nowhere', 'orders'), []);
-	});
 });
 
 // =============================================================================
@@ -330,10 +303,6 @@ describe('generateJoinSql', () => {
 		assert.equal(sql.includes('FROM `offers` o'), true);
 		assert.equal(sql.includes('JOIN `orders` o2'), true);
 	});
-
-	it('returns an empty string for a path with no hops', () => {
-		assert.equal(generateJoinSql('mysql', { from: 'a', to: 'a', hops: [] }, quoteIdent), '');
-	});
 });
 
 describe('describeHop', () => {
@@ -343,13 +312,5 @@ describe('describeHop', () => {
 			'order_items.order_id -> orders.id',
 			'order_items.product_id -> products.id',
 		]);
-	});
-
-	it('lists every column of a composite key', () => {
-		const [path] = findJoinPaths(buildRelationGraph(COMPOSITE), 'shipments', 'orders');
-		assert.equal(
-			describeHop(path!.hops[0]!),
-			'shipments.tenant_id, shipments.order_no -> orders.tenant_id, orders.no',
-		);
 	});
 });

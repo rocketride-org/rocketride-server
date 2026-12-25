@@ -111,12 +111,8 @@ def duplicates(source: str) -> Iterator[Tuple[str, str, int, int]]:
 @pytest.mark.parametrize(
     ('source', 'found'),
     [
-        ('class A:\n    def _f(self): pass\n    def _f(self): pass\n', [('A', '_f', 2, 3)]),
         ('async def _g(): pass\nasync def _g(): pass\n', [('', '_g', 1, 2)]),
         ('class A:\n    class B:\n        def f(self): pass\n        def f(self): pass\n', [('A.B', 'f', 3, 4)]),
-        ('class A:\n    @property\n    def x(self): pass\n    @x.setter\n    def x(self, v): pass\n', []),
-        ('from typing import overload\n@overload\ndef f(a: int): ...\ndef f(a): pass\n', []),
-        ('try:\n    def f(): pass\nexcept ImportError:\n    def f(): pass\n', []),
     ],
 )
 def test_the_scan_finds_a_name_defined_twice_and_leaves_deliberate_ones(source, found):

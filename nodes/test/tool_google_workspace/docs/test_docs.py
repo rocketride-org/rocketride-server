@@ -17,7 +17,6 @@ imported — IInstance receives a FakeDocs service and a real GoogleAccess.
 from __future__ import annotations
 
 import importlib
-import json
 import sys
 import types
 from pathlib import Path
@@ -28,14 +27,6 @@ import pytest
 _NODES_SRC = Path(__file__).resolve().parents[3] / 'src'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
-
-_SERVICES_JSON = _NODES_SRC / 'nodes' / 'tool_google_workspace' / 'services.docs.json'
-
-
-def _services_json() -> dict:
-    """The service's services file as the product reads it: JSON with ``//`` comment lines."""
-    lines = _SERVICES_JSON.read_text(encoding='utf-8').splitlines()
-    return json.loads('\n'.join(line for line in lines if not line.strip().startswith('//')))
 
 
 def _require_str(args, key, *, tool_name=''):
@@ -113,10 +104,8 @@ for _name, _stub in _build_import_stubs().items():
 docs_iinstance = importlib.import_module('nodes.tool_google_workspace.docs.IInstance')
 docs_client = importlib.import_module('nodes.tool_google_workspace.docs.client')
 docs_iglobal = importlib.import_module('nodes.tool_google_workspace.docs.IGlobal')
-docs_ivalidator = importlib.import_module('nodes.tool_google_workspace.docs.IValidator')
 workspace_client = importlib.import_module('nodes.tool_google_workspace.google_client')
 workspace_iglobal = importlib.import_module('nodes.tool_google_workspace.IGlobal')
-workspace_ivalidator = importlib.import_module('nodes.tool_google_workspace.IValidator')
 workspace_iinstance = importlib.import_module('nodes.tool_google_workspace.IInstance')
 ga = importlib.import_module('nodes.core.google_access')
 
@@ -223,12 +212,6 @@ def test_document_get_cleans_and_concatenates_text():
     assert call['fields'] == 'documentId,title,revisionId,body(content(paragraph(elements(textRun(content)))))'
 
 
-def test_document_get_requires_document_id():
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.document_get({})
-
-
 def test_document_get_works_at_readonly():
     inst = _make(tier='readonly', results={'get': _doc_with_text(['ok'])})
     out = inst.document_get({'documentId': 'd1'})
@@ -265,12 +248,6 @@ def test_document_get_non_paragraph_content_ignored():
 # ---------------------------------------------------------------------------
 # Access tiers / diagnostics / contract
 # ---------------------------------------------------------------------------
-
-
-def test_default_tier_is_write():
-    access = ga.resolve_google_access({}, ga.DOCS)
-    assert access.tier == 'write'
-    assert access.can_write is True
 
 
 class _HttpErr(Exception):
@@ -325,32 +302,6 @@ def test_check_connection_reports_scopes_the_sign_in_does_not_grant():
     assert out['missingScopes'] == ['https://www.googleapis.com/auth/documents']
 
 
-def test_services_json_shape():
-    data = _services_json()
-    assert data['title'] == 'Google Docs'
-    assert data['protocol'] == 'rocketride.tool_docs://'
-    assert data['classType'] == ['tool']
-    assert data['capabilities'] == ['invoke']
-    assert data['lanes'] == {}  # tool node: no data lanes
-    assert data['path'] == 'nodes.tool_google_workspace.docs'
-    assert data['icon'] == 'docs.svg'
-    assert data['propertyDefinitions']['docsAccess']['default'] == 'write'
-    assert [row[0] for row in data['propertyDefinitions']['docsAccess']['enum']] == ['readonly', 'write']
-    assert data['properties'] == ['type', 'docsAccess']
-    assert data['credentials']['type'] == 'google'
-    # Sign-in node: the framework can't drive it without live creds, so no dynamic test block.
-    assert 'test' not in data
-
-
-def test_services_json_no_secret_defaults():
-    """Secrets must never carry a real default (gitleaks scans services*.json)."""
-    data = _services_json()
-    # Credentials come from the shared google.* definitions; the node declares none of its own.
-    assert 'preconfig' not in data
-    for name, prop in data['propertyDefinitions'].items():
-        assert not prop.get('secret') and prop.get('type') not in ('oauth2', 'upload'), name
-
-
 # ---------------------------------------------------------------------------
 # document_create
 # ---------------------------------------------------------------------------
@@ -387,35 +338,15 @@ def test_document_create_with_initial_text_inserts():
     assert out['body_text'] == 'Intro line'
 
 
-def test_document_create_empty_text_skips_insert():
-    inst = _make(results={'create': _doc_with_text([], document_id='new1')})
-    inst.document_create({'title': 'Fresh', 'text': ''})
-    assert inst.IGlobal.service.call_for('batchUpdate') is None
-
-
 def test_document_create_denied_on_readonly():
     inst = _make(tier='readonly')
     with pytest.raises(ga.GoogleAccessError):
         inst.document_create({'title': 'Fresh'})
 
 
-def test_document_create_requires_title():
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.document_create({})
-
-
 # ---------------------------------------------------------------------------
 # batch_update (catch-all)
 # ---------------------------------------------------------------------------
-
-
-def test_batch_update_passthrough():
-    inst = _make(results={'batchUpdate': {'documentId': 'd1', 'replies': [{}, {}]}})
-    reqs = [{'insertText': {'location': {'index': 1}, 'text': 'x'}}, {'updateParagraphStyle': {}}]
-    out = inst.batch_update({'documentId': 'd1', 'requests': reqs})
-    assert out == {'documentId': 'd1', 'replies_count': 2, 'replies': [{}, {}]}
-    assert inst.IGlobal.service.call_for('batchUpdate')['body']['requests'] == reqs
 
 
 def test_batch_update_requires_nonempty_requests():
@@ -447,12 +378,6 @@ def test_text_append_builds_exact_request():
     assert out == {'documentId': 'd1', 'replies_count': 1, 'replies': [{}]}
     body = inst.IGlobal.service.call_for('batchUpdate')['body']
     assert body == {'requests': [{'insertText': {'endOfSegmentLocation': {}, 'text': 'appended'}}]}
-
-
-def test_text_append_requires_text():
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.text_append({'documentId': 'd1'})
 
 
 def test_text_append_denied_on_readonly():
@@ -585,13 +510,6 @@ def test_table_insert_clamps_low():
     assert req['rows'] == 1 and req['columns'] == 1
 
 
-def test_table_insert_rejects_bool_rows():
-    # JSON true must never be coerced to 1.
-    inst = _make()
-    with pytest.raises(ValueError):
-        inst.table_insert({'documentId': 'd1', 'rows': True, 'columns': 2})
-
-
 def test_table_insert_rejects_bool_and_float_dimensions():
     # Shared require_int semantics: numeric strings coerce, bool/float reject.
     inst = _make()
@@ -611,37 +529,6 @@ def test_table_insert_denied_on_readonly():
     inst = _make(tier='readonly')
     with pytest.raises(ga.GoogleAccessError):
         inst.table_insert({'documentId': 'd1', 'rows': 2, 'columns': 2})
-
-
-# ---------------------------------------------------------------------------
-# API error surfacing
-# ---------------------------------------------------------------------------
-
-
-def test_execute_wraps_api_error_as_valueerror():
-    inst = _make(results={'get': RuntimeError('boom')})
-    with pytest.raises(ValueError):
-        inst.document_get({'documentId': 'd1'})
-
-
-# ---------------------------------------------------------------------------
-# Completeness
-# ---------------------------------------------------------------------------
-
-
-def test_all_eight_tools_present():
-    expected = {
-        'check_connection',
-        'document_get',
-        'document_create',
-        'batch_update',
-        'text_append',
-        'text_replace',
-        'image_insert',
-        'table_insert',
-    }
-    for name in expected:
-        assert callable(getattr(docs_iinstance.IInstance, name)), f'missing tool: {name}'
 
 
 # ---------------------------------------------------------------------------

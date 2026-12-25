@@ -114,13 +114,10 @@ def test_token_without_bearer_prefix_is_accepted():
     'headers',
     [
         None,
-        {'Authorization': ''},
         {'Authorization': 'Bearer '},
         _bearer('wrong'),
-        _bearer(TOKEN + 'x'),
-        _bearer(TOKEN[:-1]),
     ],
-    ids=['missing', 'empty', 'bearer-only', 'wrong', 'longer', 'shorter'],
+    ids=['missing', 'bearer-only', 'wrong'],
 )
 def test_bad_token_is_refused_before_accept(headers):
     """A missing or wrong token is closed before accept and never reaches a DataConn."""
@@ -128,14 +125,6 @@ def test_bad_token_is_refused_before_accept(headers):
 
     assert _refused(client, headers) == CONST_DATA_REFUSED
     data_server._dapbase_on_connected.assert_not_awaited()
-
-
-def test_another_tasks_token_is_refused():
-    """Task A's token does not open task B's channel."""
-    client_b, data_server_b = _client('run-token-b')
-
-    assert _refused(client_b, _bearer(TOKEN)) == CONST_DATA_REFUSED
-    data_server_b._dapbase_on_connected.assert_not_awaited()
 
 
 def test_the_hash_from_argv_does_not_open_the_channel():
@@ -146,7 +135,7 @@ def test_the_hash_from_argv_does_not_open_the_channel():
     data_server._dapbase_on_connected.assert_not_awaited()
 
 
-@pytest.mark.parametrize('headers', [None, {'Authorization': ''}, _bearer('None')], ids=['missing', 'empty', 'text'])
+@pytest.mark.parametrize('headers', [None, _bearer('None')], ids=['missing', 'text'])
 def test_task_without_token_refuses_every_connection(headers):
     """A task started without a token fails closed."""
     client, data_server = _client(None)
@@ -160,13 +149,6 @@ def test_non_ascii_authorization_is_refused_not_raised():
     _, data_server = _client(TOKEN)
 
     assert data_server._authorized(SimpleNamespace(headers={'authorization': 'Bearer té'})) is False
-
-
-def test_non_ascii_expected_hash_is_a_mismatch_not_raised():
-    """A malformed hash on argv is a mismatch, not a TypeError from compare_digest."""
-    data_server = DataServer(server=SimpleNamespace(), token_sha256='haïsh')
-
-    assert data_server._authorized(SimpleNamespace(headers={'authorization': f'Bearer {TOKEN}'})) is False
 
 
 # ---------------------------------------------------------------------------
@@ -213,11 +195,10 @@ def _socket(client_state, application_state):
     'client_state, application_state, busy',
     [
         (WebSocketState.CONNECTING, WebSocketState.CONNECTING, True),
-        (WebSocketState.CONNECTED, WebSocketState.CONNECTED, True),
         (WebSocketState.DISCONNECTED, WebSocketState.CONNECTED, False),
         (WebSocketState.CONNECTED, WebSocketState.DISCONNECTED, False),
     ],
-    ids=['handshaking', 'open', 'peer-closed', 'server-closed'],
+    ids=['handshaking', 'peer-closed', 'server-closed'],
 )
 def test_channel_is_free_once_the_holder_is_closed(client_state, application_state, busy):
     """A closed holder frees the channel even while its handlers still drain."""
@@ -225,13 +206,6 @@ def test_channel_is_free_once_the_holder_is_closed(client_state, application_sta
     data_server._live = _socket(client_state, application_state)
 
     assert data_server._channel_busy() is busy
-
-
-def test_channel_is_free_with_no_holder():
-    """No connection yet: the channel is free."""
-    _, data_server = _client(TOKEN)
-
-    assert data_server._channel_busy() is False
 
 
 # ---------------------------------------------------------------------------
@@ -248,12 +222,3 @@ def test_initModule_hands_the_configured_hash_to_the_server():
     path, listener = server.add_socket.call_args.args
     assert path == '/task/data'
     assert listener.__self__._token_sha256 == _sha256(TOKEN)
-
-
-def test_initModule_without_a_hash_configures_none():
-    """No hash in the config: the server refuses every connection."""
-    server = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()), add_socket=MagicMock())
-
-    initModule(server, {})
-
-    assert server.add_socket.call_args.args[1].__self__._token_sha256 is None

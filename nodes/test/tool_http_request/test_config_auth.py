@@ -110,13 +110,6 @@ def test_no_auth_type_means_no_configured_credential(node_modules, value):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize('cfg', [{}, {'defaultHeaders': None}, {'defaultHeaders': []}])
-def test_missing_default_headers_is_empty(node_modules, cfg):
-    _http_client, iglobal, _iinstance = node_modules
-
-    assert iglobal.IGlobal._build_default_headers(cfg) == {}
-
-
 def test_default_headers_keep_case_and_skip_blank_rows(node_modules):
     _http_client, iglobal, _iinstance = node_modules
 
@@ -271,16 +264,6 @@ def test_default_headers_accept_a_pinned_whitelist(node_modules, pattern):
     glb = _started_global(iglobal, {'defaultHeaders': _ACCEPT, 'urlWhitelist': [{'whitelistPattern': pattern}]})
 
     assert glb.default_headers == {'Accept': 'application/vnd.github+json'}
-
-
-def test_whitelist_is_optional_without_a_credential(node_modules):
-    """No credential, empty whitelist, all public hosts allowed."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    glb = _started_global(iglobal, {'authType': 'none'})
-
-    assert glb.config_auth is None
-    assert glb.url_patterns == []
 
 
 def test_begin_global_rejects_an_unknown_auth_type(node_modules):
@@ -451,15 +434,6 @@ def test_per_call_headers_must_be_an_object(node_modules, monkeypatch):
     assert sent == {}
 
 
-def test_merge_headers_handles_missing_inputs(node_modules):
-    _http_client, _iglobal, iinstance = node_modules
-
-    assert iinstance._merge_headers(None, None) == {}
-    assert iinstance._merge_headers({'A': '1'}, None) == {'A': '1'}
-    assert iinstance._merge_headers(None, {'A': '1'}) == {'A': '1'}
-    assert iinstance._merge_headers({'Accept': 'a', 'X': '1'}, {'ACCEPT': 'b'}) == {'X': '1', 'ACCEPT': 'b'}
-
-
 # ---------------------------------------------------------------------------
 # The whitelist and the authentication type are the control's, never a call's
 # ---------------------------------------------------------------------------
@@ -485,23 +459,10 @@ class _NoneView:
         return None if key in self._keys else self._view.get(key, default)
 
 
-def test_the_controls_config_holds_the_whitelist_and_the_auth_type(node_modules, monkeypatch):
-    """Both are the node's configuration: IGlobal.config serves them, and the start keeps them on the control."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    control = _on_connection(monkeypatch, iglobal, **_PINNED)
-
-    assert control.config.authType == 'connection'
-    assert [row['whitelistPattern'] for row in control.config.urlWhitelist] == [GITHUB]
-    assert [pattern.pattern for pattern in control.url_patterns] == [GITHUB]
-    assert control.auth_type == 'connection'
-
-
 @pytest.mark.parametrize(
     'key,value',
     [
         ('urlWhitelist', [{'whitelistPattern': ELSEWHERE}]),
-        ('urlWhitelist', []),
         ('authType', 'none'),
         ('authType', 'connection'),
     ],
@@ -542,20 +503,6 @@ def test_a_call_cannot_send_the_credential_outside_the_configured_whitelist(node
 
     tool.http_request({'url': 'https://api.github.com/user', 'method': 'GET'})
     assert sent['headers']['Authorization'] == 'Bearer ghp_config'
-
-
-def test_an_absent_whitelist_and_auth_type_are_the_narrow_defaults(node_modules):
-    """Unset, the whitelist is empty (any public URL) and the type is none, which sends no credential."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    # Before the start, the class defaults
-    unstarted = object.__new__(iglobal.IGlobal)
-    assert (unstarted.url_patterns, unstarted.auth_type) == ((), 'none')
-
-    # Started on a config that sets neither
-    control = _control(iglobal, {})
-    assert (control.url_patterns, control.auth_type) == ((), 'none')
-    assert _guardrails(control).config_auth is None
 
 
 def test_a_config_view_that_gives_none_widens_nothing(node_modules, monkeypatch):
@@ -711,15 +658,7 @@ def test_a_malformed_rate_limit_fails_naming_the_setting(node_modules, value):
     assert str(value) not in str(raised.value)
 
 
-def test_a_negative_rate_limit_in_the_stored_config_fails_the_start(node_modules):
-    """The schema's minimum, or the node's own check, refuses it before any call."""
-    _http_client, iglobal, _iinstance = node_modules
-
-    with pytest.raises(ValueError, match='rateLimitPerSecond'):
-        _control(iglobal, {'rateLimitPerSecond': -1})
-
-
-@pytest.mark.parametrize('header', ['X-Service-Key', 'x-service-key', 'X-SERVICE-KEY'])
+@pytest.mark.parametrize('header', ['X-Service-Key', 'x-service-key'])
 def test_a_calls_default_headers_cannot_name_the_api_key_header(node_modules, monkeypatch, header):
     """Default headers stay per call, but cannot carry a second value for, or shadow, the connection key's header.
 

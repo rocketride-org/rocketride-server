@@ -339,6 +339,25 @@ async def test_a_node_that_crashes_stops_its_task_unexpectedly(server, text, win
 
 
 @pytest.mark.asyncio
+async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
+    """A log file that cannot be opened ends the engine before its monitor starts: the start fails, but no crash."""
+    client = await _connect(server['uri'], None)
+    try:
+        # A folder the engine's own folder lacks; no space, which the server would split on
+        with pytest.raises(RuntimeError) as stopped:
+            await client.use(pipeline=_pipeline(server['provider']), args=['--isolated', '--log.file=missing/task.log'])
+        assert str(stopped.value) == 'Stopped', server['log'].read_text(errors='replace')
+    finally:
+        await client.disconnect()
+
+
+#: The tests below end no run with a crash: on the --dumps server their "no dump" checks can fail, on the other
+#: server they cannot, so they run on the --dumps server only
+_DUMPS_SERVER = pytest.mark.parametrize('server', [True], ids=['dumps'], indirect=True)
+
+
+@pytest.mark.asyncio
+@_DUMPS_SERVER
 async def test_a_crash_past_the_handlers_stops_its_task_unexpectedly(server):
     """The engine reports nothing; only the exit code tells the server."""
     text, crash = (
@@ -351,20 +370,6 @@ async def test_a_crash_past_the_handlers_stops_its_task_unexpectedly(server):
     assert _crash_lines(lines) == [f'Unexpected termination: {crash}']
     assert _dump_lines(lines) == []
     assert _dumps_of(lines) == []
-
-
-@pytest.mark.asyncio
-async def test_a_fatal_error_before_the_monitor_stops_its_task(server):
-    """A log file that cannot be opened ends the engine before its monitor starts: the start fails, but no crash."""
-    client = await _connect(server['uri'], None)
-    try:
-        # A folder the engine's own folder lacks; no space, which the server would split on. Isolated, so the
-        # run's own arguments reach its engine
-        with pytest.raises(RuntimeError) as stopped:
-            await client.use(pipeline=_pipeline(server['provider']), args=['--isolated', '--log.file=missing/task.log'])
-        assert str(stopped.value) == 'Stopped', server['log'].read_text(errors='replace')
-    finally:
-        await client.disconnect()
 
 
 @pytest.mark.asyncio
@@ -395,6 +400,7 @@ async def test_log_file_keeps_monitor_protocol_on_stdout(server, tmp_path):
 
 
 @pytest.mark.asyncio
+@_DUMPS_SERVER
 async def test_a_node_that_exits_stops_its_task(server):
     """exit(-1) is no crash, although on Windows its code 0xffffffff looks like an exception's."""
     token, status, lines = await _run(server, 'exit')
@@ -404,6 +410,7 @@ async def test_a_node_that_exits_stops_its_task(server):
 
 
 @pytest.mark.asyncio
+@_DUMPS_SERVER
 @pytest.mark.parametrize('restart', [False, True], ids=['first-run', 'after-restart'])
 async def test_a_stop_by_the_server_is_no_error(server, restart):
     """A stop the server asked for keeps exit code 0 whatever the engine reports.
@@ -422,6 +429,7 @@ async def test_a_stop_by_the_server_is_no_error(server, restart):
 
 
 @pytest.mark.asyncio
+@_DUMPS_SERVER
 async def test_a_cancel_from_outside_the_server_stops_its_task(server):
     """A SIGTERM the server did not send.
 

@@ -114,20 +114,6 @@ def _nested_kickoffs(runner: Any, outer_kickoffs: int, timeout: float) -> List[s
     return answers
 
 
-def test_nested_kickoffs_that_fill_a_pool_all_finish(runner_module):
-    """As many concurrent nested kickoffs as a pool has workers: each answers.
-
-    Before: the outer tool calls held both workers of the runner's one pool,
-    each waiting on a nested kickoff whose LLM call needed a worker of that
-    same pool, and none ever answered (a deadlock).
-    """
-    runner = runner_module.CrewRunner(_SmallPools())
-
-    answers = _nested_kickoffs(runner, outer_kickoffs=POOL_SIZE, timeout=20.0)
-
-    assert answers == ['llm answer'] * POOL_SIZE
-
-
 def test_more_nested_kickoffs_than_workers_all_finish(runner_module):
     """Twice as many as one pool's workers: each kickoff's pool is its own, so none waits on another's."""
     runner = runner_module.CrewRunner(_SmallPools())

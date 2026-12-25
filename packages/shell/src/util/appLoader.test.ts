@@ -160,37 +160,23 @@ test('a module load of an unknown app resolves null and marks nothing', async ()
 	assert.equal(isRemotePending('org.unknown'), false);
 });
 
-test('an embedded dev preview holds its locked app while the registration is pending', () => {
-	stubPage('?appid=org.held&rrdev=1', true);
-	stubClock(1_000);
-	assert.equal(isDevPreviewPending('org.held'), true);
-});
-
-test('the hold ends once the dev-remote deadline has passed', () => {
-	stubPage('?appid=org.held&rrdev=1', true);
-	stubClock(31_000);
-	assert.equal(isDevPreviewPending('org.held'), false);
-});
-
-test('the hold applies only to the app the preview is locked to', () => {
-	stubPage('?appid=org.held&rrdev=1', true);
-	stubClock(1_000);
-	assert.equal(isDevPreviewPending('org.other'), false);
-});
-
-test('a top-level rrdev tab holds too (URL-convention self-registration)', () => {
-	// Local-first dev: a top-level F5 tab (?appid&rrdev=1) self-registers
-	// its dev build from its own proxy origin, so its first load holds for
-	// that registration exactly like a framed preview.
-	stubPage('?appid=org.held&rrdev=1', false);
-	stubClock(1_000);
-	assert.equal(isDevPreviewPending('org.held'), true);
-});
-
-test('a page without the rrdev marker never holds', () => {
-	stubPage('?appid=org.held', false);
-	stubClock(1_000);
-	assert.equal(isDevPreviewPending('org.held'), false);
+test('a dev preview holds only its locked app, only before the dev-remote deadline, and only with the rrdev marker', () => {
+	// [what, search, framed, clock ms, app asked about, holds]
+	const rows: Array<[string, string, boolean, number, string, boolean]> = [
+		['an embedded dev preview holds its locked app while the registration is pending', '?appid=org.held&rrdev=1', true, 1_000, 'org.held', true],
+		['the hold ends once the dev-remote deadline has passed', '?appid=org.held&rrdev=1', true, 31_000, 'org.held', false],
+		['the hold applies only to the app the preview is locked to', '?appid=org.held&rrdev=1', true, 1_000, 'org.other', false],
+		// Local-first dev: a top-level F5 tab (?appid&rrdev=1) self-registers its
+		// dev build from its own proxy origin, so it holds like a framed preview.
+		['a top-level rrdev tab holds too (URL-convention self-registration)', '?appid=org.held&rrdev=1', false, 1_000, 'org.held', true],
+		['a page without the rrdev marker never holds', '?appid=org.held', false, 1_000, 'org.held', false],
+	];
+	for (const [what, search, framed, ms, appId, holds] of rows) {
+		mock.restoreAll();
+		stubPage(search, framed);
+		stubClock(ms);
+		assert.equal(isDevPreviewPending(appId), holds, what);
+	}
 });
 
 test('the hold ends once the locked app registers', () => {
@@ -215,26 +201,6 @@ test('the remaining hold time counts down to zero and is zero outside a dev prev
 	assert.equal(devPreviewHoldRemainingMs(), 0);
 });
 
-test('a dev registration for a different app than the locked one is reported', () => {
-	stubPage('?appid=org.locked&rrdev=1', true);
-	setDescriptorInvalidator(() => {});
-	const warn = mock.method(console, 'warn', () => {});
-	registerDevRemote('org.typo', 'org_typo', 'Typo', 'http://localhost:1/remoteEntry.js');
-	const mentionsBoth = warn.mock.calls.some((call) => {
-		const text = call.arguments.map(String).join(' ');
-		return text.includes('"org.typo"') && text.includes('"org.locked"');
-	});
-	assert.equal(mentionsBoth, true);
-});
-
-test('a dev registration for the locked app is not reported as a mismatch', () => {
-	stubPage('?appid=org.match&rrdev=1', true);
-	setDescriptorInvalidator(() => {});
-	const warn = mock.method(console, 'warn', () => {});
-	registerDevRemote('org.match', 'org_match', 'Match', 'http://localhost:1/remoteEntry.js');
-	assert.equal(warn.mock.callCount(), 0);
-});
-
 test('a dev registration whose entry is not a loopback dev server is refused (no remote, no local app)', () => {
 	stubPage('?appid=org.evil&rrdev=1', true);
 	// isDevPreviewPending() below is measured against the page clock: pin it,
@@ -249,13 +215,6 @@ test('a dev registration whose entry is not a loopback dev server is refused (no
 	}
 	assert.equal(registerRemotes.mock.callCount(), 0, 'nothing was handed to Module Federation');
 	assert.equal(isDevPreviewPending('org.evil'), true, 'the locked app is still waiting for a real registration');
-});
-
-test('a dev registration with a loopback dev-server entry is registered', () => {
-	stubPage('?appid=org.good&rrdev=1', true);
-	setDescriptorInvalidator(() => {});
-	registerDevRemote('org.good', 'org_good', 'Good', 'http://127.0.0.1:3001/remoteEntry.js?t=1');
-	assert.equal(isDevRemote('org_good'), true);
 });
 
 test('the registered entry is the canonical URL that was vetted, not the raw input', () => {

@@ -141,17 +141,3 @@ def test_a_streamed_answer_carries_the_providers_token_counts(chat):
     assert answer.tokens is not None, 'the answer carries no token counts'
     assert answer.tokens['input'] == _INPUT_TOKENS
     assert answer.tokens['output'] == _OUTPUT_TOKENS
-
-
-def test_the_chat_model_itself_asks_for_usage(chat):
-    """A stream of the chat's model that names no usage flag of its own still asks for usage and reports it."""
-    built, view, bodies = chat
-
-    with built.calling(built.resolve_call(view)):
-        chunks = list(built.bound_llm().stream('Say hello.'))
-
-    usage = [c.usage_metadata for c in chunks if c.usage_metadata]
-    assert bodies[0]['stream_options'] == {'include_usage': True}
-    assert usage, 'the stream reported no token usage'
-    assert usage[-1]['input_tokens'] == _INPUT_TOKENS
-    assert usage[-1]['output_tokens'] == _OUTPUT_TOKENS

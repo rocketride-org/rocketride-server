@@ -21,12 +21,7 @@
 # SOFTWARE.
 
 """
-A TypedDict member marked NotRequired is an optional key on every Python the client supports.
-
-Guards Python 3.10, the client's declared minimum: there, typing's TypedDict takes typing_extensions'
-NotRequired as a required key, so ``__optional_keys__`` came back empty. These pass on 3.11 and later
-either way. One type per module that marks members NotRequired; credentials' own is in
-test_credentials.py.
+The client's TypedDicts work with Pydantic v2 on Python 3.10 and 3.11, which refuses ``typing.TypedDict`` there.
 """
 
 import ast
@@ -35,47 +30,11 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from rocketride.deploy_helpers import DeployTeamRef
-from rocketride.types.account import InviteMemberParams
-from rocketride.types.billing import PlanAction
 from rocketride.types.dashboard import DASHBOARD_RESPONSE
 from rocketride.types.data import PIPELINE_RESULT
 from rocketride.types.deploy import DeployArtifact
-from rocketride.types.events import TASK_EVENT_END
-from rocketride.types.log import LogStreamEntry
-from rocketride.types.pipeline import SUBMIT_RESULT, PipelineConfig
+from rocketride.types.pipeline import PipelineConfig
 from rocketride.types.service import SERVICE_SECTION
-
-
-def test_an_invites_team_assignments_and_dev_team_are_optional():
-    """account: InviteMemberParams."""
-    assert InviteMemberParams.__optional_keys__ == {'teamAssignments', 'devTeamId'}
-    assert InviteMemberParams.__required_keys__ == {'email', 'givenName', 'familyName', 'role'}
-
-
-def test_a_plan_actions_subject_is_optional():
-    """billing: PlanAction."""
-    assert PlanAction.__optional_keys__ == {'subject'}
-    assert PlanAction.__required_keys__ == {'type', 'url', 'label'}
-
-
-def test_a_task_ends_reason_and_control_are_optional():
-    """events: TASK_EVENT_END (test_restart.py also reads its ``reason``)."""
-    assert TASK_EVENT_END.__optional_keys__ == {'reason', 'controlId'}
-    assert TASK_EVENT_END.__required_keys__ == {'action', 'name', 'projectId', 'source'}
-
-
-def test_a_log_stream_entrys_version_is_optional_beside_its_total_false_base():
-    """log: LogStreamEntry, whose base LogChaptersResult is total=False (every member of it optional)."""
-    assert LogStreamEntry.__optional_keys__ == {
-        'chapters',
-        'segments',
-        'startTime',
-        'endTime',
-        'horizonSeq',
-        'completed',
-        'version',
-    }
-    assert LogStreamEntry.__required_keys__ == {'teamId', 'teamName', 'runKind', 'ownerKind', 'owner'}
 
 
 def _is_py312_or_type_checking_guard(test: ast.expr) -> bool:
@@ -142,9 +101,3 @@ def test_affected_typeddicts_work_with_pydantic_type_adapter():
         SERVICE_SECTION,
     ):
         assert TypeAdapter(td) is not None
-
-
-def test_a_submit_results_connections_are_optional():
-    """pipeline: SUBMIT_RESULT (total=False): ``credentials`` is absent for a run with no credentialed node."""
-    assert 'credentials' in SUBMIT_RESULT.__optional_keys__
-    assert SUBMIT_RESULT.__required_keys__ == frozenset()

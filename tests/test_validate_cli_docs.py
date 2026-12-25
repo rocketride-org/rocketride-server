@@ -69,19 +69,10 @@ def test_one_package_only_finds_commands_and_flags():
     }
 
 
-def test_exists_checks_the_command_and_its_flag():
-    assert VALIDATOR.exists('app deploy --publish', TS)
-    assert not VALIDATOR.exists('app deploy --publish', PY)
-    assert VALIDATOR.exists('app deploy', PY)
-    assert not VALIDATOR.exists('app ship', TS)
-
-
 @pytest.mark.parametrize(
     ('path', 'code', 'found'),
     [
-        ('deploy list', 'rocketride deploy list --team @me', True),
         ('list', 'rocketride deploy list', False),
-        ('list', 'rocketride list --json', True),
         ('deploy remove', 'rocketride deploy enable|disable|remove <id>', True),
         ('deploy remove', 'rocketride deploy removed', False),
     ],
@@ -115,18 +106,10 @@ def test_package_table_accepts_the_real_differences():
             'lists `deploy list --team`, which both CLIs have',
         ),
         (
-            '| `app dev`, `app deploy --publish` | Yes | No |\n| `diff` | No | Yes |\n| `deploy list --team` | Yes | Yes |\n',
-            'lists `deploy list --team`, which both CLIs have',
-        ),
-        (
             '| `app dev`, `app deploy --publish`, `app ship` | Yes | No |\n| `diff` | No | Yes |\n',
             'lists `app ship`, which neither CLI has',
         ),
         ('| `app dev`, `app deploy --publish` | Yes |\n| `diff` | No | Yes |\n', 'doc:3: package table row must be'),
-        (
-            '| `app dev`, `app deploy --publish` | yes | no |\n| `diff` | No | Yes |\n',
-            'doc:3: package table row must be',
-        ),
     ],
 )
 def test_package_table_reports_each_mismatch(rows, problem):

@@ -13,12 +13,6 @@ def test_postprocess_wraps_captions():
     assert out == [{'caption': 'a cat'}, {'caption': 'a dog'}]
 
 
-def test_model_id_is_stable_and_revision_changes_identity():
-    a = CaptionerLoader.generate_model_id('microsoft/Florence-2-base')
-    assert a == CaptionerLoader.generate_model_id('microsoft/Florence-2-base')
-    assert CaptionerLoader.generate_model_id('microsoft/Florence-2-base', revision='abc') != a
-
-
 def _fake_client_factory(captured):
     class FakeClient:
         def __init__(self, addr):

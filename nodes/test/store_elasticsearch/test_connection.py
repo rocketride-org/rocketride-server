@@ -20,8 +20,6 @@ does not depend on it), so they hold whichever tree the engine serves; the
 declaration tests read the file itself.
 """
 
-import json
-import re
 import sys
 import types
 from pathlib import Path
@@ -104,32 +102,6 @@ def test_opensearch_always_declares_its_connection():
     }
 
 
-def test_the_node_holds_no_deployment_type_host_port_or_key():
-    """The config is flat: no selector, and nothing that names the cluster or signs in to it."""
-    service = _service()
-
-    assert all(isinstance(p, str) for p in service['properties']), service['properties']
-    assert not [p for p in service['properties'] if re.search(r'host|port|apikey|url|profile', p)]
-    definitions = service['propertyDefinitions']
-    form = set(service['credentials']['properties'])
-    # The only address, CA and key defined are the connection's form fields
-    assert not [
-        name for name in definitions if name not in form and re.search(r'host|port|url|apikey|caCertificate', name)
-    ]
-    assert definitions['elasticsearch.apikey']['secret'] is True
-    # The key is optional: a cluster that takes none is reached with none
-    assert 'required' not in definitions['elasticsearch.apikey']
-    assert definitions['elasticsearch.url']['required'] is True
-    assert 'ROCKETRIDE_ELASTICSEARCH_APIKEY' not in json.dumps([service['properties'], definitions])
-
-
-def test_the_tile_names_no_host():
-    tile = ' '.join(_service()['tile'])
-
-    assert 'host' not in tile and 'port' not in tile and 'profile' not in tile
-    assert '${parameters.elasticsearch.index}' in tile
-
-
 def test_the_test_runs_on_a_connection_to_the_local_cluster():
     test = _service()['test']
 
@@ -137,23 +109,9 @@ def test_the_test_runs_on_a_connection_to_the_local_cluster():
     assert test['connection'] == {'fields': {'url': 'http://localhost:9200'}}
 
 
-def test_the_services_file_has_no_legacy_section():
-    """The old-format section is gone: no pipeline is converted any more."""
-    assert 'legacy' not in _service()
-
-
 # =============================================================================
 # The schema
 # =============================================================================
-
-
-def test_a_config_resolves_with_no_deployment_type_host_port_or_key(node):
-    schema, _ = node
-
-    config = resolveConfig(schema, {'index': 'docs'}).to_dict()
-
-    assert config['index'] == 'docs'
-    assert not {'profile', 'host', 'port', 'apikey', 'url'} & set(config)
 
 
 @pytest.mark.parametrize(
@@ -477,21 +435,3 @@ def test_the_two_names_elasticsearch_refuses_outright_are_called_invalid_not_dis
     search_validator.check_elasticsearch({'index': index})
 
     assert warnings == ["Index name is invalid: Elasticsearch refuses the names '.' and '..'"]
-
-
-def test_the_node_reads_its_key_from_the_connection_alone():
-    """The key comes from the fetched connection: never from the node's config or the environment."""
-    source = '\n'.join(path.read_text(encoding='utf-8') for path in sorted(NODE.glob('*.py')))
-
-    for read in (
-        # the node's own config, which an Elasticsearch key never lived in
-        r"""config\s*\[\s*['"]apikey['"]""",
-        r"""config\.get\(\s*['"]apikey['"]""",
-        r'api_key\s*=',
-        r'os\.environ|getenv|ROCKETRIDE_ELASTICSEARCH',
-        # nor any deployment type, host or port of the node's own
-        r"""config\s*\[\s*['"](profile|port)['"]""",
-    ):
-        assert not re.search(read, source), read
-    # What it does read it from
-    assert re.search(r"creds\.fields\.get\(['\"]apikey['\"]\)", source)

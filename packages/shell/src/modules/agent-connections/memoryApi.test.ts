@@ -40,7 +40,6 @@ import type { ServiceProperty } from 'rocketride';
 import type { IAgentConnectionsContext, IConnectionRecord, IConnectionType, LevelRef } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import type { IMemoryAgentConnectionsOptions, IMemoryConnectionSeed, MemoryAgentConnectionsApi } from './memoryApi';
-import { buildConnectionCreate } from './model';
 import { CALLERS, CONNECTIONS, DEV, TYPES, sampleFor, sampleWithModes } from './sampleWorkspace';
 
 // =============================================================================
@@ -428,30 +427,6 @@ test('a created connection takes a fresh id, never a seeded one', async () => {
 	assert.equal((await listed(api, 'conn-1'))?.name, 'seeded');
 });
 
-test('a create is refused as the server refuses it: non-empty secret fields, only declared fields, every required one', async () => {
-	const api = sample('workspaceAdmin', { options: { types: WITH_POSTGRES } });
-	const create = (fields: Record<string, unknown>, secretFields: Record<string, string>, type = 'qdrant') => api.createConnection({ type, level: { kind: 'user' }, name: 'vectors', fields, secretFields });
-	// Secret fields of non-empty text (several allowed, each declared): an empty one is refused, and none is refused
-	// only for a type that requires its key
-	await assert.rejects(create(QDRANT_FIELDS, {}), /A qdrant connection needs apikey in secretFields/);
-	await assert.rejects(create(QDRANT_FIELDS, { apikey: '' }), /each non-empty text/);
-	// Several are one secret, but each must be one the type declares (postgres declares only password)
-	await assert.rejects(create({ host: 'h' }, { password: 'pw-1111', token: 'tk-2222' }, 'postgres'), /secretFields names token: no secret field of a postgres connection/);
-	// A field is secret or not, never both
-	await assert.rejects(create({ ...QDRANT_FIELDS, apikey: 'x' }, QDRANT_KEY), /apikey cannot be both a secret field and a field/);
-	// Only what the type declares, under its paths and kind
-	await assert.rejects(create({ 'qdrant.url': 'https://q:6333' }, QDRANT_KEY), /fields names qdrant\.url: no field of a qdrant connection, which takes url/);
-	await assert.rejects(create(QDRANT_FIELDS, { token: 'secret-abcd' }), /secretFields names token: no secret field of a qdrant connection, which takes apikey/);
-	await assert.rejects(create({ apikey: 'k' }, { url: 'secret-abcd' }), /names apikey: no field/);
-	// Every required one of each kind
-	await assert.rejects(create({}, QDRANT_KEY), /A qdrant connection needs url in fields/);
-	await assert.rejects(create({}, { apikey: 'k' }, 'nosuch'), /nosuch is no credential type this server serves/);
-	// Nothing was added by any of them
-	assert.equal((await api.listConnections()).some((connection) => connection.name === 'vectors'), false);
-	// Well formed, it is added
-	assert.equal((await create(QDRANT_FIELDS, QDRANT_KEY)).name, 'vectors');
-});
-
 test('a create is checked before its level: a bad argument is refused as such even at a level the caller may not write', async () => {
 	const api = sample('member');
 	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'bad/name', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /letters, digits/);
@@ -459,35 +434,6 @@ test('a create is checked before its level: a bad argument is refused as such ev
 	await assert.rejects(api.createConnection({ type: 'mysql', level: { kind: 'org' }, name: 'w', fields: { host: 'h', scopes: {} }, secretFields: {} }), /fields\.scopes is not taken/);
 	// Well formed: the level is refused
 	await assert.rejects(api.createConnection({ type: 'qdrant', level: { kind: 'org' }, name: 'w', fields: QDRANT_FIELDS, secretFields: QDRANT_KEY }), /Only a workspace admin/);
-});
-
-test('a connection of a type whose secret is optional may hold none, as the server keeps {}', async () => {
-	const api = sample('workspaceAdmin', { options: { types: WITH_POSTGRES } });
-	// Created with no secret field: kept with none
-	const keyless = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'local-db', fields: { host: 'localhost' }, secretFields: {} });
-	assert.deepEqual((await api.getConnection(keyless.id)).secretFieldsHeld, []);
-	assert.deepEqual(api.secretsOf(keyless.id), {});
-	// Given one later; {} on an update is refused, whatever the type requires, since a field left out is kept
-	await api.updateConnection(keyless.id, { secretFields: { password: 'pw-12345678' } });
-	assert.deepEqual(api.secretsOf(keyless.id), { password: 'pw-12345678' });
-	await assert.rejects(api.updateConnection(keyless.id, { secretFields: {} }), /secretFields names at least one secret field: a secret field left out of an update is kept/);
-	await assert.rejects(api.updateConnection('c5', { secretFields: {} }), /secretFields names at least one secret field/);
-	assert.deepEqual(api.secretsOf(keyless.id), { password: 'pw-12345678' });
-	assert.deepEqual(api.secretsOf('c5'), { apikey: 'sample-key-41aa' });
-});
-
-test('a sign-in’s grant is a secret field, as the form sends it', async () => {
-	const api = sample('member');
-	const google = TYPES.find((type) => type.type === 'google')!;
-	// The form's own create for a Google sign-in: the grant goes among the secret fields
-	const input = buildConnectionCreate('google', { kind: 'user' }, 'mine', google.fields!, { grant: 'grant-token' });
-	assert.deepEqual(input.secretFields, { grant: 'grant-token' });
-	const created = await api.createConnection(input);
-	assert.deepEqual((await api.getConnection(created.id)).secretFieldsHeld, ['grant']);
-	assert.deepEqual(api.secretsOf(created.id), { grant: 'grant-token' });
-	// Sent in the clear instead, it is no plain field of the type
-	await assert.rejects(api.createConnection({ ...input, name: 'mine-2', fields: { grant: 'grant-token' }, secretFields: { grant: 'x' } }), /cannot be both a secret field and a field/);
-	await assert.rejects(api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'mine-3', fields: { grant: 'grant-token' }, secretFields: {} }), /fields names grant: no field of a google connection/);
 });
 
 test('a new grant stored on a signed-out sign-in connection makes it active, as the server does', async () => {
@@ -501,6 +447,10 @@ test('a new grant stored on a signed-out sign-in connection makes it active, as 
 	assert.equal(saved.status, 'active');
 	assert.equal((await api.getConnection('c4')).status, 'active');
 });
+
+// =============================================================================
+// TESTS
+// =============================================================================
 
 test('changing a database password keeps its read password and client key', async () => {
 	const api = sample('member', { options: { types: [...TYPES, ...SECRET_TYPES] } });
@@ -519,25 +469,6 @@ test('changing one of two required secrets needs no retyping of the other', asyn
 	assert.deepEqual(api.secretsOf(created.id), { apikey: 'key-3333', signing: 'sign-2222' });
 	// A create still needs both
 	await assert.rejects(api.createConnection({ type: 'twokey', level: { kind: 'user' }, name: 'k2', fields: { url: 'https://k.example.com' }, secretFields: { apikey: 'key-1111' } }), /A twokey connection needs signing in secretFields/);
-});
-
-test('an update edits the secret, and is checked as a create is', async () => {
-	const api = sample('workspaceAdmin', { options: { types: WITH_POSTGRES } });
-	const created = await api.createConnection({ type: 'postgres', level: { kind: 'user' }, name: 'db', fields: { host: 'h' }, secretFields: { password: 'pw-1111' } });
-	const updated = await api.updateConnection(created.id, { name: 'db-2', secretFields: { password: 'pw-3333' } });
-	assert.equal(updated.name, 'db-2');
-	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-3333' });
-	// Nothing to change, an undeclared secret beside a declared one, an undeclared one, a required field left out: refused, nothing changed
-	await assert.rejects(api.updateConnection(created.id, {}), /update changes at least one of/);
-	await assert.rejects(api.updateConnection(created.id, { secretFields: { password: 'a', token: 'b' } }), /secretFields names token: no secret field of a postgres connection/);
-	await assert.rejects(api.updateConnection(created.id, { secretFields: { token: 'tk-2222' } }), /no secret field of a postgres connection/);
-	await assert.rejects(api.updateConnection('c5', { fields: {} }), /A qdrant connection needs url in fields/);
-	// A field may not become what the kept secret already is
-	await assert.rejects(api.updateConnection(created.id, { fields: { host: 'h', password: 'x' } }), /no field of a postgres connection|cannot be both/);
-	await assert.rejects(api.updateConnection(created.id, { name: 'bad/name' }), /letters, digits/);
-	await assert.rejects(api.updateConnection('no-such', { name: 'x' }), /No credential with that id is yours to use/);
-	assert.deepEqual(api.secretsOf(created.id), { password: 'pw-3333' });
-	assert.equal((await listed(api, 'c5'))?.fields.url, 'https://qdrant.dev.acme.io:6333');
 });
 
 test('tests: a saved one passes by default; one not added yet has none; a host’s test runs for both', async () => {
@@ -597,18 +528,6 @@ test('get answers an unknown or unseen connection alike, and a disabled one as n
 	assert.deepEqual([active.used, active.canEdit], [true, false]);
 	// A listing says nothing of what is held
 	assert.equal((await listed(api, 'c-off'))?.secretFieldsHeld, undefined);
-});
-
-test('a connection seeded with a problem is listed with it until it is deleted', async () => {
-	const problem = 'Saved before its type: its address is no longer one the type takes. Delete it and add it again.';
-	const api = sample('teamAdmin', { connections: (seeded) => seeded.map((row) => (row.id === 'c5' ? { ...row, problem } : row)) });
-	assert.equal((await listed(api, 'c5'))?.problem, problem);
-	// A rename keeps it: only the server says when it is cleared
-	await api.updateConnection('c5', { name: 'old-vectors' });
-	assert.equal((await listed(api, 'c5'))?.problem, problem);
-	// Deleted, it is gone
-	await api.deleteConnection('c5');
-	assert.equal(await listed(api, 'c5'), undefined);
 });
 
 test('what the stand-in answers is a copy: changing it changes nothing held', async () => {

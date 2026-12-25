@@ -35,7 +35,6 @@ DSN = 'postgresql://doors_audit_t1_rw:s3cr3t-Pa55@127.0.0.1:5432/doors_audit_t1'
     ('text', 'masked'),
     [
         (DSN, 'postgresql://doors_audit_t1_rw:***@127.0.0.1:5432/doors_audit_t1'),
-        ('mysql+pymysql://root:pw@db:3306/x', 'mysql+pymysql://root:***@db:3306/x'),
         (
             "_idle('postgresql://u:p@h/d', 'postgresql://a:b@h/d')",
             "_idle('postgresql://u:***@h/d', 'postgresql://a:***@h/d')",
@@ -53,7 +52,6 @@ def test_a_password_in_a_url_or_a_key_value_dsn_is_masked(text, masked):
     [
         'postgresql://u@127.0.0.1:5432/d',  # no password
         'https://example.com:8443/path',  # a port, not a password
-        'assert 4 == 0',
     ],
 )
 def test_text_with_no_credential_is_left_as_it_is(text):

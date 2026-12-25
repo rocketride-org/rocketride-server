@@ -14,17 +14,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { formatCategory } from './formatCategory';
 
-/** The stored `pipeline` category reads "Agents", whatever case the manifest wrote it in. */
-test('the stored category pipeline reads "Agents"', () => {
+/** A category with its own label reads that label in any case; any other reads as its word capitalised. */
+test('categories read as their labels, pipeline as "Agents"', () => {
 	// The product's word for a published pipeline is agent; the stored word stays pipeline
 	assert.equal(formatCategory('pipeline'), 'Agents');
 	// Manifests may write it in any case, and every spelling reads the same
 	assert.equal(formatCategory('Pipeline'), 'Agents');
 	assert.equal(formatCategory('PIPELINE'), 'Agents');
-});
-
-/** A category with its own label reads that label; any other reads as its word capitalised. */
-test('other categories keep their labels', () => {
 	// An acronym has its own label rather than a capitalised word
 	assert.equal(formatCategory('ai'), 'AI');
 	// A compound word has its own label, with the space a person reads, in any case

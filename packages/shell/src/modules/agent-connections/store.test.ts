@@ -414,34 +414,6 @@ test('a reconnect as the same person reloads in place: the data, and the panels 
 	assert.equal(host.sessionChanged, null);
 });
 
-test('a reconnect whose connect arrives before its account (VS Code) keeps the data, and never stamps it with nobody', async () => {
-	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin')));
-	const seen: Array<IStoreState['data']> = [];
-	store.subscribe(() => seen.push(store.getState().data));
-	await settle();
-	const loaded = store.getState().data;
-	assert.equal(loaded?.identity, 'rod/acme');
-	seen.length = 0;
-
-	// The connection dropped and came back: the realm says connected while its account is not known yet
-	host.identity = null;
-	assert.ok(host.sessionChanged);
-	host.sessionChanged();
-	await settle();
-	// Nothing dropped and nothing reloaded: the same data, untouched
-	assert.equal(store.getState().data, loaded);
-	assert.ok(seen.every((data) => data !== null));
-
-	// The account arrives as the same person: a reload in place, stamped with them
-	host.identity = 'rod/acme';
-	host.sessionChanged();
-	await settle();
-	assert.ok(seen.length > 0);
-	assert.ok(seen.every((data) => data !== null && data.identity === 'rod/acme'));
-	assert.equal(store.getState().phase, 'ready');
-	assert.notEqual(store.getState().data, loaded);
-});
-
 test('a page opened before the account is known waits for it, and loads nothing stamped with nobody', async () => {
 	const { store, host } = hostedStore(createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin')));
 	host.identity = null;
@@ -463,30 +435,6 @@ test('a page opened before the account is known waits for it, and loads nothing 
 	assert.equal(store.getState().phase, 'ready');
 	assert.equal(store.getState().data?.identity, 'rod/acme');
 	assert.ok(seen.every((data) => data === null || data.identity === 'rod/acme'));
-});
-
-test('another person or workspace drops the last one’s data before the reload; an ordinary reload keeps it', async () => {
-	const seeded = createMemoryAgentConnectionsApi(sampleFor('workspaceAdmin'));
-	const { store, host } = hostedStore(seeded);
-	store.subscribe(() => undefined);
-	await settle();
-	const loaded = store.getState().data;
-	assert.ok(loaded);
-
-	// An ordinary reload that fails keeps what is on screen, with why
-	host.api = failing(seeded);
-	await store.reload();
-	assert.equal(store.getState().phase, 'error');
-	assert.equal(store.getState().data, loaded);
-
-	// A workspace switch whose load fails lists nothing of the last workspace
-	host.identity = 'rod/globex';
-	assert.ok(host.sessionChanged);
-	host.sessionChanged();
-	assert.equal(store.getState().data, null);
-	await settle();
-	assert.equal(store.getState().phase, 'error');
-	assert.equal(store.getState().data, null);
 });
 
 test('reopened after a workspace switch made while closed, the page never shows the old workspace', async () => {

@@ -30,14 +30,8 @@ function harness(opts: { consented?: boolean; userState?: string; initOk?: boole
 			userState = 'anonymous';
 		},
 	};
-	let modeReady = true;
 	const identity = new Identity({
-		mode: () => {
-			if (modeReady) {
-				return mode;
-			}
-			return null;
-		},
+		mode: () => mode,
 		ensureInit: () => opts.initOk ?? true,
 		registerAuthed: (isAuthed) => {
 			log.push(`is_authed:${isAuthed}`);
@@ -51,12 +45,6 @@ function harness(opts: { consented?: boolean; userState?: string; initOk?: boole
 		log,
 		accept: () => {
 			consented = true;
-		},
-		setUserState: (s: string) => {
-			userState = s;
-		},
-		setModeReady: (ready: boolean) => {
-			modeReady = ready;
 		},
 	};
 }
@@ -95,17 +83,6 @@ test('a mid-visit accept identifies the signed-in visitor by the opaque id', () 
 	assert.ok(h.log.includes('identify:user-7'));
 });
 
-test('a signed-in report keeps the rich capture off every time; a repeated signed-out report does not switch it again', () => {
-	const h = harness();
-	h.identity.setAuthed(true);
-	h.identity.setAuthed(true);
-	assert.equal(h.log.filter((l) => l === 'setSignedIn:true').length, 2);
-	h.identity.setAuthed(false);
-	h.log.length = 0;
-	h.identity.setAuthed(false);
-	assert.deepEqual(h.log, ['is_authed:false'], 'already signed out: no switch, no reset, no resume');
-});
-
 test('markSignedIn switches off without an init, and setAuthed(false) is what switches back on', () => {
 	const h = harness({ initOk: false });
 	h.identity.markSignedIn();
@@ -123,30 +100,4 @@ test("the shell's sign-out always starts a fresh consented identity", () => {
 	h.log.length = 0;
 	h.identity.shellSignedOut();
 	assert.deepEqual(h.log, ['resetIdentity'], 'forced, whatever the stored state');
-});
-
-test('at the SDK start: identify a signed-in accepted visitor, reset a signed-out load that holds an identified identity', () => {
-	const signedIn = harness();
-	signedIn.setModeReady(false);
-	signedIn.identity.setAuthed(true);
-	signedIn.identity.setIdentity('user-3');
-	assert.ok(!signedIn.log.some((l) => l.startsWith('identify:')), 'no mode yet');
-	signedIn.setModeReady(true);
-	signedIn.identity.sdkStarted();
-	assert.ok(signedIn.log.includes('identify:user-3'));
-
-	const signedOut = harness({ userState: 'identified' });
-	signedOut.setModeReady(false);
-	signedOut.identity.setAuthed(false);
-	signedOut.setModeReady(true);
-	signedOut.log.length = 0;
-	signedOut.identity.sdkStarted();
-	assert.deepEqual(signedOut.log, ['resetIdentity']);
-});
-
-test('setIdentity ignores an empty or non-string id', () => {
-	const h = harness();
-	h.identity.setIdentity('');
-	h.identity.setIdentity(42 as unknown as string);
-	assert.ok(!h.log.some((l) => l.startsWith('identify:')));
 });

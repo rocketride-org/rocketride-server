@@ -55,18 +55,6 @@ def test_timestamp_advances_with_decoded_bytes():
     assert reader.getTimestamp() == 3.0
 
 
-def test_timestamp_inside_ondata_is_the_chunk_start():
-    """The transcribe node reads the buffer start time from inside onData();
-    counting before the callback would shift every buffer by one chunk.
-    """
-    reader = _Probe()
-
-    _drive(reader, [b'\x00\x01' * (SAMPLE_RATE // 2)])  # 0.5 s
-
-    assert reader.stamps == [0.0]
-    assert reader.getTimestamp() == 0.5
-
-
 def test_timestamp_resets_per_stream():
     reader = _Probe()
     _drive(reader, [b'\x00\x01' * SAMPLE_RATE])

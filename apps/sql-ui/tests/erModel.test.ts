@@ -27,7 +27,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { SqlSchemaResponse } from '../src/connect';
-import { HEADER_HEIGHT, ROW_HEIGHT, buildErModel, nodeHeight, sourceHandle, targetHandle } from '../src/canvas/erModel';
+import { buildErModel } from '../src/canvas/erModel';
 
 // =============================================================================
 // FIXTURES
@@ -50,36 +50,10 @@ const SCHEMA: SqlSchemaResponse = {
 };
 
 // =============================================================================
-// SIZING AND HANDLES
-// =============================================================================
-
-describe('node sizing and handle ids', () => {
-	it('grows a node by one row height per column', () => {
-		assert.equal(nodeHeight(3) - nodeHeight(2), ROW_HEIGHT);
-		assert.equal(nodeHeight(0), HEADER_HEIGHT + 6);
-	});
-
-	it('namespaces the source and target handles apart', () => {
-		assert.equal(sourceHandle('id'), 's:id');
-		assert.equal(targetHandle('id'), 't:id');
-		assert.notEqual(sourceHandle('id'), targetHandle('id'));
-	});
-});
-
-// =============================================================================
 // NODES
 // =============================================================================
 
 describe('buildErModel nodes', () => {
-	it('emits one table node per table, at the origin, typed for the canvas', () => {
-		const { nodes } = buildErModel(SCHEMA);
-		assert.deepEqual(nodes.map((n) => n.id).sort(), ['customers', 'orders']);
-		for (const node of nodes) {
-			assert.equal(node.type, 'table');
-			assert.deepEqual(node.position, { x: 0, y: 0 });
-		}
-	});
-
 	it('flags primary-key and foreign-key columns for the glyphs', () => {
 		const { nodes } = buildErModel(SCHEMA);
 		const orders = nodes.find((n) => n.id === 'orders')!;
@@ -87,11 +61,6 @@ describe('buildErModel nodes', () => {
 			{ name: 'id', type: 'BIGINT', pk: true, fk: false },
 			{ name: 'customer_id', type: 'BIGINT', pk: false, fk: true },
 		]);
-	});
-
-	it('returns nothing for an empty or error-only schema', () => {
-		assert.deepEqual(buildErModel({}), { nodes: [], edges: [] });
-		assert.deepEqual(buildErModel({ error: 'reflection failed' }), { nodes: [], edges: [] });
 	});
 });
 

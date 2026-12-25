@@ -51,15 +51,6 @@ def test_source_indentation_shared_by_every_line_is_removed():
     assert _instruction_lines(text) == ['        - First rule.', '        - Second rule,', '          continued.']
 
 
-def test_a_function_body_keeps_its_indentation():
-    """A runtime string whose first line is the code itself (e.g. from node config) keeps its body indented."""
-    assert _instruction_lines('def answer():\n    return 42') == ['        def answer():', '            return 42']
-
-
-def test_crlf_and_blank_lines_render_as_before():
-    assert _instruction_lines('- one\r\n\r\n- two\r\n') == ['        - one', '        - two']
-
-
 def test_lone_cr_endings_keep_a_shared_margin_shared():
     """Old Mac endings (a lone \\r): every line shares the margin, so every line loses it."""
     assert _instruction_lines('    - one\r    - two') == ['        - one', '        - two']

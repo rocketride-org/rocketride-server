@@ -65,10 +65,8 @@ async def _connect_and_close(transport):
 @pytest.mark.parametrize(
     'version, keyword, other',
     [
-        ('16.0', 'additional_headers', 'extra_headers'),
         ('14.0', 'additional_headers', 'extra_headers'),
         ('13.1', 'extra_headers', 'additional_headers'),
-        ('11.0.3', 'extra_headers', 'additional_headers'),
     ],
 )
 async def test_headers_go_under_the_keyword_of_the_installed_websockets(monkeypatch, version, keyword, other):

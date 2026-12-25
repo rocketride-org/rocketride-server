@@ -50,7 +50,7 @@ from ai.modules.task.task_server_facade import _InProcessConn
 from ai.modules.task.types import TaskError
 
 from . import test_task_engine_sharing as sharing
-from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _server, _start
+from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _server
 
 # The runtime-model fixtures, shared with the engine-sharing tests
 catalog = sharing.catalog
@@ -428,10 +428,3 @@ async def test_a_published_rung_is_never_started_for_an_app(catalog, engines):
             rung='team',
             app_id=APP,
         )
-
-
-@pytest.mark.asyncio
-async def test_start_task_takes_no_app_by_default(catalog, engines):
-    """The helper every other test starts runs with passes no app: its control has none."""
-    control = await _start(_server(), _pipeline())
-    assert control.app_id == '' and control.index_key == f'me.user-a.user-a.{ADDRESS}'

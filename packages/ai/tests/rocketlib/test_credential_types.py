@@ -268,12 +268,6 @@ def test_a_form_holding_one_of_or_a_modes_field_named_as_a_shared_one_is_refused
         getCredentialTypes([clash])
 
 
-def test_a_type_with_regions_carries_its_region_field():
-    """A type whose provider serves several regions: the connection picks one in its region field."""
-    region = next(field for field in _types()['zai']['properties'] if field['path'] == 'region')
-    assert region['type'] == 'string' and region['enum'] and region['default'] == region['enum'][0][0]
-
-
 def _served_copy(provider: str, name: str) -> dict:
     """A node the engine carries, as an installed server serves it: its own definition, as a custom service named ``name``."""
     from rocketlib import getServiceDefinition

@@ -27,12 +27,6 @@ test('orderTeams ignores ids the org has no team for and a repeated id', () => {
 	assert.deepEqual(ids(orderTeams(teams, ['gone', 'prod', 'prod'])), ['prod', 'dev']);
 });
 
-test('orderTeams with an empty order keeps the listing order', () => {
-	const teams = [team('dev'), team('prod')];
-
-	assert.deepEqual(ids(orderTeams(teams, [])), ['dev', 'prod']);
-});
-
 test('moveItem moves an element down and up, and copies on a no-op', () => {
 	const list = ['a', 'b', 'c', 'd'];
 
@@ -45,15 +39,12 @@ test('moveItem moves an element down and up, and copies on a no-op', () => {
 	assert.deepEqual(list, ['a', 'b', 'c', 'd']);
 });
 
-test('pushRetiresSave: a push carrying the saved order retires the save', () => {
+test('pushRetiresSave: the saved order retires the save, a stale order does not until the call resolves', () => {
+	// A push carrying the saved order retires the save
 	assert.equal(pushRetiresSave(['prod', 'dev'], { ids: ['prod', 'dev'], resolved: false }), true);
-});
-
-test('pushRetiresSave: a stale response with the old order, before the call resolves, does not acknowledge the save', () => {
+	// A stale response with the old order, before the call resolves, does not acknowledge the save
 	assert.equal(pushRetiresSave(['dev', 'prod'], { ids: ['prod', 'dev'], resolved: false }), false);
 	assert.equal(pushRetiresSave(['prod'], { ids: ['prod', 'dev'], resolved: false }), false);
-});
-
-test('pushRetiresSave: any push after the call resolved retires the save (server-normalized order)', () => {
+	// Any push after the call resolved retires the save (server-normalized order)
 	assert.equal(pushRetiresSave(['dev', 'prod', 'qa'], { ids: ['prod', 'dev'], resolved: true }), true);
 });

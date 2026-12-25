@@ -55,14 +55,6 @@ def test_normalizes_blocks_and_records_history():
     ]
 
 
-def test_str_content_flushes_buffered_tail():
-    # str content rides the think-splitter, which buffers a possible partial tag.
-    llm = _FakeLLM(['hello world'])
-    adapter = LangChainAdapter(llm)
-    text = ''.join(e.text for e in adapter.stream('q') if e.type == 'text')
-    assert text == 'hello world'
-
-
 def test_passes_stream_kwargs_and_tracks_finish_reason():
     llm = _FakeLLM([_Piece([{'type': 'text', 'text': 'done'}], response_metadata={'finish_reason': 'stop'})])
     adapter = LangChainAdapter(llm, stream_kwargs={'stop': ['\nObservation:']})

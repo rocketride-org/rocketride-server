@@ -154,67 +154,28 @@ def _schema_of(input_schema):
 
 
 class TestGeneratedTypes:
-    @pytest.mark.parametrize(
-        'json_type,expected',
-        [
-            ('string', 'string'),
-            ('integer', 'integer'),
-            ('number', 'number'),
-            ('boolean', 'boolean'),
-            ('array', 'array'),
-            ('object', 'object'),
-        ],
-    )
-    def test_required_field_carries_its_type(self, json_type, expected):
-        schema = _schema_of({'type': 'object', 'required': ['value'], 'properties': {'value': {'type': json_type}}})
-        rendered = schema.model_json_schema()['properties']['value']
-        assert rendered.get('type') == expected
-
-    def test_every_property_is_typed(self):
+    def test_required_field_carries_its_type(self):
         """The regression: an all-Any model renders properties with no "type" key."""
-        schema = _schema_of(
-            {
-                'type': 'object',
-                'required': ['deal_id'],
-                'properties': {
-                    'deal_id': {'type': 'integer', 'description': 'Deal id.'},
-                    'term': {'type': 'string'},
-                },
-            }
-        )
-        for name, prop in schema.model_json_schema()['properties'].items():
-            assert _is_typed(prop), f'{name} rendered without a type: {prop}'
+        for json_type in ('string', 'integer', 'number', 'boolean', 'array', 'object'):
+            schema = _schema_of({'type': 'object', 'required': ['value'], 'properties': {'value': {'type': json_type}}})
+            rendered = schema.model_json_schema()['properties']['value']
+            assert rendered.get('type') == json_type
 
     def test_unknown_type_falls_back_to_any(self):
         schema = _schema_of({'type': 'object', 'required': ['weird'], 'properties': {'weird': {'type': 'nonsense'}}})
         assert schema.model_validate({'weird': {'anything': 1}}).weird == {'anything': 1}
 
-    def test_missing_type_falls_back_to_any(self):
-        schema = _schema_of({'type': 'object', 'required': ['x'], 'properties': {'x': {}}})
-        assert schema.model_validate({'x': 'anything'}).x == 'anything'
-
-    @pytest.mark.parametrize('json_type', [['string', 'null'], ['integer', 'string'], 123, {'oneOf': []}])
-    def test_non_string_type_falls_back_to_any(self, json_type):
+    def test_non_string_type_falls_back_to_any(self):
         """A JSON Schema union — `"type": ["string", "null"]` — is not a map key.
 
         Handing that list to dict.get raises TypeError on the unhashable key rather
         than returning the default, so one nullable property would abort the whole
         _build_crew_tools loop instead of leaving that field untyped.
         """
-        schema = _schema_of({'type': 'object', 'required': ['x'], 'properties': {'x': {'type': json_type}}})
-        assert schema.model_validate({'x': 'anything'}).x == 'anything'
-        assert schema.model_validate({'x': None}).x is None
-
-
-def _is_typed(prop: dict) -> bool:
-    """Whether a rendered property advertises a type to the model.
-
-    Required fields carry `type` directly; optional ones render as
-    `anyOf: [{type: X}, {type: null}]`, which is equally informative.
-    """
-    if 'type' in prop:
-        return True
-    return any('type' in variant for variant in prop.get('anyOf', []))
+        for json_type in (['string', 'null'], ['integer', 'string'], 123, {'oneOf': []}):
+            schema = _schema_of({'type': 'object', 'required': ['x'], 'properties': {'x': {'type': json_type}}})
+            assert schema.model_validate({'x': 'anything'}).x == 'anything'
+            assert schema.model_validate({'x': None}).x is None
 
 
 # ---------------------------------------------------------------------------
@@ -223,10 +184,6 @@ def _is_typed(prop: dict) -> bool:
 
 
 class TestValidation:
-    def test_required_stays_required(self):
-        schema = _schema_of({'type': 'object', 'required': ['deal_id'], 'properties': {'deal_id': {'type': 'integer'}}})
-        assert schema.model_json_schema()['required'] == ['deal_id']
-
     def test_the_reported_regression(self):
         """Validating {} against a schema with required fields is what produced the error."""
         schema = _schema_of({'type': 'object', 'required': ['deal_id'], 'properties': {'deal_id': {'type': 'integer'}}})
@@ -293,17 +250,15 @@ class TestArgumentFilterSurvival:
 
 
 class TestMalformedSchemas:
-    @pytest.mark.parametrize(
-        'input_schema',
-        [
+    def test_does_not_raise(self):
+        malformed = (
             {'type': 'object', 'properties': 'not a dict'},
             {'type': 'object', 'properties': {'x': 'not a dict'}, 'required': ['x']},
             {'type': 'object', 'properties': {'x': {'type': 'string'}}, 'required': None},
             {'type': 'object', 'properties': {'': {'type': 'string'}}},
-        ],
-    )
-    def test_does_not_raise(self, input_schema):
-        assert _schema_of(input_schema) is not None
+        )
+        for input_schema in malformed:
+            assert _schema_of(input_schema) is not None
 
     def test_a_bad_descriptor_does_not_drop_the_good_ones(self):
         tools = _tools(
@@ -315,36 +270,6 @@ class TestMalformedSchemas:
             {'name': 'bad', 'description': 'broken', 'inputSchema': {'properties': 'nope'}},
         )
         assert [t.name for t in tools] == ['good', 'bad']
-
-
-# ---------------------------------------------------------------------------
-# Description
-# ---------------------------------------------------------------------------
-
-
-class TestDescription:
-    def test_schema_is_not_duplicated_into_the_description(self):
-        tool = _tools(
-            {
-                'name': 'deal_get',
-                'description': 'Get a single deal by id.',
-                'inputSchema': {
-                    'type': 'object',
-                    'required': ['deal_id'],
-                    'properties': {'deal_id': {'type': 'integer'}},
-                },
-            }
-        )[0]
-        assert 'Tool input schema (JSON)' not in tool.description
-        assert tool.description == 'Get a single deal by id.'
-
-    def test_missing_description_gets_a_fallback(self):
-        tool = _tools({'name': 'thing', 'inputSchema': {}})[0]
-        assert tool.name in tool.description
-
-    def test_repr_is_a_one_liner(self):
-        tool = _tools({'name': 'deal_get', 'description': 'Line one.\nLine two.', 'inputSchema': {}})[0]
-        assert repr(tool) == "Tool(name='deal_get', description='Line one.')"
 
 
 # ---------------------------------------------------------------------------

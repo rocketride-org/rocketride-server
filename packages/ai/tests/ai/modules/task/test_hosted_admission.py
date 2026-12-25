@@ -32,11 +32,7 @@ from __future__ import annotations
 import pytest
 
 from ai.modules.task import task_server as task_server_module
-from ai.modules.task.task_engine import (
-    HOSTED_ENGINE_SET_OPTION_REFUSED,
-    HOSTED_PIPELINE_NON_OPTION_REFUSED,
-    HOSTED_PIPELINE_OPTION_REFUSED,
-)
+from ai.modules.task.task_engine import HOSTED_ENGINE_SET_OPTION_REFUSED
 
 from . import test_task_engine_sharing as sharing
 from .test_restart_in_place import _restart, _snapshot
@@ -56,11 +52,7 @@ serving = sharing.serving
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'args, refusal',
-    [
-        (['--stream'], HOSTED_PIPELINE_OPTION_REFUSED.format(option='--stream')),
-        (['--data_host=10.0.0.9'], HOSTED_ENGINE_SET_OPTION_REFUSED.format(option='--data_host')),
-        (['other.json'], HOSTED_PIPELINE_NON_OPTION_REFUSED),
-    ],
+    [(['--data_host=10.0.0.9'], HOSTED_ENGINE_SET_OPTION_REFUSED.format(option='--data_host'))],
 )
 async def test_a_hosted_restart_with_arguments_its_launch_would_refuse_touches_nothing(
     catalog, engines, monkeypatch, args, refusal

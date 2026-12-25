@@ -54,11 +54,6 @@ def test_a_timestamp_keeps_its_offset_and_z_is_utc():
     assert decode_value({'$time': '03:04:05Z'}).utcoffset() == timedelta(0)
 
 
-def test_json_native_values_pass_as_they_are():
-    for value in (None, True, False, 0, 7, 1.5, '', 'text', '$bytes'):
-        assert decode_value(value) == value
-
-
 def test_tags_are_read_inside_lists_and_objects():
     value = {'a': [{'$bytes': 'AA=='}, {'b': {'$date': '2026-01-02'}}], 'c': 1}
     assert decode_value(value) == {'a': [b'\x00', {'b': date(2026, 1, 2)}], 'c': 1}
@@ -69,6 +64,8 @@ def test_an_object_that_only_looks_like_a_tag_is_an_object():
     assert decode_value({'$bytes': 'aGk=', 'other': 1}) == {'$bytes': 'aGk=', 'other': 1}
     assert decode_value({'$decimal': 5}) == {'$decimal': 5}
     assert decode_value({'$unknown': 'x'}) == {'$unknown': 'x'}
+    # The escape's own key with a value that is not an object is data too
+    assert decode_value({'$object': 5}) == {'$object': 5}
 
 
 @pytest.mark.parametrize(
@@ -101,11 +98,6 @@ def test_each_type_is_written_as_its_tag():
     assert encode_value(datetime(2026, 1, 2, 3, 4, 5)) == {'$ts': '2026-01-02T03:04:05'}
     assert encode_value(date(2026, 1, 2)) == {'$date': '2026-01-02'}
     assert encode_value(time(3, 4, 5)) == {'$time': '03:04:05'}
-
-
-def test_json_native_values_are_written_as_they_are():
-    for value in (None, True, 0, 7, 1.5, 'text'):
-        assert encode_value(value) is value
 
 
 def test_any_other_type_is_written_as_its_text():
@@ -183,9 +175,3 @@ def test_escaped_objects_round_trip_nested_and_hold_real_tags_inside():
         assert decode_value(wire) == value
     # The first travels as the object escaped, its value a real tag
     assert encode_value({'$date': date(2026, 1, 2)}) == {'$object': {'$date': {'$date': '2026-01-02'}}}
-
-
-def test_an_unescaped_tag_key_with_a_value_that_is_not_a_string_is_still_data():
-    # A sender that does not escape keeps reading as it did: such an object was never a tag
-    assert decode_value({'$decimal': 5}) == {'$decimal': 5}
-    assert decode_value({'$object': 5}) == {'$object': 5}

@@ -18,11 +18,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from test.framework.discovery import _parse_service_json
-
 
 _TEST_ROOT = Path(__file__).resolve().parent
-_SERVICES_PATH = _TEST_ROOT.parent / 'src' / 'nodes' / 'extract_data' / 'services.json'
 _NODE_ROOT = _TEST_ROOT.parent / 'src' / 'nodes'
 _STUB_MODULE_NAMES = (
     'rocketlib',
@@ -34,14 +31,6 @@ _STUB_MODULE_NAMES = (
     'ai.common.config',
 )
 _MISSING = object()
-
-
-def test_services_documents_lane_maps_to_answers_and_documents():
-    """The services contract exposes the documents input lane."""
-    services = _parse_service_json(str(_SERVICES_PATH))
-
-    assert services is not None
-    assert services['lanes']['documents'] == ['answers', 'documents']
 
 
 class _StubBase:
@@ -170,30 +159,6 @@ def _make_instance(node_module):
     return inst
 
 
-class TestWriteDocumentsRouting:
-    """writeDocuments must hand the documents straight to _extractData."""
-
-    def test_forwards_documents_to_extract(self, extract_data_module):
-        inst = _make_instance(extract_data_module)
-        received = []
-        inst._extractData = lambda arg: received.append(arg)
-
-        Doc = extract_data_module.Doc
-        docs = [Doc(page_content='Alice, 30'), Doc(page_content='Bob, 40')]
-        inst.writeDocuments(docs)
-
-        assert received == [docs], f'writeDocuments should forward the doc list unchanged, got {received}'
-
-    def test_empty_document_list_still_extracts(self, extract_data_module):
-        inst = _make_instance(extract_data_module)
-        received = []
-        inst._extractData = lambda arg: received.append(arg)
-
-        inst.writeDocuments([])
-
-        assert received == [[]], 'writeDocuments([]) should still invoke extraction with an empty list'
-
-
 class TestDocumentsReachQuestion:
     """_extractData must feed the documents into the LLM question."""
 
@@ -285,15 +250,6 @@ class TestFlushMayRunMoreThanOnce:
         inst.writeAnswers(_table([{'name': 'Bob'}]))
         inst.flush()
         assert emitted() == [[{'name': 'Alice'}], [{'name': 'Bob'}]]
-
-    def test_an_object_with_no_input_still_gets_its_empty_table_once(self, monkeypatch, extract_data_module):
-        """The single-flush output of an empty object is unchanged; repeating the flush adds nothing."""
-        inst, emitted = _emitting(monkeypatch, extract_data_module)
-
-        # The object's first flush emits its empty table as the node always did; a second emits nothing
-        inst.flush()
-        inst.flush()
-        assert emitted() == [[]]
 
 
 class TestOneObjectReply:

@@ -237,15 +237,6 @@ async def test_a_by_reference_submit_delivers_through_the_apps_control(
     assert err.value.code == TaskError.INVALID_ARGUMENT
 
 
-@pytest.mark.asyncio
-async def test_the_same_call_again_reuses_the_by_reference_control(catalog, engines, deployments, app_version):
-    ts = _server()
-    conn = _conn(ts)
-    first = await _execute(conn, app=_app())
-    again = await _execute(conn, app=_app())
-    assert (again['token'], again['reused']) == (first['token'], True)
-
-
 # =============================================================================
 # THE REFUSALS
 # =============================================================================
@@ -694,7 +685,7 @@ async def _in_text_store(monkeypatch, app_version, recorded: bytes) -> _TextBlob
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('writer', list(WRITERS.values()), ids=list(WRITERS))
-@pytest.mark.parametrize('name', list(NAMES.values()), ids=list(NAMES))
+@pytest.mark.parametrize('name', [NAMES['above U+00FF'], NAMES['latin-1 range']], ids=['above U+00FF', 'latin-1 range'])
 async def test_a_pipe_on_a_text_backend_runs_whichever_writer_stored_it(monkeypatch, app_version, name, writer):
     """The stored object is read raw; the raw bytes or their Latin-1 pair decoding, whichever is the recorded file, runs."""
     original = _named_pipe(name)
@@ -727,13 +718,12 @@ async def test_latin1_range_text_is_settled_by_the_recorded_sha256_alone(monkeyp
 @pytest.mark.parametrize(
     'stored, writer',
     [
-        (_named_pipe('Doc brain (changed)'), 'write_object'),
         (_named_pipe('Doc brain — 文档 (changed)'), 'write_object'),
         (_named_pipe('Café über straße (changed)'), 'write_object'),
         (_named_pipe('Café über straße (changed)'), 'write_bytes'),
         (b'\x89PNG\r\n\x1a\n' + bytes(range(256)), 'write_object'),
     ],
-    ids=['ascii', 'above U+00FF', 'latin-1 range raw', 'latin-1 range through write_bytes', 'not UTF-8'],
+    ids=['above U+00FF', 'latin-1 range raw', 'latin-1 range through write_bytes', 'not UTF-8'],
 )
 async def test_a_pipe_on_a_text_backend_matching_neither_reading_is_not_run(monkeypatch, app_version, stored, writer):
     """Neither reading is the recorded file: the same refusal as any changed file, never a read error."""

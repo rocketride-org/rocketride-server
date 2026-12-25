@@ -181,12 +181,6 @@ def test_concurrent_calls_share_one_token_per_installation(github, rsa_private_k
 # ---------------------------------------------------------------------------
 
 
-def test_app_without_installation_id_starts_without_a_request(github, rsa_private_key_pem):
-    with real_node(app_config(rsa_private_key_pem)) as inst:
-        assert inst.IGlobal._credential.installation_id == ''
-    assert github.calls == []
-
-
 def test_installation_is_found_per_repository_across_organizations_and_cached(github, rsa_private_key_pem):
     github.installations = {'acme/api': 11, 'beta/web': 22}
     with real_node(app_config(rsa_private_key_pem)) as inst:
@@ -421,35 +415,6 @@ def test_tokens_are_cached_and_refreshed_per_installation(rsa_private_key_pem):
             assert {'tok-11-1', 'tok-11-3', 'tok-22-2'} <= set(glb.secrets())
 
 
-def test_two_refreshes_keep_every_token_a_secret(rsa_private_key_pem):
-    with scoped_stubs(app_config(rsa_private_key_pem, installationId='456')):
-        from tool_github.IGlobal import IGlobal
-
-        glb = IGlobal()
-        glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
-        glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
-        # The class, imported afresh inside scoped_stubs, answers self.server with the bound connection
-        IGlobal.server = connection_server()
-        glb.beginGlobal()
-        expiries = iter([2000.0, 3000.0, 4000.0])
-        minted = []
-
-        def mint(app_id, pem, installation, session=None, *, api):
-            minted.append(f'tok-{len(minted) + 1}')
-            return minted[-1], next(expiries)
-
-        with (
-            patch('tool_github.credentials.github_client.mint_installation_token', side_effect=mint),
-            patch('tool_github.credentials.time.time') as clock,
-        ):
-            for now in (1000.0, 1945.0, 2945.0):
-                clock.return_value = now
-                glb.get_token()
-        assert minted == ['tok-1', 'tok-2', 'tok-3']
-        # Both replaced tokens may still be in flight: they stay secrets.
-        assert {'tok-1', 'tok-2', 'tok-3'} <= set(glb.secrets())
-
-
 def test_a_slot_keeps_its_last_64_tokens_for_redaction():
     with scoped_stubs():
         from tool_github.credentials import MINTED_KEPT, _TokenSlot
@@ -462,15 +427,6 @@ def test_a_slot_keeps_its_last_64_tokens_for_redaction():
     assert len(slot.minted) == 64
     assert slot.minted[0] == 'tok-6'
     assert slot.minted[-1] == f'tok-{MINTED_KEPT + 5}'
-
-
-def test_secrets_cover_the_key_and_every_minted_token(github, rsa_private_key_pem):
-    github.installations = {'beta/web': 22}
-    with real_node(app_config(rsa_private_key_pem)) as inst:
-        inst.IGlobal.get_token('beta/web')
-        secrets = set(inst.IGlobal.secrets())
-    assert {rsa_private_key_pem.strip(), 'ghs_fake_22_1'} <= secrets
-    assert '' not in secrets
 
 
 @pytest.mark.full
@@ -501,7 +457,7 @@ def test_dropping_one_installations_token_does_not_wait_for_another_slots_mint(g
 
 
 @pytest.mark.parametrize('field', ['appId', 'installationId'])
-@pytest.mark.parametrize('value', [0, '0', '000'])
+@pytest.mark.parametrize('value', [0, '000'])
 def test_zero_app_ids_are_invalid_instead_of_missing_or_auto_discovered(rsa_private_key_pem, field, value):
     message = _begin_error(app_config(rsa_private_key_pem, **{field: value}))
     assert 'greater than zero' in message

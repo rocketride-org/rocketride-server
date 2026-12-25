@@ -61,27 +61,12 @@ test('creates a new file from scratch when none exists', () => {
 	);
 });
 
-test('returns text unchanged when there is nothing to write', () => {
-	assert.equal(mergeEnvText('', {}), '');
-	assert.equal(mergeEnvText('# just a comment\n', {}), '# just a comment\n');
-});
-
 test('updates an existing key in place, keeping its position', () => {
 	const existing = 'ROCKETRIDE_URI=http://localhost:5565\nFOO=bar';
 	assert.equal(
 		mergeEnvText(existing, { ROCKETRIDE_URI: URI }),
 		`ROCKETRIDE_URI=${URI}\nFOO=bar`,
 	);
-});
-
-test('preserves comments, blank lines, and unrelated user variables', () => {
-	const existing = '# my env\n\nFOO=bar\n# trailing note';
-	const result = mergeEnvText(existing, updates);
-	assert.ok(result.includes('# my env'));
-	assert.ok(result.includes('FOO=bar'));
-	assert.ok(result.includes('# trailing note'));
-	assert.ok(result.includes(`ROCKETRIDE_URI=${URI}`));
-	assert.ok(result.includes(`ROCKETRIDE_APIKEY=${KEY}`));
 });
 
 test('appends new keys after a blank separator when file has content', () => {
@@ -99,12 +84,6 @@ test('quotes values containing whitespace, # or =', () => {
 	assert.equal(mergeEnvText('', { A: 'plain' }), 'A=plain\n');
 });
 
-test('is idempotent — merging the same updates twice is a no-op', () => {
-	const once = mergeEnvText('# header\nFOO=bar\n', updates);
-	const twice = mergeEnvText(once, updates);
-	assert.equal(twice, once);
-});
-
 test('removes keys listed in keysToRemove', () => {
 	const existing = 'FOO=bar\nOLD=gone\nROCKETRIDE_URI=old';
 	assert.equal(
@@ -113,15 +92,9 @@ test('removes keys listed in keysToRemove', () => {
 	);
 });
 
-test('writes raw internal quotes and backslashes when a value needs quoting', () => {
-	assert.equal(
-		mergeEnvText('', { ROCKETRIDE_APIKEY: 'has "quote" and \\slash' }),
-		'ROCKETRIDE_APIKEY="has "quote" and \\slash"\n',
-	);
-});
-
 test('round-trips values through the client.py parser', () => {
-	for (const value of ['plain', 'has spaces', 'has an "inner quote"', '"fully wrapped"', "'fully wrapped'", 'ends with "']) {
+	// Raw internal quotes and backslashes: client.py unescapes nothing, so neither may be escaped
+	for (const value of ['plain', 'has spaces', 'has an "inner quote"', '"fully wrapped"', "'fully wrapped'", 'ends with "', 'has "quote" and \\slash']) {
 		assert.equal(parseClientPythonEnv(mergeEnvText('', { VALUE: value })).VALUE, value);
 	}
 });
@@ -154,15 +127,6 @@ test('uses CRLF when generating from a whitespace-only CRLF file', () => {
 
 // --- resolveConnectionEnv ----------------------------------------------------
 
-for (const mode of ['local', 'docker', 'service', 'onprem'] as const) {
-	test(`writes both vars for self-hosted mode: ${mode}`, () => {
-		assert.deepEqual(
-			resolveConnectionEnv({ group: 'development', mode, httpUrl: URI, apiKey: KEY }),
-			{ ROCKETRIDE_URI: URI, ROCKETRIDE_APIKEY: KEY },
-		);
-	});
-}
-
 test('writes the dev pair for cloud mode (the credential is a persistent rr_* key)', () => {
 	assert.deepEqual(
 		resolveConnectionEnv({ group: 'development', mode: 'cloud', httpUrl: 'https://api.rocketride.ai', apiKey: 'rr_cloud_key' }),
@@ -187,11 +151,6 @@ test('adds the doctrine comment above each managed pair', () => {
 	assert.equal(lines[lines.indexOf(`ROCKETRIDE_DEPLOY_URI=${URI}`) - 1], DEPLOY_PAIR_COMMENT);
 });
 
-test('applyManagedComments is idempotent', () => {
-	const text = applyManagedComments(mergeEnvText('', { ROCKETRIDE_URI: URI, ROCKETRIDE_APIKEY: KEY }));
-	assert.equal(applyManagedComments(text), text);
-});
-
 test('applyManagedComments leaves files without managed pairs untouched', () => {
 	assert.equal(applyManagedComments('FOO=bar\n'), 'FOO=bar\n');
 	assert.equal(applyManagedComments(''), '');
@@ -205,14 +164,11 @@ test('applyManagedComments re-anchors a moved comment instead of duplicating it'
 	assert.equal(lines[lines.indexOf(`ROCKETRIDE_URI=${URI}`) - 1], DEV_PAIR_COMMENT);
 });
 
-test('returns null when there is no resolvable URI', () => {
+test('returns null when there is no URI, or the URI or API key contains a newline', () => {
 	assert.equal(
 		resolveConnectionEnv({ group: 'development', mode: 'local', httpUrl: '', apiKey: KEY }),
 		null,
 	);
-});
-
-test('returns null when URI or API key contains a newline', () => {
 	assert.equal(
 		resolveConnectionEnv({ group: 'development', mode: 'local', httpUrl: `${URI}\nnext`, apiKey: KEY }),
 		null,

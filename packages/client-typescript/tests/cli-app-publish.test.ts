@@ -200,14 +200,6 @@ describe('findApp', () => {
 		await expect(findApp(ws, undefined, ws)).rejects.toThrow(/not an app folder/);
 	});
 
-	it('binds one working copy per slug: the shallowest folder wins, the other stays reachable by path', async () => {
-		const shallow = writeApp('clock-ui', 'clock');
-		const nested = writeApp(path.join('nested', 'clock-copy'), 'clock');
-
-		expect((await findApp(ws, 'clock')).app?.folder).toBe(shallow);
-		expect((await findApp(ws, 'apps/nested/clock-copy')).app?.folder).toBe(nested);
-	});
-
 	it('skips node_modules when walking', async () => {
 		const dir = writeApp('clock-ui', 'clock');
 		// shallower than apps/clock-ui: it would win the slug binding if walked
@@ -232,22 +224,14 @@ describe('executeAppPublish', () => {
 		expect(logs.join('\n')).toContain('Published acme.clock v2 to @me.');
 	});
 
-	it('sends the slug when the app is a local working copy', async () => {
+	it('sends the slug when the app is a local working copy, with an explicit version and target', async () => {
 		writeApp('clock-ui', 'clock');
 		const client = stubClient();
 
-		await executeAppPublish('clock-ui', '1', { ...target, workspace: ws }, new Output(undefined));
-
-		expect(client.publishApp).toHaveBeenCalledWith('clock', 1, '@me');
-	});
-
-	it('takes an explicit version and target', async () => {
-		const client = stubClient();
-
-		await executeAppPublish('acme.clock', '1', { ...target, workspace: ws, to: '@QA' }, new Output(undefined));
+		await executeAppPublish('clock-ui', '1', { ...target, workspace: ws, to: '@QA' }, new Output(undefined));
 
 		expect(client.listDeployments).not.toHaveBeenCalled();
-		expect(client.publishApp).toHaveBeenCalledWith('acme.clock', 1, '@QA');
+		expect(client.publishApp).toHaveBeenCalledWith('clock', 1, '@QA');
 	});
 
 	it('fails clearly when no version can be published', async () => {

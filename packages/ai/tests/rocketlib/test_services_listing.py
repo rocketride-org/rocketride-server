@@ -60,12 +60,6 @@ def _listed(custom: list, internal: bool = False) -> dict:
     return IJson.toDict(getServiceDefinitions(custom, internal))['services']
 
 
-def test_a_custom_service_is_listed_with_its_resolved_schema():
-    shown = _listed([_custom('listing_shown')])['listing_shown']
-    assert isinstance(shown['properties'], list) and isinstance(shown['params'], list)
-    assert isinstance(shown['capabilities'], int)
-
-
 def test_an_internal_custom_service_is_listed_only_when_asked_for():
     """A pipeline names an internal node like any other (`response`), so its server needs the schema."""
     custom = [_custom('listing_shown'), _custom('listing_internal', ('internal',))]

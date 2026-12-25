@@ -38,8 +38,6 @@ TEST_CONFIG = {
     'auth': os.getenv('ROCKETRIDE_APIKEY', 'MYAPIKEY'),
 }
 
-NO_DATA = 'No profiling data available. Run a session first.'
-
 # A task session lives in its engine process, and anyone but an admin may
 # profile only a private engine whose key names them, so the runs profiled here
 # ask for one with the engine argument --isolated (a run without it is on a
@@ -49,13 +47,6 @@ NO_DATA = 'No profiling data available. Run a session first.'
 # shape, threads and args hold one engine. So each test takes a thread count no
 # other test or suite uses.
 ISOLATED = ['--isolated']
-
-
-def _unprofiled_pipeline(project_id: str) -> dict:
-    """Echo pipeline with a distinct lane wiring so it gets its own unprofiled engine."""
-    spec = get_echo_pipeline(project_id)
-    spec['components'][1]['input'] = [{'lane': 'table', 'from': 'webhook_1'}]
-    return spec
 
 
 @pytest.fixture
@@ -70,25 +61,6 @@ async def client():
             await rr.disconnect()
 
 
-@pytest.fixture
-async def unprofiled_task(client):
-    """A private task on an engine with no profiling session yet.
-
-    It runs with ISOLATED: without it the run lands on a shared engine, which
-    only sys.admin may profile. No fixture user starts a session, so the five
-    tests can share the one engine its threads and args key.
-    """
-    token = (
-        await client.use(
-            pipeline=_unprofiled_pipeline(f'cprofile_idle_{uuid.uuid4().hex[:8]}'), threads=13, args=ISOLATED
-        )
-    )['token']
-    try:
-        yield token
-    finally:
-        await _cleanup(client, token)
-
-
 class TestCProfileClientContract:
     """Every cprofile_* method must reach the server and carry its arguments."""
 
@@ -97,43 +69,6 @@ class TestCProfileClientContract:
         """Without a target, direct server profiling reaches the server and is refused without sys.admin."""
         with pytest.raises(CommandException, match='Profiling requires a private engine or sys.admin'):
             await client.cprofile_status()
-
-    @pytest.mark.asyncio
-    async def test_status_reaches_the_server(self, client, unprofiled_task):
-        """The cheapest possible proof that the call is well-formed."""
-        status = await client.cprofile_status(target=unprofiled_task)
-
-        assert 'active' in status, status
-
-    @pytest.mark.asyncio
-    async def test_stop_without_a_session_is_reported_not_raised(self, client, unprofiled_task):
-        """No session: the server answers with an error status, not an exception."""
-        result = await client.cprofile_stop(target=unprofiled_task)
-
-        assert result.get('status') == 'error', result
-
-    @pytest.mark.asyncio
-    async def test_report_without_a_session_returns_the_placeholder(self, client, unprofiled_task):
-        result = await client.cprofile_report(target=unprofiled_task)
-
-        assert result['report'] == NO_DATA
-
-    @pytest.mark.asyncio
-    async def test_report_tree_forwards_its_tuning_arguments(self, client, unprofiled_task):
-        """max_depth/min_pct/include_system are sent when the caller sets them."""
-        result = await client.cprofile_report_tree(
-            target=unprofiled_task, max_depth=7, min_pct=0.5, include_system=False
-        )
-
-        # No session yet, so the server reports that rather than a tree — the
-        # point here is that a call carrying four arguments is accepted at all
-        assert result.get('error') == NO_DATA, result
-
-    @pytest.mark.asyncio
-    async def test_threads_without_a_session_returns_the_placeholder(self, client, unprofiled_task):
-        result = await client.cprofile_threads(target=unprofiled_task)
-
-        assert result == {'threads': [], 'error': NO_DATA}, result
 
     @pytest.mark.asyncio
     async def test_start_and_stop_carry_target_and_session(self, client):

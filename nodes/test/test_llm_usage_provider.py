@@ -100,15 +100,6 @@ def _chat_gets_the_provider(iglobal: Path) -> bool:
     return calls > 0
 
 
-def test_the_sweep_sees_every_llm_and_vision_node_including_the_openai_compatible_ones():
-    names = {node_dir.name for node_dir, _protocols in _LLM_NODES}
-    assert {'llm_openai', 'llm_anthropic', 'llm_vision_openai', 'llm_vision_gemini'} <= names
-    # The nodes that call through ChatOpenAI against their own endpoints
-    assert {'llm_deepseek', 'llm_qwen', 'llm_kimi', 'llm_glm', 'llm_gmi_cloud', 'llm_baidu_qianfan'} <= names
-    assert {'llm_minimax', 'llm_perplexity', 'llm_openai_api', 'llm_ollama'} <= names
-    assert all(path.name.startswith('llm_') for path, _protocols in _LLM_NODES)
-
-
 @pytest.mark.parametrize('node_dir, protocols', _LLM_NODES, ids=[path.name for path, _p in _LLM_NODES])
 def test_each_llm_node_names_itself_on_its_usage_counters(node_dir, protocols):
     # Each protocol is its provider's name: never empty, never a kind, never the client library

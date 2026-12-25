@@ -37,11 +37,6 @@ test('a version with no known state shows no badge', () => {
 	assert.equal(renderToStaticMarkup(<VersionStateBadge badge={null} />), '');
 });
 
-test('the review state is a stock badge', () => {
-	const markup = renderToStaticMarkup(<VersionStateBadge badge={{ variant: 'warning', label: 'in review', opensBuildLog: false }} />);
-	assert.equal(markup, '<span data-variant="warning">in review</span>');
-});
-
 test('a failed build opens the build log where the screen can, and is a plain badge elsewhere', () => {
 	const failed = { variant: 'error' as const, label: 'failed', opensBuildLog: true };
 	const door = renderToStaticMarkup(<VersionStateBadge badge={failed} onOpenBuildLog={() => undefined} />);

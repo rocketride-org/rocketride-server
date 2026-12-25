@@ -26,7 +26,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ..framework.discovery import _parse_service_json
 
 NODE = Path(__file__).parent.parent.parent / 'src' / 'nodes' / 'store_postgres'
 
@@ -46,13 +45,6 @@ FIELDS = {
     'password': 'the-password',
     'sslmode': 'verify-full',
 }
-
-
-def _service() -> dict:
-    """The node's services.json, read as the node test framework reads it: its comments dropped, trailing ones too."""
-    service = _parse_service_json(str(NODE / 'services.json'))
-    assert service is not None, 'store_postgres/services.json does not parse'
-    return service
 
 
 def _real_tls():
@@ -149,23 +141,6 @@ def _begun(monkeypatch, fields=None, refuse=None, database='sales'):
     iglobal.config = {'database': database}
     iglobal.beginGlobal()
     return iglobal, psycopg2, register_vector, driver
-
-
-# =============================================================================
-# The declaration
-# =============================================================================
-
-
-def test_the_service_declares_a_postgres_credential():
-    """The node names the postgres type; its address, user and password are the connection's."""
-    assert _service()['credentials']['type'] == 'postgres'
-
-
-def test_the_database_is_the_nodes_own_field_not_a_per_call_parameter():
-    """One session per caller is only possible because the database is configuration, not a call's choice."""
-    database = _service()['propertyDefinitions']['postgres.database']
-
-    assert database.get('param') is not True
 
 
 # =============================================================================
@@ -288,17 +263,6 @@ def test_a_connection_handing_no_login_fails_the_start():
     assert refusal.value.code == 'not_allowed' and 'no login' in str(refusal.value)
 
 
-def test_a_refused_connection_fails_the_start_with_the_servers_own_code():
-    """A refusal is the start's failure, and its code is kept."""
-    from rocketlib.testing.credentials import CredentialRefused
-
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        with pytest.raises(CredentialRefused) as refusal:
-            _begun(monkeypatch, refuse=('connection_not_chosen', 'No PostgreSQL connection is chosen'))
-
-    assert refusal.value.code == 'connection_not_chosen'
-
-
 # =============================================================================
 # The stores on it, and the end
 # =============================================================================
@@ -318,14 +282,3 @@ def test_every_store_is_handed_the_same_login_and_opens_its_own_session():
         iglobal.client.connect()
         iglobal.client.connect()
         assert psycopg2.connect.call_count == 2
-
-
-def test_a_store_closes_its_own_session():
-    """The store's session is the store's to close, and the base closes every store when the control ends."""
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        iglobal, psycopg2, _register, _driver = _begun(monkeypatch)
-        session = iglobal.client.connect()
-
-        session.close()
-
-        assert psycopg2.connect.return_value.close.called

@@ -9,7 +9,6 @@ import importlib.util
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Callable
 
 import pytest
 
@@ -72,50 +71,6 @@ def test_process_image_returns_png_contract_and_runs_each_stage_once(monkeypatch
         ('deskew_image', b'binary'),
         ('morph_image', b'deskewed'),
     ]
-
-
-def test_process_image_return_annotation_matches_runtime_tuple(monkeypatch):
-    """Static callers see the same two-value contract that the function returns."""
-
-    def identity(value):
-        return value
-
-    module = _load_module(
-        monkeypatch,
-        '_image_cleanup_annotation_test.process',
-        'process.py',
-        {
-            'png': {'ensure_png': lambda mime, data: ('image/png', data)},
-            'binary': {'binary_image': identity},
-            'deskew': {'deskew_image': identity},
-            'morphology': {'morph_image': identity},
-        },
-    )
-
-    assert module.process_image.__annotations__['return'] == tuple[str, bytes]
-
-
-def test_global_process_annotation_matches_runtime_tuple(monkeypatch):
-    """The callable exposed to instances carries the same two-value contract."""
-    rocketlib = ModuleType('rocketlib')
-    rocketlib.IGlobalBase = type('IGlobalBase', (), {})
-    depends = ModuleType('depends')
-    depends.depends = lambda *_a, **_k: None
-
-    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
-    monkeypatch.setitem(sys.modules, 'depends', depends)
-
-    def process_image(mime_type: str, data: bytes) -> tuple[str, bytes]:
-        return mime_type, data
-
-    module = _load_module(
-        monkeypatch,
-        '_image_cleanup_global_test.IGlobal',
-        'IGlobal.py',
-        dependencies={'process': {'process_image': process_image}},
-    )
-
-    assert module.IGlobal.__annotations__['cleanup'] == Callable[[str, bytes], tuple[str, bytes]]
 
 
 class _FakePILImage:

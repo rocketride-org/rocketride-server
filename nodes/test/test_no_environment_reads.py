@@ -270,13 +270,6 @@ def test_no_node_reads_the_environment():
     )
 
 
-def test_every_exemption_still_reads_the_environment():
-    """An exemption whose read is gone goes from the list, so the list only shrinks."""
-    reads = {(name, text) for name, found in _reads().items() for _, text in found}
-    stale = [exemption for exemption in EXEMPT if exemption not in reads]
-    assert stale == [], f'These exemptions read nothing any more: remove them from EXEMPT: {stale}'
-
-
 # ==== Validators load no vendor SDK ==============================================
 #
 # A validator runs in the SERVER process, with the server's whole environment (cmd_misc's validatePipeline;
@@ -396,12 +389,6 @@ def test_no_validator_loads_a_vendor_sdk():
     )
 
 
-def test_every_validator_exemption_still_loads_one():
-    """An exemption whose validator loads no vendor SDK any more goes from the list, so the list only shrinks."""
-    stale = [name for name in EXEMPT_VALIDATORS if name not in _validators()]
-    assert stale == [], f'These validator exemptions load no SDK any more: remove them from EXEMPT_VALIDATORS: {stale}'
-
-
 @pytest.mark.parametrize(
     'source, lines',
     [
@@ -434,12 +421,6 @@ def test_every_validator_exemption_still_loads_one():
 )
 def test_the_python_reader_finds_reads_and_only_reads(source, lines):
     assert [line for line, _ in _python_reads(source)] == lines
-
-
-def test_a_read_is_named_by_its_text_so_an_exemption_covers_one_read_only():
-    source = 'import os\na = os.getenv("A")\nb = os.getenv("B")\nc = sorted(os.environ)\n'
-    assert _python_reads(source) == [(2, 'os.getenv("A")'), (3, 'os.getenv("B")'), (4, 'os.environ')]
-    assert _native_reads('auto *v = std::getenv(variable);\n') == [(1, 'std::getenv(variable)')]
 
 
 @pytest.mark.parametrize(

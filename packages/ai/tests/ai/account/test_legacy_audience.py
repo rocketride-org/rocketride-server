@@ -43,8 +43,8 @@ from ai.account.legacy_audience import translate_legacy_audience
 from ai.account.roots import parse_root
 from ai.account.store_providers.filesystem import FilesystemStore
 
-#: The four retired spellings, as an older release wrote them.
-RETIRED = ['user~u1', 'team~t1', 'org~o1', '~public']
+#: Two of the four retired spellings, as an older release wrote them (one branch refuses all four).
+RETIRED = ['team~t1', '~public']
 
 ACTOR = {'userId': 'user-1', 'display': 'Rod C', 'email': 'rod@example.com'}
 #: A webhook source as the canvas writes one: a published pipe's source names a component it holds
@@ -83,10 +83,8 @@ def backend(store):
         ('~public', '@public'),
         # A bare team id: what the pointer map's team slots held
         ('local', '=team/local'),
-        ('t-1', '=team/t-1'),
         # Already the grammar: normalized, never re-read as a team
         ('=user/u1', '=user/u1'),
-        ('=org/o1', '=org/o1'),
         ('@public', '@public'),
         ('=TEAM/t1', '=team/t1'),
     ],

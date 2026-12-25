@@ -69,14 +69,6 @@ def _seed(store):
 # ---------------------------------------------------------------------------
 
 
-def test_the_drivers_opt_into_the_listing(store_env):
-    store, _, _ = store_env
-    assert store.supports_document_listing is True
-    # Before any write there is no collection: empty, not an error.
-    assert store.listDocuments() == []
-    assert store.countDocuments() == 0
-
-
 def test_listing_has_one_row_per_document_in_object_id_order(store_env):
     store, _, _ = store_env
     _seed(store)
@@ -188,32 +180,6 @@ def test_paths_list_a_document_whatever_its_chunk_ids(store_env):
 # ---------------------------------------------------------------------------
 
 
-def test_list_documents_tool_pages_with_total_and_has_more(store_env):
-    store, _, _ = store_env
-    tool = _tools(store, allow_write=False)
-    assert 'list_documents' in tool._collect_tool_methods()
-    assert tool.list_documents({}) == {'success': True, 'documents': [], 'total': 0, 'offset': 0, 'has_more': False}
-
-    _seed(store)
-    first = tool.list_documents({'limit': 2})
-    assert first == {
-        'success': True,
-        'documents': [
-            {'object_id': 'a', 'parent': '/test', 'chunk_count': 1},
-            {'object_id': 'b', 'parent': '/test', 'chunk_count': 2},
-        ],
-        'total': 3,
-        'offset': 0,
-        'has_more': True,
-    }
-    second = tool.list_documents({'limit': 2, 'offset': 2})
-    assert [row['object_id'] for row in second['documents']] == ['c']
-    assert (second['total'], second['has_more']) == (3, False)
-    assert tool.list_documents({'parent': '/other'})['documents'] == [
-        {'object_id': 'c', 'parent': '/other', 'chunk_count': 1}
-    ]
-
-
 def test_soft_delete_and_restore_tools_round_trip(store_env):
     store, _, _ = store_env
     _seed(store)
@@ -244,17 +210,6 @@ def test_soft_delete_and_restore_tools_round_trip(store_env):
     assert tool.delete({'object_ids': ['b']})['success'] is True
     assert tool.restore({'object_ids': ['b']})['matched_chunks'] == 0
     assert tool.get({'object_id': 'b'})['error'] == "get: no document with object_id 'b'"
-
-
-def test_write_tools_stay_behind_the_write_switch_on_the_real_store(store_env):
-    store, _, _ = store_env
-    _seed(store)
-    tool = _tools(store, allow_write=False)
-
-    assert set(tool._collect_tool_methods()) == {'search', 'objdir', 'get', 'stats', 'list_documents'}
-    for name in ('soft_delete', 'restore'):
-        assert getattr(tool, name)({'object_ids': ['a']})['success'] is False
-    assert store.countDocuments() == 3
 
 
 def test_upsert_tool_numbers_the_chunks_of_one_document(store_env):

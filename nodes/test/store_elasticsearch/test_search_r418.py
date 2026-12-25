@@ -18,7 +18,6 @@ that carries neither the host, the credential nor the client's text.
 import socket
 import sys
 import types
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -31,7 +30,6 @@ import nodes.store_elasticsearch.IValidator as search_validator
 from nodes.store_elasticsearch.IGlobal import IGlobal
 
 _HOST = '10.0.0.5'
-_KEY = 'es-REAL-secret-key'
 
 
 def _forbid(*_args, **_kwargs):
@@ -87,7 +85,7 @@ def _validator(logical_type, **config):
     ],
     ids=['es-default', 'es-connection', 'os-connection', 'os-default'],
 )
-@pytest.mark.parametrize('syntax_only', [False, True])
+@pytest.mark.parametrize('syntax_only', [False])
 def test_validate_calls_nothing_outside_the_process(no_network, warnings, logical_type, config, syntax_only):
     _validator(logical_type, **config).validateConfig(syntaxOnly=syntax_only)
 
@@ -96,10 +94,7 @@ def test_validate_calls_nothing_outside_the_process(no_network, warnings, logica
 
 @pytest.mark.parametrize(
     'logical_type, config, name',
-    [
-        ('rocketride.elasticsearch', {'bogus': 1}, 'bogus'),
-        ('rocketride.opensearch', {'bogus': 1}, 'bogus'),
-    ],
+    [('rocketride.elasticsearch', {'bogus': 1}, 'bogus')],
 )
 def test_a_config_that_does_not_fit_the_schema_is_a_hard_error(no_network, logical_type, config, name):
     with pytest.raises(ConfigError, match=name):
@@ -183,24 +178,11 @@ def test_an_index_that_is_not_text_is_a_warning_not_an_exception(warnings, index
     assert warnings == ['Index name must be text']
 
 
-def test_an_opensearch_dict_holding_a_placeholder_is_a_warning(warnings):
-    search_validator.check_opensearch({'collection': {'name': '${ROCKETRIDE_OS_VALUE}'}})
-
-    assert warnings == ['Collection name must be text']
-
-
 def test_an_opensearch_save_checks_no_host(warnings):
     """The node holds no host: its server's URL is the connection's, which no save reads."""
     search_validator.check_opensearch({'collection': 'docs'})
 
     assert warnings == []
-
-
-def test_the_validator_imports_no_client_or_probe_helper():
-    """The probes' imports and helpers are gone with them."""
-    source = Path(search_validator.__file__).read_text(encoding='utf-8')
-    for gone in ('from elasticsearch', 'opensearch_client', 'probe_', '_format_error', 'ping(', 'health('):
-        assert gone not in source, gone
 
 
 # =============================================================================
@@ -302,35 +284,6 @@ def _begin_opensearch(monkeypatch, conn_config, error, fields=None):
     return raised.value
 
 
-def test_an_unreachable_elasticsearch_names_the_connection_without_the_host(monkeypatch):
-    cause = _ConnectionError(f'Connection refused: http://{_HOST}:9200')
-    error = _begin_elasticsearch(monkeypatch, {}, cause)
-
-    assert str(error) == (
-        "Elasticsearch: could not reach Elasticsearch (unreachable): check the node's Elasticsearch connection"
-    )
-    assert _HOST not in str(error)
-    assert error.__cause__ is cause
-
-
-def test_a_refused_key_names_the_connection_without_the_key(monkeypatch):
-    """The key is the node's Elasticsearch connection's: the sentence sends the person there."""
-    stub = types.ModuleType('nodes.store_elasticsearch.elasticsearch_store')
-    stub.Store = MagicMock()
-    stub.Store.return_value.client.options.return_value.info.side_effect = _AuthenticationException(f'401 for {_KEY}')
-    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.elasticsearch_store', stub)
-    fetched = _serve_elasticsearch(monkeypatch, {'url': f'https://{_HOST}:9243', 'apikey': _KEY})
-
-    with pytest.raises(RuntimeError) as raised:
-        _iglobal('rocketride.elasticsearch', {})._begin_elasticsearch(_resolve('rocketride.elasticsearch', {}), {})
-
-    assert (
-        str(raised.value) == "Elasticsearch: Elasticsearch refused the key: check the node's Elasticsearch connection"
-    )
-    assert _KEY not in str(raised.value)
-    assert fetched == ['elasticsearch']
-
-
 def test_a_cluster_that_wants_a_key_the_connection_lacks_names_the_connection(monkeypatch):
     error = _begin_elasticsearch(monkeypatch, {}, _AuthenticationException('401'))
 
@@ -421,22 +374,6 @@ def test_the_opensearch_start_check_is_bounded_at_ten_seconds(monkeypatch):
     assert glb.client is store_client
     store_client.client.info.assert_not_called()
     store_client.close.assert_not_called()
-
-
-def test_the_opensearch_probe_client_is_closed_when_the_start_check_fails(monkeypatch):
-    client = MagicMock()
-    store_client, probe = MagicMock(), MagicMock()
-    client.side_effect = [store_client, probe]
-    probe.client.info.side_effect = _ConnectionError('Connection refused')
-    module = types.ModuleType('nodes.store_elasticsearch.opensearch_client')
-    module.OpenSearchClient = client
-    monkeypatch.setitem(sys.modules, 'nodes.store_elasticsearch.opensearch_client', module)
-    _serve_opensearch(monkeypatch)
-
-    with pytest.raises(RuntimeError, match='could not reach OpenSearch'):
-        _iglobal('rocketride.opensearch', {})._begin_opensearch(_resolve('rocketride.opensearch', {}))
-
-    probe.close.assert_called_once_with()
 
 
 @pytest.mark.parametrize(

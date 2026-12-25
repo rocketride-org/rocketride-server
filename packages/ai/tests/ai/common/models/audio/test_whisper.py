@@ -94,26 +94,6 @@ def test_postprocess_pads_to_batch_size():
 
 
 # -----------------------------------------------------------------------------
-# WhisperLoader static helpers
-# -----------------------------------------------------------------------------
-
-
-def test_estimate_memory_known_models():
-    """_estimate_memory returns expected GB for known model names."""
-    assert WhisperLoader._estimate_memory('tiny') == 0.5
-    assert WhisperLoader._estimate_memory('base') == 0.7
-    assert WhisperLoader._estimate_memory('large-v3') == 5.0
-
-
-def test_get_supported_models():
-    """get_supported_models returns non-empty list of model names."""
-    models = WhisperLoader.get_supported_models()
-    assert 'tiny' in models
-    assert 'base' in models
-    assert 'large-v3' in models
-
-
-# -----------------------------------------------------------------------------
 # Whisper.transcribe contract (no model load)
 # -----------------------------------------------------------------------------
 

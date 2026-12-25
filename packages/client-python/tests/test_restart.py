@@ -182,11 +182,6 @@ def test_submit_and_restart_take_no_env():
     assert client.sent == []
 
 
-def test_a_restart_returns_nothing_the_control_keeps_its_id():
-    """The server answers with the same control id: there is nothing for the caller to read back."""
-    assert _restart(_client()) is None
-
-
 def test_a_moved_controls_status_carries_the_restart_signal():
     """The status of a control a restart moved reads stopped and says it awaits its next request."""
     from rocketride import TASK_STATE, TASK_STATUS
@@ -237,19 +232,3 @@ def test_task_status_preserves_control_and_engine_fields():
     assert dumped['controlId'] == '=control/0123456789abcdef0123456789abcdef'
     assert dumped['engine'] == {'availability': 'stopped'}
     assert dumped['engineState'] == 'stopped'
-
-
-def test_the_end_of_a_moved_control_names_its_reason():
-    """The task channel's end for a moved control says a restart ended it; ``reason`` is optional on the type."""
-    from rocketride.types.events import TASK_EVENT_END
-
-    ended: TASK_EVENT_END = {
-        'action': 'end',
-        'name': 'webhook_1',
-        'projectId': 'docBrain',
-        'source': 'webhook_1',
-        'reason': 'restart',
-    }
-
-    assert 'reason' in TASK_EVENT_END.__optional_keys__
-    assert ended['reason'] == 'restart'

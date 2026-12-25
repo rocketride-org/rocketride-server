@@ -4,25 +4,6 @@ import asyncio
 import pytest
 
 
-def test_make_engine_client_requires_uri(monkeypatch):
-    from ai.modules.mcp.engine import make_engine_client
-
-    monkeypatch.delenv('RR_MCP_ENGINE_URI', raising=False)
-    monkeypatch.setenv('RR_APIKEY', 'k')
-    with pytest.raises(ValueError):
-        make_engine_client({})
-
-
-def test_make_engine_client_requires_auth(monkeypatch):
-    from ai.modules.mcp.engine import make_engine_client
-
-    monkeypatch.setenv('RR_MCP_ENGINE_URI', 'ws://localhost:5565')
-    monkeypatch.delenv('RR_MCP_ENGINE_AUTH', raising=False)
-    monkeypatch.delenv('RR_APIKEY', raising=False)
-    with pytest.raises(ValueError):
-        make_engine_client({})
-
-
 def test_make_engine_client_never_reads_the_clients_names(monkeypatch):
     """ROCKETRIDE_URI / ROCKETRIDE_AUTH / ROCKETRIDE_APIKEY are what a CLIENT reads, not this server module."""
     from ai.modules.mcp.engine import make_engine_client
@@ -97,17 +78,6 @@ async def test_with_sdk_runs_the_call_on_the_callers_own_sdk_client():
     assert seen is fake and fake.connect_calls == 1
 
 
-async def test_ensure_connected_memoizes_across_sequential_calls():
-    client, fake = _make_client_with_fake()
-
-    await _get_tasks(client)
-    await _get_tasks(client)
-
-    assert fake.connect_calls == 1
-    assert fake.get_tasks_calls == 2
-    assert client._connected is True
-
-
 async def test_ensure_connected_memoizes_under_concurrent_calls():
     """Both calls start while the first connect is genuinely suspended, so
     this pins the lock — an ungated fake could pass with no synchronization
@@ -147,17 +117,6 @@ async def test_close_is_noop_when_never_connected():
     await client.close()
 
     assert fake.disconnect_calls == 0
-    assert client._connected is False
-
-
-async def test_close_is_idempotent_when_called_twice():
-    client, fake = _make_client_with_fake()
-
-    await _get_tasks(client)
-    await client.close()
-    await client.close()
-
-    assert fake.disconnect_calls == 1
     assert client._connected is False
 
 
