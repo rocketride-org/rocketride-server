@@ -18,7 +18,8 @@ folder id, attachment id) are always tool-call parameters, never node
 config. Outputs are cleaned shapes (`id`, `subject`, `from`, `toRecipients`,
 `receivedDateTime`, `bodyPreview`, `isRead`, `hasAttachments`,
 `parentFolderId`, plus a readable `body` on `outlook_mail_get_message`), not
-raw Graph JSON.
+raw Graph JSON. That `body` is cut at 50,000 characters with `truncated: true`;
+`outlook_mail_get_attachment` refuses an attachment over 10 MiB with its size.
 
 ## Configuration
 
@@ -103,9 +104,14 @@ modes.
 ## Limits
 
 - `outlook_mail_list_messages`' `query` is treated as a full-text `$search`
-  term unless it looks like an OData filter expression (contains `eq`, `ne`,
-  `gt`, `lt`, `ge`, `le`, `startswith(`, or `contains(`), in which case it is
-  passed through as `$filter`.
+  term unless it starts as an OData filter expression (after any leading
+  `(` or `not`: a property, an operator `eq`/`ne`/`gt`/`lt`/`ge`/`le` and a literal, as in
+  `isRead eq false`, or `startswith(`, `endswith(`, `contains(`,
+  `<collection>/any(`), in which case it is passed through as `$filter`.
+  A search such as `réunion le lundi` stays a search. A short query that has
+  that shape, an unaccented word, an operator and a number or
+  `true`/`false`/`null` (`rapport le 12`), is still sent as `$filter` and
+  Graph rejects it with HTTP 400; reword it (`rapport du 12`).
 - `outlook_mail_add_attachment` only works against a draft message — create
   one with `outlook_mail_create_draft` first.
 - Rate limits are per Entra app / tenant; the node retries `429`/`5xx` with

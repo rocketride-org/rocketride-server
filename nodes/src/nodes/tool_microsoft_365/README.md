@@ -77,7 +77,7 @@ Each service registers exactly the functions below, every name prefixed with the
 | Function | Description |
 |---|---|
 | `outlook_mail_list_messages` | List a folder's messages (inbox by default), search or OData filter. |
-| `outlook_mail_get_message` | Get one message with its full body (HTML converted to readable text). |
+| `outlook_mail_get_message` | Get one message with its full body (HTML converted to readable text), capped at 50,000 characters. |
 | `outlook_mail_send_message` | Send an email immediately (send/modify tier). |
 | `outlook_mail_create_draft` | Create a draft message (modify tier). |
 | `outlook_mail_reply` | Reply to the sender only (send/modify tier). |
@@ -91,7 +91,7 @@ Each service registers exactly the functions below, every name prefixed with the
 | `outlook_mail_list_folders` | List the mailbox's mail folders. |
 | `outlook_mail_create_folder` | Create a mail folder (modify tier). |
 | `outlook_mail_list_attachments` | List attachment metadata on a message. |
-| `outlook_mail_get_attachment` | Download an attachment's content (base64). |
+| `outlook_mail_get_attachment` | Download an attachment's content (base64), capped at 10 MiB. |
 | `outlook_mail_add_attachment` | Attach a file to a draft message (modify tier). |
 | `outlook_mail_check_connection` | Diagnostics — connection and scope coverage. |
 
@@ -234,14 +234,14 @@ The node's config is the same as in the user mode; only the connection differs:
 
 ### Outlook Mail
 
-- `outlook_mail_list_messages`'s `query` is treated as a full-text `$search` term unless it looks like an OData filter expression (contains `eq`, `ne`, `gt`, `lt`, `ge`, `le`, `startswith(`, or `contains(`), in which case it is passed through as `$filter`.
+- `outlook_mail_list_messages`'s `query` is treated as a full-text `$search` term unless it starts as an OData filter expression (after any leading `(` or `not`: a property, an operator `eq`/`ne`/`gt`/`lt`/`ge`/`le` and a literal, as in `isRead eq false`, or `startswith(`, `endswith(`, `contains(`, `<collection>/any(`), in which case it is passed through as `$filter`. A search such as `réunion le lundi` stays a search. A short query that has that shape, an unaccented word, an operator and a number or `true`/`false`/`null` (`rapport le 12`), is still sent as `$filter` and Graph rejects it with HTTP 400; reword it (`rapport du 12`).
 - `outlook_mail_add_attachment` only works against a draft message — create one with `outlook_mail_create_draft` first.
 - Troubleshooting: scope/403 errors — call `outlook_mail_check_connection`. `outlookMailAccess` is `readonly` — every write/send tool raises `MicrosoftAccessError`; raise `outlookMailAccess` to `send` or `modify`. `outlookMailAccess` is `send` but drafts/moves/attachments are refused — the `send` level lacks `Mail.ReadWrite`; raise `outlookMailAccess` to `modify`. Permanent delete refused — needs `allowHardDelete` enabled; `outlook_mail_delete_message` (soft delete to Deleted Items) is always available at the `modify` tier.
 
 ### Word
 
 - Concurrency: round-trip edits (`word_append_text`, `word_replace_text`) use `If-Match`; a stale eTag (someone else edited the file since it was downloaded) surfaces as a `GraphError` naming the conflict. The tool does not retry automatically — re-read with `word_read_text` and retry the edit. `word_create_document` sends no `If-Match` — nothing to conflict with yet.
-- `word_replace_text` scans each paragraph's original, never-mutated text exactly once, so a `replace` value containing `find` cannot double-count. Paragraphs with zero matches are left completely untouched; paragraphs with at least one match get their new text written into the first run with every other run blanked, so the first run's formatting wins for the whole merged text.
+- `word_replace_text` scans each paragraph's original, never-mutated text exactly once, so a `replace` value containing `find` cannot double-count. Paragraphs with zero matches are left completely untouched. A paragraph is replaced per run group (contiguous plain runs, and each hyperlink's runs on their own): a group with a match gets its new text written into its first run with every other run in the group blanked, so that run's formatting wins for the group. Link text stays inside its link; a match that crosses a link's edge is not replaced. Pictures and page breaks in a replaced run are kept. Both `word_replace_text` and `word_read_text` visit top-level tables only (a nested table is skipped), and a merged cell once.
 - `word_export_pdf` relies on Graph's server-side format conversion (`?format=pdf`); very large or exotic documents may take longer to convert or fail conversion upstream.
 - Troubleshooting: scope/403 errors — call `word_check_connection`. `wordAccess` is read-only — raise `wordAccess` to `write`. Conflict / 409 / 412 errors — the file changed since it was downloaded; call `word_read_text` to get the current content and retry the edit. `word_replace_text` returns 0 — confirm the exact text; `find` is a literal (case-sensitive) substring match, not a regex.
 
