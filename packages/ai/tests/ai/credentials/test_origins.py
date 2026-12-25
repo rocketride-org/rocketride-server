@@ -34,7 +34,7 @@ from ai.credentials.credential_types import parse_type, sending_fields
 from ai.credentials.keyring import AccountRef
 from ai.credentials.origins import KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 
-from .types_fixture import field
+from .types_fixture import field, mode_field, moded
 
 #: A type with a URL, a region, a multi-line CA and a key.
 ACME = parse_type(
@@ -161,3 +161,45 @@ def test_a_stored_field_the_type_no_longer_declares_is_served_as_stored():
         'row-1', 'user', 's3', 'work', '', {'endpoint': 'https://minio.example', 'verifyCertificate': False}, {}
     )
     assert effective_fields(s3, row) == {'endpoint': 'https://minio.example', 'verifyCertificate': False}
+
+
+def _cloud():
+    """A type whose two credential modes each hold a region with a default, beside a key every mode shares."""
+    return parse_type(
+        'cloud',
+        moded(
+            [field('apikey')],
+            {
+                'gcp': [mode_field('gcp', 'region', default='us-central1')],
+                'azure': [mode_field('azure', 'region', default='eastus2')],
+            },
+            default='gcp',
+        ),
+    )
+
+
+def _rotation(ctype, stated):
+    """The guard of a key-only rotation (no fields written) stating where its key goes."""
+    names = tuple(name for name in ctype.fields if name in sending_fields(ctype))
+    defaults = (('gcp.region', 'us-central1'), ('azure.region', 'eastus2'))
+    return KeyGuard(ctype, names, defaults, (), writes_fields=False, carries_key=True, stated=stated)
+
+
+def test_a_destination_stated_for_another_mode_than_the_row_is_in_differs():
+    """
+    A key confirmed for the mode the row was in before another write changed it goes nowhere it was confirmed for.
+
+    The row is in ``azure`` at its default region now. A rotation stating the ``gcp`` region names no field of the
+    row's mode, and the ``azure`` region it leaves out reads as its default, the same as the row's: without the
+    other-mode rule nothing would differ and the key would be saved.
+    """
+    ctype = _cloud()
+    row = AccountRef('row-1', 'user', 'cloud', 'work', '', {'credentialMode': 'azure'}, {})
+
+    with pytest.raises(KeyElsewhere) as refused:
+        _rotation(ctype, (('gcp.region', 'us-central1'),)).check(row, holds_key=True)
+    assert refused.value.differing == ('gcp.region',)
+
+    # The row's own mode's place, stated or left to its default, and another mode's field stated blank, differ not
+    _rotation(ctype, (('azure.region', 'eastus2'),)).check(row, holds_key=True)
+    _rotation(ctype, (('gcp.region', ''), ('azure.region', 'eastus2'))).check(row, holds_key=True)

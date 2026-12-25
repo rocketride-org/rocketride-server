@@ -128,7 +128,7 @@ def _instance(*, allow_public_sharing: bool) -> IInstance:
     auth.token.return_value = 'TOK'
     # The control's access (its configured tier and gates), resolved once at its start
     inst.IGlobal = types.SimpleNamespace(
-        auth=auth, cfg={}, access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
+        auth=auth, cfg={}, acting='', access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
     )
     # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True
@@ -190,7 +190,8 @@ class TestInviteDirectoryLookupGate:
 class TestRestorePersonalOnly:
     def test_service_auth_refused_without_graph_call(self):
         inst = _instance(allow_public_sharing=False)
-        inst.IGlobal.cfg = {'userPrincipalName': 'alex@contoso.com'}
+        # The connection's app mode: the user it acts for is the connection's, never the node's config
+        inst.IGlobal.acting = 'alex@contoso.com'
         inst.IGlobal.signed_in = False
         with mock.patch.object(gc, '_urlopen') as u:
             with pytest.raises(gc.GraphError, match='OneDrive Personal'):

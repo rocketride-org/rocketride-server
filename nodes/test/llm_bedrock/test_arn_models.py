@@ -50,7 +50,6 @@ def _config(model: str, provider=None) -> dict:
     return {
         'model': 'custom',
         'custom': custom,
-        'region': 'us-east-1',
     }
 
 
@@ -60,7 +59,7 @@ def _driver(model: str, provider=None):
     schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
     config = resolveConfig(schema, _config(model, provider))
-    return module, module.Chat('llm_bedrock', config, {}, 'AKIDEXAMPLE', 'secret-example')
+    return module, module.Chat('llm_bedrock', config, {}, 'AKIDEXAMPLE', 'secret-example', region='us-east-1')
 
 
 def _object_for(chat, settings: dict):
@@ -123,7 +122,7 @@ def test_saving_an_imported_openai_model_warns_and_names_no_model_id(monkeypatch
     validator.validateConfig(syntaxOnly=False)
     assert warned == [
         'Amazon Bedrock: an imported model with OpenAI as its Model provider (an imported GPT-OSS) is not '
-        "supported yet: choose another model that Bedrock serves in the node's Region."
+        "supported yet: choose another model that Bedrock serves in the AWS connection's Region."
     ]
 
     validator, warned = _validator(monkeypatch, _config(_IMPORTED, 'meta'))

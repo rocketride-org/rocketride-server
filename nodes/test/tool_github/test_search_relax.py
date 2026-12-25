@@ -26,6 +26,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 _NODES_SRC = Path(__file__).resolve().parents[2] / 'src'
 if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
@@ -144,10 +146,12 @@ class TestRelaxQuery:
 
 
 class _Cfg:
-    def __init__(self, token='tok', default_repo='', read_only=False):
+    def __init__(self, token='tok', default_repo='', read_only=False, api_url='https://api.github.com'):
         self.token = token
         self.default_repo = default_repo
         self.read_only = read_only
+        # The connection's GitHub, which IInstance._call names beside the session
+        self.api = mod.github_client.Api.of(api_url)
         # The control's HTTP session, which every tool names through IInstance._call. None here on
         # purpose: these tests stand in for the client itself, so no request is ever sent and no
         # session is used. That the session a request rides IS the control's is read in
@@ -204,6 +208,38 @@ class TestSearchIssuesFallback:
         out = inst.search_issues({'query': 'dropper browse'})
         assert len(calls) == 1
         assert out and out[0]['number'] == 1335
+
+    def test_each_item_names_its_repository_under_the_connections_api(self, monkeypatch):
+        """Red on the code that took the repository off a hardcoded api.github.com prefix."""
+        item = {**_ISSUE_ITEM, 'repository_url': 'https://ghe.example.com/api/v3/repos/acme/app'}
+        _queue_calls(monkeypatch, [{'items': [item]}])
+        inst = _make_instance(_Cfg(default_repo='acme/app', api_url='https://ghe.example.com/api/v3'))
+        out = inst.search_issues({'query': 'dropper browse'})
+        assert out[0]['repository'] == 'acme/app'
+
+    @pytest.mark.parametrize(
+        ('api_url', 'repository_url'),
+        [
+            ('https://API.GITHUB.COM', 'https://api.github.com/repos/acme/app'),
+            ('https://api.github.com:443', 'https://api.github.com/repos/acme/app'),
+            ('https://GHE.Example.com:443/api/v3', 'https://ghe.example.com/api/v3/repos/acme/app'),
+            ('https://ghe.example.com/api/v3', 'https://GHE.EXAMPLE.COM:443/api/v3/repos/acme/app'),
+            ('https://ghe.example.com:8443/api/v3', 'https://ghe.example.com:8443/api/v3/repos/acme/app'),
+        ],
+    )
+    def test_the_repository_is_found_under_an_api_base_written_another_way(self, monkeypatch, api_url, repository_url):
+        """The base and GitHub's URL are compared in one normal form: host case and a default port do not count."""
+        _queue_calls(monkeypatch, [{'items': [{**_ISSUE_ITEM, 'repository_url': repository_url}]}])
+        inst = _make_instance(_Cfg(default_repo='acme/app', api_url=api_url))
+        out = inst.search_issues({'query': 'dropper browse'})
+        assert out[0]['repository'] == 'acme/app'
+
+    def test_a_repository_url_off_the_api_base_is_kept_whole(self, monkeypatch):
+        """Another port, another path or another host is not this API's: the URL is returned as GitHub gave it."""
+        other = 'https://ghe.example.com:8443/api/v3/repos/acme/app'
+        _queue_calls(monkeypatch, [{'items': [{**_ISSUE_ITEM, 'repository_url': other}]}])
+        inst = _make_instance(_Cfg(default_repo='acme/app', api_url='https://ghe.example.com/api/v3'))
+        assert inst.search_issues({'query': 'dropper browse'})[0]['repository'] == other
 
     def test_unrelaxable_empty_query_does_not_retry(self, monkeypatch):
         # single keyword -> _relax_query returns None -> no second call

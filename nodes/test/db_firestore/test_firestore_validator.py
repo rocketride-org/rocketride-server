@@ -6,10 +6,10 @@
 """The Firestore validator checks the config without leaving the process.
 
 ``validateConfig`` runs on the server's event loop, so it keeps the schema check
-and the checks that need no Google service: a node with no project cannot
-start, and a collection is recommended. The node holds no key (its Firestore
-connection does), so nothing here parses a key, imports a Google library or
-gRPC, builds a client or opens a socket.
+and the checks that need no Google service: a collection is recommended. The
+node holds no key and no project (its Google connection's service account key
+holds both), so nothing here parses a key, imports a Google library or gRPC,
+builds a client or opens a socket.
 """
 
 import builtins
@@ -66,13 +66,13 @@ def _validator(monkeypatch, conn_config):
 
 
 def test_a_full_config_saves_with_no_word_and_nothing_leaves_the_process(offline, monkeypatch):
-    validator, warned = _validator(monkeypatch, {'projectId': 'acme-prod', 'collection': 'orders'})
+    validator, warned = _validator(monkeypatch, {'database': 'orders-db', 'collection': 'orders'})
     validator.validateConfig(syntaxOnly=False)
     assert warned == []
 
 
 def test_a_blank_collection_still_warns(offline, monkeypatch):
-    validator, warned = _validator(monkeypatch, {'projectId': 'acme-prod'})
+    validator, warned = _validator(monkeypatch, {'database': '(default)'})
     validator.validateConfig(syntaxOnly=False)
     assert warned == ['collection is recommended']
 
@@ -80,9 +80,10 @@ def test_a_blank_collection_still_warns(offline, monkeypatch):
 @pytest.mark.parametrize(
     'stored',
     [
-        # The node holds no authentication mode and no key: a stored one does not fit
-        {'authType': 'adc', 'projectId': 'acme-prod'},
-        {'serviceAccountKey': '{"type": "service_account"}', 'projectId': 'acme-prod'},
+        # The node holds no authentication mode, no key and no project: a stored one does not fit
+        {'authType': 'adc', 'collection': 'orders'},
+        {'serviceAccountKey': '{"type": "service_account"}', 'collection': 'orders'},
+        {'projectId': 'acme-prod', 'collection': 'orders'},
     ],
 )
 def test_a_config_that_does_not_fit_the_schema_still_raises(offline, monkeypatch, stored):

@@ -146,7 +146,7 @@ def _instance(*, tier: str) -> IInstance:
     auth.token.return_value = 'TOK'
     # The control's access (its configured tier and gates), resolved once at its start
     inst.IGlobal = types.SimpleNamespace(
-        auth=auth, cfg={}, access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
+        auth=auth, cfg={}, acting='', access=access, signin=None, signed_in=True, renew=lambda server: None, server=None
     )
     # The binding checked the control's scopes against the grant
     inst.__dict__['_graph_scopes_checked'] = True

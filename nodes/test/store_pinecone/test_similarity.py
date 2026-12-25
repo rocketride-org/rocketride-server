@@ -30,12 +30,12 @@ from rocketlib.config import resolveConfig
 
 
 def _store():
-    """A Store on the resolved default config with the caller's Pinecone client stood in; the key is the connection's."""
+    """A Store on the resolved default config with the caller's Pinecone client stood in; the key and the type of index are the connection's."""
     from nodes.store_pinecone.pinecone import Store
 
     client = MagicMock(name='Pinecone()')
     config = resolveConfig(rocketlib.getServiceSchema('rocketride.pinecone'), {})
-    store = Store('pinecone', config, {}, client)
+    store = Store('pinecone', config, {}, client, {'credentialMode': 'serverlessAws', 'region': 'us-east-1'})
     return store, client
 
 

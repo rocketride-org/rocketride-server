@@ -24,6 +24,9 @@ import pytest
 #: The node's driver module, loaded from its file over the real libraries.
 _DRIVER = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_vision_ollama' / 'ollama_vision.py'
 
+#: The Ollama connection's default server, as the chat addresses it.
+_SERVER = 'http://localhost:11434/v1'
+
 
 @pytest.fixture
 def made(monkeypatch):
@@ -57,12 +60,13 @@ def _driver():
 
 
 def _chat(driver):
-    """The driver's chat over the control's default config, as its IGlobal builds it."""
+    """The driver's chat over the control's default config and its connection's server, as its IGlobal builds it."""
     from rocketlib.process import ProcessApi
 
     from ..framework.controls import control_config
 
-    return driver.Chat('llm_vision_ollama', control_config('rocketride.image_vision_ollama'), {}, process=ProcessApi())
+    config = control_config('rocketride.image_vision_ollama')
+    return driver.Chat('llm_vision_ollama', config, {}, process=ProcessApi(), serverbase=_SERVER)
 
 
 def test_the_client_trusts_the_system_store_and_reads_nothing_from_the_environment(monkeypatch, made):
@@ -109,16 +113,39 @@ def test_a_failed_llm_build_closes_the_client(monkeypatch, made):
     'serverbase', ['http://admin:S3cret-typed@ollama.internal:11434', 'http://admin@ollama.internal:11434/v1']
 )
 def test_a_server_address_that_carries_a_login_is_refused(made, serverbase):
-    """Red on the code that sent the login in the plain LLM URL setting to the server as a Basic header."""
+    """Red on the code that sent the login in the plain LLM URL field to the server as a Basic header."""
     from rocketlib.process import ProcessApi
 
     from ..framework.controls import control_config
 
     driver = _driver()
-    config = control_config('rocketride.image_vision_ollama', {'serverbase': serverbase})
+    config = control_config('rocketride.image_vision_ollama')
     with pytest.raises(ValueError) as refused:
-        driver.Chat('llm_vision_ollama', config, {}, process=ProcessApi())
+        driver.Chat('llm_vision_ollama', config, {}, process=ProcessApi(), serverbase=serverbase)
     said = str(refused.value)
-    assert said.startswith('Ollama: the LLM URL holds a login') and 'OpenAI-Compatible API' in said
+    assert said.startswith("Ollama: the Ollama connection's LLM URL holds a login") and 'OpenAI-Compatible API' in said
     assert 'S3cret-typed' not in said and 'admin' not in said and 'ollama.internal' not in said
     assert made['clients'] == []
+
+
+@pytest.mark.parametrize('serverbase', [None, '', '   '], ids=['absent', 'empty', 'blank'])
+def test_a_connection_with_no_server_address_is_refused_by_name(made, serverbase):
+    """No address is never left to ChatOpenAI, which would read OPENAI_API_BASE in its place."""
+    from rocketlib.process import ProcessApi
+
+    from ..framework.controls import control_config
+
+    driver = _driver()
+    config = control_config('rocketride.image_vision_ollama')
+    with pytest.raises(ValueError, match="^Ollama: the Ollama connection's LLM URL is empty$"):
+        driver.Chat('llm_vision_ollama', config, {}, process=ProcessApi(), serverbase=serverbase)
+    assert made['clients'] == []
+
+
+def test_the_server_address_is_no_setting_of_the_node():
+    """No conversion: a pipe that still stores the address in the node's config is refused, the key named."""
+    import rocketlib
+    from rocketlib.config import ConfigError, resolveConfig
+
+    with pytest.raises(ConfigError, match='serverbase'):
+        resolveConfig(rocketlib.getServiceSchema('rocketride.image_vision_ollama'), {'serverbase': _SERVER})

@@ -40,7 +40,7 @@ import type { ServiceProperty } from 'rocketride';
 import type { IAgentConnectionsContext, IConnectionRecord, IConnectionType, LevelRef } from './api';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
 import type { IMemoryAgentConnectionsOptions, IMemoryConnectionSeed, MemoryAgentConnectionsApi } from './memoryApi';
-import { CALLERS, CONNECTIONS, DEV, TYPES, sampleFor } from './sampleWorkspace';
+import { CALLERS, CONNECTIONS, DEV, TYPES, sampleFor, sampleWithModes } from './sampleWorkspace';
 
 // =============================================================================
 // FIXTURES
@@ -567,4 +567,35 @@ test('the types answer what a connection of each may narrow, as seeded; a type t
 	assert.deepEqual(byType('anthropic').scopes, TYPES.find((type) => type.type === 'anthropic')!.scopes);
 	assert.deepEqual(byType('mysql').scopes, [{ field: 'database', kind: 'text', title: 'Database' }]);
 	assert.equal(byType('openai').scopes, undefined);
+});
+
+test("a credential mode's own field is required only in that mode, as the server reads it", async () => {
+	const api = createMemoryAgentConnectionsApi(sampleWithModes('member'));
+	// The API key mode: its key alone; the service account's required key is not asked for
+	const key = await api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'Gemini 2', fields: { credentialMode: 'apiKey' }, secretFields: { 'apiKey.apikey': 'AIza-0123' } });
+	assert.deepEqual(api.secretsOf(key.id), { 'apiKey.apikey': 'AIza-0123' });
+	// The service account mode without its key: refused, naming that mode's field alone
+	await assert.rejects(api.createConnection({ type: 'google', level: { kind: 'user' }, name: 'Robot', fields: { credentialMode: 'serviceAccount' }, secretFields: {} }), /needs serviceAccount\.serviceKey in secretFields/);
+});
+
+test("a move to another credential mode is held to the secrets the connection would then hold", async () => {
+	const api = createMemoryAgentConnectionsApi(sampleWithModes('member'));
+	const before = api.secretsOf('g3');
+	// g3 is in its API key mode. The service account's key is required: a move that gives none is refused
+	await assert.rejects(api.updateConnection('g3', { fields: { credentialMode: 'serviceAccount' }, clearSecretFields: ['apiKey.apikey'] }), /A google connection needs serviceAccount\.serviceKey in secretFields/);
+	assert.deepEqual(api.secretsOf('g3'), before);
+	assert.equal((await api.listConnections()).find((connection) => connection.id === 'g3')?.fields.credentialMode, 'apiKey');
+	// Every secret field of the new mode given: they replace the held ones whole, so the old mode's key is not kept
+	await api.updateConnection('g3', { fields: { credentialMode: 'serviceAccount' }, secretFields: { 'serviceAccount.serviceKey': 'sa-key-0001' } });
+	assert.deepEqual(api.secretsOf('g3'), { 'serviceAccount.serviceKey': 'sa-key-0001' });
+});
+
+test("a move to another credential mode may remove the old mode's required key, never the new mode's", async () => {
+	const api = createMemoryAgentConnectionsApi(sampleWithModes('member'));
+	// g3 is in its API key mode, its key required there: removed with a move to the service account, given its key
+	await api.updateConnection('g3', { fields: { credentialMode: 'serviceAccount' }, secretFields: { 'serviceAccount.serviceKey': 'sa-key-0001' }, clearSecretFields: ['apiKey.apikey'] });
+	assert.deepEqual(api.secretsOf('g3'), { 'serviceAccount.serviceKey': 'sa-key-0001' });
+	// The mode it is in now requires its key: refused, nothing changed
+	await assert.rejects(api.updateConnection('g3', { clearSecretFields: ['serviceAccount.serviceKey'] }), /A google connection requires serviceAccount\.serviceKey: a required secret field can be replaced, never removed/);
+	assert.deepEqual(api.secretsOf('g3'), { 'serviceAccount.serviceKey': 'sa-key-0001' });
 });

@@ -3,7 +3,10 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""The Gemini Vision node fetches its ``gemini`` connection once, in beginGlobal, and builds its client from the key."""
+"""
+The Gemini Vision node fetches its ``google`` connection (API key mode) once, in beginGlobal, and builds its client
+from the key.
+"""
 
 import base64
 import importlib
@@ -17,7 +20,7 @@ from rocketlib.testing.credentials import StandInServer
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_vision_gemini'
 
-#: The key of the node's Gemini connection, as the stand-in server serves it
+#: The Gemini API key of the node's Google connection, as the stand-in server serves it
 KEY = 'AIza-test-connection-key'  # gitleaks:allow
 
 #: Every client the node built
@@ -81,7 +84,8 @@ def test_each_call_closes_its_own_client_and_the_async_side_of_it(monkeypatch):
     from rocketlib.process import ProcessApi
     from ai.common.schema import Question
 
-    glb = _iglobal(monkeypatch, StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}}))
+    server = StandInServer({'google': {'credentialMode': 'apiKey', 'apikey': KEY}}, scopes={'google': {'model': '*'}})
+    glb = _iglobal(monkeypatch, server)
     monkeypatch.setattr(type(glb), 'process', ProcessApi(), raising=False)
     glb.beginGlobal()
     chat = glb._chat

@@ -7,7 +7,8 @@
 
 A blank key would leave the credentials to boto3's default chain (the
 environment, ~/.aws, the instance role), so the chat is refused before any
-client is built. With both keys set, langchain-aws would still read
+client is built; so is a blank Region, which boto3 would take from the host
+(AWS_REGION, AWS_DEFAULT_REGION). With both keys set, langchain-aws would still read
 AWS_SESSION_TOKEN and AWS_BEARER_TOKEN_BEDROCK, and botocore prefers that bearer
 token to the keys; an AWS_ENDPOINT_URL_* variable would move the endpoint. These
 tests set every one of those variables and check that the request is signed with
@@ -71,7 +72,6 @@ def _view():
             'modelTotalTokens': 200000,
             'modelOutputTokens': 8192,
         },
-        'region': 'us-east-1',
     }
     schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
@@ -80,7 +80,7 @@ def _view():
 
 def _chat():
     """The node's driver on the config above and its connection's example keys."""
-    return _module().Chat('llm_bedrock', _view(), {}, 'AKIDEXAMPLE', 'secret-example')
+    return _module().Chat('llm_bedrock', _view(), {}, 'AKIDEXAMPLE', 'secret-example', region='us-east-1')
 
 
 def _signed_request(llm):
@@ -110,12 +110,41 @@ def test_a_blank_key_is_refused_before_any_client(monkeypatch, environment, acce
     module = _module()
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
     with pytest.raises(ValueError) as refused:
-        module.Chat('llm_bedrock', _view(), {}, access_key, secret_key)
+        module.Chat('llm_bedrock', _view(), {}, access_key, secret_key, region='us-east-1')
     assert str(refused.value) == (
         "Amazon Bedrock: no AWS key: set the AWS connection's Access key ID and Secret access key."
     )
     assert 'AWS_' not in str(refused.value)
     module._ChatBedrock.assert_not_called()
+
+
+@pytest.mark.parametrize('region', [None, '', '  '])
+def test_a_blank_region_is_refused_before_any_client(monkeypatch, environment, region):
+    """A connection with no Region stops the driver in our words; the host's AWS_REGION is never taken.
+
+    boto3 given no Region reads AWS_REGION, AWS_DEFAULT_REGION and ~/.aws/config, which are the host's,
+    not the caller's.
+    """
+    monkeypatch.setenv('AWS_REGION', 'eu-west-1')
+    monkeypatch.setenv('AWS_DEFAULT_REGION', 'eu-west-1')
+    module = _module()
+    monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
+    monkeypatch.setattr(module, 'create_aws_client', MagicMock())
+    with pytest.raises(ValueError) as refused:
+        module.Chat('llm_bedrock', _view(), {}, 'AKIDEXAMPLE', 'secret-example', region=region)
+    assert str(refused.value) == "Amazon Bedrock: no AWS Region: set the AWS connection's Region."
+    module.create_aws_client.assert_not_called()
+    module._ChatBedrock.assert_not_called()
+
+
+def test_the_clients_go_to_the_connections_region(monkeypatch):
+    """Both boto3 clients are built for the Region the chat was handed, nothing else."""
+    module = _module()
+    monkeypatch.setattr(module, 'create_aws_client', MagicMock())
+    module.Chat('llm_bedrock', _view(), {}, 'AKIDEXAMPLE', 'secret-example', region=' ap-northeast-1 ')
+    built = module.create_aws_client.call_args_list
+    assert [call.args[0] for call in built] == ['bedrock-runtime', 'bedrock']
+    assert {call.kwargs['region_name'] for call in built} == {'ap-northeast-1'}
 
 
 def test_the_request_is_signed_with_the_connections_keys_for_aws_own_endpoint(environment):

@@ -16,47 +16,46 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. gcp.authType (the shared GCP
-	//		definitions) selects ADC or a Google Cloud connection, whose key
-	//		is gcp.serviceAccountKey.
+	//		Local property definitions. The index the node searches: each of
+	//		the three is a setting the connection scopes, and one left empty
+	//		is the one value the connection allows (see "credentials"). The
+	//		project is the one the connection's service account key names.
 	//
 	"propertyDefinitions": {
 		"vertex.location": {
 			"type": "string",
 			"title": "Location",
-			"default": "us-central1",
-			"minLength": 1,
-			"description": "The Google Cloud region, e.g. us-central1."
+			"description": "The Google Cloud region of the index endpoint, e.g. us-central1. It must be one the node's Google connection allows; left empty, the node takes the one location the connection allows."
 		},
 		"vertex.indexEndpointId": {
 			"type": "string",
 			"title": "Index Endpoint ID",
-			"description": "The ID of the Vector Search Index Endpoint.",
-			"required": true
+			"description": "The ID of the Vector Search Index Endpoint. It must be one the node's Google connection allows; left empty, the node takes the one index endpoint the connection allows."
 		},
 		"vertex.deployedIndexId": {
 			"type": "string",
 			"title": "Deployed Index ID",
-			"description": "The ID of the deployed index.",
-			"required": true
+			"description": "The ID of the deployed index. It must be one the node's Google connection allows; left empty, the node takes the one deployed index the connection allows."
 		}
 	},
-	"properties": ["type", "gcp.authType", "gcp.projectId", "vertex.location", "vertex.indexEndpointId", "vertex.deployedIndexId"],
+	"properties": ["type", "vertex.location", "vertex.indexEndpointId", "vertex.deployedIndexId"],
 	//
 	// Optional:
-	//		The node's Google Cloud connection: a service account's key, asked
-	//		for only with the Google Cloud connection choice (Application
-	//		Default Credentials hold no secret and ask for no connection).
-	//		Every node of the type declares this same form
-	//		(core/services.common.gcp.json); this node does not use Cloud
-	//		Storage's endpoint. beginGlobal reads the key with
-	//		self.server.credentials('google_cloud')
+	//		The node's Google connection, as a Google Cloud service account
+	//		(credentialModes): its JSON key, whose project holds the index.
+	//		The mode's acting user and Cloud Storage endpoint are not used
+	//		here. The connection scopes the index the node may search: its
+	//		location, index endpoint and deployed index, each taken from the
+	//		connection when the node leaves it empty. Every node of the type
+	//		declares this same form (core/services.common.google.json).
+	//		beginGlobal reads it with self.server.credentials('google')
 	//
 	"credentials": {
-		"type": "google_cloud",
-		"label": "Google Cloud",
-		"description": "Google Cloud as a service account, with its JSON key: Firestore, Cloud Storage, Vertex AI Vector Search, and the Google Workspace (app) nodes, which act for a user of your Google Workspace through the account's domain-wide delegation. Each node signs in with the key for short-lived tokens. The connection reaches everything the service account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
-		"properties": ["gcp.serviceAccountKey", "gcp.storageEndpoint", "gcp.storageCaCertificate"],
-		"when": { "authType": ["service_account"] }
+		"type": "google",
+		"label": "Google",
+		"description": "Google, in one of three ways: signed in as a person's Google account, for Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) with the accesses the connection lists, the server keeping the sign-in fresh and handing a node a short-lived token alone; as a Google Cloud service account with its JSON key, for Firestore, Cloud Storage, Vertex AI Vector Search and Google Workspace, acting for the Workspace user the connection names through the account's domain-wide delegation, or as the account itself; or with a Gemini API key, for the Gemini models. A service account connection reaches everything the account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["google.credentialMode"],
+		"credentialModes": ["serviceAccount"],
+		"scopes": [{ "field": "location" }, { "field": "indexEndpointId" }, { "field": "deployedIndexId" }]
 	}
 }

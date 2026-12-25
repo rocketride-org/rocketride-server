@@ -204,7 +204,7 @@ def test_a_new_connection_starts_allowing_every_choice_every_text_value_and_the_
 
     assert starting == {'model': '*', 'database': ['*'], 'bucket': ['*'], 'size': {'min': 1, 'max': 8}}
     # The starting map is one the save check takes
-    assert scopes_problem('gemini', starting, settings) is None
+    assert scopes_problem('google', starting, settings) is None
 
 
 SETTINGS = [
@@ -231,7 +231,7 @@ SETTINGS = [
     ids=['a-choice-holding-a-slash', 'all', 'text-and-pattern', 'range-within', 'nothing'],
 )
 def test_a_map_the_types_services_declare_is_saved(scopes):
-    assert scopes_problem('gemini', scopes, SETTINGS) is None
+    assert scopes_problem('google', scopes, SETTINGS) is None
 
 
 @pytest.mark.parametrize(
@@ -244,7 +244,7 @@ def test_a_map_the_types_services_declare_is_saved(scopes):
         ({'size': {'min': 0, 'max': 4}}, 'scopes.size', 'Size runs from 1 to 8'),
         ({'size': ['1']}, 'scopes.size', 'Size is a number'),
         ({'model': {'min': 1, 'max': 2}}, 'scopes.model', 'Model is a choice'),
-        ({'tenant': ['acme']}, 'scopes.tenant', 'no gemini node lets a connection narrow "tenant"'),
+        ({'tenant': ['acme']}, 'scopes.tenant', 'no google node lets a connection narrow "tenant"'),
         ({'database': [f'd{i}' for i in range(257)]}, 'scopes', 'scopes.database: a setting allows at most 256'),
         (['write'], 'scopes', 'scopes is an object'),
     ],
@@ -262,7 +262,7 @@ def test_a_map_the_types_services_declare_is_saved(scopes):
     ],
 )
 def test_a_map_that_does_not_fit_the_types_settings_is_refused_naming_the_setting(scopes, field, words):
-    found, message = scopes_problem('gemini', scopes, SETTINGS)
+    found, message = scopes_problem('google', scopes, SETTINGS)
     assert found == field and message.startswith(words)
 
 

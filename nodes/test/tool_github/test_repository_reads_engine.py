@@ -51,6 +51,7 @@ def instance(monkeypatch):
             secrets=lambda: ('test-token',),
             redactor=github_client.Redactor(),
             session=github_client.no_cookie_session(),
+            api=github_client.Api.of(github_client.GITHUB_COM_API_URL),
         )
         # The options the call gathers: its own settings and its control's gates
         inst._call_options = SimpleNamespace(

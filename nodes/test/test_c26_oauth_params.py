@@ -54,22 +54,12 @@ SCHEMAS = {
     'rocketride.tool_drive': ['allowPublicSharing', 'allowHardDelete'],
     'rocketride.tool_gmail': ['allowHardDelete'],
     'rocketride.tool_sheets': [],
-    # Each (app) service takes its sign-in service's settings, and the user to act for, as configuration
-    'rocketride.tool_calendar_app': ['allowDelete', 'allowPublicSharing'],
-    'rocketride.tool_docs_app': [],
-    'rocketride.tool_drive_app': ['allowPublicSharing', 'allowHardDelete'],
-    'rocketride.tool_gmail_app': ['allowHardDelete'],
-    'rocketride.tool_sheets_app': [],
     # The Microsoft 365 tier and gates are each node's configuration, never a call's
     'rocketride.tool_excel': [],
     'rocketride.tool_onedrive': [],
     'rocketride.tool_outlook_calendar': [],
     'rocketride.tool_outlook_mail': [],
     'rocketride.tool_word': [],
-    'rocketride.tool_onedrive_app': [],
-    'rocketride.tool_outlook_calendar_app': [],
-    'rocketride.tool_outlook_mail_app': [],
-    'rocketride.tool_word_app': [],
 }
 
 
@@ -78,8 +68,9 @@ def test_the_tier_and_the_gates_are_caller_only_params(logical_type):
     assert_params(logical_type, SCHEMAS[logical_type], caller_only=SCHEMAS[logical_type])
 
 
-#: The settings a control of a service must store to resolve at all: Gmail (app) acts on a named user's mailbox
-REQUIRED = {'rocketride.tool_gmail_app': {'actAsUser': 'ana@example.com'}}
+#: The settings a control of a service must store to resolve at all (a Google service's acting user is its
+#: connection's, never a setting)
+REQUIRED: dict = {}
 
 
 @pytest.mark.parametrize('logical_type', sorted(SCHEMAS))
@@ -136,13 +127,16 @@ def _begin(glb_class, logical_type: str, stored=None, monkeypatch=None):
 
 
 def _google_connection():
-    """A Google sign-in connection that allows Calendar's two levels."""
+    """A Google connection in its user (sign-in) mode that allows Calendar's two levels."""
     import json
 
     from rocketlib.testing.credentials import StandInServer
 
     grant = json.dumps({'access_token': 'token', 'expiry_date': 4102444800000})
-    return StandInServer({'google': {'grant': grant}}, scopes={'google': {'calendarAccess': ['readonly', 'write']}})
+    return StandInServer(
+        {'google': {'credentialMode': 'user', 'grant': grant}},
+        scopes={'google': {'calendarAccess': ['readonly', 'write']}},
+    )
 
 
 def test_one_google_control_builds_one_service_at_its_tier(monkeypatch):
@@ -177,26 +171,36 @@ def test_one_google_control_builds_one_service_at_its_tier(monkeypatch):
 # ==== Microsoft: one auth, the control's tier =======================================
 
 
+#: The fields of a Microsoft 365 connection in its app mode, as the node reads them (by their short names)
+APP_FIELDS = {
+    'credentialMode': 'app',
+    'tenantId': 'the-tenant',
+    'clientId': 'the-client',
+    'clientSecret': 'the-secret',
+    'userPrincipalName': 'u@x.y',
+}
+
+
+def _app_connection(setting: str):
+    """A Microsoft 365 connection in its app mode that allows every level of the node's access ``setting``."""
+    from rocketlib.testing.credentials import StandInServer
+
+    return StandInServer({'microsoft': dict(APP_FIELDS)}, scopes={'microsoft': {setting: '*'}})
+
+
 def test_one_graph_auth_serves_every_call_at_the_controls_tier(monkeypatch):
     base_global, onedrive_global, onedrive_instance = _fresh(
         'nodes.tool_microsoft_365.IGlobal',
         'nodes.tool_microsoft_365.onedrive.IGlobal',
         'nodes.tool_microsoft_365.onedrive.IInstance',
     )
-    # The app mode holds no credential of its own: the tenant, the client and its secret are the
-    # fields of the node's Microsoft 365 users connection, fetched once, and the auth is built
-    # once from them for the whole control
-    from rocketlib.testing.credentials import StandInServer
-
+    # In its app mode the Microsoft 365 connection holds the tenant, the client, its secret and the user the app
+    # acts for, fetched once, and the auth is built once from them for the whole control
     built = []
-    fields = {'tenantId': 'the-tenant', 'clientId': 'the-client', 'clientSecret': 'the-secret'}
-    server = StandInServer(
-        {'microsoft_users': dict(fields)}, scopes={'microsoft_users': {'userPrincipalName': ['u@x.y']}}
-    )
+    server = _app_connection('onedriveAccess')
     monkeypatch.setattr(onedrive_global.IGlobal, 'server', server)
     monkeypatch.setattr(base_global, 'app_auth', lambda service, given: built.append((service, given)) or object())
-    stored = {'userPrincipalName': 'u@x.y', 'onedriveAccess': 'readonly'}
-    glb = _begin(onedrive_global.IGlobal, 'rocketride.tool_onedrive_app', stored, monkeypatch)
+    glb = _begin(onedrive_global.IGlobal, 'rocketride.tool_onedrive', {'onedriveAccess': 'readonly'}, monkeypatch)
 
     reader = bind_call(onedrive_instance.IInstance(), glb)
     again = bind_call(onedrive_instance.IInstance(), glb)
@@ -204,13 +208,12 @@ def test_one_graph_auth_serves_every_call_at_the_controls_tier(monkeypatch):
     widened = bind_call(onedrive_instance.IInstance(), glb, {'onedriveAccess': 'write', 'allowHardDelete': True})
 
     assert reader._auth() is again._auth() is glb.auth
-    assert server.fetches == ['microsoft_users'], 'one fetch for the control, in beginGlobal'
+    assert server.fetches == ['microsoft'], 'one fetch for the control, in beginGlobal'
     assert len(built) == 1, 'one auth for the control, whatever its calls ask for'
     _service, given = built[0]
     assert (given['tenantId'], given['clientId'], given['clientSecret']) == ('the-tenant', 'the-client', 'the-secret')
-    # The acting user is checked against what the connection allows at start (one it does not allow
-    # refuses it there); it is the Graph path's, not the auth's, so it does not reach app_auth
-    assert 'userPrincipalName' not in given
+    # The acting user is the connection's, never the node's: the Graph path is built from it
+    assert glb.acting == 'u@x.y' and not glb.signed_in
     # Every call is held to the control's read-only tier with its gates off
     assert reader._access() is again._access() is widened._access() is glb.access
     with pytest.raises(PermissionError):
@@ -225,38 +228,40 @@ def test_one_graph_auth_serves_every_call_at_the_controls_tier(monkeypatch):
     glb.endGlobal()
 
 
-#: Every Microsoft 365 service, with the module its IGlobal is in: each starts on the engine's own
-#: config view, which holds its access tier and gates.
-# The four (app) services share MicrosoftToolGlobalBase.beginGlobal; one stands for them
-MICROSOFT_SERVICES = (('rocketride.tool_outlook_mail_app', 'nodes.tool_microsoft_365.outlook_mail.IGlobal'),)
+#: Every Microsoft 365 service that takes the connection in its app mode (Excel takes the user mode alone), with
+#: the module its IGlobal is in and its access setting: each starts on the engine's own config view, which holds
+#: its access tier and gates.
+MICROSOFT_SERVICES = (
+    ('rocketride.tool_onedrive', 'nodes.tool_microsoft_365.onedrive.IGlobal', 'onedriveAccess'),
+    ('rocketride.tool_outlook_calendar', 'nodes.tool_microsoft_365.outlook_calendar.IGlobal', 'outlookCalendarAccess'),
+    ('rocketride.tool_outlook_mail', 'nodes.tool_microsoft_365.outlook_mail.IGlobal', 'outlookMailAccess'),
+    ('rocketride.tool_word', 'nodes.tool_microsoft_365.word.IGlobal', 'wordAccess'),
+)
 
 
-@pytest.mark.parametrize(('logical_type', 'module'), MICROSOFT_SERVICES)
-def test_every_microsoft_app_service_starts_over_the_engines_own_config(logical_type, module, monkeypatch):
+@pytest.mark.parametrize(('logical_type', 'module', 'setting'), MICROSOFT_SERVICES)
+def test_every_microsoft_service_in_the_app_mode_starts_over_the_engines_own_config(
+    logical_type, module, setting, monkeypatch
+):
     """
-    An (app) service starts on the config the engine gives an IGlobal, and keeps the config out of the auth.
+    A service on an app-mode connection starts on the config the engine gives an IGlobal, and keeps it out of the auth.
 
     The plain dictionaries the other app tests hand the node would take any key at all; this is
     the view the engine really passes, so a start that reads the whole config fails here and only here.
     """
-    from rocketlib.testing.credentials import StandInServer
-
     base_global, service_global = _fresh('nodes.tool_microsoft_365.IGlobal', module)
     built = []
-    fields = {'tenantId': 'the-tenant', 'clientId': 'the-client', 'clientSecret': 'the-secret'}
-    allowed = {'microsoft_users': {'userPrincipalName': ['u@x.y']}}
-    monkeypatch.setattr(
-        service_global.IGlobal, 'server', StandInServer({'microsoft_users': dict(fields)}, scopes=allowed)
-    )
+    monkeypatch.setattr(service_global.IGlobal, 'server', _app_connection(setting))
     monkeypatch.setattr(base_global, 'app_auth', lambda service, given: built.append(dict(given)) or object())
 
-    glb = _begin(service_global.IGlobal, logical_type, {'userPrincipalName': 'u@x.y'}, monkeypatch)
+    glb = _begin(service_global.IGlobal, logical_type, None, monkeypatch)
 
-    assert glb.auth is not None
+    assert glb.auth is not None and glb.acting == 'u@x.y'
     assert len(built) == 1
     given = built[0]
     assert (given['tenantId'], given['clientId'], given['clientSecret']) == ('the-tenant', 'the-client', 'the-secret')
-    assert 'userPrincipalName' not in given, 'the config is not unpacked into the auth'
+    # The connection's fields alone: no key of the node's config reaches the auth
+    assert set(given) <= set(APP_FIELDS), 'the config is not unpacked into the auth'
     glb.endGlobal()
 
 
@@ -272,7 +277,11 @@ def test_a_sign_in_is_checked_against_the_controls_tier(monkeypatch):
     )
     grant = json.dumps({'access_token': 'token', 'expiry_date': 4102444800000, 'scope': 'Mail.Read'})
     allowed = {'microsoft': {'outlookMailAccess': '*'}}
-    monkeypatch.setattr(mail_global.IGlobal, 'server', StandInServer({'microsoft': {'grant': grant}}, scopes=allowed))
+    monkeypatch.setattr(
+        mail_global.IGlobal,
+        'server',
+        StandInServer({'microsoft': {'credentialMode': 'user', 'grant': grant}}, scopes=allowed),
+    )
 
     reading = _begin(
         mail_global.IGlobal, 'rocketride.tool_outlook_mail', {'outlookMailAccess': 'readonly'}, monkeypatch

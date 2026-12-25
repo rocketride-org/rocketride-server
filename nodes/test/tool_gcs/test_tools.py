@@ -167,8 +167,8 @@ def _make_instance(*, prefix='data', max_download_bytes=100, blob=None, names=No
     glb = IGlobal.__new__(IGlobal)
     glb.client = client
     glb.connection = StandInServer(
-        {'google_cloud': {}}, scopes={'google_cloud': {'bucketName': ['my-bucket']}}
-    ).credentials('google_cloud')
+        {'google': {'credentialMode': 'serviceAccount'}}, scopes={'google': {'bucketName': ['my-bucket']}}
+    ).credentials('google')
     inst = IInstance()
     inst.IGlobal = glb
     # This call's settings and the binding's doors (the stubbed base has none of its own)

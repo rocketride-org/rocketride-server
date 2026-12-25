@@ -209,6 +209,8 @@ export interface Provider {
 	readonly title: string;
 	/** The credential type of the connections it runs on. */
 	readonly credentialType: string;
+	/** The credential modes of that type its node takes (its credentials block's `credentialModes`, Gemini's `apiKey`); absent: every one. */
+	readonly credentialModes?: readonly string[];
 	readonly models: ProviderModels;
 }
 
@@ -262,7 +264,7 @@ export interface OfferConnection {
 
 /** What the model menu shows of a provider. */
 export interface ProviderOffer extends Provider {
-	/** The name its pipeline gives its connection: the type's standard name. */
+	/** The name its pipeline gives its connection: the type's standard name, with the title of the one credential mode its node takes (`Google API key`). */
 	readonly connectionName: string;
 	/** The connection that name finds for the user, or null when none is available to them. */
 	readonly connection: OfferConnection | null;
@@ -271,6 +273,6 @@ export interface ProviderOffer extends Provider {
 	 * (`(disabled)`), or `No <Label> connection`.
 	 */
 	readonly connectionText: string;
-	/** Its connection type's display name ("Google Gemini"), or the type's id when the types do not list it. */
+	/** Its connection type's display name ("Mistral AI"), or the type's id when the types do not list it. */
 	readonly typeLabel: string;
 }

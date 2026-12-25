@@ -26,10 +26,10 @@
 """
 Google Sheets tool node global state backed by the shared Workspace lifecycle.
 
-Two services share this package: Google Sheets signs in with its Google
-connection, and Google Sheets (app), the ``tool_sheets_app`` provider, acts
-through its Google Cloud connection, as every Google Workspace service's
-(app) service does (:class:`~..IGlobal.GoogleToolGlobalBase`).
+Google Sheets takes a Google connection in either of its credential modes, as
+every Google Workspace service does (:class:`~..IGlobal.GoogleToolGlobalBase`):
+a person's sign-in, or a service account's key, acting for the user the
+connection names or as the account itself.
 """
 
 from __future__ import annotations

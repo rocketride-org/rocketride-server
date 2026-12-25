@@ -6,7 +6,7 @@
 """Every Bedrock model object shares the chat's two boto3 clients, built once and closed at the end.
 
 The driver keeps one LangChain object per model and output window, and those objects
-share the boto3 clients the chat built from the node's keys and region when it started,
+share the boto3 clients the chat built from the connection's keys and Region when it started,
 so a model switch does not open new connections. These tests build objects through the
 real driver and the real langchain-aws classes; no request is sent and no key is used.
 """
@@ -37,7 +37,7 @@ def _module():
 
 
 def _config():
-    """The node's resolved config: a custom model and a region."""
+    """The node's resolved config: a custom model."""
     config = {
         'model': 'custom',
         'custom': {
@@ -45,7 +45,6 @@ def _config():
             'modelTotalTokens': 200000,
             'modelOutputTokens': 8192,
         },
-        'region': 'us-east-1',
     }
     schema = rocketlib.getServiceSchema('rocketride.llm_bedrock')
     assert schema is not None, 'llm_bedrock is not registered with the engine'
@@ -54,7 +53,7 @@ def _config():
 
 def _chat():
     """Build the node's driver from a resolved config and its connection's example keys, as the node does."""
-    return _module().Chat('llm_bedrock', _config(), {}, 'AKIDEXAMPLE', 'secret-example')
+    return _module().Chat('llm_bedrock', _config(), {}, 'AKIDEXAMPLE', 'secret-example', region='us-east-1')
 
 
 def test_objects_built_with_the_same_credentials_share_their_clients():
@@ -102,7 +101,7 @@ def test_a_start_that_fails_half_way_closes_the_client_it_built(monkeypatch):
     monkeypatch.setattr(module.Chat, '_create_client', create)
 
     with pytest.raises(RuntimeError, match='control-plane'):
-        module.Chat('llm_bedrock', _config(), {}, 'AKIDEXAMPLE', 'secret-example')
+        module.Chat('llm_bedrock', _config(), {}, 'AKIDEXAMPLE', 'secret-example', region='us-east-1')
 
     assert closed == ['bedrock-runtime']
 

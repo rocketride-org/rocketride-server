@@ -8332,7 +8332,7 @@ class TaskServer(DAPBase):
         # an engine, a warm one included (an engine's own start checked its first
         # control only): on every engine, a node whose engine environment still
         # sets a variable it once read (R427); on a hosted one, the hosted policy
-        # (nosaas nodes, the stdio MCP transport). Checked before connection
+        # (nosaas nodes). Checked before connection
         # resolution and consent so a missing connection never masks a
         # retired-env or policy refusal.
         refusal = hosted_refusal(control.pipeline)

@@ -96,6 +96,15 @@ class _Config(dict):
             raise AttributeError(name) from e
 
 
+def _on_connection(iglobal, url):
+    """A control of the node, not started, whose MCP server connection reaches ``url`` over Streamable HTTP."""
+    fields = {'credentialMode': 'streamableHttp', 'url': url}
+    server = SimpleNamespace(credentials=lambda kind, scopes=(): SimpleNamespace(type=kind, fields=dict(fields)))
+    glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None, 'server': server})()
+    glb.config = _Config(sessionKeepMinutes=0)
+    return glb
+
+
 # ---------------------------------------------------------------------------
 # HTTP status failures: the status, never the URL or the body
 # ---------------------------------------------------------------------------
@@ -157,8 +166,7 @@ def test_a_failed_start_logs_and_raises_no_endpoint(monkeypatch):
     monkeypatch.setattr(iglobal, 'warning', lambda msg: seen.append(str(msg)))
 
     # The startup catalog read is refused: the pipeline stops, and the log and the error say why without the URL
-    glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None})()
-    glb.config = _Config(transport='streamable-http', endpoint=_ENDPOINT, sessionKeepMinutes=0)
+    glb = _on_connection(iglobal, _ENDPOINT)
     with pytest.raises(RuntimeError) as raised:
         glb.beginGlobal()
     assert seen and all('401' in line for line in seen)
@@ -198,7 +206,7 @@ def _stopped_client(*, code=1, stdin=None):
 
 
 def test_a_server_that_exits_before_answering_is_told_where_the_variable_goes():
-    """The RocketRide MCP server needs its URI and key, which no engine passes: the error names the node's setting."""
+    """The RocketRide MCP server needs its URI and key, which no engine passes: the error names the connection's field."""
     stdio = _module('mcp_stdio_client')
     with pytest.raises(RuntimeError) as raised:
         _stopped_client(code=1)._recv_response(req_id=1)
@@ -206,7 +214,8 @@ def test_a_server_that_exits_before_answering_is_told_where_the_variable_goes():
     assert str(raised.value) == (
         'MCP server exited while waiting for response (id=1) with code 1. ' + stdio.ENV_SETTING_HINT
     )
-    assert "this node's Environment variables" in stdio.ENV_SETTING_HINT and 'ROCKETRIDE_URI' in stdio.ENV_SETTING_HINT
+    hint = stdio.ENV_SETTING_HINT
+    assert "the MCP server connection's Environment variables" in hint and 'ROCKETRIDE_URI' in hint
 
 
 class _ClosedStdin:
@@ -445,8 +454,7 @@ def test_a_failed_start_on_a_real_httpx_error_logs_no_endpoint(monkeypatch):
     seen = []
     monkeypatch.setattr(iglobal, 'warning', lambda msg: seen.append(str(msg)))
 
-    glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None})()
-    glb.config = _Config(transport='streamable-http', endpoint=_ENDPOINT, sessionKeepMinutes=0)
+    glb = _on_connection(iglobal, _ENDPOINT)
     with pytest.raises(Exception):
         glb.beginGlobal()
     assert seen, 'the failed start logged nothing'
@@ -497,29 +505,109 @@ def test_the_instances_warnings_log_a_librarys_error_sanitized(monkeypatch):
         _assert_clean(line)
 
 
+# ---------------------------------------------------------------------------
+# A redirect off the connection's origin: the refusal names neither the key nor the endpoint's path
+# ---------------------------------------------------------------------------
+
+#: A hosted MCP server's endpoint as its provider gives it: the key is a segment of the path
+_KEY_IN_PATH = f'https://mcp.zapier.example/api/mcp/s/{_SECRET}/mcp'
+
+
+def _assert_names_no_endpoint(text):
+    """``text`` names neither the key nor the endpoint's path or host."""
+    assert _SECRET not in text
+    assert '/api/mcp' not in text
+    assert 'mcp.zapier.example' not in text
+
+
+def _redirecting_client(monkeypatch, target):
+    """
+    A Streamable HTTP client on the node's own pooled client for :data:`_KEY_IN_PATH`, on the real httpx.
+
+    The origin is the one the node makes from the connection's URL; every request to the endpoint is answered with
+    a 307 to ``target``, and anything else with 200.
+
+    Returns:
+        The client (not started) and the pooled HTTP client to close.
+    """
+    import httpx
+
+    iglobal = _module('IGlobal')
+    streamable = _module('mcp_streamable_http_client')
+    connection = iglobal._http_connection({'credentialMode': 'streamableHttp', 'url': _KEY_IN_PATH})
+    real = httpx.Client
+
+    def handler(request):
+        if str(request.url) == _KEY_IN_PATH:
+            return httpx.Response(307, headers={'Location': target})
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(httpx, 'Client', lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    headers = iglobal._headers(connection.headers, 'conn-token-5678')
+    http = iglobal._open_http(connection.endpoint, headers, connection_origin=connection.origin)
+    return streamable.McpStreamableHttpClient(endpoint=connection.endpoint, headers=headers, http_client=http), http
+
+
+@pytest.mark.parametrize(
+    'target',
+    ['https://mcp.zapier.example/admin', 'https://elsewhere.example/steal'],
+    ids=['same-host-off-the-path', 'another-host'],
+)
+@pytest.mark.parametrize('call', ['tools/call', 'tools/list', 'session open'])
+def test_a_redirect_off_the_origin_names_neither_the_key_nor_the_path(monkeypatch, target, call):
+    """
+    A tool call, a tool list or a session (re)open redirected off the connection's origin is refused, naming no URL.
+
+    The agents hand ``str(error)`` of a tool call to the model, and a session the server ended is opened again inside
+    the call, so none of the three goes through the start's sanitizer.
+    """
+    from ai.common.utils import ConnectionOriginError
+
+    client, http = _redirecting_client(monkeypatch, target)
+    try:
+        with pytest.raises(ConnectionOriginError) as raised:
+            if call == 'session open':
+                client.start()
+            elif call == 'tools/call':
+                client.attach('s-1')
+                client.call_tool(name='echo', arguments={})
+            else:
+                client.attach('s-1')
+                client.list_tools()
+    finally:
+        http.close()
+    _assert_names_no_endpoint(str(raised.value))
+    _assert_names_no_endpoint(repr(raised.value))
+    assert "off the connection's server or path; the key is not sent" in str(raised.value)
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__ is True
+
+
 def test_a_header_value_with_a_control_character_is_refused_by_name_never_quoted():
-    """A configured header (or the bearer) holding a line break is refused naming the header, never its value."""
+    """A connection's header (or its bearer) holding a line break is refused naming the header, never its value."""
     iglobal = _module('IGlobal')
     with pytest.raises(Exception) as raised:
-        iglobal._headers({'headers': {'Authorization': f'Bearer {_SECRET}\r\nX-Injected: 1'}}, '')
+        iglobal._headers({'Authorization': f'Bearer {_SECRET}\r\nX-Injected: 1'}, '')
     assert "'Authorization'" in str(raised.value)
     assert _SECRET not in str(raised.value)
     with pytest.raises(Exception) as raised:
-        iglobal._headers({'headers': {}}, f'{_SECRET}\n')
+        iglobal._headers(None, f'{_SECRET}\n')
     assert 'Authorization' in str(raised.value) and _SECRET not in str(raised.value)
-    assert iglobal._headers({'headers': {'X-Tenant': 'acme'}}, 'tok') == {
+    assert iglobal._headers({'X-Tenant': 'acme'}, 'tok') == {
         'X-Tenant': 'acme',
         'Authorization': 'Bearer tok',
     }
 
 
 def test_a_header_values_surrounding_space_and_tab_are_stripped_before_any_request():
-    """A configured value with a leading space or a trailing tab is sent stripped, so h11 never refuses and quotes it."""
+    """A connection's value with a leading space or a trailing tab is sent stripped, so h11 never refuses and quotes it."""
     iglobal = _module('IGlobal')
-    assert iglobal._headers({'headers': {'X-Api-Key': f' {_SECRET}\t', 'X-Tenant': '\tacme '}}, '') == {
-        'X-Api-Key': _SECRET,
-        'X-Tenant': 'acme',
+    fields = {
+        'credentialMode': 'streamableHttp',
+        'url': 'https://mcp.example.org/mcp',
+        'headers': f'X-Api-Key: {_SECRET}\t\nX-Tenant:\tacme ',
     }
+    connection = iglobal._http_connection(fields)
+    assert iglobal._headers(connection.headers, connection.bearer) == {'X-Api-Key': _SECRET, 'X-Tenant': 'acme'}
 
 
 def test_a_start_that_fails_with_a_librarys_text_goes_up_sanitized_and_unchained(monkeypatch):
@@ -530,13 +618,12 @@ def test_a_start_that_fails_with_a_librarys_text_goes_up_sanitized_and_unchained
     seen = []
     monkeypatch.setattr(iglobal, 'warning', lambda msg: seen.append(str(msg)))
 
-    def refused(endpoint, headers):
+    def refused(endpoint, headers, **_connection):
         """The HTTP library refuses a header, its message quoting the value, as h11 does."""
         raise h11.LocalProtocolError(f"Illegal header value b' {_SECRET}'")
 
     monkeypatch.setattr(iglobal, '_open_http', refused)
-    glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None})()
-    glb.config = _Config(transport='streamable-http', endpoint='https://mcp.example.org/mcp', sessionKeepMinutes=0)
+    glb = _on_connection(iglobal, 'https://mcp.example.org/mcp')
     with pytest.raises(RuntimeError) as raised:
         glb.beginGlobal()
 

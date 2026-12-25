@@ -32,19 +32,35 @@ import pytest
 
 from ai.credentials import credential_types as module
 from ai.credentials.credential_types import (
+    MODE_FIELD,
     CredentialTypeError,
     CredentialTypes,
     credential_types,
     forget_credential_types,
+    form_fields,
+    grant_field,
     held_fields,
+    in_mode,
     load_credential_types,
-    one_of_problem,
+    mode_problem,
     parse_type,
     sending_fields,
+    served_fields,
     trimmed_fields,
 )
 
-from .types_fixture import arangoish, bearer, field, fixture_schemas, fixture_types, kind
+from .types_fixture import (
+    arangoish,
+    bearer,
+    field,
+    fixture_schemas,
+    fixture_types,
+    googleish,
+    kind,
+    mode_field,
+    mode_selector,
+    moded,
+)
 
 
 def _refused(schema, name='acme', match=None):
@@ -207,42 +223,241 @@ def test_a_field_that_says_where_no_key_goes_is_no_sending_field():
     assert sending_fields(ctype) == {'host'}
 
 
-# ==== oneOf and what a connection holds =================================================
+# ==== Credential modes and what a connection holds =======================================
 
 
-#: ``oneOf`` members refused, and the words each is refused in.
-ONE_OF_REFUSED = [
-    ([], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
-    ({'user': ['token']}, 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
-    ([['user'], []], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
-    ([['user'], 'token'], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
-    ([['user'], [7]], 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'),
-    (
-        [['user'], ['token', 'user']],
-        'has a "oneOf" that is not a list of two or more groups of its fields, no field in two',
-    ),
-    ([['user'], ['token'], ['nope']], 'reads $nope, which is none of its fields'),
-]
-
-
-@pytest.mark.parametrize('one_of, refusal', ONE_OF_REFUSED)
-def test_a_one_of_that_is_not_groups_of_its_fields_is_refused(one_of, refusal):
-    assert refusal in str(_refused(arangoish(oneOf=one_of), name='arangoish'))
-
-
-def test_a_one_of_naming_a_field_the_type_requires_is_refused():
-    schema = arangoish()
-    schema['properties'][1] = {**schema['properties'][1], 'required': True}
-    assert 'names $user, a field the type requires' in str(_refused(schema, name='arangoish'))
-
-
-def test_a_connection_holds_exactly_one_group():
+def test_a_type_with_credential_modes_reads_each_modes_fields_by_path():
+    """A mode's own field is kept under ``<mode>.<name>``; the selector and the shared fields under their names."""
     ctype = parse_type('arangoish', arangoish())
-    assert ctype.one_of == (('user',), ('token',))
-    assert one_of_problem(ctype, held_fields({'user': 'root', 'token': ''})) is None
-    assert 'holds none of user or token' in one_of_problem(ctype, held_fields({'user': '', 'url': 'x'}))
-    assert 'holds user and token together' in one_of_problem(ctype, {'user', 'token'})
-    assert one_of_problem(parse_type('acme', bearer()), ()) is None
+
+    assert ctype.fields == ('url', MODE_FIELD, 'basic.user', 'basic.password', 'jwt.token')
+    assert ctype.modes == ('basic', 'jwt')
+    assert dict(ctype.mode_of) == {'basic.user': 'basic', 'basic.password': 'basic', 'jwt.token': 'jwt'}
+    assert dict(ctype.short) == {
+        'url': 'url',
+        MODE_FIELD: MODE_FIELD,
+        'basic.user': 'user',
+        'basic.password': 'password',
+        'jwt.token': 'token',
+    }
+    # Secret, required (in its mode) and kept exactly, each by path
+    assert (ctype.secret, ctype.required, ctype.untrimmed) == (
+        {'basic.password', 'jwt.token'},
+        {'basic.user', 'jwt.token'},
+        {'basic.password'},
+    )
+    assert ctype.sign_in == frozenset()
+    # The shared server and the Basic user decide where a key goes; the mode only says which fields it holds
+    assert sending_fields(ctype) == {'url', 'basic.user'}
+    assert sending_fields(parse_type('googleish', googleish())) == frozenset()
+    # Read-only, as the rest of the type is
+    with pytest.raises(TypeError):
+        ctype.mode_of['url'] = 'basic'
+
+
+def test_a_type_with_no_credential_modes_has_none_and_each_field_is_its_own_short_name():
+    ctype = parse_type('acme', bearer())
+    assert (ctype.modes, dict(ctype.mode_of), dict(ctype.short)) == ((), {}, {'url': 'url', 'apikey': 'apikey'})
+
+
+def test_a_sign_in_is_the_oauth2_field_of_the_mode_that_holds_it():
+    ctype = parse_type('googleish', googleish())
+
+    assert ctype.fields == (MODE_FIELD, 'user.grant', 'serviceAccount.serviceAccountKey')
+    assert ctype.modes == ('user', 'serviceAccount')
+    assert ctype.sign_in == {'user.grant'}
+    assert ctype.secret == {'user.grant', 'serviceAccount.serviceAccountKey'}
+    assert ctype.untrimmed == {'serviceAccount.serviceAccountKey'}
+    # A type with no modes and an oauth2 field is a sign-in too
+    flat = parse_type('google', _form({**field('grant', 'oauth2'), 'secret': True, 'required': True}))
+    assert flat.sign_in == {'grant'}
+
+
+def test_a_modes_field_default_is_kept_by_its_path_and_the_selectors_by_its_name():
+    schema = moded(
+        [field('url')],
+        {
+            'eu': [mode_field('eu', 'region', default='eu-west'), mode_field('eu', 'apikey')],
+            'us': [mode_field('us', 'apikey')],
+        },
+        default='eu',
+    )
+    assert dict(parse_type('regional', schema).defaults) == {MODE_FIELD: 'eu', 'eu.region': 'eu-west'}
+
+
+def test_a_field_every_mode_lists_is_read_once_as_one_every_mode_shares():
+    """The engine hoists a field listed identically in every branch: its path is its name, and it is no mode's."""
+    region = field('region')
+    schema = moded([], {'a': [region, mode_field('a', 'apikey')], 'b': [region, mode_field('b', 'token')]})
+    ctype = parse_type('hoisted', schema)
+
+    assert ctype.fields == (MODE_FIELD, 'region', 'a.apikey', 'b.token')
+    assert dict(ctype.mode_of) == {'a.apikey': 'a', 'b.token': 'b'}
+    assert [(prop['path'], mode) for prop, mode in form_fields(schema)] == [
+        (MODE_FIELD, None),
+        ('region', None),
+        ('a.apikey', 'a'),
+        ('b.token', 'b'),
+    ]
+
+
+@pytest.mark.parametrize('where', ['before', 'after'], ids=['shared field first', 'selector first'])
+def test_a_modes_field_with_the_short_name_of_a_shared_field_is_refused(where):
+    """A node reads both by short name, so the two would be one ``fields['user']``; the engine refuses it in either order."""
+    modes = {'basic': [mode_field('basic', 'user')], 'jwt': [mode_field('jwt', 'token')]}
+    schema = moded([field('user')], modes) if where == 'before' else moded([], modes, after=[field('user')])
+
+    assert 'user is a field of the basic credential mode and one every mode shares' in str(_refused(schema))
+
+
+@pytest.mark.parametrize(
+    'selector',
+    [
+        {'name': MODE_FIELD, 'path': MODE_FIELD, 'type': 'string', 'enum': [['basic', 'Basic'], ['jwt', 'JWT']]},
+        {'name': MODE_FIELD, 'path': MODE_FIELD, 'type': 'string', 'enum': {}},
+        {'name': MODE_FIELD, 'path': MODE_FIELD, 'type': 'string'},
+    ],
+    ids=['a list of choices', 'no mode', 'no enum'],
+)
+def test_a_credential_mode_field_that_is_no_selector_of_modes_is_refused(selector):
+    assert 'credentialMode is a selector of the type' in str(_refused(_form(field('url'), selector)))
+
+
+def test_another_selectors_branches_are_no_fields_of_the_form():
+    """Only the selector named credentialMode holds fields a connection keeps (the engine refuses any other)."""
+    profile = {**mode_selector({'a': [mode_field('a', 'x')]}), 'name': 'profile', 'path': 'profile'}
+    assert [prop['path'] for prop, _mode in form_fields(_form(field('url'), profile))] == ['url', 'profile']
+    assert form_fields('not a type') == [] and form_fields({'properties': None}) == []
+
+
+def test_a_connection_holds_a_shared_field_in_any_mode_and_a_modes_own_in_that_mode_alone():
+    ctype = parse_type('arangoish', arangoish())
+    assert in_mode(ctype, 'url', 'basic') and in_mode(ctype, 'url', None) and in_mode(ctype, MODE_FIELD, 'nope')
+    assert in_mode(ctype, 'basic.user', 'basic') and not in_mode(ctype, 'basic.user', 'jwt')
+    assert not in_mode(ctype, 'jwt.token', None) and not in_mode(ctype, 'jwt.token', '')
+
+
+#: The arangoish server every case below names.
+_URL = 'https://arango.example.com:8529'
+
+
+@pytest.mark.parametrize(
+    'fields, secrets, said',
+    [
+        ({'url': _URL}, {}, 'The arangoish connection states no credential mode: one of basic or jwt'),
+        ({'url': _URL, MODE_FIELD: ''}, {}, 'The arangoish connection states no credential mode: one of basic or jwt'),
+        ({'url': _URL, MODE_FIELD: 7}, {}, 'The arangoish connection states no credential mode: one of basic or jwt'),
+        (
+            {'url': _URL, MODE_FIELD: 'ldap'},
+            {},
+            "The arangoish connection states a credential mode that is none of its type's: one of basic or jwt",
+        ),
+        (
+            {'url': _URL, MODE_FIELD: 'basic', 'basic.user': 'root'},
+            {'jwt.token': 'tk-1'},
+            'The arangoish connection holds jwt.token, a field of the jwt credential mode: its own is basic',
+        ),
+        (
+            {'url': _URL, MODE_FIELD: 'jwt', 'basic.user': 'root'},
+            {'jwt.token': 'tk-1'},
+            'The arangoish connection holds basic.user, a field of the basic credential mode: its own is jwt',
+        ),
+        ({'url': _URL, MODE_FIELD: 'jwt'}, {}, 'The arangoish connection needs jwt.token in the jwt credential mode'),
+        (
+            {'url': _URL, MODE_FIELD: 'basic', 'basic.user': ''},
+            {'basic.password': 'pw'},
+            'The arangoish connection needs basic.user in the basic credential mode',
+        ),
+    ],
+    ids=[
+        'no mode',
+        'an empty mode',
+        'a mode that is no text',
+        'a mode that is none of the types',
+        'a secret of another mode',
+        'a plain field of another mode',
+        'a required secret of its mode missing',
+        'a required plain field of its mode empty',
+    ],
+)
+def test_a_connection_that_does_not_hold_what_its_mode_says_is_refused_naming_fields_only(fields, secrets, said):
+    ctype = parse_type('arangoish', arangoish())
+
+    problem = mode_problem(ctype, fields, held_fields({**fields, **secrets}))
+
+    assert problem == said
+    # It names fields, never a value
+    assert 'tk-1' not in problem and 'root' not in problem
+
+
+@pytest.mark.parametrize(
+    'fields, secrets',
+    [
+        ({'url': _URL, MODE_FIELD: 'basic', 'basic.user': 'root'}, {}),
+        ({'url': _URL, MODE_FIELD: 'basic', 'basic.user': 'root'}, {'basic.password': 'pw'}),
+        ({'url': _URL, MODE_FIELD: 'jwt'}, {'jwt.token': 'tk-1'}),
+        # Another mode's field left empty holds nothing
+        ({'url': _URL, MODE_FIELD: 'jwt', 'basic.user': ''}, {'jwt.token': 'tk-1', 'basic.password': ''}),
+    ],
+    ids=['a user', 'a user and password', 'a token', "another mode's fields empty"],
+)
+def test_a_connection_holding_its_modes_fields_alone_is_kept(fields, secrets):
+    ctype = parse_type('arangoish', arangoish())
+    assert mode_problem(ctype, fields, held_fields({**fields, **secrets})) is None
+
+
+def test_a_type_with_no_modes_has_no_mode_problem():
+    assert mode_problem(parse_type('acme', bearer()), {}, ()) is None
+
+
+def test_a_node_is_served_its_modes_fields_by_short_name_and_never_another_modes():
+    ctype = parse_type('arangoish', arangoish())
+    row = {
+        'url': _URL,
+        MODE_FIELD: 'basic',
+        'basic.user': 'root',
+        'basic.password': 'pw',
+        # Another mode's field a row should never hold: never handed over
+        'jwt.token': 'tk-1',
+    }
+
+    assert served_fields(ctype, row) == {'url': _URL, MODE_FIELD: 'basic', 'user': 'root', 'password': 'pw'}
+    assert served_fields(ctype, {**row, MODE_FIELD: 'jwt'}) == {'url': _URL, MODE_FIELD: 'jwt', 'token': 'tk-1'}
+    # A row stating no mode is handed the fields every mode shares alone
+    assert served_fields(ctype, {'url': _URL, 'basic.user': 'root'}) == {'url': _URL}
+    # A key the type does not declare (a grant saved before the type had modes) is never handed over
+    assert served_fields(ctype, {**row, 'grant': '{"refresh_token": "rt"}', 'token': 'tk-2'}) == {
+        'url': _URL,
+        MODE_FIELD: 'basic',
+        'user': 'root',
+        'password': 'pw',
+    }
+    # A type with no modes, or none known, is handed its fields as they are, as a copy
+    flat = {'url': _URL, 'apikey': 'k'}
+    assert served_fields(parse_type('acme', bearer()), flat) == flat and served_fields(None, flat) is not flat
+
+
+def test_a_connection_signs_in_only_in_the_mode_that_holds_the_grant():
+    ctype = parse_type('googleish', googleish())
+
+    assert grant_field(ctype, {MODE_FIELD: 'user'}) == 'user.grant'
+    # The same type's service account, a connection stating no mode or one none of the type's: no sign-in
+    for fields in ({MODE_FIELD: 'serviceAccount'}, {}, {MODE_FIELD: 'nope'}, {MODE_FIELD: ''}):
+        assert grant_field(ctype, fields) is None, fields
+    # A type with no modes and a grant field signs in whatever its fields; one with none, or no type, never
+    flat = parse_type('google', _form({**field('grant', 'oauth2'), 'secret': True}))
+    assert grant_field(flat, {}) == 'grant'
+    assert grant_field(parse_type('arangoish', arangoish()), {MODE_FIELD: 'basic'}) is None
+    assert grant_field(None, {MODE_FIELD: 'user'}) is None
+
+
+def test_a_modes_field_is_trimmed_as_its_definition_says_by_its_path():
+    ctype = parse_type('arangoish', arangoish())
+    assert trimmed_fields(ctype, {'basic.user': ' root ', 'basic.password': ' p w ', 'jwt.token': ' tk '}) == {
+        'basic.user': 'root',
+        'basic.password': ' p w ',
+        'jwt.token': 'tk',
+    }
 
 
 def test_held_fields_are_those_holding_something():
@@ -413,14 +628,16 @@ def test_an_empty_answer_is_not_kept_so_a_table_held_from_before_the_registry_fi
 
 def test_every_ca_field_the_engine_resolves_is_marked_and_nothing_else_is():
     """The server finds a type's CA fields by "role": "ca" (its 64 KB and PEM check): every one is marked, nothing else is."""
-    from ai.connections.catalogue import ca_field_paths
+    from ai.connections.catalogue import ca_field_paths, leaf_fields
 
-    marked, named = set(), set()
+    marked, named = [], set()
     for name, schema in fixture_schemas().items():
-        for prop in schema.get('properties') or []:
+        # A mode's own CA field is one too, kept under its mode's path (``serviceAccount.storageCaCertificate``)
+        for prop in leaf_fields(schema):
             if prop.get('role') == 'ca':
-                marked.add((name, prop['name']))
+                marked.append((name, prop['path']))
             if prop.get('name') in ('caCertificate', 'sslrootcert', 'storageCaCertificate'):
-                named.add((name, prop['name']))
-        assert ca_field_paths(schema) == [path for kind, path in sorted(marked) if kind == name]
-    assert marked == named and len(marked) == 24
+                named.add((name, prop['path']))
+        assert ca_field_paths(schema) == [path for kind, path in marked if kind == name]
+    # MCP's CA is each of its two HTTP modes' own
+    assert set(marked) == named and len(marked) == 25

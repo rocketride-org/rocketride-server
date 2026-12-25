@@ -234,11 +234,11 @@ async function engineSignature(task) {
 		parts.push(`server/${file}=${crypto.createHash('sha256').update(text).digest('hex')}`);
 	}
 	parts.push(`java=${await cachedContentHash(JAVA_DIR, 'engine.inputs.java', { task, exclude: ['target'] })}`);
-	// The JRE in the bundle is downloaded by the Java version the root package.json
-	// names (packages/java reads it there, 17 when it names none): another version
-	// is another bundle
+	// The JRE in the bundle is the Temurin release the root package.json pins
+	// (packages/java reads it there, and refuses a package.json that pins none):
+	// another release is another bundle
 	const rootPackage = (await readJson(path.join(PROJECT_ROOT, 'package.json'))) ?? {};
-	parts.push(`jdk=${rootPackage.java?.jdkVersion || '17'}`);
+	parts.push(`jdk=${rootPackage.java?.jdkVersion ?? ''}`);
 	parts.push(`vcpkg=${await vcpkg.getVcpkgVersion()}`);
 
 	// Read when called: the nodes module reads this one's exports as it loads
@@ -314,7 +314,7 @@ async function engineDigest() {
 	dirs.server = SERVER_DIR;
 	parts.push(`java=${await tree('java', JAVA_DIR, ['target'])}`);
 	const rootPackage = (await readJson(path.join(PROJECT_ROOT, 'package.json'))) ?? {};
-	const inputs = { jdk: String(rootPackage.java?.jdkVersion || '17'), vcpkg: String(await vcpkg.getVcpkgVersion()) };
+	const inputs = { jdk: String(rootPackage.java?.jdkVersion ?? ''), vcpkg: String(await vcpkg.getVcpkgVersion()) };
 	parts.push(`jdk=${inputs.jdk}`);
 	parts.push(`vcpkg=${inputs.vcpkg}`);
 

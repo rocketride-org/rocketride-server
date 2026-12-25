@@ -65,7 +65,7 @@ import { ALL, isScopePattern, scopePatternProblem, textValueOk } from '../../com
 import { credentialNameProblem, storedName } from './connectionForm';
 import type { AgentConnectionsApi, ConnectionTestTarget, IAgentConnectionsContext, IConnectionRecord, IConnectionTestResult, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput, LevelRef } from './api';
 import { nameKey } from './connections';
-import { GRANT_FIELD, canWriteLevel, levelKey, signInTypeOf, startingScopes, teamName } from './model';
+import { canWriteLevel, levelKey, signInPaths, signInTypeOf, startingScopes, teamName } from './model';
 
 // =============================================================================
 // TYPES
@@ -167,17 +167,23 @@ function secretsProblem(secrets: Record<string, unknown>): string | null {
 
 /**
  * What is wrong with the secret fields an update removes, by the server's rule:
- * each is a secret field the type declares, and none is required.
+ * each is a secret field the type declares, and none is required. A field of a
+ * credential mode is required only of a connection in that mode: one that
+ * moves to another mode removes the old mode's key.
  *
  * @param type - The type, or undefined when the server serves none of that name.
  * @param kind - The type's name.
  * @param cleared - The names removed.
+ * @param fields - The non-secret fields the connection will hold: the mode it will state (else the selector's default).
  * @returns The refusal, or null.
  */
-function clearedProblem(type: IConnectionType | undefined, kind: string, cleared: readonly string[]): string | null {
+function clearedProblem(type: IConnectionType | undefined, kind: string, cleared: readonly string[], fields: Record<string, unknown> = {}): string | null {
 	if (!type?.fields) return `${kind} is no credential type this server serves`;
 	const sealed = new Map<string, boolean>();
-	for (const entry of flattenLeaves(type.fields)) if (isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2') sealed.set(entry.path, isFlagged(entry.property, 'required'));
+	const leaves = flattenLeaves(type.fields);
+	const selectors = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const chosen = (entry: (typeof leaves)[number]): boolean => entry.under.every(([selector, branch]) => (fields[selector] ?? selectors.get(selector)) === branch);
+	for (const entry of leaves) if (isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2') sealed.set(entry.path, isFlagged(entry.property, 'required') && chosen(entry));
 	const unknown = cleared.filter((name) => !sealed.has(name)).sort();
 	if (unknown.length > 0) return `clearSecretFields names ${unknown.join(', ')}: no secret field of a ${kind} connection, which takes ${[...sealed.keys()].join(', ') || 'none'}`;
 	const required = cleared.filter((name) => sealed.get(name)).sort();
@@ -201,8 +207,9 @@ function isEmptyValue(value: unknown): boolean {
  * What is wrong with the fields a create or update sends for a type, by the
  * server's rule: each is a field the type declares under that path, secret or
  * not as it declares, and each kind sent holds every required field of that
- * kind, but for secret fields an update sends as an edit (the held ones are
- * kept).
+ * kind on the branches the fields choose (a credential mode's own fields in
+ * that mode only), but for secret fields an update sends as an edit (the held
+ * ones are kept).
  *
  * @param type - The type, or undefined when the server serves none of that name.
  * @param kind - The type's name.
@@ -215,11 +222,15 @@ function declaredProblem(type: IConnectionType | undefined, kind: string, fields
 	if (fields === undefined && secrets === undefined) return null;
 	if (!type?.fields) return `${kind} is no credential type this server serves`;
 
-	// The type's fields by path, secret or not, required or not; a sign-in's grant is sealed, as the form sends it
+	// The type's fields by path, secret or not, required or not; a sign-in's grant is sealed, as the form sends it. A
+	// field of a credential mode is required only in the mode the fields state (else the selector's default)
 	const plain = new Map<string, boolean>();
 	const sealed = new Map<string, boolean>();
-	for (const entry of flattenLeaves(type.fields)) {
-		(isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2' ? sealed : plain).set(entry.path, isFlagged(entry.property, 'required'));
+	const leaves = flattenLeaves(type.fields);
+	const selectors = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const chosen = (entry: (typeof leaves)[number]): boolean => entry.under.every(([selector, branch]) => (fields?.[selector] ?? selectors.get(selector)) === branch);
+	for (const entry of leaves) {
+		(isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2' ? sealed : plain).set(entry.path, isFlagged(entry.property, 'required') && chosen(entry));
 	}
 
 	// Each kind sent: only declared names, and every required one with a value
@@ -233,6 +244,46 @@ function declaredProblem(type: IConnectionType | undefined, kind: string, fields
 		if (missing.length > 0) return `A ${kind} connection needs ${missing.join(', ')} in ${argument}`;
 	}
 	return null;
+}
+
+/**
+ * Whether the secret fields an update gives are every secret field of the credential mode its connection will be in:
+ * the server then replaces the held ones whole, so no held key is kept (a key of the mode it leaves among them).
+ *
+ * @param type - The connection's type.
+ * @param fields - The fields after the update, the mode they state among them.
+ * @param given - The secret fields the update gives; undefined when it gives none.
+ * @returns True when they cover the mode's every secret field, of which it has at least one.
+ */
+function givesEverySecret(type: IConnectionType | undefined, fields: Record<string, unknown>, given: Record<string, unknown> | undefined): boolean {
+	if (!type?.fields || given === undefined) return false;
+	const leaves = flattenLeaves(type.fields);
+	const selectors = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const own = leaves.filter((entry) => (isFlagged(entry.property, 'secret') || entry.property.type === 'oauth2') && entry.under.every(([selector, branch]) => (fields[selector] ?? selectors.get(selector)) === branch));
+	return own.length > 0 && own.every((entry) => entry.path in given);
+}
+
+/**
+ * What a change of credential mode leaves wrong among the secrets the connection would hold, as the server refuses
+ * it: a secret field of another mode still held, or a required key of the new mode not held. A sign-in's grant is
+ * not asked for (a signed-out connection holds none).
+ *
+ * @param type - The connection's type.
+ * @param kind - Its name, for the refusal.
+ * @param fields - The fields after the update, the mode they state among them.
+ * @param secrets - The secret fields the connection would hold after the update.
+ * @returns The refusal, or null when the secrets fit the mode.
+ */
+function modeSecretsProblem(type: IConnectionType | undefined, kind: string, fields: Record<string, unknown>, secrets: Record<string, unknown>): string | null {
+	if (!type?.fields) return null;
+	const leaves = flattenLeaves(type.fields);
+	const selectors = new Map(leaves.map((entry) => [entry.path, entry.property.default]));
+	const chosen = (entry: (typeof leaves)[number]): boolean => entry.under.every(([selector, branch]) => (fields[selector] ?? selectors.get(selector)) === branch);
+	const sealed = leaves.filter((entry) => isFlagged(entry.property, 'secret'));
+	const other = sealed.filter((entry) => !chosen(entry) && !isEmptyValue(secrets[entry.path])).map((entry) => entry.path);
+	if (other.length > 0) return `The ${kind} connection holds ${other.join(', ')}, a field of another credential mode: its own is ${String(fields.credentialMode ?? selectors.get('credentialMode'))}`;
+	const missing = sealed.filter((entry) => chosen(entry) && isFlagged(entry.property, 'required') && isEmptyValue(secrets[entry.path])).map((entry) => entry.path);
+	return missing.length > 0 ? `A ${kind} connection needs ${missing.join(', ')} in secretFields` : null;
 }
 
 /**
@@ -415,11 +466,16 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 
 			// Step 2: only a connection the caller may change; the fields sent are the type's
 			const row = writable(connectionId);
-			const clearRefusal = cleared !== undefined ? clearedProblem(typeOf(row.connection.type), row.connection.type, cleared) : null;
+			const clearRefusal = cleared !== undefined ? clearedProblem(typeOf(row.connection.type), row.connection.type, cleared, changes.fields ?? row.connection.fields) : null;
 			if (clearRefusal) throw new Error(clearRefusal);
 			const kept = Object.fromEntries(Object.entries(row.secrets).filter(([name]) => !(cleared ?? []).includes(name)));
-			const secretsAfter = changes.secretFields !== undefined || cleared !== undefined ? { ...kept, ...(changes.secretFields ?? {}) } : row.secrets;
-			const refusal = declaredProblem(typeOf(row.connection.type), row.connection.type, changes.fields, changes.secretFields, false) ?? apartProblem(changes.fields ?? row.connection.fields, secretsAfter) ?? (changes.scopes !== undefined ? scopesProblem(typeOf(row.connection.type), row.connection.type, changes.scopes) : null);
+			// Every secret field of the mode it will be in, given: they replace the held ones whole, as the server does
+			const whole = givesEverySecret(typeOf(row.connection.type), changes.fields ?? row.connection.fields, changes.secretFields);
+			const secretsAfter = whole ? { ...changes.secretFields } : changes.secretFields !== undefined || cleared !== undefined ? { ...kept, ...(changes.secretFields ?? {}) } : row.secrets;
+			// A change of credential mode is held to the secrets the connection would then hold, as the server holds it
+			const changesMode = changes.fields !== undefined && changes.fields.credentialMode !== undefined && changes.fields.credentialMode !== row.connection.fields.credentialMode;
+			const modeRefusal = changesMode ? modeSecretsProblem(typeOf(row.connection.type), row.connection.type, changes.fields ?? {}, secretsAfter) : null;
+			const refusal = declaredProblem(typeOf(row.connection.type), row.connection.type, changes.fields, changes.secretFields, false) ?? modeRefusal ?? apartProblem(changes.fields ?? row.connection.fields, secretsAfter) ?? (changes.scopes !== undefined ? scopesProblem(typeOf(row.connection.type), row.connection.type, changes.scopes) : null);
 			if (refusal) throw new Error(refusal);
 			if (changes.name !== undefined) refuseTaken(row.connection.type, row.connection.level, changes.name, row.connection.id);
 			// The revision the editor loaded: a row written since is not written
@@ -428,7 +484,7 @@ export function createMemoryAgentConnectionsApi(options: IMemoryAgentConnections
 			// Step 3: the name; fields replace; the scopes map replaces; a new grant signs a signed-out sign-in connection in;
 			// a status sent enables or disables it
 			const type = typeOf(row.connection.type);
-			const signsIn = row.connection.status === 'auth_required' && Boolean(changes.secretFields?.[GRANT_FIELD]) && type !== undefined && signInTypeOf(type) !== null;
+			const signsIn = row.connection.status === 'auth_required' && type !== undefined && signInTypeOf(type) !== null && signInPaths(type.fields).some((path) => Boolean(changes.secretFields?.[path]));
 			if (changes.name !== undefined) row.connection.name = storedName(changes.name);
 			if (changes.fields !== undefined) row.connection.fields = copy(changes.fields);
 			if (changes.scopes !== undefined) row.connection.scopes = copy(changes.scopes);

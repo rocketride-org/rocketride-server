@@ -19,7 +19,7 @@ import pytest
 import requests
 
 from ._fake_github import FakeGitHub, app_config, claims, connection_server, dispatch, install, real_node
-from ._stubs import conn_config, flat_config, scoped_stubs, to_conn_config, to_connection
+from ._stubs import GITHUB_COM, conn_config, connection, flat_config, scoped_stubs, to_conn_config, to_connection
 
 SENTINEL = 'ghp_sentinel_never_echo_2592pr3'
 
@@ -58,7 +58,13 @@ def test_a_token_holding_dollar_brace_is_a_token_as_written(token):
     with scoped_stubs():
         from tool_github import node_config
 
-        assert node_config.read_connection({'pat': token}) == {'kind': 'pat', 'token': token}
+        from tool_github import github_client
+
+        assert node_config.read_connection(connection(pat=token)) == {
+            'api': github_client.Api.of(GITHUB_COM),
+            'kind': 'pat',
+            'token': token,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -67,7 +73,7 @@ def test_a_token_holding_dollar_brace_is_a_token_as_written(token):
 
 
 def _start_on_connection(fields: dict):
-    """Start a node whose GitHub connection holds ``fields``."""
+    """Start a node whose GitHub connection holds ``fields`` (GitHub.com and the ``pat`` mode unless they say otherwise)."""
     from rocketlib.testing.credentials import StandInServer
 
     with scoped_stubs({}):
@@ -76,7 +82,7 @@ def _start_on_connection(fields: dict):
         glb = IGlobal()
         glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(openMode='open'))
         glb.glb = types.SimpleNamespace(logicalType='rocketride.tool_github', connConfig=conn_config())
-        with patch.object(IGlobal, 'server', StandInServer({'github': fields}), create=True):
+        with patch.object(IGlobal, 'server', StandInServer({'github': connection(**fields)}), create=True):
             glb.beginGlobal()
         return glb
 
@@ -115,7 +121,9 @@ def test_redacted_in_the_connections_token_fails_at_start_before_any_request(git
 def test_redacted_in_a_connections_app_field_fails_at_start_naming_the_field(github, fields, what, held):
     # Without the check the App ID was sent to GitHub, and the key was only a file that does not load
     with pytest.raises(ValueError) as error:
-        _start_on_connection({name: held if value is None else value for name, value in fields.items()})
+        _start_on_connection(
+            {'credentialMode': 'app', **{name: held if value is None else value for name, value in fields.items()}}
+        )
     assert str(error.value) == _holds_redacted(what)
     assert github.calls == []
 
@@ -123,7 +131,7 @@ def test_redacted_in_a_connections_app_field_fails_at_start_naming_the_field(git
 def test_redacted_inside_an_uploaded_key_file_fails_at_start_like_text(github):
     pem = _uploaded('-----BEGIN RSA PRIVATE KEY-----\n<REDACTED>\n-----END RSA PRIVATE KEY-----\n')
     with pytest.raises(ValueError) as error:
-        _start_on_connection({'appId': '111', 'privateKey': pem})
+        _start_on_connection({'credentialMode': 'app', 'appId': '111', 'privateKey': pem})
     assert str(error.value) == _holds_redacted('private key')
     assert github.calls == []
 
@@ -131,7 +139,9 @@ def test_redacted_inside_an_uploaded_key_file_fails_at_start_like_text(github):
 @pytest.mark.parametrize('body', ['<REDACTED>', 'QUJD<REDACTED>'])
 def test_redacted_in_place_of_an_uploads_bytes_is_named_not_read_as_a_bad_upload(github, body):
     with pytest.raises(ValueError) as error:
-        _start_on_connection({'appId': '1', 'privateKey': f'data:application/x-pem-file;base64,{body}'})
+        _start_on_connection(
+            {'credentialMode': 'app', 'appId': '1', 'privateKey': f'data:application/x-pem-file;base64,{body}'}
+        )
     assert str(error.value) == _holds_redacted('private key')
 
 
@@ -376,14 +386,14 @@ def test_tokens_are_cached_and_refreshed_per_installation(rsa_private_key_pem):
         expiries = {'11': [2000.0, 5000.0], '22': [3000.0]}
         minted = []
 
-        def mint(app_id, pem, installation, session=None):
+        def mint(app_id, pem, installation, session=None, *, api):
             minted.append(installation)
             return f'tok-{installation}-{len(minted)}', expiries[installation].pop(0)
 
         with (
             patch(
                 'tool_github.credentials.github_client.find_repo_installation',
-                side_effect=lambda a, p, r, session=None: installations[r],
+                side_effect=lambda a, p, r, session=None, *, api: installations[r],
             ),
             patch('tool_github.credentials.github_client.mint_installation_token', side_effect=mint),
             patch('tool_github.credentials.time.time') as clock,

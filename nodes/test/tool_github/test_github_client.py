@@ -13,12 +13,69 @@ from ._stubs import scoped_stubs
 
 with scoped_stubs(keep_modules=True):
     from tool_github.github_client import (
+        Api,
+        GITHUB_COM_API_URL,
         call,
         GitHubAPIError,
         load_app_private_key,
         mint_installation_token,
     )
     from tool_github.IInstance import IInstance
+
+#: The GitHub a connection with the form's default API URL reaches
+GITHUB = Api.of(GITHUB_COM_API_URL)
+
+#: A GitHub Enterprise Server's REST base, as its connection's API URL names it
+ENTERPRISE = Api.of('https://ghe.example.com/api/v3')
+
+
+@pytest.mark.parametrize(
+    ('api_url', 'rest', 'graphql'),
+    [
+        ('https://api.github.com', 'https://api.github.com', 'https://api.github.com/graphql'),
+        ('https://api.github.com/', 'https://api.github.com', 'https://api.github.com/graphql'),
+        ('https://api.acme.ghe.com', 'https://api.acme.ghe.com', 'https://api.acme.ghe.com/graphql'),
+        ('https://ghe.example.com/api/v3', 'https://ghe.example.com/api/v3', 'https://ghe.example.com/api/graphql'),
+        (
+            'https://ghe.example.com:8443/api/v3/',
+            'https://ghe.example.com:8443/api/v3',
+            'https://ghe.example.com:8443/api/graphql',
+        ),
+    ],
+    ids=['github-com', 'trailing-slash', 'ghe-com', 'enterprise-server', 'enterprise-server-port'],
+)
+def test_the_graphql_endpoint_is_found_from_the_api_url(api_url, rest, graphql):
+    api = Api.of(api_url)
+    assert (api.rest, api.graphql) == (rest, graphql)
+    assert api.url('/repos/acme/api') == f'{rest}/repos/acme/api'
+    assert api.url('/graphql') == graphql
+
+
+@patch('requests.Session.request')
+def test_a_request_that_names_no_api_sends_nothing(mock_request):
+    """Red on a client that fell back to GitHub.com: a token for another GitHub would have gone there."""
+    with pytest.raises(TypeError, match="must name the connection's API"):
+        call('token', 'GET', '/user', api=None)
+    with pytest.raises(TypeError):
+        call('token', 'GET', '/user')
+    mock_request.assert_not_called()
+
+
+@patch('requests.Session.request')
+def test_an_enterprise_server_call_and_token_mint_go_to_its_host(mock_request, rsa_private_key_pem):
+    ok = Mock(spec=requests.Response)
+    ok.ok, ok.status_code, ok.headers = True, 200, {}
+    ok.json.return_value = {'login': 'octocat'}
+    mock_request.return_value = ok
+    assert call('token', 'GET', '/user', api=ENTERPRISE) == {'login': 'octocat'}
+    assert mock_request.call_args.args[:2] == ('GET', 'https://ghe.example.com/api/v3/user')
+
+    mock_request.return_value = _mint_response({'token': 'ghs_abc123', 'expires_at': '2026-08-24T12:00:00Z'})
+    mint_installation_token('12345', rsa_private_key_pem, '67890', api=ENTERPRISE)
+    assert mock_request.call_args.args[:2] == (
+        'POST',
+        'https://ghe.example.com/api/v3/app/installations/67890/access_tokens',
+    )
 
 
 def test_file_get_token_error_is_not_reported_as_missing_file():
@@ -64,7 +121,7 @@ def test_non_rate_limit_403(mock_request):
     mock_request.return_value = resp_403
 
     with pytest.raises(GitHubAPIError) as exc_info:
-        call('token', 'GET', '/test')
+        call('token', 'GET', '/test', api=GITHUB)
 
     assert exc_info.value.status_code == 403
     assert 'Resource not accessible' in exc_info.value.message
@@ -90,7 +147,7 @@ def test_rate_limit_429_retry_after(mock_request, mock_sleep, mock_time):
 
     mock_request.side_effect = [resp_429, resp_429, resp_success]
 
-    result = call('token', 'GET', '/test')
+    result = call('token', 'GET', '/test', api=GITHUB)
 
     assert result == {'success': True}
     assert mock_request.call_count == 3
@@ -113,7 +170,7 @@ def test_rate_limit_403_reset(mock_request, mock_sleep, mock_time):
     mock_request.side_effect = [resp_403, resp_403, resp_403, resp_403]
 
     with pytest.raises(GitHubAPIError) as exc_info:
-        call('token', 'GET', '/test')
+        call('token', 'GET', '/test', api=GITHUB)
 
     assert exc_info.value.status_code == 403
     assert mock_request.call_count == 3
@@ -141,7 +198,7 @@ def test_rate_limit_retry_after_malformed(mock_request, mock_sleep, mock_time, b
 
     mock_request.side_effect = [resp_429, resp_success]
 
-    result = call('token', 'GET', '/test')
+    result = call('token', 'GET', '/test', api=GITHUB)
 
     assert result == {'success': True}
     assert mock_request.call_count == 2
@@ -166,7 +223,7 @@ def test_rate_limit_excessive_wait_fails_fast(mock_request, mock_sleep, mock_tim
     mock_request.return_value = resp_429
 
     with pytest.raises(GitHubAPIError) as exc_info:
-        call('token', 'GET', '/test')
+        call('token', 'GET', '/test', api=GITHUB)
 
     assert exc_info.value.status_code == 429
     assert 'rate limit' in exc_info.value.message
@@ -195,7 +252,7 @@ def test_mint_installation_token_success(mock_request, rsa_private_key_pem):
 
     mock_request.return_value = _mint_response({'token': 'ghs_abc123', 'expires_at': '2026-08-24T12:00:00Z'})
 
-    token, expiry = mint_installation_token('12345', rsa_private_key_pem, '67890')
+    token, expiry = mint_installation_token('12345', rsa_private_key_pem, '67890', api=GITHUB)
 
     assert token == 'ghs_abc123'
     assert expiry == 1787572800.0  # 2026-08-24T12:00:00Z as epoch seconds
@@ -236,7 +293,7 @@ def test_mint_installation_token_network_error_raises_value_error(mock_request, 
     mock_request.side_effect = requests.ConnectionError('dns down')
 
     with pytest.raises(ValueError, match='GitHub App token request failed: dns down') as exc_info:
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api=GITHUB)
 
     assert not isinstance(exc_info.value, GitHubAPIError)
     assert isinstance(exc_info.value.__cause__, requests.ConnectionError)
@@ -247,7 +304,7 @@ def test_mint_installation_token_missing_fields(mock_request, rsa_private_key_pe
     mock_request.return_value = _mint_response({'token': 'ghs_abc123'})  # missing expires_at
 
     with pytest.raises(GitHubAPIError, match='missing token/expires_at'):
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api=GITHUB)
 
 
 @patch('requests.Session.request')
@@ -257,7 +314,7 @@ def test_mint_installation_token_non_json_body_is_github_error(mock_request, rsa
     mock_request.return_value = resp
 
     with pytest.raises(GitHubAPIError, match='installation token response is not JSON') as exc_info:
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api=GITHUB)
 
     assert exc_info.value.status_code == 200
 
@@ -267,7 +324,7 @@ def test_mint_installation_token_non_object_body_is_github_error(mock_request, r
     mock_request.return_value = _mint_response(['not', 'an', 'object'])
 
     with pytest.raises(GitHubAPIError, match='missing token/expires_at'):
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api=GITHUB)
 
 
 @patch('requests.Session.request')
@@ -275,6 +332,6 @@ def test_mint_installation_token_malformed_expires_at_is_github_error(mock_reque
     mock_request.return_value = _mint_response({'token': 'ghs_abc123', 'expires_at': 'soon'})
 
     with pytest.raises(GitHubAPIError, match='invalid expires_at: soon') as exc_info:
-        mint_installation_token('12345', rsa_private_key_pem, '67890')
+        mint_installation_token('12345', rsa_private_key_pem, '67890', api=GITHUB)
 
     assert exc_info.value.status_code == 201

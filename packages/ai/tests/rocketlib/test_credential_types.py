@@ -26,7 +26,9 @@
 
 The server reads the types here: the ones a node declares for itself in its
 own services.json, and those of a call's custom services. Each is its
-connection's form: ``{type, label, description?, properties, oneOf?}``. These
+connection's form: ``{type, label, description?, properties}``, a connection that
+logs in more than one way stating its credential mode in its ``credentialMode``
+selector. These
 run inside the engine (``engine.exe -m pytest``), against the real registry.
 """
 
@@ -42,7 +44,7 @@ pytest.importorskip('engLib')
 from rocketlib import IJson, getCredentialTypes  # noqa: E402
 
 #: The members a type holds: its connection's form, and nothing else.
-FORM = {'type', 'label', 'description', 'properties', 'oneOf'}
+FORM = {'type', 'label', 'description', 'properties'}
 
 #: The engine's types as the egress tests read them outside the engine (``types_fixture.py``).
 SNAPSHOT = Path(__file__).resolve().parents[1] / 'ai' / 'credentials' / 'credential_types.json'
@@ -51,7 +53,8 @@ SNAPSHOT = Path(__file__).resolve().parents[1] / 'ai' / 'credentials' / 'credent
 PORTED = (
     'openai',
     'anthropic',
-    'gemini',
+    # Gemini's key: the Google connection's API key mode
+    'google',
     'mistral',
     'xai',
     'perplexity',
@@ -202,6 +205,69 @@ def test_a_declaration_holding_a_member_beyond_the_form_is_refused_by_the_engine
         getCredentialTypes([declared])
 
 
+def _moded(name: str) -> dict:
+    """A custom service declaring a type with two credential modes: a key, or a login (a user and its password)."""
+    declared = _custom(
+        name,
+        {'type': name, 'label': 'Moded', 'properties': [f'{name}.url', f'{name}.credentialMode']},
+    )
+    declared['propertyDefinitions'].update(
+        {
+            f'{name}.credentialMode': {
+                'type': 'string',
+                'title': 'Sign in with',
+                'default': 'key',
+                'enum': {
+                    'key': {'title': 'A key', 'properties': [f'{name}.apikey']},
+                    'login': {'title': 'A login', 'properties': [f'{name}.user', f'{name}.password']},
+                },
+            },
+            f'{name}.user': {'type': 'string', 'title': 'User', 'required': True},
+            f'{name}.password': {'type': 'string', 'title': 'Password', 'secret': True},
+        }
+    )
+    return declared
+
+
+def test_a_form_with_credential_modes_resolves_each_modes_fields_under_its_path():
+    """The shape the server reads (``credential_types.parse_type``) and the egress tests' fixture builds."""
+    from ai.credentials.credential_types import parse_type
+
+    resolved = _types([_moded('types_moded')])['types_moded']
+
+    url, mode = resolved['properties']
+    assert (url['path'], mode['name'], mode['path'], mode['default']) == (
+        'url',
+        'credentialMode',
+        'credentialMode',
+        'key',
+    )
+    assert sorted(mode['enum']) == ['key', 'login']
+    assert [(field['name'], field['path']) for field in mode['enum']['key']['properties']] == [('apikey', 'key.apikey')]
+    assert [(field['name'], field['path']) for field in mode['enum']['login']['properties']] == [
+        ('user', 'login.user'),
+        ('password', 'login.password'),
+    ]
+    assert mode['enum']['login']['properties'][0]['required'] is True
+    ctype = parse_type('types_moded', resolved)
+    assert sorted(ctype.modes) == ['key', 'login']
+    assert dict(ctype.mode_of) == {'key.apikey': 'key', 'login.user': 'login', 'login.password': 'login'}
+
+
+def test_a_form_holding_one_of_or_a_modes_field_named_as_a_shared_one_is_refused_by_the_engine():
+    """``oneOf`` is no member of a form any more; a node reads a mode's field by its short name beside the shared ones."""
+    declared = _declared('types_oneof', 'types_oneof')
+    declared['credentials']['oneOf'] = [['url'], ['apikey']]
+    with pytest.raises(Exception, match='has the unknown member "oneOf"'):
+        getCredentialTypes([declared])
+
+    clash = _moded('types_clash')
+    clash['propertyDefinitions']['types_clash.credentialMode']['enum']['key']['properties'].append('types_clash.url')
+    clash['credentials']['properties'] = ['types_clash.url', 'types_clash.credentialMode']
+    with pytest.raises(Exception, match='among the fields every mode shares'):
+        getCredentialTypes([clash])
+
+
 def _served_copy(provider: str, name: str) -> dict:
     """A node the engine carries, as an installed server serves it: its own definition, as a custom service named ``name``."""
     from rocketlib import getServiceDefinition
@@ -343,7 +409,7 @@ def test_every_declarer_of_a_shared_type_resolves_alone_to_the_same_form():
     """
     Each node's form, resolved by the engine on its own, is the same for every node of its type.
 
-    The same fields in the same order, label, description and oneOf. An installed server registers one
+    The same fields in the same order, label, description and credential modes. An installed server registers one
     declarer and serves the others in a call, and refuses a call whose form would change the type, so
     a difference here would make that node unavailable, and which one depends on the install.
     """

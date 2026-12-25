@@ -110,7 +110,7 @@ class _Http:
 _HTTP = _Http()
 
 #: The fields of the node's ``hydradb`` connection, as ``self.server.credentials('hydradb')`` hands them.
-_FIELDS = {'apikey': 'hydra-test-key'}  # gitleaks:allow
+_FIELDS = {'database': 'acme', 'apikey': 'hydra-test-key'}  # gitleaks:allow
 
 
 class _StubInstanceBase:
@@ -319,11 +319,12 @@ def test_recall_memory_requires_query(node):
         inst.recall_memory({'query': 'ok', 'max_results': True})
 
 
-def _iglobal(node, monkeypatch, conn_config):
-    """A control's IGlobal on ``conn_config``, whose ``self.server`` hands it the stand-in connection."""
+def _iglobal(node, monkeypatch, conn_config, fields=None):
+    """A control's IGlobal on ``conn_config``, served the stand-in connection ``fields`` (``_FIELDS`` when None)."""
+    served = dict(_FIELDS if fields is None else fields)
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     server = SimpleNamespace(
-        credentials=lambda type: SimpleNamespace(fields=dict(_FIELDS)) if type == 'hydradb' else None
+        credentials=lambda type: SimpleNamespace(fields=dict(served)) if type == 'hydradb' else None
     )
     monkeypatch.setattr(node.iglobal_mod.IGlobal, 'server', server)
     # The node's own httpx client: a stand-in recording how it was built
@@ -333,24 +334,27 @@ def _iglobal(node, monkeypatch, conn_config):
     return g
 
 
-def test_iglobal_refuses_a_config_without_database(node, monkeypatch):
-    """The schema marks the database required, so the resolver refuses the start."""
-    g = _iglobal(node, monkeypatch, {})
-    with pytest.raises(ConfigError, match='database'):
+@pytest.mark.parametrize('database', [None, '', '   '], ids=['absent', 'empty', 'blank'])
+def test_iglobal_refuses_a_connection_without_database(node, monkeypatch, database):
+    """The database is the connection's: a connection without one fails the start before any client is built."""
+    fields = {'apikey': _FIELDS['apikey']} if database is None else {**_FIELDS, 'database': database}
+    g = _iglobal(node, monkeypatch, {}, fields=fields)
+    with pytest.raises(ValueError, match='the connection has no database'):
         g.beginGlobal()
+    assert g.client is None and g._http_client is None
 
 
-@pytest.mark.parametrize('key', ['api_key', 'base_url'])
-def test_iglobal_config_holds_no_key_and_no_endpoint(node, monkeypatch, key):
-    """The key and the endpoint are the connection's: a config naming either is refused (the convert drops them)."""
-    g = _iglobal(node, monkeypatch, {'database': 'acme', key: 'https://hydradb.example.internal'})
+@pytest.mark.parametrize('key', ['api_key', 'base_url', 'database'])
+def test_iglobal_config_holds_no_key_no_endpoint_and_no_database(node, monkeypatch, key):
+    """The key, the endpoint and the database are the connection's: a config naming one is refused."""
+    g = _iglobal(node, monkeypatch, {key: 'https://hydradb.example.internal'})
     with pytest.raises(ConfigError, match=key):
         g.beginGlobal()
 
 
 def test_iglobal_builds_the_client_on_the_connection_and_endglobal_closes_it(node, monkeypatch):
     monkeypatch.delenv('HYDRA_DB_BASE_URL', raising=False)
-    g = _iglobal(node, monkeypatch, {'database': ' acme '})
+    g = _iglobal(node, monkeypatch, {}, fields={**_FIELDS, 'database': ' acme '})
     g.beginGlobal()
 
     # One client per control, on HydraDB's public API with the connection's key; the database trimmed
@@ -477,7 +481,7 @@ def test_a_call_that_sends_the_old_collection_parameter_stays_in_the_controls(no
 
 def test_the_collection_is_the_controls_config_and_a_call_cannot_send_it(node, monkeypatch):
     """The control's config serves the collection (no longer a param), and the engine refuses it from a call."""
-    g = _iglobal(node, monkeypatch, {'database': 'acme', 'collection': '  team  '})
+    g = _iglobal(node, monkeypatch, {'collection': '  team  '})
     assert g.config['collection'] == '  team  '
     with pytest.raises(ConfigError):
         g._resolved().overlay({'collection': 'other-tenant'})
@@ -508,7 +512,7 @@ def test_a_blank_none_or_malformed_collection_fails_the_start(node, monkeypatch,
 
     real = node.iglobal_mod.IGlobal.config
     monkeypatch.setattr(node.iglobal_mod.IGlobal, 'config', property(lambda self: _Scope(real.fget(self))))
-    g = _iglobal(node, monkeypatch, {'database': 'acme', 'collection': 'team'})
+    g = _iglobal(node, monkeypatch, {'collection': 'team'})
     with pytest.raises(ValueError, match='Collection setting') as raised:
         g.beginGlobal()
     assert repr(value) not in str(raised.value)

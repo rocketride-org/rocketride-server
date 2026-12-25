@@ -1646,11 +1646,11 @@ def _iglobal_harness(config: dict, *, connected: bool = True, server=None) -> It
 
     iglobal_mod = sys.modules['tool_gohighlevel.IGlobal']
 
-    # The stand-in server: the node's connection with its token, or none (a refused fetch)
+    # The stand-in server: the node's connection with its location id and token, or none (a refused fetch)
     from rocketlib.testing.credentials import StandInServer
 
     if server is None:
-        server = StandInServer({'gohighlevel': {'apikey': TOKEN}} if connected else {})
+        server = StandInServer({'gohighlevel': {'locationId': LOCATION_ID, 'apikey': TOKEN}} if connected else {})
 
     depends_mod = types.ModuleType('depends')
     depends_mod.load_depends = lambda _file: None
@@ -1673,9 +1673,7 @@ def _iglobal_harness(config: dict, *, connected: bool = True, server=None) -> It
 class TestIGlobalGroups:
     @staticmethod
     def _config(**overrides) -> dict:
-        cfg = {'locationId': LOCATION_ID}
-        cfg.update(overrides)
-        return cfg
+        return dict(overrides)
 
     def test_a_typo_is_a_schema_error_naming_the_entry(self):
         """The schema pins every entry to the groups this node implements, so a typo never narrows silently."""
@@ -1703,17 +1701,32 @@ class TestIGlobalGroups:
                 glob.beginGlobal()
         assert 'pit-stored-in-the-pipe' not in str(raised.value)
 
-    def test_a_missing_location_is_a_schema_error(self):
+    def test_a_stored_location_is_a_schema_error(self):
+        """The location id is the connection's: the node's config has no field for it any more."""
         from rocketlib.config import ConfigError
 
-        with _iglobal_harness({}) as glob:
-            with pytest.raises(ConfigError, match='"locationId" is required'):
+        with _iglobal_harness(self._config(locationId=LOCATION_ID)) as glob:
+            with pytest.raises(ConfigError, match='locationId'):
                 glob.beginGlobal()
+        assert glob.session is None
+
+    @pytest.mark.parametrize(
+        'fields', [{}, {'locationId': ''}, {'locationId': '   '}], ids=['absent', 'empty', 'blank']
+    )
+    def test_a_connection_without_a_location_fails_the_start(self, fields):
+        """A connection that holds no location id stops the start before any session is built."""
+        from rocketlib.testing.credentials import StandInServer
+
+        server = StandInServer({'gohighlevel': {'apikey': TOKEN, **fields}})
+        with _iglobal_harness(self._config(), server=server) as glob:
+            with pytest.raises(Exception, match='the connection has no location id'):
+                glob.beginGlobal()
+        assert glob.session is None and glob.location_id == ''
 
     def test_the_session_is_built_on_the_connection_and_closed_at_the_end(self):
         from rocketlib.testing.credentials import StandInServer
 
-        server = StandInServer({'gohighlevel': {'apikey': TOKEN}})
+        server = StandInServer({'gohighlevel': {'locationId': f'  {LOCATION_ID}  ', 'apikey': TOKEN}})
         with _iglobal_harness(self._config(), server=server) as glob:
             glob.beginGlobal()
             session = glob.session
@@ -1804,7 +1817,7 @@ class _ConfigScope(dict):
 @contextmanager
 def _iglobal_on_view(view) -> Iterator:
     """A begin-able IGlobal whose ``self.config`` is ``view``, as a config the schema never filled would be."""
-    with _iglobal_harness({'locationId': LOCATION_ID}) as glob:
+    with _iglobal_harness({}) as glob:
         iglobal_mod = sys.modules['tool_gohighlevel.IGlobal']
         with patch.object(iglobal_mod.IGlobal, 'config', property(lambda self: view)):
             yield glob
@@ -1820,7 +1833,7 @@ def _call_on(glob, **settings):
 
 class TestTheSurfaceIsTheNodesSetting:
     def test_the_settings_come_from_the_configuration(self):
-        narrow = {'locationId': LOCATION_ID, 'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
+        narrow = {'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
         with _iglobal_harness(narrow) as glob:
             glob.beginGlobal()
             try:
@@ -1832,7 +1845,7 @@ class TestTheSurfaceIsTheNodesSetting:
             finally:
                 glob.endGlobal()
 
-        wide = {'locationId': LOCATION_ID, 'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
+        wide = {'readOnly': False, 'toolGroups': ['all'], 'allowRawRequest': True}
         with _iglobal_harness(wide) as glob:
             glob.beginGlobal()
             try:
@@ -1853,7 +1866,7 @@ class TestTheSurfaceIsTheNodesSetting:
     )
     def test_each_switch_reads_through_the_resolved_view(self, stored, expected):
         """``(read_only, allow_raw_request)`` as a control starts with them, from its stored config."""
-        with _iglobal_harness({'locationId': LOCATION_ID, **stored}) as glob:
+        with _iglobal_harness(stored) as glob:
             glob.beginGlobal()
             try:
                 assert (glob.read_only, glob.allow_raw_request) == expected
@@ -1862,7 +1875,7 @@ class TestTheSurfaceIsTheNodesSetting:
 
     def test_a_stored_config_without_them_keeps_the_schemas_defaults(self):
         """The schema fills an unset field: writes allowed, the default groups, the request tool published."""
-        with _iglobal_harness({'locationId': LOCATION_ID}) as glob:
+        with _iglobal_harness({}) as glob:
             glob.beginGlobal()
             try:
                 assert (glob.read_only, glob.tool_groups, glob.allow_raw_request) == (False, DEFAULT_GROUPS, True)
@@ -1880,12 +1893,12 @@ class TestTheSurfaceIsTheNodesSetting:
         for key in _SURFACE_KEYS:
             assert 'param' not in definitions[f'gohighlevel.{key}']
             with pytest.raises(ConfigError):
-                resolved_config('rocketride.tool_gohighlevel', {'locationId': LOCATION_ID}).overlay({key: sent[key]})
+                resolved_config('rocketride.tool_gohighlevel', {}).overlay({key: sent[key]})
 
     @patch(_CLIENT)
     def test_a_call_that_sends_the_old_parameters_cannot_widen_the_surface(self, mock_request):
         """The node reads none of them from a call: settings that carried them (the server refuses such a call first) change nothing."""
-        stored = {'locationId': LOCATION_ID, 'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
+        stored = {'readOnly': True, 'toolGroups': ['contacts'], 'allowRawRequest': False}
         with _iglobal_harness(stored) as glob:
             glob.beginGlobal()
             try:
@@ -1906,7 +1919,7 @@ class TestTheSurfaceIsTheNodesSetting:
     @patch(_CLIENT)
     def test_a_call_cannot_turn_message_sending_on(self, mock_request):
         """A writing node without the message_sending group: a call naming every group still sends nothing."""
-        stored = {'locationId': LOCATION_ID, 'readOnly': False, 'toolGroups': ['messages'], 'allowRawRequest': True}
+        stored = {'readOnly': False, 'toolGroups': ['messages'], 'allowRawRequest': True}
         with _iglobal_harness(stored) as glob:
             glob.beginGlobal()
             try:
@@ -1923,8 +1936,8 @@ class TestTheSurfaceIsTheNodesSetting:
     @pytest.mark.parametrize(
         'view',
         [
-            _ConfigScope(locationId=LOCATION_ID),
-            _ConfigScope(locationId=LOCATION_ID, readOnly=None, toolGroups=None, allowRawRequest=None),
+            _ConfigScope(),
+            _ConfigScope(readOnly=None, toolGroups=None, allowRawRequest=None),
         ],
         ids=['absent', 'none'],
     )
@@ -1945,7 +1958,7 @@ class TestTheSurfaceIsTheNodesSetting:
     )
     def test_a_malformed_tool_groups_value_fails_the_start(self, groups):
         """The start fails with a sentence naming the setting, never its value, before any session is built."""
-        with _iglobal_on_view(_ConfigScope(locationId=LOCATION_ID, toolGroups=groups)) as glob:
+        with _iglobal_on_view(_ConfigScope(toolGroups=groups)) as glob:
             with pytest.raises(Exception, match='toolGroups must list tool groups') as raised:
                 glob.beginGlobal()
         assert 'nope' not in str(raised.value)

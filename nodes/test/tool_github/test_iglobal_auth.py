@@ -24,8 +24,8 @@ def _make_global(IGlobal):
 
 
 def _app_config(rsa_private_key_pem, **overrides):
-    """A GitHub App connection with an installation ID; ``overrides`` replace its fields."""
-    cfg = {'appId': '123', 'privateKey': rsa_private_key_pem, 'installationId': '456'}
+    """A connection in the GitHub App mode, with an installation ID; ``overrides`` replace its fields."""
+    cfg = {'credentialMode': 'app', 'appId': '123', 'privateKey': rsa_private_key_pem, 'installationId': '456'}
     cfg.update(overrides)
     return cfg
 

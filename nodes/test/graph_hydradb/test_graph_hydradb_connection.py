@@ -24,9 +24,12 @@
 """
 graph_hydradb and its ``hydradb`` connection, on the test stand-in.
 
+- the declaration: the service names a ``hydradb`` credential and no key,
+  endpoint or database of its own; httpx is its one requirement;
 - the connection: one fetch in beginGlobal, the key on the httpx client the
-  node builds (HydraDB's public API, or the connection's Custom endpoint with
-  its CA), a refused fetch failing the start, and endGlobal closing the client.
+  node builds and the database on its HydraDB client (HydraDB's public API, or the connection's Custom endpoint with
+  its CA), a refused fetch failing the start, endGlobal closing the client,
+  and nothing of the egress proxy imported.
 """
 
 from __future__ import annotations
@@ -76,9 +79,9 @@ class _Client:
 
 
 def _begun(monkeypatch, fields: Dict[str, str], operator: bool = False):
-    """A control begun on the stand-in serving these ``hydradb`` fields, its httpx client a stand-in."""
+    """A control begun on the stand-in serving these ``hydradb`` fields (database ``acme`` unless they name one)."""
     _Client.built = []
-    server = StandInServer({'hydradb': fields})
+    server = StandInServer({'hydradb': {'database': 'acme', **fields}})
     # ``server`` is a property of the engine's base class: the node's own class shadows it
     monkeypatch.setattr(_global_mod.IGlobal, 'server', server)
     monkeypatch.setattr(_global_mod, 'httpx', SimpleNamespace(Client=_Client))
@@ -88,7 +91,7 @@ def _begun(monkeypatch, fields: Dict[str, str], operator: bool = False):
     else:
         no_operator_ca(monkeypatch)
     iglobal = _global_mod.IGlobal()
-    iglobal._config_restricted = control_config(PROVIDER, {'database': 'acme'})
+    iglobal._config_restricted = control_config(PROVIDER, {})
     iglobal.beginGlobal()
     return iglobal, server
 
@@ -131,15 +134,37 @@ def test_a_private_deployment_is_reached_at_its_custom_endpoint_with_its_ca(monk
 
 
 def test_a_refused_fetch_fails_the_start(monkeypatch):
-    server = StandInServer({'hydradb': {'apikey': CONNECTION_KEY}})
+    server = StandInServer({'hydradb': {'database': 'acme', 'apikey': CONNECTION_KEY}})
     server.refuse('hydradb', 'not_chosen', 'No connection is chosen for this node')
     monkeypatch.setattr(_global_mod.IGlobal, 'server', server)
     iglobal = _global_mod.IGlobal()
-    iglobal._config_restricted = control_config(PROVIDER, {'database': 'acme'})
+    iglobal._config_restricted = control_config(PROVIDER, {})
 
     with pytest.raises(CredentialRefused, match='No connection is chosen for this node'):
         iglobal.beginGlobal()
     assert iglobal.client is None
+
+
+@pytest.mark.parametrize('database', [None, '', '   '], ids=['absent', 'empty', 'blank'])
+def test_a_connection_without_a_database_fails_the_start(monkeypatch, database):
+    """The database is the connection's: one that holds none fails the start before any client is built."""
+    fields = {'apikey': CONNECTION_KEY} if database is None else {'apikey': CONNECTION_KEY, 'database': database}
+    _Client.built = []
+    monkeypatch.setattr(_global_mod.IGlobal, 'server', StandInServer({'hydradb': fields}))
+    monkeypatch.setattr(_global_mod, 'httpx', SimpleNamespace(Client=_Client))
+    iglobal = _global_mod.IGlobal()
+    iglobal._config_restricted = control_config(PROVIDER, {})
+
+    with pytest.raises(ValueError, match='the connection has no database') as refused:
+        iglobal.beginGlobal()
+    assert CONNECTION_KEY not in str(refused.value)
+    assert _Client.built == [] and iglobal.client is None
+
+
+def test_the_connections_database_is_trimmed_onto_the_client(monkeypatch):
+    iglobal, _server = _begun(monkeypatch, {'apikey': CONNECTION_KEY, 'database': '  team-db  '})
+    assert iglobal.database == 'team-db' == iglobal.client.database
+    iglobal.endGlobal()
 
 
 def test_a_connection_naming_its_ca_refuses_a_public_certificate_with_the_sentence(monkeypatch, tmp_path):

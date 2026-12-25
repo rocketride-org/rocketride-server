@@ -292,27 +292,75 @@ def test_no_engine_resolved_node_reply_holds_a_placeholder():
 _PLAIN_NAMES = {'url', 'host', 'keyId'}
 
 
-def _secret_fields(value: Any, name: str = '') -> set:
-    """The short name of every property flagged ``secret`` in a services file."""
+def _properties(value: Any, into: Dict[str, Any]) -> Dict[str, Any]:
+    """Every property definition of a services file, at any depth, by its key; the first one seen wins."""
     if isinstance(value, dict):
-        own = {name.split('.')[-1]} if value.get('secret') is True and name else set()
-        return own.union(*(_secret_fields(item, key) for key, item in value.items()))
-    if isinstance(value, list):
-        return set().union(*(_secret_fields(item, name) for item in value))
-    return set()
+        for key, item in value.items():
+            if isinstance(item, dict):
+                into.setdefault(key, item)
+            _properties(item, into)
+    elif isinstance(value, list):
+        for item in value:
+            _properties(item, into)
+    return into
+
+
+def _is_secret(properties: Dict[str, Any], key: str, seen: tuple = ()) -> bool:
+    """Whether the property ``key`` is flagged ``secret``, itself or through its ``base``, as the engine expands it."""
+    prop = properties.get(key)
+    if not isinstance(prop, dict) or key in seen:
+        return False
+    if 'secret' in prop:
+        return prop['secret'] is True
+    return isinstance(prop.get('base'), str) and _is_secret(properties, prop['base'], (*seen, key))
+
+
+def _secret_names(properties: Dict[str, Any]) -> tuple:
+    """
+    The names a connection stores its secret fields under.
+
+    Returns:
+        The short name of every secret property (``grant``), and the stored path of every secret field of a
+        credential mode (``user.grant``): ``<mode>.<short name>``, as ``ai.credentials.credential_types`` reads it.
+    """
+    short = {key.split('.')[-1] for key in properties if _is_secret(properties, key)}
+    stored = set()
+    for key, prop in properties.items():
+        modes = prop.get('enum') if key.split('.')[-1] == 'credentialMode' else None
+        for mode, branch in (modes or {}).items() if isinstance(modes, dict) else ():
+            for field in branch.get('properties', ()) if isinstance(branch, dict) else ():
+                if isinstance(field, str) and _is_secret(properties, field):
+                    stored.add(f'{mode}.{field.split(".")[-1]}')
+    return short, stored
 
 
 def test_errors_clean_every_secret_field_a_connection_holds():
-    """Error text that repeats a connection's fields never shows a secret one's value to the model."""
+    """Error text that repeats a connection's fields, by short name or stored path, never shows a secret one's value."""
     strip_jsonc = _strip_jsonc()
-    fields = set()
+    properties: Dict[str, Any] = {}
     for path in sorted(NODES_DIR.glob('*/services*.json')):
-        fields |= _secret_fields(json.loads(strip_jsonc(path.read_text(encoding='utf-8'))))
-    assert {'serviceAccountKey', 'grant', 'connectionSshKey', 'webhookUrl'} <= fields, fields
+        _properties(json.loads(strip_jsonc(path.read_text(encoding='utf-8'))), properties)
+    short, stored = _secret_names(properties)
+    assert {'serviceAccountKey', 'grant', 'connectionSshKey', 'webhookUrl'} <= short, short
+    # The stored paths the review found shown (one per mode field it ran), and a mode's field by its base
+    assert {
+        'user.grant',
+        'serviceAccount.serviceAccountKey',
+        'pat.pat',
+        'streamableHttp.bearer',
+        'streamableHttp.headers',
+        'sse.bearer',
+        'sse.headers',
+        'stdio.env',
+        'header.webhookHeaderValue',
+        'webhook.webhookUrl',
+        'own.apikey',
+    } <= stored, stored
 
+    names = short | stored
     shown = [
         text
-        for field in sorted(fields - _PLAIN_NAMES)
+        for field in sorted(name for name in names if name.split('.')[-1] not in _PLAIN_NAMES)
         for text in (f'{field}=hunter2zz', f'"{field}": "hunter2zz"', f"{{'{field}': 'hunter2zz'}}")
         if 'hunter2zz' in clean_text(text)
     ]

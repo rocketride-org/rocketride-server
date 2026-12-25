@@ -21,7 +21,7 @@ import pytest
 pytest.importorskip('engLib', reason='Run with engine -m pytest for native tool dispatch')
 
 from ._fake_github import FakeGitHub, connection_server, install, response  # noqa: E402
-from ._stubs import to_conn_config, to_connection  # noqa: E402
+from ._stubs import connection, to_conn_config, to_connection  # noqa: E402
 
 _PACKAGE = '_github_credentials_engine_test'
 TOKEN = 'ghp_sentinel_engine_2592pr3'
@@ -45,8 +45,8 @@ def node(monkeypatch):
 
         def build(cfg):
             # self.server is the engine's property: the node's class shadows it with the connection
-            # the flat config names (its pat, or its App), TOKEN as its token when it names none
-            served = connection_server(to_connection(cfg) or {'pat': TOKEN})
+            # the flat config names (its pat, or its App), TOKEN as its token on GitHub.com when it names none
+            served = connection_server(to_connection(cfg) or connection(pat=TOKEN))
             monkeypatch.setattr(iglobal.IGlobal, 'server', served, raising=False)
             # The engine's own resolver reads the stored, path-addressed config
             glb = iglobal.IGlobal()

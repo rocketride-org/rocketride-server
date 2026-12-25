@@ -24,13 +24,13 @@
 """
 An OpenSearch connection's password is sent as written, a ${...} in it included; the node holds no credential.
 
-OpenSearch on basic authentication signs in with its OpenSearch connection's
+OpenSearch on its connection's basic mode signs in with the connection's
 login (store_elasticsearch/test_opensearch_connection.py): nothing fills a
 ${...} in the connection's password, and no check refuses one, so it reaches
-the client as its text. The node's own config holds no password. Elasticsearch's
-two Elastic Cloud types hold no key (their cluster's URL and key are the node's
-Elasticsearch connection's, tested in store_elasticsearch/test_connection.py),
-and a self-managed cluster is reached with no key, as before.
+the client as its text. The node's own config holds no password. Elasticsearch
+holds no key (its cluster's URL and key are the node's Elasticsearch
+connection's, tested in store_elasticsearch/test_connection.py), and a
+connection with no key reaches its cluster with none.
 """
 
 import sys
@@ -70,11 +70,16 @@ def opensearch_client(monkeypatch):
 
 
 def test_opensearch_sends_a_connection_password_holding_dollar_brace_as_written(opensearch_client, monkeypatch):
-    """On basic authentication the connection's password reaches the client as its text."""
-    fields = {'url': 'https://search.example:9200', 'username': 'svc', 'password': PLACEHOLDER}
+    """On the connection's basic mode the connection's password reaches the client as its text."""
+    fields = {
+        'url': 'https://search.example:9200',
+        'credentialMode': 'basic',
+        'username': 'svc',
+        'password': PLACEHOLDER,
+    }
     served = SimpleNamespace(credentials=lambda kind, scopes=(): SimpleNamespace(type=kind, fields=fields))
     monkeypatch.setattr(IGlobal, 'server', served, raising=False)
-    stored = {'auth': 'basic'}
+    stored = {}
     config = _resolve('rocketride.opensearch', stored)
 
     try:
@@ -86,13 +91,15 @@ def test_opensearch_sends_a_connection_password_holding_dollar_brace_as_written(
 
 
 def test_a_password_the_opensearch_node_holds_does_not_resolve():
-    """The node holds no password: a stored one is refused, named by the resolver."""
-    with pytest.raises(ConfigError, match='password'):
+    """The node holds no password: a stored one is refused, named by the resolver (under the gone basic branch too)."""
+    with pytest.raises(ConfigError, match='basic'):
         _resolve('rocketride.opensearch', {'basic': {'password': PLACEHOLDER}})
+    with pytest.raises(ConfigError, match='password'):
+        _resolve('rocketride.opensearch', {'password': PLACEHOLDER})
 
 
-def test_the_self_managed_elasticsearch_store_sends_no_key(monkeypatch):
-    """A self-managed cluster is reached at the node's own host and port, with no key, as before."""
+def test_an_elasticsearch_store_on_a_connection_with_no_key_sends_none(monkeypatch):
+    """A cluster that takes no key is reached at its connection's URL, with no key."""
     elasticsearch = types.ModuleType('elasticsearch')
     elasticsearch.Elasticsearch = MagicMock()
     helpers = types.ModuleType('elasticsearch.helpers')
@@ -117,12 +124,12 @@ def test_the_self_managed_elasticsearch_store_sends_no_key(monkeypatch):
     # below is a real check.
     assert sys.modules[store_module].Elasticsearch is elasticsearch.Elasticsearch
 
-    config = _resolve(
-        'rocketride.elasticsearch', {'profile': 'self-managed', 'self-managed': {'host': 'es.internal', 'port': 9201}}
-    )
-    Store('elasticsearch', config, {})
+    config = _resolve('rocketride.elasticsearch', {})
+    creds = SimpleNamespace(type='elasticsearch', fields={'url': 'http://es.internal:9201'})
+    Store('elasticsearch', config, {}, creds)
 
     elasticsearch.Elasticsearch.assert_called_once()
     args, kwargs = elasticsearch.Elasticsearch.call_args
-    assert args == (['http://es.internal:9201'],)
-    assert 'api_key' not in kwargs
+    (host,) = args[0]
+    assert (host['scheme'], host['host'], host['port']) == ('http', 'es.internal', 9201)
+    assert 'api_key' not in kwargs and kwargs['headers'] == {}

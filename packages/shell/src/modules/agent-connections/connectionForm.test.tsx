@@ -22,8 +22,9 @@
 
 /**
  * node:test suite for the connection form's rules: the create input (secret
- * fields apart, the chosen branch, no origin), the keyring's name rule, a
- * test's outcome and its view, and the words of a failed call. Run via
+ * fields apart, the chosen credential mode, no origin), a type's credential
+ * modes (its selector, their titles, the ones a node takes), the keyring's
+ * name rule, a test's outcome and its view, and the words of a failed call. Run via
  * `./builder shell:test`.
  */
 
@@ -33,7 +34,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ServiceProperty } from 'rocketride';
 
 import type { LevelRef } from './api';
-import { buildCreateInput, connectionTestOutcome, credentialNameProblem } from './connectionForm';
+import { buildCreateInput, connectionNameFor, connectionTestOutcome, credentialNameProblem, modeSelectorOf, modeTitle, withModes } from './connectionForm';
 import { ConnectionTestView } from './ConnectionTestView';
 
 // =============================================================================
@@ -47,23 +48,29 @@ const QDRANT_FIELDS: ServiceProperty[] = [
 	{ name: 'apikey', type: 'string', title: 'API key', secret: true, path: 'apikey' },
 ];
 
-/** A Google connection's fields: a selector between a service account and a user sign-in. */
+/**
+ * A Google connection's fields: its `credentialMode` selector, one branch per
+ * way it signs in (a service account's key, a user's sign-in, an API key),
+ * each mode's fields at `<mode>.<name>`.
+ */
 const GOOGLE_FIELDS: ServiceProperty[] = [
 	{
-		name: 'authType',
+		name: 'credentialMode',
 		type: 'string',
-		default: 'service',
-		path: 'authType',
+		title: 'Sign in with',
+		default: 'serviceAccount',
+		path: 'credentialMode',
 		enum: {
-			service: {
-				title: 'Service',
+			serviceAccount: {
+				title: 'Service account',
 				properties: [
-					{ name: 'adminEmail', type: 'string', path: 'service.adminEmail' },
-					{ name: 'serviceKey', type: 'upload', secret: true, path: 'service.serviceKey' },
-					{ name: 'kind', type: 'constant', default: 'service_account', path: 'service.kind' },
+					{ name: 'projectId', type: 'string', path: 'serviceAccount.projectId' },
+					{ name: 'serviceKey', type: 'upload', secret: true, required: true, path: 'serviceAccount.serviceKey' },
+					{ name: 'kind', type: 'constant', default: 'service_account', path: 'serviceAccount.kind' },
 				],
 			},
-			user: { title: 'User', properties: [{ name: 'userAuth', type: 'oauth2', path: 'user.userAuth' }] },
+			user: { title: 'Google account', properties: [{ name: 'grant', type: 'oauth2', secret: true, required: true, path: 'user.grant' }] },
+			apiKey: { title: 'API key', properties: [{ name: 'apikey', type: 'string', secret: true, required: true, path: 'apiKey.apikey' }] },
 		},
 	},
 ];
@@ -86,17 +93,61 @@ test('a create puts secret fields apart and keys every field by its path; the se
 	assert.deepEqual(buildCreateInput({ type: 'qdrant', level: ME, name: 'local', properties: QDRANT_FIELDS, config: { url: 'http://localhost:6333' } }).secretFields, {});
 });
 
-test('a create follows the chosen branch, writes defaults, and leaves constants out', () => {
-	// Nothing chosen: the default branch (service), its selector value written as typed-or-default
-	const service = buildCreateInput({ type: 'google', level: WORKSPACE, name: 'acme-workspace', properties: GOOGLE_FIELDS, config: { service: { adminEmail: 'admin@acme.io', serviceKey: { client_email: 'svc@acme.io' } } } });
-	assert.deepEqual(service.fields, { authType: 'service', 'service.adminEmail': 'admin@acme.io' });
+test('a create follows the chosen credential mode, writes the mode and defaults, and leaves constants out', () => {
+	// Nothing chosen: the default mode (serviceAccount), the mode written as typed-or-default
+	const service = buildCreateInput({ type: 'google', level: WORKSPACE, name: 'acme-workspace', properties: GOOGLE_FIELDS, config: { serviceAccount: { projectId: 'acme-prod', serviceKey: { client_email: 'svc@acme.io' } } } });
+	assert.deepEqual(service.fields, { credentialMode: 'serviceAccount', 'serviceAccount.projectId': 'acme-prod' });
 	// A secret that is not text is sealed as JSON
-	assert.deepEqual(service.secretFields, { 'service.serviceKey': '{"client_email":"svc@acme.io"}' });
+	assert.deepEqual(service.secretFields, { 'serviceAccount.serviceKey': '{"client_email":"svc@acme.io"}' });
 
-	// The user branch: the other branch's values stay behind, and an OAuth grant is sealed
-	const user = buildCreateInput({ type: 'google', level: ME, name: 'mine', properties: GOOGLE_FIELDS, config: { authType: 'user', service: { adminEmail: 'admin@acme.io' }, user: { userAuth: 'grant-token' } } });
-	assert.deepEqual(user.fields, { authType: 'user' });
-	assert.deepEqual(user.secretFields, { 'user.userAuth': 'grant-token' });
+	// The user mode: the other modes' values stay behind, and its OAuth grant is sealed under its path
+	const user = buildCreateInput({ type: 'google', level: ME, name: 'mine', properties: GOOGLE_FIELDS, config: { credentialMode: 'user', serviceAccount: { projectId: 'acme-prod' }, apiKey: { apikey: 'AIza-left-behind' }, user: { grant: 'grant-token' } } });
+	assert.deepEqual(user.fields, { credentialMode: 'user' });
+	assert.deepEqual(user.secretFields, { 'user.grant': 'grant-token' });
+
+	// The API key mode: its key alone
+	const key = buildCreateInput({ type: 'google', level: ME, name: 'Gemini', properties: GOOGLE_FIELDS, config: { credentialMode: 'apiKey', apiKey: { apikey: 'AIza-0123' } } });
+	assert.deepEqual([key.fields, key.secretFields], [{ credentialMode: 'apiKey' }, { 'apiKey.apikey': 'AIza-0123' }]);
+});
+
+// =============================================================================
+// CREDENTIAL MODES
+// =============================================================================
+
+test("a type's credential modes: its credentialMode selector, each mode by its title", () => {
+	assert.equal(modeSelectorOf(GOOGLE_FIELDS), GOOGLE_FIELDS[0]);
+	// A type without modes, or none known
+	assert.equal(modeSelectorOf(QDRANT_FIELDS), undefined);
+	assert.equal(modeSelectorOf(null), undefined);
+	// A selector of another name is no credential-mode selector
+	assert.equal(modeSelectorOf([{ ...GOOGLE_FIELDS[0], name: 'authType', path: 'authType' }]), undefined);
+
+	assert.equal(modeTitle(GOOGLE_FIELDS, 'serviceAccount'), 'Service account');
+	assert.equal(modeTitle(GOOGLE_FIELDS, 'apiKey'), 'API key');
+	// A mode the type does not have, no mode, or a type without modes: none
+	assert.equal(modeTitle(GOOGLE_FIELDS, 'retired'), null);
+	assert.equal(modeTitle(GOOGLE_FIELDS, undefined), null);
+	assert.equal(modeTitle(QDRANT_FIELDS, 'apiKey'), null);
+});
+
+test('a node that takes some modes offers only those, starting on the default when it is one, else the first', () => {
+	const modesOf = (fields: ServiceProperty[] | null): string[] => Object.keys((fields?.[0]?.enum ?? {}) as object);
+	// One mode: that one alone, preselected
+	const gemini = withModes(GOOGLE_FIELDS, ['apiKey']);
+	assert.deepEqual([modesOf(gemini), gemini?.[0]?.default], [['apiKey'], 'apiKey']);
+	// Two: in the type's order, the type's default kept when it is among them
+	const workspace = withModes(GOOGLE_FIELDS, ['user', 'serviceAccount']);
+	assert.deepEqual([modesOf(workspace), workspace?.[0]?.default], [['serviceAccount', 'user'], 'serviceAccount']);
+	assert.equal(withModes(GOOGLE_FIELDS, ['user', 'apiKey'])?.[0]?.default, 'user');
+	// The type's own fields are never changed
+	assert.deepEqual(modesOf(GOOGLE_FIELDS), ['serviceAccount', 'user', 'apiKey']);
+
+	// Every mode, a type without modes, or a list naming none of the type's modes: the fields as they are
+	assert.equal(withModes(GOOGLE_FIELDS, undefined), GOOGLE_FIELDS);
+	assert.equal(withModes(GOOGLE_FIELDS, []), GOOGLE_FIELDS);
+	assert.deepEqual(withModes(QDRANT_FIELDS, ['apiKey']), QDRANT_FIELDS);
+	assert.deepEqual(withModes(GOOGLE_FIELDS, ['retired']), GOOGLE_FIELDS);
+	assert.equal(withModes(null, ['apiKey']), null);
 });
 
 // =============================================================================
@@ -146,4 +197,27 @@ test("a test's view: passed, failed as an error, or a neutral note when there is
 	assert.match(renderToStaticMarkup(<ConnectionTestView typeLabel="Qdrant" result={{ ok: true, available: true, message: 'Reached it' }} />), /background:var\(--rr-color-success\).*Reached it/);
 	const failed = renderToStaticMarkup(<ConnectionTestView typeLabel="Qdrant" result={{ ok: false, available: true, message: 'Unauthorized' }} />);
 	assert.match(failed, /role="alert"[^>]*border-color:var\(--rr-color-error\)[^>]*>The test failed: Unauthorized</);
+});
+
+test("a node's connection is named by the type's standard name; for one mode of a type with modes, with that mode's title", () => {
+	const google = { standardName: 'Google', fields: GOOGLE_FIELDS };
+	// One mode: the standard name and the mode's title, so it never takes the name of another mode's connection
+	assert.equal(connectionNameFor(google, ['apiKey']), 'Google API key');
+	// The fixture's default mode is the service account: the type's default mode keeps the bare name, so one
+	// connection of it serves a node that takes it alone and the nodes that take every mode
+	assert.equal(connectionNameFor(google, ['serviceAccount']), 'Google');
+	assert.equal(connectionNameFor(google, ['user']), 'Google Google account');
+	// Every mode, several, or a mode the type does not have: the standard name
+	assert.equal(connectionNameFor(google), 'Google');
+	assert.equal(connectionNameFor(google, ['user', 'apiKey']), 'Google');
+	assert.equal(connectionNameFor(google, ['retired']), 'Google');
+	// A type without modes, whatever the node lists; no standard name: none
+	assert.equal(connectionNameFor({ standardName: 'Qdrant', fields: QDRANT_FIELDS }, ['apiKey']), 'Qdrant');
+	assert.equal(connectionNameFor({ standardName: null, fields: GOOGLE_FIELDS }, ['apiKey']), null);
+
+	// Made a name as the server makes the standard name: a character a name may not hold is a space, spaces collapsed
+	const titled = (title: string) => ({ standardName: 'SharePoint app', fields: [{ ...GOOGLE_FIELDS[0], enum: { cert: { title, properties: [] } } }] });
+	assert.equal(connectionNameFor(titled('Certificate (PEM)'), ['cert']), 'SharePoint app Certificate PEM');
+	// Too long for a name: none, rather than a name the keyring refuses
+	assert.equal(connectionNameFor(titled('x'.repeat(60)), ['cert']), null);
 });

@@ -40,6 +40,9 @@ from urllib3 import HTTPResponse
 #: The connection's endpoint: the discard port on loopback, which nothing here connects to.
 _ENDPOINT = 'http://127.0.0.1:9'
 
+#: What the connection allows for the database: every one
+ALL = {'arangodb': {'database': ['*']}}
+
 #: Where an environment proxy would send the node's requests.
 _PROXY = 'http://127.0.0.1:9'
 
@@ -172,7 +175,7 @@ def operator_netrc(monkeypatch, tmp_path):
 
 def _unstarted(node, token: str):
     """The node's global on a connection that holds a token login to the endpoint, as the engine builds it."""
-    served = StandInServer({'arangodb': {'endpoint': _ENDPOINT, 'token': token}})
+    served = StandInServer({'arangodb': {'endpoint': _ENDPOINT, 'token': token}}, scopes=ALL)
     node_class = type('_Node', (node.IGlobal,), {'server': served})
     glb = node_class.__new__(node_class)
     glb.glb = SimpleNamespace(

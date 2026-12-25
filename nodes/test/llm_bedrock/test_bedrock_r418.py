@@ -88,7 +88,6 @@ def _config(**overrides) -> dict:
             'modelTotalTokens': 200000,
             'modelOutputTokens': 1024,
         },
-        'region': 'us-east-1',
     }
     config.update(overrides)
     return config
@@ -121,11 +120,12 @@ def test_validate_makes_no_call_to_aws(offline, monkeypatch):
             {'accessKey': 'AKIDEXAMPLE', 'secretKey': 'secret-example'},
             'unknown config key "accessKey"; unknown config key "secretKey"',
         ),
+        ({'region': 'us-east-1'}, 'unknown config key "region"'),
     ],
 )
 def test_a_key_stored_in_the_nodes_settings_is_refused_by_name_and_builds_nothing(offline, monkeypatch, stored, named):
-    # The keys are the AWS connection's: a stored pipeline that still holds one in the node's
-    # settings is refused naming the setting, and save time builds nothing that could sign with it
+    # The keys and the Region are the AWS connection's: a stored pipeline that still holds one in the
+    # node's settings is refused naming the setting, and save time builds nothing that could sign with it
     validator, warned = _validator(monkeypatch, _config(**stored))
     with pytest.raises(ConfigError, match=named):
         validator.validateConfig(syntaxOnly=False)

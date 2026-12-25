@@ -81,13 +81,19 @@ class _Global(IGlobal):
     server = None
 
 
+#: The type of index a connection states and its fields, as the store is handed them: serverless, on AWS.
+_SERVERLESS = {'credentialMode': 'serverlessAws', 'region': 'us-east-1'}
+
+
 def _global(apikey, scopes=('docs',)):
-    """The node's IGlobal on a default stored config, its server serving a ``pinecone`` connection with ``apikey``."""
+    """The node's IGlobal on a default stored config, its server serving a serverless ``pinecone`` connection with ``apikey``."""
     from rocketlib.testing.credentials import StandInServer
 
     glb = _Global()
     glb.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig={}, id='store_1', name='store_1')
-    glb.server = StandInServer({'pinecone': {'apikey': apikey}}, scopes={'pinecone': {'collection': list(scopes)}})
+    glb.server = StandInServer(
+        {'pinecone': {'apikey': apikey, **_SERVERLESS}}, scopes={'pinecone': {'collection': list(scopes)}}
+    )
     return glb
 
 
@@ -158,12 +164,12 @@ class _MaxRetryError(Exception):
         self.reason = reason
 
 
-def _store(profile='serverless-dense'):
-    """A store with its client stood in, built without the constructor."""
+def _store(index=None):
+    """A store with its client stood in, built without the constructor, on the connection's type of index ``index``."""
     store = _store_module.Store.__new__(_store_module.Store)
     store.client = MagicMock()
     store.collection = 'docs'
-    store.profile = profile
+    store.index = dict(_SERVERLESS if index is None else index)
     store._index_lock = threading.Lock()
     return store
 
@@ -359,6 +365,70 @@ def test_creating_the_index_at_its_quota_is_named_with_pinecone_s_words():
     assert raised.value.__cause__ is quota
 
 
+@pytest.mark.parametrize(
+    'index, spec',
+    [
+        (_SERVERLESS, _store_module.ServerlessSpec(cloud='aws', region='us-east-1')),
+        (
+            {'credentialMode': 'serverlessAws', 'region': 'eu-central-1'},
+            _store_module.ServerlessSpec(cloud='aws', region='eu-central-1'),
+        ),
+        (
+            {'credentialMode': 'serverlessGcp', 'region': 'europe-west4'},
+            _store_module.ServerlessSpec(cloud='gcp', region='europe-west4'),
+        ),
+        (
+            {'credentialMode': 'serverlessAzure', 'region': 'eastus2'},
+            _store_module.ServerlessSpec(cloud='azure', region='eastus2'),
+        ),
+        (
+            {'credentialMode': 'pod', 'environment': 'eu-west1-gcp', 'podType': 's1.x2'},
+            _store_module.PodSpec(environment='eu-west1-gcp', pods=1, pod_type='s1.x2'),
+        ),
+    ],
+    ids=['aws-default', 'aws', 'gcp', 'azure', 'pod'],
+)
+def test_a_new_index_is_created_as_the_connection_s_type_of_index(index, spec):
+    """The cloud and region, or the pod environment and type, come from the connection; nothing is hardcoded."""
+    store = _store(index)
+    store.similarity = 'cosine'
+    store.client.has_index.return_value = False
+
+    store._createCollection(1536)
+
+    assert store.client.create_index.call_args.kwargs['spec'] == spec
+
+
+@pytest.mark.parametrize(
+    'index, missing',
+    [
+        ({'credentialMode': 'serverlessGcp'}, 'no region for a new serverless index'),
+        ({'credentialMode': 'serverlessAws', 'region': '  '}, 'no region for a new serverless index'),
+        ({'credentialMode': 'pod', 'podType': 'p1.x1'}, 'no environment or pod type for a new pod-based index'),
+        (
+            {'credentialMode': 'pod', 'environment': 'us-east1-gcp'},
+            'no environment or pod type for a new pod-based index',
+        ),
+        ({}, None),
+    ],
+    ids=['gcp-no-region', 'aws-blank-region', 'pod-no-environment', 'pod-no-type', 'no-type'],
+)
+def test_a_connection_lacking_what_its_type_needs_is_refused_before_the_index_is_created(index, missing):
+    store = _store(index)
+    store.client.has_index.return_value = False
+
+    with pytest.raises(ValueError) as refused:
+        store._createCollection(1536)
+
+    if missing is None:
+        assert str(refused.value) == _store_module.NO_INDEX_TYPE
+    else:
+        assert str(refused.value) == (
+            f'Pinecone: the connection names {missing}: check the connection chosen for this node in Agent Connections'
+        )
+    store.client.create_index.assert_not_called()
+
+
 def test_reading_the_index_metric_is_named_too():
     store = _store()
     store.metric = None
@@ -414,7 +484,7 @@ def test_an_index_of_the_other_type_is_reported_once(monkeypatch):
     """The save used to warn about it; the store's first call does now, and keeps using the index."""
     captured = []
     monkeypatch.setattr(_store_module, 'warning', captured.append)
-    store = _store('serverless-dense')
+    store = _store(_SERVERLESS)
     store.client.has_index.return_value = True
     store.client.describe_index.return_value = {'name': 'docs', 'spec': {'serverless': None, 'pod': {'pods': 1}}}
 
@@ -422,10 +492,25 @@ def test_an_index_of_the_other_type_is_reported_once(monkeypatch):
     assert store._doesCollectionExist() is True
 
     assert captured == [
-        "Collection 'docs' exists and is pod-based but you selected serverless mode. "
-        "Please select 'Pinecone Pod-Based Index' to use this collection"
+        "Collection 'docs' exists and is pod-based but the connection's type of Pinecone index is serverless. "
+        "Please choose a Pinecone connection of type 'Pod-based index' to use this collection"
     ]
     assert store.client.describe_index.call_count == 1
+
+
+def test_a_serverless_index_on_a_pod_based_connection_is_reported(monkeypatch):
+    captured = []
+    monkeypatch.setattr(_store_module, 'warning', captured.append)
+    store = _store({'credentialMode': 'pod', 'environment': 'us-east1-gcp', 'podType': 'p1.x1'})
+    store.client.has_index.return_value = True
+    store.client.describe_index.return_value = {'name': 'docs', 'spec': {'serverless': {'cloud': 'aws'}}}
+
+    assert store._doesCollectionExist() is True
+
+    assert captured == [
+        "Collection 'docs' exists and is serverless but the connection's type of Pinecone index is pod-based. "
+        'Please choose a Pinecone connection of a serverless type to use this collection'
+    ]
 
 
 def test_a_description_pinecone_does_not_give_never_fails_the_call(monkeypatch):

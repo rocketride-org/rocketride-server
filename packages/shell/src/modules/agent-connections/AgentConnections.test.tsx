@@ -47,7 +47,7 @@ import { OAUTH_ROOT_URL } from '../../auth/oauth';
 import { AgentConnectionsOver, OVERRIDDEN_BY_TEAM, OVERRIDDEN_BY_YOURS, groupsOf, overriddenWords, rowSummary, settingsOAuthEnv } from './AgentConnections';
 import { ConnectionPaneOver } from './ConnectionPane';
 import { createMemoryAgentConnectionsApi } from './memoryApi';
-import { CONNECTIONS, TYPES, sampleFor } from './sampleWorkspace';
+import { CONNECTIONS, GOOGLE_MODES, TYPES, sampleFor, sampleWithModes } from './sampleWorkspace';
 import { logosByType } from './serviceLogos';
 import { createAgentConnectionsStore } from './store';
 import type { AgentConnectionsStore } from './store';
@@ -132,6 +132,18 @@ test('a row summary: its plain text fields and what it allows by its type, or wh
 	// A type that narrows nothing: the plain fields alone
 	assert.deepEqual(rowSummary(connections.find((connection) => connection.id === 'c5')!, typeOf('qdrant')), { text: 'https://qdrant.dev.acme.io:6333', bad: false });
 	assert.deepEqual(rowSummary({ ...connections[0], status: 'disabled' }, typeOf('anthropic')), { text: 'Disabled', bad: true });
+});
+
+test('a row summary of a type with credential modes names the mode by its title', async () => {
+	const connections = await createMemoryAgentConnectionsApi(sampleWithModes('member')).listConnections();
+	const gemini = connections.find((connection) => connection.id === 'g3')!;
+	// What it allows left aside (a type that narrows nothing): the mode's title alone
+	const unscoped: IConnectionType = { ...GOOGLE_MODES, scopes: [] };
+	assert.deepEqual(rowSummary(gemini, unscoped), { text: 'API key', bad: false });
+	assert.deepEqual(rowSummary({ ...gemini, fields: { credentialMode: 'serviceAccount', 'serviceAccount.projectId': 'acme-prod' }, scopes: { driveAccess: '*' } }, GOOGLE_MODES), { text: 'Service account · acme-prod · Google Drive access: All · Gmail access: allows no Gmail access yet', bad: false });
+	// A mode the type no longer has, or the type unknown: the mode as stored
+	assert.deepEqual(rowSummary({ ...gemini, fields: { credentialMode: 'retired' } }, unscoped), { text: 'retired', bad: false });
+	assert.deepEqual(rowSummary(gemini, undefined), { text: 'apiKey', bad: false });
 });
 
 test('a row summary of a type that narrows more than one setting: each setting titled, in the type’s order', async () => {
@@ -321,7 +333,7 @@ test('a type takes the shell mark, else the icon most of its services carry, and
 
 test('a type that serves several products shows letters, not one product’s icon', () => {
 	// every icon is one colour, so only the type rule keeps them off; anthropic shows the rule leaves other types alone
-	const services = { tool_calendar: { icon: 'i1', credentials: { type: 'google' } }, tool_gmail: { icon: 'i2', credentials: { type: 'google' } }, db_firestore: { icon: 'i1', credentials: { type: 'google_cloud' } }, tool_gcs: { icon: 'i2', credentials: { type: 'google_cloud' } }, llm_a: { icon: 'i1', credentials: { type: 'anthropic' } } };
+	const services = { tool_calendar: { icon: 'i1', credentials: { type: 'google' } }, tool_gmail: { icon: 'i2', credentials: { type: 'google' } }, db_firestore: { icon: 'i1', credentials: { type: 'google' } }, tool_gcs: { icon: 'i2', credentials: { type: 'google' } }, llm_a: { icon: 'i1', credentials: { type: 'anthropic' } } };
 	const logos = logosByType(services, { i1: 'one', i2: 'two' }, (svg) => `<${svg}>`, {});
 	assert.deepEqual(logos, { anthropic: '<one>' });
 });

@@ -746,20 +746,21 @@ TEST_CASE("store::Services::credentials") {
         CHECK(block["properties"][3]["secret"] == true);
     }
 
-    SECTION("a group or a selector among its fields is a load error") {
-        // The node reads each field by its name and the server reads the
-        // form's top level only: a nested field would be one neither saw
+    SECTION("a group, or a selector other than credentialMode whose branches hold fields, among its fields is a load error") {
+        // The node reads each field by its short name and the server reads
+        // the form's top level and its credentialMode selector's modes only:
+        // a field anywhere else would be one neither saw
         auto selector = declared;
         selector["credentials"]["properties"] = R"(["fx.url", "fx.auth"])"_json;
         REQUIRE_ERROR(resolveFixture(selector), Ec::InvalidParam,
-                      "has the selector auth, whose branches hold fields: a "
-                      "form's fields are top-level fields only");
+                      "has the selector auth, whose branches hold fields: only "
+                      "the selector named credentialMode holds fields");
 
         auto group = declared;
         group["credentials"]["properties"] = R"js(["fx.url",
             { "name": "login", "properties": ["fx.user", "fx.password"] }])js"_json;
         REQUIRE_ERROR(resolveFixture(group), Ec::InvalidParam,
-                      "has the group login among its fields");
+                      "has the group login among its fields: a form holds no group");
     }
 
     SECTION("an entry that is neither a field name nor an object is refused, never read") {
@@ -948,7 +949,8 @@ TEST_CASE("store::Services::credentialTypes") {
 
     SECTION("two nodes' forms of one type that differ in any way are refused, naming both and how, and nothing registers") {
         // Nothing is merged: a field one form has and the other lacks, the
-        // same fields in another order, another label, another description
+        // same fields in another order, another label, another description,
+        // a credential mode defined another way
         struct Case {
             const char *name;
             const char *a;
@@ -974,11 +976,28 @@ TEST_CASE("store::Services::credentialTypes") {
              R"js({ "type": "fxdiff", "properties": ["fxf.url"] })js", "its label differs", nullptr},
             {"description", R"js({ "type": "fxdiff", "label": "L", "description": "D", "properties": ["fxf.url"] })js",
              R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.url"] })js", "its description differs", nullptr},
-            // oneOf groups in one form and none in the other
-            {"oneof-one-only",
-             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.key", "fxf.region"], "oneOf": [["key"], ["region"]] })js",
-             R"js({ "type": "fxdiff", "label": "L", "properties": ["fxf.key", "fxf.region"] })js",
-             "its \"oneOf\" groups differ", nullptr}};
+            // A credential mode holding another field: the selector is defined differently
+            {"mode-field",
+             R"js({ "type": "fxdiff", "label": "L", "properties": [{ "name": "credentialMode", "type": "string",
+                 "title": "Sign in with", "default": "token", "enum": {
+                     "token": { "title": "Token", "properties": ["fxf.key"] },
+                     "place": { "title": "Place", "properties": ["fxf.region"] } } }] })js",
+             R"js({ "type": "fxdiff", "label": "L", "properties": [{ "name": "credentialMode", "type": "string",
+                 "title": "Sign in with", "default": "token", "enum": {
+                     "token": { "title": "Token", "properties": ["fxf.key"] },
+                     "place": { "title": "Place", "properties": ["fxf.url"] } } }] })js",
+             "it defines the field \"credentialMode\" differently", nullptr},
+            // A credential mode with another title: the selector is defined differently
+            {"mode-title",
+             R"js({ "type": "fxdiff", "label": "L", "properties": [{ "name": "credentialMode", "type": "string",
+                 "title": "Sign in with", "default": "token", "enum": {
+                     "token": { "title": "Token", "properties": ["fxf.key"] },
+                     "place": { "title": "Place", "properties": ["fxf.region"] } } }] })js",
+             R"js({ "type": "fxdiff", "label": "L", "properties": [{ "name": "credentialMode", "type": "string",
+                 "title": "Sign in with", "default": "token", "enum": {
+                     "token": { "title": "Token", "properties": ["fxf.key"] },
+                     "place": { "title": "Region", "properties": ["fxf.region"] } } }] })js",
+             "it defines the field \"credentialMode\" differently", nullptr}};
         for (const auto &one : cases) {
             INFO(one.name);
             const auto root = writeFixture(
@@ -1043,21 +1062,61 @@ TEST_CASE("store::Services::credentialTypes") {
             {"label-not-text",
              R"js({ "type": "fxbad", "label": 5, "properties": ["fxf.url"] })js",
              "has a \"label\" that is not non-empty text"},
-            {"one-group",
-             R"js({ "type": "fxbad", "properties": ["fxf.key"], "oneOf": [["key"]] })js",
-             "is not two or more groups"},
-            {"oneof-unknown",
+            // "oneOf" is gone: a connection that logs in more than one way states it in its credentialMode
+            {"oneof-unknown-member",
              R"js({ "type": "fxbad", "properties": ["fxf.key", "fxf.region"],
-                  "oneOf": [["key"], ["nosuch"]] })js",
-             "names $nosuch, which is none of its fields"},
-            {"oneof-required",
-             R"js({ "type": "fxbad", "properties": ["fxf.url", "fxf.key"],
-                  "oneOf": [["url"], ["key"]] })js",
-             "a field the type requires"},
-            {"oneof-twice",
-             R"js({ "type": "fxbad", "properties": ["fxf.key", "fxf.region"],
-                  "oneOf": [["key"], ["key", "region"]] })js",
-             "in two groups"},
+                  "oneOf": [["key"], ["region"]] })js",
+             "has the unknown member \"oneOf\""},
+            // A mode names its fields as any list does: one no definition names is refused
+            {"mode-unknown-field",
+             R"js({ "type": "fxbad", "properties": [{ "name": "credentialMode", "type": "string", "title": "Mode",
+                  "default": "a", "enum": { "a": { "title": "A", "properties": ["fxf.key"] },
+                                            "b": { "title": "B", "properties": ["fxf.nosuch"] } } }] })js",
+             "Field name fxf.nosuch was not found in"},
+            // Only the selector named credentialMode holds fields in its branches
+            {"other-selector",
+             R"js({ "type": "fxbad", "properties": ["fxf.url", { "name": "auth", "type": "string", "title": "Auth",
+                  "default": "a", "enum": { "a": { "title": "A", "properties": ["fxf.key"] },
+                                            "b": { "title": "B", "properties": ["fxf.region"] } } }] })js",
+             "has the selector auth, whose branches hold fields: only the selector named credentialMode holds fields"},
+            // A field named credentialMode is the selector of the type's modes, never a plain field or a plain list
+            {"mode-not-a-selector",
+             R"js({ "type": "fxbad", "properties": ["fxf.url",
+                  { "name": "credentialMode", "type": "string", "title": "Mode" }] })js",
+             "has a credentialMode field that is not a selector: its values are the type's credential modes, each "
+             "with its fields"},
+            {"mode-plain-enum",
+             R"js({ "type": "fxbad", "properties": ["fxf.url", { "name": "credentialMode", "type": "string",
+                  "title": "Mode", "default": "a", "enum": [["a", "A"], ["b", "B"]] }] })js",
+             "has a credentialMode field that is not a selector"},
+            // No group, at the top level or in a mode, and no field-holding selector in a mode
+            {"group",
+             R"js({ "type": "fxbad", "properties": ["fxf.url",
+                  { "name": "login", "properties": ["fxf.key", "fxf.region"] }] })js",
+             "has the group login among its fields: a form holds no group"},
+            {"group-in-mode",
+             R"js({ "type": "fxbad", "properties": ["fxf.url", { "name": "credentialMode", "type": "string",
+                  "title": "Mode", "default": "a", "enum": {
+                      "a": { "title": "A", "properties": [{ "name": "login", "properties": ["fxf.key"] }] },
+                      "b": { "title": "B", "properties": ["fxf.region"] } } }] })js",
+             "has the field login in its credential mode a, which is a group or a selector holding fields: a mode "
+             "holds plain fields only"},
+            {"selector-in-mode",
+             R"js({ "type": "fxbad", "properties": ["fxf.url", { "name": "credentialMode", "type": "string",
+                  "title": "Mode", "default": "a", "enum": {
+                      "a": { "title": "A", "properties": [{ "name": "zone", "type": "string", "title": "Zone",
+                          "default": "x", "enum": { "x": { "title": "X", "properties": ["fxf.key"] },
+                                                    "y": { "title": "Y", "properties": ["fxf.region"] } } }] },
+                      "b": { "title": "B", "properties": ["fxf.region"] } } }] })js",
+             "has the field zone in its credential mode a, which is a group or a selector holding fields: a mode "
+             "holds plain fields only"},
+            // The node reads a mode's field and a shared one by their short names: no two share one
+            {"mode-field-shares-a-name",
+             R"js({ "type": "fxbad", "properties": ["fxf.url", "fxf.key", { "name": "credentialMode", "type": "string",
+                  "title": "Mode", "default": "a", "enum": { "a": { "title": "A", "properties": ["fxf.key"] },
+                                                             "b": { "title": "B", "properties": ["fxf.region"] } } }] })js",
+             "has the field key in its credential mode a and among the fields every mode shares: a node reads each "
+             "by its short name"},
             {"scopes-not-a-list",
              R"js({ "type": "fxbad", "properties": [{ "name": "scopes", "type": "string", "title": "S" }] })js",
              "has a \"scopes\" field that is not a list of names"}};
@@ -1119,6 +1178,75 @@ TEST_CASE("store::Services::credentialTypes") {
             CHECK(refusal(ccode).contains("The selector branch a is not an object"));
             CHECK_FALSE(credentialTypes().isMember("fxbranch"));
         }
+    }
+
+    SECTION("a form's credentialMode selector loads: each mode's own fields at <mode>.<name>, a field every mode lists at its name") {
+        // The url every mode shares beside the selector; the token mode's
+        // key and the pair mode's two keys are each the mode's own; the
+        // region both list identically is hoisted, and taken
+        const auto root = writeFixture(
+            "credential-forms-modes",
+            {{"fx_md/services.json",
+              formNode("fxmodesnode", "Fx Modes",
+                       R"js({ "type": "fxmodes", "label": "Fx Modes", "properties": ["fxf.url",
+                           { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "token",
+                             "enum": {
+                                 "token": { "title": "Token",
+                                            "properties": [{ "base": "fxf.key", "secret": true }, "fxf.region"] },
+                                 "pair": { "title": "Key pair",
+                                           "properties": [{ "base": "fxf.key", "name": "keyId" },
+                                                          { "base": "fxf.key", "name": "privateKey", "secret": true },
+                                                          "fxf.region"] } } }] })js")}});
+        loadFixture(root);
+        const auto types = credentialTypes();
+        REQUIRE(types.isMember("fxmodes"));
+        const auto &formFields = types["fxmodes"]["properties"];
+        REQUIRE(formFields.size() == 2u);
+        CHECK(formFields[0]["path"] == "url");
+
+        // The selector, with each mode's fields under it
+        const auto &modeSelector = formFields[1];
+        CHECK(modeSelector["name"] == "credentialMode");
+        CHECK(modeSelector["path"] == "credentialMode");
+        REQUIRE(modeSelector["enum"].isObject());
+        const auto &tokenFields = modeSelector["enum"]["token"]["properties"];
+        REQUIRE(tokenFields.size() == 2u);
+        CHECK(tokenFields[0]["path"] == "token.key");
+        CHECK(tokenFields[0]["secret"] == true);
+        CHECK(tokenFields[1]["path"] == "region");
+        const auto &pairFields = modeSelector["enum"]["pair"]["properties"];
+        REQUIRE(pairFields.size() == 3u);
+        CHECK(pairFields[0]["path"] == "pair.keyId");
+        CHECK(pairFields[1]["path"] == "pair.privateKey");
+        CHECK(pairFields[1]["secret"] == true);
+        CHECK(pairFields[2]["path"] == "region");
+    }
+
+    SECTION("two nodes of one type that declare the identical form and take different credential modes both load") {
+        // credentialModes is the node's own member, never part of the form
+        const auto root = writeFixture(
+            "credential-forms-mode-subsets",
+            {{"fx_mta/services.json",
+              formNode("fxmodetakea", "Fx Take",
+                       R"js({ "type": "fxmodetake", "label": "Fx Take", "credentialModes": ["token"],
+                           "properties": ["fxf.url", { "name": "credentialMode", "type": "string",
+                               "title": "Sign in with", "default": "token", "enum": {
+                                   "token": { "title": "Token", "properties": ["fxf.key"] },
+                                   "place": { "title": "Place", "properties": ["fxf.region"] } } }] })js")},
+             {"fx_mtb/services.json",
+              formNode("fxmodetakeb", "Fx Take B",
+                       R"js({ "type": "fxmodetake", "label": "Fx Take", "credentialModes": ["place", "token"],
+                           "properties": ["fxf.url", { "name": "credentialMode", "type": "string",
+                               "title": "Sign in with", "default": "token", "enum": {
+                                   "token": { "title": "Token", "properties": ["fxf.key"] },
+                                   "place": { "title": "Place", "properties": ["fxf.region"] } } }] })js")}});
+        loadFixture(root);
+        CHECK(IServices::getServiceDefinition((Text) "fxmodetakea"));
+        CHECK(IServices::getServiceDefinition((Text) "fxmodetakeb"));
+        const auto types = credentialTypes();
+        REQUIRE(types.isMember("fxmodetake"));
+        REQUIRE(types["fxmodetake"]["properties"].size() == 2u);
+        CHECK(types["fxmodetake"]["properties"][1]["path"] == "credentialMode");
     }
 
     SECTION("a leftover shared types file is ignored, whatever it holds, and the types are the nodes' own") {
@@ -1312,9 +1440,11 @@ TEST_CASE("store::Services::credentialTypes") {
         CHECK(credentialTypes()["fxmixed"] == registered);
     }
 
-    SECTION("a call's form that differs from the registered one only in its description or its oneOf groups is refused; an equal call right after is taken") {
-        const auto form = R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.key", "fxf.region"],
-            "oneOf": [["key"], ["region"]] })js";
+    SECTION("a call's form that differs from the registered one only in its description or a mode's title is refused; an equal call right after is taken") {
+        const auto form = R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.url",
+            { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "token", "enum": {
+                "token": { "title": "Token", "properties": ["fxf.key"] },
+                "place": { "title": "Place", "properties": ["fxf.region"] } } }] })js";
         const auto carried =
             writeFixture("credential-forms-dsc", {{"fx_dsc/services.json", formNode("fxdscreg", "Fx Dsc", form)}});
         loadFixture(carried);
@@ -1323,17 +1453,22 @@ TEST_CASE("store::Services::credentialTypes") {
         // Only the description differs
         auto described = IServices::withCustomServices(customList({customForm(
             "fxdsccall", "Fx Dsc Call",
-            R"js({ "type": "fxdsc", "label": "Fx Dsc", "description": "Another.", "properties": ["fxf.key", "fxf.region"],
-                "oneOf": [["key"], ["region"]] })js")}));
+            R"js({ "type": "fxdsc", "label": "Fx Dsc", "description": "Another.", "properties": ["fxf.url",
+                { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "token", "enum": {
+                    "token": { "title": "Token", "properties": ["fxf.key"] },
+                    "place": { "title": "Place", "properties": ["fxf.region"] } } }] })js")}));
         REQUIRE_FALSE(described);
         CHECK(refusal(described.ccode()).contains("its description differs"));
 
-        // Only the oneOf groups differ (none)
-        auto ungrouped = IServices::withCustomServices(customList({customForm(
+        // Only a mode's title differs
+        auto retitled = IServices::withCustomServices(customList({customForm(
             "fxdsccall", "Fx Dsc Call",
-            R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.key", "fxf.region"] })js")}));
-        REQUIRE_FALSE(ungrouped);
-        CHECK(refusal(ungrouped.ccode()).contains("its \"oneOf\" groups differ"));
+            R"js({ "type": "fxdsc", "label": "Fx Dsc", "properties": ["fxf.url",
+                { "name": "credentialMode", "type": "string", "title": "Sign in with", "default": "token", "enum": {
+                    "token": { "title": "Token", "properties": ["fxf.key"] },
+                    "place": { "title": "Region", "properties": ["fxf.region"] } } }] })js")}));
+        REQUIRE_FALSE(retitled);
+        CHECK(refusal(retitled.ccode()).contains("it defines the field \"credentialMode\" differently"));
 
         // A refused call leaves nothing behind: the equal form right after is taken, and the type is the registered one
         {
@@ -1640,6 +1775,31 @@ TEST_CASE("store::Services::credentialBlocks") {
     SECTION("a node's scopes are a list") {
         REQUIRE_ERROR(resolveFixture(blockNode(R"js({ "type": "qdrant", "scopes": "collection" })js")),
                       Ec::InvalidParam, "has \"scopes\" that are not a list");
+    }
+
+    SECTION("a node's credentialModes names the credential modes it takes, each once") {
+        // Whether each is a mode of the type is the server's check: the
+        // engine checks only the shape
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "credentialModes": ["apiKey"] })js",
+                 R"js({ "type": "qdrant", "credentialModes": ["user", "serviceAccount"] })js",
+             }) {
+            INFO(block);
+            REQUIRE_NO_ERROR(resolveFixture(blockNode(block)));
+        }
+        for (const auto *block : {
+                 R"js({ "type": "qdrant", "credentialModes": [] })js",
+                 R"js({ "type": "qdrant", "credentialModes": "apiKey" })js",
+                 R"js({ "type": "qdrant", "credentialModes": { "apiKey": true } })js",
+                 R"js({ "type": "qdrant", "credentialModes": [7] })js",
+                 R"js({ "type": "qdrant", "credentialModes": ["apiKey", null] })js",
+                 R"js({ "type": "qdrant", "credentialModes": [""] })js",
+                 R"js({ "type": "qdrant", "credentialModes": ["apiKey", "apiKey"] })js",
+             }) {
+            INFO(block);
+            REQUIRE_ERROR(resolveFixture(blockNode(block)), Ec::InvalidParam,
+                          "has \"credentialModes\" that are not a list of credential mode names, each once");
+        }
     }
 }
 

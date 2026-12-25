@@ -54,6 +54,9 @@ if str(_NODES_SRC) not in sys.path:
     sys.path.insert(0, str(_NODES_SRC))
 
 
+_SERVICES_PATH = _NODES_SRC / 'nodes' / 'tool_n8n' / 'services.json'
+
+
 class _PreventDefault(Exception):
     """Raised by the stub preventDefault(); the real one raises APERR(Ec.PreventDefault)."""
 
@@ -139,8 +142,8 @@ for _name in _added_stubs:
 # ---------------------------------------------------------------------------
 
 
-#: The n8n connection the node's server hands it unless a test names another
-_CONNECTION = {'url': 'http://n8n:5678'}
+#: The n8n connection the node's server hands it unless a test names another: its webhooks take no auth
+_CONNECTION = {'url': 'http://n8n:5678', 'credentialMode': 'none'}
 
 
 def _begin(conn_config, connection=None):
@@ -190,10 +193,9 @@ def test_begin_global_reads_the_selected_branches():
         {
             'mode': 'async',
             'async': {'asyncTimeout': 45},
-            'webhookAuth': 'bearer',
             'sync': {'syncTimeout': 7},
         },
-        {**_CONNECTION, 'webhookToken': ' tok '},
+        {**_CONNECTION, 'credentialMode': 'bearer', 'webhookToken': ' tok '},
     )
     options = _run_options(glb)
     assert (options.mode, options.async_timeout) == ('async', 45)
@@ -201,16 +203,15 @@ def test_begin_global_reads_the_selected_branches():
     assert glb.webhook_auth == {'type': 'bearer', 'value': 'tok'}
 
 
-def test_begin_global_refuses_a_blank_webhook_credential():
-    # `required` lets a whitespace-only header name through, and the connection's token may be blank; the
-    # start-time guard names the field
-    for auth, field in (('bearer', 'webhookToken'), ('header', 'webhookHeaderName')):
-        if auth == 'header':
-            stored, connection = {'webhookAuth': auth, auth: {field: '   '}}, {**_CONNECTION, 'webhookHeaderValue': 'v'}
-        else:
-            stored, connection = {'webhookAuth': auth}, {**_CONNECTION, field: '   '}
-        with pytest.raises(ValueError, match=field):
-            _begin(stored, connection)
+@pytest.mark.parametrize('mode, field', [('bearer', 'webhookToken'), ('header', 'webhookHeaderName')])
+def test_begin_global_refuses_a_blank_webhook_credential(mode, field):
+    # `required` lets a whitespace-only header name or token through the connection's save; the start-time guard
+    # names the field
+    connection = {**_CONNECTION, 'credentialMode': mode, field: '   '}
+    if mode == 'header':
+        connection['webhookHeaderValue'] = 'v'
+    with pytest.raises(ValueError, match=field):
+        _begin({}, connection)
 
 
 def test_begin_global_refuses_a_connection_url_that_strips_to_empty():
