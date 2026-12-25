@@ -119,6 +119,52 @@ def test_each_call_closes_its_own_client_and_the_async_side_of_it(monkeypatch):
     assert control.closed and control.aio.closed
 
 
+def test_a_timed_out_request_has_ended_before_the_retry_starts(monkeypatch):
+    """The first request hangs past the wait and ends only on its own limit, as httpx does; the retry waits for it."""
+    import threading
+    import time
+
+    from rocketlib.process import ProcessApi
+    from ai.common.schema import Question
+
+    glb = _iglobal(monkeypatch, StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}}))
+    monkeypatch.setattr(type(glb), 'process', ProcessApi(), raising=False)
+    glb.beginGlobal()
+    chat = glb._chat
+    module = sys.modules[type(chat).__module__]
+    in_flight = threading.Event()
+    overlapped = []
+
+    class _Hangs(_Client):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.models = SimpleNamespace(generate_content=self._generate)
+
+        def _generate(self, **_):
+            if self is BUILT[1]:
+                # close() does not wake it: it ends on the request limit the client was built with
+                in_flight.set()
+                time.sleep(self.kwargs['http_options']['timeout'] / 1000)
+                in_flight.clear()
+                raise TimeoutError('The read operation timed out')
+            overlapped.append(in_flight.is_set())
+            return SimpleNamespace(text='seen')
+
+    monkeypatch.setattr(module, 'genai', SimpleNamespace(Client=_Hangs))
+    monkeypatch.setattr(module, '_HARD_TIMEOUT', 0.2)
+    monkeypatch.setattr(module, '_REQUEST_TIMEOUT_MS', 1_000)
+    monkeypatch.setattr(module, 'time', SimpleNamespace(sleep=lambda _: None))
+
+    question = Question()
+    question.addContext('data:image/png;base64,' + base64.b64encode(b'image').decode('ascii'))
+    question.addQuestion('Describe this image.')
+    with chat.calling(chat.resolve_call(glb.config.overlay({'model': 'models/gemini-2.5-flash'}))):
+        assert chat.chat(question).getText() == 'seen'
+    assert overlapped == [False], 'the retry was sent while the timed-out request was still out'
+
+    glb.endGlobal()
+
+
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
     server = StandInServer({'google': {'credentialMode': 'apiKey', 'apikey': KEY}}, scopes={'google': {'model': '*'}})
     server.refuse('google', 'not_chosen', 'No connection is chosen for this node')
