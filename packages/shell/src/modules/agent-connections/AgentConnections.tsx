@@ -60,7 +60,7 @@ import { isInVSCode } from '../../themes/vscode';
 import { commonStyles } from '../../themes/styles';
 
 import type { ConnectionPaneRequest, IConnection, IConnectionType } from './api';
-import { credentialTypeLabel } from './connectionForm';
+import { CREDENTIAL_MODE, credentialTypeLabel, modeTitle } from './connectionForm';
 import { allowedSummaries, connectionStatusWords } from './model';
 import { nameKey, ownerWords } from './connections';
 import { ConnectionPaneOver } from './ConnectionPane';
@@ -222,7 +222,8 @@ export function overriddenWords(connection: IConnection, connections: readonly I
 
 /**
  * A row's line under its name: why it cannot be used, else its plain text
- * fields and what it allows of each setting its type narrows.
+ * fields (its credential mode by the title its type gives it, `GitHub App`)
+ * and what it allows of each setting its type narrows.
  *
  * @param connection - The connection.
  * @param type - Its type, or undefined when the server serves none of that name (nothing is said of what it allows).
@@ -233,7 +234,7 @@ export function rowSummary(connection: IConnection, type: IConnectionType | unde
 	if (status) return { text: status, bad: true };
 	const plain = Object.entries(connection.fields)
 		.filter(([, value]) => (typeof value === 'string' || typeof value === 'number') && String(value).trim().length > 0)
-		.map(([, value]) => String(value));
+		.map(([path, value]) => (path === CREDENTIAL_MODE ? (modeTitle(type?.fields, value) ?? String(value)) : String(value)));
 	return { text: [...plain, ...allowedSummaries(type?.scopes, connection.scopes)].join(' · '), bad: false };
 }
 

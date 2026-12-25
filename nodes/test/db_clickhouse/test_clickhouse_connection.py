@@ -24,8 +24,8 @@
 ClickHouse on its ClickHouse connection: the node logs in with the host and login the server holds.
 
 The node asks the server for its ``clickhouse`` connection when the control starts, holds it on the IGlobal
-instance, and builds its DSN from the connection's host, port, user, password and TLS, with its own database. Its
-own settings hold no host and no login. The config is resolved by the real resolver against the real services.json,
+instance, and builds its DSN from the connection's host, port, user, password, TLS and database. Its own settings
+hold no host, no login and no database. The config is resolved by the real resolver against the real services.json,
 as test_clickhouse_dsn resolves it; the engine is a recording stand-in, so nothing reaches a network.
 """
 
@@ -44,11 +44,18 @@ SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'db_clickhous
 #: The password every connection in these tests holds: no error may name it
 SECRET = 'conn-secret-placeholder'
 
-#: A ClickHouse Cloud connection: TLS on, its native TLS port given
-CLOUD = {'host': 'abc123.example.clickhouse.cloud', 'port': 9440, 'user': 'reader', 'password': SECRET, 'tls': True}
+#: A ClickHouse Cloud connection: TLS on, its native TLS port given, and the database the node signs in to
+CLOUD = {
+    'host': 'abc123.example.clickhouse.cloud',
+    'port': 9440,
+    'user': 'reader',
+    'password': SECRET,
+    'tls': True,
+    'database': 'analytics',
+}
 
-#: The node's stored config: its own database and table
-STORED = {'database': 'analytics', 'table': 'events'}
+#: The node's stored config: its own table
+STORED = {'table': 'events'}
 
 
 @pytest.fixture(scope='module')
@@ -118,29 +125,49 @@ def test_the_service_declares_a_clickhouse_connection_the_node_always_takes():
         'clickhouse_connection.user',
         'clickhouse_connection.password',
         'clickhouse_connection.tls',
+        'clickhouse_connection.database',
     ]
     definitions = services['propertyDefinitions']
+    # ClickHouse's own default database, as the node's setting defaulted before the database moved to the connection
+    assert definitions['clickhouse_connection.database']['default'] == 'default'
     assert definitions['clickhouse_connection.password']['secret'] is True
     assert definitions['clickhouse_connection.password']['trim'] is False
     assert definitions['clickhouse_connection.host']['required'] is True
-    # The node's own settings hold no host, no login and no sign-in choice
-    for gone in ('authMode', 'host', 'user', 'password', 'tls'):
+    # The node's own settings hold no host, no login, no database and no sign-in choice
+    for gone in ('authMode', 'host', 'user', 'password', 'tls', 'database'):
         assert f'clickhouse.{gone}' not in definitions, gone
         assert f'clickhouse.{gone}' not in services['properties'], gone
     assert services['properties'] == [
         'clickhouse.db_description',
-        'clickhouse.database',
         'clickhouse.table',
         'clickhouse.max_attempts',
         'clickhouse.allow_execute',
     ]
 
 
+def test_the_connection_carries_no_database_list():
+    """Red on the connection that listed allowed databases and checked only the one signed in to.
+
+    A statement naming another database (``SELECT 1 FROM other.t``) was sent as written while the connection's
+    form promised a limit. The connection now names the one database the node signs in to and promises no list;
+    the database user's grants decide what a statement may reach.
+    """
+    assert 'scopes' not in _services()['credentials']
+
+
 @pytest.mark.parametrize(
     'stored',
-    [{'authMode': 'settings'}, {'host': 'own.example.com'}, {'password': 'own-pw'}, {'user': 'me'}, {'tls': True}],
+    [
+        {'authMode': 'settings'},
+        {'host': 'own.example.com'},
+        {'password': 'own-pw'},
+        {'user': 'me'},
+        {'tls': True},
+        {'database': 'analytics'},
+    ],
 )
-def test_a_stored_login_of_the_nodes_own_is_refused_by_the_schema(stored):
+def test_a_stored_login_or_database_of_the_nodes_own_is_refused_by_the_schema(stored):
+    """Red for ``database`` on the node that took its own database: the key is the connection's, unknown here."""
     with pytest.raises(ConfigError):
         _resolve(stored)
 
@@ -159,7 +186,7 @@ def test_the_node_fetches_its_connection_once_and_logs_in_with_it(IGlobal, engin
     assert engines == [
         f'clickhouse+native://reader:{SECRET}@abc123.example.clickhouse.cloud:9440/analytics?secure=true'
     ]
-    # The database and the table are still the node's own
+    # The database is the connection's; the table is still the node's own
     assert (node.database, node.table) == ('analytics', 'events')
     assert node.login is not None
 
@@ -179,7 +206,39 @@ def test_the_started_node_keeps_the_base_connection_free_so_its_statements_are_c
         node.endGlobal()
 
 
-def test_the_node_has_no_code_path_for_a_host_or_login_of_its_own(IGlobal, engines):
+# ==== The database: the connection's ================================================
+
+
+@pytest.mark.parametrize('database', ['analytics', '  analytics  '])
+def test_the_node_signs_in_to_its_connections_database(IGlobal, engines, database):
+    """Red on the code that signed in to the node's own database: the connection's field was not read."""
+    served = StandInServer({'clickhouse': {**CLOUD, 'database': database}})
+    node = _node(IGlobal, STORED, served, engines)
+    node.beginGlobal()
+
+    assert node.database == 'analytics'
+    assert engines == [
+        f'clickhouse+native://reader:{SECRET}@abc123.example.clickhouse.cloud:9440/analytics?secure=true'
+    ]
+    node.endGlobal()
+
+
+@pytest.mark.parametrize('database', [None, '', '   '])
+def test_a_connection_with_no_database_signs_in_to_clickhouses_default(IGlobal, engines, database):
+    """An empty database is ClickHouse's ``default``, as the node's own setting defaulted to before."""
+    fields = {key: value for key, value in CLOUD.items() if key != 'database'}
+    if database is not None:
+        fields['database'] = database
+    served = StandInServer({'clickhouse': fields})
+    node = _node(IGlobal, STORED, served, engines)
+    node.beginGlobal()
+
+    assert node.database == 'default'
+    assert engines == [f'clickhouse+native://reader:{SECRET}@abc123.example.clickhouse.cloud:9440/default?secure=true']
+    node.endGlobal()
+
+
+def test_the_node_has_no_code_path_for_a_host_login_or_database_of_its_own(IGlobal, engines):
     """Red on the code that logged in with the node's own settings and asked for no connection."""
     served = StandInServer({'clickhouse': CLOUD})
     # The resolved config written by hand: the schema holds none of these fields, so no resolution could carry them
@@ -190,6 +249,7 @@ def test_the_node_has_no_code_path_for_a_host_or_login_of_its_own(IGlobal, engin
         'user': 'me',
         'password': 'own-pw',
         'tls': False,
+        'database': 'own_db',
     }
     _node(IGlobal, STORED, served, engines, resolved=resolved).beginGlobal()
 

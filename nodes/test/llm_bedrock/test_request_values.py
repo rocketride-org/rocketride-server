@@ -59,8 +59,8 @@ def module(monkeypatch):
 
 def _built(module, model, region='us-east-1'):
     """The arguments the driver builds the model object of a call on ``model`` in ``region`` with."""
-    settings = resolveConfig(rocketlib.getServiceSchema(_LOGICAL_TYPE), {'model': model, 'region': region})
-    chat = module.Chat(_LOGICAL_TYPE, settings, {}, 'AKIDEXAMPLE', 'secret-example')
+    settings = resolveConfig(rocketlib.getServiceSchema(_LOGICAL_TYPE), {'model': model})
+    chat = module.Chat(_LOGICAL_TYPE, settings, {}, 'AKIDEXAMPLE', 'secret-example', region=region)
     with chat.calling(chat.resolve_call(settings)):
         return chat._llm_for().kwargs
 

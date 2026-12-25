@@ -170,6 +170,13 @@ _JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl'
         ('Server=x;Password=p@ss w0rd', 'Server=x;Password=[redacted]'),
         ('Server=x; Password=p@ss w0rd', 'Server=x; Password=[redacted]'),
         (f'bad token-{_JWT}', 'bad token-[redacted]'),
+        # A connection's stored name of a credential mode's field counts as its short name does.
+        ("held {'user.grant': 'g-1', 'pat.pat': 'p-1'}", "held {'user.grant': [redacted], 'pat.pat': [redacted]}"),
+        ('stdio.env=K1 streamableHttp.bearer=b-1', 'stdio.env=[redacted] streamableHttp.bearer=[redacted]'),
+        # A plain dotted name stays, and one ending in a prose name counts only in a query, as that name does.
+        ('serverlessAws.region=us-east-1 basic.username=bob', 'serverlessAws.region=us-east-1 basic.username=bob'),
+        ('oauth.code=404; run.state=failed; row.key=k1', 'oauth.code=404; run.state=failed; row.key=k1'),
+        ('GET /f?oauth.code=abc failed', 'GET /f?oauth.code=[redacted] failed'),
         # Prose and argument paths are left alone.
         ('task token=abc is not running; call use first', 'task token=[redacted] is not running; call use first'),
         ('GET /f?api_key=abc&q=1 failed; retry later', 'GET /f?api_key=[redacted]&q=1 failed; retry later'),

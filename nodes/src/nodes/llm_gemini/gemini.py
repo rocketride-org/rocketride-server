@@ -24,8 +24,9 @@
 """
 Gemini binding for the ChatLLM.
 
-The node's IGlobal fetches its ``gemini`` connection when the pipeline starts
-and hands the key to this chat, which talks to the Gemini API with google-genai.
+The node's IGlobal fetches its ``google`` connection (API key mode) when the
+pipeline starts and hands the Gemini API key to this chat, which talks to the
+Gemini API with google-genai.
 """
 
 from typing import Any, Dict
@@ -121,7 +122,7 @@ class Chat(ChatBase):
             provider: The node's logical type.
             connConfig: The control's resolved configuration.
             bag: The endpoint bag (read-only; the chat lives on the IGlobal).
-            apikey: The key of the node's Gemini connection, fetched by the IGlobal.
+            apikey: The Gemini API key of the node's Google connection (API key mode), fetched by the IGlobal.
         """
         super().__init__(provider, connConfig, bag)
 

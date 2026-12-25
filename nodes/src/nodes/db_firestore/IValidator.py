@@ -25,11 +25,11 @@ Firestore save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no Google service: a
-collection is recommended. A blank Project ID is valid: the start takes the
-project the connection's service account key names. Nothing here leaves
-the process. The node holds no key: it fetches its Firestore
-connection's service account key when the pipeline starts, and a run whose
-node has no connection is refused at start, naming the node.
+collection is recommended. Nothing here leaves the process. The node holds no
+key and no project: it fetches its Google connection's service account key
+when the pipeline starts and works in the connection's project (its Project
+ID, else the one its key names), and a run
+whose node has no connection is refused at start, naming the node.
 """
 
 from rocketlib import IValidatorBase, warning
@@ -54,6 +54,6 @@ class IValidator(IValidatorBase):
         if syntaxOnly:
             return
 
-        # A blank Project ID is not warned: the start takes the project the connection's key names
+        # The project is the connection's, read at start: nothing of it is the node's to check here
         if not str(config.get('collection') or '').strip():
             warning('collection is recommended')

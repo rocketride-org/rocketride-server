@@ -33,6 +33,7 @@
  */
 
 import type { CredentialRecord, CredentialScope } from 'rocketride';
+import { inCredentialModes } from 'shell';
 
 /** The longest connection name. */
 const NAME_MAX = 64;
@@ -70,16 +71,19 @@ export function whoseOf(level: CredentialScope): Whose {
 
 /**
  * The connection a name finds for the person, among the rows `credentials.list()` gave: the one of the type
- * and the name (without regard to case) the server marks `used`.
+ * and the name (without regard to case) the server marks `used`. For a node that takes only some credential
+ * modes of a type with modes, only a connection in one of them is the node's own (the shell's
+ * `inCredentialModes`): one of the name in another mode is none.
  *
  * @param rows - The person's connections, as `credentials.list()` gives them.
  * @param type - The connection type.
  * @param name - The name a node gives.
- * @returns The row, or undefined when the name finds none for the person.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
+ * @returns The row, or undefined when the name finds none for the person in a mode the node takes.
  */
-export function usedConnection(rows: readonly CredentialRecord[], type: string, name: string): CredentialRecord | undefined {
+export function usedConnection(rows: readonly CredentialRecord[], type: string, name: string, credentialModes?: readonly string[]): CredentialRecord | undefined {
 	const wanted = (cleanName(name) ?? name).toLowerCase();
-	return rows.find((row) => row.used && row.type === type && row.name.toLowerCase() === wanted);
+	return rows.find((row) => row.used && row.type === type && row.name.toLowerCase() === wanted && inCredentialModes(row, credentialModes));
 }
 
 /**

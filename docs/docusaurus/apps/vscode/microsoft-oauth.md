@@ -3,22 +3,28 @@ title: Microsoft Account Sign-In
 sidebar_position: 6
 ---
 
-# Microsoft account sign-in (sign-in connections)
+# Microsoft account sign-in (the Microsoft 365 connection)
 
 The Microsoft 365 nodes (Excel, Word, OneDrive, Outlook Mail, Outlook
-Calendar) reach Microsoft Graph through a connection, never through a token in
-the node's settings. There are two kinds:
+Calendar: `tool_excel`, `tool_word`, `tool_onedrive`, `tool_outlook_mail`,
+`tool_outlook_calendar`) reach Microsoft Graph through one kind of connection,
+the **Microsoft 365** connection (type `microsoft`, standard name
+`Microsoft 365`), never through a token in the node's settings. The
+connection states how it signs in, its credential mode:
 
-- **A Microsoft 365 sign-in connection** (type `microsoft`, standard name
-  `Microsoft 365`): a person signs in with their Microsoft account on the
-  connection screen. The nodes `tool_excel`, `tool_word`, `tool_onedrive`,
-  `tool_outlook_mail` and `tool_outlook_calendar` take one.
-- **A Microsoft 365 users connection** (type `microsoft_users`, standard name
-  `Microsoft 365 users app`): an Entra app registration with a client secret,
-  acting as the users the connection allows. The nodes `tool_word_app`,
-  `tool_onedrive_app`, `tool_outlook_mail_app` and `tool_outlook_calendar_app`
-  take one. See
-  [App authentication](#app-authentication-client-credentials).
+- **Sign in as a user** (`user`): a person signs in with their Microsoft
+  account on the connection screen, and the node calls Graph as that person
+  (`/me`). Every Microsoft 365 node takes this mode.
+- **App registration** (`app`): an Entra app registration with a client
+  secret, acting for the one user the connection names (its **Act as user**),
+  and the node calls Graph as that user (`/users/{upn}`). Word, OneDrive,
+  Outlook Mail and Outlook Calendar take this mode; Excel does not. See
+  [App registration](#app-registration-client-credentials).
+
+There is one node per service, whichever way its connection signs in: the
+same pipeline runs on a connection in either mode its nodes take. A
+connection in a mode the node does not take is refused at validate and when
+the run starts.
 
 A node names its connection in the pipeline file. Pipeline file:
 
@@ -31,21 +37,24 @@ A node names its connection in the pipeline file. Pipeline file:
 ```
 
 The run finds the name as the person's own Microsoft 365 connection, else
-their home team's, else the workspace's. The sign-in grant is a secret field of
-the connection, kept in the server's keyring. It is never in a pipeline file
-and never a node setting.
+their home team's, else the workspace's. The sign-in grant, and in the app
+mode the client secret, are secret fields of the connection, kept in the
+server's keyring. They are never in a pipeline file and never a node setting.
+Nor is the user an app acts for: that is the connection's, so each caller's
+own connection decides whose data the node reaches.
 
 :::note Broker rollout in progress
 The hosted OAuth broker's Microsoft provider and its bounce page are being
 built in the cloud repo; signing in on a Microsoft 365 connection works once
-they ship. The [app-only (client credentials)](#app-authentication-client-credentials)
-path below does not depend on the broker.
+they ship. The [app registration](#app-registration-client-credentials)
+mode below does not depend on the broker.
 :::
 
 ## Signing in
 
 1. In Settings > Agent Connections (or from the node's Connection field), add
-   a Microsoft 365 connection. Its name is offered as `Microsoft 365`.
+   a Microsoft 365 connection. Its name is offered as `Microsoft 365`. Choose
+   **Sign in as a user**.
 2. Tick the accesses the connection allows (for example Outlook Mail
    `readonly`), then click **Sign in with Microsoft**.
 3. The sign-in runs through RocketRide's OAuth broker
@@ -77,8 +86,11 @@ which values it allows. A connection in the keyring:
 ```
 
 A node whose access the connection does not allow is refused when the run
-starts (`not_allowed`: `<name> (<whose>) does not allow modify`). The node
-screen offers only the accesses the connection allows.
+starts (`not_allowed`: `<name> (<whose>) does not allow modify`), in either
+credential mode. The node screen offers only the accesses the connection
+allows. The scopes below are what a sign-in asks Microsoft for; the app
+registration's application permissions are in
+[its walkthrough](#entra-app-registration-walkthrough).
 
 | Service | Tiers | Scopes |
 | --- | --- | --- |
@@ -105,20 +117,23 @@ refresh, the connection is marked as needing sign-in, and every run that
 names it is refused with `sign_in_needed` (`<name> (<whose>) needs signing in
 again`) until its owner signs in again on the connection screen.
 
-## App authentication (client credentials)
+## App registration (client credentials)
 
-The `*_app` nodes (`tool_word_app`, `tool_onedrive_app`,
-`tool_outlook_mail_app`, `tool_outlook_calendar_app`) act
-as an Entra app registration with its own client credentials, held by a
-Microsoft 365 users connection, instead of a signed-in person. This path does
-not depend on the OAuth broker.
+A Microsoft 365 connection in its **App registration** mode holds an Entra
+app registration's own client credentials and the one user it acts for,
+instead of a person's sign-in. The Word, OneDrive, Outlook Mail and Outlook
+Calendar nodes take it, the same nodes that take a sign-in. The node trades
+the client secret for a Graph token itself, at `login.microsoftonline.com`,
+on its first Graph request: a secret Microsoft does not accept passes the
+start and fails that request. This mode does not depend on the OAuth broker.
 
 :::caution Excel is user sign-in only
 Microsoft Graph's workbook (Excel) API does not support application
 permissions — an app-only token is rejected regardless of what the app
-registration has been granted. Use `tool_excel` on a Microsoft 365 sign-in
-connection, with the delegated `Files.ReadWrite` permission. Do not add Excel
-to the app-only walkthrough below.
+registration has been granted. `tool_excel` takes a Microsoft 365 connection
+in its **Sign in as a user** mode only (`"credentialModes": ["user"]`), with
+the delegated `Files.ReadWrite` permission; a connection in the app mode is
+refused. Do not add Excel to the walkthrough below.
 :::
 
 ### Entra app registration walkthrough
@@ -152,40 +167,46 @@ to the app-only walkthrough below.
    are tenant-wide and require an admin to consent; the app cannot self-consent.
 4. Under **Certificates & secrets**, create a **client secret** and copy its
    value immediately (it is not shown again).
-5. Add a **Microsoft 365 users** connection in **Settings > Agent
-   Connections** (kept encrypted in the server's keyring), for yourself, a
-   team or the workspace. The node holds none of the app's credentials; the
-   connection holds:
+5. Add a **Microsoft 365** connection in **Settings > Agent Connections**
+   (kept encrypted in the server's keyring), for yourself, a team or the
+   workspace, and choose **App registration**. The node holds none of the
+   app's credentials; the connection holds:
 
    | Connection field | Value |
    | --- | --- |
    | Tenant ID | the Entra tenant (directory) ID, or a domain such as `contoso.onmicrosoft.com` |
    | Client ID | the app registration's application (client) ID |
    | Client secret | the client secret value from step 4 |
+   | Act as user (UPN) | the user principal name of the one user the app acts for, such as `ana@contoso.com` |
 
-   What the connection allows is the users the app may act as: the values
-   of the node's `userPrincipalName` setting, listed in the connection's
-   allowed part.
-6. Fill in the node's config. Pipeline file:
+   Tick the accesses the connection allows, as for a sign-in: a node whose
+   access the connection does not allow is refused when the run starts.
+6. Name the connection in the node's config, as for a sign-in. Pipeline file:
 
    ```json
    {
      "id": "mail_1",
-     "provider": "rocketride.tool_outlook_mail_app",
-     "config": { "connection": "Microsoft 365 users app", "userPrincipalName": "ana@contoso.com" }
+     "provider": "rocketride.tool_outlook_mail",
+     "config": { "connection": "Contoso app", "outlookMailAccess": "send" }
    }
    ```
 
    Application permissions are not scoped to a mailbox or drive by
    themselves — every Graph call the node makes targets
-   `/users/{userPrincipalName}` (mail, calendar) or that user's OneDrive, so
-   `userPrincipalName` selects whose data the app-only credentials act on.
-   A run is refused at its start (`not_allowed`) when the node's acting user
-   is not one the connection allows, so a node acts only as an allowed user.
-   Beyond that, the app-only credentials reach whatever the app's Graph
-   permissions allow (OneDrive's check of an invite recipient looks up one
-   user's directory profile, and Outlook Calendar reads free/busy
-   schedules): give the app only the permissions its nodes need.
+   `/users/{upn}` (mail, calendar) or that user's OneDrive, so the
+   connection's Act as user selects whose data the app-only credentials act
+   on. A connection that names no Act as user is refused when the run starts,
+   with a sentence naming the node and the connection: every Word, OneDrive,
+   Outlook Mail and Outlook Calendar call needs one user. A name holding `/`,
+   `?`, a backslash, whitespace or a control character is refused at start;
+   other characters a URL reserves are sent encoded, so a guest's user
+   principal name (with `#EXT#`) works as written. The node config names no
+   user: a pipeline that still stores `userPrincipalName` is refused as an
+   unknown setting. Beyond that one user, the app-only credentials reach
+   whatever the app's Graph permissions allow (OneDrive's check of an invite
+   recipient looks up one user's directory profile, and Outlook Calendar
+   reads free/busy schedules): give the app only the permissions its nodes
+   need.
 
 ### App-only limitations
 
@@ -201,8 +222,8 @@ to the app-only walkthrough below.
 
 `Files.ReadWrite.All`, `Mail.ReadWrite`, and `Calendars.ReadWrite` grant the
 app access to every mailbox/calendar/drive in the tenant, not just the
-configured `userPrincipalName` — RocketRide narrows only which users a node
-may act as. To restrict the app's reach at the Microsoft 365 side:
+connection's Act as user — RocketRide holds a node only to the one user its
+connection names. To restrict the app's reach at the Microsoft 365 side:
 
 - **Mail and calendar:** Exchange Online's
   [`New-ApplicationAccessPolicy`](https://learn.microsoft.com/en-us/powershell/module/exchange/new-applicationaccesspolicy)

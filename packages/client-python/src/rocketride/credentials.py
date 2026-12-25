@@ -292,11 +292,18 @@ class CredentialsApi:
                 replaces the whole map. A setting or a choice no node of the
                 type knows now is dropped, with a warning, when the connection
                 already holds it.
-            clear_secret_fields: Held optional secret fields to remove, by
-                path, at least one, none of them in ``secret_fields`` (wire
-                ``clearSecretFields``). A required one is refused: it can only
-                be replaced. One the credential does not hold removes nothing;
-                :meth:`get` says which it holds.
+            clear_secret_fields: Held secret fields to remove, by path, at
+                least one, none of them in ``secret_fields`` (wire
+                ``clearSecretFields``). A field the connection's credential
+                mode requires, the mode it is in after this update, is
+                refused: it can only be replaced. A field of another mode is
+                not required there: an update that changes the credential
+                mode names here every secret field of the old mode the
+                connection holds, a required one included, since a connection
+                holds no field of another mode and a save that keeps one is
+                refused (unless its ``secret_fields`` replace the held ones
+                whole, which drops them). One the credential does not hold
+                removes nothing; :meth:`get` says which it holds.
             revision: The credential's ``revision`` as the editor loaded it.
                 When it has been written since, nothing is written and the
                 update is refused naming ``revision``: reload it. Without it

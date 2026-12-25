@@ -223,7 +223,7 @@ Write a `config` object on every component, even `{}`. A component without one, 
 `null`, is read as having an empty one; any other value that is not an object is rejected
 with `missing 'config' object`. Common shapes:
 
-- LLMs: `{ "connection": "<name>", "model": "<id>" }`; the node holds no key (see Connections). A local model (`llm_ollama`) declares no connection: `{ "serverbase": "<url>", "model": "<id>" }`
+- LLMs: `{ "connection": "<name>", "model": "<id>" }`; the node holds no key (see Connections). A local model (`llm_ollama`) too: its Ollama connection holds the server's address (`serverbase`), and the node holds none
 - Profile-based (`embedding_transformer`, some vector/graph stores): `{ "profile": "<name>", "<name>": { ...overrides } }`
 - Source nodes: `{ "hideForm": true, "mode": "Source", "type": "<provider>" }`
 - Tool nodes: `{ "type": "<provider>" }`; `memory_internal`: `{}`
@@ -515,7 +515,7 @@ convention. Pipeline file:
   and deploy: `Node "<id>" takes a <Label> connection and names none: set the name of the
   connection it runs on`.
 
-Standard names you will write often: `OpenAI`, `Anthropic`, `Google Gemini`, `Mistral AI`,
+Standard names you will write often: `OpenAI`, `Anthropic`, `Mistral AI`,
 `Qdrant`, `Pinecone`, `PostgreSQL`, `MySQL`, `Telegram bot`, `Slack bot`, `n8n`, `HTTP API`,
 `MCP server`, `Landing.ai`, `Cognee`, `Google`, `Microsoft 365`. For any other node, read its
 `credentials.label` in `getService(provider)` and apply the rule.
@@ -652,22 +652,31 @@ A version without `uses` was made before the record existed: "not recorded", nev
 
 ### Sign-in connections
 
-Google (`google`, standard name `Google`) and Microsoft 365 (`microsoft`, standard name
-`Microsoft 365`) are sign-in connections. Their owner signs in on the connection screen; the grant
-is a secret field of the connection, and the accesses it covers are what the connection allows
-(the node's `gmailAccess`, `driveAccess`, `excelAccess`, ...). The grant is never in a pipeline
-file or a node setting. The server refreshes it; when the provider refuses it, the connection
-needs signing in again and runs naming it are refused `sign_in_needed`. App registrations stay
-their own types: `microsoft_users` (`Microsoft 365 users app`), `google_cloud` (`Google Cloud`,
-a service account's key), `sharepoint` (`SharePoint app`).
+A Google (`google`, standard name `Google`) or Microsoft 365 (`microsoft`, standard name
+`Microsoft 365`) connection in its `user` credential mode is a sign-in connection. Its owner
+signs in on the connection screen; the grant is a secret field of the connection, and the
+accesses it covers are what the connection allows (the node's `gmailAccess`, `driveAccess`,
+`excelAccess`, ...). The grant is never in a pipeline file or a node setting. The server
+refreshes it; when the provider refuses it, the connection needs signing in again and runs
+naming it are refused `sign_in_needed`. Each signs in in its `user` credential mode (the grant is `user.grant`); a Microsoft 365 connection's other mode,
+`app`, is an app registration (`tenantId`, `clientId`, `clientSecret` and the one user it acts
+for, `userPrincipalName`): OneDrive, Outlook Mail, Outlook Calendar and Word take either mode,
+Excel `user` alone. SharePoint's app registration stays its own type: `sharepoint` (`SharePoint app`).
 
-One kind of key is one type, whichever nodes use it, so a key is entered once. `google_cloud`
-(standard name `Google Cloud`) serves Firestore, Google Cloud Storage, Vertex AI Vector Search and
-the Google Workspace `(app)` services (`tool_gmail_app`, `tool_drive_app`, `tool_docs_app`,
-`tool_calendar_app`, `tool_sheets_app`), which act for the user their `actAsUser` setting names
-through the account's domain-wide delegation, for runs with no person behind them. `aws`
-(standard name `AWS`: `accessKeyId`, `secretAccessKey`, optional `sessionToken`) serves Amazon
-Bedrock. The C++ S3 sources (`aws`, `objstore`) keep their own `s3` type.
+One kind of key is one type, whichever nodes use it, so a key is entered once. `google` is one
+type with three credential modes, which the connection states (`credentialMode`): `user` (a
+person's sign-in, above), `serviceAccount` (a service account's JSON key, optionally the Google
+Cloud project, `projectId`, which left empty is the key's own, and optionally the Google
+Workspace user it acts for through its domain-wide delegation, `actAsUser`, each a field of the
+connection) and `apiKey` (a Gemini API key). Each node takes the modes its block lists
+(`credentialModes`): Gmail, Google Drive, Docs, Calendar and Sheets take `user` and
+`serviceAccount` (one node per service, for runs with or without a person behind them);
+Firestore, Google Cloud Storage and Vertex AI Vector Search take `serviceAccount` (their project
+is the connection's: its `projectId`, else the key's); the Gemini nodes take `apiKey`. A node
+that takes exactly one mode, other than the type's default mode, names its connection, by default, the standard name then that mode's title (`Google API key` for the Gemini
+nodes, `Google Service account` for Firestore, Cloud Storage and Vertex AI Vector Search); every
+other node names the bare standard name. `aws` (standard name `AWS`: `accessKeyId`,
+`secretAccessKey`, optional `sessionToken`, and the `region`) serves Amazon Bedrock. The C++ S3 sources (`aws`, `objstore`) keep their own `s3` type.
 
 ### When a run is refused
 
@@ -1106,34 +1115,36 @@ pointing at `agent_llamaindex_1`.
 
 ```json
 { "id": "mcp_client_1", "provider": "rocketride.mcp_client",
-  "config": { "connection": "MCP server", "serverName": "mcp", "transport": "streamable-http", "streamable-http": { "endpoint": "https://mcp.example.com/mcp" }, "authMode": "connection" },
+  "config": { "connection": "MCP server", "serverName": "mcp" },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
 
-Connects to an external MCP server and exposes its tools to the controlling agent. Transports
-(`transport`): `streamable-http` (default, `endpoint` field), `stdio` (`commandLine`, default
-the bundled RocketRide MCP server), `sse` (legacy, `sse_endpoint` field). A plain `tool` node:
-control wiring only, no lanes. The endpoint is written in. A server that takes a token is
-reached with `"authMode": "connection"` and the name of an MCP server connection (type `mcp`,
-standard name `MCP server`) in `connection`: the token is the connection's, and the endpoint
-must be on the connection's server. With `authMode` `none` (the default) the node takes no
-connection and names none.
+Connects to an external MCP server and exposes its tools to the controlling agent. A plain
+`tool` node: control wiring only, no lanes. The node always names an MCP server connection
+(type `mcp`, standard name `MCP server`) in `connection`, and the connection holds everything
+about the server: its transport is the connection's credential mode, `streamableHttp` (the
+default: the endpoint URL, a bearer token, headers, a CA certificate), `sse` (legacy: the SSE
+URL and the same three) or `stdio` (the command line, default the bundled RocketRide MCP
+server, and the environment variables the process reads). A server that asks for no secret
+takes a connection with an empty token. The node's own config holds only `serverName`,
+`allowedTools` and `sessionKeepMinutes`; `transport`, `endpoint`, `sse_endpoint`, `headers`,
+`commandLine`, `env` and `authMode` are not node settings.
 
-A stdio server's `env` is added to the engine's environment for that process. The stdio
-transport has no connection, so a server that needs a key is reached over HTTP on an MCP server
-connection instead; keep stdio for servers that take none. `allowedTools` exposes
-only the listed tools; the agent never sees the others and a call to one is refused before it
-reaches the server. Leave it empty to expose every tool. `allowedTools` is a parameter of the
-call: a pipeline can expose it in its `parameters` map so each caller narrows the tools
-differently; an agent cannot set it. Stdio servers do not run on RocketRide Cloud.
+`allowedTools` exposes only the listed tools; the agent never sees the others and a call to
+one is refused before it reaches the server. Leave it empty to expose every tool.
+`allowedTools` is a parameter of the call: a pipeline can expose it in its `parameters` map so
+each caller narrows the tools differently; an agent cannot set it. Stdio servers do not run on
+RocketRide Cloud: there, use a connection whose transport is `streamableHttp` or `sse`.
 
 ```json
 { "id": "mcp_client_1", "provider": "rocketride.mcp_client",
-  "config": { "serverName": "files", "transport": "stdio",
-    "stdio": { "commandLine": "npx -y @modelcontextprotocol/server-filesystem /data" },
+  "config": { "connection": "Filesystem MCP", "serverName": "files",
     "allowedTools": [{ "toolName": "list_directory" }, { "toolName": "read_file" }] },
   "control": [{ "classType": "tool", "from": "agent_rocketride_1" }] }
 ```
+
+(Here the `Filesystem MCP` connection's transport is `stdio`, its command line
+`npx -y @modelcontextprotocol/server-filesystem /data`.)
 
 ### Pattern 14: Graph store Q&A (`graph_neo4j`, `graph_falkordb`, `rocketride_graph`)
 
@@ -1147,8 +1158,9 @@ All three share the shape: `questions` in; `table`, `text`, `answers` out; an `l
 connection is REQUIRED (it crafts Cypher from the question). The database server's address
 and login are the node's connection's (`"connection": "FalkorDB"`, `"connection": "Neo4j"`):
 `graph_falkordb` takes `graph` and a `db_description`
-(describe the schema so the LLM writes good Cypher); `graph_neo4j` defaults
-`database: "neo4j"`; `rocketride_graph` takes no connection, only a `scope`
+(describe the schema so the LLM writes good Cypher); `graph_neo4j` takes a `database` with
+no default, one the connection allows (left empty, the one database the connection allows);
+`rocketride_graph` takes no connection, only a `scope`
 naming whose managed database it queries (ROCKETRIDE_COMPONENT_REFERENCE.md, "RocketRide Cloud
 Database Nodes"). It needs PostgreSQL with Apache AGE: RocketRide Cloud, or a self-hosted
 server with `RR_DB_BROKER_URL` and `RR_DB_BROKER_TOKEN` set; without them every call is
@@ -1444,8 +1456,8 @@ per-question (or serve agents via `control`); `image_vision_*` cannot be invoked
 and take no `questions` — they apply one configured prompt to every image that flows past.
 Use them for batch annotation/OCR/description; use a vision-capable `llm_*` behind `chat` for
 free-form questions. Default models: OpenAI `gpt-6.1-terra`, Gemini `models/gemini-helium`,
-Mistral `mistral-large-4-0`, Ollama `gemma4:12b` (local; `serverbase` sets its
-server). The `documents` route feeds indexing: vision text → `preprocessor_langchain` →
+Mistral `mistral-large-4-0`, Ollama `gemma4:12b` (local; its Ollama connection names
+its server). The `documents` route feeds indexing: vision text → `preprocessor_langchain` →
 embedding → store makes video frames or image sets searchable.
 
 ### Pattern 25: Image operations in batch

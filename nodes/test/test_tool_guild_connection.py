@@ -4,10 +4,10 @@
 # =============================================================================
 
 """
-Guild on its Guild connection: the node always runs on the trigger API key the server holds.
+Guild on its Guild connection: the node always runs on the workspace and trigger API key the server holds.
 
-The node asks the server for its ``guild`` connection when the control starts and opens its HTTP session, held on
-the IGlobal instance, with the connection's key as Basic auth, on the connection's endpoint (Guild Cloud when it names
+The node asks the server for its ``guild`` connection when the control starts, addresses the connection's workspace
+(its owner and name), and opens its HTTP session, held on the IGlobal instance, with the connection's key as Basic auth, on the connection's endpoint (Guild Cloud when it names
 none), trusting the connection's own CA beside the usual roots, and checking certificates unless the connection turns
 that off. The node has no code path for a key or a base URL of its own. Nothing reaches a network.
 """
@@ -43,6 +43,8 @@ def test_the_service_always_takes_a_guild_connection():
     assert block['type'] == 'guild' and block['label'] == 'Guild' and block['description']
     assert 'when' not in block
     assert block['properties'] == [
+        'tool_guild_connection.owner',
+        'tool_guild_connection.workspace',
         'tool_guild_connection.keyId',
         'tool_guild_connection.keySecret',
         'tool_guild_connection.endpoint',
@@ -66,7 +68,11 @@ def test_the_service_always_takes_a_guild_connection():
         name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
     ]
     assert own_secrets == []
-    assert definitions['tool_guild.owner']['required'] is True and definitions['tool_guild.workspace']['required']
+    # The workspace is the connection's too: required there, and no field of the node's own
+    for name in ('owner', 'workspace'):
+        field = definitions[f'tool_guild_connection.{name}']
+        assert field['required'] is True and 'secret' not in field, name
+        assert f'tool_guild.{name}' not in definitions and f'tool_guild.{name}' not in services['properties'], name
 
 
 # ==== The connection ======================================================================
@@ -109,7 +115,7 @@ def test_no_connection_is_refused_naming_the_remedy():
 @pytest.mark.parametrize('fields', [{'keyId': 'kid', 'keySecret': ' '}, {'keyId': '', 'keySecret': 'ksec'}])
 def test_a_connection_with_an_incomplete_key_is_refused_without_quoting_it(fields):
     with pytest.raises(ValueError, match='API key is incomplete') as refused:
-        _run_begin_global(_FULL_CONFIG, _served(fields))
+        _run_begin_global(_FULL_CONFIG, _served({**CONNECTION, **fields}))
     assert 'ksec' not in str(refused.value)
 
 
