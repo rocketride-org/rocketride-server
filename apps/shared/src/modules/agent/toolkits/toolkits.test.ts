@@ -2612,7 +2612,11 @@ test('use_app hides secrets before it cuts, and its view keeps the errors, then 
 });
 
 test('a use_app call that runs out of time ends as a result: the page sees its deadline abort', async () => {
-	const page = fakePage((_actions, signal) => new Promise((resolve) => signal.addEventListener('abort', () => resolve({ outcomes: [], outline: [], problems: [{ kind: 'not_ready', text: 'ran out of time' }] }), { once: true })));
+	const page = fakePage(async (_actions, signal) => {
+		// step: on a slow machine the 20 ms are over before the page is used, and no abort event follows
+		if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+		return { outcomes: [], outline: [], problems: [{ kind: 'not_ready', text: 'ran out of time' }] };
+	});
 	const use = toolOf(appUseFor(hostFor(new MemoryWorkspace(DAYBOOK), { openAppPage: opener(page).open }), { callLimitMs: 20 }).toolkit, USE_APP_TOOL);
 	assert.match(await use.execute({ app: 'daybook-ui' }), /ran out of time/);
 	assert.ok(page.uses[0].signal.aborted);
