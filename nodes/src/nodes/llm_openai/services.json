@@ -127,6 +127,55 @@
 			"description": "LLM model",
 			"default": "gpt-6.2-sol",
 			"enum": {
+				"gpt-6-astra-healthcare": {
+					"title": "GPT-6 Astra Healthcare",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"gpt-6-luna-healthcare": {
+					"title": "GPT-6 Luna Healthcare",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"gpt-6.1-sol-healthcare": {
+					"title": "GPT-6.1 Sol Healthcare",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"gpt-6.1-terra-healthcare": {
+					"title": "GPT-6.1 Terra Healthcare",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"gpt-6.2-astra-healthcare": {
+					"title": "GPT-6.2 Astra Healthcare",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"gpt-6.2-sol-healthcare": {
+					"title": "GPT-6.2 Sol Healthcare",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"gpt-6.3-astra-healthcare": {
+					"title": "GPT-6.3 Astra Healthcare",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
 				"gpt-6.3-astra": {
 					"title": "GPT-6.3 Astra",
 					"properties": [

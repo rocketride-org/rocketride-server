@@ -136,6 +136,125 @@
 			"description": "Select the Gemini vision model to use",
 			"default": "models/gemini-helium",
 			"enum": {
+				"models/gemini-2.5-flash-image": {
+					"title": "Gemini 2.5 Flash Image",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 65536 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3-flash-preview": {
+					"title": "Gemini 3 Flash Preview",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3-pro-image": {
+					"title": "Gemini 3 Pro Image",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 65536 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3-pro-image-preview": {
+					"title": "Gemini 3 Pro Image Preview",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 65536 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3.1-flash-image": {
+					"title": "Gemini 3.1 Flash Image",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3.1-flash-lite-image": {
+					"title": "Gemini 3.1 Flash Lite Image",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 65536 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3.1-flash-lite-preview": {
+					"title": "Gemini 3.1 Flash Lite Preview",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3.1-pro-preview-customtools": {
+					"title": "Gemini 3.1 Pro Preview Customtools",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3.5-flash": {
+					"title": "Gemini 3.5 Flash",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-3.7-flash": {
+					"title": "Gemini 3.7 Flash",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-4-argon": {
+					"title": "Gemini 4 Argon",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-4-helium": {
+					"title": "Gemini 4 Helium",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-flash-latest": {
+					"title": "Gemini Flash Latest",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-flash-lite-latest": {
+					"title": "Gemini Flash Lite Latest",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-nano-banana-2.1": {
+					"title": "Gemini Nano Banana 2.1",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-nano-banana-3": {
+					"title": "Gemini Nano Banana 3",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
+				"models/gemini-pro-latest": {
+					"title": "Gemini Pro Latest",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+					]
+				},
 				"models/gemini-helium": {
 					"title": "Gemini Helium",
 					"properties": [

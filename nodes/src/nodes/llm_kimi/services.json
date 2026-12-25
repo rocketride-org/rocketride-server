@@ -137,6 +137,14 @@
 			"description": "Kimi (Moonshot) LLM model",
 			"default": "kimi-k3.1-pro",
 			"enum": {
+				"kimi-pro-latest": {
+					"title": "Kimi Pro Latest",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 943718 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"kimi-k3.1-pro": {
 					"title": "Kimi K3.1 Pro",
 					"properties": [
