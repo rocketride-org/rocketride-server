@@ -53,6 +53,7 @@ Usage (Internal):
     await transport.send({"command": "execute", "arguments": {...}})
 """
 
+from collections import deque
 import json
 import re
 import asyncio
@@ -199,6 +200,93 @@ def _headers_keyword() -> str:
     return 'additional_headers' if major >= 14 else 'extra_headers'
 
 
+# Per-connection concurrency bounds on server-side (FastAPI) WebSockets so a
+# single client cannot pipeline unbounded concurrent tasks or 60–250 MB frames
+# in RAM at once (R09-C07-05-b2).
+CONST_WS_MAX_CONCURRENT_MESSAGES = 64
+CONST_WS_MAX_CONCURRENT_CONTROL_MESSAGES = 16
+CONST_WS_MAX_CONCURRENT_LARGE_FRAMES = 2
+CONST_WS_LARGE_FRAME_BYTES = 4 * 1024 * 1024  # 4 MiB
+CONST_WS_MAX_PENDING_MESSAGES = 64
+CONST_WS_MAX_PENDING_LARGE_FRAMES = 4
+CONST_WS_MAX_PENDING_CONTROL_MESSAGES = 16
+# Stream frames (``rrext_write_stream``) are not refused when the pending caps
+# above are full, since a dropped frame fails the whole streamed write. They have
+# a bound of their own instead: an SDK client keeps at most
+# (STREAM_ACKS_OUTSTANDING + 1) * STREAM_WINDOW = 96 frames of 255 KB (~24 MB)
+# unacknowledged per pipe, so these allow several busy pipes on one connection.
+# A connection over either bound is closed (code 1008) with a reason.
+CONST_WS_MAX_PENDING_STREAM_FRAMES = 1024
+CONST_WS_MAX_PENDING_STREAM_BYTES = 256 * 1024 * 1024  # 256 MiB
+_STREAM_OVERLOAD_CLOSE_CODE = 1008
+_STREAM_OVERLOAD_REASON = 'Too many queued stream frames on connection'
+_CONTROL_FRAME_MAX_CHARS = 16 * 1024
+_OVERLOADED_MESSAGE = 'Too many concurrent requests on connection'
+_MAX_OVERLOAD_REJECT_TASKS = 16
+
+
+def _is_priority_control_frame(data: Union[str, bytes]) -> bool:
+    """
+    Whether a small text frame is a cancellation or termination control request.
+
+    Priority control frames take their own bounded semaphore so an active
+    ``DataPipe.cancel()`` or ``terminate()`` can still be read and dispatched
+    even when all normal work permits (``max_concurrent_messages``) are occupied.
+    """
+    if not isinstance(data, str) or len(data) > _CONTROL_FRAME_MAX_CHARS:
+        return False
+    if 'rrext_process' not in data and 'terminate' not in data:
+        return False
+    try:
+        parsed = json.loads(data)
+    except Exception:
+        return False
+    if not isinstance(parsed, dict) or parsed.get('type') != 'request':
+        return False
+    command = parsed.get('command')
+    # The stop command both SDKs send; the server handles it in ``on_terminate``
+    if command == 'terminate':
+        return True
+    if command == 'rrext_process':
+        arguments = parsed.get('arguments')
+        return isinstance(arguments, dict) and arguments.get('subcommand') == 'cancel'
+    return False
+
+
+def _is_stream_write_frame(data: Union[str, bytes]) -> bool:
+    """
+    Whether an incoming frame is a ``rrext_write_stream`` event.
+
+    Inspects only the JSON header without copying binary payloads. A stream
+    frame queues for a work permit instead of being dropped when the pending
+    caps are full (a dropped frame fails the streamed write with a 30 s gap);
+    the queued stream frames have their own per-connection bound,
+    ``CONST_WS_MAX_PENDING_STREAM_FRAMES`` and ``CONST_WS_MAX_PENDING_STREAM_BYTES``.
+    """
+    if isinstance(data, bytes):
+        nl = data.find(b'\n')
+        header_bytes = data[:nl] if nl != -1 else data
+        if b'rrext_write_stream' not in header_bytes:
+            return False
+        try:
+            text = header_bytes.decode('utf-8')
+        except UnicodeDecodeError:
+            return False
+    elif isinstance(data, str):
+        if 'rrext_write_stream' not in data:
+            return False
+        text = data
+    else:
+        return False
+    header = _top_level_fields(text, ('type', 'event'))
+    return header.get('type') == 'event' and header.get('event') == 'rrext_write_stream'
+
+
+# Binary commands whose handlers accept a zero-copy memoryview slice of the
+# frame payload, eliminating the 2x payload copy before size-cap checks.
+_ZERO_COPY_BINARY_COMMANDS = frozenset({'rrext_deploy', 'rrext_submit'})
+
+
 class TransportWebSocket(TransportBase):
     """
     WebSocket transport implementation for DAP protocol communication.
@@ -247,6 +335,14 @@ class TransportWebSocket(TransportBase):
         uri: str = CONST_DEFAULT_SERVICE,
         *,
         headers: Optional[Dict[str, str]] = None,
+        max_concurrent_messages: Optional[int] = None,
+        max_concurrent_large_frames: Optional[int] = None,
+        max_concurrent_control_messages: Optional[int] = None,
+        max_pending_messages: Optional[int] = None,
+        max_pending_large_frames: Optional[int] = None,
+        max_pending_control_messages: Optional[int] = None,
+        max_pending_stream_frames: Optional[int] = None,
+        max_pending_stream_bytes: Optional[int] = None,
         **kwargs,
     ) -> None:
         """
@@ -255,6 +351,24 @@ class TransportWebSocket(TransportBase):
         Args:
             uri: WebSocket URI for client connections (e.g., "http://localhost:8080")
             headers: Extra HTTP headers sent on the client handshake, e.g. ``Authorization``
+            max_concurrent_messages: Optional per-connection limit on concurrent in-flight
+                message handler tasks (enabled on client-facing server sockets; left
+                ``None`` on client sockets and internal reverse-RPC servers like DataServer).
+            max_concurrent_large_frames: Optional per-connection limit on concurrent
+                large frames (>= ``CONST_WS_LARGE_FRAME_BYTES``).
+            max_concurrent_control_messages: Optional per-connection limit on concurrent
+                priority control frames (e.g. pipe cancel, task terminate) that remain
+                dispatchable when all work permits are occupied. Defaults to
+                ``CONST_WS_MAX_CONCURRENT_CONTROL_MESSAGES`` when ``max_concurrent_messages``
+                is enabled.
+            max_pending_stream_frames: Optional per-connection limit on queued
+                ``rrext_write_stream`` frames. Defaults to
+                ``CONST_WS_MAX_PENDING_STREAM_FRAMES`` when ``max_concurrent_messages``
+                is enabled. Over it the connection is closed.
+            max_pending_stream_bytes: Optional per-connection limit on the bytes of
+                queued ``rrext_write_stream`` frames. Defaults to
+                ``CONST_WS_MAX_PENDING_STREAM_BYTES`` when ``max_concurrent_messages``
+                is enabled. Over it the connection is closed.
             **kwargs: Additional configuration including authentication
         """
         super().__init__()
@@ -264,7 +378,52 @@ class TransportWebSocket(TransportBase):
         self._uri = uri
         self._headers = headers
         self._message_tasks: set = set()
+        self._dispatch_tasks: set = set()
+        self._reject_tasks: set = set()
         self._draining: bool = False
+        self._aborted: bool = False
+        self._abort_event: Optional[asyncio.Event] = None
+        self._dispatch_stop_event: Optional[asyncio.Event] = None
+        self._max_concurrent_messages: Optional[int] = max_concurrent_messages
+        self._max_concurrent_large_frames: Optional[int] = max_concurrent_large_frames
+        if max_concurrent_control_messages is not None:
+            self._max_concurrent_control_messages: Optional[int] = max_concurrent_control_messages
+        elif max_concurrent_messages is not None and max_concurrent_messages > 0:
+            self._max_concurrent_control_messages = CONST_WS_MAX_CONCURRENT_CONTROL_MESSAGES
+        else:
+            self._max_concurrent_control_messages = None
+        if max_pending_large_frames is not None:
+            self._max_pending_large_frames: Optional[int] = max_pending_large_frames
+        elif max_concurrent_large_frames is not None and max_concurrent_large_frames > 0:
+            self._max_pending_large_frames = max(CONST_WS_MAX_PENDING_LARGE_FRAMES, max_concurrent_large_frames)
+        else:
+            self._max_pending_large_frames = None
+        if max_pending_messages is not None:
+            self._max_pending_messages: Optional[int] = max_pending_messages
+        elif max_concurrent_messages is not None and max_concurrent_messages > 0:
+            self._max_pending_messages = max(max_concurrent_messages, self._max_pending_large_frames or 0)
+        else:
+            self._max_pending_messages = None
+        if max_pending_control_messages is not None:
+            self._max_pending_control_messages: Optional[int] = max_pending_control_messages
+        elif self._max_concurrent_control_messages is not None and self._max_concurrent_control_messages > 0:
+            self._max_pending_control_messages = self._max_concurrent_control_messages
+        else:
+            self._max_pending_control_messages = None
+        limited = max_concurrent_messages is not None and max_concurrent_messages > 0
+        if max_pending_stream_frames is not None:
+            self._max_pending_stream_frames: Optional[int] = max_pending_stream_frames
+        else:
+            self._max_pending_stream_frames = CONST_WS_MAX_PENDING_STREAM_FRAMES if limited else None
+        if max_pending_stream_bytes is not None:
+            self._max_pending_stream_bytes: Optional[int] = max_pending_stream_bytes
+        else:
+            self._max_pending_stream_bytes = CONST_WS_MAX_PENDING_STREAM_BYTES if limited else None
+        self._close_code: Optional[int] = None
+        self._close_reason: Optional[str] = None
+        self._msg_sem: Optional[asyncio.Semaphore] = None
+        self._ctrl_sem: Optional[asyncio.Semaphore] = None
+        self._large_frame_sem: Optional[asyncio.Semaphore] = None
 
     def get_connection_info(self) -> Optional[str]:
         """Return connection info for the "connected" callback (URI)."""
@@ -298,7 +457,10 @@ class TransportWebSocket(TransportBase):
         """
         if self._websocket:
             try:
-                await self._websocket.close()
+                if self._close_code is not None:
+                    await self._websocket.close(code=self._close_code, reason=self._close_reason or '')
+                else:
+                    await self._websocket.close()
             except Exception:
                 pass
             self._websocket = None
@@ -329,8 +491,15 @@ class TransportWebSocket(TransportBase):
                 cur = waiter if isinstance(waiter, asyncio.Task) else None
             return False
 
-        pending = [t for t in self._message_tasks if not t.done() and not awaits_me(t)]
-        if pending:
+        while True:
+            pending_dispatch = [t for t in self._dispatch_tasks if not t.done() and not awaits_me(t)]
+            pending_msgs = [t for t in self._message_tasks if not t.done() and not awaits_me(t)]
+            pending_rejects = (
+                [t for t in self._reject_tasks if not t.done() and not awaits_me(t)] if not self._aborted else []
+            )
+            pending = pending_dispatch + pending_msgs + pending_rejects
+            if not pending:
+                break
             await asyncio.gather(*pending, return_exceptions=True)
 
     async def _receive_data(self, data: Union[str, bytes]) -> None:
@@ -377,17 +546,27 @@ class TransportWebSocket(TransportBase):
                     # Parse JSON header
                     json_message = json.loads(json_header.decode('utf-8'))
 
-                    # A stream frame's data goes on as a view of the message, never a copy of it:
-                    # a write_stream event (its fields, DAP's way, are in ``body``) and the
-                    # acknowledged write of a stream (it names its ``streamSeq``). Any other
-                    # message's data is cut out of it, as before
+                    # A stream frame's data and zero-copy upload commands go on as a
+                    # view of the message, never a 2x copy of it (R09-C07-05-b2):
+                    # a write_stream event (its fields, DAP's way, are in ``body``),
+                    # an acknowledged stream write (``streamSeq``), and deploy/submit
+                    # commands whose handlers validate size on the memoryview before
+                    # touching the bytes. Any other message's data is sliced once and
+                    # the outer frame reference dropped immediately.
                     holder = 'body' if json_message.get('event') == STREAM_EVENT else 'arguments'
                     if holder not in json_message:
                         json_message[holder] = {}
-                    if holder == 'body' or 'streamSeq' in json_message[holder]:
+                    if (
+                        holder == 'body'
+                        or 'streamSeq' in json_message[holder]
+                        or json_message.get('command') in _ZERO_COPY_BINARY_COMMANDS
+                    ):
                         binary_data = memoryview(data)[newline_pos + 1 :]
                     else:
                         binary_data = data[newline_pos + 1 :]
+                    # Release the outer raw frame reference before awaiting the handler
+                    # (note: memoryview keeps the underlying buffer alive without copying).
+                    data = None
 
                     # Add binary data to the message's arguments (a stream event's body)
                     json_message[holder]['data'] = binary_data
@@ -487,6 +666,112 @@ class TransportWebSocket(TransportBase):
             # A socket closing meanwhile: logged like any failure of a message task, never raised out of it
             self._debug_message(f'Error answering a WebSocket message nested too deeply: {e}')
 
+    async def _acquire_sem_or_abort(self, sem: asyncio.Semaphore, abort_event: asyncio.Event) -> bool:
+        """Acquire ``sem`` unless ``abort_event`` fires first; never leaks a permit."""
+        if abort_event.is_set():
+            return False
+        if not sem.locked():
+            await sem.acquire()
+            return True
+        acq = asyncio.create_task(sem.acquire())
+        ab = asyncio.create_task(abort_event.wait())
+        try:
+            done, pending = await asyncio.wait((acq, ab), return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            if ab in done and abort_event.is_set():
+                if acq.done() and not acq.cancelled() and acq.exception() is None:
+                    sem.release()
+                return False
+            return True
+        except BaseException:
+            if not acq.done():
+                acq.cancel()
+            elif not acq.cancelled() and acq.exception() is None:
+                sem.release()
+            if not ab.done():
+                ab.cancel()
+            raise
+
+    def _spawn_message_task(
+        self,
+        data: Union[str, bytes],
+        work_sem: Optional[asyncio.Semaphore],
+        large_sem: Optional[asyncio.Semaphore],
+    ) -> None:
+        """Spawn a message handler task and release its acquired concurrency permits on completion."""
+        task = asyncio.create_task(self._receive_data(data))
+        self._message_tasks.add(task)
+
+        def _on_done(
+            t: asyncio.Task,
+            _work_s: Optional[asyncio.Semaphore] = work_sem,
+            _large_s: Optional[asyncio.Semaphore] = large_sem,
+        ) -> None:
+            self._on_message_task_done(t)
+            if _large_s is not None:
+                _large_s.release()
+            if _work_s is not None:
+                _work_s.release()
+
+        task.add_done_callback(_on_done)
+
+    def _reject_overloaded_frame(self, data: Union[str, bytes], lane: str) -> None:
+        """
+        Handle an overflowing incoming frame without pinning its payload in memory.
+
+        Extracts only top-level DAP request metadata (``type``, ``seq``, ``command``),
+        immediately discards the frame payload, and schedules a bounded failed DAP
+        response when the frame is a request with a numeric ``seq``. If rejection
+        sends themselves pile up past ``_MAX_OVERLOAD_REJECT_TASKS``, aborts the
+        wedged connection.
+        """
+        text: Optional[str] = None
+        if isinstance(data, bytes):
+            nl = data.find(b'\n')
+            header_bytes = data[:nl] if nl != -1 else data
+            try:
+                text = header_bytes.decode('utf-8')
+            except UnicodeDecodeError:
+                text = None
+        elif isinstance(data, str):
+            text = data
+
+        header = _top_level_fields(text, ('type', 'seq', 'command')) if text is not None else {}
+        seq = header.get('seq')
+        command = header.get('command')
+        self._debug_message(f'Rejected overloaded WebSocket {lane} frame (seq={seq}, command={command!r})')
+
+        if header.get('type') != 'request' or isinstance(seq, bool) or not isinstance(seq, int):
+            return
+
+        if len(self._reject_tasks) >= _MAX_OVERLOAD_REJECT_TASKS:
+            self._debug_message('Too many pending overload error responses; aborting WebSocket connection')
+            self.abort()
+            return
+
+        response = {
+            'type': 'response',
+            'seq': 0,
+            'request_seq': seq,
+            'command': command if isinstance(command, str) else '',
+            'success': False,
+            'message': _OVERLOADED_MESSAGE,
+        }
+
+        async def _send_overload_response() -> None:
+            try:
+                if self.is_connected():
+                    await self.send(response)
+            except Exception as e:
+                self._debug_message(f'Error sending overload response for request {seq}: {e}')
+
+        reject_task = asyncio.create_task(_send_overload_response())
+        self._reject_tasks.add(reject_task)
+        reject_task.add_done_callback(self._reject_tasks.discard)
+
     async def _receive_loop(self) -> None:
         """
         Message receiving loop. Purely reads and dispatches — no cleanup.
@@ -495,66 +780,337 @@ class TransportWebSocket(TransportBase):
         While _draining is True, incoming packets are consumed but discarded
         so recv() does not block disconnect() from closing the socket.
 
+        When concurrency limits are enabled, socket reading is decoupled from
+        semaphore capacity waits via bounded work and control dispatch lanes so
+        a waiting normal or large frame can never block reading a subsequent
+        priority control frame (``cancel`` / ``terminate``).
+
         Exceptions propagate to the caller (accept or _run_receive_task)
         which owns cleanup; on the way out it reports ``on_closing``.
         """
-        message = None
-        data = None
-        task = None
+        is_server = self._is_fastapi_websocket()
+        abort_event = self._abort_event
+        if abort_event is None:
+            abort_event = asyncio.Event()
+            self._abort_event = abort_event
+        if self._aborted:
+            abort_event.set()
+
+        stop_event = self._dispatch_stop_event
+        if stop_event is None:
+            stop_event = asyncio.Event()
+            self._dispatch_stop_event = stop_event
+        if self._aborted or self._draining:
+            stop_event.set()
+
+        eof_event = asyncio.Event()
+
+        msg_sem: Optional[asyncio.Semaphore] = None
+        ctrl_sem: Optional[asyncio.Semaphore] = None
+        large_sem: Optional[asyncio.Semaphore] = None
+        if self._max_concurrent_messages is not None and self._max_concurrent_messages > 0:
+            if self._msg_sem is None:
+                self._msg_sem = asyncio.Semaphore(self._max_concurrent_messages)
+            msg_sem = self._msg_sem
+        if self._max_concurrent_control_messages is not None and self._max_concurrent_control_messages > 0:
+            if self._ctrl_sem is None:
+                self._ctrl_sem = asyncio.Semaphore(self._max_concurrent_control_messages)
+            ctrl_sem = self._ctrl_sem
+        if self._max_concurrent_large_frames is not None and self._max_concurrent_large_frames > 0:
+            if self._large_frame_sem is None:
+                self._large_frame_sem = asyncio.Semaphore(self._max_concurrent_large_frames)
+            large_sem = self._large_frame_sem
+
+        work_queue: deque = deque()
+        work_wake = asyncio.Event()
+        work_waiting = False
+        pending_large = 0
+        pending_stream_frames = 0
+        pending_stream_bytes = 0
+
+        ctrl_queue: deque = deque()
+        ctrl_wake = asyncio.Event()
+        ctrl_waiting = False
+
+        async def _wait_lane_wakeup(wake: asyncio.Event) -> None:
+            w_task = asyncio.create_task(wake.wait())
+            s_task = asyncio.create_task(stop_event.wait())
+            e_task = asyncio.create_task(eof_event.wait())
+            try:
+                await asyncio.wait((w_task, s_task, e_task), return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for t in (w_task, s_task, e_task):
+                    if not t.done():
+                        t.cancel()
+                await asyncio.gather(w_task, s_task, e_task, return_exceptions=True)
+
+        async def _work_dispatcher() -> None:
+            nonlocal work_waiting, pending_large, pending_stream_frames, pending_stream_bytes
+            try:
+                while not stop_event.is_set() and not abort_event.is_set():
+                    if not work_queue:
+                        if eof_event.is_set():
+                            return
+                        work_wake.clear()
+                        if work_queue or eof_event.is_set() or stop_event.is_set() or abort_event.is_set():
+                            continue
+                        await _wait_lane_wakeup(work_wake)
+                        continue
+
+                    item_data, item_large, item_stream = work_queue.popleft()
+                    if item_stream:
+                        pending_stream_frames -= 1
+                        pending_stream_bytes -= item_stream
+                    work_waiting = True
+                    held_large = False
+                    held_work = False
+                    try:
+                        if item_large and large_sem is not None:
+                            if not await self._acquire_sem_or_abort(large_sem, stop_event):
+                                return
+                            held_large = True
+                        if msg_sem is not None:
+                            if not await self._acquire_sem_or_abort(msg_sem, stop_event):
+                                return
+                            held_work = True
+                        if stop_event.is_set() or abort_event.is_set() or self._draining:
+                            return
+                        if item_large:
+                            pending_large -= 1
+                            item_large = False
+                        self._spawn_message_task(
+                            item_data,
+                            msg_sem if held_work else None,
+                            large_sem if held_large else None,
+                        )
+                        item_data = None
+                        held_work = False
+                        held_large = False
+                    finally:
+                        work_waiting = False
+                        item_data = None
+                        if item_large:
+                            pending_large -= 1
+                        if held_large and large_sem is not None:
+                            large_sem.release()
+                        if held_work and msg_sem is not None:
+                            msg_sem.release()
+            finally:
+                while work_queue:
+                    _d, was_large, was_stream = work_queue.popleft()
+                    if was_large:
+                        pending_large -= 1
+                    if was_stream:
+                        pending_stream_frames -= 1
+                        pending_stream_bytes -= was_stream
+
+        async def _ctrl_dispatcher() -> None:
+            nonlocal ctrl_waiting
+            try:
+                while not stop_event.is_set() and not abort_event.is_set():
+                    if not ctrl_queue:
+                        if eof_event.is_set():
+                            return
+                        ctrl_wake.clear()
+                        if ctrl_queue or eof_event.is_set() or stop_event.is_set() or abort_event.is_set():
+                            continue
+                        await _wait_lane_wakeup(ctrl_wake)
+                        continue
+
+                    item_data = ctrl_queue.popleft()
+                    ctrl_waiting = True
+                    held_ctrl = False
+                    try:
+                        if ctrl_sem is not None:
+                            if not await self._acquire_sem_or_abort(ctrl_sem, stop_event):
+                                return
+                            held_ctrl = True
+                        if stop_event.is_set() or abort_event.is_set() or self._draining:
+                            return
+                        self._spawn_message_task(item_data, ctrl_sem if held_ctrl else None, None)
+                        item_data = None
+                        held_ctrl = False
+                    finally:
+                        ctrl_waiting = False
+                        item_data = None
+                        if held_ctrl and ctrl_sem is not None:
+                            ctrl_sem.release()
+            finally:
+                ctrl_queue.clear()
+
+        work_dispatcher_task: Optional[asyncio.Task] = None
+        ctrl_dispatcher_task: Optional[asyncio.Task] = None
+
+        def _ensure_work_dispatcher() -> None:
+            nonlocal work_dispatcher_task
+            if work_dispatcher_task is None or work_dispatcher_task.done():
+                work_dispatcher_task = asyncio.create_task(_work_dispatcher())
+                self._dispatch_tasks.add(work_dispatcher_task)
+                work_dispatcher_task.add_done_callback(self._dispatch_tasks.discard)
+
+        def _ensure_ctrl_dispatcher() -> None:
+            nonlocal ctrl_dispatcher_task
+            if ctrl_dispatcher_task is None or ctrl_dispatcher_task.done():
+                ctrl_dispatcher_task = asyncio.create_task(_ctrl_dispatcher())
+                self._dispatch_tasks.add(ctrl_dispatcher_task)
+                ctrl_dispatcher_task.add_done_callback(self._dispatch_tasks.discard)
+
         try:
-            while self._connected:
-                # Release references to the previous frame before suspending on the next read
-                message = None
+            while self._connected and not abort_event.is_set():
                 data = None
-                task = None
-                if self._is_fastapi_websocket():
-                    # FastAPI WebSocket receiving
-                    message = await self._websocket.receive()
+                message = None
+                try:
+                    if is_server:
+                        # FastAPI WebSocket receiving
+                        message = await self._websocket.receive()
+                        if abort_event.is_set():
+                            break
 
-                    if message['type'] == 'websocket.disconnect':
-                        if fastapi and WebSocketDisconnect:
-                            raise WebSocketDisconnect('Connection closed')
-                        else:
-                            raise ConnectionError('Connection closed')
+                        if message['type'] == 'websocket.disconnect':
+                            if fastapi and WebSocketDisconnect:
+                                raise WebSocketDisconnect('Connection closed')
+                            else:
+                                raise ConnectionError('Connection closed')
 
-                    elif message['type'] == 'websocket.ping':
-                        await self._websocket.pong(message.get('bytes', b''))
-                        self._debug_message('Responded to client ping')
-                        continue
+                        elif message['type'] == 'websocket.ping':
+                            await self._websocket.pong(message.get('bytes', b''))
+                            self._debug_message('Responded to client ping')
+                            continue
 
-                    elif message['type'] == 'websocket.pong':
-                        self._debug_message('Received pong from client')
-                        continue
+                        elif message['type'] == 'websocket.pong':
+                            self._debug_message('Received pong from client')
+                            continue
 
-                    elif message['type'] == 'websocket.receive':
-                        if 'text' in message:
-                            data = message['text']
-                        elif 'bytes' in message:
-                            data = message['bytes']
+                        elif message['type'] == 'websocket.receive':
+                            if 'text' in message:
+                                data = message['text']
+                            elif 'bytes' in message:
+                                data = message['bytes']
+                            else:
+                                continue
                         else:
                             continue
+                        # Drop the ASGI envelope dict so it does not pin large byte payloads
+                        message = None
                     else:
+                        # websockets library receiving
+                        data = await self._websocket.recv()
+
+                    # While draining, discard incoming packets — don't create new tasks
+                    if self._draining or abort_event.is_set():
                         continue
+
+                    # Fast path when no concurrency limits are configured
+                    if msg_sem is None and large_sem is None and ctrl_sem is None:
+                        self._spawn_message_task(data, None, None)
+                        data = None
+                        continue
+
+                    is_control = ctrl_sem is not None and _is_priority_control_frame(data)
+                    if is_control:
+                        if not ctrl_queue and not ctrl_waiting and not ctrl_sem.locked():
+                            await ctrl_sem.acquire()
+                            self._spawn_message_task(data, ctrl_sem, None)
+                            data = None
+                            continue
+                        pending_ctrl_count = len(ctrl_queue) + (1 if ctrl_waiting else 0)
+                        if (
+                            self._max_pending_control_messages is not None
+                            and pending_ctrl_count >= self._max_pending_control_messages
+                        ):
+                            self._reject_overloaded_frame(data, 'control')
+                            data = None
+                            continue
+                        ctrl_queue.append(data)
+                        data = None
+                        _ensure_ctrl_dispatcher()
+                        ctrl_wake.set()
+                        continue
+
+                    is_large = (
+                        large_sem is not None
+                        and isinstance(data, (bytes, bytearray, str))
+                        and len(data) >= CONST_WS_LARGE_FRAME_BYTES
+                    )
+                    can_dispatch_now = (
+                        not work_queue
+                        and not work_waiting
+                        and (msg_sem is None or not msg_sem.locked())
+                        and (not is_large or large_sem is None or not large_sem.locked())
+                    )
+                    if can_dispatch_now:
+                        held_w: Optional[asyncio.Semaphore] = None
+                        held_l: Optional[asyncio.Semaphore] = None
+                        try:
+                            if is_large and large_sem is not None:
+                                await large_sem.acquire()
+                                held_l = large_sem
+                            if msg_sem is not None:
+                                await msg_sem.acquire()
+                                held_w = msg_sem
+                            self._spawn_message_task(data, held_w, held_l)
+                            data = None
+                            held_w = None
+                            held_l = None
+                        finally:
+                            if held_l is not None:
+                                held_l.release()
+                            if held_w is not None:
+                                held_w.release()
+                        continue
+
+                    pending_work_count = len(work_queue) + (1 if work_waiting else 0)
+                    work_full = (
+                        self._max_pending_messages is not None and pending_work_count >= self._max_pending_messages
+                    )
+                    large_full = (
+                        is_large
+                        and self._max_pending_large_frames is not None
+                        and pending_large >= self._max_pending_large_frames
+                    )
+                    is_stream = _is_stream_write_frame(data)
+                    if (work_full or large_full) and not is_stream:
+                        self._reject_overloaded_frame(data, 'large' if large_full else 'work')
+                        data = None
+                        continue
+
+                    # Stream frames are not refused by the caps above; they have a bound of their own
+                    # The budget counts bytes, and a text frame's len() counts characters (up to 4 bytes each)
+                    stream_bytes = 0
+                    if is_stream:
+                        stream_bytes = max(1, len(data.encode('utf-8') if isinstance(data, str) else data))
+                    if is_stream and (
+                        (
+                            self._max_pending_stream_frames is not None
+                            and pending_stream_frames >= self._max_pending_stream_frames
+                        )
+                        or (
+                            self._max_pending_stream_bytes is not None
+                            and pending_stream_bytes + stream_bytes > self._max_pending_stream_bytes
+                        )
+                    ):
+                        data = None
+                        self._abort_stream_overload(pending_stream_frames, pending_stream_bytes)
+                        break
+
+                    work_queue.append((data, is_large, stream_bytes))
+                    if is_large:
+                        pending_large += 1
+                    if is_stream:
+                        pending_stream_frames += 1
+                        pending_stream_bytes += stream_bytes
+                    data = None
+                    _ensure_work_dispatcher()
+                    work_wake.set()
+                finally:
+                    data = None
                     message = None
-
-                else:
-                    # websockets library receiving
-                    data = await self._websocket.recv()
-
-                # While draining, discard incoming packets — don't create new tasks
-                if self._draining:
-                    continue
-
-                # Dispatch each message in its own task for concurrent processing
-                task = asyncio.create_task(self._receive_data(data))
-                data = None
-                self._message_tasks.add(task)
-                task.add_done_callback(self._on_message_task_done)
-                task = None
         finally:
-            message = None
-            data = None
-            task = None
+            eof_event.set()
+            if self._aborted or self._draining:
+                stop_event.set()
+            work_wake.set()
+            ctrl_wake.set()
             # Before the caller drains in-flight handlers, which can take as long as they run
             await self._transport_closing()
 
@@ -593,8 +1149,12 @@ class TransportWebSocket(TransportBase):
         finally:
             self._connected = False
             self._draining = False
-            await self._drain_message_tasks()
-            await self._close_websocket()
+            if self._aborted:
+                await self._close_websocket()
+                await self._drain_message_tasks()
+            else:
+                await self._drain_message_tasks()
+                await self._close_websocket()
             await self._transport_disconnected(reason, has_error)
 
     async def connect(self, timeout: Optional[float] = None) -> None:
@@ -642,6 +1202,9 @@ class TransportWebSocket(TransportBase):
 
             self._connected = True
             self._draining = False
+            self._aborted = False
+            self._abort_event = None
+            self._dispatch_stop_event = None
             self._debug_message(f'Successfully connected to {self._uri}')
 
             # Start background receive task — _run_receive_task owns its cleanup
@@ -698,6 +1261,11 @@ class TransportWebSocket(TransportBase):
             self._websocket = websocket
             self._connected = True
             self._draining = False
+            self._aborted = False
+            self._abort_event = None
+            self._dispatch_stop_event = None
+            self._close_code = None
+            self._close_reason = None
 
             client_info = (
                 f'ws://{websocket.client.host}:{websocket.client.port}' if websocket.client else 'ws://unknown'
@@ -706,6 +1274,9 @@ class TransportWebSocket(TransportBase):
 
             # Block in receive loop — propagates exceptions for us to handle below
             await self._receive_loop()
+            if self._close_reason:
+                reason = self._close_reason
+                has_error = True
 
         except Exception as e:
             if fastapi and WebSocketDisconnect and isinstance(e, WebSocketDisconnect):
@@ -721,12 +1292,16 @@ class TransportWebSocket(TransportBase):
         finally:
             # _receive_loop has exited — socket is already closed (disconnect()
             # closed it) or needs closing now (peer disconnect / error).
-            # Await any in-flight message tasks so they can finish sending
-            # responses before we tear down and notify disconnection.
+            # If aborted on a wedged socket, close first so any handler blocked
+            # on send() unblocks before draining message tasks.
             self._connected = False
             self._draining = False
-            await self._drain_message_tasks()
-            await self._close_websocket()
+            if self._aborted:
+                await self._close_websocket()
+                await self._drain_message_tasks()
+            else:
+                await self._drain_message_tasks()
+                await self._close_websocket()
             await self._transport_disconnected(reason, has_error)
 
     async def _do_disconnect(self) -> None:
@@ -769,6 +1344,51 @@ class TransportWebSocket(TransportBase):
 
         self._debug_message('WebSocket disconnected successfully')
 
+    def _abort_stream_overload(self, frames: int, size: int) -> None:
+        """
+        Close a connection whose queued stream frames are over their per-connection bound.
+
+        An SDK client that keeps its ack window never gets here, so the client is
+        told why (close code 1008 with ``_STREAM_OVERLOAD_REASON``) and the
+        connection is torn down without waiting for its handlers.
+        """
+        self._debug_message(
+            f'{_STREAM_OVERLOAD_REASON} ({frames} frames, {size} bytes queued); closing WebSocket connection'
+        )
+        self._close_code = _STREAM_OVERLOAD_CLOSE_CODE
+        self._close_reason = _STREAM_OVERLOAD_REASON
+        self.abort()
+
+    def abort(self) -> None:
+        """
+        Immediately tear down a wedged socket without awaiting in-flight message tasks.
+
+        Used when a timed-out send is cancelled mid-write: waiting on
+        ``_drain_message_tasks()`` could deadlock if another handler on the
+        same socket is also blocked in ``send()``, and leaving the socket open
+        with ``_connected = False`` would orphan ``_receive_loop`` as a zombie.
+        """
+        self._connected = False
+        self._draining = True
+        self._aborted = True
+        if self._abort_event is not None:
+            self._abort_event.set()
+        if self._dispatch_stop_event is not None:
+            self._dispatch_stop_event.set()
+        if self._receive_task and not self._receive_task.done():
+            self._receive_task.cancel()
+        existing = getattr(self, '_abort_task', None)
+        if self._websocket is not None and (existing is None or existing.done()):
+            try:
+                loop = asyncio.get_running_loop()
+                task = loop.create_task(self._close_websocket())
+                self._abort_task = task
+                task.add_done_callback(
+                    lambda t: setattr(self, '_abort_task', None) if getattr(self, '_abort_task', None) is t else None
+                )
+            except RuntimeError:
+                pass
+
     def disconnect(self) -> asyncio.Task:
         """
         Initiate a graceful disconnect and return the Task.
@@ -790,6 +1410,8 @@ class TransportWebSocket(TransportBase):
         # Set draining synchronously before any event-loop switch so the
         # receive loop stops creating new tasks immediately.
         self._draining = True
+        if self._dispatch_stop_event is not None:
+            self._dispatch_stop_event.set()
         if self._drain_task is None or self._drain_task.done():
             self._drain_task = asyncio.create_task(self._do_disconnect())
         return self._drain_task

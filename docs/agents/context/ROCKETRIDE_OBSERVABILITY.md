@@ -610,8 +610,9 @@ refuses, or has not taken when the run ends, is said in the server log
 instead, with the same fields.
 
 Like every recorded event, the body also carries `eventTime` (epoch seconds,
-float) and `logSeq` (the per-stream, strictly monotonic continuum sequence,
-see §8): order by `logSeq`, position by `eventTime`.
+float) and `logSeq` (the per-stream continuum sequence, strictly monotonic across
+runs, seals, and restarts unless wiped with `delete(all=True)`, see §8): order by
+`logSeq`, position by `eventTime`.
 
 ---
 
@@ -749,29 +750,21 @@ dvr.closeEventStream();
 
 Run boundaries appear in the recorded stream as `apaevt_log_lifecycle`
 events (§5.8). Every recorded event body carries `eventTime` plus `logSeq`,
-the per-stream continuum sequence: strictly monotonic across runs and engine
-restarts, so it is the global ordering key the live socket lacks — use it to
-de-duplicate a backfill against events you already captured live.
+the per-stream continuum sequence: strictly monotonic across runs, seals, and
+engine restarts (it may restart from `1` only after the stream is wiped
+with `delete(all=True)`), so it is the global ordering key the live socket lacks —
+use it to de-duplicate a backfill against events you already captured live.
 
-### 8.3 Saved log documents (client-side convenience)
+### 8.3 Saved log documents (retired)
 
-Separate from the server-recorded continuum, the client also has simple
-wrappers for storing log documents **you assemble yourself** in your account
-store:
-
-```ts
-await client.saveLog({ projectId, source, contents }); // → filename; contents.body.startTime required
-await client.listLogs({ projectId, source? });         // → [{ name, modified? }], oldest first
-await client.getLog({ projectId, name });              // → the saved payload
-await client.deleteLog({ projectId, name });
-```
-
-(Python: `save_log(project_id, source, contents)`,
-`list_logs(project_id, source=None)`, `get_log(project_id, name)`,
-`delete_log(project_id, name)`.)
-
-Use these to persist a digest your service produced; reading the server's own
-recording is §8.1.
+The legacy wrappers `saveLog`, `listLogs`, `getLog`, `deleteLog` (Python:
+`save_log`, `list_logs`, `get_log`, `delete_log`) wrote and read under
+`.logs/<projectId>/` via `rrext_store`. On RocketRide 4.0+, `.logs/` is a
+system-owned tree (`SYSTEM_TREES`), so `rrext_store` rejects every non-`sys.admin`
+call with `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`,
+§8.1) to read, replay, and delete server-recorded run logs, or store custom JSON
+digests under a regular account-store path (`fsWriteJson` / `fs_write_json`)
+outside `.logs/`.
 
 **Retention caveat:** the run log is a window (size + age retention: 30 days for every run), not an
 archive: the chapters response carries the horizon, `read` flags
@@ -844,3 +837,13 @@ your backfill and crash-recovery source.
   long runs.
 - Monitor subscriptions are per-connection, not durable server-side. Reconnect
   → resubscribe.
+- A monitor or opener connection that fails to consume pushed events within 5 s
+  is closed by the server so a backlogged subscriber cannot stall other
+  clients; reconnect and resubscribe (the SDKs replay active monitors on
+  reconnect automatically). A slow connection can also lose events:
+  once 256 events wait for it, a non-critical event (telemetry such as `FLOW`
+  or `OUTPUT`) is dropped, the new one or the oldest waiting one to make room
+  for a critical one (a `TASK` lifecycle event, a workspace change, or any event
+  sent to the connection that opened the run);
+  the connection is closed only when all 256 are critical. Read the run log to
+  fill gaps when every event matters.

@@ -176,7 +176,7 @@ All run through the execute tool named. `search` gives the full schema of each.
 | `get_task_status` | read | `token` | The run's state, counts, errors and warnings. |
 | `monitor` | read | `token, timeout?` | Waits up to `timeout` seconds (default 30, at most 45). `{token, done, reason, state, status}`. `reason` is `ended`, `finished`, `idle`, `gone` or `timeout`. |
 | `get_tasks` | read | none | Your running tasks, each with `token`, `address` and state. The pipeline is left out, because its settings can hold secrets. |
-| `log.chapters` | read | `project_id, source, team_id?` | A source's log chapters, one per run, with each run's `beginSeq`. |
+| `log.chapters` | read | `project_id, source, team_id?` | A source's log chapters, one per run, with each run's `beginSeq`. Runs are kept 30 days (an age limit; byte or segment-count budgets may evict sooner). Eviction runs when a stream seals a segment, so an idle stream keeps its segments until its next run, `log.delete`, or a bucket lifecycle policy. |
 | `log.read` | read | `project_id, source, cursor?, max_events?` | One page of run events. `nextSeq` is the next `cursor`. |
 | `log_traces` | read | `project_id, source, team_id?, n?, chapter_begin_seq?` | `{traces, open}`: one summary per object, each with `beginSeq`. `n` is at most 50. |
 | `log_trace` | read | `project_id, source, begin_seq, team_id?` | `{summary, events}`: one object's path through every node. |

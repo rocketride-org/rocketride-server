@@ -46,7 +46,7 @@ from ai.account.audience import compose_owner, deploy_scope_of, parse_audience, 
 from ai.account.models import resolve_org_permissions, resolve_task_permissions, run_view
 from ai.account.roots import KIND_ORG, KIND_TEAM, KIND_USER
 from ai.common.dap import DAPConn, TransportBase
-from ai.modules.task.run_log import RunLogReader
+from ai.modules.task.run_log import WRITERS, RunLogReader, writer_key
 from ai.modules.task.run_log_view import VIEW_FULL, VIEW_OWN_LINES, reader_view, reader_view_segment, visible_line
 
 from ..address import in_endpoint_scope
@@ -664,10 +664,21 @@ class LogCommands(DAPConn):
         before_time, delete_all = self._delete_arguments(args)
         self._verify_log_access(args, 'task.control')
 
+        reader = self._reader_for(args)
         try:
-            body = await self._reader_for(args).delete(before_time=before_time, delete_all=delete_all)
+            body = await reader.delete(before_time=before_time, delete_all=delete_all)
         except FileNotFoundError:
             body = {'deletedSegments': 0}
+        if delete_all:
+            scope_id = getattr(reader, '_scope_id', None)
+            stream = getattr(reader, '_stream', None)
+            if isinstance(scope_id, str) and isinstance(stream, str):
+                stream_key = writer_key(scope_id, stream)
+                live = WRITERS.get(stream_key)
+                if live is None or not live.is_live:
+                    watermarks = getattr(self._server, '_continuum_seq_watermarks', None)
+                    if isinstance(watermarks, dict):
+                        watermarks.pop(stream_key, None)
         return self.build_response(request, body=body)
 
     @staticmethod

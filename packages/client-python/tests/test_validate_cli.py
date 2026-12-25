@@ -106,9 +106,15 @@ class FakeClient:
         """Simulate disconnecting."""
         self.connected = False
 
-    async def validate(self, pipeline: Dict[str, Any], *, source: Optional[str] = None) -> Dict[str, Any]:
+    async def validate(
+        self,
+        pipeline: Dict[str, Any],
+        *,
+        source: Optional[str] = None,
+        structure_only: bool = False,
+    ) -> Dict[str, Any]:
         """Record the call and return (or raise) the next queued result."""
-        self.validate_calls.append({'pipeline': pipeline, 'source': source})
+        self.validate_calls.append({'pipeline': pipeline, 'source': source, 'structure_only': structure_only})
         result = self.results.pop(0) if self.results else CLEAN_RESULT
         if isinstance(result, Exception):
             raise result
@@ -331,6 +337,34 @@ class TestValidateCli:
 
         assert exit_code == 0
         assert fake.validate_calls[0]['source'] is None
+        assert fake.validate_calls[0]['structure_only'] is False
+
+    async def test_structure_only_passthrough(self, monkeypatch, pipe_file):
+        fake = FakeClient(results=[CLEAN_RESULT])
+
+        exit_code = await run_cli(monkeypatch, fake, [pipe_file, '--structure-only'])
+
+        assert exit_code == 0
+        assert fake.validate_calls[0]['structure_only'] is True
+
+    async def test_sdk_validate_sends_structure_only_only_when_true(self):
+        from rocketride.mixins.services import ServicesMixin
+
+        calls = []
+
+        class StubClient(ServicesMixin):
+            async def call(self, command, **kwargs):
+                calls.append((command, kwargs))
+                return {'errors': [], 'warnings': []}
+
+        stub = StubClient()
+        await stub.validate(VALID_PIPELINE)
+        await stub.validate(VALID_PIPELINE, structure_only=True)
+
+        assert calls == [
+            ('rrext_validate', {'pipeline': VALID_PIPELINE}),
+            ('rrext_validate', {'pipeline': VALID_PIPELINE, 'structureOnly': True}),
+        ]
 
     async def test_connection_failure_exits_2(self, monkeypatch, capsys, pipe_file):
         fake = FakeClient(connect_error=ConnectionError('connection refused'))

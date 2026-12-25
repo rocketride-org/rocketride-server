@@ -39,6 +39,7 @@ import json
 import time
 import shutil
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 from rocketlib import extended_length_path
@@ -1180,9 +1181,11 @@ async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(isto
     monkeypatch.setattr(run_log, 'WRITERS', {})
     stuck = await open_writer(istore, spool_root)
 
+    answer = asyncio.Event()
+
     async def hangs(path, data):
-        """A store write that never answers (the REAL end_run reaches it)."""
-        await asyncio.Event().wait()
+        """A store write that does not answer within the bound (the REAL end_run reaches it)."""
+        await answer.wait()
 
     monkeypatch.setattr(stuck._store, 'put_bytes', hangs)
     started = time.monotonic()
@@ -1202,6 +1205,16 @@ async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(isto
     # is ephemeral), which here is the folder's content
     for name in os.listdir(spool_root):
         os.remove(os.path.join(spool_root, name))
+    # While the cut-off write has not answered, the stream stays fenced (a backend thread
+    # may still land it), so the next open is refused and deferred by its caller
+    assert run_log.has_inflight_storage_writes(stuck.key)
+    with pytest.raises(run_log.StreamStorageFencedError):
+        await open_writer(istore, spool_root)
+    answer.set()
+    for _ in range(200):
+        if not run_log.has_inflight_storage_writes(stuck.key):
+            break
+        await asyncio.sleep(0.01)
     reopened = await open_writer(istore, spool_root)
     assert reopened._control['chapters'][0]['outcome'] == 'interrupted'
     await reopened.end_run('ok', '')
@@ -1515,6 +1528,60 @@ async def test_failed_end_run_stays_readable_and_retries_after_store_recovery(is
 
 
 @pytest.mark.asyncio
+async def test_a_worker_that_wakes_while_end_run_awaits_the_store_waits_for_the_lock_and_keeps_the_flush(
+    istore, spool_root, monkeypatch
+):
+    """
+    The worker decides whether to stop under the lock only.
+
+    end_run marks the writer closed and then awaits its store writes while it holds the lock. A worker
+    that woke then and looked without the lock saw a closed writer with no pending flush and quit, so the
+    flush end_run then left pending had no worker and the run never reached the store.
+    """
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_WORKER_INTERVAL_SECONDS', 0.01)
+    real_write = istore.write_object
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    state = {'first': True, 'recovered': False}
+
+    async def blocked_then_refused(*args, **kwargs):
+        if state['recovered']:
+            return await real_write(*args, **kwargs)
+        if state['first']:
+            state['first'] = False
+            entered.set()
+            await release.wait()
+        raise StorageError('store read-only')
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('raced')))
+    # The open wrote its catalog already; from here the first store write blocks, then the store refuses
+    monkeypatch.setattr(istore, 'write_object', blocked_then_refused)
+
+    ending = asyncio.create_task(writer.end_run('ok', ''))
+    await asyncio.wait_for(entered.wait(), timeout=5.0)
+    # end_run holds the lock and has closed the writer; the worker wakes many times meanwhile
+    assert writer.is_live is False and writer.has_pending_flush is False
+    await asyncio.sleep(0.1)
+    worker = writer._worker
+    assert worker is not None and not worker.done(), 'the worker quit while end_run held the lock'
+
+    release.set()
+    assert await asyncio.wait_for(ending, timeout=5.0) is False
+    assert writer.has_pending_flush is True and writer._worker is worker and not worker.done()
+
+    # The store recovers: the worker that waited out end_run flushes the run and deregisters the writer
+    state['recovered'] = True
+    await asyncio.wait_for(worker, timeout=5.0)
+    assert run_log.WRITERS == {} and writer.has_pending_flush is False and writer._worker is None
+    control = stored_control(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(control['chapters']) == 1 and control['chapters'][0]['outcome'] == 'ok'
+    assert [(s['id'], s['state']) for s in control['segments']] == [(0, 'uploaded')]
+
+
+@pytest.mark.asyncio
 async def test_reopen_while_previous_run_pending_flush_preserves_segment_and_seqs(istore, spool_root, monkeypatch):
     """Opening a second run before a pending-flush predecessor drains adopts its catalog and avoids logSeq reuse."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -1661,9 +1728,10 @@ async def test_one_deadline_bounds_the_whole_stop(istore, spool_root, monkeypatc
     """A deadline shared by the stop's seals: a later seal spends what is left of it, never a fresh bound."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
     stuck = await open_writer(istore, spool_root)
+    answer = asyncio.Event()
 
     async def hangs(path, data):
-        await asyncio.Event().wait()
+        await answer.wait()
 
     monkeypatch.setattr(stuck._store, 'put_bytes', hangs)
     loop = asyncio.get_running_loop()
@@ -1672,6 +1740,15 @@ async def test_one_deadline_bounds_the_whole_stop(istore, spool_root, monkeypatc
     assert await run_log.end_live_runs(deadline=deadline) == 0
     assert time.monotonic() - started < 2.0
 
+    # The cut-off write keeps the stream fenced until it answers; let it answer
+    # so the next run of the stream can open
+    answer.set()
+    for _ in range(200):
+        if not run_log.has_inflight_storage_writes(stuck.key):
+            break
+        await asyncio.sleep(0.01)
+    answer.clear()
+
     # A run started between the seals, stuck too: the second seal of the same
     # stop finds the deadline passed and spends only the floor, never a fresh bound
     late = await open_writer(istore, spool_root)
@@ -1679,6 +1756,7 @@ async def test_one_deadline_bounds_the_whole_stop(istore, spool_root, monkeypatc
     second = time.monotonic()
     assert await run_log.end_live_runs(deadline=deadline) == 0
     assert time.monotonic() - second < run_log._STOP_SEAL_FLOOR_SECONDS + 1.5
+    answer.set()
 
 
 @pytest.mark.asyncio
@@ -2717,6 +2795,362 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
     assert (status.get('completedCount'), status.get('failedCount'), status.get('state')) == (7, 2, 3)
     assert status.get('errors') == ['the one real error']
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_cancelled_filesystem_catalog_write_cannot_overwrite_successor_catalog(tmp_path, spool_root, monkeypatch):
+    """A cancelled FilesystemStore catalog write worker thread cannot overwrite a successor's newer catalog."""
+    import threading
+    from ai.account.store_providers.filesystem import filesystem as fs_module
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
+    fs_store = FilesystemStore(f'filesystem://{tmp_path / "store"}')
+
+    stamp1, floor1, _ = make_stamp()
+    writer1 = await open_writer(fs_store, spool_root, stamp1, floor1)
+    writer1.append(stamp1(output_event('predecessor-line')))
+
+    orig_replace_whole = fs_module._replace_whole
+    control_name = os.path.basename(control_store_path(PROJECT, SOURCE, KIND))
+    catalog_entered = threading.Event()
+    release_old_worker = threading.Event()
+    old_worker_exited = threading.Event()
+    blocked_once = {'done': False}
+
+    def gated_replace_whole(target, data, *args, **kwargs):
+        if target.name == control_name and not blocked_once['done']:
+            blocked_once['done'] = True
+            catalog_entered.set()
+            try:
+                release_old_worker.wait(timeout=5.0)
+                return orig_replace_whole(target, data, *args, **kwargs)
+            finally:
+                old_worker_exited.set()
+        return orig_replace_whole(target, data, *args, **kwargs)
+
+    monkeypatch.setattr(fs_module, '_replace_whole', gated_replace_whole)
+
+    # Time out writer1's end_run while its FilesystemStore catalog worker thread is still running
+    end_task = asyncio.create_task(writer1.end_run('cancelled', '', reason='restart'))
+    assert await asyncio.to_thread(catalog_entered.wait, 5.0)
+    end_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await end_task
+    assert writer1.is_live is False
+
+    # The successor's open is fenced while the old worker thread is still blocked
+    stamp2, floor2, _ = make_stamp(start=writer1.last_offered_seq + 1)
+    assert run_log.has_inflight_storage_writes(writer1.key)
+    with pytest.raises(run_log.StreamStorageFencedError):
+        await open_writer(fs_store, spool_root, stamp2, floor2)
+
+    # Release the old cancelled worker thread; the fence lets go once its write has landed
+    release_old_worker.set()
+    assert await asyncio.to_thread(old_worker_exited.wait, 5.0)
+    for _ in range(200):
+        if not run_log.has_inflight_storage_writes(writer1.key):
+            break
+        await asyncio.sleep(0.01)
+    assert not run_log.has_inflight_storage_writes(writer1.key)
+
+    # Successor opens and persists its own chapter 2 catalog after the old write
+    writer2 = await open_writer(fs_store, spool_root, stamp2, floor2)
+    writer2.append(stamp2(output_event('successor-line')))
+
+    # The catalog on disk must belong to writer2 (2 chapters), never clobbered by writer1
+    stored = json.loads(await fs_store.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(stored['chapters']) == 2
+    assert stored['chapters'][0]['outcome'] == 'cancelled'
+    assert stored['chapters'][0].get('reason') == 'restart'
+    assert stored['chapters'][1]['endTime'] is None
+    await writer2.end_run('ok')
+
+
+def thread_backed_store(root) -> 'tuple[FilesystemStore, SimpleNamespace]':
+    """
+    A FilesystemStore that writes the stream's catalog the way S3 and Azure do: the whole write inside asyncio.to_thread.
+
+    Once the returned gates' ``armed`` is set, the next catalog write blocks in its thread until ``release`` is set:
+    ``entered`` is set when that thread starts, ``exited`` when it returns. Every other write is the plain one.
+
+    Args:
+        root: The store's folder.
+
+    Returns:
+        The store and its gates (``armed``, ``entered``, ``release``, ``exited``).
+    """
+    import threading
+
+    control_name = os.path.basename(control_store_path(PROJECT, SOURCE, KIND))
+    gates = SimpleNamespace(
+        armed=False, done=False, entered=threading.Event(), release=threading.Event(), exited=threading.Event()
+    )
+
+    class ThreadBackedStore(FilesystemStore):
+        async def write_object(self, filename, data):
+            if os.path.basename(filename) == control_name and gates.armed and not gates.done:
+                gates.done = True
+                target = self._get_full_path(filename)
+
+                def put_object():
+                    gates.entered.set()
+                    try:
+                        gates.release.wait(timeout=5.0)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(data)
+                    finally:
+                        gates.exited.set()
+
+                await asyncio.to_thread(put_object)
+                return
+            await super().write_object(filename, data)
+
+    return ThreadBackedStore(f'filesystem://{root}'), gates
+
+
+@pytest.mark.asyncio
+async def test_cancelled_thread_backed_catalog_write_keeps_the_fence_until_the_thread_returns(
+    tmp_path, spool_root, monkeypatch
+):
+    """A store that writes in asyncio.to_thread (S3, Azure) keeps the stream fenced after its caller is cancelled.
+
+    A cancel does not stop the thread, so the fence must hold until the backend call returns: a successor
+    opened meanwhile is refused (and deferred by its caller), and the old catalog PUT cannot land over the
+    successor's catalog.
+    """
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
+    store, put = thread_backed_store(tmp_path / 'store')
+    entered, release, exited = put.entered, put.release, put.exited
+    stamp1, floor1, _ = make_stamp()
+    writer1 = await open_writer(store, spool_root, stamp1, floor1)
+    writer1.append(stamp1(output_event('predecessor-line')))
+    put.armed = True
+
+    # Cancel writer1's end_run while its catalog PUT is in the backend thread
+    end_task = asyncio.create_task(writer1.end_run('cancelled', '', reason='restart'))
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    end_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await end_task
+
+    # The fence holds while the thread is still writing, and a successor open is refused
+    await asyncio.sleep(0.05)
+    assert run_log.has_inflight_storage_writes(writer1.key)
+    stamp2, floor2, _ = make_stamp(start=writer1.last_offered_seq + 1)
+    with pytest.raises(run_log.StreamStorageFencedError):
+        await open_writer(store, spool_root, stamp2, floor2)
+    assert not exited.is_set()
+
+    # Released, the thread's write lands and only then does the fence let go
+    release.set()
+    assert await asyncio.to_thread(exited.wait, 5.0)
+    for _ in range(200):
+        if not run_log.has_inflight_storage_writes(writer1.key):
+            break
+        await asyncio.sleep(0.01)
+    assert not run_log.has_inflight_storage_writes(writer1.key)
+
+    # The successor now opens over the old catalog, and its own catalog is the one stored
+    writer2 = await open_writer(store, spool_root, stamp2, floor2)
+    writer2.append(stamp2(output_event('successor-line')))
+    stored = json.loads(await store.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(stored['chapters']) == 2
+    assert stored['chapters'][0]['outcome'] == 'cancelled'
+    assert stored['chapters'][1]['endTime'] is None
+    await writer2.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_a_delete_is_refused_while_a_cancelled_writers_thread_backed_catalog_write_is_in_flight(
+    tmp_path, spool_root, monkeypatch
+):
+    """A reader's delete is fenced like a successor's open: the old catalog PUT cannot land over what it removed.
+
+    On S3 and Azure the PUT runs in a backend thread that a cancel does not stop. A delete that went ahead while it
+    was in flight would be undone when it lands; it is refused instead, and once the write returns it goes through.
+    """
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
+    store, put = thread_backed_store(tmp_path / 'store')
+    entered, release, exited = put.entered, put.release, put.exited
+    stamp1, floor1, _ = make_stamp()
+    writer1 = await open_writer(store, spool_root, stamp1, floor1)
+    writer1.append(stamp1(output_event('predecessor-line')))
+    put.armed = True
+
+    # Cancel writer1's end_run while its catalog PUT is in the backend thread
+    end_task = asyncio.create_task(writer1.end_run('cancelled', '', reason='restart'))
+    assert await asyncio.to_thread(entered.wait, 5.0)
+    end_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await end_task
+    assert run_log.has_inflight_storage_writes(writer1.key)
+
+    # Both kinds of delete are refused while the write is in flight, and delete nothing
+    control_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    reader = run_log.RunLogReader(make_file_store(store), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    with pytest.raises(run_log.StreamStorageFencedError):
+        await reader.delete(delete_all=True)
+    with pytest.raises(run_log.StreamStorageFencedError):
+        await reader.delete(before_time=time.time() + 3600.0)
+    assert not exited.is_set()
+    assert await store.read_file(control_path)
+
+    # Released, the old write lands and the fence lets go
+    release.set()
+    assert await asyncio.to_thread(exited.wait, 5.0)
+    for _ in range(200):
+        if not run_log.has_inflight_storage_writes(writer1.key):
+            break
+        await asyncio.sleep(0.01)
+    assert not run_log.has_inflight_storage_writes(writer1.key)
+
+    # The retried delete goes through, and nothing the old write stored comes back after it
+    deleted = await reader.delete(delete_all=True)
+    assert deleted['deletedSegments'] >= 1
+    with pytest.raises(StorageNotFoundError):
+        await store.read_file(control_path)
+
+
+@pytest.mark.asyncio
+async def test_same_process_successor_recovers_non_durable_restart_close_and_spooled_tail(
+    istore, spool_root, monkeypatch
+):
+    """When restart end_run fails to persist its catalog, a same-process successor recovers the chapter and tail."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
+    stamp1, floor1, _ = make_stamp()
+    writer1 = await open_writer(istore, spool_root, stamp1, floor1)
+    writer1.append(stamp1(output_event('final-tail-before-restart')))
+
+    # Simulate transient storage outage during restart close
+    async def store_down(path, data):
+        raise StorageError('transient outage')
+
+    monkeypatch.setattr(writer1._store, 'put_bytes', store_down)
+    durable = await writer1.end_run('cancelled', '', reason='restart')
+    assert durable is False
+
+    # Storage recovers; same-process successor opens with spool intact and recovers both chapter outcome and tail
+    stamp2, floor2, _ = make_stamp(start=writer1.last_offered_seq + 1)
+    writer2 = await open_writer(istore, spool_root, stamp2, floor2)
+    writer2.append(stamp2(output_event('successor-line')))
+    assert await writer2.end_run('ok') is True
+
+    stored = json.loads(await istore.read_file(STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)))
+    assert len(stored['chapters']) == 2
+    assert (stored['chapters'][0]['outcome'], stored['chapters'][0].get('reason')) == ('cancelled', 'restart')
+    assert stored['chapters'][1]['outcome'] == 'ok'
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    result = await reader.read(from_seq=0, types=['output'])
+    outputs = [e['body']['output'] for e in result['events']]
+    assert 'final-tail-before-restart' in outputs
+    assert 'successor-line' in outputs
+
+
+@pytest.mark.asyncio
+async def test_partial_delete_updates_pending_unpersisted_control_without_resurrecting_deleted_history(
+    istore, spool_root, monkeypatch
+):
+    """delete(before_time=...) reconciles _UNPERSISTED_CONTROLS so adopting it preserves deletions and surviving tail."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    monkeypatch.setattr(run_log, '_UNPERSISTED_CONTROLS', {})
+
+    now = time.time()
+    t_old = now - 3600.0
+    cutoff = now - 1800.0
+    t_new = now - 60.0
+
+    # Run 1: old segment + chapter persisted durably around t_old
+    stamp1, floor1, _ = make_stamp()
+    writer1 = await open_writer(istore, spool_root, stamp1, floor1)
+    old_ev = stamp1(output_event('old-chapter-line'))
+    old_ev['body']['eventTime'] = t_old
+    writer1.append(old_ev)
+    assert await writer1.end_run('ok') is True
+    # Stamp explicit old timestamps on seg 0 and ch 0 in the stored catalog
+    ctrl_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    ctrl = json.loads(await istore.read_file(ctrl_path))
+    ctrl['segments'][0]['startTime'] = t_old
+    ctrl['segments'][0]['endTime'] = t_old + 10.0
+    ctrl['chapters'][0]['beginTime'] = t_old
+    ctrl['chapters'][0]['endTime'] = t_old + 10.0
+    ctrl['startTime'] = t_old
+    ctrl['endTime'] = t_old + 10.0
+    await istore.write_object(ctrl_path, json.dumps(ctrl, separators=(',', ':')).encode('utf-8'))
+    old_seg_id = int(ctrl['segments'][0]['id'])
+
+    # Run 2: newer segment + chapter around t_new; restart close fails to persist catalog -> _UNPERSISTED_CONTROLS
+    stamp2, floor2, _ = make_stamp(start=int(ctrl['lastSeq']) + 1)
+    writer2 = await open_writer(istore, spool_root, stamp2, floor2)
+    new_ev = stamp2(output_event('surviving-tail-line'))
+    new_ev['body']['eventTime'] = t_new
+    writer2.append(new_ev)
+
+    async def store_down(path, data):
+        raise StorageError('transient outage')
+
+    monkeypatch.setattr(writer2._store, 'put_bytes', store_down)
+    # Its worker already gone (a bounded stop cancels it): the writer is torn down at its end, not kept to retry
+    # its flush (has_pending_flush), so its catalog waits in _UNPERSISTED_CONTROLS for the next open
+    writer2._worker.cancel()
+    durable = await writer2.end_run('cancelled', '', reason='restart')
+    assert durable is False
+    assert writer2.key in run_log._UNPERSISTED_CONTROLS
+    pending_ctrl, pending_seg_id, _ = run_log._UNPERSISTED_CONTROLS[writer2.key]
+    pending_ctrl['segments'][-1]['startTime'] = t_new
+    pending_ctrl['segments'][-1]['endTime'] = t_new + 10.0
+    pending_ctrl['chapters'][-1]['beginTime'] = t_new
+    pending_ctrl['chapters'][-1]['endTime'] = t_new + 10.0
+
+    # Partial delete drops seg 0 / ch 0 (before cutoff) while preserving seg 1 / ch 1 (at t_new)
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    deleted = await reader.delete(before_time=cutoff)
+    assert deleted['deletedSegments'] == 1
+    assert writer2.key in run_log._UNPERSISTED_CONTROLS
+
+    # Successor opens: adopts reconciled pending control without resurrecting deleted seg 0, ch 0, or earlier horizon
+    stamp3, floor3, _ = make_stamp(start=writer2.last_offered_seq + 1)
+    writer3 = await open_writer(istore, spool_root, stamp3, floor3)
+    writer3.append(stamp3(output_event('post-delete-line')))
+    assert await writer3.end_run('ok') is True
+
+    stored = json.loads(await istore.read_file(ctrl_path))
+    seg_ids = [int(s['id']) for s in stored['segments']]
+    assert old_seg_id not in seg_ids
+    assert pending_seg_id in seg_ids
+    assert stored['horizonSeq'] >= int(pending_ctrl['segments'][0]['seq'])
+    assert len(stored['chapters']) == 2
+    assert (stored['chapters'][0]['outcome'], stored['chapters'][0].get('reason')) == ('cancelled', 'restart')
+    assert stored['chapters'][1]['outcome'] == 'ok'
+
+    result = await reader.read(from_seq=0, types=['output'])
+    outputs = [e['body']['output'] for e in result['events']]
+    assert 'old-chapter-line' not in outputs
+    assert 'surviving-tail-line' in outputs
+    assert 'post-delete-line' in outputs
+
+    # Also verify a partial delete past the pending tail drops the pending spool and clears _UNPERSISTED_CONTROLS
+    stamp4, floor4, _ = make_stamp(start=writer3.last_offered_seq + 1)
+    writer4 = await open_writer(istore, spool_root, stamp4, floor4)
+    tail_ev = stamp4(output_event('expired-pending-tail'))
+    tail_ev['body']['eventTime'] = now
+    writer4.append(tail_ev)
+    monkeypatch.setattr(writer4._store, 'put_bytes', store_down)
+    writer4._worker.cancel()
+    assert await writer4.end_run('cancelled', '', reason='restart') is False
+    assert writer4.key in run_log._UNPERSISTED_CONTROLS
+    pending_ctrl2, pending_seg_id2, _ = run_log._UNPERSISTED_CONTROLS[writer4.key]
+    pending_ctrl2['segments'][-1]['endTime'] = now + 10.0
+    pending_ctrl2['chapters'][-1]['endTime'] = now + 10.0
+
+    await reader.delete(before_time=now + 60.0)
+    assert writer4.key not in run_log._UNPERSISTED_CONTROLS
+    assert not os.path.exists(writer4._spool_path(pending_seg_id2))
 
 
 @pytest.mark.asyncio

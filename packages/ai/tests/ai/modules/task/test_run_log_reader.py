@@ -533,3 +533,376 @@ class TestLiveCoordination:
         body = await reader.read(from_seq=0)
         assert any(e['event'] == 'output' and 'live-' in e['body']['output'] for e in body['events'])
         await writer.end_run('ok')
+
+
+# =============================================================================
+# READ CACHE, INCREMENTAL ACTIVE READS, CONCURRENCY & CANCELLATION (R14-C07-05-b1)
+# =============================================================================
+
+
+class TestReadCacheAndConcurrency:
+    @pytest.mark.asyncio
+    async def test_paged_read_parses_segment_once_and_does_not_alias_cache(self, istore, spool_root, monkeypatch):
+        """R14-C07-05-b1: paging through a segment parses it once (O(M), not O(M^2/P)) and returns fresh dicts."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 4 * 1024 * 1024)
+        run_log._READ_CACHE.clear()
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        for i in range(600):
+            writer.append(stamp(output_event(f'ev-{i:04d}-' + 'a' * 80)))
+        await writer.end_run('ok')
+
+        parse_calls = 0
+        orig_parse = run_log._parse_segment_bytes
+
+        def counting_parse(*args, **kwargs):
+            nonlocal parse_calls
+            parse_calls += 1
+            return orig_parse(*args, **kwargs)
+
+        monkeypatch.setattr(run_log, '_parse_segment_bytes', counting_parse)
+
+        reader = run_log.RunLogReader(
+            make_file_store(istore),
+            OWNER,
+            PROJECT,
+            SOURCE,
+            KIND,
+            spool_root=spool_root,
+        )
+
+        # Page through at max_events=50 (13+ pages): segment must be parsed only once
+        collected = []
+        cursor = None
+        pages = 0
+        while True:
+            page = await reader.read(from_seq=0, cursor=cursor, max_events=50)
+            collected.extend(page['events'])
+            pages += 1
+            cursor = page.get('nextSeq')
+            if cursor is None:
+                break
+        assert pages >= 12
+        assert parse_calls == 1
+
+        # Mutating a returned dict must NOT corrupt subsequent cached reads
+        first_output = next(e for e in collected if e['event'] == 'output')
+        orig_text = first_output['body']['output']
+        first_output['body']['output'] = 'MUTATED'
+        fresh = await reader.read(from_seq=first_output['body']['logSeq'], to_seq=first_output['body']['logSeq'])
+        assert fresh['events'][0]['body']['output'] == orig_text
+        assert parse_calls == 1
+
+        # 0-hit filtered read uses present_types without re-parsing
+        miss = await reader.read(from_seq=0, types=['apaevt_nonexistent'])
+        assert miss['events'] == []
+        assert parse_calls == 1
+
+    @pytest.mark.asyncio
+    async def test_active_segment_incremental_parse_and_seal_transition(self, istore, spool_root, monkeypatch):
+        """R14-C07-05-b1: active unsealed segments parse incrementally as lines append and catch run-end on seal."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 4 * 1024 * 1024)
+        monkeypatch.setattr(run_log, 'CONST_LOG_STATUS_SAMPLE_SECONDS', 0)
+        run_log._READ_CACHE.clear()
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        for i in range(40):
+            writer.append(stamp(output_event(f'part1-{i:03d}')))
+        # Seed a full status update so the next incremental tail carries a delta status update
+        writer.append(
+            stamp(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_update',
+                    'body': {'state': 3, 'completedCount': 1, 'status': 'Running'},
+                }
+            )
+        )
+
+        reader = run_log.RunLogReader(
+            make_file_store(istore),
+            OWNER,
+            PROJECT,
+            SOURCE,
+            KIND,
+            spool_root=spool_root,
+        )
+
+        p1 = await reader.read(from_seq=0, types=['output'])
+        assert len(p1['events']) == 40
+
+        # Append more lines + a delta-encoded status update to the same unsealed active segment
+        tail_offsets = []
+        orig_parse = run_log._parse_segment_bytes
+
+        def spy_parse(*args, **kwargs):
+            tail_offsets.append(kwargs.get('byte_offset_base', 0))
+            return orig_parse(*args, **kwargs)
+
+        monkeypatch.setattr(run_log, '_parse_segment_bytes', spy_parse)
+
+        for i in range(25):
+            writer.append(stamp(output_event(f'part2-{i:03d}')))
+        writer.append(
+            stamp(
+                {
+                    'type': 'event',
+                    'event': 'apaevt_status_update',
+                    'body': {'state': 3, 'completedCount': 2, 'status': 'Running'},
+                }
+            )
+        )
+        p2 = await reader.read(from_seq=0, types=['output'])
+        assert len(p2['events']) == 65
+        assert tail_offsets and tail_offsets[-1] > 0, 'active segment growth must parse incrementally from prior offset'
+        statuses = (await reader.read(from_seq=0, types=['apaevt_status_update']))['events']
+        assert len(statuses) == 2
+        assert statuses[-1]['body']['completedCount'] == 2
+        assert statuses[-1]['body']['status'] == 'Running'
+
+        # Sealing via end_run appends run-end; subsequent read must observe it and promote cache entry to sealed
+        await writer.end_run('ok')
+        final = await reader.read(from_seq=0, types=['apaevt_log_lifecycle'])
+        actions = [e['body']['action'] for e in final['events']]
+        assert 'run-begin' in actions and 'run-end' in actions
+
+    @pytest.mark.asyncio
+    async def test_concurrent_cold_reads_coalesce_and_cancellation_leaks_nothing(self, istore, spool_root, monkeypatch):
+        """R14-C07-05-b1: concurrent cold reads coalesce to 1 parse; cancelling mid-executor leaks no lease/sem/lock."""
+        import asyncio
+        import threading
+
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 4 * 1024 * 1024)
+        run_log._READ_CACHE.clear()
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        for i in range(100):
+            writer.append(stamp(output_event(f'conc-{i:03d}')))
+        await writer.end_run('ok')
+
+        # Part 1: 10 concurrent cold reads coalesce to 1 parse
+        parse_count = 0
+        orig_parse = run_log._parse_segment_bytes
+
+        def counting_parse(*args, **kwargs):
+            nonlocal parse_count
+            parse_count += 1
+            return orig_parse(*args, **kwargs)
+
+        monkeypatch.setattr(run_log, '_parse_segment_bytes', counting_parse)
+        reader = run_log.RunLogReader(
+            make_file_store(istore),
+            OWNER,
+            PROJECT,
+            SOURCE,
+            KIND,
+            spool_root=spool_root,
+        )
+        results = await asyncio.gather(*(reader.read(from_seq=0, types=['output']) for _ in range(10)))
+        assert parse_count == 1
+        assert all(len(r['events']) == 100 for r in results)
+
+        # Part 2: Cancel a task mid-run_in_executor WHILE LEASES.acquire IS HELD on a live spool segment;
+        # verify lease, semaphore, and load-lock all return to clean state with no races.
+        run_log._READ_CACHE.clear()
+        stamp_sp, raise_floor_sp, _ = make_stamp()
+        spool_writer = run_log.RunLogWriter(
+            make_file_store(istore),
+            OWNER,
+            'proj-cancel',
+            SOURCE,
+            KIND,
+            stamp_sp,
+            raise_floor_sp,
+            spool_root=spool_root,
+        )
+        await spool_writer.open(trigger='manual', user=CLIENT, pipeline_hash='h-cancel', trace_level=None)
+        spool_writer.append(stamp_sp(output_event('spool-cancel-line')))
+        spool_reader = run_log.RunLogReader(
+            make_file_store(istore),
+            OWNER,
+            'proj-cancel',
+            SOURCE,
+            KIND,
+            spool_root=spool_root,
+        )
+        entered = threading.Event()
+        release = threading.Event()
+        exited = threading.Event()
+        orig_parse_for_cancel = run_log._parse_segment_bytes
+
+        def gated_parse(*args, **kwargs):
+            entered.set()
+            try:
+                release.wait(timeout=5.0)
+                return orig_parse_for_cancel(*args, **kwargs)
+            finally:
+                exited.set()
+
+        monkeypatch.setattr(run_log, '_parse_segment_bytes', gated_parse)
+        task = asyncio.create_task(spool_reader.read(from_seq=0))
+        while not entered.is_set():
+            await asyncio.sleep(0.002)
+
+        # Lease must currently be held by the worker thread
+        assert len(run_log.LEASES._leases) == 1
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # Lease is still held safely while the worker thread owns the file handle
+        assert len(run_log.LEASES._leases) == 1
+
+        release.set()
+        assert await asyncio.to_thread(exited.wait, 5.0)
+        # Wait briefly for the outer finally in _read_and_parse_spool_sync to drop the lease
+        # and for the event-loop callback to restore load semaphore capacity and drop the load lock.
+        loop = asyncio.get_running_loop()
+        for _ in range(200):
+            if (
+                not run_log.LEASES._leases
+                and run_log._read_load_semaphore()._value == run_log.CONST_LOG_READ_MAX_CONCURRENT_LOADS
+                and not run_log._SEGMENT_LOAD_LOCKS.get(loop)
+            ):
+                break
+            await asyncio.sleep(0.005)
+
+        assert run_log.LEASES._leases == {}
+        assert run_log._read_load_semaphore()._value == run_log.CONST_LOG_READ_MAX_CONCURRENT_LOADS
+        assert not run_log._SEGMENT_LOAD_LOCKS.get(loop)
+        await spool_writer.end_run('ok')
+
+    @pytest.mark.asyncio
+    async def test_delete_invalidates_cache_and_distinct_stores_do_not_alias(self, istore, spool_root, monkeypatch):
+        """R14-C07-05-b1: delete_all invalidates cached segments, and two stores sharing a spool_root never alias."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 4 * 1024 * 1024)
+        run_log._READ_CACHE.clear()
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(stamp(output_event('first-run-data')))
+        await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        r1 = await reader.read(from_seq=0, types=['output'])
+        assert [e['body']['output'] for e in r1['events']] == ['first-run-data']
+
+        # Delete everything and start a brand-new run at seg 0
+        await reader.delete(delete_all=True)
+        stamp2, raise_floor2, _ = make_stamp()
+        writer2 = await open_writer(istore, spool_root, stamp2, raise_floor2)
+        writer2.append(stamp2(output_event('second-run-data')))
+        await writer2.end_run('ok')
+
+        r2 = await reader.read(from_seq=0, types=['output'])
+        assert [e['body']['output'] for e in r2['events']] == ['second-run-data']
+
+        # Distinct FilesystemStore sharing the same spool_root (spool cleared) must not alias cache
+        for name in os.listdir(spool_root):
+            os.remove(os.path.join(spool_root, name))
+        temp_other = tempfile.mkdtemp()
+        try:
+            other_store = FilesystemStore(f'filesystem://{temp_other}')
+            stamp3, raise_floor3, _ = make_stamp()
+            writer3 = await open_writer(other_store, spool_root, stamp3, raise_floor3)
+            writer3.append(stamp3(output_event('other-store-data')))
+            await writer3.end_run('ok')
+            for name in os.listdir(spool_root):
+                os.remove(os.path.join(spool_root, name))
+            reader_other = run_log.RunLogReader(
+                make_file_store(other_store), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root
+            )
+            r3 = await reader_other.read(from_seq=0, types=['output'])
+            assert [e['body']['output'] for e in r3['events']] == ['other-store-data']
+            # Original store's reader still returns its own data
+            r2_again = await reader.read(from_seq=0, types=['output'])
+            assert [e['body']['output'] for e in r2_again['events']] == ['second-run-data']
+        finally:
+            shutil.rmtree(temp_other, ignore_errors=True)
+
+    def test_lru_cache_eviction_respects_byte_and_entry_bounds(self):
+        """R14-C07-05-b1: bounded LRU cache evicts oldest entries by count and byte budget."""
+        cache = run_log._SegmentReadCache(max_bytes=100, max_entries=2)
+
+        def mk(nbytes: int):
+            return run_log._DecodedSegment(
+                source_kind='store',
+                spool_identity=None,
+                byte_offset=nbytes,
+                sealed=True,
+                seqs=(1,),
+                times=(1.0,),
+                event_names=('output',),
+                line_lens=(nbytes,),
+                payloads=('x' * nbytes,),
+                is_sorted_seq=True,
+                is_sorted_time=True,
+                present_types=frozenset({'output'}),
+                approx_bytes=nbytes,
+            )
+
+        k1 = ('r', 's', 'u', 'st', 0, 1)
+        k2 = ('r', 's', 'u', 'st', 1, 2)
+        k3 = ('r', 's', 'u', 'st', 2, 3)
+        cache.put(k1, mk(60))
+        cache.put(k2, mk(40))
+        assert cache.get(k1) is not None  # touches k1 -> k2 becomes LRU
+        cache.put(k3, mk(50))  # 60 + 40 + 50 > 100 and len > 2 -> evicts k2 (and k1 if > 100)
+        assert cache.get(k2) is None
+        assert cache.get(k3) is not None
+        assert cache._total_bytes <= 100
+
+    @pytest.mark.asyncio
+    async def test_cancelled_read_retains_semaphore_and_lock_until_worker_exits(self, istore, spool_root, monkeypatch):
+        """Cancelling a reader during executor parse retains load admission and single-flight lock until worker exits."""
+        import asyncio
+        import threading
+
+        run_log._READ_CACHE.clear()
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        writer.append(stamp(output_event('cancel-admission-test')))
+        await writer.end_run('ok')
+
+        worker_started = threading.Event()
+        allow_worker_exit = threading.Event()
+        real_parse = run_log._read_and_parse_spool_sync
+        parse_calls = 0
+
+        def slow_parse(*args, **kwargs):
+            nonlocal parse_calls
+            parse_calls += 1
+            if parse_calls == 1:
+                worker_started.set()
+                allow_worker_exit.wait(timeout=5.0)
+            return real_parse(*args, **kwargs)
+
+        monkeypatch.setattr(run_log, '_read_and_parse_spool_sync', slow_parse)
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        sem = run_log._read_load_semaphore()
+        initial_permits = sem._value
+
+        t1 = asyncio.create_task(reader.read(from_seq=0))
+        while not worker_started.is_set():
+            await asyncio.sleep(0.01)
+
+        # Cancel caller 1 while the worker thread is still running
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+
+        # Permit must STILL be held while the worker thread is running
+        assert sem._value == initial_permits - 1
+
+        # A second read of the same segment must wait on the single-flight lock (not start overlapping parse)
+        t2 = asyncio.create_task(reader.read(from_seq=0))
+        await asyncio.sleep(0.03)
+        assert parse_calls == 1
+        assert not t2.done()
+
+        # Release worker 1 -> admission releases cleanly -> t2 completes and permits return to initial
+        allow_worker_exit.set()
+        res2 = await asyncio.wait_for(t2, 5.0)
+        assert any(e['event'] == 'output' for e in res2['events'])
+        assert sem._value == initial_permits

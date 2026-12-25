@@ -63,6 +63,7 @@ import secrets
 import re
 import shlex
 import signal
+import weakref
 from collections import deque
 from types import MappingProxyType
 from typing import (
@@ -208,6 +209,24 @@ CONST_STARTUP_FAILURE_KEPT = 16000
 # Step 3). Each pass after the first opens the stream's next writer, so a
 # second pass settles unless runs keep ending under it.
 _RUN_LOG_RESOLVE_PASSES = 4
+
+# Per-(event_loop, stream_key) lock serializing draining-engine run-log handoffs
+# against concurrent `_run_log_for` lookups (R14-C04-06-b1). Lock order invariant:
+# ALWAYS acquired OUTSIDE any engine's `_run_log_open_lock` (and outside
+# `run_log.stream_lock`), so no cycle is possible.
+_RUN_LOG_HANDOFF_LOCKS: 'weakref.WeakValueDictionary[Tuple[Any, str], asyncio.Lock]' = weakref.WeakValueDictionary()
+
+
+def _run_log_handoff_lock(stream: str) -> asyncio.Lock:
+    """Return the per-stream handoff lock on the running event loop."""
+    loop = asyncio.get_running_loop()
+    k = (loop, stream)
+    lock = _RUN_LOG_HANDOFF_LOCKS.get(k)
+    if lock is None:
+        lock = asyncio.Lock()
+        _RUN_LOG_HANDOFF_LOCKS[k] = lock
+    return lock
+
 
 # What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
 # engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
@@ -2794,6 +2813,7 @@ class TaskEngine(DAPBase):
         # could not open are not retried (the run continues unlogged there)
         self._run_logs: Dict[str, RunLogWriter] = {}
         self._run_log_failed: set = set()
+        self._run_log_handed_off: set = set()
         # The stream each writer above was taken for, by control key: ``(stream key, audience)`` of the control's
         # identity then. A control that took another identity in place (a publication's run become its caller's
         # sent run) leaves that writer for the request trees it opened before (``_run_logs_left``), by
@@ -4767,6 +4787,8 @@ class TaskEngine(DAPBase):
                     await writer.end_run(outcome, self.holder_exit_text(), reason=stop_reason)
                 except Exception as e:
                     self.debug_message(f'Run-log close failed for {key}: {e}')
+                finally:
+                    self._transfer_writer_seq_floor(writer)
             self._run_logs.clear()
             self._run_logs_left.clear()
 
@@ -5332,14 +5354,36 @@ class TaskEngine(DAPBase):
         # is numbered again here, the delivery point, before any log or any
         # client has seen it
         # Above everything OFFERED to the continua, not only recorded: a
-        # status a writer sampled away was still delivered under its seq
+        # status a writer sampled away was still delivered under its seq, and
+        # writerless deliveries or retired predecessors also leave their floor
+        # on the continuum watermark (and _transferred_seq_floor).
+        target_streams = [
+            stream for key, _opener, _late in targets for stream in (self._stream_key_for(key),) if stream is not None
+        ]
+        transferred_floor = getattr(self, '_transferred_seq_floor', 0)
         recorded_through = max(
-            (writer.last_offered_seq for writer in writers.values() if writer is not None), default=0
+            (
+                transferred_floor
+                if isinstance(transferred_floor, int) and not isinstance(transferred_floor, bool)
+                else 0,
+                *(writer.last_offered_seq for writer in writers.values() if writer is not None),
+                *(self._continuum_seq_watermark(stream) for stream in target_streams),
+            ),
+            default=0,
         )
         self.raise_log_seq_floor(recorded_through + 1)
-        if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and body['logSeq'] <= recorded_through:
+        if (
+            isinstance(body, dict)
+            and isinstance(body.get('logSeq'), int)
+            and not isinstance(body.get('logSeq'), bool)
+            and body['logSeq'] <= recorded_through
+        ):
             del body['logSeq']
         self.stamp_log_event(message)
+        if isinstance(body, dict) and isinstance(body.get('logSeq'), int) and not isinstance(body.get('logSeq'), bool):
+            emitted_seq = body['logSeq']
+            for stream in target_streams:
+                self._record_continuum_seq_watermark(stream, emitted_seq)
         # The caller's step that needs the FINAL seq, before anything below awaits
         self._run_numbered(numbered, body)
 
@@ -6106,6 +6150,243 @@ class TaskEngine(DAPBase):
             else None,
         )
 
+    def _stream_key_for(self, key: str) -> Optional[str]:
+        """The run-log continuum key for control ``key`` as its identity is now (``_stream_of``), or None."""
+        stream = self._stream_of(key)
+        return stream[0] if stream is not None else None
+
+    def _watermark_store(self) -> Optional[Dict[str, int]]:
+        """Return the server-wide per-continuum delivered logSeq watermark map, creating it lazily."""
+        server = getattr(self, '_server', None)
+        if server is None:
+            return None
+        watermarks = getattr(server, '_continuum_seq_watermarks', None)
+        if not isinstance(watermarks, dict):
+            watermarks = {}
+            try:
+                server._continuum_seq_watermarks = watermarks
+            except Exception:
+                return None
+        return watermarks
+
+    def _continuum_seq_watermark(self, stream: Optional[str]) -> int:
+        """Highest logSeq known delivered on ``stream`` in this server process, including writerless runs."""
+        if not stream:
+            return 0
+        watermarks = self._watermark_store()
+        if watermarks is None:
+            return 0
+        val = watermarks.get(stream, 0)
+        return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+    def _record_continuum_seq_watermark(self, stream: Optional[str], seq: int) -> None:
+        """Advance ``stream``'s monotonic delivered logSeq watermark to at least ``seq``."""
+        if not stream or not isinstance(seq, int) or isinstance(seq, bool) or seq <= 0:
+            return
+        watermarks = self._watermark_store()
+        if watermarks is None:
+            return
+        prev = watermarks.get(stream, 0)
+        if not isinstance(prev, int) or isinstance(prev, bool) or seq > prev:
+            watermarks[stream] = seq
+
+    def _transfer_writer_seq_floor(self, writer: Any, stream: Optional[str] = None) -> int:
+        """Raise this engine's logSeq floor and continuum watermark above every seq offered to or recorded by ``writer``."""
+        offered = getattr(writer, 'last_offered_seq', 0)
+        last = getattr(writer, 'last_seq', 0)
+        floor = max(
+            offered if isinstance(offered, int) and not isinstance(offered, bool) else 0,
+            last if isinstance(last, int) and not isinstance(last, bool) else 0,
+        )
+        stream_key = stream or getattr(writer, 'key', None)
+        if floor > 0:
+            if isinstance(stream_key, str) and stream_key:
+                self._record_continuum_seq_watermark(stream_key, floor)
+            prev_transferred = getattr(self, '_transferred_seq_floor', 0)
+            if not isinstance(prev_transferred, int) or isinstance(prev_transferred, bool) or floor > prev_transferred:
+                self._transferred_seq_floor = floor
+            self.raise_log_seq_floor(floor + 1)
+        return floor
+
+    async def _handoff_draining_writers(self, key: str, stream: str, failed_writers: set) -> List[RunLogWriter]:
+        """
+        Close any purely-draining engine's writer on ``stream`` before a new engine opens its chapter.
+
+        Called by an active (``_runs_here(key)``) engine under ``_run_log_handoff_lock(stream)``
+        and OUTSIDE any engine's ``_run_log_open_lock``. Processes one draining
+        engine at a time so an exception or cancellation cannot orphan later
+        drains; if closing fails or cancels before ``old_writer`` closes, the
+        old engine's ``_run_logs`` entry is restored so teardown still closes it.
+
+        External writers that are already being closed by another engine's
+        teardown are NOT awaited while holding ``_run_log_handoff_lock(stream)``
+        (which would deadlock if that teardown calls ``_run_log_for``); instead
+        they are returned so the caller releases the handoff lock first and
+        awaits them outside it.
+        """
+        try:
+            control = self._server.control_by_key(key)
+        except Exception:
+            return []
+
+        wait_outside: List[RunLogWriter] = []
+        seen_engines: set = set()
+        candidate_engines: List['TaskEngine'] = []
+
+        for drain in list(getattr(control, 'draining', ()) or ()):
+            old_engine = getattr(drain, 'engine', None)
+            if old_engine is not None and old_engine is not self and id(old_engine) not in seen_engines:
+                seen_engines.add(id(old_engine))
+                candidate_engines.append(old_engine)
+
+        # Also check the stream's currently registered live writer's owner engine
+        # in case a shared engine's drain settled before the new engine started.
+        live = run_log.WRITERS.get(stream)
+        if live is not None and live not in self._run_logs.values():
+            owner_ref = getattr(live, '_owner_engine_ref', None)
+            owner_engine = owner_ref() if callable(owner_ref) else None
+            if owner_engine is not None and owner_engine is not self and id(owner_engine) not in seen_engines:
+                seen_engines.add(id(owner_engine))
+                candidate_engines.append(owner_engine)
+
+        for old_engine in candidate_engines:
+            old_lock = getattr(old_engine, '_run_log_open_lock', None)
+            if old_lock is None:
+                continue
+            # Close one draining writer at a time while keeping it owned in
+            # old_logs until close finishes (so concurrent teardown or
+            # cancellation while waiting on the writer's lock never orphans a
+            # live writer in run_log.WRITERS).
+            while True:
+                target_writer = None
+                target_owners: List[str] = []
+                prev_ending = False
+                async with old_lock:
+                    old_logs = getattr(old_engine, '_run_logs', None)
+                    if not isinstance(old_logs, dict):
+                        break
+                    # Preserve the writer if ANY active holder on old_engine
+                    # (including one in _holds not yet in _run_logs) uses this stream.
+                    if any(
+                        old_engine._runs_here(h) and old_engine._stream_key_for(h) == stream
+                        for h in list(getattr(old_engine, '_holds', ()))
+                    ):
+                        break
+                    for w in old_logs.values():
+                        if getattr(w, 'key', None) == stream and id(w) not in failed_writers:
+                            owners = [k for k, lw in old_logs.items() if lw is w]
+                            if not owners or any(old_engine._runs_here(k) for k in owners):
+                                continue
+                            if (
+                                getattr(old_engine, '_run_logs_ending', False)
+                                or getattr(old_engine, '_is_terminating', False)
+                                or getattr(w, 'is_ending', False)
+                            ):
+                                if w not in wait_outside:
+                                    wait_outside.append(w)
+                                break
+                            target_writer = w
+                            target_owners = owners
+                            prev_ending = bool(getattr(w, 'is_ending', False))
+                            mark_ending = getattr(w, 'mark_ending', None)
+                            if callable(mark_ending):
+                                mark_ending()
+                            break
+                if target_writer is None:
+                    break
+
+                end_run = getattr(target_writer, 'end_run', None)
+                try:
+                    durable = (
+                        await asyncio.wait_for(
+                            end_run('cancelled', '', reason='restart'),
+                            CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
+                        )
+                        if callable(end_run)
+                        else True
+                    )
+                except BaseException as exc:
+                    failed_writers.add(id(target_writer))
+                    # Writer stayed in old_logs during close; if it is still live
+                    # (e.g., cancelled or timed out before acquiring the writer lock),
+                    # restore its ending flag unless old_engine teardown now owns it.
+                    if getattr(target_writer, 'is_live', False):
+                        if not prev_ending and not (
+                            getattr(old_engine, '_run_logs_ending', False)
+                            or getattr(old_engine, '_is_terminating', False)
+                        ):
+                            if hasattr(target_writer, '_ending'):
+                                target_writer._ending = False
+                            elif 'is_ending' in getattr(target_writer, '__dict__', {}):
+                                target_writer.is_ending = False
+                    else:
+                        # end_run closed and tore down the writer before failing/timing out;
+                        # preserve its sequence floor on this successor, drop the retired
+                        # writer from old_logs, and record the handoff so old_engine cannot
+                        # reopen a rival chapter if our open later fails.
+                        self._transfer_writer_seq_floor(target_writer, stream)
+                        old_logs = getattr(old_engine, '_run_logs', None)
+                        if isinstance(old_logs, dict):
+                            for owner_key in target_owners:
+                                if old_logs.get(owner_key) is target_writer:
+                                    old_logs.pop(owner_key, None)
+                                    getattr(old_engine, '_run_log_streams', {}).pop(owner_key, None)
+                        handed_off = getattr(old_engine, '_run_log_handed_off', None)
+                        if handed_off is None:
+                            handed_off = set()
+                            old_engine._run_log_handed_off = handed_off
+                        handed_off.update(target_owners)
+                    if not isinstance(exc, Exception):
+                        raise
+                    if isinstance(exc, asyncio.TimeoutError):
+                        self.debug_message(
+                            f'Draining run-log handoff close timed out after '
+                            f'{CONST_CANCEL_WAIT_TIMEOUT_SECONDS:g}s for {key}'
+                        )
+                    else:
+                        self.debug_message(f'Draining run-log handoff close failed for {key}: {exc}')
+                    break
+                else:
+                    if durable is False:
+                        self.debug_message(
+                            f'Draining run-log handoff retired writer for {key} without durable '
+                            'tail/catalog upload; same-process recovery retains the spooled chapter '
+                            'until storage accepts it'
+                        )
+                    # Only transfer ownership once the writer is actually retired.
+                    if not getattr(target_writer, 'is_live', False):
+                        self._transfer_writer_seq_floor(target_writer, stream)
+                        async with old_lock:
+                            old_logs = getattr(old_engine, '_run_logs', None)
+                            if isinstance(old_logs, dict):
+                                for owner_key in target_owners:
+                                    if old_logs.get(owner_key) is target_writer:
+                                        old_logs.pop(owner_key, None)
+                                        getattr(old_engine, '_run_log_streams', {}).pop(owner_key, None)
+                        handed_off = getattr(old_engine, '_run_log_handed_off', None)
+                        if handed_off is None:
+                            handed_off = set()
+                            old_engine._run_log_handed_off = handed_off
+                        handed_off.update(target_owners)
+                    else:
+                        failed_writers.add(id(target_writer))
+                        break
+
+        # Sibling case (e.g., ttl/idle stop overlapping a new engine start): if
+        # another engine's writer on this stream is already marked ending and
+        # not one that failed in this call, wait for it OUTSIDE the handoff lock.
+        live = run_log.WRITERS.get(stream)
+        if (
+            live is not None
+            and id(live) not in failed_writers
+            and live not in self._run_logs.values()
+            and getattr(live, 'is_ending', False)
+            and live not in wait_outside
+        ):
+            wait_outside.append(live)
+
+        return wait_outside
+
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
         The run-log writer of the control ``key``, opened on first use (``_find_run_log``).
@@ -6153,52 +6434,115 @@ class TaskEngine(DAPBase):
             opened), or when this engine's own writer of the control's stream
             is no longer open.
         """
-        # Under the lock, with the map re-read inside it: the first forward
-        # for a new control opens its writer, the ones that overlapped it reuse it
-        async with self._run_log_open_lock:
-            # The teardown is ending this engine's writers, or has: any writer
-            # opened now would outlive that end loop and never be ended, on any
-            # stream, and one already ended records nothing more
-            if self._run_logs_ending:
-                return None
-            # A pass whose take awaited while the control moved leaves what it took and takes again; each further
-            # pass needs another move during its own take
-            while True:
-                # A control whose stream identity moved leaves its writer to the trees opened under the old one
-                self._leave_moved_stream(key)
-                writer = self._run_logs.get(key)
-                if writer is not None or key in self._run_log_failed:
-                    return writer
-                # The engine a dormant control held may still have its
-                # writer open on the continuum while this one starts: append
-                # through it rather than open a competitor (one writer per
-                # stream); this engine's own writer opens once that has closed
-                taken = await self._shared_run_log(key)
-                if taken is not None:
-                    writer, stream = taken
-                    # This engine's own writer of the SAME stream (opened for
-                    # another control of it) is this control's too while it is
-                    # open or opening. One that is no longer open (a server
-                    # stop closed it, end_live_runs) records nothing, and no
-                    # competitor is opened on its stream beside it. Writers on
-                    # other streams are covered by the ending flag above
-                    if self._owns_writer(writer):
-                        if not (writer.is_live or writer.is_opening):
+        if self._run_logs_ending:
+            return None
+        # Fast path for an active (non-draining) engine that already holds a
+        # live writer of its own for the stream the control still names: no
+        # handoff can take it away. A control whose stream identity moved goes
+        # the long way, where its writer is left (_leave_moved_stream)
+        existing = self._run_logs.get(key)
+        if existing is not None and existing.is_live and self._runs_here(key) and not self._stream_moved(key):
+            return existing
+
+        stream = self._stream_key_for(key)
+        failed_writers: set = set()
+        for _attempt in range(2):
+            wait_outside: List[RunLogWriter] = []
+            handoff_cm = _run_log_handoff_lock(stream) if stream is not None else contextlib.nullcontext()
+            async with handoff_cm:
+                if self._run_logs_ending:
+                    return None
+                # If this is the new active engine for ``key`` and has no writer yet,
+                # cleanly close any purely-draining old engine's writer first so the
+                # new run opens its own chapter with its own beginSeq (R14-C04-06-b1).
+                if (
+                    stream is not None
+                    and self._runs_here(key)
+                    and self._run_logs.get(key) is None
+                    and key not in self._run_log_failed
+                ):
+                    wait_outside = await self._handoff_draining_writers(key, stream, failed_writers)
+                    if not (wait_outside and _attempt == 0):
+                        # Otherwise the handoff lock is released BEFORE awaiting external
+                        # teardown, so the tearing-down engine cannot deadlock on it
+                        wait_outside = []
+
+                if not wait_outside:
+                    # Under the open lock, with the map re-read inside it: the first
+                    # forward for a new control opens its writer, overlapping ones reuse it
+                    async with self._run_log_open_lock:
+                        # The teardown is ending this engine's writers, or has: any writer
+                        # opened now would outlive that end loop and never be ended, on any
+                        # stream, and one already ended records nothing more
+                        if self._run_logs_ending:
                             return None
-                        self._run_logs[key] = writer
-                        self._run_logs_borrowed.pop(key, None)
-                    else:
-                        # Another engine's stays that engine's to end; it is found again on the next event, and
-                        # kept here only for the trees this control opens before a move
-                        self._run_logs_borrowed[key] = writer
-                    self._run_log_streams[key] = stream
-                else:
-                    writer = await self._open_run_log(key)
-                    if writer is None:
-                        return None
-                # The control kept the identity the writer was taken for: it is the control's
-                if not self._leave_moved_stream(key):
-                    return writer
+                        # A pass whose take awaited while the control moved leaves what it took and
+                        # takes again; each further pass needs another move during its own take
+                        while True:
+                            # A control whose stream identity moved leaves its writer to the trees
+                            # opened under the old one
+                            self._leave_moved_stream(key)
+                            # The floor of the stream this pass takes, which a move may have changed since the
+                            # last: a writer opened on it never issues a logSeq its subscribers already saw
+                            # (raise_log_seq_floor only goes up, so a pass on the same stream changes nothing)
+                            watermark = self._continuum_seq_watermark(self._stream_key_for(key))
+                            if watermark > 0:
+                                self.raise_log_seq_floor(watermark + 1)
+                            writer = self._run_logs.get(key)
+                            if writer is not None or key in self._run_log_failed:
+                                return writer
+                            # The engine a dormant control held may still have its
+                            # writer open on the continuum while this one starts: append
+                            # through it rather than open a competitor (one writer per
+                            # stream); this engine's own writer opens once that has closed
+                            taken = await self._shared_run_log(key)
+                            if taken is not None:
+                                writer, taken_stream = taken
+                                # This engine's own writer of the SAME stream (opened for
+                                # another control of it) is this control's too while it is
+                                # open or opening. One that is no longer open (a server
+                                # stop closed it, end_live_runs) records nothing, and no
+                                # competitor is opened on its stream beside it. Writers on
+                                # other streams are covered by the ending flag above
+                                if self._owns_writer(writer):
+                                    if not (writer.is_live or writer.is_opening):
+                                        return None
+                                    self._run_logs[key] = writer
+                                    self._run_logs_borrowed.pop(key, None)
+                                else:
+                                    # Another engine's stays that engine's to end; it is found again on
+                                    # the next event, and kept here only for the trees this control
+                                    # opens before a move
+                                    self._run_logs_borrowed[key] = writer
+                                self._run_log_streams[key] = taken_stream
+                            else:
+                                # If this draining engine already handed its writer off to a
+                                # newer engine whose open failed, do not open a fresh chapter
+                                # on the draining engine. An active rejoin (_runs_here(key))
+                                # may still open its own chapter normally.
+                                if not self._runs_here(key) and key in getattr(self, '_run_log_handed_off', ()):
+                                    return None
+                                writer = await self._open_run_log(key)
+                                if writer is None:
+                                    return None
+                                handed_off = getattr(self, '_run_log_handed_off', None)
+                                if isinstance(handed_off, set):
+                                    handed_off.discard(key)
+                            # The control kept the identity the writer was taken for: it is the control's
+                            if not self._leave_moved_stream(key):
+                                return writer
+
+            # Wait outside the handoff lock (bounded) for external teardown to finish.
+            for ext_writer in wait_outside:
+                wait_ended = getattr(ext_writer, 'wait_ended', None)
+                if callable(wait_ended):
+                    try:
+                        await asyncio.wait_for(wait_ended(), CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
+                    except (asyncio.TimeoutError, Exception):
+                        failed_writers.add(id(ext_writer))
+                    if not getattr(ext_writer, 'is_live', False):
+                        self._transfer_writer_seq_floor(ext_writer, stream)
+        return None
 
     def _stream_of(self, key: str) -> Optional[Tuple[str, str]]:
         """
@@ -6240,6 +6584,14 @@ class TaskEngine(DAPBase):
         except Exception:
             return None
         return stream, str(getattr(control, 'audience', '') or '')
+
+    def _stream_moved(self, key: str) -> bool:
+        """Whether the control ``key`` now names another stream than the one its writer was taken for; reads only."""
+        taken = self._run_log_streams.get(key)
+        if taken is None:
+            return False
+        now = self._stream_of(key)
+        return now is not None and now[0] != taken[0]
 
     def _leave_moved_stream(self, key: str) -> bool:
         """
@@ -6367,7 +6719,15 @@ class TaskEngine(DAPBase):
             return None
         if not writer.is_live and not await writer.wait_opened():
             return None
-        self.raise_log_seq_floor(writer.last_seq + 1)
+        offered = getattr(writer, 'last_offered_seq', 0)
+        last = getattr(writer, 'last_seq', 0)
+        shared_floor = max(
+            offered if isinstance(offered, int) and not isinstance(offered, bool) else 0,
+            last if isinstance(last, int) and not isinstance(last, bool) else 0,
+            self._continuum_seq_watermark(stream),
+        )
+        if shared_floor > 0:
+            self.raise_log_seq_floor(shared_floor + 1)
         return writer, taken
 
     def _chapter_begin_seq(self) -> Optional[int]:
@@ -6439,11 +6799,15 @@ class TaskEngine(DAPBase):
                 # starter's level, and the starter may be another run
                 trace_level=control.trace_level or 'none',
             )
+        except run_log.StreamStorageFencedError as e:
+            self.debug_message(f'Run-log open deferred for {key} while previous storage write finishes: {e}')
+            return None
         except Exception as e:
             self._run_log_failed.add(key)
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             return None
         self._run_logs[key] = writer
+        writer._owner_engine_ref = weakref.ref(self)
         self._run_logs_borrowed.pop(key, None)
         if stream is not None:
             self._run_log_streams[key] = stream
@@ -7532,6 +7896,11 @@ class TaskEngine(DAPBase):
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
             self._run_log_failed.clear()
+            handed_off = getattr(self, '_run_log_handed_off', None)
+            if isinstance(handed_off, set):
+                handed_off.clear()
+            else:
+                self._run_log_handed_off = set()
             # The last run's teardown ended its writers; this launch logs and opens its own
             self._run_logs_ending = False
 

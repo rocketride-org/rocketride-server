@@ -412,8 +412,12 @@ async def test_a_restart_of_a_control_whose_run_ended_is_told_nothing(catalog, e
 
 
 @pytest.mark.asyncio
-async def test_a_controls_lifecycle_events_reach_every_connection_in_the_order_they_were_sent(catalog, engines):
+async def test_a_controls_lifecycle_events_reach_every_connection_in_the_order_they_were_sent(
+    catalog, engines, monkeypatch
+):
     """The second waits for the first's whole fan-out: no connection hears them the other way round."""
+    # Hold the inline window long enough that mid-grace assertions never flake under CPU load
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 1.0)
     # A control, and two listeners; the first one's first delivery is held
     ts = _server()
     control = await _start(ts, _pipeline())
@@ -436,10 +440,13 @@ async def test_a_controls_lifecycle_events_reach_every_connection_in_the_order_t
     for _ in range(5):
         await asyncio.sleep(0)
 
-    # Nothing of the begin went out while the end was on its way
-    assert _bodies(second) == []
+    # Nothing of the begin went out while the end was on its way (second already received end without waiting on first)
+    assert [body['action'] for body in _bodies(second)] == ['end']
     release.set()
     await asyncio.wait_for(asyncio.gather(ended, began), 5)
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 5)
 
     # Both listeners heard the end, then the begin
     assert [body['action'] for body in _bodies(first)] == ['end', 'begin']
@@ -593,9 +600,13 @@ async def test_a_subscriber_that_never_answers_holds_back_no_removal_and_no_next
     await asyncio.wait_for(ts.stop_task(leaving.key, reason='ttl'), 2)
     await asyncio.wait_for(ts._task_lifecycle(staying, 'restart'), 2)
 
-    # Both went out to the healthy subscriber; the hung one lost them, each named in the log
+    # Both went out to the healthy subscriber immediately without waiting for the hung subscriber;
+    # the hung one's background drainer times out and logs each dropped event
     assert _task_events(healthy) == [('end', leaving.key, None), ('restart', staying.key, None)]
     assert leaving.key not in ts._task_control
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 2)
     dropped = [call.args[0] for call in ts.debug_message.call_args_list if str(call.args[0]).startswith('Dropped')]
     assert len(dropped) == 3 and all('connection 1' in line for line in dropped)
 
@@ -615,7 +626,301 @@ async def test_a_server_event_goes_on_past_a_connection_that_never_answers(monke
     await asyncio.wait_for(TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, event), 2)
 
     healthy.send_server_event.assert_awaited_once()
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 2)
     assert any('connection 7' in str(call.args[0]) for call in ts.debug_message.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_slow_subscriber_does_not_stall_healthy_subscribers_or_terminate(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: one stalled subscriber must not hold back healthy subscribers or stop_task()."""
+    import time as _time
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.01)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    hung = _task_listener(ts)
+    hung._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+    hung.send_event = AsyncMock(side_effect=_never)
+    healthy = _second_listener(ts)
+    healthy._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+
+    t0 = _time.monotonic()
+    for i in range(40):
+        await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': i}})
+    await ts.stop_task(control.key, reason='user')
+    elapsed = _time.monotonic() - t0
+
+    # Must complete well under one CONST_EVENT_SEND_TIMEOUT (2.0s)
+    assert elapsed < 0.5, f'Slow subscriber stalled fan-out/terminate: {elapsed:.3f}s'
+    flow_seqs = [
+        call.kwargs['body']['seq'] for call in healthy.send_event.await_args_list if call.args[0] == 'apaevt_flow'
+    ]
+    assert flow_seqs == list(range(40))
+    assert _task_events(healthy) == [('end', control.key, None)]
+    ts._cancel_conn_delivery(1)
+
+
+@pytest.mark.asyncio
+async def test_slow_subscriber_bounded_queue_preserves_lifecycle_order(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: per-connection queue stays bounded and preserves EVENT_TYPE.TASK events over flow overflow."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_QUEUE_MAX', 4)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    slow = _task_listener(ts)
+    slow._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+
+    gate = asyncio.Event()
+    first_entered = asyncio.Event()
+    received = []
+
+    async def gated_send(evt_name, id='', body=None):
+        if not first_entered.is_set():
+            first_entered.set()
+            await gate.wait()
+        received.append((evt_name, body))
+
+    slow.send_event = AsyncMock(side_effect=gated_send)
+
+    # First flow blocks inside gated_send; next 10 flows overflow the 4-item queue; then lifecycle end arrives
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 0}})
+    await asyncio.wait_for(first_entered.wait(), 2)
+    for i in range(1, 11):
+        await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': i}})
+    await ts.broadcast_task_event(
+        EVENT_TYPE.TASK, control.key, {'event': 'apaevt_task', 'body': {'action': 'end', 'reason': 'user'}}
+    )
+
+    state = ts._delivery_queues()[1]
+    assert len(state.queue) <= 4
+    gate.set()
+    await asyncio.wait_for(state.task, 2)
+
+    # Lifecycle end survived overflow and arrived after earlier events in FIFO order
+    assert received[-1][0] == 'apaevt_task'
+    assert received[-1][1]['action'] == 'end'
+    assert len(received) <= 5  # 1 in-flight + at most 4 queued
+
+
+@pytest.mark.asyncio
+async def test_queued_slow_subscriber_events_recheck_session_epoch_and_permissions_at_dequeue(
+    catalog, engines, monkeypatch
+):
+    """R14-C07-04-b1 (B31/R314): queued events drop on _session_epoch change or mid-session permission revoke."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+
+    # --- Case 1: _session_epoch changes (logout / re-auth) while event is queued ---
+    slow_a = _task_listener(ts)
+    slow_a._session_epoch = 1
+    slow_a._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.DASHBOARD}
+    slow_a._is_platform_operator = lambda: True
+
+    gate_a, entered_a = asyncio.Event(), asyncio.Event()
+    delivered_a = []
+
+    async def gated_a(evt_name, id='', body=None):
+        if not entered_a.is_set():
+            entered_a.set()
+            await gate_a.wait()
+        delivered_a.append((evt_name, body))
+
+    slow_a.send_event = AsyncMock(side_effect=gated_a)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(entered_a.wait(), 2)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 2}})
+    # Simulate session change (bump _session_epoch) BEFORE event 2 dequeues
+    slow_a._session_epoch = 2
+    gate_a.set()
+    await asyncio.wait_for(ts._delivery_queues()[1].task, 2)
+    assert delivered_a == [('apaevt_flow', {'n': 1})]
+
+    # --- Case 2: permission revoked in-place (same _session_epoch, like _refresh_identity) ---
+    slow_b = _second_listener(ts)
+    slow_b._session_epoch = 5
+    slow_b._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.OPS}
+    is_op = [True]
+    slow_b._is_platform_operator = lambda: is_op[0]
+
+    gate_b, entered_b = asyncio.Event(), asyncio.Event()
+    delivered_b = []
+
+    async def gated_b(evt_name, id='', body=None):
+        if not entered_b.is_set():
+            entered_b.set()
+            await gate_b.wait()
+        delivered_b.append((evt_name, body))
+
+    slow_b.send_event = AsyncMock(side_effect=gated_b)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(entered_b.wait(), 2)
+    # Queue a task event AND an OPS server event while permissions are still valid
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 2}})
+    await TaskServer.broadcast_server_event(ts, EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': {'secret': True}})
+    # Revoke permissions in-place without changing _session_epoch (simulating _refresh_identity)
+    slow_b.verify_permission = MagicMock(side_effect=PermissionError('revoked'))
+    is_op[0] = False
+    gate_b.set()
+    await asyncio.wait_for(ts._delivery_queues()[2].task, 2)
+    # Neither the queued flow nor the queued OPS event is delivered after permission revoke
+    assert delivered_b == [('apaevt_flow', {'n': 1})]
+
+
+@pytest.mark.asyncio
+async def test_wedged_transport_is_disconnected_on_send_timeout(monkeypatch):
+    """R14-C07-04-b1: a real transport that times out on send is aborted and its backlog cleared."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    conn = _task_listener(ts)
+    conn._monitors = {'*': EVENT_TYPE.DASHBOARD}
+    conn._is_platform_operator = lambda: True
+    conn.send_event = AsyncMock(side_effect=_never)
+    fake_transport = MagicMock()
+    conn._transport = fake_transport
+
+    await TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'n': 1}})
+    await TaskServer.broadcast_server_event(ts, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'n': 2}})
+    drainer = ts._delivery_queues()[1].task
+    await asyncio.wait_for(drainer, 2)
+
+    fake_transport.abort.assert_called_once()
+    assert 1 not in ts._delivery_queues()
+
+
+@pytest.mark.asyncio
+async def test_non_wildcard_slow_subscriber_receives_queued_end_after_forget_control(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: a project-scoped subscriber still receives queued lifecycle end after remove_task strips its key."""
+    from ai.modules.task.commands.cmd_monitor import owner_key
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    project_key = owner_key(
+        control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+    )
+    slow = _task_listener(ts)
+    slow._session_epoch = 1
+    slow._monitors = {project_key: EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+
+    gate, entered = asyncio.Event(), asyncio.Event()
+    received = []
+
+    async def gated(evt_name, id='', body=None):
+        if not entered.is_set():
+            entered.set()
+            await gate.wait()
+        received.append((evt_name, body))
+
+    slow.send_event = AsyncMock(side_effect=gated)
+
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(entered.wait(), 2)
+    # remove_task announces end (queued behind flow) and immediately calls _forget_control (stripping project_key)
+    await ts.remove_task(control.key, reason='user')
+    assert project_key not in slow._monitors
+    assert control.key not in ts._task_control
+
+    gate.set()
+    await asyncio.wait_for(ts._delivery_queues()[1].task, 2)
+    assert [name for name, _ in received] == ['apaevt_flow', 'apaevt_task']
+    assert received[1][1]['action'] == 'end'
+
+
+@pytest.mark.asyncio
+async def test_non_wildcard_forgotten_sub_respects_bitmask_and_mixed_wildcards(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: FLOW-only subscriber does not receive forgotten TASK end; project_key:TASK + *:DASHBOARD does."""
+    from ai.modules.task.commands.cmd_monitor import owner_key
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    project_key = owner_key(
+        control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+    )
+
+    # conn 1: subscribed ONLY to FLOW on project_key (NOT TASK) -> must NOT receive end
+    flow_only = _task_listener(ts)
+    flow_only._session_epoch = 1
+    flow_only._monitors = {project_key: EVENT_TYPE.FLOW}
+    gate1, entered1 = asyncio.Event(), asyncio.Event()
+    got1 = []
+
+    async def gated1(evt_name, id='', body=None):
+        if not entered1.is_set():
+            entered1.set()
+            await gate1.wait()
+        got1.append((evt_name, body))
+
+    flow_only.send_event = AsyncMock(side_effect=gated1)
+
+    # conn 2: subscribed to project_key: FLOW|TASK AND *: DASHBOARD -> MUST receive end after _forget_control
+    mixed = _second_listener(ts)
+    mixed._session_epoch = 1
+    mixed._monitors = {project_key: EVENT_TYPE.FLOW | EVENT_TYPE.TASK, '*': EVENT_TYPE.DASHBOARD}
+    gate2, entered2 = asyncio.Event(), asyncio.Event()
+    got2 = []
+
+    async def gated2(evt_name, id='', body=None):
+        if not entered2.is_set():
+            entered2.set()
+            await gate2.wait()
+        got2.append((evt_name, body))
+
+    mixed.send_event = AsyncMock(side_effect=gated2)
+
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(asyncio.gather(entered1.wait(), entered2.wait()), 2)
+    await ts.remove_task(control.key, reason='user')
+
+    gate1.set()
+    gate2.set()
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 2)
+
+    assert [name for name, _ in got1] == ['apaevt_flow']
+    assert [name for name, _ in got2] == ['apaevt_flow', 'apaevt_task']
+    assert got2[1][1]['action'] == 'end'
+
+
+@pytest.mark.asyncio
+async def test_session_transition_blocks_queued_delivery(catalog, engines, monkeypatch):
+    """R14-C07-04-b1: events are neither enqueued nor dequeued while _session_transition is active."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    slow = _task_listener(ts)
+    slow._session_epoch = 1
+    slow._monitors = {'*': EVENT_TYPE.FLOW}
+
+    gate, entered = asyncio.Event(), asyncio.Event()
+    received = []
+
+    async def gated(evt_name, id='', body=None):
+        if not entered.is_set():
+            entered.set()
+            await gate.wait()
+        received.append(body)
+
+    slow.send_event = AsyncMock(side_effect=gated)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 1}})
+    await asyncio.wait_for(entered.wait(), 2)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'n': 2}})
+    # Mark session in transition before event 2 dequeues
+    slow._session_transition = True
+    gate.set()
+    await asyncio.wait_for(ts._delivery_queues()[1].task, 2)
+    assert received == [{'n': 1}]
 
 
 # =============================================================================
@@ -681,6 +986,9 @@ async def test_an_end_sent_while_a_snapshot_goes_out_reaches_the_connection_afte
         await asyncio.sleep(0)
     release.set()
     await asyncio.wait_for(asyncio.gather(snapshot, ended), 5)
+    drainers = [s.task for s in ts._delivery_queues().values() if s.task is not None]
+    if drainers:
+        await asyncio.wait_for(asyncio.gather(*drainers), 5)
 
     # The snapshot first, then the end
     assert delivered == ['running', 'end']
@@ -1080,6 +1388,58 @@ async def test_an_engine_appends_through_another_engines_live_writer_of_the_stre
 
 
 @pytest.mark.asyncio
+async def test_a_writer_opened_after_the_control_moved_starts_above_its_new_streams_watermark(
+    catalog, engines, monkeypatch
+):
+    """The control moves while its take awaits: the writer the next pass opens numbers above the NEW stream's watermark.
+
+    The floor read before the take is the old stream's. Subscribers of the new stream already saw its watermark, and
+    the SDK log streams drop an event whose logSeq is not above the last one, so a writer opened below it would lose
+    its events to them.
+    """
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine = control.task
+    key = control.key
+    old = engine._stream_of(key)
+    assert old is not None
+    new = (old[0] + '.moved', old[1])
+    where = {'now': old}
+    monkeypatch.setattr(engine, '_stream_of', lambda k: where['now'] if k == key else None)
+    monkeypatch.setattr(ts, '_continuum_seq_watermarks', {new[0]: 500}, raising=False)
+    assert engine._log_seq_next < 500
+
+    other = _StreamWriter(control, 3)
+    takes = []
+
+    async def shared_run_log(k):
+        """Another engine's writer of the old stream, taken while the control moves to the new one."""
+        takes.append(k)
+        if len(takes) == 1:
+            where['now'] = new
+            return other, old
+        return None
+
+    floors = []
+
+    async def open_run_log(k):
+        """This engine's own writer of the new stream: the floor it opens on is what it numbers from."""
+        floors.append(engine._log_seq_next)
+        writer = _Writer(0)
+        engine._run_logs[k] = writer
+        return writer
+
+    monkeypatch.setattr(engine, '_shared_run_log', shared_run_log)
+    monkeypatch.setattr(engine, '_open_run_log', open_run_log)
+
+    writer = await asyncio.wait_for(engine._find_run_log(key), 5)
+
+    assert len(takes) == 2 and floors and writer is engine._run_logs[key]
+    assert floors[0] > 500
+    assert engine.build_event('apaevt_task', body={'action': 'x'}, id=engine.id)['body']['logSeq'] > 500
+
+
+@pytest.mark.asyncio
 async def test_an_engine_tearing_down_still_appends_through_its_own_writer(catalog, engines, monkeypatch):
     """Its own writer of the stream, opened for another control and still open, is this control's too."""
     from ai.modules.task import run_log
@@ -1251,3 +1611,943 @@ async def test_a_writer_the_teardown_would_open_while_ending_its_run_logs_is_nev
     assert resolved == [None, None]
     assert [writer for writer in opened if not writer.ended] == []
     assert engine._run_logs == {}
+
+
+# =============================================================================
+# DRAINING-ENGINE RUN-LOG HANDOFF ON SHAPE RESTART (R14-C04-06-b1)
+# =============================================================================
+
+
+class _HandoffWriter(_EndingWriter):
+    """Stream writer that records end_run arguments and deregisters from run_log.WRITERS on close."""
+
+    def __init__(self, control, chapter: int, while_ending=None) -> None:
+        super().__init__(control, chapter, while_ending=while_ending)
+        self.end_calls: list = []
+        self._ended_ev = asyncio.Event()
+
+    async def end_run(self, outcome, exit_message='', reason=None) -> bool:
+        from ai.modules.task import run_log
+
+        self.end_calls.append((outcome, reason))
+        self.ended += 1
+        if self.while_ending is not None:
+            await self.while_ending()
+        self.is_live = False
+        if run_log.WRITERS.get(self.key) is self:
+            run_log.WRITERS.pop(self.key, None)
+        self._ended_ev.set()
+        return True
+
+    async def wait_ended(self) -> bool:
+        await self._ended_ev.wait()
+        return True
+
+
+@pytest.mark.asyncio
+async def test_shape_restart_during_drain_hands_off_writer_and_gives_new_engine_its_own_chapter(
+    catalog, engines, monkeypatch
+):
+    """R14-C04-06-b1: new engine closes draining engine's writer (cancelled/restart) and opens its own chapter."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    ts.broadcast_task_event = AsyncMock()
+
+    # Engine A holds live writer_a (chapter 1, beginSeq=2)
+    writer_a = _HandoffWriter(control, chapter=2)
+    engine_a._run_logs[control.key] = writer_a
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    # Simulate shape restart while an open pipe keeps engine_a draining and engine_b starts for the new shape
+    control2 = await _start(ts, _rewired(), user='user-b')
+    engine_b = control2.task
+    assert engine_b is not engine_a
+    # Rebind control onto engine_b with engine_a in control.draining
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    writer_b = _HandoffWriter(control, chapter=50)
+
+    async def open_b(key):
+        engine_b._run_logs[key] = writer_b
+        run_log.WRITERS[writer_b.key] = writer_b
+        return writer_b
+
+    engine_b._open_run_log = open_b
+
+    # Engine B opens its run log and emits its begin
+    resolved = await asyncio.wait_for(engine_b._run_log_for(control.key), 5)
+    assert resolved is writer_b
+    assert writer_a.end_calls == [('cancelled', 'restart')]
+    assert writer_a.is_live is False
+    assert control.key not in engine_a._run_logs
+    assert run_log.WRITERS[writer_b.key] is writer_b
+
+    began = engine_b.build_event(
+        'apaevt_task',
+        body={'action': 'begin', 'name': 'x', 'projectId': 'docBrain', 'beginSeq': engine_b._chapter_begin_seq()},
+        id=engine_b.id,
+    )
+    await engine_b._forward_task_event(EVENT_TYPE.TASK, began)
+
+    # Engine B's begin carries chapter 2's beginSeq (50), never chapter 1's (2), and landed in writer_b
+    sent_b = [
+        c.kwargs['event']['body'] for c in ts.broadcast_task_event.await_args_list if c.kwargs['key'] == control.key
+    ]
+    assert sent_b[-1]['beginSeq'] == 50
+    assert any(ev['event'] == 'apaevt_task' and ev['body']['beginSeq'] == 50 for ev in writer_b.appended)
+    assert writer_a.appended == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_draining_engine_run_log_lookup_serializes_across_handoff(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: concurrent _run_log_for on draining engine waits for handoff and gets live writer_b (never closed)."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, _rewired(), user='user-b')
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    closing_started = asyncio.Event()
+    allow_close_finish = asyncio.Event()
+
+    async def pause_during_close():
+        closing_started.set()
+        await allow_close_finish.wait()
+
+    writer_a = _HandoffWriter(control, chapter=2, while_ending=pause_during_close)
+    engine_a._run_logs[control.key] = writer_a
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    writer_b = _HandoffWriter(control, chapter=80)
+
+    async def open_b(key):
+        engine_b._run_logs[key] = writer_b
+        run_log.WRITERS[writer_b.key] = writer_b
+        return writer_b
+
+    engine_b._open_run_log = open_b
+
+    # Start Engine B's handoff; wait until writer_a.end_run is mid-flight
+    b_task = asyncio.create_task(engine_b._run_log_for(control.key))
+    await asyncio.wait_for(closing_started.wait(), 5)
+
+    # Concurrent draining-pipe event on Engine A looks up its run log mid-handoff
+    a_task = asyncio.create_task(engine_a._run_log_for(control.key))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    # Engine A must be serialized behind the handoff lock (not returning the closing writer_a!)
+    assert not a_task.done()
+
+    allow_close_finish.set()
+    b_writer, a_writer = await asyncio.wait_for(asyncio.gather(b_task, a_task), 5)
+
+    assert b_writer is writer_b
+    assert a_writer is writer_b and a_writer.is_live
+    assert control.key not in engine_a._run_logs
+    assert writer_a.ended == 1
+
+
+@pytest.mark.asyncio
+async def test_handoff_preserves_writer_still_shared_with_active_holder_on_old_engine(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: a writer still owned by another active control on old_engine is not closed by handoff."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    active_sibling = await _start(ts, _copy())
+    engine_a = control.task
+    assert active_sibling.task is engine_a
+
+    control2 = await _start(ts, _rewired(), user='user-b')
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    # Both control (now draining on A) and active_sibling (still active on A) map to the same shared writer
+    shared_writer = _HandoffWriter(control, chapter=10)
+    engine_a._run_logs[control.key] = shared_writer
+    engine_a._run_logs[active_sibling.key] = shared_writer
+    monkeypatch.setattr(run_log, 'WRITERS', {shared_writer.key: shared_writer})
+
+    resolved = await asyncio.wait_for(engine_b._run_log_for(control.key), 5)
+    assert shared_writer.ended == 0 and shared_writer.is_live
+    assert resolved is shared_writer
+
+
+@pytest.mark.asyncio
+async def test_handoff_preserves_writer_when_same_stream_sibling_in_holds_not_yet_in_run_logs(
+    catalog, engines, monkeypatch
+):
+    """R14-C04-06-b1: active same-stream sibling in old_engine._holds (not yet in _run_logs) prevents premature close."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    active_sibling = await _start(ts, _copy())
+    engine_a = control.task
+    assert active_sibling.task is engine_a
+
+    control2 = await _start(ts, _rewired(), user='user-b')
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    shared_writer = _HandoffWriter(control, chapter=10)
+    engine_a._run_logs[control.key] = shared_writer
+    # active_sibling is in engine_a._holds (NOT yet in engine_a._run_logs) and maps to the SAME stream
+    monkeypatch.setattr(engine_a, '_stream_key_for', lambda k: shared_writer.key)
+    monkeypatch.setattr(run_log, 'WRITERS', {shared_writer.key: shared_writer})
+
+    resolved = await asyncio.wait_for(engine_b._run_log_for(control.key), 5)
+    assert shared_writer.ended == 0 and shared_writer.is_live
+    assert resolved is shared_writer
+
+
+@pytest.mark.asyncio
+async def test_handoff_end_run_failure_restores_writer_and_does_not_self_deadlock(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: failing or cancelled end_run restores old_engine._run_logs and never self-deadlocks."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, _rewired(), user='user-b')
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    # Case 1: end_run raises RuntimeError before closing -> restored, no self-deadlock on wait_ended
+    writer_a = _HandoffWriter(control, chapter=2)
+    writer_a.end_run = AsyncMock(side_effect=RuntimeError('store down'))
+    engine_a._run_logs[control.key] = writer_a
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    resolved = await asyncio.wait_for(engine_b._run_log_for(control.key), 2)
+    assert resolved is writer_a
+    assert engine_a._run_logs.get(control.key) is writer_a
+
+    # Case 2: end_run is cancelled before closing -> restored, re-raises CancelledError
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def slow_end(*args, **kwargs):
+        started.set()
+        await gate.wait()
+
+    writer_a.end_run = slow_end
+    task = asyncio.create_task(engine_b._run_log_for(control.key))
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert engine_a._run_logs.get(control.key) is writer_a
+    assert writer_a.is_live is True
+
+
+@pytest.mark.asyncio
+async def test_handoff_releases_lock_before_waiting_for_teardown_and_handles_multiple_drains(
+    catalog, engines, monkeypatch
+):
+    """R14-C04-06-b1: waiting on mark_ending teardown releases handoff lock & preserves outcome; multi-drain & rejoin work."""
+    import weakref
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, dict(_rewired(), project_id='shapeB'))
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    # Case 1: engine_a is in teardown between mark_ending() and _run_logs_ending = True (e.g. TTL stop).
+    # Engine B must NOT steal/overwrite writer_a as 'cancelled'/'restart'; it must release the handoff lock
+    # while waiting so engine_a._run_log_for still returns writer_a without deadlocking.
+    writer_a = _HandoffWriter(control, chapter=2)
+    writer_a.mark_ending()
+    writer_a._owner_engine_ref = weakref.ref(engine_a)
+    engine_a._run_logs[control.key] = writer_a
+    engine_a._run_logs_ending = False
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    writer_b = _HandoffWriter(control, chapter=60)
+
+    async def open_b(key):
+        engine_b._run_logs[key] = writer_b
+        writer_b._owner_engine_ref = weakref.ref(engine_b)
+        run_log.WRITERS[writer_b.key] = writer_b
+        return writer_b
+
+    engine_b._open_run_log = open_b
+
+    b_task = asyncio.create_task(engine_b._run_log_for(control.key))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert not b_task.done()
+    # writer_a was NOT prematurely closed by handoff
+    assert writer_a.end_calls == []
+
+    # engine_a._run_log_for acquires the released handoff lock (no deadlock!) and still sees writer_a
+    assert await asyncio.wait_for(engine_a._run_log_for(control.key), 2) is writer_a
+    # engine_a finishes its own teardown with its real TTL outcome
+    await writer_a.end_run('ok', '', reason='ttl')
+
+    assert await asyncio.wait_for(b_task, 2) is writer_b
+    assert writer_a.end_calls == [('ok', 'ttl')]
+    assert writer_b.chapter_begin_seq == 60
+
+    # Case 2: Shape reversion A -> B -> A rejoin after engine_a previously handed off its writer:
+    # engine_a becomes active again (_runs_here == True), hands off writer_b, and opens its own new chapter!
+    engine_a._run_logs.clear()
+    engine_a._run_log_handed_off.add(control.key)
+    control.draining = [Drain(engine=engine_b, global_key=control.global_key, index_map=control.index_map)]
+    control.task = engine_a
+    writer_a2 = _HandoffWriter(control, chapter=90)
+
+    async def open_a2(key):
+        engine_a._run_logs[key] = writer_a2
+        writer_a2._owner_engine_ref = weakref.ref(engine_a)
+        run_log.WRITERS[writer_a2.key] = writer_a2
+        return writer_a2
+
+    engine_a._open_run_log = open_a2
+    rejoined_writer = await asyncio.wait_for(engine_a._run_log_for(control.key), 2)
+    assert rejoined_writer is writer_a2
+    assert writer_b.end_calls == [('cancelled', 'restart')]
+    assert control.key not in engine_a._run_log_handed_off
+
+
+@pytest.mark.asyncio
+async def test_handoff_closes_multiple_back_to_back_draining_engines(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: back-to-back restarts (two draining engines) close every draining writer before opening chapter 3."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    c2 = await _start(ts, dict(_rewired(), project_id='shapeB'))
+    engine_b = c2.task
+    c3 = await _start(ts, dict(_rewired('documents'), project_id='shapeC'), user='user-c')
+    engine_c = c3.task
+    assert len({engine_a, engine_b, engine_c}) == 3
+    control.draining = [
+        Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map),
+        Drain(engine=engine_b, global_key=control.global_key, index_map=control.index_map),
+    ]
+    control.task = engine_c
+    engine_c._holds[control.key] = engine_a._holds[control.key]
+    engine_a._holds.pop(control.key, None)
+    engine_b._holds.pop(control.key, None)
+
+    w_a = _HandoffWriter(control, chapter=2)
+    w_b = _HandoffWriter(control, chapter=30)
+    engine_a._run_logs[control.key] = w_a
+    engine_b._run_logs[control.key] = w_b
+    monkeypatch.setattr(run_log, 'WRITERS', {w_b.key: w_b})
+
+    w_c = _HandoffWriter(control, chapter=70)
+
+    async def open_c(key):
+        engine_c._run_logs[key] = w_c
+        run_log.WRITERS[w_c.key] = w_c
+        return w_c
+
+    engine_c._open_run_log = open_c
+
+    resolved = await asyncio.wait_for(engine_c._run_log_for(control.key), 2)
+    assert resolved is w_c
+    assert w_a.end_calls == [('cancelled', 'restart')]
+    assert w_b.end_calls == [('cancelled', 'restart')]
+    assert control.key not in engine_a._run_logs
+    assert control.key not in engine_b._run_logs
+
+
+@pytest.mark.asyncio
+async def test_draining_engine_does_not_reopen_chapter_if_new_engine_open_fails(catalog, engines, monkeypatch):
+    """R14-C04-06-b1: after handoff, if new engine's open fails, draining engine does not open a fresh chapter."""
+    from ai.modules.task import run_log
+    from ai.modules.task.task_control import Drain
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, _rewired(), user='user-b')
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    writer_a = _HandoffWriter(control, chapter=2)
+    engine_a._run_logs[control.key] = writer_a
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    engine_b._open_run_log = AsyncMock(return_value=None)
+    engine_a_opened = []
+    engine_a._open_run_log = AsyncMock(side_effect=lambda k: engine_a_opened.append(k))
+
+    assert await asyncio.wait_for(engine_b._run_log_for(control.key), 2) is None
+    assert writer_a.ended == 1
+    assert await asyncio.wait_for(engine_a._run_log_for(control.key), 2) is None
+    assert engine_a_opened == []
+
+
+@pytest.mark.asyncio
+async def test_handoff_bounds_slow_end_run_and_preserves_ownership_on_cancel_during_teardown(
+    catalog, engines, monkeypatch
+):
+    """Handoff end_run is deadline-bounded, logs non-durable returns, and never orphans a live writer on cancel."""
+    from ai.modules.task import run_log, task_engine as task_engine_module
+    from ai.modules.task.task_control import Drain
+
+    monkeypatch.setattr(task_engine_module, 'CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, _rewired(), user='user-b')
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    # Case 1: Hung end_run hits deadline -> bounded return, writer remains owned in engine_a._run_logs
+    hung_gate = asyncio.Event()
+    writer_a = _HandoffWriter(control, chapter=2)
+
+    async def hung_end(*args, **kwargs):
+        await hung_gate.wait()
+
+    writer_a.end_run = hung_end
+    engine_a._run_logs[control.key] = writer_a
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+
+    resolved = await asyncio.wait_for(engine_b._run_log_for(control.key), 1.0)
+    assert resolved is writer_a
+    assert engine_a._run_logs.get(control.key) is writer_a
+    assert writer_a.is_live is True
+    assert writer_a.is_ending is False
+
+    # Case 2: Cancel while old_engine._run_logs_ending flips True -> writer stays in engine_a._run_logs (no orphan)
+    entered = asyncio.Event()
+
+    async def slow_end_teardown(*args, **kwargs):
+        entered.set()
+        await hung_gate.wait()
+
+    writer_a.end_run = slow_end_teardown
+    task = asyncio.create_task(engine_b._run_log_for(control.key))
+    await asyncio.wait_for(entered.wait(), 1.0)
+    engine_a._run_logs_ending = True
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert engine_a._run_logs.get(control.key) is writer_a
+    assert writer_a.is_live is True
+    engine_a._run_logs_ending = False
+
+    # Case 3: end_run returns False (retired without durable catalog) -> writer retired, debug logged
+    writer_b = _HandoffWriter(control, chapter=3)
+
+    async def non_durable_end(*args, **kwargs):
+        writer_b.is_live = False
+        run_log.WRITERS.pop(writer_b.key, None)
+        return False
+
+    writer_b.end_run = non_durable_end
+    engine_a._run_logs[control.key] = writer_b
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_b.key: writer_b})
+    debug_msgs = []
+    monkeypatch.setattr(engine_b, 'debug_message', lambda msg: debug_msgs.append(msg))
+    writer_c = _HandoffWriter(control, chapter=4)
+    engine_b._open_run_log = AsyncMock(return_value=writer_c)
+
+    resolved_c = await asyncio.wait_for(engine_b._run_log_for(control.key), 1.0)
+    assert resolved_c is writer_c
+    assert control.key not in engine_a._run_logs
+    assert any('without durable' in m for m in debug_msgs)
+
+
+@pytest.mark.asyncio
+async def test_opener_queued_sse_completes_before_fan_out_returns(catalog, engines, monkeypatch):
+    """Opener's direct SSE copy waits behind a busy drainer so it arrives before the terminal DAP response."""
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    opener = _task_listener(ts)
+    opener._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.SSE}
+
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+    delivered = []
+
+    async def gated_send(evt_name, id='', body=None):
+        if evt_name == 'apaevt_flow' and not first_entered.is_set():
+            first_entered.set()
+            await release_first.wait()
+        delivered.append(evt_name)
+
+    opener.send_event = AsyncMock(side_effect=gated_send)
+
+    # First flow event occupies the opener's drainer
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 0}})
+    await asyncio.wait_for(first_entered.wait(), 2.0)
+
+    # Now enqueue opener's direct SSE while drainer is busy; _fan_out_task_event must wait for SSE delivery
+    sse_task = asyncio.create_task(
+        ts.broadcast_task_event(EVENT_TYPE.SSE, control.key, {'event': 'apaevt_sse', 'body': {'text': 'hi'}}, opener=1)
+    )
+    await asyncio.sleep(0.03)
+    assert not sse_task.done(), 'fan_out must not return before opener direct SSE is delivered'
+
+    release_first.set()
+    await asyncio.wait_for(sse_task, 2.0)
+    assert delivered == ['apaevt_flow', 'apaevt_sse']
+
+
+@pytest.mark.asyncio
+async def test_critical_queue_saturation_disconnects_instead_of_silently_evicting_lifecycle_or_org_changed(
+    catalog, engines, monkeypatch
+):
+    """All-critical queue saturation disconnects the wedged subscriber rather than silently dropping lifecycle/org events."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_QUEUE_MAX', 2)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    slow = _task_listener(ts)
+    slow._monitors = {'*': EVENT_TYPE.TASK}
+    slow.get_connection_id = lambda: 1
+    aborted = []
+    slow._transport = SimpleNamespace(abort=lambda: aborted.append('aborted'))
+
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def blocked_send(evt_name, id='', body=None):
+        entered.set()
+        await gate.wait()
+
+    slow.send_event = AsyncMock(side_effect=blocked_send)
+
+    # 1st lifecycle blocks drainer; next 2 fill the 2-slot critical queue; 4th saturates critical queue -> disconnect
+    await ts.broadcast_task_event(EVENT_TYPE.TASK, control.key, {'event': 'apaevt_task', 'body': {'action': 'begin'}})
+    await asyncio.wait_for(entered.wait(), 2.0)
+    await ts.broadcast_task_event(EVENT_TYPE.TASK, control.key, {'event': 'apaevt_task', 'body': {'action': 'restart'}})
+    await ts.broadcast_task_event(EVENT_TYPE.TASK, control.key, {'event': 'apaevt_task', 'body': {'action': 'end'}})
+    assert aborted == []
+
+    # Next critical event (org_changed or lifecycle) must disconnect rather than evict an earlier critical item
+    await ts.push_org_changed(slow._account_info.userId, 'org-new')
+    assert aborted == ['aborted']
+    assert 1 not in ts._delivery_queues()
+    gate.set()
+
+
+@pytest.mark.asyncio
+async def test_queued_begin_survives_forget_control_and_explicit_monitor_change_blocks_forgotten_end(
+    catalog, engines, monkeypatch
+):
+    """Automatic _forget_control preserves queued begin+end; explicit on_rrext_monitor change invalidates end."""
+    from ai.modules.task.commands.cmd_monitor import owner_key
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    sub = _task_listener(ts)
+    proj_key = owner_key(control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version)
+    sub._monitors = {proj_key: EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+    sub._monitor_revisions = {proj_key: 1}
+
+    gate = asyncio.Event()
+    entered = asyncio.Event()
+    received = []
+
+    async def gated_send(evt_name, id='', body=None):
+        if evt_name == 'apaevt_flow' and not entered.is_set():
+            entered.set()
+            await gate.wait()
+        received.append((evt_name, (body or {}).get('action')))
+
+    sub.send_event = AsyncMock(side_effect=gated_send)
+
+    # Case 1: drainer blocked on flow; begin + end queued; _forget_control strips proj_key -> BOTH begin and end arrive
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 0}})
+    await asyncio.wait_for(entered.wait(), 2.0)
+    await ts.broadcast_task_event(EVENT_TYPE.TASK, control.key, {'event': 'apaevt_task', 'body': {'action': 'begin'}})
+    await ts.broadcast_task_event(EVENT_TYPE.TASK, control.key, {'event': 'apaevt_task', 'body': {'action': 'end'}})
+    ts._forget_control(control, keep_hold=True)
+    assert proj_key not in sub._monitors
+
+    state = ts._delivery_queues()[1]
+    gate.set()
+    await asyncio.wait_for(state.task, 2.0)
+    assert ('apaevt_task', 'begin') in received
+    assert ('apaevt_task', 'end') in received
+    assert received.index(('apaevt_task', 'begin')) < received.index(('apaevt_task', 'end'))
+
+    # Case 2: explicit monitor change (FLOW|TASK -> FLOW or NONE) after _forget_control blocks queued end
+    control2 = await _start(ts, _pipeline())
+    proj_key2 = owner_key(
+        control2.run_kind, control2.owner_id, control2.project_id, control2.source, control2.pinned_version
+    )
+    sub._monitors = {proj_key2: EVENT_TYPE.FLOW | EVENT_TYPE.TASK}
+    sub._monitor_revisions = {proj_key2: 1}
+    received.clear()
+    gate.clear()
+    entered.clear()
+
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control2.key, {'event': 'apaevt_flow', 'body': {'seq': 1}})
+    await asyncio.wait_for(entered.wait(), 2.0)
+    await ts.broadcast_task_event(EVENT_TYPE.TASK, control2.key, {'event': 'apaevt_task', 'body': {'action': 'end'}})
+    ts._forget_control(control2, keep_hold=True)
+    # Caller explicitly changes subscription to FLOW (bumping revision and setting FLOW)
+    sub._monitor_revisions[proj_key2] = 2
+    sub._monitors[proj_key2] = EVENT_TYPE.FLOW
+
+    state2 = ts._delivery_queues()[1]
+    gate.set()
+    await asyncio.wait_for(state2.task, 2.0)
+    assert ('apaevt_task', 'end') not in received
+
+
+@pytest.mark.asyncio
+async def test_handoff_transfers_seq_floor_and_records_handed_off_on_exceptional_and_non_durable_retire(
+    catalog, engines, monkeypatch
+):
+    """Retired writers transfer last_offered_seq and record _run_log_handed_off on timeout/error and non-durable close."""
+    from ai.modules.task import run_log, task_engine as task_engine_module
+    from ai.modules.task.task_control import Drain
+
+    monkeypatch.setattr(task_engine_module, 'CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
+
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    engine_a = control.task
+    control2 = await _start(ts, _rewired(), user='user-b')
+    engine_b = control2.task
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    # Case 1: end_run closes writer (is_live=False) and then times out -> seq floor transferred AND handed_off recorded
+    writer_a = _HandoffWriter(control, chapter=2)
+    writer_a.last_seq = 10
+    writer_a.last_offered_seq = 42
+    hang = asyncio.Event()
+
+    async def close_then_timeout(*args, **kwargs):
+        writer_a.is_live = False
+        run_log.WRITERS.pop(writer_a.key, None)
+        await hang.wait()
+
+    writer_a.end_run = close_then_timeout
+    engine_a._run_logs[control.key] = writer_a
+    engine_a._run_log_handed_off.clear()
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+    # Successor open fails; engine_a must NOT reopen a rival chapter because handed_off was recorded
+    engine_b._open_run_log = AsyncMock(return_value=None)
+    engine_a_opened = []
+    engine_a._open_run_log = AsyncMock(side_effect=lambda k: engine_a_opened.append(k))
+
+    assert await asyncio.wait_for(engine_b._run_log_for(control.key), 1.0) is None
+    assert control.key not in engine_a._run_logs
+    assert control.key in engine_a._run_log_handed_off
+    stamped = engine_b.stamp_log_event({'event': 'output', 'body': {'output': 'next'}})
+    assert stamped['body']['logSeq'] >= 43
+    assert await asyncio.wait_for(engine_a._run_log_for(control.key), 1.0) is None
+    assert engine_a_opened == []
+
+    # Case 2: non-durable normal return (durable=False) also lifts successor's seq floor above last_offered_seq
+    writer_b = _HandoffWriter(control, chapter=50)
+    writer_b.last_seq = 60
+    writer_b.last_offered_seq = 95
+
+    async def non_durable_close(*args, **kwargs):
+        writer_b.is_live = False
+        run_log.WRITERS.pop(writer_b.key, None)
+        return False
+
+    writer_b.end_run = non_durable_close
+    engine_a._run_logs[control.key] = writer_b
+    engine_a._run_log_handed_off.clear()
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_b.key: writer_b})
+    writer_c = _HandoffWriter(control, chapter=100)
+    engine_b._run_log_failed.clear()
+    engine_b._open_run_log = AsyncMock(return_value=writer_c)
+
+    assert await asyncio.wait_for(engine_b._run_log_for(control.key), 1.0) is writer_c
+    stamped2 = engine_b.stamp_log_event({'event': 'output', 'body': {'output': 'after-non-durable'}})
+    assert stamped2['body']['logSeq'] >= 96
+
+
+@pytest.mark.asyncio
+async def test_writerless_successor_renumbers_pending_event_and_retains_watermark_for_later_engine(
+    catalog, engines, monkeypatch
+):
+    """Writerless successor renumbers its pending pre-built event and retains the continuum watermark for engine C."""
+    from ai.modules.task import run_log, task_engine as task_engine_module
+    from ai.modules.task.task_control import Drain
+
+    monkeypatch.setattr(task_engine_module, 'CONST_CANCEL_WAIT_TIMEOUT_SECONDS', 0.05)
+
+    ts = _server()
+    control = await _start(ts, _pipeline(), threads=1)
+    engine_a = control.task
+    control2 = await _start(ts, _rewired(), user='user-b', threads=2)
+    engine_b = control2.task
+    control3 = await _start(ts, _rewired('documents'), user='user-c', threads=3)
+    engine_c = control3.task
+    control4 = await _start(ts, _rewired('image'), user='user-d', threads=4)
+    engine_d = control4.task
+    assert len({engine_a, engine_b, engine_c, engine_d}) == 4
+
+    # Move control from A -> B (B fails to open a writer)
+    control.draining.append(Drain(engine=engine_a, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_b
+    engine_b._holds[control.key] = engine_a._holds[control.key]
+
+    writer_a = _HandoffWriter(control, chapter=2)
+    writer_a.last_seq = 10
+    writer_a.last_offered_seq = 42
+    hang = asyncio.Event()
+
+    async def close_then_timeout(*args, **kwargs):
+        writer_a.is_live = False
+        run_log.WRITERS.pop(writer_a.key, None)
+        await hang.wait()
+
+    writer_a.end_run = close_then_timeout
+    engine_a._run_logs[control.key] = writer_a
+    engine_a._run_log_handed_off.clear()
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_a.key: writer_a})
+    engine_b._open_run_log = AsyncMock(return_value=None)
+
+    broadcasted = []
+    orig_broadcast = ts.broadcast_task_event
+
+    async def capture_broadcast(*args, **kwargs):
+        ev = kwargs.get('event') if 'event' in kwargs else (args[2] if len(args) > 2 else None)
+        ev_key = kwargs.get('key') if 'key' in kwargs else (args[1] if len(args) > 1 else None)
+        if ev_key == control.key and isinstance(ev, dict):
+            broadcasted.append(ev)
+        return await orig_broadcast(*args, **kwargs)
+
+    monkeypatch.setattr(ts, 'broadcast_task_event', capture_broadcast)
+
+    # B pre-builds its first status with logSeq=1 before _forward_task_event retires A and fails writer open
+    pending_status = engine_b.build_event('apaevt_status_update', id=engine_b.id, body={'state': 3})
+    assert pending_status['body']['logSeq'] == 1
+    await engine_b._forward_task_event(EVENT_TYPE.SUMMARY, pending_status)
+    assert broadcasted[-1]['body']['logSeq'] == 43
+
+    # B continues broadcasting writerless events without adding any writer to _run_logs
+    assert control.key not in engine_b._run_logs
+    # (status events: an output event with no traceId is routed to no control)
+    for _ in range(2):
+        await engine_b._forward_task_event(
+            EVENT_TYPE.SUMMARY, engine_b.build_event('apaevt_status_update', id=engine_b.id, body={'state': 3})
+        )
+    assert [e['body']['logSeq'] for e in broadcasted[-2:]] == [44, 45]
+
+    # Later restart B -> C: B has no writer, and C's replacement writer restores only A's old catalog floor (10)
+    control.draining.append(Drain(engine=engine_b, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_c
+    engine_c._holds[control.key] = engine_b._holds[control.key]
+    writer_c = _HandoffWriter(control, chapter=10)
+    writer_c.last_seq = 10
+    writer_c.last_offered_seq = 10
+
+    async def open_writer_c(_key):
+        # engine_c also holds control3 (its own run, another stream): only the moved control opens writer_c
+        if _key != control.key:
+            return None
+        # Simulate RunLogWriter._open_stream stamping run-begin with engine_c.stamp_log_event
+        begin_ev = engine_c.stamp_log_event({'event': 'apaevt_log', 'body': {'action': 'run-begin'}})
+        writer_c.chapter_begin_seq = begin_ev['body']['logSeq']
+        writer_c.last_seq = begin_ev['body']['logSeq']
+        writer_c.last_offered_seq = begin_ev['body']['logSeq']
+        engine_c._run_logs[control.key] = writer_c
+        return writer_c
+
+    engine_c._open_run_log = AsyncMock(side_effect=open_writer_c)
+    c_pending = engine_c.build_event('apaevt_status_update', id=engine_c.id, body={'state': 3})
+    assert c_pending['body']['logSeq'] == 1
+    await engine_c._forward_task_event(EVENT_TYPE.SUMMARY, c_pending)
+    assert writer_c.chapter_begin_seq >= 46
+    assert broadcasted[-1]['body']['logSeq'] > writer_c.chapter_begin_seq
+
+    # Also verify pending-event renumbering on external-teardown wait when replacement open fails
+    control.draining.append(Drain(engine=engine_c, global_key=control.global_key, index_map=control.index_map))
+    control.task = engine_d
+    engine_d._holds[control.key] = engine_c._holds[control.key]
+    writer_c.is_ending = True
+    writer_c.last_offered_seq = 80
+
+    async def wait_c_ended():
+        writer_c.is_live = False
+        run_log.WRITERS.pop(writer_c.key, None)
+
+    writer_c.wait_ended = wait_c_ended
+    monkeypatch.setattr(run_log, 'WRITERS', {writer_c.key: writer_c})
+    engine_d._open_run_log = AsyncMock(return_value=None)
+    d_pending = engine_d.build_event('apaevt_status_update', id=engine_d.id, body={'state': 3})
+    assert d_pending['body']['logSeq'] == 1
+    await engine_d._forward_task_event(EVENT_TYPE.SUMMARY, d_pending)
+    assert broadcasted[-1]['body']['logSeq'] >= 81
+
+
+@pytest.mark.asyncio
+async def test_opener_delivery_timeout_aborts_and_cancels_stale_queued_sse(catalog, engines, monkeypatch):
+    """When opener direct SSE exceeds CONST_EVENT_SEND_TIMEOUT behind slow sends, abort and suppress the stale SSE."""
+    from types import SimpleNamespace
+
+    # Each predecessor FLOW completes in 0.07s (well within 0.15s send timeout), while 3 predecessors (0.21s)
+    # exceed the opener's 0.15s deadline so the opener-timeout cleanup runs rather than predecessor send-timeout.
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.15)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    debug_msgs = []
+    ts.debug_message = lambda msg: debug_msgs.append(msg)
+    control = await _start(ts, _pipeline())
+    opener = _task_listener(ts)
+    opener._monitors = {'*': EVENT_TYPE.FLOW | EVENT_TYPE.SSE}
+    aborted = []
+    opener._transport = SimpleNamespace(abort=lambda: aborted.append('aborted'))
+
+    flow_started = asyncio.Event()
+    delivered = []
+
+    async def slow_send(evt_name, id='', body=None):
+        if evt_name == 'apaevt_flow':
+            flow_started.set()
+            await asyncio.sleep(0.07)
+        delivered.append(evt_name)
+
+    opener.send_event = AsyncMock(side_effect=slow_send)
+
+    # Queue three slow-but-within-send-timeout predecessor flow deliveries ahead of the opener SSE
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 1}})
+    await asyncio.wait_for(flow_started.wait(), 1.0)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 2}})
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 3}})
+
+    # Opener direct SSE waits up to CONST_EVENT_SEND_TIMEOUT, times out, aborts conn, and cancels queued SSE
+    await asyncio.wait_for(
+        ts.broadcast_task_event(
+            EVENT_TYPE.SSE, control.key, {'event': 'apaevt_sse', 'body': {'text': 'stale'}}, opener=1
+        ),
+        1.0,
+    )
+    assert aborted == ['aborted']
+    assert 1 not in ts._delivery_queues()
+    assert any('queued delivery did not complete within' in m and 'opener connection 1' in m for m in debug_msgs)
+    assert any('opener delivery timeout' in m for m in debug_msgs)
+    assert 'apaevt_flow' in delivered
+
+    # Even after any in-flight predecessor finishes, the stale queued opener SSE must never be delivered
+    await asyncio.sleep(0.10)
+    assert 'apaevt_sse' not in delivered
+
+
+@pytest.mark.asyncio
+async def test_queued_running_snapshot_rechecks_subscription_before_sending(catalog, engines, monkeypatch):
+    """Deferred TASK snapshot survives updates that retain TASK, but is suppressed after unsubscribe or TASK removal."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 2.0)
+    monkeypatch.setattr(task_server_module, 'CONST_EVENT_INLINE_WAIT', 0.005)
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    sub = _task_listener(ts)
+    sub._connection_id = 1
+    sub._client_info = {'name': 'test', 'version': '1.0'}
+    sub._account_info = SimpleNamespace(userId=control.userId, endpoints=None, sysPermissions=[])
+    sub._monitors = {'*': EVENT_TYPE.FLOW}
+    sub._monitor_revisions = {'*': 1}
+    sub._monitor_task_revisions = {'*': 1}
+    sub._may_monitor = lambda *_a, **_kw: True
+    sub.debug_message = lambda *_a, **_kw: None
+    sub.get_connection_id = lambda: 1
+
+    flow_entered = asyncio.Event()
+    flow_gate = asyncio.Event()
+    received = []
+
+    async def gated_send(event='', id='', body=None):
+        if event == 'apaevt_flow' and not flow_entered.is_set():
+            flow_entered.set()
+            await flow_gate.wait()
+        received.append((event, (body or {}).get('action')))
+
+    sub.send_event = AsyncMock(side_effect=gated_send)
+
+    # 1. Explicit unsubscribe while queued suppresses the running snapshot
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 0}})
+    await asyncio.wait_for(flow_entered.wait(), 1.0)
+
+    await sub.set_monitor(token='*', type=EVENT_TYPE.FLOW | EVENT_TYPE.TASK)
+    await sub.set_monitor(token='*', type=EVENT_TYPE.NONE)
+
+    state = ts._delivery_queues()[1]
+    flow_gate.set()
+    await asyncio.wait_for(state.task, 2.0)
+    assert ('apaevt_task', 'running') not in received
+
+    # 2. Follow-up subscription update that RETAINS TASK preserves the pending running snapshot
+    received.clear()
+    flow_entered.clear()
+    flow_gate.clear()
+    await sub.set_monitor(token='*', type=EVENT_TYPE.FLOW)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 1}})
+    await asyncio.wait_for(flow_entered.wait(), 1.0)
+
+    await sub.set_monitor(token='*', type=EVENT_TYPE.FLOW | EVENT_TYPE.TASK)
+    # Merged update adds SUMMARY while keeping TASK -> must NOT discard the queued snapshot
+    await sub.set_monitor(token='*', type=EVENT_TYPE.FLOW | EVENT_TYPE.TASK | EVENT_TYPE.SUMMARY)
+
+    state2 = ts._delivery_queues()[1]
+    flow_gate.set()
+    await asyncio.wait_for(state2.task, 2.0)
+    assert received.count(('apaevt_task', 'running')) == 1
+
+    # 3. Removing TASK then re-enabling TASK suppresses the stale first snapshot and sends exactly one fresh snapshot
+    received.clear()
+    flow_entered.clear()
+    flow_gate.clear()
+    await sub.set_monitor(token='*', type=EVENT_TYPE.FLOW)
+    await ts.broadcast_task_event(EVENT_TYPE.FLOW, control.key, {'event': 'apaevt_flow', 'body': {'seq': 2}})
+    await asyncio.wait_for(flow_entered.wait(), 1.0)
+
+    await sub.set_monitor(token='*', type=EVENT_TYPE.FLOW | EVENT_TYPE.TASK)
+    await sub.set_monitor(token='*', type=EVENT_TYPE.FLOW)
+    await sub.set_monitor(token='*', type=EVENT_TYPE.FLOW | EVENT_TYPE.TASK)
+
+    state3 = ts._delivery_queues()[1]
+    flow_gate.set()
+    await asyncio.wait_for(state3.task, 2.0)
+    assert received.count(('apaevt_task', 'running')) == 1

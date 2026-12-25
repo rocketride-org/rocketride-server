@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-import type { ConnectResult, ConnectionUse } from 'rocketride';
+import type { AppManifestEntry as ClientAppManifestEntry, ConnectResult, ConnectionUse } from 'rocketride';
 import type { ToolChannel } from './toolChannel';
 
 // =============================================================================
@@ -232,31 +232,13 @@ export interface AppConfiguration {
  * Lightweight descriptor for an app, available at boot before the app's
  * JavaScript bundle has been loaded.
  *
- * Generated at build time from each app's `package.json` `appManifest` field.
- * The `load` function is the only non-JSON field — it is synthesised at
- * runtime by `bootstrap.tsx` to trigger the dynamic MF import.
+ * Extends the SDK's wire `AppManifestEntry` (`ClientAppManifestEntry`) with the
+ * runtime `load` function (synthesised at runtime by `bootstrap.tsx` to trigger
+ * the dynamic MF import) and shell-local metadata (`dev`, `costPer1k`,
+ * `shellApiVersion`), narrowing `shells` and `configuration` to the shell's
+ * normalized shapes.
  */
-export interface AppManifestEntry {
-	/** Stable unique identifier — matches the AppDescriptor id. */
-	id: string;
-	/**
-	 * Module Federation container name.  Derived from id by replacing
-	 * non-identifier characters with underscores (e.g. 'rocketride.pipeBuilder' → 'rocketride_pipeBuilder').
-	 * Populated at build time by the registerApp script; not declared in package.json.
-	 */
-	moduleId: string;
-	/** Publisher name shown in the app store (e.g. 'Aparavi Software AG'). */
-	publisher?: string;
-	/** Display name shown in the app switcher. */
-	name: string;
-	/** Short description shown in the app store. */
-	description?: string;
-	/** URL to the app's icon (e.g. /apps/rocket-ui/icon.svg). */
-	icon?: string;
-	/** Markdown description shown on the app detail card. */
-	readme?: string;
-	/** Categories for filtering/grouping in the app store. */
-	categories?: string[];
+export interface AppManifestEntry extends Omit<ClientAppManifestEntry, 'shells' | 'configuration'> {
 	/**
 	 * Shell editions this app serves ('saas' | 'oss' | 'vscode'). Absent means
 	 * the app works on every shell. Matches the catalog wire's `shell` filter
@@ -269,48 +251,8 @@ export interface AppManifestEntry {
 	 * flattened from the configurations of all desktop apps.
 	 */
 	configuration?: AppConfiguration;
-	/**
-	 * Resolved app version (semver) for the desktop tile version chip —
-	 * a built-in's package version, a marketplace app's active version, or
-	 * a deployed pin's appVersion. Absent when the server sent none.
-	 */
-	version?: string;
-	/**
-	 * Registry version number the entry resolves to (the scope-walk winner) —
-	 * present for published store apps; absent for built-ins and dev overlays.
-	 * The desktop's version drop list matches on this (the wire identity),
-	 * never the display semver.
-	 */
-	registryVersion?: number;
 	/** True when the entry is a dev-overlay override (live watch build). */
 	dev?: boolean;
-	/**
-	 * When false, the app can run without authentication (e.g. home/landing page).
-	 * Defaults to true — most apps require the user to be logged in.
-	 */
-	authenticated?: boolean;
-	/**
-	 * The app's MONETIZATION MODEL: 'free' | 'paywall' | 'subscription'
-	 * (absent = free). Declared in the app's manifest and passed through the
-	 * wire. Distinct from {@link appStatus}, which is THIS account's current
-	 * relationship to it — a free app never has subscription state, and a
-	 * paid app's status varies per account.
-	 */
-	mode?: string;
-	/** App lifecycle status: auth | free | unsubscribed | subscribed | trialing | past_due | canceled. */
-	appStatus?: string;
-	/** Whether this app is on the user's desktop. */
-	onDesktop?: boolean;
-	/**
-	 * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
-	 * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`
-	 * bound to `pipe`. Absent on an app.
-	 */
-	kind?: 'app' | 'pipe';
-	/** An agent entry's address `developerId.pipeId` (`id` carries the same name). */
-	pipe?: string;
-	/** The app an agent entry opens with `?pipe=<address>`; `moduleId` is that app's module. */
-	hostAppId?: string;
 	/**
 	 * What 1,000 requests cost on average across every customer in the last
 	 * full month (`period`, `YYYYMM`): `tokens`, and `cents` at the floor price

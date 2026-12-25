@@ -159,23 +159,49 @@ async def test_a_screen_that_cannot_be_reached_does_not_keep_the_others_from_hea
     assert open_.events == [SERVICES_CHANGED_EVENT]
 
 
+class _Stalled(_Screen):
+    async def send_event(self, event: str, body: Dict[str, Any]) -> None:
+        # A client that stopped reading its socket: the send never completes
+        await asyncio.Event().wait()
+
+
+async def _drained(ts: TaskServer) -> None:
+    """Wait for every connection's delivery queue to finish (a stalled send ends at CONST_EVENT_SEND_TIMEOUT)."""
+    queues = getattr(ts, '_conn_delivery_queues', None) or {}
+    tasks = [state.task for state in list(queues.values()) if state.task is not None]
+    if tasks:
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2)
+
+
 async def test_a_screen_that_never_takes_the_event_does_not_hold_back_the_next_one(reads, monkeypatch):
     """CodeRabbit on #4778: each send is bounded, so a stalled first screen loses the event and the second hears it."""
-
-    class _Stalled(_Screen):
-        async def send_event(self, event: str, body: Dict[str, Any]) -> None:
-            # A client that stopped reading its socket: the send never completes
-            await asyncio.Event().wait()
-
     monkeypatch.setattr(task_server_module, 'CONST_EVENT_SEND_TIMEOUT', 0.05)
     stalled, healthy = _Stalled(1), _Screen(2)
     ts = await _process(stalled, healthy)
 
     await asyncio.wait_for(ts.push_services_changed(), 2)
+    await _drained(ts)
 
     assert stalled.events == [] and healthy.events == [SERVICES_CHANGED_EVENT]
     dropped = [call.args[0] for call in ts.debug_message.call_args_list if str(call.args[0]).startswith('Dropped')]
     assert len(dropped) == 1 and 'connection 1' in dropped[0]
+
+
+async def test_the_screens_are_sent_the_event_side_by_side_not_one_after_another(reads):
+    """A stalled screen ahead of a healthy one does not make it wait out the send timeout (asclearuc, #4641).
+
+    Sent in turn, the healthy screen heard the event only after the stalled one's CONST_EVENT_SEND_TIMEOUT
+    (5 s); on per-connection queues it hears it at once, and the push itself returns at once too.
+    """
+    stalled, healthy = _Stalled(1), _Screen(2)
+    ts = await _process(stalled, healthy)
+    try:
+        await asyncio.wait_for(ts.push_services_changed(), 1)
+        assert healthy.events == [SERVICES_CHANGED_EVENT]
+        assert stalled.events == []
+    finally:
+        for conn_id in list(getattr(ts, '_conn_delivery_queues', None) or {}):
+            ts._cancel_conn_delivery(conn_id)
 
 
 async def test_a_bus_that_reconnects_after_a_gap_tells_the_screens_too(reads):

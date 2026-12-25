@@ -109,7 +109,9 @@ MCP run-log functions (`log.chapters`, `log.read`, `log_traces` and `log_trace`,
 ### How long are run logs kept?
 
 30 days for every run, on a bounded log ring, evicted earlier under storage
-pressure. See [run logs](/clients/python/logs).
+pressure. Age eviction runs when a stream seals a new segment rather than via a
+background sweeper, so idle streams rely on explicit `client.log.delete()` or
+cloud bucket lifecycle policies. See [run logs](/clients/python/logs).
 
 ### My pipeline stopped by itself after ~15 minutes.
 

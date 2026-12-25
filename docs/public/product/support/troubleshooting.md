@@ -13,10 +13,15 @@ Errors fall into two categories depending on when they occur:
 - **Startup errors (init-time)** happen while the engine validates and
   initialises the pipeline, before any data flows: invalid configuration (a
   required field missing, a value out of range, a referenced profile that does
-  not exist), a missing Python dependency, a failed validation call (nodes like
-  `llm_openai` make a test API call on startup to verify the key and model),
-  or a lane mismatch. The engine reports the error immediately and the
-  pipeline does not run — no data is processed.
+  not exist), a missing Python dependency, or a failed validation call (nodes
+  like `llm_openai` make a test API call on startup to verify the key and
+  model). The engine reports the error immediately and the pipeline does not
+  run — no data is processed. Note that **lane mismatches** are reported by
+  `validate` (`ccode` `40`; pass `--json` to `rocketride validate` to see
+  `ccode`), whereas `deploy.add()` stores a registry version without running the
+  pipeline and accepts the wiring mismatch, and startup through `use()` or
+  `rocketride start` does not refuse it either: run `validate` before deploying
+  or starting so a miswired pipeline does not emit data under an unexpected key.
 - **Runtime errors** happen during execution: an LLM API error (rate limit,
   context overflow, outage), a vector store timeout, a malformed document that
   cannot be chunked, or an agent exceeding its iteration cap. A runtime error
@@ -62,8 +67,14 @@ arrive; SDK clients receive them on the event stream. The full schema is in
 ## "Lane not supported" / "Lane mismatch" errors
 
 The output [lane](/concepts/execution-model) of one node must match the input
-lane of the next. Check both ends against the
-[Nodes](/nodes) and fix the mismatched `input` connection.
+lane of the next. `validate()` / `rocketride validate` reports lane mismatches
+with `ccode` `40` (pass `--json` to `rocketride validate` to see `ccode`; the
+default CLI output prints the message and component ID). `deploy.add()` stores a
+registry version and accepts the wiring mismatch without running the pipeline,
+and starting the pipeline via `use()` or `rocketride start` does not refuse it
+either (the pipeline still runs and may return data under an unexpected key).
+Check both ends against [Nodes](/nodes), fix the mismatched `input` connection,
+and re-run `validate`.
 
 ## Agent pipeline fails to start
 

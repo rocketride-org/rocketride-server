@@ -98,6 +98,23 @@ pipe itself accept an `onSSE` callback for server-sent events, and
 `DataPipe.tool()` invokes a pipeline tool function through the pipe — see the
 [reference](/clients/typescript/reference#datapipe).
 
+**Concurrency slots:** each open pipe holds one of the engine data connection's
+concurrency slots (`threads` in `use()` for spec runs, `threadCount` in engine
+config, default `64`; published engines use the policy thread count and ignore a
+caller's `threads` value) from `open()` until `close()` succeeds or a close that
+reports `TASK_CANCELLED` finishes cleanup (once `close()` reaches the server,
+the pipe leaves the idle reaper's map, so if a pipe-bound call stays blocked —
+including when a client request timeout makes `close()` fail — the engine holds
+the slot until that work finishes). Controls with the same shape share an engine and connection, so pipes opened through one control can
+make requests through another wait. While open pipes hold all slots on an
+engine, `send()`, `chat()`, standalone `client.tool()`, and further
+`pipe.open()` calls wait silently (no busy status or warning) until a pipe
+closes, the idle reaper reclaims an inactive pipe after 60 seconds of
+inactivity, or a caller-configured timeout (a per-call `client.tool()` timeout
+or client-wide request timeout) expires (`DataPipe.tool()` reuses its own open
+pipe's slot). Close idle pipes promptly (for example in a `finally` block) or,
+for spec runs, increase `threads`.
+
 ## Choosing
 
 | You have | Use |

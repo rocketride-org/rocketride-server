@@ -216,7 +216,7 @@ export function validateExitCode(results: FileValidationResult[]): number {
  */
 export async function executeValidate(
 	files: string[],
-	options: { uri?: string; apikey?: string; source?: string; json?: boolean | string },
+	options: { uri?: string; apikey?: string; source?: string; structureOnly?: boolean; json?: boolean | string },
 	out: Output,
 ): Promise<number> {
 	// step: expand globs and load every file up front; load failures are
@@ -244,7 +244,14 @@ export async function executeValidate(
 			continue;
 		}
 		try {
-			const result = await client!.validate({ pipeline: entry.config, source: options.source });
+			const validateOptions: { pipeline: Record<string, unknown>; source?: string; structureOnly?: boolean } = {
+				pipeline: entry.config,
+				source: options.source,
+			};
+			if (options.structureOnly) {
+				validateOptions.structureOnly = true;
+			}
+			const result = await client!.validate(validateOptions);
 			const errors = Array.isArray(result.errors) ? result.errors : [];
 			const warnings = Array.isArray(result.warnings) ? result.warnings : [];
 			const credentials = Array.isArray(result.credentials) ? result.credentials : [];
@@ -291,6 +298,7 @@ export function registerValidateCommands(program: Command): void {
 		.description('Validate pipeline files without executing them')
 		.argument('<files...>', 'Pipeline .pipe files or glob patterns to validate')
 		.option('--source <id>', 'Override source component ID for validation')
+		.option('--structure-only', 'Check pipeline structure, wiring, and config only; skip keyring connection lookups')
 		.addHelpText(
 			'after',
 			'\nExit codes:\n' +

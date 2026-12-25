@@ -312,6 +312,11 @@ or `timeout`. It waits on the engine's events, not a polling loop.
 You can have up to 16 pipe runs going at once. Pipe-run answers in `mcp-runs/` stay in your store
 until you delete them.
 
+Run logs (`log.chapters`, `log.read`, `log_traces`, `log_trace`) are kept for 30 days, or less
+under storage caps. Eviction runs when a stream seals a new segment: there is no background
+sweeper, so an idle stream keeps its segments until its next run, `log.delete`, or a cloud bucket
+lifecycle policy.
+
 ## upload_file
 
 Saves a file of up to 500 MB to your store, replacing any file at that path. File bytes never

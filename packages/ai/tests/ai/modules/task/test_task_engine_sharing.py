@@ -98,12 +98,14 @@ DEFAULTS: Dict[str, Dict[str, Any]] = {
     'rocketride.local_tool': {'depth': 1},
     'rocketride.rocketride_sql': {'scope': 'org'},
     'rocketride.tool_pipe': {'tool_description': '', 'return_type': 'text'},
+    'rocketride.request_tool': {'tool_description': ''},
 }
 PATHS = {
     'rocketride.webhook': 'nodes.webhook',
     'rocketride.prompt': 'nodes.prompt',
     'rocketride.local_tool': 'nodes.local_tool',
     'rocketride.tool_pipe': 'nodes.tool_pipe',
+    'rocketride.request_tool': 'nodes.request_tool',
 }
 #: The catalog's ``classType`` words, as the services declare them.
 CLASSES = {
@@ -112,11 +114,17 @@ CLASSES = {
     'rocketride.local_tool': ['tool'],
     'rocketride.rocketride_sql': ['database'],
     'rocketride.tool_pipe': ['tool'],
+    'rocketride.request_tool': ['tool'],
 }
-#: The ``sourceKind`` each service declares: the webhook and the Pipeline Tool
-#: are request sources; a service that declares none (a prompt, a tool) is a
-#: scan, so as the entry source it drives itself (a listener's shape).
-KINDS = {'rocketride.webhook': 'request', 'rocketride.tool_pipe': 'request'}
+#: The ``sourceKind`` each service declares: the webhook is a request source; a
+#: service that declares none (a prompt, a tool, the Pipeline Tool) is a scan,
+#: so as the entry source it drives itself (a listener's shape). The Pipeline
+#: Tool is no top-level source at all (validate, publish, start and a schedule
+#: refuse it), so ``request_tool`` stands in for a ``tool``-class service that
+#: declares ``request``: no shipped node does, but the rules must read the kind,
+#: not the class words. ``test_the_small_catalog_declares_what_the_shipped_services_do``
+#: holds the real providers here to their files.
+KINDS = {'rocketride.webhook': 'request', 'rocketride.request_tool': 'request'}
 #: The keys each provider flags ``param`` (what a pipeline may expose per call).
 PARAMS = {'rocketride.prompt': ('instructions',)}
 #: The declared type of each leaf, as a leaf descriptor would say it.
@@ -433,8 +441,8 @@ def test_a_door_source_shares_and_a_self_driven_source_keeps_its_owner(catalog):
         engine_content(_pipeline(extra=unknown), 'webhook_1', component_facts)
 
 
-def _tool_pipeline(*, instructions=None, project_id='docTool'):
-    """A Pipeline Tool -> prompt pipeline: its source is a ``tool`` by classType and a ``request`` source by kind."""
+def _request_tool_pipeline(*, instructions=None, project_id='docTool'):
+    """A request tool -> prompt pipeline: its source is a ``tool`` by classType and a ``request`` source by kind."""
     prompt_config = {} if instructions is None else {'instructions': instructions}
     return {
         'schema': 2,
@@ -442,7 +450,7 @@ def _tool_pipeline(*, instructions=None, project_id='docTool'):
         'name': 'Doc tool',
         'source': 'run',
         'components': [
-            {'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {}},
+            {'id': 'run', 'provider': 'rocketride.request_tool', 'config': {}},
             {
                 'id': 'prompt_1',
                 'provider': 'rocketride.prompt',
@@ -454,12 +462,12 @@ def _tool_pipeline(*, instructions=None, project_id='docTool'):
 
 
 @pytest.mark.asyncio
-async def test_the_engine_key_and_the_schedule_rule_read_one_kind_for_the_pipeline_tool(catalog):
-    """The Pipeline Tool carries no door classType, yet declares ``request``: both rules call it caller-driven."""
+async def test_the_engine_key_and_the_schedule_rule_read_one_kind_for_a_request_tool(catalog):
+    """A request tool carries no door classType, yet declares ``request``: both rules call it caller-driven."""
     from ai.modules.task.interfaces import schedule_refusal
 
     # The key: a request source, so its engine is not private to its owner
-    content = engine_content(_tool_pipeline(), 'run', component_facts)
+    content = engine_content(_request_tool_pipeline(), 'run', component_facts)
     assert content.source_kind == 'request' and not content.self_driven
     assert content.key(owner_id='user-a') == content.key_hash
 
@@ -468,7 +476,24 @@ async def test_the_engine_key_and_the_schedule_rule_read_one_kind_for_the_pipeli
         """The catalog's definition, as the schedule rule looks it up."""
         return rocketlib.getServiceDefinition(provider)
 
-    assert 'is a request source' in await schedule_refusal(_tool_pipeline(), 'run', lookup)
+    assert 'is a request source' in await schedule_refusal(_request_tool_pipeline(), 'run', lookup)
+
+
+def test_the_small_catalog_declares_what_the_shipped_services_do():
+    """Each real provider here carries the sourceKind its services file declares (or none, as it does).
+
+    The Pipeline Tool declares no ``sourceKind``: it is an inline tool filter, never a
+    top-level source. A catalog that gave it ``request`` would test a node nobody ships.
+    """
+    from .test_interfaces import _definitions
+
+    shipped = _definitions()
+    real = sorted(name for name in CLASSES if name in shipped)
+    assert {'rocketride.webhook', 'rocketride.prompt', 'rocketride.tool_pipe'} <= set(real)
+    assert 'rocketride.request_tool' not in shipped
+    for name in real:
+        assert KINDS.get(name) == shipped[name].get('sourceKind'), name
+    assert 'sourceKind' not in shipped['rocketride.tool_pipe']
 
 
 def test_the_real_resolver_applies_schema_defaults():
@@ -683,14 +708,14 @@ async def test_two_users_configs_of_one_published_shape_share_one_engine(catalog
 
 
 @pytest.mark.asyncio
-async def test_a_pipeline_tool_source_shares_one_engine_on_a_published_rung(catalog, engines):
-    """A request source by its declared kind: two users of one published Pipeline Tool shape hold one shared engine."""
+async def test_a_request_tool_source_shares_one_engine_on_a_published_rung(catalog, engines):
+    """A request source by its declared kind: two users of one published request-tool shape hold one shared engine."""
     # Two users of two orgs, each with a configuration of their own, on the public rung
     ts = _server()
-    a = await _publish(ts, _tool_pipeline(instructions=['Be brief.']), user='user-a', org='org-a')
-    b = await _publish(ts, _tool_pipeline(instructions=['Be thorough.']), user='user-b', org='org-b')
+    a = await _publish(ts, _request_tool_pipeline(instructions=['Be brief.']), user='user-a', org='org-a')
+    b = await _publish(ts, _request_tool_pipeline(instructions=['Be thorough.']), user='user-b', org='org-b')
 
-    content = engine_content(_tool_pipeline(), 'run', component_facts).key_hash
+    content = engine_content(_request_tool_pipeline(), 'run', component_facts).key_hash
     assert a is not b and a.task is b.task and len(ts._engines) == 1
     assert a.task.engine_key == content and a.task.shared and not a.task.self_driven
 

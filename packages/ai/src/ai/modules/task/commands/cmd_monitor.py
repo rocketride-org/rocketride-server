@@ -366,6 +366,15 @@ class MonitorCommands(DAPConn):
         # Initialize the monitor subscription registry
         # Format: "apikey:token" -> EVENT_TYPE mapping
         self._monitors: Dict[str, EVENT_TYPE] = {}
+        # Per-key monotonic counter bumped ONLY on explicit on_rrext_monitor
+        # mutations (never by _forget_control), so queued lifecycle deliveries
+        # can distinguish automatic control cleanup from explicit unsubscribe/re-mask.
+        self._monitor_revisions: Dict[str, int] = {}
+        # Per-key monotonic counter bumped when TASK is enabled, removed, or
+        # unsubscribed (never when an update retains TASK), so a queued running
+        # snapshot survives a merged subscription update that keeps TASK while
+        # still being suppressed if TASK was disabled or unsubscribed.
+        self._monitor_task_revisions: Dict[str, int] = {}
 
         # Held while this connection is sent its task-channel snapshot
         # (``running``) or one task-lifecycle event (begin, end, restart), so
@@ -421,16 +430,20 @@ class MonitorCommands(DAPConn):
         if event_type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
             return
         # Step 4: org scoping
-        if org_id is not None and hasattr(self, '_account_info') and self._account_info:
+        if org_id is not None:
+            info = getattr(self, '_account_info', None)
+            if not info:
+                return
             conn_org = ''
-            if hasattr(self._account_info, 'organization') and self._account_info.organization:
-                org = self._account_info.organization
+            if hasattr(info, 'organization') and info.organization:
+                org = info.organization
                 conn_org = org.get('id', '') if isinstance(org, dict) else getattr(org, 'id', '')
             if conn_org != org_id:
                 return
         # Step 5: user scoping
-        if user_id is not None and hasattr(self, '_account_info') and self._account_info:
-            if self._account_info.userId != user_id:
+        if user_id is not None:
+            info = getattr(self, '_account_info', None)
+            if not info or info.userId != user_id:
                 return
         if prepared is not None and not prepared.is_binary and hasattr(self, 'send_prepared_event'):
             await self.send_prepared_event(prepared)
@@ -480,12 +493,93 @@ class MonitorCommands(DAPConn):
         else:
             await self._deliver_task_event(event_type, key, event, direct, prepared=prepared)
 
+    def _capture_control_monitor_revs(
+        self, control: Any, event_type: EVENT_TYPE, event: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, int]:
+        """Snapshot exact control subscription keys (and their explicit-change revisions) that ``_forget_control`` strips."""
+        if not self._monitors:
+            return {}
+        revs = getattr(self, '_monitor_revisions', None)
+        if not isinstance(revs, dict):
+            revs = {}
+        captured: Dict[str, int] = {}
+        project_key = owner_key(
+            control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+        )
+        pipe_id = (event or {}).get('body', {}).get('pipeId')
+        if pipe_id is not None:
+            pipe_key = f'{project_key}.{pipe_id}'
+            pipe_pref = self._monitors.get(pipe_key)
+            if pipe_pref is not None and bool(pipe_pref & event_type):
+                captured[pipe_key] = revs.get(pipe_key, 0)
+        proj_pref = self._monitors.get(project_key)
+        if proj_pref is not None and bool(proj_pref & event_type):
+            captured[project_key] = revs.get(project_key, 0)
+        return captured
+
+    def _matches_control_monitor(
+        self, control: Any, event_type: EVENT_TYPE, event: Optional[Dict[str, Any]] = None
+    ) -> bool:
+        """Whether this connection holds an exact control subscription that ``_forget_control`` strips."""
+        return bool(self._capture_control_monitor_revs(control, event_type, event))
+
+    def _allow_forgotten_sub_delivery(
+        self, allow_forgotten_sub: bool, forgotten_sub_revs: Optional[Dict[str, int]]
+    ) -> bool:
+        """Whether a queued lifecycle event may still be delivered after ``_forget_control`` stripped its exact key."""
+        if forgotten_sub_revs:
+            revs = getattr(self, '_monitor_revisions', None)
+            if not isinstance(revs, dict):
+                revs = {}
+            return any(mk not in self._monitors and revs.get(mk, 0) == rev for mk, rev in forgotten_sub_revs.items())
+        return allow_forgotten_sub
+
+    async def _send_task_event_for_control(
+        self,
+        event_type: EVENT_TYPE,
+        key: str,
+        control: Any,
+        event: Dict[str, Any] = None,
+        direct: bool = False,
+        allow_forgotten_sub: bool = False,
+        forgotten_sub_revs: Optional[Dict[str, int]] = None,
+        *,
+        prepared: Optional[PreparedBroadcastEvent] = None,
+    ) -> None:
+        """Deliver a queued task event using a captured ``control`` while re-checking live session permissions."""
+        if event_type & EVENT_TYPE.TASK:
+            async with self._task_order:
+                await self._deliver_task_event(
+                    event_type,
+                    key,
+                    event,
+                    direct,
+                    control=control,
+                    allow_forgotten_sub=allow_forgotten_sub,
+                    forgotten_sub_revs=forgotten_sub_revs,
+                    prepared=prepared,
+                )
+        else:
+            await self._deliver_task_event(
+                event_type,
+                key,
+                event,
+                direct,
+                control=control,
+                allow_forgotten_sub=allow_forgotten_sub,
+                forgotten_sub_revs=forgotten_sub_revs,
+                prepared=prepared,
+            )
+
     async def _deliver_task_event(
         self,
         event_type: EVENT_TYPE,
         key: str,
         event: Dict[str, Any] = None,
         direct: bool = False,
+        control: Any = None,
+        allow_forgotten_sub: bool = False,
+        forgotten_sub_revs: Optional[Dict[str, int]] = None,
         *,
         prepared: Optional[PreparedBroadcastEvent] = None,
     ) -> None:
@@ -546,10 +640,15 @@ class MonitorCommands(DAPConn):
             else:
                 await self.send_event(evt_name, id=control.id, body=body)
 
+        # A queued lifecycle event whose control left the registry before dequeue carries the captured control,
+        # and may reach a subscription _forget_control stripped meanwhile (_allow_forgotten_sub_delivery below):
+        # the fast-path and the registry check are skipped for it
+        forgotten_ok = control is not None and (allow_forgotten_sub or bool(forgotten_sub_revs))
+
         # Fast-path before control lookup, permission checks, and key derivation:
         # a non-direct connection with no matching monitor subscription drops the event quickly.
         # When prepared keys are available, check them directly instead of scanning all subscriptions.
-        if not direct:
+        if not direct and not forgotten_ok:
             if not self._monitors:
                 return
             if prepared is not None and prepared.keys is not None:
@@ -560,11 +659,13 @@ class MonitorCommands(DAPConn):
                 if not any(getattr(pref, 'value', pref) & event_mask for pref in self._monitors.values()):
                     return
 
-        # Verify the control is still live in the registry at delivery time; if prepared carried a
-        # snapshot of a control that was since removed or replaced under key, refuse delivery.
-        control = self._server.control_by_key(key)
-        if prepared is not None and prepared.control is not None and control is not prepared.control:
-            return
+        # Get the task by its registry key (or use the captured control for a queued lifecycle event). A control
+        # looked up here is verified live: if prepared carried a snapshot of a control that was since removed or
+        # replaced under key, delivery is refused
+        if control is None:
+            control = self._server.control_by_key(key)
+            if prepared is not None and prepared.control is not None and control is not prepared.control:
+                return
 
         # Whether this person sees the run at all is THE one rule (run_view):
         # the caller their own run in full, the team view (team.admin or
@@ -598,8 +699,9 @@ class MonitorCommands(DAPConn):
             await _send_event(event_type)
             return
 
-        # Precomputed keys already verified a matching monitor above
-        if prepared is not None and prepared.keys is not None:
+        # Precomputed keys already verified a matching monitor above (not for a forgotten subscription's event,
+        # which skipped that check and is judged below)
+        if prepared is not None and prepared.keys is not None and not forgotten_ok:
             await _send_event(event_type)
             return
 
@@ -640,9 +742,17 @@ class MonitorCommands(DAPConn):
             merged_preference |= self._monitors['*']
 
         # Send once with the merged preference (a lifecycle event in this
-        # connection's order, held by send_task_event, R222)
-        if merged_preference:
+        # connection's order, held by send_task_event, R222). If remove_task's
+        # _forget_control already stripped the exact subscription key while a
+        # lifecycle event waited in the slow-subscriber queue, allow delivery
+        # only when the caller did not explicitly change or remove that key
+        # since enqueue (live visibility/permissions above passed).
+        if merged_preference & event_type:
             await _send_event(merged_preference)
+        elif self._server._task_control.get(key) is not control and self._allow_forgotten_sub_delivery(
+            allow_forgotten_sub, forgotten_sub_revs
+        ):
+            await _send_event(event_type)
 
         return
 
@@ -728,6 +838,8 @@ class MonitorCommands(DAPConn):
         project_id: str = None,
         source: str = None,
         epoch: Optional[int] = None,
+        monitor_key: Optional[str] = None,
+        monitor_task_rev: Optional[int] = None,
     ) -> None:
         """
         Send immediate catch-up events for newly enabled subscription bits.
@@ -820,15 +932,55 @@ class MonitorCommands(DAPConn):
             # subscription is checked before its permission is read
             still_the_session()
         if new & EVENT_TYPE.TASK and self._may_monitor():
-            try:
+            from ..task_server import CONST_EVENT_SEND_TIMEOUT
+
+            def _snapshot_still_subscribed() -> bool:
+                """Verify TASK remained continuously enabled on the subscription that queued this catch-up."""
+                if monitor_key is None:
+                    return True
+                task_revs = getattr(self, '_monitor_task_revisions', None)
+                if (
+                    monitor_task_rev is not None
+                    and isinstance(task_revs, dict)
+                    and task_revs.get(monitor_key) != monitor_task_rev
+                ):
+                    return False
+                return bool(self._monitors.get(monitor_key, EVENT_TYPE.NONE) & EVENT_TYPE.TASK)
+
+            async def _deliver_snapshot() -> None:
                 async with self._task_order:
                     # A re-authentication while this waited judges it again:
                     # the snapshot goes only to the session that set the
                     # subscription (R314: a replaced one is refused, its
                     # subscription already cleared), and only if it may monitor
+                    # and the originating subscription still includes TASK.
                     still_the_session()
-                    if self._may_monitor():
-                        await self._send_running_snapshot()
+                    if self._may_monitor() and _snapshot_still_subscribed():
+                        await asyncio.wait_for(self._send_running_snapshot(), CONST_EVENT_SEND_TIMEOUT)
+
+            try:
+                # If this connection already has an active delivery drainer (e.g.
+                # queued events ahead of this subscribe), queue the snapshot on the
+                # same FIFO drainer so R222 lifecycle ordering is preserved.
+                conn_id = getattr(self, '_connection_id', None)
+                queues = getattr(self._server, '_conn_delivery_queues', None)
+                active_state = queues.get(conn_id) if isinstance(queues, dict) and conn_id is not None else None
+                if (
+                    active_state is not None
+                    and active_state.task is not None
+                    and not active_state.task.done()
+                    and callable(getattr(self._server, '_enqueue_delivery', None))
+                ):
+                    self._server._enqueue_delivery(
+                        conn_id,
+                        self,
+                        what="task event 'apaevt_task' (running snapshot)",
+                        deliver=_deliver_snapshot,
+                        is_lifecycle=True,
+                        error_prefix='Failed to send running snapshot to connection',
+                    )
+                else:
+                    await _deliver_snapshot()
             except SessionChanged:
                 raise
             except Exception:
@@ -1123,6 +1275,22 @@ class MonitorCommands(DAPConn):
         require_session(self, epoch, session_changed)
 
         try:
+            revs = getattr(self, '_monitor_revisions', None)
+            if not isinstance(revs, dict):
+                revs = {}
+                self._monitor_revisions = revs
+            revs[event_key] = revs.get(event_key, 0) + 1
+
+            task_revs = getattr(self, '_monitor_task_revisions', None)
+            if not isinstance(task_revs, dict):
+                task_revs = {}
+                self._monitor_task_revisions = task_revs
+            prev = self._monitors.get(event_key, EVENT_TYPE.NONE)
+            had_task = bool(prev & EVENT_TYPE.TASK)
+            has_task = bool(type & EVENT_TYPE.TASK)
+            if not (had_task and has_task):
+                task_revs[event_key] = task_revs.get(event_key, 0) + 1
+
             if type == EVENT_TYPE.NONE:
                 # Unsubscribe: remove from monitor registry
                 self._monitors.pop(event_key, None)
@@ -1145,9 +1313,6 @@ class MonitorCommands(DAPConn):
                     user_id=info.userId,
                 )
             else:
-                # Get the current type so we know what to update
-                prev = self._monitors.get(event_key, EVENT_TYPE.NONE)
-
                 # Subscribe or update: add/modify registry entry
                 self._monitors[event_key] = type
                 self.debug_message(f'Set "{filter_name}" monitoring to {type}')
@@ -1174,7 +1339,16 @@ class MonitorCommands(DAPConn):
                 # broadcast's await had the subscription cleared with it, and
                 # is sent nothing of the previous session's run
                 require_session(self, epoch, session_changed)
-                await self._send_updates(control, prev, type, project_id=project_id, source=source, epoch=epoch)
+                await self._send_updates(
+                    control,
+                    prev,
+                    type,
+                    project_id=project_id,
+                    source=source,
+                    epoch=epoch,
+                    monitor_key=event_key,
+                    monitor_task_rev=task_revs.get(event_key, 0),
+                )
 
             # The change is done (a removal stays removed), but its completion
             # (the event id, the success reply) goes only to the session that

@@ -606,8 +606,9 @@ def test_every_source_is_measured_in_one_walk():
     assert [entry['id'] for entry in problems] == [entry['id'] for entry in alone] == ['t54']
     assert 'the data of source s' in problems[0]['message']
     assert f'more than {MAX_BIND_DEPTH} nested lane calls' in problems[0]['message']
-    # A thousand sources cost about what one does, never a walk each
-    assert every < max(10 * one, 0.05) and every < 1.0, (every, one)
+    # A thousand sources cost about what one does, never a walk each (a walk each is about 1000 times one). The
+    # floor leaves room for a loaded runner's pauses: one walk of every source takes about a millisecond
+    assert every < max(10 * one, 0.25) and every < 1.0, (every, one)
 
 
 def test_a_pipeline_too_large_to_measure_is_refused_without_a_walk():
@@ -771,6 +772,145 @@ def test_a_number_json_cannot_hold_inside_a_note_still_refuses_the_pipe():
     problem = publish_problem(pipeline)
 
     assert problem is not None and 'annotation_1: config.width' in problem, problem
+
+
+def test_tool_pipe_is_refused_as_top_level_source_at_publish():
+    """Pipeline Tool (tool_pipe) is an inline tool filter with no IEndpoint and is refused as a top-level source."""
+    import rocketlib
+    from ai.modules.task.component_checks import publish_problem, source_endpoint_problems
+
+    # Its service definition declares no sourceKind (it is not a source node)
+    defn = rocketlib.IJson.toDict(rocketlib.getServiceDefinition('rocketride.tool_pipe'))
+    assert 'sourceKind' not in defn
+
+    tool_pipe = {'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {'tool_description': 'qa'}}
+    prompt = {
+        'id': 'prompt_1',
+        'provider': 'rocketride.prompt',
+        'config': {},
+        'input': [{'lane': 'text', 'from': 'run'}],
+    }
+
+    # Named as top-level source -> refused, as no source (the sentence validate and a start give for it too)
+    problem = publish_problem({'schema': 2, 'source': 'run', 'components': [tool_pipe, prompt]})
+    assert problem is not None and 'is not a source' in problem and '"run"' in problem, problem
+
+    # Marked mode: Source -> refused too via start_sources
+    marked = {**tool_pipe, 'config': {'mode': 'Source'}}
+    marked_pipe = {'schema': 2, 'components': [marked]}
+    assert source_endpoint_problems(marked_pipe, [marked['id']])
+
+    # Case-insensitive provider name -> refused too
+    upper = {'id': 'run', 'provider': 'ROCKETRIDE.TOOL_PIPE', 'config': {}}
+    assert source_endpoint_problems({'schema': 2, 'source': 'run', 'components': [upper]}, ['run'])
+
+    # Inline tool_pipe alongside a real source node -> allowed
+    inline_pipe = {'schema': 2, 'source': 'webhook_1', 'components': [dict(_HOOK), tool_pipe]}
+    assert publish_problem(inline_pipe) is None
+
+
+@pytest.mark.asyncio
+async def test_http_pipe_validate_and_app_deploy_and_schedule_refuse_tool_pipe_source(monkeypatch):
+    """HTTP /pipe/validate, app bundle deploy, and deploy schedule/resume guards all refuse tool_pipe as source."""
+    import io
+    import json
+    import zipfile
+
+    from ai.account import account, app_deploy
+    from ai.modules.pipe.pipe_validate import pipe_Validate
+    from ai.modules.task import node_store
+    from ai.modules.task.commands.cmd_pipe import DeployPipeCommands
+
+    async def no_nodes(_acct, _pipeline, strict=True):
+        return {}
+
+    monkeypatch.setattr(node_store, 'resolve', no_nodes)
+
+    tool_pipe = {'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {'tool_description': 'qa'}}
+    pipe_with_tool_source = {'schema': 2, 'source': 'run', 'components': [tool_pipe]}
+
+    # 1. HTTP POST /pipe/validate refuses tool_pipe as source
+    http_res = await pipe_Validate(None, pipe_with_tool_source)
+    http_body = json.loads(http_res.body)
+    http_errors = (http_body.get('data') or {}).get('errors') or []
+    # Refused once, as no source (the sentence publish and a start give); the Pipeline Tool's own entry is not added
+    refused = [e for e in http_errors if e.get('id') == 'run']
+    assert len(refused) == 1 and 'is not a source' in str(refused[0].get('message')), http_body
+
+    # 2. App bundle deploy (unmarked_pipe) refuses a .pipe whose source is tool_pipe
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as zf:
+        zf.writestr('pipes/bad.pipe', json.dumps({'pipeline': pipe_with_tool_source}))
+    buf.seek(0)
+    with zipfile.ZipFile(buf, 'r') as zf:
+        app_err = app_deploy.unmarked_pipe(zf, [{'path': 'pipes/bad.pipe'}])
+    assert app_err is not None and 'inline tool filter' in app_err, app_err
+
+    # 3. Schedule / run-now / resume guards refuse an inline tool_pipe component id on a valid published pipe
+    published_inline = {'schema': 2, 'source': 'webhook_1', 'components': [dict(_HOOK), tool_pipe]}
+
+    async def fake_get(_org, _team, _pid):
+        return {'version': 1, 'state': 'active', 'schedules': {'run': {'cron': '0 3 * * *'}}}
+
+    async def fake_artifact(_org, _pid, _ver):
+        return published_inline
+
+    monkeypatch.setattr(account, 'deployments_get', fake_get)
+    monkeypatch.setattr(account, 'deployments_artifact', fake_artifact)
+
+    cmd = DeployPipeCommands.__new__(DeployPipeCommands)
+    with pytest.raises(ValueError, match='inline tool filter'):
+        await cmd._require_source_in_artifact('org-1', 'team-1', 'acme.pipe', 'run', unattended=True, fires='schedule')
+    with pytest.raises(ValueError, match='inline tool filter'):
+        await cmd._require_source_in_artifact('org-1', 'team-1', 'acme.pipe', 'run', unattended=True, fires='run')
+    with pytest.raises(ValueError, match='inline tool filter'):
+        await cmd._require_resumable('org-1', 'team-1', 'acme.pipe', 'run')
+    # Clearing a schedule (fires=None) is always allowed so a stale schedule can be removed
+    cleared_dep = await cmd._require_source_in_artifact('org-1', 'team-1', 'acme.pipe', 'run', fires=None)
+    assert cleared_dep['version'] == 1
+
+
+@pytest.mark.asyncio
+async def test_build_spec_refuses_tool_pipe_as_top_level_source(monkeypatch):
+    """The start door (use / _build_spec) refuses tool_pipe as top-level source before launching an engine."""
+    from types import SimpleNamespace
+
+    from ai.modules.task import node_store
+    from ai.modules.task.task_server import TaskServer
+    from ai.modules.task.types import TaskError
+
+    async def no_nodes(_owner, _pipeline):
+        return {}, {}
+
+    async def no_reqs(_pipeline, _records):
+        return {}
+
+    monkeypatch.setattr(node_store, 'resolve_kinds', no_nodes)
+    monkeypatch.setattr(node_store, 'run_requirements', no_reqs)
+
+    ts = TaskServer.__new__(TaskServer)
+    control = SimpleNamespace(
+        pipeline={
+            'schema': 2,
+            'project_id': 'ptool1',
+            'source': 'run',
+            'components': [{'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {}}],
+        },
+        source='run',
+        provider='rocketride.tool_pipe',
+        nodes={},
+        platform_nodes={},
+        node_requirements={},
+        # A sent pipeline's run: no publication, so require_publisher does not ask
+        caller_id='user-1',
+        deployment=None,
+    )
+
+    with pytest.raises(TaskError) as exc_info:
+        await ts._build_spec(control, {}, owner_account=None)
+    assert exc_info.value.code == TaskError.INVALID_ARGUMENT
+    assert exc_info.value.field == 'source'
+    assert 'inline tool filter' in str(exc_info.value)
 
 
 def test_cached_schema_reuses_index_and_invalidates_on_mutation():

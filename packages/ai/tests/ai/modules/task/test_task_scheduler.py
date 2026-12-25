@@ -545,6 +545,52 @@ class TestUnfitSchedule:
         assert body['action'] == 'schedule_pause'
 
     @pytest.mark.asyncio
+    async def test_a_pointer_moved_to_a_tool_pipe_pauses_the_schedule(self, scheduler, account_stub, dispatch, kinds):
+        # The schedule was set on a source id whose provider is now rocketride.tool_pipe (an inline filter, not an endpoint)
+        entry = _entry(scheduler)
+        account_stub.deployments_artifact.return_value = _artifact('rocketride.tool_pipe')
+        await scheduler._start_run(entry)
+
+        dispatch.assert_not_awaited()
+        paused = account_stub.deployments_schedule_set_paused.await_args.args
+        assert paused[:5] == ('org-1', '=team/team-1', 'proj-1', 'src-1', True)
+        account_stub.deployments_set_state.assert_not_awaited()
+        assert entry.key not in scheduler._entries and entry.key not in scheduler._active_tokens
+
+    @pytest.mark.asyncio
+    async def test_a_rail_served_tool_pipe_pauses_the_schedule(
+        self, scheduler, account_stub, dispatch, kinds, monkeypatch
+    ):
+        # When rocketride.tool_pipe is served from the rail (absent from engine getServiceDefinition),
+        # the scheduler resolves rail definitions before checking source_endpoint_problems.
+        import rocketlib
+        from ai.modules.task import node_store
+
+        monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda name: None)
+        monkeypatch.setattr(
+            node_store,
+            'resolve',
+            AsyncMock(
+                return_value={
+                    'rocketride.tool_pipe': {
+                        'definition': {'register': 'filter', 'classType': ['tool']},
+                        'entry': {'register': 'filter', 'classType': ['tool']},
+                        'schema': {},
+                    }
+                }
+            ),
+        )
+        entry = _entry(scheduler)
+        account_stub.deployments_artifact.return_value = _artifact('rocketride.tool_pipe')
+        await scheduler._start_run(entry)
+
+        dispatch.assert_not_awaited()
+        paused = account_stub.deployments_schedule_set_paused.await_args.args
+        assert paused[:5] == ('org-1', '=team/team-1', 'proj-1', 'src-1', True)
+        account_stub.deployments_set_state.assert_not_awaited()
+        assert entry.key not in scheduler._entries and entry.key not in scheduler._active_tokens
+
+    @pytest.mark.asyncio
     async def test_a_listener_schedule_fires_only_with_a_window(self, scheduler, account_stub, dispatch, kinds):
         entry = _entry(scheduler)
         account_stub.deployments_artifact.return_value = _artifact('rocketride.telegram')

@@ -10,30 +10,11 @@
  * DAP response shapes from the `rrext_account_billing` `prices` subcommand.
  */
 
-// =============================================================================
-// PLAN ACTION
-// =============================================================================
+import type { PlanAction, PromoRedemption, PromoValidation } from 'rocketride';
 
-/**
- * Defines an alternative click action for a plan card.
- *
- * Plans without an action proceed to Stripe checkout as normal.
- * Plans with an action navigate the user elsewhere instead (e.g. a
- * GitHub repo for a free/OSS tier, or a mailto for enterprise sales).
- */
-export interface PlanAction {
-	/** Action type: ``link`` opens a URL, ``mailto`` opens an email compose. */
-	type: 'link' | 'mailto';
-
-	/** Target URL (for ``link``) or email address (for ``mailto``). */
-	url: string;
-
-	/** Optional email subject line (only used when type is ``mailto``). */
-	subject?: string;
-
-	/** Button label shown on the card (e.g. "Get started", "Contact us"). */
-	label: string;
-}
+// Re-export the SDK's canonical billing types directly so shell never drifts
+// from 'rocketride' (e.g. PromoValidation.promotionCodeId).
+export type { PlanAction, PromoRedemption, PromoValidation };
 
 // =============================================================================
 // CHECKOUT PLAN
@@ -75,79 +56,6 @@ export interface CheckoutPlan {
 
 	/** ISO 8601 creation timestamp. */
 	createdAt: string | null;
-}
-
-// =============================================================================
-// PROMO CODES
-// =============================================================================
-
-/**
- * UI-local result of validating a promo code via the host callback.
- *
- * Mirrors the SDK's `PromoValidation` response shape. A grant/hackathon
- * code is recognisable by `appId` + `creditsGranted`; a discount-only code
- * has neither and applies to whichever plan is selected.
- */
-export interface PromoValidation {
-	/** Whether the code resolved to an active Stripe promotion code. */
-	valid: boolean;
-
-	/** Human-readable failure reason when `valid` is false. */
-	reason?: string;
-
-	/** Canonical code string as stored in Stripe. */
-	code?: string;
-
-	/** Human-readable description, e.g. "25% off for 3 months". */
-	description?: string;
-
-	/** Percentage discount (e.g. 25 or 100), if percent-based. */
-	percentOff?: number | null;
-
-	/** Fixed discount in cents, if amount-based. */
-	amountOffCents?: number | null;
-
-	/** ISO currency for `amountOffCents`. */
-	currency?: string | null;
-
-	/** Coupon duration: 'once' | 'repeating' | 'forever'. */
-	duration?: string | null;
-
-	/** Months the discount repeats for (duration === 'repeating'). */
-	durationInMonths?: number | null;
-
-	/** Credits granted on redemption ({resource: amount}) — grant codes only. */
-	creditsGranted?: Record<string, number> | null;
-
-	/** Target app for a grant code — presence marks a hackathon/grant code. */
-	appId?: string | null;
-
-	/** List price in cents of the plan passed as priceId (if any). */
-	amountCents?: number;
-
-	/** First-invoice price in cents after the discount (if priceId given). */
-	discountedAmountCents?: number;
-}
-
-/**
- * UI-local result of redeeming a credit-grant code via the host callback.
- * Mirrors the SDK's `PromoRedemption` response shape.
- */
-export interface PromoRedemption {
-	/** True when the redemption succeeded. */
-	redeemed: boolean;
-
-	/** 'subscribed' = new $0 subscription; 'credits_only' = already subscribed. */
-	mode: 'subscribed' | 'credits_only';
-
-	/** App the code targets. */
-	appId: string;
-
-	/** Subscription status after redemption (e.g. 'active'). */
-	status?: string;
-
-	/** Credits granted ({resource: amount}). */
-	credits: Record<string, number>;
 }
 
 // =============================================================================

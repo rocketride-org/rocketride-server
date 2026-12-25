@@ -511,7 +511,15 @@ async def broadcast_review_state(
         body['version'] = version
     if notes:
         body['notes'] = notes
-    for conn in list(getattr(server, '_connections', {}).values()):
+    import inspect
+    from .task_server import CONST_EVENT_SEND_TIMEOUT
+
+    enqueue = getattr(server, '_enqueue_delivery', None)
+    wait_inline = getattr(server, '_wait_inline_deliveries', None)
+    use_server_queue = callable(enqueue) and inspect.iscoroutinefunction(wait_inline)
+    waiters: List[asyncio.Event] = []
+    fallback_coros = []
+    for conn_id, conn in list(getattr(server, '_connections', {}).items()):
         info = getattr(conn, '_account_info', None)
         if not info:
             continue
@@ -520,10 +528,51 @@ async def broadcast_review_state(
         perms = getattr(info, 'sysPermissions', None) or []
         if conn_org != org_id and 'sys.app' not in perms and 'sys.admin' not in perms:
             continue
-        try:
-            await conn.send_event('app:statusChanged', body=body)
-        except Exception as e:
-            error(f'[DEPLOY] {app_id} v{version}: status push failed: {e}')
+
+        async def _deliver_review(c=conn) -> None:
+            # Re-verify org/reviewer visibility at dequeue time (B31/R314)
+            live_info = getattr(c, '_account_info', None)
+            if not live_info:
+                return
+            live_org = getattr(live_info, 'organization', None)
+            live_conn_org = (
+                (live_org.get('id', '') if isinstance(live_org, dict) else getattr(live_org, 'id', ''))
+                if live_org
+                else ''
+            )
+            live_perms = getattr(live_info, 'sysPermissions', None) or []
+            if live_conn_org != org_id and 'sys.app' not in live_perms and 'sys.admin' not in live_perms:
+                return
+            try:
+                await c.send_event('app:statusChanged', body=body)
+            except Exception as e:
+                error(f'[DEPLOY] {app_id} v{version}: status push failed: {e}')
+
+        if use_server_queue:
+            done = enqueue(
+                conn_id,
+                conn,
+                what="server event 'app:statusChanged'",
+                deliver=_deliver_review,
+                is_lifecycle=False,
+                error_prefix=f'[DEPLOY] {app_id} v{version}: status push failed',
+            )
+            if done is not None:
+                waiters.append(done)
+        else:
+
+            async def _send_bounded(coro_fn=_deliver_review) -> None:
+                try:
+                    await asyncio.wait_for(coro_fn(), CONST_EVENT_SEND_TIMEOUT)
+                except Exception as e:
+                    error(f'[DEPLOY] {app_id} v{version}: status push failed: {e}')
+
+            fallback_coros.append(_send_bounded())
+
+    if waiters and use_server_queue:
+        await wait_inline(waiters)
+    if fallback_coros:
+        await asyncio.gather(*fallback_coros, return_exceptions=True)
 
 
 async def broadcast_build_output(

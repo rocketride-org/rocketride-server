@@ -122,11 +122,15 @@ export function dropApprove(appId: string): void {
 /**
  * Shares the app's public version with the asker's team, and says so.
  *
+ * The client is taken as the two calls it makes, not the whole class: a parameter of the
+ * shell's surface is held contravariantly against every frozen version, and the class's
+ * private members make no other declaration of it assignable (freeze-shell-api.js).
+ *
  * @param client - The connected client.
  * @param r - The request.
  * @returns Null when shared, else the error to show.
  */
-export async function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Promise<string | null> {
+export async function shareWithTeam(client: Pick<RocketRideClient, 'listDeployments' | 'publishApp'>, r: AppRequestRecord): Promise<string | null> {
 	const team = teamOf(r);
 	if (!r.teamId) return `Couldn't share ${r.appName} with ${team}.`;
 	let live;

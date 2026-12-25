@@ -142,7 +142,7 @@ def zip_content_digest(archive: zipfile.ZipFile, name: str) -> str:
 
 
 def _zip_digest(package: zipfile.ZipFile, name: str) -> str:
-    """content_digest of <name>/ in a zip: the same files read_package packs."""
+    """content_digest of <name>/ in a zip, streamed per entry (``zip_content_digest``)."""
     return zip_content_digest(package, name)
 
 

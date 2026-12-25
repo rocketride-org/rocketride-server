@@ -68,6 +68,7 @@ from ..component_checks import (
     named_source,
     node_rule_problems,
     reached_ids,
+    source_endpoint_problems,
     start_sources,
     with_configs,
 )
@@ -396,6 +397,10 @@ class MiscCommands(DAPConn):
                       editor sends on save, passed through unwrapped so the
                       engine's single-component validator runs.
                     - source (str, optional): Override source component ID
+                    - structureOnly (bool, optional): When True, check
+                      pipeline structure, wiring, config, and static credential
+                      declarations (V1-V3) without looking up any keyring
+                      connection.
                     - app (Dict[str, Any], optional): ``{appId, pipe,
                       version}`` in place of ``pipeline``: an app's own pipe,
                       loaded as a by-reference run loads it (R252,
@@ -415,6 +420,15 @@ class MiscCommands(DAPConn):
             args = request.get('arguments', {})
             reject_lone_surrogates(args)
             pipeline = args.get('pipeline', {})
+
+            raw_structure_only = args['structureOnly'] if 'structureOnly' in args else args.get('structure_only', False)
+            if not isinstance(raw_structure_only, bool):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'structureOnly must be a boolean',
+                    field='structureOnly',
+                )
+            structure_only = raw_structure_only
 
             # Whose session this validation is, read before the first await:
             # the connections below are looked up for that identity or not at
@@ -556,6 +570,11 @@ class MiscCommands(DAPConn):
                 # and publish refuses it from any of its sources. With no source resolved, an address naming a
                 # source node still starts it, so it is measured from those nodes, as publish measures it
                 measured = [source] if source else start_sources(pipeline)
+                # A Pipeline Tool as an entry source, unless declared above already refused it as no source
+                refused = {problem.get('id') for problem in declared}
+                config_errors = config_errors + [
+                    problem for problem in source_endpoint_problems(pipeline, measured) if problem['id'] not in refused
+                ]
                 config_errors = (
                     config_errors
                     + chain_depth_problems(pipeline, measured)
@@ -595,15 +614,19 @@ class MiscCommands(DAPConn):
             # Credentials (spec §6), from the .pipe as written: V1 to V3, then
             # the connection each node's name finds for the person, and what
             # it allows. Both payload forms alike; nothing is written. Added to
-            # the reply after the last await below
-            credentials = await self._credential_check(pipeline, identity, team, standing=standing)
-
-            # The last await is behind: the credential findings were read from
-            # the validating person's keyring, under their home team, so a
-            # session that is no longer that person, org and team is answered
-            # the .pipe's own checks only, never what that keyring held
-            if not self._validating_still(identity, team, standing):
+            # the reply after the last await below. structureOnly reads no
+            # keyring: the .pipe's own checks alone (V1 to V3)
+            if structure_only:
                 credentials = await self._credential_check(pipeline, None)
+            else:
+                credentials = await self._credential_check(pipeline, identity, team, standing=standing)
+
+                # The last await is behind: the credential findings were read from
+                # the validating person's keyring, under their home team, so a
+                # session that is no longer that person, org and team is answered
+                # the .pipe's own checks only, never what that keyring held
+                if not self._validating_still(identity, team, standing):
+                    credentials = await self._credential_check(pipeline, None)
             if credentials.errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + credentials.errors
@@ -620,8 +643,9 @@ class MiscCommands(DAPConn):
             # errors; a pipeline with no credentialed node is answered as it
             # always was. A connection is identified in them only where the
             # caller's own list shows it: check_credentials judges that by
-            # levels_seen, the list's own reach, the one rule
-            if credentials.bindings:
+            # levels_seen, the list's own reach, the one rule. Omitted under
+            # structureOnly, which looks up no connection
+            if not structure_only and credentials.bindings:
                 data = dict(data)
                 data['credentials'] = credentials.bindings
 

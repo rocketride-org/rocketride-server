@@ -103,6 +103,7 @@ from ai.account.pipe_bundle import (
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.utils.string_utils import reject_lone_surrogates
 from ai.common.list_rows import paginate_rows, split_range_suffix
+from ai.common.utils.worker_permit import WorkerPermit
 
 from .artifact_check import look_at_rung, require_not_overtaken, require_whole_artifact
 from .. import connection_uses
@@ -858,13 +859,32 @@ class DeployCommands(_DeployBase):
         # block declares and the readme references. The pipe inside it IS the
         # artifact; a ``pipeline`` dict sent beside it must be the same pipe.
         # Without a zip the dict is the artifact alone (the SDK and CI door).
-        bundle = None
         data = args.get('data')
         if data is not None:
-            if not isinstance(data, (bytes, bytearray)):
+            if not isinstance(data, (bytes, bytearray, memoryview)):
                 raise ValueError('data must be the pipeline bundle zip (binary frame), not text')
+            from ai.account import app_deploy
+
+            data_len = data.nbytes if isinstance(data, memoryview) else len(data)
+            if data_len > app_deploy._ZIP_MAX_ZIPPED:
+                raise ValueError(f'pipeline bundle is over the {app_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit')
+            standing_pre = session_standing(getattr(self, '_account_info', None))
+            async with app_deploy.deploy_upload_semaphore():
+                require_standing(
+                    self,
+                    standing_pre,
+                    'The session changed while waiting to upload the pipeline bundle: nothing was added; deploy it again',
+                )
+                payload = data if isinstance(data, bytes) else bytes(data)
+                return await self._deploy_add_pipe_body(request, args, payload)
+        return await self._deploy_add_pipe_body(request, args, None)
+
+    async def _deploy_add_pipe_body(self, request: Dict[str, Any], args: Dict[str, Any], data: Any) -> Dict[str, Any]:
+        bundle = None
+        if data is not None:
+            # The bundle is unzipped on a worker thread; a session replaced meanwhile is refused
             pre_bundle_standing = session_standing(getattr(self, '_account_info', None))
-            bundle = await asyncio.to_thread(read_pipe_bundle, bytes(data))
+            bundle = await asyncio.to_thread(read_pipe_bundle, data)
             require_standing(self, pre_bundle_standing, _DEPLOY_SESSION_CHANGED)
             reject_lone_surrogates(bundle.pipeline, root='pipeline')
         pipeline = args.get('pipeline')
@@ -970,7 +990,9 @@ class DeployCommands(_DeployBase):
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
+        from ai.account import app_deploy, node_deploy
         from ai.account.node_deploy import (
+            NodePackageInvalid,
             inspect_package,
             summary_record,
             write_definition_file,
@@ -984,57 +1006,84 @@ class DeployCommands(_DeployBase):
         if not self._teams_with(permission):
             raise PermissionError(f"Permission '{permission}' denied")
         data = args.get('data')
-        if not isinstance(data, (bytes, bytearray)) or not data:
+        if not isinstance(data, (bytes, bytearray, memoryview)):
             raise ValueError('data (the .rrnode) is required as a binary frame')
-        data = bytes(data)
-        # The session the permission above was checked on, and its developer id, read before the first await.
-        # A second `auth` may replace it during any read below: the version would then be stored for the
-        # replacing session, which never passed that check, and name it as the publisher. Checked again after
-        # the reads
-        standing = session_standing(getattr(self, '_account_info', None))
-        developer_id = _developer_id_of(self)
-        # The package checks compile every Python source in it: on a worker thread, so no other connection waits
-        node = await asyncio.to_thread(inspect_package, data, developer_id)
-        # The row also holds the node's summary (the list of nodes reads it) and its credential declaration,
-        # from its own definition as the engine expands it: one the engine refuses refuses the upload
-        node.update(await asyncio.to_thread(summary_record, node))
-        artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
+        data_len = data.nbytes if isinstance(data, memoryview) else len(data)
+        if data_len == 0:
+            raise ValueError('data (the .rrnode) is required as a binary frame')
+        # Reject oversized uploads BEFORE acquiring the upload semaphore or copying
+        # bytes so rejected frames neither spike RAM 2x nor occupy upload slots.
+        if data_len > node_deploy._ZIP_MAX_ZIPPED:
+            raise NodePackageInvalid(f'The package is over the {node_deploy._ZIP_MAX_ZIPPED // (1024 * 1024)} MB limit')
 
-        # A node the platform seeds keeps its name: an upload under it would stand beside the seeded
-        # versions, and a pipeline that names the node would then run whichever the rail pointed at. On a
-        # standalone server every upload is in the platform's namespace, so this is what keeps them apart
-        from ai.account.seed_apps import SEED_COMMENT
-        from ai.account.seed_nodes import seeded_node_ids
+        standing_pre = session_standing(getattr(self, '_account_info', None))
+        upload_sem = app_deploy.deploy_upload_semaphore()
+        await upload_sem.acquire()
+        # The upload permit is kept until a worker thread exits, even if this caller is cancelled
+        permit = WorkerPermit(upload_sem.release)
+        _to_thread_guarded = permit.run
 
-        seeded = await account.deployments_versions(self._org_id(), self._registry_id(node['nodeId']))
-        # No await from here to the snapshot _add_version takes: it is the session that passed the check
-        require_standing(
-            self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
-        )
-        if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []) or node['nodeId'] in seeded_node_ids():
-            raise ValueError(
-                f'{node["nodeId"]} is a node the platform provides: an upload may not take its name. '
-                'Choose another name for the node.'
+        try:
+            # Re-verify session & permission after potentially waiting on the upload semaphore.
+            require_standing(
+                self,
+                standing_pre,
+                'The session changed while waiting to upload the node: nothing was added; upload it again',
             )
+            if not self._teams_with(permission):
+                raise PermissionError(f"Permission '{permission}' denied")
+            standing = session_standing(getattr(self, '_account_info', None))
+            developer_id = _developer_id_of(self)
+            # Normalise memoryview/bytearray to bytes ONCE inside the upload semaphore
+            # so io.BytesIO(bytes) shares the buffer zero-copy COW across inspect_package,
+            # write_package, and write_requirement_files.
+            payload = data if isinstance(data, bytes) else bytes(data)
+            # The package checks compile every Python source in it: on a worker thread, so no other connection waits
+            node = await _to_thread_guarded(inspect_package, payload, developer_id)
+            # The row also holds the node's summary (the list of nodes reads it) and its credential declaration,
+            # from its own definition as the engine expands it: one the engine refuses refuses the upload
+            node.update(await _to_thread_guarded(summary_record, node))
+            artifact = {'kind': 'node', 'nodeId': node['nodeId'], 'module': node['module'], 'sha256': node['sha256']}
 
-        def_name = next(iter(sorted(node['services'])))
-        definition = node['services'][def_name]
-        # Keep meta.json lean (matching seeded nodes): store only the definition
-        # filename pointer and the already-computed summary/declaration inline,
-        # writing the full services.json under dist/ alongside requirement files.
-        stored_node = {k: v for k, v in node.items() if k not in ('services', 'icons')}
-        stored_node['definition'] = def_name
-        stored_node['uploaded'] = True
+            # A node the platform seeds keeps its name: an upload under it would stand beside the seeded
+            # versions, and a pipeline that names the node would then run whichever the rail pointed at. On a
+            # standalone server every upload is in the platform's namespace, so this is what keeps them apart
+            from ai.account.seed_apps import SEED_COMMENT
+            from ai.account.seed_nodes import seeded_node_ids
 
-        async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
-            await write_package(org_id, user_id, entry, data)
-            # Its definition and requirement files apart from the package: read on demand without opening the zip
-            await write_definition_file(entry, def_name, definition)
-            await write_requirement_files(entry, node['module'], data)
+            seeded = await account.deployments_versions(self._org_id(), self._registry_id(node['nodeId']))
+            # No await from here to the snapshot _add_version takes: it is the session that passed the check
+            require_standing(
+                self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
+            )
+            if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []) or (
+                node['nodeId'] in seeded_node_ids()
+            ):
+                raise ValueError(
+                    f'{node["nodeId"]} is a node the platform provides: an upload may not take its name. '
+                    'Choose another name for the node.'
+                )
 
-        return await self._add_version(
-            request, args, self._registry_id(node['nodeId']), artifact, {'node': stored_node}, write_content
-        )
+            def_name = next(iter(sorted(node['services'])))
+            definition = node['services'][def_name]
+            # Keep meta.json lean (matching seeded nodes): store only the definition
+            # filename pointer and the already-computed summary/declaration inline,
+            # writing the full services.json under dist/ alongside requirement files.
+            stored_node = {k: v for k, v in node.items() if k not in ('services', 'icons')}
+            stored_node['definition'] = def_name
+            stored_node['uploaded'] = True
+
+            async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
+                await write_package(org_id, user_id, entry, payload)
+                # Its definition and requirement files apart from the package: read on demand without opening the zip
+                await write_definition_file(entry, def_name, definition)
+                await write_requirement_files(entry, node['module'], payload)
+
+            return await self._add_version(
+                request, args, self._registry_id(node['nodeId']), artifact, {'node': stored_node}, write_content
+            )
+        finally:
+            permit.release_unless_handed()
 
     async def _add_version(
         self,

@@ -2129,6 +2129,8 @@ export class RocketRideClient extends DAPClient {
 	 * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
 	 * @param options.source - Optional override for the source component ID
 	 * @param options.appId - The app a `pipeline` is labelled for, `developerId.slug`, exactly as on {@link use}; never beside `app`
+	 * @param options.structureOnly - When true, validate structure, wiring, config, and static
+	 *        credential declarations without failing on missing keyring connections
 	 * @returns Promise resolving to validation result with errors, warnings,
 	 *          and resolved component; `credentials` (when any node needs one) says, per node,
 	 *          whether the connection it names serves it for the caller, and if not why (`CredentialBinding`)
@@ -2152,8 +2154,8 @@ export class RocketRideClient extends DAPClient {
 	 * `errors` and `warnings` are ALWAYS arrays — a clean pipeline returns
 	 * them empty, never absent.
 	 */
-	async validate(options: { pipeline?: PipelineConfig | Record<string, unknown>; app?: AppPipeRef; source?: string; appId?: string }): Promise<ValidationResult> {
-		const { pipeline, app, source, appId } = options;
+	async validate(options: { pipeline?: PipelineConfig | Record<string, unknown>; app?: AppPipeRef; source?: string; appId?: string; structureOnly?: boolean }): Promise<ValidationResult> {
+		const { pipeline, app, source, appId, structureOnly } = options;
 		if ((pipeline === undefined) === (app === undefined)) {
 			throw new Error('Pass exactly one of pipeline or app');
 		}
@@ -2166,6 +2168,9 @@ export class RocketRideClient extends DAPClient {
 		}
 		if (appId !== undefined) {
 			args.appId = appId;
+		}
+		if (structureOnly) {
+			args.structureOnly = true;
 		}
 		try {
 			const result = await this.call<ValidationResult>('rrext_validate', args);
@@ -4625,6 +4630,11 @@ export class RocketRideClient extends DAPClient {
 	 * The filename is derived from `contents.body.startTime` so logs are
 	 * naturally sortable by execution start time.
 	 *
+	 * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
+	 * so `rrext_store` rejects direct access for non-`sys.admin` callers with
+	 * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
+	 * server-recorded run logs, or `fsWriteJson` under a regular path outside `.logs/`.
+	 *
 	 * @param options.projectId - Project identifier that owns this log
 	 * @param options.source - Source component identifier the log is associated with
 	 * @param options.contents - Log payload; must contain `body.startTime`
@@ -4661,6 +4671,11 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Retrieve a previously saved pipeline execution log from the account store.
 	 *
+	 * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
+	 * so `rrext_store` rejects direct access for non-`sys.admin` callers with
+	 * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
+	 * server-recorded run logs, or `fsReadJson` under a regular path outside `.logs/`.
+	 *
 	 * @param options.projectId - Project identifier that owns the log
 	 * @param options.name - Filename of the log (as returned by saveLog)
 	 * @returns The log payload that was saved
@@ -4678,6 +4693,11 @@ export class RocketRideClient extends DAPClient {
 	/**
 	 * Delete a pipeline execution log from the account store.
 	 *
+	 * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
+	 * so `rrext_store` rejects direct access for non-`sys.admin` callers with
+	 * `.logs/ is system-owned (use its API)`. Use `client.log.delete()` (`rrext_log`)
+	 * for server-recorded run logs, or `fsDelete` under a regular path outside `.logs/`.
+	 *
 	 * @param options.projectId - Project identifier that owns the log
 	 * @param options.name - Filename of the log to delete
 	 * @throws Error if the log does not exist or projectId is invalid
@@ -4693,6 +4713,12 @@ export class RocketRideClient extends DAPClient {
 
 	/**
 	 * List pipeline execution logs stored for a project, optionally filtered by source.
+	 *
+	 * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
+	 * so `rrext_store` rejects direct access for non-`sys.admin` callers with
+	 * `.logs/ is system-owned (use its API)`. Use `client.log.streams()` /
+	 * `client.log.chapters()` (`rrext_log`) for server-recorded run logs, or
+	 * `fsListDir` under a regular path outside `.logs/`.
 	 *
 	 * Results are sorted ascending by `modified` timestamp so the oldest log
 	 * appears first. The caller can page through or slice the array as needed.

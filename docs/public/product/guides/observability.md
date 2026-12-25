@@ -29,7 +29,8 @@ Omitting `teamId` addresses your own runs: the **dev stream** of the
 pipelines you sent, or, with `runKind: "deploy"`, your personal (`@me`)
 published run's stream. Passing it addresses that team's **deploy
 continuum**. Team membership is the read right. Inside
-the stream, `beginSeq` is a run's (and a trace's) permanent id.
+the stream, `beginSeq` is a run's (and a trace's) monotonic id across normal
+runs and restarts (resetting only if the stream is wiped with `delete(all=True)`).
 
 ## The two planes
 
@@ -79,11 +80,23 @@ size budget of ~1 GB per stream: past it the oldest data is evicted first
 (a run larger than the budget keeps its newest part). A stream also holds at
 most 4,096 segments, and every run end seals at least one: once 4,096 runs (or
 fewer) have ended, the oldest runs' data is evicted even under the size budget
-and the age limit. The chapter index is shorter still: it lists only the newest
-512 runs, so an older run whose data is still held has no chapter to open it
-by. Reads below the
-horizon fail explicitly (`TraceExpired` on MCP, truncation markers in the SDKs)
-rather than returning partial silence.
+and the age limit. **Eviction runs when a segment seals** (at run end, at 16 MB,
+or at the 24-hour backstop) rather than via a background store sweeper — an idle
+stream that never runs again keeps its segments past 7/30 days until the next
+run seals a segment, an explicit `client.log.delete()` removes them, or a cloud
+bucket lifecycle policy expires them. The chapter index is shorter still: it
+lists only the newest 512 runs, so an older run whose data is still held has no
+chapter to open it by.
+
+Below the horizon, `log_trace` (MCP) returns `TraceExpired`, SDK `get_trace()` /
+`getTrace()` raises an error, and `client.log.read()` reports `truncatedAtSeq`.
+In a DVR session, `seek()` before the first surviving segment span does not
+error or return a truncation marker — seeded reads return empty state
+(`None`/`null` status, empty traces and console) when no segments survive or
+when the first surviving segment starts a run, or the first surviving segment's
+opening keyframe state if it is a mid-run continuation. For credential masking limits in live events and run logs (256 fetch
+groups per control, LRU-evicted), see
+[Security: Output and log credential masking](/operate/security#output-and-log-credential-masking).
 
 ## Which surface, when
 

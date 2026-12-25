@@ -206,6 +206,83 @@ test('a failed re-mint whose rollback also fails still restores, and leaves the 
 	}
 });
 
+test('v6 exports unshadowed SDK billing types and ClientAppManifestEntry alongside aligned AppManifestEntry', () => {
+	const shellRoot = path.resolve(__dirname, '..');
+	const v6Path = path.join(shellRoot, 'contract', 'versions', 'v6.d.ts');
+	const v6Text = fs.readFileSync(v6Path, 'utf8');
+
+	// PlanAction, PromoValidation, and PromoRedemption must have no shadowed $1 duplicates in v6,
+	// the version that first froze them unshadowed (v1 to v4 hold them shadowed)
+	assert.doesNotMatch(v6Text, /\b(?:PlanAction|PromoValidation|PromoRedemption)\$1\b/);
+	assert.match(v6Text, /\bpromotionCodeId\?:\s*string\b/);
+	assert.match(v6Text, /\bAppManifestEntry as ClientAppManifestEntry\b/);
+
+	// Type-check an external consumer against both live src/index.ts and frozen v6.d.ts
+	const consumerSrc = [
+		'import type { AppManifestEntry, ClientAppManifestEntry, ConnectResult, PlanAction, ' +
+			'PromoRedemption, PromoValidation, ServerInfoResult, useSubscriptions } from ' +
+			"'shell';",
+		'export function verify(',
+		'  cr: ConnectResult,',
+		'  info: ServerInfoResult,',
+		'  subs: ReturnType<typeof useSubscriptions>,',
+		'  wsApp: AppManifestEntry,',
+		'  promo: PromoValidation,',
+		'  redemption: PromoRedemption,',
+		'  action: PlanAction,',
+		') {',
+		'  const a: ClientAppManifestEntry = cr.apps[0];',
+		'  const b: ClientAppManifestEntry | undefined = info.apps?.[0];',
+		'  const c: ClientAppManifestEntry = subs.desktopApps[0];',
+		'  const d: ClientAppManifestEntry = wsApp;',
+		'  const entry: string | undefined = a.entry ?? wsApp.entry;',
+		'  const rung: string | undefined = a.rung ?? wsApp.rung;',
+		'  const promoId: string | undefined = promo.promotionCodeId;',
+		'  return { a, b, c, d, entry, rung, promoId, redemption, action };',
+		'}',
+	].join('\n');
+
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-exports-'));
+	try {
+		const consumerPath = path.join(root, 'consumer.ts');
+		fs.writeFileSync(consumerPath, consumerSrc);
+		const reactTypesDir = path.dirname(require.resolve('@types/react/package.json', { paths: [shellRoot] }));
+		const sdkTypesEntry = fs.realpathSync(
+			path.join(shellRoot, 'node_modules', 'rocketride', 'dist', 'types', 'client', 'index.d.ts')
+		);
+
+		for (const [label, shellTarget] of [
+			['src/index.ts', path.join(shellRoot, 'src', 'index.ts')],
+			['contract/versions/v6.d.ts', v6Path],
+		]) {
+			const program = ts.createProgram([consumerPath], {
+				target: ts.ScriptTarget.ES2022,
+				lib: ['lib.es2022.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts', 'lib.esnext.disposable.d.ts'],
+				module: ts.ModuleKind.ESNext,
+				moduleResolution: ts.ModuleResolutionKind.Bundler,
+				jsx: ts.JsxEmit.ReactJSX,
+				strict: true,
+				noEmit: true,
+				skipLibCheck: true,
+				types: [],
+				paths: {
+					shell: [shellTarget],
+					rocketride: [sdkTypesEntry],
+					react: [path.join(reactTypesDir, 'index.d.ts')],
+					'react/jsx-runtime': [path.join(reactTypesDir, 'jsx-runtime.d.ts')],
+					'react/*': [path.join(reactTypesDir, '*')],
+				},
+			});
+			const diags = ts
+				.getPreEmitDiagnostics(program)
+				.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n'));
+			assert.deepEqual(diags, [], `${label} diagnostics:\n${diags.join('\n')}`);
+		}
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
 test('drift advice offers the re-mint only while the version may be unreleased, never for a released one', () => {
 	assert.match(driftAdvice(16, false), /shell:remint/);
 	assert.match(driftAdvice(16, null), /shell:remint[^]*shell:freeze/);

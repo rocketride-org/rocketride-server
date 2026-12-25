@@ -545,7 +545,7 @@ const { sources = {} } = await client.interfaces('acme.docBrain');
 
 ### `validate(options): Promise<ValidationResult>`
 
-Validate a pipeline configuration without starting it — a pre-flight check before `use()`. Options: exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use({ app })` loads it); `appId?` (the app the pipeline is run for, `developerId.slug`, as on `use()`); `source?` override, resolved with the same logic as `use()` (explicit option → pipeline's `source` field → the single component whose `config.mode` is `'Source'` → with none marked, the single source node whose schema has no `mode`, such as `telegram` or `filestore_source`; its schema refuses `hideForm` and `mode`, so give it only `type`, and name it in `source` when the pipeline has more than one start). It checks what `use()` checks, then checks a whole pipeline against the services it names: each provider is a service on the engine, each control entry sits on the node being called, and each input's lane is one its upstream node produces and its node takes. A node with no lanes, such as a tool, is not checked for the lanes it takes, and a `"*"` in a node's lanes matches any lane. `use()` does not make those last checks, so a pipeline with a wiring error can still start, then fail or lose data. Returns `{ errors, warnings, credentials, ... }`; treat any `errors` as a reason not to run. `warnings` are non-fatal: a deprecated setting or choice in use is one (`<Title> is deprecated`). `credentials` has one `CredentialBinding` per node that takes a connection with this config: `{ node, type, label, name, status, reason?, message?, level?, connection?, missing? }`, `status` `bound` (found, active, allows the node's values), `unbound`, `insufficient` (`not_allowed`, `connection_mismatch`) or `unchecked` (`no_keyring`), with the `reason` and sentence of a refused start (§Error Handling). With `app`, the pipe is the publisher's: the result holds only `errors` and `warnings`, no `credentials`, and each credential error names only its component (`<component>: its credentials declaration is not valid for this caller`). Validation writes nothing, needs no project id, checks the single-component form the same way, and never reports consent.
+Validate a pipeline configuration without starting it — a pre-flight check before `use()`. Options: exactly one of `pipeline` or `app` (an app's own pipe by reference, loaded as `use({ app })` loads it); `appId?` (the app the pipeline is run for, `developerId.slug`, as on `use()`); `source?` override, resolved with the same logic as `use()` (explicit option → pipeline's `source` field → the single component whose `config.mode` is `'Source'` → with none marked, the single source node whose schema has no `mode`, such as `telegram` or `filestore_source`; its schema refuses `hideForm` and `mode`, so give it only `type`, and name it in `source` when the pipeline has more than one start); `structureOnly?: boolean` (when `true`, validates structure, wiring, config, and static credential declarations without looking up any connection, so the result has no `credentials`; useful in CI against fresh engines with empty keyrings). It checks what `use()` checks, then checks a whole pipeline against the services it names: each provider is a service on the engine, each control entry sits on the node being called, and each input's lane is one its upstream node produces and its node takes. A node with no lanes, such as a tool, is not checked for the lanes it takes, and a `"*"` in a node's lanes matches any lane. `use()` does not make those last checks, so a pipeline with a wiring error can still start, then fail or lose data. Returns `{ errors, warnings, credentials, ... }`; treat any `errors` as a reason not to run. `warnings` are non-fatal: a deprecated setting or choice in use is one (`<Title> is deprecated`). `credentials` has one `CredentialBinding` per node that takes a connection with this config: `{ node, type, label, name, status, reason?, message?, level?, connection?, missing? }`, `status` `bound` (found, active, allows the node's values), `unbound`, `insufficient` (`not_allowed`, `connection_mismatch`) or `unchecked` (`no_keyring`), with the `reason` and sentence of a refused start (§Error Handling). With `app`, the pipe is the publisher's: the result holds only `errors` and `warnings`, no `credentials`, and each credential error names only its component (`<component>: its credentials declaration is not valid for this caller`). Validation writes nothing, needs no project id, checks the single-component form the same way, and never reports consent.
 
 `pipeline` also accepts the single-component form `{ version, component }` — the shape a node editor sends when it validates one component on save. That payload is passed through unwrapped so the engine's single-component validator runs. It checks the component's provider but skips the control and lane checks, which need the whole pipeline.
 
@@ -819,14 +819,14 @@ Templates are pipeline configurations stored in the account file store (under a 
 - `deleteTemplate({ templateId }): Promise<void>` — delete a template
 - `getAllTemplates(): Promise<Array<{ id; name; sources; totalComponents }>>` — list all templates with a summary each; corrupt entries are skipped, not fatal
 
-### Saved Run Logs (JSON snapshots)
+### Saved Run Logs (Retired)
 
-Simple per-project log snapshots in the account store (distinct from the run-log continuum below).
+**Retired on RocketRide 4.0+:** `.logs/` is a system-owned tree (`SYSTEM_TREES`), so `rrext_store` rejects direct access for non-`sys.admin` callers with `.logs/ is system-owned (use its API)`. All four legacy methods below fail against 4.0+ servers. Use `client.log.*` (`rrext_log`) for server-recorded run logs, or store custom JSON documents with `fsWriteJson` / `fsReadJson` under a regular path outside `.logs/`.
 
-- `saveLog({ projectId, source, contents }): Promise<string>` — persist a log payload. `contents.body.startTime` is required — it forms part of the returned filename (e.g. `'ingest-1714000000000.log'`) so logs sort chronologically
-- `getLog({ projectId, name }): Promise<Record<string, any>>` — retrieve by the filename `saveLog` returned
-- `deleteLog({ projectId, name }): Promise<void>` — delete a saved log
-- `listLogs({ projectId, source? }): Promise<Array<{ name: string; modified?: number }>>` — list a project's saved logs, oldest first; `source` filters to one source component
+- `saveLog({ projectId, source, contents }): Promise<string>` — retired; wrote `<source>-<startTime>.log` under `.logs/<projectId>/`
+- `getLog({ projectId, name }): Promise<Record<string, any>>` — retired; read from `.logs/<projectId>/`
+- `deleteLog({ projectId, name }): Promise<void>` — retired; deleted from `.logs/<projectId>/`
+- `listLogs({ projectId, source? }): Promise<Array<{ name: string; modified?: number }>>` — retired; listed `.logs/<projectId>/`
 
 ### Run-Log Continuum (`client.log`)
 
@@ -859,7 +859,7 @@ if (org) {
 - `client.log.chapters(stream): Promise<LogChaptersResult>` — the whole timeline in one small read: per-run chapters (`beginTime`, `beginSeq`, `endTime`, `outcome`), segment activity spans, the retained window, the retention horizon (`horizonSeq`), and `completed` (false while a run is writing)
 - `client.log.read(stream, params?): Promise<LogReadResult>` — read a seq/time range of events, paged. Range forms: `fromSeq`/`toSeq`, `fromTime`/`toTime` (omit the upper bound for "to now"), or `fromTime` → `toSegment`. Optional `types` filters server-side (e.g. `['output']`); `maxEvents`/`maxBytes` bound the page. When the response carries `nextSeq`, pass it back as `cursor` to continue; `truncatedAtSeq` means the request reached below the retention horizon, and `corruptLines` counts lines of the segment that could not be decoded and were skipped
 - `client.log.segment(stream, segment, params?): Promise<LogSegmentResult>` — one segment's raw JSONL bytes, chunked by byte offset (the bulk replay path). Every chunk ends on a line boundary, so each parses standalone; repeat with the returned `nextOffset` until `final`. The segment table (ids + time extents) comes from `chapters()`
-- `client.log.delete(stream, options): Promise<LogDeleteResult>` — destructive: `{ beforeTime }` drops segments wholly older than the cutoff; `{ all: true }` removes the entire stream
+- `client.log.delete(stream, options): Promise<LogDeleteResult>` — destructive: `{ beforeTime }` drops segments wholly older than the cutoff; `{ all: true }` removes sealed segments, clears the chapter list, and deletes the control file (when no live writer is active, the next fresh run may restart `logSeq` from `1`, while an engine kept idle from before the delete goes on above the old numbers; during a live run it deletes historical sealed segments while the active writer retains `lastSeq`, keeps writing its live log without a chapter entry, and recreates the control file so later runs continue above that sequence — terminate the live run before deletion to let `logSeq` restart from `1`)
 - `client.log.openEventStream(stream): LogEventStream` — open a DVR session (below); dispose with `closeEventStream()`
 
 ### LogEventStream — the DVR Session
@@ -872,7 +872,7 @@ const stream = client.log.openEventStream({ projectId: 'proj-123', source: 'webh
 await stream.seek('live');                    // or an epoch-seconds number
 const chapters = await stream.getChapters();  // runs: begin/end/outcome
 const status = await stream.getStatus();      // full status snapshot at the position
-const lines = await stream.getConsole(100);   // console exactly as it read at the position
+const lines = await stream.getConsole(100);   // console scrollback at the position (bounded at mid-run seals)
 const traces = await stream.getTraces(20);    // all in-flight + last 20 closed traces (n <= 50)
 
 // One trace's complete event set. Identity = the BEGIN event's continuum seq
@@ -888,6 +888,11 @@ stream.pause();                 // freeze the position (a later play resumes her
 console.log(stream.position()); // epoch seconds; rides the wall clock when live
 stream.closeEventStream();      // dispose (stops playback, releases the monitor)
 ```
+
+DVR session caveats:
+
+- `seek(pos)` before the first surviving segment span (after deletion or retention eviction) succeeds without error or a truncation marker: seeded reads return empty state (`null` status, `[]` console, empty `open`/`closed` traces) when no segments survive or when the first surviving segment starts a run, or that segment's opening keyframe state if it is a mid-run continuation.
+- `getConsole(n)` across a mid-run segment seal (16 MB or 24-hour backstop) seeds from the segment's keyframe scrollback, which holds at most the trailing 2,000 lines, truncates lines to 400 characters without a marker, and normalizes line endings via Python's `splitlines()` (preserving blank lines as `''`). Use `client.log.read(stream, { types: ['output'] })` or `client.log.segment()` to avoid the keyframe scrollback limits across seals (individual output events remain subject to event-level recording truncation caps).
 
 **The one call: `show(pos, speed, cb)`.** "Show this time, and play forward": it does `seek`, the status seed and `play` for you. `cb` receives exactly one `{ snapshot: { position, status } }` first (the state at `pos`), then `{ event }` items in order, rolling into live. Use it for any view that follows a stream:
 

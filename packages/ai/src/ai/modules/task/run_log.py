@@ -47,6 +47,7 @@
 #   * No tokens in paths or log content — identity is projectId.source.runKind.
 # =============================================================================
 
+import bisect
 import copy
 import os
 import re
@@ -55,15 +56,16 @@ import hashlib
 import logging
 import posixpath
 import stat
+import threading
 import time
 import shutil
 import asyncio
 import tempfile
-import threading
 import uuid
 import weakref
-from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, List, Optional, Tuple
+from collections import OrderedDict, deque
+from dataclasses import dataclass, replace as dataclass_replace
+from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from rocketlib import extended_length_path
@@ -91,6 +93,8 @@ from rocketride._json_numbers import dumps_json
 from ai.account.audience import parse_owner
 from ai.account.roots import format_root
 from ai.account.store import StorageError, StorageNotFoundError, Store
+from ai.common.utils.worker_permit import WorkerPermit
+
 from .caller_stamp import TRACE_LEVELS
 from .run_log_seal import (
     ESCAPE,
@@ -617,9 +621,10 @@ class SegmentLeases:
 
     Readers acquire a lease around file access; deleters route every spool
     delete through release-time processing: if a file is leased, its delete is
-    DEFERRED (never skipped) and executed when the last lease drops. One
-    process serves all reads (the one-code-path decision), so a dict +
-    asyncio-safe discipline is sufficient — no file locks.
+    DEFERRED (never skipped) and executed when the last lease drops. Protected
+    by a tiny lock (never held across ``os.remove``) so worker threads inside
+    ``run_in_executor`` can acquire and release leases safely in their own
+    ``try/finally`` even when an awaiting asyncio task is cancelled.
     """
 
     def __init__(self) -> None:
@@ -637,7 +642,7 @@ class SegmentLeases:
 
     def release(self, path: str) -> None:
         """Drop a read lease; execute a deferred delete at refcount zero."""
-        remove_now = False
+        should_remove = False
         with self._lock:
             count = self._leases.get(path, 0) - 1
             if count > 0:
@@ -646,8 +651,8 @@ class SegmentLeases:
             self._leases.pop(path, None)
             if path in self._pending_delete:
                 self._pending_delete.discard(path)
-                remove_now = True
-        if remove_now:
+                should_remove = True
+        if should_remove:
             _try_remove(path)
 
     def delete(self, path: str) -> None:
@@ -698,6 +703,59 @@ def writer_key(scope_id: str, stream: str) -> str:
 # and kept only while a writer or a delete in flight refers to it, so a stream
 # with no writer keeps no lock.
 _STREAM_LOCKS: 'weakref.WeakValueDictionary[Tuple[Any, str], asyncio.Lock]' = weakref.WeakValueDictionary()
+
+# Per-(loop, stream_key) set of in-flight backend write tasks so a cancelled
+# storage write whose backend ignores cancellation cannot race a successor open
+# or delete on the same stream.
+_STREAM_STORAGE_WRITES: Dict[Tuple[Any, str], Set[asyncio.Task]] = {}
+
+# In-process unpersisted final catalogs keyed by stream_key: when end_run seals
+# the final segment to local spool on this host but the store write fails or
+# times out, a same-process successor whose spool still holds that sealed file
+# adopts this catalog instead of losing the restart close and final tail.
+# Value: (catalog_copy, sealed_seg_id, spool_root).
+_UNPERSISTED_CONTROLS: Dict[str, Tuple[Dict[str, Any], int, str]] = {}
+
+
+class StreamStorageFencedError(StorageError):
+    """Raised when a stream still has an in-flight backend write from a retired writer."""
+
+
+def has_inflight_storage_writes(key: str) -> bool:
+    """Return True when ``key`` has an unfinished backend write task on the running loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    bucket = _STREAM_STORAGE_WRITES.get((loop, key))
+    return bool(bucket and any(not t.done() for t in bucket))
+
+
+async def _fenced_put_bytes(stream_key: str, store: Any, path: str, data: bytes) -> None:
+    """Run ``store.put_bytes`` tracked under ``stream_key``'s storage fence."""
+    loop = asyncio.get_running_loop()
+    slot = (loop, stream_key)
+    task = asyncio.create_task(store.put_bytes(path, data))
+    _STREAM_STORAGE_WRITES.setdefault(slot, set()).add(task)
+
+    def _on_done(t: asyncio.Task) -> None:
+        if not t.cancelled():
+            try:
+                t.exception()
+            except Exception:
+                pass
+        bucket = _STREAM_STORAGE_WRITES.get(slot)
+        if bucket is not None:
+            bucket.discard(t)
+            if not bucket:
+                _STREAM_STORAGE_WRITES.pop(slot, None)
+
+    task.add_done_callback(_on_done)
+    # Shielded: a cancelled caller must not end the tracked task while a thread-backed
+    # store (S3, Azure) is still writing, since a cancel does not stop that thread. The
+    # task, and so the fence, lasts until the backend call returns; a successor open
+    # meanwhile raises StreamStorageFencedError and is deferred
+    await asyncio.shield(task)
 
 
 def stream_lock(key: str) -> asyncio.Lock:
@@ -2111,6 +2169,8 @@ class RunLogWriter:
         self._ended = asyncio.Event()
         # Whether the run that ended is durable: its tail and final catalog in the store
         self._durable = False
+        self._closed_sealed_seg_id: Optional[int] = None
+        self._cleanup_spool_after_catalog: List[str] = []
         # Closed, but its final upload or catalog write failed: kept registered with
         # its worker alive so reads see its spool and the worker retries once the store recovers.
         self._pending_flush = False
@@ -2384,6 +2444,8 @@ class RunLogWriter:
     ) -> None:
         """The body of ``open``: storage recovery, the floor, the run-begin marker, the worker."""
         async with self._lock:
+            if has_inflight_storage_writes(self.key):
+                raise StreamStorageFencedError(f'run-log {self._stream}: previous storage write is still in flight')
             # Ensure the spool root exists (a custom RR_LOG_SPOOL_ROOT may
             # not; the default system temp dir always does).
             os.makedirs(self._spool_root, exist_ok=True)
@@ -2625,15 +2687,40 @@ class RunLogWriter:
             opening=True,
         )
         if raw is None:
+            # First run of this stream (or fresh catalog after external reset):
+            # drop any cached decoded segments for this stream so seg 0 cannot alias.
+            _READ_CACHE.invalidate_stream(self._scope_id, self._stream)
             return self._empty_control()
         # A failed read (anything but not-found) propagates: starting fresh
         # here would write an empty control over the stored history.
         try:
             control = json.loads(raw.decode('utf-8') if isinstance(raw, (bytes, bytearray)) else raw)
         except (ValueError, UnicodeDecodeError) as e:
+            # A rebuilt catalog may renumber from what the store still holds: no cached decoded segment may alias
+            _READ_CACHE.invalidate_stream(self._scope_id, self._stream)
             return await self._rebuild_control(str(e))
         if not isinstance(control, dict):
+            _READ_CACHE.invalidate_stream(self._scope_id, self._stream)
             return await self._rebuild_control(f'expected JSON object, got {type(control).__name__}')
+
+        # Same-process handoff recovery: if a retired writer in this process
+        # sealed its final segment to the same spool root and completed its
+        # chapter in memory, but the store catalog write failed or timed out,
+        # adopt that catalog while its sealed spool file still exists on disk.
+        # (A writer still pending its flush is adopted by ``_open_stream`` instead.)
+        pending = _UNPERSISTED_CONTROLS.get(self.key)
+        if pending is not None:
+            pending_ctrl, pending_seg_id, pending_spool_root = pending
+            if (
+                pending_spool_root == self._spool_root
+                and os.path.exists(self._spool_path(pending_seg_id))
+                and int(pending_ctrl.get('lastSeq', 0)) >= int(control.get('lastSeq', 0))
+                and int(pending_ctrl.get('nextSegmentId', 0)) >= int(control.get('nextSegmentId', 0))
+                and int(pending_ctrl.get('horizonSeq', 0)) >= int(control.get('horizonSeq', 0))
+            ):
+                control = copy.deepcopy(pending_ctrl)
+            else:
+                _UNPERSISTED_CONTROLS.pop(self.key, None)
 
         return await self._reconcile_control(control)
 
@@ -2658,10 +2745,12 @@ class RunLogWriter:
         kept: List[Dict[str, Any]] = []
         lost = 0
         for seg in control.get('segments', []):
+            seg_spool = self._spool_path(int(seg['id']))
             if seg.get('state') == 'uploaded':
                 kept.append(seg)
+                if os.path.exists(seg_spool):
+                    self._cleanup_spool_after_catalog.append(seg_spool)
                 continue
-            seg_spool = self._spool_path(int(seg['id']))
             if os.path.exists(seg_spool):
                 kept.append(seg)
                 self._upload_queue.append(int(seg['id']))
@@ -3325,6 +3414,7 @@ class RunLogWriter:
 
             # Spool copy — routed through the lease table (deferred delete).
             LEASES.delete(self._spool_path(seg_id))
+            _READ_CACHE.invalidate_segment(self._scope_id, self._stream, seg_id)
             # And its upload, if still queued: a queue head whose spool copy is
             # gone would block every upload behind it
             if seg_id in self._upload_queue:
@@ -3382,7 +3472,7 @@ class RunLogWriter:
                     with open(path, 'rb') as f:
                         data = f.read()
                     # One request: whole or not at all (FileStore.put_bytes)
-                    await self._store.put_bytes(self._segment_path(seg_id), data)
+                    await _fenced_put_bytes(self.key, self._store, self._segment_path(seg_id), data)
                 except Exception as e:
                     # Leave it queued — reads still serve from the spool copy.
                     self._last_store_error = str(e)
@@ -3449,7 +3539,10 @@ class RunLogWriter:
     async def _worker_loop(self) -> None:
         """Background worker: backstop seal, upload drain, control flush."""
         try:
-            while self._open or self._pending_flush:
+            # Whether to stop is decided under the lock only: a run ending (end_run holds the lock) has
+            # already marked the writer closed before it knows whether the flush goes pending, and its
+            # store writes yield (_fenced_put_bytes), so a worker that looked then would quit too early
+            while True:
                 await asyncio.sleep(_WORKER_INTERVAL_SECONDS)
                 async with self._lock:
                     if not self._open and not self._pending_flush:
@@ -3564,6 +3657,14 @@ class RunLogWriter:
                     # signal _ended so wait_ended() callers do not block on recovery.
                     self._ended.set()
                 else:
+                    # Torn down without its final catalog stored: the next open in this
+                    # process adopts the catalog kept here while its sealed spool file exists
+                    if not self._durable and self._closed_sealed_seg_id is not None:
+                        _UNPERSISTED_CONTROLS[self.key] = (
+                            copy.deepcopy(self._control),
+                            self._closed_sealed_seg_id,
+                            self._spool_root,
+                        )
                     await self._tear_down()
         return self._durable
 
@@ -3628,6 +3729,9 @@ class RunLogWriter:
         # serves the finished run from durable segments, no active tail.
         self._last_store_error = None
         self._seal_active()
+        segments = self._control.get('segments', [])
+        if segments:
+            self._closed_sealed_seg_id = int(segments[-1]['id'])
         return await self._flush_pending()
 
     def _close_spool_handle(self) -> None:
@@ -3689,15 +3793,486 @@ class RunLogWriter:
 
         try:
             # One request: cancelled (a bounded stop), it leaves the stored control as it was
-            await self._store.put_bytes(
+            await _fenced_put_bytes(
+                self.key,
+                self._store,
                 self._control_path(),
                 dumps_json(target, separators=(',', ':'), default=str).encode('utf-8'),
             )
+            _UNPERSISTED_CONTROLS.pop(self.key, None)
+            if self._cleanup_spool_after_catalog:
+                for spool_file in self._cleanup_spool_after_catalog:
+                    LEASES.delete(spool_file)
+                self._cleanup_spool_after_catalog.clear()
             return True
         except Exception as e:
             self._last_store_error = str(e)
             self._debug(f'run-log {self._stream}: control write failed: {e}')
             return False
+
+
+# =============================================================================
+# DECODED SEGMENT READ CACHE — O(log M + page) paging, off-loop decoding
+# =============================================================================
+
+# Bounded LRU cache of decoded segment indexes so paged RunLogReader.read()
+# parses each segment once (and incrementally for active spool segments)
+# instead of re-reading and re-parsing from line 0 on every page (R14-C07-05-b1).
+CONST_LOG_READ_CACHE_MAX_BYTES = 64 * 1024 * 1024  # 64 MiB (~4 full 16 MiB segments)
+CONST_LOG_READ_CACHE_MAX_ENTRIES = 16
+CONST_LOG_READ_MAX_CONCURRENT_LOADS = 4
+# Pages larger than this many matched events deserialize JSON in a worker thread
+# so even a 2,000-event page never stalls the server's asyncio event loop.
+_INLINE_JSON_LOADS_LIMIT = 64
+
+
+@dataclass(frozen=True)
+class _DecodedSegment:
+    """Immutable snapshot of one decoded segment for lock-free concurrent reads."""
+
+    source_kind: str  # 'spool' | 'store'
+    spool_identity: Optional[Tuple[int, int]]  # (st_dev, st_ino) for spool files
+    byte_offset: int  # bytes parsed so far (EOF for sealed/store; last '\n' for active)
+    sealed: bool
+    seqs: Tuple[int, ...]
+    times: Tuple[float, ...]
+    event_names: Tuple[Optional[str], ...]
+    line_lens: Tuple[int, ...]
+    payloads: Tuple[str, ...]
+    is_sorted_seq: bool
+    is_sorted_time: bool
+    present_types: FrozenSet[str]
+    approx_bytes: int
+    # Saved SegmentDecoder state ONLY for unsealed active segments so incremental
+    # tail reads can resume delta decoding without re-parsing the prefix.
+    decoder_state: Optional[Tuple[Optional[Dict[str, Any]], Dict[Any, List[tuple]]]] = None
+    # Torn or undecodable lines skipped while decoding (reported as the page's corruptLines).
+    corrupt_lines: int = 0
+    # An unsealed segment's unterminated last line does not parse (cut mid-write); not carried forward.
+    tail_corrupt: bool = False
+
+
+class _SegmentReadCache:
+    """
+    Bounded thread-safe LRU cache for decoded segments.
+
+    Uses a reentrant lock (``threading.RLock``) ONLY around O(1) ``OrderedDict``
+    operations (never held across disk I/O, store reads, or JSON parsing) and
+    never relies on ``weakref.finalize`` (avoiding GC-inside-lock deadlocks).
+    """
+
+    def __init__(
+        self,
+        max_bytes: int = CONST_LOG_READ_CACHE_MAX_BYTES,
+        max_entries: int = CONST_LOG_READ_CACHE_MAX_ENTRIES,
+    ) -> None:
+        self._lock = threading.RLock()
+        self._entries: 'OrderedDict[Tuple[Any, ...], _DecodedSegment]' = OrderedDict()
+        self._total_bytes: int = 0
+        self._generation: int = 0
+        self._max_bytes = max_bytes
+        self._max_entries = max_entries
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+    def get(self, key: Tuple[Any, ...]) -> Optional[_DecodedSegment]:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None:
+                self._entries.move_to_end(key)
+            return entry
+
+    def put(
+        self,
+        key: Tuple[Any, ...],
+        entry: _DecodedSegment,
+        *,
+        expected_generation: Optional[int] = None,
+    ) -> None:
+        with self._lock:
+            if expected_generation is not None and self._generation != expected_generation:
+                return
+            old = self._entries.pop(key, None)
+            if old is not None:
+                self._total_bytes -= old.approx_bytes
+            if entry.approx_bytes > self._max_bytes:
+                return
+            self._entries[key] = entry
+            self._total_bytes += entry.approx_bytes
+            while self._entries and (len(self._entries) > self._max_entries or self._total_bytes > self._max_bytes):
+                _evicted_key, evicted = self._entries.popitem(last=False)
+                self._total_bytes -= evicted.approx_bytes
+
+    def invalidate_stream(self, scope_id: str, stream: str) -> None:
+        with self._lock:
+            self._generation += 1
+            to_drop = [k for k in self._entries if len(k) >= 4 and k[2] == scope_id and k[3] == stream]
+            for k in to_drop:
+                removed = self._entries.pop(k, None)
+                if removed is not None:
+                    self._total_bytes -= removed.approx_bytes
+
+    def invalidate_segment(self, scope_id: str, stream: str, seg_id: int) -> None:
+        with self._lock:
+            self._generation += 1
+            to_drop = [
+                k for k in self._entries if len(k) >= 5 and k[2] == scope_id and k[3] == stream and k[4] == seg_id
+            ]
+            for k in to_drop:
+                removed = self._entries.pop(k, None)
+                if removed is not None:
+                    self._total_bytes -= removed.approx_bytes
+
+    def clear(self) -> None:
+        with self._lock:
+            self._generation += 1
+            self._entries.clear()
+            self._total_bytes = 0
+
+
+_READ_CACHE = _SegmentReadCache()
+
+# Per-event-loop bounded concurrency semaphore for cold segment loads.
+# WeakKeyDictionary automatically drops entries when a loop is garbage-collected
+# without needing weakref.finalize callbacks.
+_READ_SEMAPHORES: 'weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]' = (
+    weakref.WeakKeyDictionary()
+)
+
+# Per-(loop, cache_key) single-flight load locks with explicit refcount cleanup
+# on the event loop so concurrent misses on the same cold segment parse once
+# and cancelled waiters never leak lock entries.
+_SEGMENT_LOAD_LOCKS: 'weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, Dict[Tuple[Any, ...], List[Any]]]' = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _read_load_semaphore() -> asyncio.Semaphore:
+    """Return the running event loop's cold-segment parse concurrency semaphore."""
+    loop = asyncio.get_running_loop()
+    sem = _READ_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(CONST_LOG_READ_MAX_CONCURRENT_LOADS)
+        _READ_SEMAPHORES[loop] = sem
+    return sem
+
+
+_BACKEND_TOKEN_LOCK = threading.Lock()
+_BACKEND_TOKENS: 'weakref.WeakKeyDictionary[Any, Tuple[str, int]]' = weakref.WeakKeyDictionary()
+_BACKEND_TOKEN_SEQ = 0
+
+
+def _store_cache_token(store: Any) -> Any:
+    """Stable identifier for a FileStore's backing store so distinct stores never alias."""
+    global _BACKEND_TOKEN_SEQ
+    backend = getattr(store, '_store', store)
+    root_path = getattr(backend, '_root_path', None)
+    if isinstance(root_path, (str, bytes, os.PathLike)):
+        return ('fs', os.fspath(root_path))
+    bucket = getattr(backend, '_bucket', None)
+    if isinstance(bucket, str):
+        return ('s3', bucket, str(getattr(backend, '_prefix', '') or ''))
+    container = getattr(backend, '_container', None)
+    if isinstance(container, str):
+        return ('azure', container, str(getattr(backend, '_prefix', '') or ''))
+    with _BACKEND_TOKEN_LOCK:
+        try:
+            tok = _BACKEND_TOKENS.get(backend)
+            if tok is None:
+                _BACKEND_TOKEN_SEQ += 1
+                tok = ('mem', _BACKEND_TOKEN_SEQ)
+                _BACKEND_TOKENS[backend] = tok
+            return tok
+        except TypeError:
+            _BACKEND_TOKEN_SEQ += 1
+            return ('anon', _BACKEND_TOKEN_SEQ)
+
+
+def _parse_segment_bytes(
+    raw_bytes: bytes,
+    *,
+    prev: Optional[_DecodedSegment],
+    source_kind: str,
+    spool_identity: Optional[Tuple[int, int]],
+    byte_offset_base: int,
+    sealed: bool,
+    label: str = 'Run-log segment',
+) -> _DecodedSegment:
+    """
+    Decode raw segment JSONL bytes into an immutable ``_DecodedSegment`` snapshot.
+
+    Runs in a worker thread (never on the event loop). When ``prev`` is supplied
+    for an append-only active spool file, only newly appended bytes past
+    ``byte_offset_base`` are decoded and appended to a fresh snapshot, leaving
+    ``prev`` completely untouched for any concurrent reader.
+    """
+    tail_corrupt = False
+    if not sealed:
+        last_nl = raw_bytes.rfind(b'\n')
+        # The unterminated tail is decoded once it is complete; one that does not parse is a gap for now
+        tail_corrupt = _tail_is_corrupt(raw_bytes[last_nl + 1 :], label)
+        if last_nl < 0:
+            if prev is not None:
+                return dataclass_replace(prev, tail_corrupt=tail_corrupt) if tail_corrupt else prev
+            return _DecodedSegment(
+                source_kind=source_kind,
+                spool_identity=spool_identity,
+                byte_offset=byte_offset_base,
+                sealed=False,
+                seqs=(),
+                times=(),
+                event_names=(),
+                line_lens=(),
+                payloads=(),
+                is_sorted_seq=True,
+                is_sorted_time=True,
+                present_types=frozenset(),
+                approx_bytes=0,
+                decoder_state=(None, {}),
+                tail_corrupt=tail_corrupt,
+            )
+        complete = raw_bytes[: last_nl + 1]
+    else:
+        complete = raw_bytes
+    new_byte_offset = byte_offset_base + len(complete)
+
+    decoder = SegmentDecoder()
+    if prev is not None:
+        seqs = list(prev.seqs)
+        times = list(prev.times)
+        event_names = list(prev.event_names)
+        line_lens = list(prev.line_lens)
+        payloads = list(prev.payloads)
+        is_sorted_seq = prev.is_sorted_seq
+        is_sorted_time = prev.is_sorted_time
+        present = set(prev.present_types)
+        approx_bytes = prev.approx_bytes
+        corrupt_lines = prev.corrupt_lines
+        if prev.decoder_state is not None:
+            prev_status, prev_open = prev.decoder_state
+            decoder._prev_status = copy.deepcopy(prev_status) if prev_status is not None else None
+            decoder._open = {k: list(v) for k, v in prev_open.items()}
+    else:
+        seqs = []
+        times = []
+        event_names = []
+        line_lens = []
+        payloads = []
+        is_sorted_seq = True
+        is_sorted_time = True
+        present = set()
+        approx_bytes = 0
+        corrupt_lines = 0
+
+    # Split strictly on '\n' (matching rfind(b'\n') above) so unescaped Unicode
+    # line separators (U+2028/U+2029/U+0085) inside UTF-8 strings never split a line.
+    text = complete.decode('utf-8', errors='replace')
+    pos = 0
+    text_len = len(text)
+    while pos < text_len:
+        nl = text.find('\n', pos)
+        if nl < 0:
+            raw_line = text[pos:]
+            pos = text_len
+        else:
+            raw_line = text[pos : nl + 1]
+            pos = nl + 1
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            msg = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            corrupt_lines += 1
+            warning(f'{label} contains a corrupt line: {exc}')
+            continue
+        if not isinstance(msg, dict):
+            corrupt_lines += 1
+            warning(f'{label} contains a non-object JSON line: {type(msg).__name__}')
+            continue
+
+        # Keyframe preambles are container metadata, not events.
+        if msg.get('type') == 'keyframe':
+            decoder.seed(msg)
+            continue
+
+        orig_msg = msg
+        msg = decoder.decode(msg)
+        delta_expanded = msg is not orig_msg
+
+        # Continuum stamps: canonicalized into body (matches original contract).
+        mbody = msg.get('body')
+        body_changed = False
+        if not isinstance(mbody, dict):
+            mbody = {}
+            msg['body'] = mbody
+            body_changed = True
+        if 'logSeq' not in mbody and isinstance(msg.get('seq'), int):
+            mbody['logSeq'] = msg['seq']
+            body_changed = True
+        if 'eventTime' not in mbody and isinstance(msg.get('eventTime'), (int, float)):
+            mbody['eventTime'] = msg['eventTime']
+            body_changed = True
+
+        seq = int(mbody.get('logSeq') or 0)
+        etime = float(mbody.get('eventTime') or 0)
+        evt_name = msg.get('event')
+
+        if seqs and seq < seqs[-1]:
+            is_sorted_seq = False
+        if times and etime < times[-1]:
+            is_sorted_time = False
+
+        payload = json.dumps(msg, separators=(',', ':')) if (delta_expanded or body_changed) else stripped
+        seqs.append(seq)
+        times.append(etime)
+        event_names.append(evt_name)
+        line_lens.append(len(raw_line))
+        payloads.append(payload)
+        approx_bytes += len(payload)
+        if evt_name is not None:
+            present.add(evt_name)
+
+    decoder_state = (
+        None
+        if sealed
+        else (
+            copy.deepcopy(decoder._prev_status) if decoder._prev_status is not None else None,
+            {k: list(v) for k, v in decoder._open.items()},
+        )
+    )
+    return _DecodedSegment(
+        source_kind=source_kind,
+        spool_identity=spool_identity,
+        byte_offset=new_byte_offset,
+        sealed=sealed,
+        seqs=tuple(seqs),
+        times=tuple(times),
+        event_names=tuple(event_names),
+        line_lens=tuple(line_lens),
+        payloads=tuple(payloads),
+        is_sorted_seq=is_sorted_seq,
+        is_sorted_time=is_sorted_time,
+        present_types=frozenset(present),
+        approx_bytes=approx_bytes,
+        decoder_state=decoder_state,
+        corrupt_lines=corrupt_lines,
+        tail_corrupt=tail_corrupt,
+    )
+
+
+def _tail_is_corrupt(fragment: bytes, label: str) -> bool:
+    """Whether an unsealed segment's unterminated last line is torn (warns when it is)."""
+    stripped = fragment.strip()
+    if not stripped:
+        return False
+    try:
+        if isinstance(json.loads(stripped.decode('utf-8', errors='replace')), dict):
+            return False
+    except json.JSONDecodeError:
+        pass
+    warning(f'{label} contains a corrupt line: unterminated last line does not parse')
+    return True
+
+
+def _read_and_parse_spool_sync(
+    local_path: str,
+    prev: Optional[_DecodedSegment],
+    sealed: bool,
+    label: str = 'Run-log segment',
+) -> Tuple[Optional[_DecodedSegment], bool]:
+    """
+    Lease-guarded spool read + incremental parse executed on a worker thread.
+
+    ``LEASES.acquire`` / ``LEASES.release`` runs inside this worker thread's own
+    ``try/finally`` so cancelling the awaiting asyncio task can never release a
+    lease while the file handle is open or leak a lease.
+
+    Returns:
+        ``(decoded_or_none, found_on_spool)``: when ``found_on_spool`` is False,
+        the caller falls back to reading from the backing store.
+
+    Raises:
+        OSError: When the spool file exists but cannot be read (other than vanishing mid-read).
+    """
+    if not os.path.exists(local_path):
+        return None, False
+    LEASES.acquire(local_path)
+    try:
+        try:
+            with open(local_path, 'rb') as f:
+                st = os.fstat(f.fileno())
+                identity = (st.st_dev, st.st_ino)
+                size = st.st_size
+                if (
+                    prev is not None
+                    and prev.source_kind == 'spool'
+                    and prev.spool_identity == identity
+                    and size >= prev.byte_offset
+                    and (prev.decoder_state is not None or size == prev.byte_offset)
+                ):
+                    if size == prev.byte_offset:
+                        if sealed and not prev.sealed:
+                            return (
+                                _DecodedSegment(
+                                    source_kind=prev.source_kind,
+                                    spool_identity=prev.spool_identity,
+                                    byte_offset=prev.byte_offset,
+                                    sealed=True,
+                                    seqs=prev.seqs,
+                                    times=prev.times,
+                                    event_names=prev.event_names,
+                                    line_lens=prev.line_lens,
+                                    payloads=prev.payloads,
+                                    is_sorted_seq=prev.is_sorted_seq,
+                                    is_sorted_time=prev.is_sorted_time,
+                                    present_types=prev.present_types,
+                                    approx_bytes=prev.approx_bytes,
+                                    decoder_state=None,
+                                    corrupt_lines=prev.corrupt_lines,
+                                ),
+                                True,
+                            )
+                        return prev, True
+                    f.seek(prev.byte_offset)
+                    tail = f.read()
+                    return (
+                        _parse_segment_bytes(
+                            tail,
+                            prev=prev,
+                            source_kind='spool',
+                            spool_identity=identity,
+                            byte_offset_base=prev.byte_offset,
+                            sealed=sealed,
+                            label=label,
+                        ),
+                        True,
+                    )
+                raw = f.read()
+                return (
+                    _parse_segment_bytes(
+                        raw,
+                        prev=None,
+                        source_kind='spool',
+                        spool_identity=identity,
+                        byte_offset_base=0,
+                        sealed=sealed,
+                        label=label,
+                    ),
+                    True,
+                )
+        except FileNotFoundError:
+            return None, False  # raced with delete after upload; fall through to store
+    finally:
+        LEASES.release(local_path)
+
+
+def _decode_page_payloads(payloads: Tuple[str, ...], indices: List[int]) -> List[Dict[str, Any]]:
+    """Deserialize only the matched page's JSON payloads into fresh unaliased dicts."""
+    return [json.loads(payloads[i]) for i in indices]
 
 
 # =============================================================================
@@ -4043,6 +4618,7 @@ class RunLogReader:
 
         events: List[Dict[str, Any]] = []
         used_bytes = 0
+        next_seq: Optional[int] = None
         corrupt_lines = 0
 
         def _page(next_seq: Optional[int] = None) -> Dict[str, Any]:
@@ -4055,69 +4631,246 @@ class RunLogReader:
                 result['corruptLines'] = corrupt_lines
             return result
 
+        active = control.get('active')
+        active_id = int(active['id']) if isinstance(active, dict) and active.get('id') is not None else None
+        types_set = set(types) if types else None
+
         for seg in wanted:
-            # Per-segment decoder: keyframe seeds the delta bases; every line
-            # is decoded (state building needs them all) BEFORE range filters,
-            # so a page that starts mid-segment still reconstructs correctly.
-            decoder = SegmentDecoder()
-            for line in await self._read_segment_lines(int(seg['id']), uploaded=seg.get('state') == 'uploaded'):
-                try:
-                    msg = json.loads(line)
-                except json.JSONDecodeError as exc:
-                    corrupt_lines += 1
-                    warning(f'Run-log segment {seg["id"]} of {self._stream} contains a corrupt line: {exc}')
-                    continue
-                if not isinstance(msg, dict):
-                    corrupt_lines += 1
-                    warning(
-                        f'Run-log segment {seg["id"]} of {self._stream} contains a non-object JSON line: '
-                        f'{type(msg).__name__}'
-                    )
-                    continue
+            seg_id = int(seg['id'])
+            is_active = active_id is not None and seg_id == active_id
+            decoded = await self._load_decoded_segment(
+                seg, sealed=not is_active, uploaded=seg.get('state') == 'uploaded'
+            )
+            corrupt_lines += decoded.corrupt_lines + (1 if decoded.tail_corrupt else 0)
+            if not decoded.seqs:
+                continue
 
-                # Keyframe preambles are container metadata, not events.
-                if msg.get('type') == 'keyframe':
-                    decoder.seed(msg)
-                    continue
-                msg = decoder.decode(msg)
+            # O(1) skip when the segment contains none of the requested event types.
+            if types_set is not None and types_set.isdisjoint(decoded.present_types):
+                if to_seq is not None and decoded.seqs[-1] > to_seq:
+                    break
+                if to_time is not None and decoded.times[-1] > to_time:
+                    break
+                continue
 
-                # Continuum stamps: in the body on current recordings;
-                # legacy v2 segments carried them at the header (and the
-                # continuum under the header name 'seq', pre-DAP-fix). The
-                # legacy values are CANONICALIZED INTO the body here, so every
-                # event read() returns satisfies the body-stamp contract —
-                # consumers never carry a header fallback of their own.
-                mbody = msg.get('body')
-                if not isinstance(mbody, dict):
-                    mbody = {}
-                    msg['body'] = mbody
-                if 'logSeq' not in mbody and isinstance(msg.get('seq'), int):
-                    mbody['logSeq'] = msg['seq']
-                if 'eventTime' not in mbody and isinstance(msg.get('eventTime'), (int, float)):
-                    mbody['eventTime'] = msg['eventTime']
-                seq = int(mbody.get('logSeq') or 0)
-                etime = float(mbody.get('eventTime') or 0)
+            # O(log M) binary search to the lower bound when monotonic.
+            idx = 0
+            n = len(decoded.seqs)
+            if from_seq is not None and decoded.is_sorted_seq:
+                idx = bisect.bisect_left(decoded.seqs, from_seq)
+            if from_time is not None and decoded.is_sorted_time:
+                time_idx = bisect.bisect_left(decoded.times, from_time)
+                if time_idx > idx and (
+                    to_seq is None or (decoded.is_sorted_seq and decoded.seqs[time_idx - 1] <= to_seq)
+                ):
+                    idx = time_idx
 
-                # Range filters.
+            matched_indices: List[int] = []
+            hit_upper_bound = False
+            hit_page_limit = False
+
+            seqs = decoded.seqs
+            times = decoded.times
+            event_names = decoded.event_names
+            line_lens = decoded.line_lens
+
+            for i in range(idx, n):
+                seq = seqs[i]
+                etime = times[i]
+
                 if from_seq is not None and seq < from_seq:
                     continue
                 if to_seq is not None and seq > to_seq:
-                    return _page()
+                    hit_upper_bound = True
+                    break
                 if from_time is not None and etime < from_time:
                     continue
                 if to_time is not None and etime > to_time:
-                    return _page()
-                if types and msg.get('event') not in types:
+                    hit_upper_bound = True
+                    break
+                if types_set is not None and event_names[i] not in types_set:
                     continue
 
-                # Page limits: report the continuation point and stop.
-                if len(events) >= max_events or used_bytes + len(line) > max_bytes:
-                    return _page(next_seq=seq)
+                line_len = line_lens[i]
+                if len(events) + len(matched_indices) >= max_events or used_bytes + line_len > max_bytes:
+                    next_seq = seq
+                    hit_page_limit = True
+                    break
 
-                events.append(msg)
-                used_bytes += len(line)
+                matched_indices.append(i)
+                used_bytes += line_len
+
+            if matched_indices:
+                if len(matched_indices) > _INLINE_JSON_LOADS_LIMIT:
+                    page_events = await asyncio.to_thread(_decode_page_payloads, decoded.payloads, matched_indices)
+                else:
+                    page_events = _decode_page_payloads(decoded.payloads, matched_indices)
+                events.extend(page_events)
+
+            if hit_page_limit:
+                return _page(next_seq=next_seq)
+            if hit_upper_bound:
+                break
 
         return _page()
+
+    def _segment_cache_key(self, seg: Dict[str, Any]) -> Tuple[Any, ...]:
+        """Cache key scoped to spool root, backing store, stream, segment id, and starting seq."""
+        return (
+            self._spool_root,
+            _store_cache_token(self._store),
+            self._scope_id,
+            self._stream,
+            int(seg['id']),
+            int(seg.get('seq') or 0),
+        )
+
+    async def _load_decoded_segment(
+        self, seg: Dict[str, Any], *, sealed: bool, uploaded: bool = True
+    ) -> _DecodedSegment:
+        """
+        Return a ``_DecodedSegment`` for ``seg`` using the bounded LRU cache and off-loop decoding.
+
+        Cache hits on sealed segments return immediately with zero I/O and zero
+        event-loop locks. Cache misses and active-segment tail extensions
+        coalesce per segment on the event loop and execute file reads + JSON
+        decoding in a worker thread under a cancellation-safe concurrency
+        semaphore.
+
+        ``uploaded`` is whether the catalog marks the segment as durably uploaded: a missing un-uploaded
+        (crashed-process spool) segment reads as empty; a missing uploaded one, an unreadable spool file with
+        no store copy, and any other store failure warn and raise.
+        """
+        seg_id = int(seg['id'])
+        label = f'Run-log segment {seg_id} of {self._stream}'
+        cache_key = self._segment_cache_key(seg)
+        cached = _READ_CACHE.get(cache_key)
+        if cached is not None and cached.sealed:
+            return cached
+
+        # Fast-path for an active spool segment whose file size & inode haven't changed.
+        local_path = self._spool_path(seg_id)
+        if not sealed and cached is not None and cached.source_kind == 'spool':
+            try:
+                st = os.stat(local_path)
+                if (st.st_dev, st.st_ino) == cached.spool_identity and st.st_size == cached.byte_offset:
+                    return cached
+            except OSError:
+                pass
+
+        # Coalesce concurrent misses on the same segment using an explicit
+        # refcounted per-(loop, cache_key) asyncio.Lock (no weakref.finalize).
+        loop = asyncio.get_running_loop()
+        loop_locks = _SEGMENT_LOAD_LOCKS.get(loop)
+        if loop_locks is None:
+            loop_locks = {}
+            _SEGMENT_LOAD_LOCKS[loop] = loop_locks
+        entry = loop_locks.get(cache_key)
+        if entry is None:
+            entry = [asyncio.Lock(), 0]
+            loop_locks[cache_key] = entry
+        entry[1] += 1
+        lock: asyncio.Lock = entry[0]
+        lock_held = False
+        sem: Optional[asyncio.Semaphore] = None
+        sem_held = False
+        admission_released = False
+
+        def _release_admission() -> None:
+            nonlocal admission_released, sem_held, lock_held
+            if admission_released:
+                return
+            admission_released = True
+            if sem_held and sem is not None:
+                sem_held = False
+                sem.release()
+            if lock_held:
+                lock_held = False
+                lock.release()
+            entry[1] -= 1
+            if entry[1] <= 0 and loop_locks.get(cache_key) is entry:
+                loop_locks.pop(cache_key, None)
+
+        # The read admission is kept until a worker thread exits, even if this caller is cancelled
+        permit = WorkerPermit(_release_admission)
+        _run_in_executor_guarded = permit.run
+
+        try:
+            await lock.acquire()
+            lock_held = True
+            # Re-check cache after acquiring the per-segment load lock.
+            cached = _READ_CACHE.get(cache_key)
+            if cached is not None and cached.sealed:
+                return cached
+            if not sealed and cached is not None and cached.source_kind == 'spool':
+                try:
+                    st = os.stat(local_path)
+                    if (st.st_dev, st.st_ino) == cached.spool_identity and st.st_size == cached.byte_offset:
+                        return cached
+                except OSError:
+                    pass
+
+            gen = _READ_CACHE.generation
+            sem = _read_load_semaphore()
+            await sem.acquire()
+            sem_held = True
+
+            spool_err: Optional[OSError] = None
+            try:
+                decoded, found_on_spool = await _run_in_executor_guarded(
+                    _read_and_parse_spool_sync, local_path, cached, sealed, label
+                )
+            except OSError as exc:
+                spool_err = exc  # fall through to the store copy if uploaded
+                decoded, found_on_spool = None, False
+            if found_on_spool and decoded is not None:
+                _READ_CACHE.put(cache_key, decoded, expected_generation=gen)
+                return decoded
+
+            # Spool copy absent or unreadable -> read from backing store.
+            try:
+                raw = await self._store.read(self._segment_path(seg_id))
+            except StorageNotFoundError as exc:
+                if spool_err is not None:
+                    warning(f'{label} could not be read from spool: {spool_err}')
+                    raise spool_err from None
+                if uploaded:
+                    warning(f'{label} could not be read: {exc}')
+                    raise
+                return _DecodedSegment(
+                    source_kind='store',
+                    spool_identity=None,
+                    byte_offset=0,
+                    sealed=sealed,
+                    seqs=(),
+                    times=(),
+                    event_names=(),
+                    line_lens=(),
+                    payloads=(),
+                    is_sorted_seq=True,
+                    is_sorted_time=True,
+                    present_types=frozenset(),
+                    approx_bytes=0,
+                    decoder_state=None,
+                )
+            except Exception as exc:
+                warning(f'{label} could not be read: {exc}')
+                raise
+            raw_bytes = raw if isinstance(raw, (bytes, bytearray)) else str(raw).encode('utf-8')
+            decoded = await _run_in_executor_guarded(
+                _parse_segment_bytes,
+                bytes(raw_bytes),
+                prev=None,
+                source_kind='store',
+                spool_identity=None,
+                byte_offset_base=0,
+                sealed=True,
+                label=label,
+            )
+            _READ_CACHE.put(cache_key, decoded, expected_generation=gen)
+            return decoded
+        finally:
+            permit.release_unless_handed()
 
     @staticmethod
     def _seg_last_seq(seg: Dict[str, Any], segments: List[Dict[str, Any]]) -> int:
@@ -4156,17 +4909,26 @@ class RunLogReader:
         """
         spool_err: Optional[OSError] = None
         local_path = self._spool_path(seg_id)
-        if os.path.exists(local_path):
+
+        def _read_spool_lines() -> Optional[List[str]]:
+            if not os.path.exists(local_path):
+                return None
+            nonlocal spool_err
             LEASES.acquire(local_path)
             try:
                 with open(local_path, encoding='utf-8') as f:
                     return [line for line in f if line.strip()]
             except FileNotFoundError:
-                pass  # raced with delete after upload; fall through to store
+                return None  # raced with delete after upload; fall through to store
             except OSError as exc:
                 spool_err = exc  # fall through to the store copy if uploaded
+                return None
             finally:
                 LEASES.release(local_path)
+
+        spooled = await asyncio.to_thread(_read_spool_lines)
+        if spooled is not None:
+            return spooled
 
         try:
             raw = await self._store.read(self._segment_path(seg_id))
@@ -4367,9 +5129,17 @@ class RunLogReader:
 
         Returns:
             Dict with 'deletedSegments' count.
+
+        Raises:
+            StreamStorageFencedError: A retired writer's storage write is still in flight; nothing was deleted.
         """
         key = writer_key(self._scope_id, self._stream)
         async with stream_lock(key):
+            # A cancelled writer's storage write (a catalog PUT or segment upload in a backend thread, which a cancel
+            # does not stop) would land after this delete and bring back what it removed: the delete is refused
+            # until that write returns, as a successor's open is, and the caller may retry
+            if has_inflight_storage_writes(key):
+                raise StreamStorageFencedError(f'run-log {self._stream}: previous storage write is still in flight')
             # Read under the lock: a writer still opening waits for this lock,
             # so walk its _pending_prev chain to reach any pending predecessor
             # before the replacement can adopt its unpersisted catalog/queue.
@@ -4447,6 +5217,7 @@ class RunLogReader:
                 first_error = exc
                 break
             LEASES.delete(self._spool_path(seg_id))
+            _READ_CACHE.invalidate_segment(self._scope_id, self._stream, seg_id)
             dropped.append(seg)
 
         if first_error is None and delete_all:
@@ -4473,6 +5244,14 @@ class RunLogReader:
             except Exception as exc:
                 _warn(f'Run-log delete of {self._stream} failed writing delete tombstone: {exc}')
                 first_error = exc
+
+        key = writer_key(self._scope_id, self._stream)
+        extra_pending_dropped = 0
+        if delete_all:
+            # Nothing of the deleted stream may come back through the next open's same-process adoption or a
+            # cached decoded segment, whether or not the rest of the delete succeeds
+            _UNPERSISTED_CONTROLS.pop(key, None)
+            _READ_CACHE.invalidate_stream(self._scope_id, self._stream)
 
         if first_error is None and delete_all:
             try:
@@ -4518,8 +5297,29 @@ class RunLogReader:
                     control['nextSegmentId'] = int(control.get('nextSegmentId', 0)) + 1
                 control['streamId'] = uuid.uuid4().hex
         else:
+            cutoff = before_time or 0
             candidate = dict(control)
-            _apply_dropped(candidate, to_drop, before_time or 0)
+            _apply_dropped(candidate, to_drop, cutoff)
+            # A catalog a retired writer in this process could not store (_UNPERSISTED_CONTROLS, adopted by the
+            # stream's next open) gets the same trim: planned now, applied once the stored catalog is written
+            pending = _UNPERSISTED_CONTROLS.get(key)
+            pending_plan: Optional[Tuple[Dict[str, Any], List[Dict[str, Any]], int, str, bool]] = None
+            if pending is not None and before_time is not None:
+                pending_ctrl, pending_seg_id, pending_spool_root = pending
+                dropped_ids = {int(seg['id']) for seg in to_drop}
+                pending_drop = [
+                    seg
+                    for seg in pending_ctrl.get('segments', [])
+                    if (seg.get('endTime') or 0) < before_time or int(seg['id']) in dropped_ids
+                ]
+                trimmed = copy.deepcopy(pending_ctrl)
+                _apply_dropped(trimmed, pending_drop, cutoff)
+                trimmed['horizonSeq'] = max(int(trimmed.get('horizonSeq', 0)), int(candidate.get('horizonSeq', 0)))
+                pending_gone = not any(int(seg['id']) == pending_seg_id for seg in trimmed['segments'])
+                if pending_gone:
+                    # Its sealed segment is dropped too: the stored catalog's horizon covers what it held
+                    candidate['horizonSeq'] = max(int(candidate.get('horizonSeq', 0)), int(trimmed['horizonSeq']))
+                pending_plan = (trimmed, pending_drop, pending_seg_id, pending_spool_root, pending_gone)
             try:
                 await _persist_control(candidate)
             except Exception as exc:
@@ -4527,17 +5327,39 @@ class RunLogReader:
                 if dropped:
                     _apply_dropped(control, dropped, max((seg.get('endTime') or 0) for seg in dropped))
                 raise
-            _apply_dropped(control, to_drop, before_time or 0)
+            _apply_dropped(control, to_drop, cutoff)
+            control['horizonSeq'] = max(int(control.get('horizonSeq', 0)), int(candidate.get('horizonSeq', 0)))
             for seg in to_drop:
                 if seg.get('state') != 'uploaded':
                     LEASES.delete(self._spool_path(int(seg['id'])))
+                    _READ_CACHE.invalidate_segment(self._scope_id, self._stream, int(seg['id']))
+            if pending_plan is not None:
+                trimmed, pending_drop, pending_seg_id, pending_spool_root, pending_gone = pending_plan
+                dropped_ids = {int(seg['id']) for seg in to_drop}
+                for seg in pending_drop:
+                    seg_id = int(seg['id'])
+                    if seg_id in dropped_ids:
+                        continue
+                    extra_pending_dropped += 1
+                    if seg.get('state') == 'uploaded':
+                        try:
+                            await self._store.delete(self._segment_path(seg_id))
+                        except Exception:
+                            pass
+                    LEASES.delete(spool_path(pending_spool_root, self._scope_id, self._stream, seg_id))
+                    _READ_CACHE.invalidate_segment(self._scope_id, self._stream, seg_id)
+                if pending_gone:
+                    _UNPERSISTED_CONTROLS.pop(key, None)
+                elif _UNPERSISTED_CONTROLS.get(key) is pending:
+                    # (a live writer's catalog write above cleared it: that catalog is the stream's newest)
+                    _UNPERSISTED_CONTROLS[key] = (trimmed, pending_seg_id, pending_spool_root)
 
         # A live writer keeps running, and keeps its file names: its
         # fresh-but-empty ledger is stored before the lock is let go, so no
         # other stream finds the names free meanwhile (find_log)
         if delete_all and writer is not None and writer.is_live:
             await writer._write_control()
-        return {'deletedSegments': len(to_drop)}
+        return {'deletedSegments': len(to_drop) + extra_pending_dropped}
 
 
 # =============================================================================

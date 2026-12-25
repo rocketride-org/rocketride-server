@@ -3178,6 +3178,120 @@ async def test_on_rrext_validate_names_a_number_json_cannot_hold_inside_a_note(m
 
 
 @pytest.mark.asyncio
+async def test_on_rrext_validate_refuses_tool_pipe_as_top_level_source(monkeypatch):
+    """Validate refuses rocketride.tool_pipe as top-level source, once, while allowing it as an inline tool.
+
+    The source a run is validated for is refused as no source (``not_a_source_sentence``, the sentence publish and a
+    start give too); the Pipeline Tool's own entry (``source_endpoint_problems``) is not added beside it.
+    """
+    tool_pipe = {'id': 'run', 'provider': 'rocketride.tool_pipe', 'config': {'tool_description': 'qa'}}
+
+    def refused_once(body):
+        """The tool_pipe source has exactly one entry on the errors list, saying it is no source."""
+        entries = [
+            e
+            for e in body.get('errors') or []
+            if e.get('id') == 'run' and ('source' in str(e.get('message')) or 'inline tool' in str(e.get('message')))
+        ]
+        return len(entries) == 1 and 'is not a source' in str(entries[0].get('message'))
+
+    prompt = {
+        'id': 'prompt_1',
+        'provider': 'rocketride.prompt',
+        'config': {'instructions': ['x']},
+        'input': [{'lane': 'text', 'from': 'run'}],
+    }
+
+    # Named as pipeline.source
+    body = await _validate_body(
+        monkeypatch,
+        {'pipeline': {'schema': 2, 'source': 'run', 'components': [tool_pipe, prompt]}},
+    )
+    assert refused_once(body), body
+
+    # Passed via explicit source argument
+    body_arg = await _validate_body(
+        monkeypatch,
+        {'pipeline': {'schema': 2, 'components': [tool_pipe, prompt]}, 'source': 'run'},
+    )
+    assert refused_once(body_arg), body_arg
+
+    # Marked mode: Source (implied source via resolve_implied_source)
+    marked_tool = {**tool_pipe, 'config': dict(mode='Source')}
+    body_mode = await _validate_body(
+        monkeypatch,
+        {'pipeline': {'schema': 2, 'components': [marked_tool, prompt]}},
+    )
+    assert refused_once(body_mode), body_mode
+
+    # Valid inline tool_pipe alongside a real webhook source -> no source error
+    hook = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
+    body_ok = await _validate_body(
+        monkeypatch,
+        {'pipeline': {'schema': 2, 'source': 'webhook_1', 'components': [hook, tool_pipe]}},
+    )
+    assert not [e for e in body_ok.get('errors') or [] if e.get('id') == 'run'], body_ok
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_structure_only_skips_keyring_lookup(monkeypatch, connections):
+    """Structure-only validation (structureOnly) looks up no connection while keeping the V1-V3 static checks."""
+    from ai.modules.task.types import TaskError
+
+    conn = _validate_conn(monkeypatch, schemas=True)
+    conn._account_info = SimpleNamespace(
+        userId='user-1', devTeam='team-1', organization={'id': 'org-1', 'teams': [{'id': 'team-1'}]}
+    )
+
+    # Structurally valid pipeline whose credentialed node names a connection the keyring does not hold. It starts
+    # from a webhook: a store is no source, which validate refuses as one
+    valid_pipe = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'source': 'hook_1',
+        'components': [_qdrant('unchosen_1', 'docs', 'missing'), _HOOK],
+    }
+
+    # Default behavior unchanged: the name finds no connection, which is an error
+    default_reply = await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': valid_pipe}})
+    assert any(e.get('id') == 'unchosen_1' for e in default_reply['body']['errors'])
+    assert 'credentials' in default_reply['body']
+    assert connections.asked
+
+    # structureOnly=True: no keyring lookup, no credentials block, no errors
+    connections.asked.clear()
+    struct_reply = await MiscCommands.on_rrext_validate(
+        conn, {'arguments': {'pipeline': valid_pipe, 'structureOnly': True}}
+    )
+    assert struct_reply['body']['errors'] == []
+    assert 'credentials' not in struct_reply['body']
+    assert connections.asked == []
+
+    # Static V1-V3 credential checks (e.g. empty collection, slash in scope) still report errors under structureOnly
+    bad_static = {
+        'schema': 2,
+        'project_id': 'docBrain',
+        'source': 'hook_1',
+        'components': [_qdrant('slash_1', 'a/b'), _HOOK],
+    }
+    bad_reply = await MiscCommands.on_rrext_validate(
+        conn, {'arguments': {'pipeline': bad_static, 'structureOnly': True}}
+    )
+    assert any(e.get('id') == 'slash_1' for e in bad_reply['body']['errors'])
+    assert connections.asked == []
+
+    # snake_case alias works too, and non-boolean values are refused with INVALID_ARGUMENT
+    alias_reply = await MiscCommands.on_rrext_validate(
+        conn, {'arguments': {'pipeline': valid_pipe, 'structure_only': True}}
+    )
+    assert alias_reply['body']['errors'] == []
+    with pytest.raises(TaskError) as exc_info:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': valid_pipe, 'structureOnly': 'true'}})
+    assert exc_info.value.code == TaskError.INVALID_ARGUMENT
+    assert exc_info.value.field == 'structureOnly'
+
+
+@pytest.mark.asyncio
 async def test_dashboard_and_list_connections_project_status_view_once_and_dedup_monitors(monkeypatch):
     """Dashboard and list_connections call status_view() once per control and match monitors via pre-indexed keys."""
     from rocketride import EVENT_TYPE

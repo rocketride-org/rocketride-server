@@ -23,7 +23,13 @@ survives disconnects and server restarts, powers replay of past runs through the
 same panels that render live monitoring, and is retained by size (the last ~1 GB
 of the stream), by a history age (30 days) and by count (at
 most 4,096 segments; every run end seals at least one, so once 4,096 runs or
-fewer have ended the oldest go even under the size and age limits). The oldest
+fewer have ended the oldest go even under the size and age limits). Retention
+(size, count, and the 7-day / 30-day age cutoff) runs only when the stream seals
+a new segment (at run end, at the 16 MB segment threshold, or at the 24-hour
+backstop seal) — there is no background store sweeper. Idle streams that do not
+run again keep their stored segments past 7 or 30 days until the next run seals
+a segment, an explicit `client.log.delete()` removes them, or a cloud bucket
+lifecycle policy expires the underlying objects. The oldest
 data goes first: a run larger than the budget keeps its newest part, and a read
 from its beginning returns `truncatedAtSeq`. `chapters()` lists only the newest
 512 runs, even when older runs' data is still held.
@@ -66,7 +72,7 @@ session = client.log.open_event_stream('proj-1', 'chat_1')
 # Canonical startup: position, seed the panels, then roll.
 await session.seek('live')
 status = await session.get_status()  # state as of the position
-console_lines = await session.get_console(500)  # exactly what the console showed
+console_lines = await session.get_console(500)  # console scrollback as of the position
 traces = await session.get_traces(50)  # all in-flight + last 50 closed
 await session.play(None, 0, lambda item: fold(item['event']))
 
@@ -86,10 +92,39 @@ session.close_event_stream()  # dispose
 plus a sliding window of the 50 most recently closed; any older trace is still
 reachable by seeking to a position inside its lifetime. `get_trace(trace_id)`
 resolves a trace by its begin event's continuum seq (pass the trace's own
-`beginSeq` from its `get_traces` summary, not the chapter's). That seq is the permanent identity (slot
-ids recycle; `beginSeq` never does). Hosts that own a live subscription feed
+`beginSeq` from its `get_traces` summary, not the chapter's). That seq is
+monotonic and unique across normal runs, segment seals, and engine restarts
+(unlike pipe slot IDs, which recycle within a run), **unless** the stream is
+wiped with `delete(..., all=True)` while no live writer is active, which removes
+the control file, after which `logSeq` may restart from `1`. Hosts that own a live subscription feed
 arriving events to the session via `ingest_live(event)`; while pinned, arrival
 paces delivery.
+
+Two DVR session caveats to keep in mind:
+
+- **Console scrollback across mid-run segment seals:** when an active segment
+  seals mid-run (at 16 MB or the 24-hour backstop), the next segment opens with
+  a keyframe whose console scrollback keeps at most the trailing **2,000 lines**,
+  truncates each line to **400 characters** without a marker, and normalizes
+  line endings via Python's `splitlines()` (splitting on `\r`, `\x0c`, `\x85`,
+  `\u2028`, `\u2029`, etc., and preserving blank lines as `''`). Seeking to a
+  position after a mid-run seal returns that bounded keyframe scrollback plus
+  subsequent output lines. Use `client.log.read(..., types=['output'])` or
+  `client.log.segment()` to avoid the keyframe scrollback limits across seals
+  (individual output events remain subject to event-level recording truncation
+  caps).
+- **Seeking before retained history:** calling `seek(pos)` with a timestamp
+  earlier than the first surviving segment span (for example, after
+  `delete(before_time=...)` or retention eviction) succeeds without error or a
+  truncation marker. Seeded reads return empty state (`get_status()` returns
+  `None`, `get_console()` returns `[]`, and `get_traces()` returns empty `open`
+  and `closed` lists) when no segments survive or when the first surviving
+  segment starts a run; if earlier segments of a multi-segment run were dropped
+  so the first surviving segment is a mid-run continuation, seeded reads return
+  that segment's opening keyframe state instead. Compare `pos` against
+  `chapters()` / `get_chapters()` (or use `read()`, which reports
+  `truncatedAtSeq`, or `get_trace()`, which raises `KeyError`) to detect
+  positions before the retention horizon.
 
 ## `streams()`
 
@@ -135,8 +170,10 @@ while True:
 
 Every event carries the continuum stamps in its **body**, the only place they
 exist: `body['eventTime']` (epoch seconds, stamped once at engine ingress) and
-`body['logSeq']` (catalog-seeded, a fresh stream starts at 1 and continues from
-the recorded `lastSeq + 1` across runs and restarts; strictly monotonic):
+`body['logSeq']` (catalog-seeded: a fresh stream starts at 1 and continues from
+the recorded `lastSeq + 1` across normal runs, segment seals, and restarts,
+resetting to 1 only if the stream is wiped with `delete(..., all=True)` with no
+live writer active):
 identical live and on replay. The DAP envelope's own `seq` is per-connection
 protocol bookkeeping and says nothing about the continuum.
 
@@ -166,8 +203,22 @@ use `read()` for filtered or narrow ranged queries.
 ## `delete()`
 
 Destructive. `before_time` drops segments wholly older than the cutoff (chapters
-trimmed, horizon advanced); `all` removes the entire stream including its control
-file.
+trimmed, horizon advanced). `all=True` deletes all sealed historical segments,
+clears the chapter list, and removes the control file — when no live writer is
+active, the next fresh run may restart `logSeq` from `1`: a new engine does (and
+previously held `logSeq` / `beginSeq` values may be reissued), while an engine
+kept idle from before the delete and restarted goes on above the old numbers.
+
+Calling `delete(..., all=True)` **during a live run** deletes historical sealed
+segments and clears the chapter list, while the active writer retains its
+`lastSeq`, continues writing its active segment (its events remain readable via
+`read()` and `segment()`, though `chapters()` will not list that run's cleared
+chapter), and recreates the control file so subsequent runs continue above that
+sequence rather than resetting to `1`. Terminate the live run **before
+deletion** if you want to clear the stream completely and let `logSeq` restart from `1`.
+
+A delete that comes while the last storage write of a run whose stop timed out is still running is refused
+(`previous storage write is still in flight`) and deletes nothing; call it again once that write has returned.
 
 ```python
 await client.log.delete('proj-1', 'chat_1', before_time=time.time() - 86400)

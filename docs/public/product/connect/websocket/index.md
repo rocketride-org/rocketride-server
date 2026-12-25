@@ -230,6 +230,34 @@ about why it was rejected. A client therefore cannot tell an invalidated task
 key from any other bad credential at connect time; the codes above appear only
 once a command is in flight.
 
+### Per-connection limits
+
+The server bounds the work one connection can hold at once, so a single client
+cannot pipeline unbounded requests or large frames into its memory:
+
+| Lane | At once | Waiting | Applies to |
+| --- | --- | --- | --- |
+| Work | 64 | 64 | Every request and event not in the lanes below. |
+| Large frames | 2 | 4 | Frames of 4 MiB or more; each also takes a work place. |
+| Control | 16 | 16 | `terminate` and `rrext_process` with `subcommand: "cancel"`. |
+
+The control lane is separate, so a stop or a pipe cancel is read and run even
+while the work lane is full, and never waits behind the work it stops.
+
+A request that arrives while its lane and the lane's waiting places are full is
+not queued. It is answered at once with `success: false` and the message
+`Too many concurrent requests on connection`, with no `code`; send it again
+once earlier requests have been answered. An event (a frame with no `seq` to
+answer) over the limits is dropped. If the server falls 16 such error replies
+behind on one connection, it closes the connection.
+
+Stream frames (`rrext_write_stream`, below) are not refused when the work lane
+is full: they wait for a place, since a dropped frame would fail the whole
+streamed write. They have a bound of their own per connection, 1024 waiting
+frames and 256 MiB of them. A connection over it is closed with code `1008`
+and the reason `Too many queued stream frames on connection`. A client that
+keeps the stream's acknowledgement window, as the SDKs do, does not reach it.
+
 ### Streamed writes (`rrext_write_stream`)
 
 A server that names `stream` in the `serverFeatures` list of its `auth` response
@@ -327,6 +355,12 @@ send a pipe's `close` after its writes for this reason.
 Validation accepts a full pipeline or a `{version, component}` payload and
 returns the config as submitted, not normalized; a full pipeline gets only its
 `version` and resolved `source` added.
+
+`structureOnly: true` in the arguments checks the pipeline's structure, wiring,
+settings and the credentials its nodes declare, without looking up the caller's
+connections for each node. Use it to check a pipeline that will run under
+someone else's connections. It must be a boolean when given; another type is
+refused with `TASK_INVALID_ARGUMENT` naming the field `structureOnly`.
 
 A `${ROCKETRIDE_...}` placeholder, like any `${...}`, is ordinary text:
 nothing fills it, and its setting takes it as it takes any other text (a setting

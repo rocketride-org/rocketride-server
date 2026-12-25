@@ -231,10 +231,10 @@ same on Windows shells. Files must contain a JSON object, either the pipeline
 config itself or the `{ "pipeline": { ... } }` wrapper that `.pipe` files use;
 a file that cannot be read or parsed is reported as invalid.
 
-The engine checks structure and component references only: duplicate ids,
-unknown `input`/`control` lanes, dangling `from` references, a `source` that
-names no component. Provider availability and lane compatibility are runtime
-concerns and are not reported here. The server adds what it would refuse to
+The engine checks structure, wiring, and configuration: duplicate ids, unknown
+`input`/`control` lanes, dangling `from` references, a `source` that names no
+component, schema/config errors, and static credential declarations. Provider
+availability at runtime is not checked here. The server adds what it would refuse to
 publish in the pipeline as a whole: a `source` that is not text (an empty list or
 object, like `false`, counts as no `source`, as at a start, so the one component
 marked `mode: Source` is the source) or whose node is not a source, a `roots` that
@@ -264,15 +264,19 @@ as `rocketride start`, prints `Error: ...` on stderr, then one line per node:
 `  <node>: <text>`. The CLI has no commands that manage connections; use Settings >
 Agent Connections or the SDKs' `client.credentials`.
 
+Pass `--structure-only` to validate structure, wiring, config, and static
+credential declarations without looking up any connection — useful in CI
+against a fresh engine whose keyring is empty.
+
 ```bash
-# Validate a single pipeline
+# Validate a single pipeline (checks structure and connections)
 rocketride validate ./rag.pipe
 
-# Validate every pipeline in a directory
-rocketride validate ./pipelines/*.pipe
+# Validate every pipeline in a directory without requiring keyring connections (e.g. CI)
+rocketride validate ./pipelines/*.pipe --structure-only
 
 # Machine-readable report for CI
-rocketride validate ./pipelines/*.pipe --json
+rocketride validate ./pipelines/*.pipe --structure-only --json
 ```
 
 Key flags:
@@ -281,6 +285,7 @@ Key flags:
 | --- | --- |
 | `<files...>` | One or more `.pipe` files or glob patterns. |
 | `--source <id>` | Override the source component ID used for validation. |
+| `--structure-only` | Check pipeline structure, wiring, and config only; skip keyring connection lookups. |
 | `--json` | Print a machine-readable JSON report (`files` + `summary`) to stdout (`--json -` is stdout too). `--json=<file>` writes it to `<file>` instead, and is refused when `<file>` is one of the `.pipe` files being validated. |
 
 Exit codes: `0`: all files valid; `1`: at least one file failed validation

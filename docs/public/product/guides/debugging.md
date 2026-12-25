@@ -128,7 +128,11 @@ for track in timeline['chapters']:
     print(track['beginTime'], track.get('endTime'), track.get('outcome'))
 ```
 
-Runs are kept for up to 30 days. See
+Runs are kept for up to 30 days (an upper age limit, not a guaranteed
+retention: byte or segment-count budgets may evict older segments sooner); age
+eviction runs when the stream seals a new segment (there is no background store
+sweeper, so idle streams rely on `client.log.delete()` or bucket lifecycle
+policies). See
 [Run logs](/clients/python/logs) and [Observability](/guides/observability).
 To send traces and metrics to your own tooling, use the
 [OpenTelemetry bridge](/clients/python/otel-bridge).
