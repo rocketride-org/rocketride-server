@@ -44,7 +44,7 @@ import { commonStyles } from 'shell';
 import { closeDocumentByUri, databaseEditorDocKey, databaseEditorIdFromUri, createDocs, destroyDocs, endpointKeyFromAnyUri, endpointKeyFromUri, getDocs, isDatabaseEditorUri, isDesignUri, isDiagramUri, isQueryUri, isTableDataUri, parseDatabaseEditorDocKey } from './docs';
 import type { QueryDocPayload } from './docs';
 import { setActiveDatabase } from './navigation';
-import { directNodeId, loadSavedDatabases, openRefusalOf, resetSavedDatabases, endpointForOpenTool, isDirectEndpointKey, setDirectAppId, useOutdatedDatabases, useSavedDatabases, useSavedDatabasesStatus, watchLevelChange } from './connect';
+import { directNodeId, loadSavedDatabases, openRefusalOf, resetSavedDatabases, endpointForOpenTool, isDirectEndpointKey, setDirectAppId, useOutdatedDatabases, useSavedDatabases, useSavedDatabasesFailure, useSavedDatabasesStatus, watchLevelChange } from './connect';
 import { parseToolDocKey } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import type { OpenRefusal, SavedDatabase } from './connect';
 import { createSqlOpsClient } from './ops';
@@ -203,6 +203,18 @@ const SqlApp: React.FC<ShellAppProps> = (_props) => {
 	);
 };
 
+/** What a document shows while the saved-database list is not there: that it is being read, or why it could not be. */
+const ListPending: React.FC = () => {
+	const failure = useSavedDatabasesFailure();
+	return (
+		<div style={styles.welcome}>
+			{failure === null
+				? <EmptyState icon={<DatabaseIcon />} title="Loading…" description="Reading your saved databases." />
+				: <EmptyState icon={<DatabaseIcon />} title="Your saved databases could not be read" description={failure} />}
+		</div>
+	);
+};
+
 // =============================================================================
 // DEV-TOOL FRAME — one host document per DATABASE (no inner tab strip)
 // =============================================================================
@@ -311,7 +323,7 @@ const SqlDatabaseDocument: React.FC<{ databaseId: string; onPickAnother: (db: Sa
 	} else if (!db) {
 		body = status === 'ready'
 			? <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Database not found" description="This saved database no longer exists, or was saved by an older version and needs to be set up again from the sidebar." /></div>
-			: <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Loading…" description="Reading your saved databases." /></div>;
+			: <ListPending />;
 	} else if (!endpoint) {
 		body = <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title={db.name} description="Opening the database…" /></div>;
 	} else {
@@ -378,7 +390,7 @@ const DatabaseEditorBody: React.FC<{
 	if (databaseId && !editing && !outdated) {
 		return status === 'ready'
 			? <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Database not found" description="This saved database no longer exists." /></div>
-			: <div style={styles.welcome}><EmptyState icon={<DatabaseIcon />} title="Loading…" description="Reading your saved databases." /></div>;
+			: <ListPending />;
 	}
 
 	return (

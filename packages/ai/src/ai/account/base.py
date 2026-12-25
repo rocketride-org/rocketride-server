@@ -1207,7 +1207,8 @@ class AccountBase(ABC):
         existing user's first sign-in after the upgrade shows the same tiles
         as before (plan 9.1, B41). Later reads return the stored list as is,
         whether or not an id is still reachable; an existing list, an empty
-        one included, is never re-seeded.
+        one included, is never re-seeded, and an unreadable one raises
+        ``UnreadableDesktopError`` with nothing written.
 
         Args:
             user_id:   The user.
@@ -1311,14 +1312,21 @@ class AccountBase(ABC):
                        nothing is written.
 
         Returns:
-            ``apps``, decorated.
+            ``apps``, decorated. While the stored desktop cannot be read,
+            nothing is marked on it and nothing is written.
         """
-        if seed:
-            ids = await self.desktop_app_ids(
-                user_id, org_id, inventory if inventory is not None else [a.get('id') for a in apps]
-            )
-        else:
-            ids = await self.desktop_app_ids_stored(user_id, org_id)
+        from .desktop import UnreadableDesktopError
+
+        try:
+            if seed:
+                ids = await self.desktop_app_ids(
+                    user_id, org_id, inventory if inventory is not None else [a.get('id') for a in apps]
+                )
+            else:
+                ids = await self.desktop_app_ids_stored(user_id, org_id)
+        except UnreadableDesktopError:
+            # The apps still list, so the user can open them from the Catalog
+            ids = []
         desktop = set(ids)
         for entry in apps:
             entry['appStatus'] = 'free'
@@ -1931,6 +1939,7 @@ class AccountBase(ABC):
             # handler's shape — ``push_account_update`` after the row change).
             # ``appId`` is an app id or a pipe's address (plan 9.1): both are
             # fully qualified names on the one list.
+            from .desktop import UnreadableDesktopError
             from .manifest_push import push_account
             from .pipe_deploy import desktop_kind, reachable_pipe_entry
 
@@ -1947,7 +1956,10 @@ class AccountBase(ABC):
             # lock, so two requests for one user cannot lose an update; the
             # identity push follows the write.
             with self._deployments_read_snapshot():
-                stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                try:
+                    stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                except UnreadableDesktopError as exc:
+                    return conn.build_error(request, str(exc))
                 reachable: Optional[list] = None
                 org = getattr(info, 'organization', None)
                 orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
@@ -1990,7 +2002,10 @@ class AccountBase(ABC):
                         return conn.build_error(request, 'The app catalog is unavailable; try again.')
 
                 async with self._desktop_lock(org_id, user_id):
-                    desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable or [])
+                    try:
+                        desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable or [])
+                    except UnreadableDesktopError as exc:
+                        return conn.build_error(request, str(exc))
                     changed = [*desktop, app_id] if sub == 'desktop_add' else [a for a in desktop if a != app_id]
                     changed = list(dict.fromkeys(changed))
                     if changed != desktop:
@@ -2102,6 +2117,8 @@ class AccountBase(ABC):
         offset = args.get('offset', 0)
         limit = min(args.get('limit', 20), 100)
         info = getattr(conn, '_account_info', None)
+        from .desktop import UnreadableDesktopError
+
         user_id = getattr(info, 'userId', None) if info else None
         with self._deployments_read_snapshot():
             apps = await self.get_public_apps()
@@ -2114,7 +2131,11 @@ class AccountBase(ABC):
                 # Only assemble the full user inventory when the desktop has not
                 # been seeded yet; once a stored desktop exists, reading it
                 # avoids an extra full-org app scan on every catalog call.
-                stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                try:
+                    stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                except UnreadableDesktopError:
+                    # As decorate_desktop: the apps still list, none marked on the desktop, nothing written
+                    stored = []
                 if stored is not None:
                     desktop = set(stored)
                     for entry in apps:

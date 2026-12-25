@@ -505,6 +505,17 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(files={'requirements.txt': 'C:\\wheels\\pkg.whl'}), 'not a package name'),
         (lambda: _package(files={'requirements.txt': 'vendor/pkg.whl'}), 'not a package name'),
         (lambda: _package(files={'requirements.txt': 'demo @ /tmp/demo.whl'}), 'not a package name'),
+        # uv reads a # with no space before it as part of a path, never as a comment
+        (lambda: _package(files={'requirements.txt': 'demo#/../../../tmp/demo'}), 'not a package name'),
+        # uv expands ${NAME} at install time, wherever it stands in the line
+        (lambda: _package(files={'requirements.txt': '${HOME}'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': 'requests\n  demo${X}'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': 'demo==${X}'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': 'demo[${X}]>=1'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': 'demo ; python_version > "${X}"'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': 'demo#${X}'}), 'not a package name'),
+        (lambda: _package(files={'requirements-gpu.txt': '${X}'}), 'not a package name'),
+        (lambda: _package(files={'overrides.txt': '${X}'}), 'not a package name'),
         (
             lambda: _package(files={'acme__echo/helper/requirements.txt': 'requests'}),
             'requirements go at the top of the node',
@@ -683,6 +694,15 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'requirement-windows-path',
         'requirement-bare-relative-path',
         'requirement-direct-reference-to-a-path',
+        'requirement-hash-path',
+        'requirement-variable',
+        'requirement-variable-joined',
+        'requirement-variable-version',
+        'requirement-variable-extra',
+        'requirement-variable-marker',
+        'requirement-variable-hash',
+        'requirement-variable-other-file',
+        'overrides-variable',
         'requirements-below-the-top',
         'overrides-below-the-top',
         'overrides-include',
@@ -1428,6 +1448,12 @@ async def test_an_approved_node_on_the_store_serves_callers_of_every_org(engine,
     # The list holds it too: a SaaS store lists the public rung of every org under ''
     _saas_store(monkeypatch)
     assert list(await node_deploy.list_nodes(stranger)) == ['acme.echo']
+
+
+def test_a_requirement_comment_may_say_anything():
+    """A real comment, at the line's start or after a space, is not read as a requirement."""
+    text = '# see https://example.com/${X}\nrequests>=2  # not ./vendor, and ${HOME} is only words\n'
+    assert node_deploy.inspect_package(_package(files={'requirements.txt': text}), 'acme')['nodeId'] == 'acme.echo'
 
 
 @pytest.mark.asyncio

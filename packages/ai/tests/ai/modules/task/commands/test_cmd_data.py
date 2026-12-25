@@ -884,17 +884,26 @@ async def test_a_frame_on_a_slot_not_open_on_the_callers_control_is_refused_befo
 
 
 @pytest.mark.asyncio
-async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_its_tree(catalog, engines, monkeypatch):
-    """The engine reaped a pipe and gave its slot to the control's next open: the old handle reaches nothing of it."""
+async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_the_engine_that_ended_it(
+    catalog, engines, monkeypatch
+):
+    """The engine reaped a pipe and gave its slot to the control's next open: the old handle hears why from the engine."""
     # Every open answers slot 1, on a new tree each time: the slot of a reaped pipe, handed out again
     sent: List[Dict[str, Any]] = []
     trees = iter(['1.1.7', '1.1.8'])
+    reaped: List[str] = []
 
-    async def send(self, request):
-        """The engine's data path: one slot, a new tree per open."""
-        sent.append(dict(request['arguments']))
-        if request['arguments'].get('subcommand') == 'open':
+    class Reclaimed(ValueError):
+        code = 'PIPE_RECLAIMED'
+
+    async def send(self, request, **kwargs):
+        """The engine's data path: one slot, a new tree per open; a frame of a reaped request is refused by its id."""
+        arguments = dict(request['arguments'])
+        sent.append(arguments)
+        if arguments.get('subcommand') == 'open':
             return {'body': {'pipeId': 1, 'traceId': next(trees)}}
+        if arguments['_caller']['correlationId'] in reaped:
+            raise Reclaimed('it sat idle and the server took it back')
         return {'body': {'ok': True}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
@@ -903,21 +912,35 @@ async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_its_tree(cata
     control = await _start(ts, _pipeline())
     conn = _data_conn(ts, control)
     await _opened(ts, conn)
+    reaped.append(sent[0]['correlationId'])
     await _opened(ts, conn)
-    opens = len(sent)
 
-    # The first handle's frames name its own tree: refused, nothing sent, and its close retires nothing
+    # The first handle's frames go out under its own request id, so the engine can refuse them with the reason;
+    # its close retires nothing
     for subcommand in ('write', 'tool', 'close'):
-        with pytest.raises(PermissionError, match='its slot now serves another request'):
+        with pytest.raises(ValueError) as refused:
             await _frame(conn, subcommand=subcommand, pipeId=1, traceId='1.1.7', data=b'x', tool='execute')
-    assert len(sent) == opens and [record.trace_id for record in control.open_pipes[1]] == ['1.1.8']
+        assert refused.value.code == 'PIPE_RECLAIMED'
+        assert sent[-1]['_caller']['correlationId'] == reaped[0]
+    assert [record.trace_id for record in control.open_pipes[1]] == ['1.1.8']
     # The reaped pipe's record went when its engine gave the slot out again: a binding that ended without its close
     assert (control.stats.totalCount, control.stats.failedCount) == (2, 1)
+    forwarded = len(sent)
+
+    # A stream frame, which no engine answers, and a tree the control never opened go nowhere
+    with pytest.raises(PermissionError, match='its slot now serves another request'):
+        await _frame(conn, subcommand='write_stream', pipeId=1, traceId='1.1.7', data=b'x', streamSeq=0)
+    with pytest.raises(PermissionError, match='its slot now serves another request'):
+        await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.99', data=b'x')
+    # Nor does another caller's frame naming the ended pipe
+    with pytest.raises(PermissionError):
+        conn._attached_binding(control, 1, '1.1.7', ('user', 'someone-else', 'org'), answered=True)
+    assert len(sent) == forwarded
 
     # The handle the slot belongs to goes through, and so does a frame that names no tree (an older SDK)
     await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.8', data=b'x')
     await _frame(conn, subcommand='write', pipeId=1, data=b'x')
-    assert len(sent) == opens + 2
+    assert len(sent) == forwarded + 2
 
 
 @pytest.mark.asyncio

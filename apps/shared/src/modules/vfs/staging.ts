@@ -76,7 +76,7 @@ const CHANGED_ELSEWHERE = 'Your pending workspace changes were changed in anothe
 const UNCHECKED = 'The server could not be reached to check your pending workspace changes, so this change was not saved. Your edits stay open here; try again when the connection is back.';
 
 /** Whether an error is the server's refusal of a conditional write or delete: the stored file is not at the version sent. */
-function versionMismatch(err: unknown): boolean {
+export function versionMismatch(err: unknown): boolean {
 	return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'STORE_VERSION_MISMATCH';
 }
 

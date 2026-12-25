@@ -46,13 +46,13 @@ export interface RecentAgentsApi {
 	refresh: () => Promise<void>;
 	/** Adds (or touches) an agent. */
 	openAgent: (address: string, label: AgentLabel) => Promise<void>;
-	/** Removes an agent with every conversation in it. */
-	removeAgent: (id: string) => Promise<void>;
+	/** Removes an agent with the conversations named (those the user was told of). */
+	removeAgent: (id: string, sessionIds: readonly string[]) => Promise<void>;
 	/** Removes an agent's row only when the store's queue finds no conversation under it (nothing else is deleted). */
 	removeEmptyAgent: (id: string) => Promise<void>;
 	/** Deletes one conversation. */
 	deleteConversation: (sessionId: string) => Promise<void>;
-	/** Commits a conversation's row after its file was saved (skipped once a delete of it, or a removal of its agent begun after it, succeeds here). */
+	/** Commits a conversation's row after its file was saved (skipped once a delete of it, or a removal of its agent that named it, succeeds here). */
 	commit: (meta: AgentSessionMeta) => Promise<void>;
 }
 
@@ -60,40 +60,36 @@ export interface RecentAgentsApi {
 // HELPERS
 // =============================================================================
 
-/** One delete or removal in flight: when it began, and whether it succeeded. */
-interface Attempt {
-	/** Epoch ms it began. */
-	at: number;
-	/** Settles true on success, false on failure; never rejects. */
-	done: Promise<boolean>;
-}
+/** One delete or removal in flight: settles once it succeeded or failed; never rejects. */
+type Attempt = Promise<void>;
 
 /**
- * Runs one delete or removal as a pending attempt under `key`. When it
- * settles it leaves the pending set and, on success, `succeeded` records it,
- * both before anything waiting on `done` resumes. A failure removes only this
+ * Runs one delete or removal as a pending attempt on each conversation it deletes. When it
+ * settles it leaves the pending sets and, on success, they are recorded as deleted,
+ * both before anything waiting on the attempt resumes. A failure removes only this
  * attempt and is passed on.
  *
- * @param pending - The attempts in flight, by key.
- * @param key - The conversation's or agent's id.
+ * @param pending - The attempts in flight, by conversation.
+ * @param deleted - The conversations deleted for good.
+ * @param sessionIds - The conversations it deletes.
  * @param op - The delete or removal.
- * @param succeeded - Records a success, given the attempt's start time.
  */
-async function track(pending: Map<string, Set<Attempt>>, key: string, op: () => Promise<void>, succeeded: (at: number) => void): Promise<void> {
-	let settle: (ok: boolean) => void = () => undefined;
-	const attempt: Attempt = { at: Date.now(), done: new Promise<boolean>((resolve) => (settle = resolve)) };
-	const set = pending.get(key) ?? new Set<Attempt>();
-	set.add(attempt);
-	pending.set(key, set);
+async function track(pending: Map<string, Set<Attempt>>, deleted: Set<string>, sessionIds: readonly string[], op: () => Promise<void>): Promise<void> {
+	let settle: () => void = () => undefined;
+	const attempt: Attempt = new Promise<void>((resolve) => (settle = resolve));
+	for (const id of sessionIds) pending.set(id, (pending.get(id) ?? new Set<Attempt>()).add(attempt));
 	let ok = false;
 	try {
 		await op();
 		ok = true;
 	} finally {
-		set.delete(attempt);
-		if (set.size === 0) pending.delete(key);
-		if (ok) succeeded(attempt.at);
-		settle(ok);
+		for (const id of sessionIds) {
+			const set = pending.get(id);
+			set?.delete(attempt);
+			if (set?.size === 0) pending.delete(id);
+			if (ok) deleted.add(id);
+		}
+		settle();
 	}
 }
 
@@ -123,14 +119,10 @@ export function useRecentAgents(connected: boolean): RecentAgentsApi {
 	// Successes are kept apart from attempts in flight, so a later attempt that
 	// fails never clears an earlier success.
 	// Conversations deleted here for good, and deletes in flight by conversation.
+	// A removed agent counts for the conversations it named and no other: one
+	// it did not name (its first save was still out) is kept, so it is listed.
 	const deleted = useRef(new Set<string>());
 	const deleting = useRef(new Map<string, Set<Attempt>>());
-	// Per agent, the start time of its latest successful removal here, and
-	// removals in flight. A row carries its conversation's creation time: one
-	// begun at or before a removal is covered by it; one begun after (the agent
-	// opened again) is not, so a reopen is never blocked by an older removal.
-	const removedAt = useRef(new Map<string, number>());
-	const removing = useRef(new Map<string, Set<Attempt>>());
 
 	// Set on every setup, not only at creation: StrictMode runs the cleanup and the setup again.
 	useEffect(() => {
@@ -179,42 +171,28 @@ export function useRecentAgents(connected: boolean): RecentAgentsApi {
 	);
 
 	const openAgent = useCallback((address: string, label: AgentLabel) => write(() => saveRecentAgent({ id: address, title: label.name, ...(label.icon ? { icon: label.icon } : {}), ...(label.way ? { subtitle: label.way } : {}), date: Date.now() })), [write]);
-	const remove = useCallback(
-		(id: string) =>
-			write(() =>
-				track(removing.current, id, () => removeRecentAgent(id), (at) => {
-					removedAt.current.set(id, Math.max(removedAt.current.get(id) ?? at, at));
-				})
-			),
-		[write]
-	);
+	const remove = useCallback((id: string, sessionIds: readonly string[]) => write(() => track(deleting.current, deleted.current, sessionIds, () => removeRecentAgent(id, sessionIds))), [write]);
 	// Deletes nothing but an empty row, decided inside the store's queue, so it
 	// needs none of the removal tracking above: a conversation it finds keeps the row
 	const removeEmpty = useCallback((id: string) => write(async () => void (await removeEmptyRecentAgent(id))), [write]);
-	const deleteConversation = useCallback(
-		(sessionId: string) =>
-			write(() =>
-				track(deleting.current, sessionId, () => deleteStored(sessionId), () => {
-					deleted.current.add(sessionId);
-				})
-			),
-		[write]
-	);
+	const deleteConversation = useCallback((sessionId: string) => write(() => track(deleting.current, deleted.current, [sessionId], () => deleteStored(sessionId))), [write]);
 	const commit = useCallback(
 		async (meta: AgentSessionMeta) => {
 			// step: a recorded success rejects the row; otherwise every delete or removal in
-			// flight that covers it is waited out and all is checked again, so a failed
+			// flight that names it is waited out and all is checked again, so a failed
 			// attempt lets the row through and one that succeeded keeps it out
 			for (;;) {
 				if (deleted.current.has(meta.sessionId)) return;
-				const removedTime = meta.group !== undefined ? removedAt.current.get(meta.group) : undefined;
-				if (removedTime !== undefined && meta.date <= removedTime) return;
-				const removals = meta.group !== undefined ? [...(removing.current.get(meta.group) ?? [])].filter((r) => meta.date <= r.at) : [];
-				const covering = [...(deleting.current.get(meta.sessionId) ?? []), ...removals];
+				const covering = [...(deleting.current.get(meta.sessionId) ?? [])];
 				if (covering.length === 0) break;
-				await Promise.all(covering.map((a) => a.done));
+				await Promise.all(covering);
 			}
-			await write(() => commitConversation(meta));
+			// step: its file is saved but the list is what reaches it, so a failure says which conversation it is
+			await write(() =>
+				commitConversation(meta).catch((err: unknown) => {
+					throw new Error(`"${meta.title}" is saved but could not be added to this list: ${failureOf(err).message}`);
+				})
+			);
 		},
 		[write]
 	);

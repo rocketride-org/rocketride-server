@@ -113,9 +113,13 @@ request on the pipe (`write`, `close`, ...) carries that control id as its
 control the address resolves to by then. It also carries the `traceId` the
 open answered with, beside the `pipeId`: a slot is reused once its pipe ends
 (an idle reap included) but a request tree never is, so a frame of a pipe that
-has ended is refused (`permission_denied`, the pipe's slot now serving another
-request) instead of reaching the request that took the slot. A frame that names
-no `traceId` is checked by its slot alone.
+has ended is refused instead of reaching the request that took the slot. A late
+frame of a pipe the server took back after it sat idle fails with the code
+`PIPE_RECLAIMED`, for as long as the server remembers the pipe: the frame did
+not run, and what the pipe held (a database transaction, for one) was rolled
+back. A frame whose `traceId` names no pipe you opened on the control is refused
+with `permission_denied`, and so is a `write_stream` frame once the slot serves
+another request. A frame that names no `traceId` is checked by its slot alone.
 
 The open may also carry `pipelineTraceLevel` (`none`, `metadata`, `summary` or
 `full`): the level the engine binds this pipe at for its whole transaction, open

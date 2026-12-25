@@ -954,8 +954,9 @@ the first has stopped.
   name Windows rewrites on extraction (`\ : < > " | ? *`, a trailing dot or
   space), two paths that differ only in case, a requirements or `overrides.txt`
   file below the node's top folder, a requirement line that names an index, a
-  URL, a direct reference (`name @ ...`) or a local path, or an icon that is
-  not a plain SVG drawing. It is also refused when the node could never load:
+  URL, a direct reference (`name @ ...`) or a local path, or that holds an
+  environment variable (`${NAME}`, which the installer would expand), or an
+  icon that is not a plain SVG drawing. It is also refused when the node could never load:
   no `services.json`, more than one services file (each would define the
   node's one type), no `IInstance.py` (or an `IInstance/` package with its
   `__init__.py`) at the node's top folder, or a module the engine imports by

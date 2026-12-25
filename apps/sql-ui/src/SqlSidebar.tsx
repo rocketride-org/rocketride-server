@@ -49,7 +49,7 @@ import { Button, ConnectionPane, ConsentDialog, SidebarMenu, BxPlus, BxCheck, Bx
 import type { ConnectionPaneRequest, DevToolProps, ViewMenu } from 'shell';
 import type { ConsentQuestion } from 'rocketride';
 import {
-	useSavedDatabases, useSavedDatabasesStatus, useOutdatedDatabases, loadSavedDatabases, deleteSavedDatabase, upsertSavedDatabase, endpointKeyForDatabase, releaseDirectEndpoint, setDirectAppId,
+	useSavedDatabases, useSavedDatabasesStatus, useSavedDatabasesFailure, useOutdatedDatabases, loadSavedDatabases, deleteSavedDatabase, upsertSavedDatabase, endpointKeyForDatabase, releaseDirectEndpoint, setDirectAppId,
 } from './connect';
 import type { DirectDatabase, OutdatedDatabase, SavedDatabase } from './connect';
 import { localSidebarBridge, createSidebarToolBridge } from './sqlBridge';
@@ -222,6 +222,7 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 	const databases = useSavedDatabases();
 	const outdated = useOutdatedDatabases();
 	const databasesStatus = useSavedDatabasesStatus();
+	const loadFailure = useSavedDatabasesFailure();
 
 	// Row hover + in-flight open (direct mode starts a pipeline — not instant).
 	const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -278,6 +279,23 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 		if (endpointKeyForDatabase(db) !== activeKey) setOpeningId(db.id);
 		bridge.openDatabase(db);
 	}, [bridge, isConnected, activeKey]);
+
+	/**
+	 * Removes a record from the list; one that could not be removed stays, with the reason under the list.
+	 *
+	 * @param entry - The record: a saved database or an outdated one.
+	 * @returns Whether it was removed.
+	 */
+	const removeEntry = useCallback(async (entry: { id: string; name: string }): Promise<boolean> => {
+		setOpenError(null);
+		try {
+			await deleteSavedDatabase(entry.id);
+			return true;
+		} catch (err) {
+			setOpenError({ message: `${entry.name} could not be removed: ${err instanceof Error ? err.message : String(err)}`, databaseId: null });
+			return false;
+		}
+	}, []);
 
 	// The record a refused open is about, while the list still holds it
 	const failedDatabase = openError?.databaseId ? databases.find((c) => c.id === openError.databaseId) : undefined;
@@ -442,7 +460,7 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 				active: false,
 				title: `${entry.name} — needs to be set up again`,
 				onOpen: () => bridge.openDatabaseEditor(entry),
-				actions: renderRowActions(entry, () => deleteSavedDatabase(entry.id)),
+				actions: renderRowActions(entry, () => void removeEntry(entry)),
 			})}
 			{/* Outside the row, so its action never also opens the row */}
 			<div style={styles.rowNeed}>
@@ -469,7 +487,16 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 			<div style={styles.section}>
 				<div style={styles.sectionLabel}>Databases</div>
 
-				{databases.length === 0 && outdated.length === 0 && (
+				{loadFailure !== null && (
+					<>
+						<div style={styles.error}>Your saved databases could not be read: {loadFailure}</div>
+						<div style={styles.errorAction}>
+							<Button variant="ghost" small disabled={!isConnected || !client} onClick={() => { if (client) void loadSavedDatabases(client); }}>Try again</Button>
+						</div>
+					</>
+				)}
+
+				{loadFailure === null && databases.length === 0 && outdated.length === 0 && (
 					<div style={styles.empty}>{databasesStatus === 'ready' ? 'No databases yet.' : 'Loading databases…'}</div>
 				)}
 
@@ -481,11 +508,10 @@ const SqlSidebar: React.FC<SqlSidebarProps> = ({ bridge = localSidebarBridge, ho
 							onOpen: () => openDatabase(db),
 							actions: renderRowActions(
 								db,
-								() => {
-									// Best-effort stop of a direct database's temp
-									// pipeline; the idle TTL reaps it otherwise.
-									if (db.mode === 'direct' && isConnected && client) void releaseDirectEndpoint(client, endpointKeyForDatabase(db));
-									deleteSavedDatabase(db.id);
+								async () => {
+									// Best-effort stop of a direct database's temp pipeline (the idle TTL reaps it
+									// otherwise), once the record is gone: one that stays keeps its pipeline.
+									if ((await removeEntry(db)) && db.mode === 'direct' && isConnected && client) void releaseDirectEndpoint(client, endpointKeyForDatabase(db));
 								},
 								() => bridge.openDatabaseEditor(db),
 							),

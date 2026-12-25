@@ -39,8 +39,8 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { appAssetPath, appAssetProblem } from '../client/app-source.js';
 import { appSlugOf } from '../client/deploy-helpers.js';
-import { serverStrip } from '../client/server-strip.js';
 
 // =============================================================================
 // TYPES
@@ -269,45 +269,15 @@ export async function findApp(workspaceRoot: string, ref?: string, cwd: string =
  * @param declared - The path as the manifest wrote it, with or without a leading `./`.
  * @returns The absolute path, or the reason as a fragment that follows the asset name.
  */
-/**
- * The characters the SERVER allows in a manifest asset path, mirrored from `_safe_asset_rel`
- * (ai/account/app_build.py). A path using anything else is refused there and the asset is
- * skipped, so it is refused here instead, where the developer can still fix it.
- */
-const SERVER_ASSET_CHARS = /^[A-Za-z0-9_\-./ ]+$/;
-
 export function appAssetFile(appFolder: string, declared: string): { path?: string; why?: string } {
-	// What the SERVER will carry, asked BEFORE anything is resolved. The pack carries the
-	// declaration as the manifest wrote it, and the server validates it again on the other side
-	// (`_safe_asset_rel`); an asset it refuses is SKIPPED there without a word, so the app
-	// publishes without the icon its manifest promises -- the one failure a verify is for.
-	// Resolving first hid two of these: `path.resolve` collapses `missing/../icon.png` into a file
-	// that does exist, and an absolute path pointing INSIDE the folder resolves to itself.
-	const spelled = serverStrip(declared.replace(/\\/g, '/'));
-	const segments = spelled.split('/').filter((part) => part !== '' && part !== '.');
-	if (spelled.startsWith('/') || spelled.includes(':')) {
-		return { why: 'is an absolute path, and the server carries only a path inside the app folder' };
-	}
-	if (segments.includes('..')) {
-		return { why: 'has a ".." segment, which the server refuses, so the asset would be dropped' };
-	}
-	if (spelled !== '' && !SERVER_ASSET_CHARS.test(spelled)) {
-		return {
-			why:
-				'uses a character the server refuses in an asset path, which carries letters, digits, ' +
-				'"_", "-", ".", "/" and spaces',
-		};
-	}
-
-	// The name the SERVER will look for, rebuilt its way: it strips the declaration and joins the
-	// segments that carry something (`_safe_asset_rel`). Everything below is asked of THAT name,
-	// because a lookup of the manifest's own text answers about a file the server will not read:
-	// `icon.png ` with a file of that exact name used to pass here and be skipped there.
-	const carried = segments.join('/');
+	// The name the SERVER will look for. Everything below is asked of THAT name, because a lookup of the
+	// manifest's own text answers about a file the server will not read: `icon.png ` with a file of that
+	// exact name used to pass here and be skipped there.
+	const named = appAssetPath(declared);
+	if (named.rel === undefined) return { why: named.why };
 	const root = path.resolve(appFolder);
-	const resolved = segments.length > 0 ? path.resolve(root, ...segments) : root;
+	const resolved = path.resolve(root, ...named.rel.split('/'));
 	const rel = path.relative(root, resolved);
-	if (rel === '') return { why: 'is the app folder itself, not a file' };
 	// `..foo` is a name, not a step up: only `..` and `..<sep>` leave the folder
 	// Unreachable while the rules above hold: a declaration with no `..` segment and no absolute
 	// root cannot resolve outside the folder, and the resolve is lexical. Kept as the one check
@@ -321,14 +291,8 @@ export function appAssetFile(appFolder: string, declared: string): { path?: stri
 	} catch {
 		stat = undefined;
 	}
-	if (!stat) {
-		// Say which name was looked for, or a developer whose file is plainly there is left to guess
-		return carried !== declared.replace(/^\.\//, '')
-			? { why: `does not exist in the app folder (the server reads the path as "${carried}")` }
-			: { why: 'does not exist in the app folder' };
-	}
-	if (stat.isDirectory()) return { why: 'is a folder, not a file' };
-	if (!stat.isFile()) return { why: 'is not a regular file' };
+	const why = appAssetProblem(declared, named.rel, !stat ? null : stat.isDirectory() ? 'dir' : stat.isFile() ? 'file' : 'other');
+	if (why !== undefined) return { why };
 	return { path: resolved };
 }
 

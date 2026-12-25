@@ -96,6 +96,12 @@ function client(rows: () => Array<Record<string, unknown>>, answer = JSON.string
 		fsWriteJson: async (path: string, value: unknown) => {
 			written.set(path, value);
 		},
+		fsReadJsonVersioned: async () => {
+			throw new Error('File not found');
+		},
+		fsWriteJsonVersioned: async (path: string, value: unknown) => {
+			written.set(path, value);
+		},
 		getServices: async () => ({ services: Object.fromEntries(Object.entries(SERVICES).map(([name, definition]) => [name, { ...definition, properties: undefined }])) }),
 		getService: async (name: string) => SERVICES[name],
 		credentials: { types: async () => TYPES, list: async () => rows() },

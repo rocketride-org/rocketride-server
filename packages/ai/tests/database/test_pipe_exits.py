@@ -254,6 +254,7 @@ def _connection(engine, monkeypatch):
     conn._pipe_map = {}
     conn._open_by_correlation = {}
     conn._closing = {}
+    conn._reclaimed = {}
     conn._pipe_timeout = data_conn_module.CONST_DATA_PIPE_TIMEOUT
     conn._shutdown_event = asyncio.Event()
     conn._monitor_task = None

@@ -64,8 +64,11 @@ const INSTANCE_MODULES = ['IInstance.py', 'IInstance/__init__.py'];
 /** The sources the engine imports by name, which the server compiles and size-limits (`_ENGINE_IMPORTED_MODULES`). */
 const ENGINE_IMPORTED_MODULES = new Set(['__init__.py', ...INSTANCE_MODULES, ...['IGlobal', 'IEndpoint', 'IValidator'].flatMap((name) => [`${name}.py`, `${name}/__init__.py`])]);
 
-/** A requirement line that names an index, a direct reference, a URL or a local path (`_UNSAFE_REQUIREMENT`). */
-const UNSAFE_REQUIREMENT = /^\s*[-.~]|[/\\@]|\bfile:/i;
+/** A requirement line that names an index, a direct reference, a URL, a local path or an environment variable (`_UNSAFE_REQUIREMENT`). */
+const UNSAFE_REQUIREMENT = /^\s*[-.~]|[/\\@]|\$\{|\bfile:/i;
+
+/** A comment as uv reads one: a # at the line's start or after a space (`_REQUIREMENT_COMMENT`). */
+const REQUIREMENT_COMMENT = /(?:^|[ \t])#.*/;
 
 /** Where Python's splitlines() ends a line, and at any other control character but a tab: a rare extra split only makes the check stricter. */
 const LINE_BREAK = /\r\n|[^\t\P{Cc}]|[\u2028\u2029]/u;
@@ -226,8 +229,8 @@ export function checkNodeFiles(module: string, files: NodeFiles, developerId: st
 			if (cut !== -1) refuse(`${name}: requirements go at the top of the node, where the run solves them`, `Move it to nodes/${module}/${name.slice(cut + 1)}.`);
 			// a BOM that opens the file is dropped; one anywhere else is refused
 			for (const line of textOf(files, name).replace(/^\ufeff/, '').split(LINE_BREAK)) {
-				const requirement = line.split('#', 1)[0];
-				if (line.includes('\ufeff') || UNSAFE_REQUIREMENT.test(requirement)) refuse(`${name}: '${line.trim()}' is not a package name`, 'List plain package names with optional versions (torch==2.3.1): no URLs, paths, options or "name @ url".');
+				const requirement = line.replace(REQUIREMENT_COMMENT, '');
+				if (line.includes('\ufeff') || UNSAFE_REQUIREMENT.test(requirement)) refuse(`${name}: '${line.trim()}' is not a package name`, 'List plain package names with optional versions (torch==2.3.1): no URLs, paths, options, ${VARIABLES} or "name @ url".');
 				if (requirement.trim() && !/^overrides\.txt$/i.test(name)) requirements.push(requirement.trim());
 			}
 		} else if (ENGINE_IMPORTED_MODULES.has(name)) {

@@ -1546,8 +1546,8 @@ fixed closing time because pipeline data requests extend it. The pieces:
   `{ projectId, source, teamId }`. The import is identity only — the app
   never calls `use()` on it. A Node SDK deploy (`addApp`) packs the
   pipeline folder with the app as provenance when `appManifest.include`
-  lists it. The App Builder's deploy packs only the app folder and skips
-  `include`; there, keep the `project_id` as a constant in a `.ts` module
+  lists it. The browser App Builder's deploy packs only the app folder and
+  skips `include` (Requirements warns so); there, keep the `project_id` as a constant in a `.ts` module
   inside the app folder.
 - **Store the team NAME in settings, resolve the id at runtime** — names
   are portable across environments; a team GUID baked into a settings

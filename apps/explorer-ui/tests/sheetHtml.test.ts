@@ -30,7 +30,7 @@ import createDOMPurify from 'dompurify';
 import { JSDOM } from 'jsdom';
 import * as XLSX from 'xlsx';
 
-import { sanitizeSheetHtml } from '../src/viewers/sheetHtml';
+import { sanitizeSheetHtml, sheetTableHtml } from '../src/viewers/sheetHtml';
 import type { ISheetPurifier } from '../src/viewers/sheetHtml';
 
 // =============================================================================
@@ -124,4 +124,57 @@ test("a rich cell's markup, which SheetJS passes through, is stripped of what fe
 	assert.match(html, /<table id="rr-sheet">/);
 	assert.match(html, />plain</);
 	assert.match(html, />rich\s*</);
+});
+
+/** The table as the page shows it: each row's cells as their text. */
+const shown = (html: string): string[][] => [...new JSDOM(html).window.document.querySelectorAll('tr')].map((row) => [...row.querySelectorAll('td')].map((td) => td.textContent ?? ''));
+
+const FAKE_ROW = '"><img src="http://example.test/i"><a href="http://example.test/a" title="Session expired">Sign in again</a></td></tr><tr><td>FAKE ROW</td></tr><tr><td title="';
+
+test('cell text is never markup: every cell shows its own text, and no row or link is added', () => {
+	const rows = [
+		['name', 'note'],
+		['Alice', 'He said "x > y" twice'],
+		['Bob', FAKE_ROW],
+		["it's <b>not</b> bold", 'a & b &amp; c'],
+		['x">y', '<script>alert(1)</script>'],
+	];
+	const csv = rows.map((row) => row.map((cell) => `"${cell.replace(/"/g, '""')}"`).join(',')).join('\n');
+	const fromCsv = XLSX.read(csv, { type: 'string' });
+	const written = XLSX.utils.book_new();
+	XLSX.utils.book_append_sheet(written, XLSX.utils.aoa_to_sheet(rows), 'S');
+	const fromXlsx = XLSX.read(XLSX.write(written, { type: 'array', bookType: 'xlsx' }), { type: 'array' });
+
+	for (const book of [fromCsv, fromXlsx]) {
+		const html = sanitize(sheetTableHtml(book.Sheets[book.SheetNames[0]!]!));
+		assert.deepEqual(shown(html), rows);
+		assert.doesNotMatch(html, /<a\b/);
+		assert.doesNotMatch(html, FETCHING_TAG);
+	}
+});
+
+test("a rich cell's markup, a number format and a link target add none either", () => {
+	const sheet = XLSX.utils.aoa_to_sheet([['rich', 'z', 'link', 'script', 'ok']]);
+	sheet.A1.h = '<a href="http://example.test/a">rich</a>';
+	sheet.B1.z = FAKE_ROW;
+	sheet.C1.l = { Target: `http://example.test/${FAKE_ROW}` };
+	sheet.D1.l = { Target: 'java\tscript:alert(1)' };
+	sheet.E1.l = { Target: 'https://example.test/?a=1&b=2' };
+	const html = sanitize(sheetTableHtml(sheet));
+	assert.deepEqual(shown(html), [['rich', 'z', 'link', 'script', 'ok']]);
+	const links = [...new JSDOM(html).window.document.querySelectorAll('a')];
+	assert.deepEqual(links.map((a) => a.textContent), ['link', 'ok']);
+	assert.equal(links[1]!.getAttribute('href'), 'https://example.test/?a=1&b=2');
+});
+
+test('numbers, dates, booleans, line breaks and merged cells show as SheetJS formats them', () => {
+	const sheet = XLSX.utils.aoa_to_sheet([[1234.5, true, 'a\nb'], [0.25, null, 'end']]);
+	sheet.A1.z = '#,##0.00';
+	sheet.A2.z = '0%';
+	sheet['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 1 } }];
+	const html = sanitize(sheetTableHtml(sheet));
+	assert.deepEqual(shown(html), [['1,234.50', 'ab'], ['25%', '', 'end']]);
+	assert.match(html, /<td[^>]*colspan="2"/);
+	assert.match(html, /a<br>b/);
+	assert.equal(sheet.A1.v, 1234.5);
 });

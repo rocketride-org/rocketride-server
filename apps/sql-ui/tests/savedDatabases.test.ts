@@ -30,7 +30,9 @@
 // pipeline's database node names the connection, and nothing is chosen in
 // the keyring first; a run whose connection belongs to another owner than
 // the record says stops before anything runs; a refused start's one button
-// opens the connection screen as its reason needs.
+// opens the connection screen as its reason needs; a change made in one tab
+// keeps what another tab stored; and a file that cannot be read, or holds no
+// list, is reported and never written over.
 // =============================================================================
 
 import { afterEach, beforeEach, describe, it } from 'node:test';
@@ -74,22 +76,55 @@ const OLD_PIPELINE = { id: 'o2', name: 'Old orders', mode: 'pipeline', pipelineN
 /** A pipeline-bound record in the current shape. */
 const PIPELINE = { id: 'p1', name: 'Orders', mode: 'pipeline', address: 'acme.orders', pipelineName: 'Orders', nodeId: 'db_postgres_1' };
 
+/** The store file of a {@link storeClient}: what another tab changes, and what makes its calls fail. */
+interface StoreFile {
+	/** What it holds, as JSON; undefined: there is no file. */
+	json: string | undefined;
+	/** The version the server gives it. */
+	version: number;
+	/** What every read is refused with, when set. */
+	readError?: Error;
+}
+
 /**
- * A client whose user store holds `stored` and records the bytes of every write.
+ * A client whose user store holds `stored`, versioned as the server does, and records the bytes of every write.
  *
- * @param stored - What the store file holds.
- * @returns The client and the writes.
+ * @param stored - What the store file holds; undefined for no file.
+ * @returns The client, the writes and the file.
  */
-function storeClient(stored: unknown[]): { client: RocketRideClient; writes: unknown[][] } {
+function storeClient(stored: unknown): { client: RocketRideClient; writes: unknown[][]; file: StoreFile } {
 	const writes: unknown[][] = [];
+	const file: StoreFile = { json: JSON.stringify(stored), version: 1 };
+	const read = (): unknown => {
+		if (file.readError) throw file.readError;
+		if (file.json === undefined) throw new Error('File not found: .workspace/rocketride.sql.json');
+		return JSON.parse(file.json);
+	};
 	const client = {
 		fsMkdir: async () => undefined,
-		fsReadJson: async () => JSON.parse(JSON.stringify(stored)),
-		fsWriteJson: async (_path: string, value: unknown) => {
-			writes.push(JSON.parse(JSON.stringify(value)) as unknown[]);
+		fsReadJson: async () => read(),
+		fsReadJsonVersioned: async () => ({ value: read(), version: String(file.version) }),
+		fsWriteJsonVersioned: async (_path: string, value: unknown, options?: { ifVersion?: string | null }) => {
+			const current = file.json === undefined ? null : String(file.version);
+			if (options?.ifVersion !== undefined && options.ifVersion !== current) throw Object.assign(new Error('changed'), { code: 'STORE_VERSION_MISMATCH' });
+			file.json = JSON.stringify(value);
+			file.version += 1;
+			writes.push(JSON.parse(file.json) as unknown[]);
+			return String(file.version);
 		},
 	} as unknown as RocketRideClient;
-	return { client, writes };
+	return { client, writes, file };
+}
+
+/**
+ * Another tab's write of the whole file.
+ *
+ * @param file - The store file.
+ * @param value - What that tab stores.
+ */
+function otherTabStores(file: StoreFile, value: unknown): void {
+	file.json = JSON.stringify(value);
+	file.version += 1;
 }
 
 /**
@@ -183,7 +218,7 @@ describe('a saved direct record', () => {
 		assert.deepEqual(saved.getOutdatedDatabases(), [{ id: 'o2', name: 'Old orders' }]);
 
 		// Deleting one removes it from the file
-		saved.deleteSavedDatabase('o2');
+		await saved.deleteSavedDatabase('o2');
 		assert.ok(!JSON.stringify(store.writes.at(-1)).includes('Old orders'));
 		assert.deepEqual(saved.getOutdatedDatabases(), []);
 	});
@@ -201,6 +236,164 @@ describe('a saved direct record', () => {
 		const written = store.writes.at(-1)!;
 		assert.equal(written.length, 5, JSON.stringify(written));
 		assert.deepEqual(written.filter((entry) => (entry as { name?: unknown }).name !== 'Orders (renamed)'), outdated);
+	});
+});
+
+// =============================================================================
+// SEVERAL TABS
+// =============================================================================
+
+describe('a change made while another tab changed the list', () => {
+	/** A second record in the current shape. */
+	const OTHER = { ...PIPELINE, id: 'p2', name: 'Other tab' };
+
+	it('keeps the record the other tab added, and shows it', async () => {
+		const store = storeClient([RECORD]);
+		await saved.loadSavedDatabases(store.client);
+		otherTabStores(store.file, [RECORD, OTHER]);
+		await saved.upsertSavedDatabase(PIPELINE as SavedDatabase);
+		assert.deepEqual(store.writes.at(-1), [RECORD, OTHER, PIPELINE]);
+		assert.deepEqual(saved.getSavedDatabasesSnapshot().databases, [RECORD, OTHER, PIPELINE]);
+	});
+
+	it('does not bring back a record the other tab deleted, or undo its edit', async () => {
+		const store = storeClient([RECORD, PIPELINE, OTHER]);
+		await saved.loadSavedDatabases(store.client);
+		const edited = { ...RECORD, name: 'Renamed elsewhere' };
+		otherTabStores(store.file, [edited, OTHER]);
+		await saved.deleteSavedDatabase('p2');
+		assert.deepEqual(store.writes.at(-1), [edited]);
+		assert.deepEqual(saved.getSavedDatabasesSnapshot().databases, [edited]);
+	});
+
+	it('is applied again when the other tab writes between its read and its write', async () => {
+		const store = storeClient([RECORD]);
+		await saved.loadSavedDatabases(store.client);
+		const write = store.client.fsWriteJsonVersioned.bind(store.client);
+		let raced = false;
+		store.client.fsWriteJsonVersioned = async (...args) => {
+			if (!raced) {
+				raced = true;
+				otherTabStores(store.file, [RECORD, OTHER]);
+			}
+			return write(...args);
+		};
+		await saved.upsertSavedDatabase(PIPELINE as SavedDatabase);
+		assert.deepEqual(store.writes, [[RECORD, OTHER, PIPELINE]]);
+	});
+
+	it('keeps outdated records as stored, and each under the id it was listed by', async () => {
+		// Two records with no id of their own, told apart by what they store
+		const first = { name: 'First', mode: 'pipeline', nodeId: 'db_1' };
+		const second = { name: 'Second', mode: 'pipeline', nodeId: 'db_2' };
+		const store = storeClient([first, second]);
+		await saved.loadSavedDatabases(store.client);
+		const listed = saved.getOutdatedDatabases()[1]!;
+
+		// The other tab removes the first and adds one; setting up the second again replaces only it
+		otherTabStores(store.file, [second, OLD_DIRECT]);
+		await saved.upsertSavedDatabase(PIPELINE as SavedDatabase);
+		assert.deepEqual(store.writes.at(-1), [second, OLD_DIRECT, PIPELINE]);
+		assert.deepEqual(saved.getOutdatedDatabases(), [listed, { id: 'o1', name: 'Old shop' }]);
+		await saved.upsertSavedDatabase({ ...RECORD, id: listed.id } as SavedDatabase);
+		assert.deepEqual(store.writes.at(-1), [{ ...RECORD, id: listed.id }, OLD_DIRECT, PIPELINE]);
+	});
+
+	it('deletes no other outdated record when the one meant, stored exactly like it, was set up again in the other tab', async () => {
+		// Two records with no id that store the same thing
+		const twin = { name: 'Twin', mode: 'pipeline', nodeId: 'db_1' };
+		const store = storeClient([twin, twin]);
+		await saved.loadSavedDatabases(store.client);
+		const first = saved.getOutdatedDatabases()[0]!;
+		otherTabStores(store.file, [RECORD, twin]);
+		await assert.rejects(saved.deleteSavedDatabase(first.id), /another tab changed a database just like it/);
+		assert.deepEqual(JSON.parse(store.file.json!), [RECORD, twin]);
+		assert.equal(saved.getOutdatedDatabases().length, 1);
+
+		// The one left is deleted by the id it is now listed under
+		await saved.deleteSavedDatabase(saved.getOutdatedDatabases()[0]!.id);
+		assert.deepEqual(JSON.parse(store.file.json!), [RECORD]);
+	});
+
+	it('deletes both of two outdated records stored alike, one after the other', async () => {
+		const twin = { name: 'Twin', mode: 'pipeline', nodeId: 'db_1' };
+		const store = storeClient([twin, twin]);
+		await saved.loadSavedDatabases(store.client);
+		const [first, second] = saved.getOutdatedDatabases();
+		await Promise.all([saved.deleteSavedDatabase(first!.id), saved.deleteSavedDatabase(second!.id)]);
+		assert.deepEqual(JSON.parse(store.file.json!), []);
+	});
+
+	it('leaves an unchanged record the same object, so its open document stays as it is', async () => {
+		const store = storeClient([RECORD]);
+		await saved.loadSavedDatabases(store.client);
+		const before = saved.getSavedDatabase('r1');
+		await saved.upsertSavedDatabase(PIPELINE as SavedDatabase);
+		assert.equal(saved.getSavedDatabase('r1'), before);
+	});
+
+	it('keeps two saves made at once in one tab, and the first of all in a store with no file', async () => {
+		const store = storeClient(undefined);
+		await saved.loadSavedDatabases(store.client);
+		await Promise.all([saved.upsertSavedDatabase(RECORD as SavedDatabase), saved.upsertSavedDatabase(PIPELINE as SavedDatabase)]);
+		assert.deepEqual(store.writes.at(-1), [RECORD, PIPELINE]);
+	});
+});
+
+// =============================================================================
+// A FILE THAT CANNOT BE READ
+// =============================================================================
+
+describe('a store file that cannot be read', () => {
+	it('that holds no list is reported, and nothing is written over it', async () => {
+		const stored = { connections: [RECORD], note: 'by hand' };
+		const store = storeClient(stored);
+		await saved.loadSavedDatabases(store.client);
+		assert.equal(saved.getSavedDatabasesStatus(), 'failed');
+		assert.match(saved.getSavedDatabasesSnapshot().failure ?? '', /does not hold a list of databases/);
+		await assert.rejects(saved.upsertSavedDatabase(PIPELINE as SavedDatabase), /could not be read: .*does not hold a list/);
+		await assert.rejects(saved.deleteSavedDatabase('r1'), /could not be read/);
+		assert.deepEqual(store.writes, []);
+		assert.equal(store.file.json, JSON.stringify(stored));
+	});
+
+	it('refuses a save that waited for the load, and saves again once a load succeeds', async () => {
+		const store = storeClient([RECORD]);
+		store.file.readError = new Error('File is not valid JSON: .workspace/rocketride.sql.json');
+		const waiting = saved.upsertSavedDatabase(PIPELINE as SavedDatabase);
+		await saved.loadSavedDatabases(store.client);
+		await assert.rejects(waiting, /could not be read: File is not valid JSON/);
+		assert.deepEqual(store.writes, []);
+
+		delete store.file.readError;
+		await saved.loadSavedDatabases(store.client);
+		assert.equal(saved.getSavedDatabasesStatus(), 'ready');
+		assert.equal(saved.getSavedDatabasesSnapshot().failure, undefined);
+		await saved.upsertSavedDatabase(PIPELINE as SavedDatabase);
+		assert.deepEqual(store.writes, [[RECORD, PIPELINE]]);
+	});
+
+	it('that turned into something else after the load refuses the save, and the list stays', async () => {
+		const store = storeClient([RECORD]);
+		await saved.loadSavedDatabases(store.client);
+		otherTabStores(store.file, { not: 'a list' });
+		await assert.rejects(saved.upsertSavedDatabase(PIPELINE as SavedDatabase), /does not hold a list/);
+		assert.deepEqual(store.writes, []);
+		assert.deepEqual(saved.getSavedDatabasesSnapshot().databases, [RECORD]);
+	});
+
+	it('is told to the documents, which show the reason', () => {
+		saved.applySavedDatabases({ databases: [], outdated: [], failure: 'no answer' });
+		assert.equal(saved.getSavedDatabasesStatus(), 'failed');
+		saved.applySavedDatabases({ databases: [], outdated: [] });
+		assert.equal(saved.getSavedDatabasesStatus(), 'ready');
+	});
+
+	it('lists an entry that is no record at all as one to set up again', async () => {
+		const store = storeClient([null, RECORD]);
+		await saved.loadSavedDatabases(store.client);
+		assert.deepEqual(saved.getSavedDatabasesSnapshot().databases, [RECORD]);
+		assert.deepEqual(saved.getOutdatedDatabases().map((entry) => entry.name), ['Unnamed database']);
 	});
 });
 

@@ -36,7 +36,8 @@
  * The controlling app id is MODULE state, stamped once by
  * `AgentSession.configure()` — it namespaces history per hosting app and
  * never restricts what a session may operate on. All verbs are thin wrappers
- * over the client's fs store (writes auto-create parent directories), and
+ * over the client's fs store (writes auto-create parent directories), the
+ * catalog's rewrites keep what another tab or window wrote to it, and
  * every mutation announces itself on the shell event bus via emitFsChange.
  *
  * Not host-facing: hosts go through the AgentSession class in agent.ts.
@@ -45,6 +46,7 @@
 import { getClient } from 'shell';
 import type { ChatMessage, RocketRideClient } from 'shell';
 import { emitFsChange } from '../../utils/fsNotify';
+import { updateStoredJson } from '../../utils/updateStoredJson';
 import { provenAbsent } from '../vfs/staging';
 import type { ModelChoice } from './model';
 import { deleteSamples } from './toolkits/sample';
@@ -83,18 +85,12 @@ export interface AgentSessionGroup {
 	date: number;
 }
 
-/** The catalog file envelope. */
-interface CatalogFile {
-	version: 1;
-	sessions: AgentSessionMeta[];
-	/** Host-defined groups; absent in a catalog that has never had one. */
-	groups?: AgentSessionGroup[];
-}
-
 /** The catalog's two lists, as read. */
 interface CatalogLists {
 	sessions: AgentSessionMeta[];
 	groups: AgentSessionGroup[];
+	/** Rows with no readable id: never listed, written back as they are. */
+	unreadable: { sessions: unknown[]; groups: unknown[] };
 }
 
 /**
@@ -234,8 +230,9 @@ function requireClient(): RocketRideClient {
 // CATALOG — serialized writer
 // =============================================================================
 
-// catalog.json is the single contended file (the server takes a per-path
-// write lock), so every rewrite queues behind the previous one.
+// catalog.json is the single contended file, so every rewrite of this page
+// queues behind the previous one; another tab's or window's rewrite is kept by
+// updateStoredJson.
 let catalogChain: Promise<void> = Promise.resolve();
 
 /**
@@ -259,18 +256,44 @@ async function readCatalog(path: string): Promise<AgentSessionMeta[]> {
  * @returns The session rows and the group rows (unsorted, as stored).
  */
 async function readCatalogLists(path: string): Promise<CatalogLists> {
+	let stored: unknown;
 	try {
-		const file = await requireClient().fsReadJson<CatalogFile>(path);
-		return {
-			sessions: Array.isArray(file?.sessions) ? file.sessions : [],
-			groups: Array.isArray(file?.groups) ? file.groups : [],
-		};
+		stored = await requireClient().fsReadJson<unknown>(path);
 	} catch (err) {
-		// step: ONLY a genuinely absent catalog is empty — a transient read
-		// failure must not feed updateCatalog a bare list to rewrite with
-		if (provenAbsent(err)) return { sessions: [], groups: [] };
-		throw err;
+		// step: ONLY a genuinely absent catalog is empty; a failed read is not
+		if (!provenAbsent(err)) throw err;
 	}
+	return catalogLists(stored, path);
+}
+
+/** Whether a stored value is a JSON object. */
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The lists of a stored catalog. A row with no id cannot be listed, but does
+ * not hide the others.
+ *
+ * @param stored - The file's content; undefined when there is no file.
+ * @param path - The file's store path, for the refusal.
+ * @returns The lists.
+ * @throws When the file is not a catalog: reading it as empty would let the next rewrite erase it.
+ */
+function catalogLists(stored: unknown, path: string): CatalogLists {
+	if (stored === undefined) return { sessions: [], groups: [], unreadable: { sessions: [], groups: [] } };
+	if (!isObject(stored) || !Array.isArray(stored.sessions) || (stored.groups !== undefined && !Array.isArray(stored.groups))) {
+		throw new Error(`The conversation list could not be read: ${path} is damaged. It was not changed.`);
+	}
+	const isSession = (row: unknown): row is AgentSessionMeta => isObject(row) && typeof row.sessionId === 'string';
+	const isGroup = (row: unknown): row is AgentSessionGroup => isObject(row) && typeof row.id === 'string';
+	const sessions: unknown[] = stored.sessions;
+	const groups: unknown[] = stored.groups ?? [];
+	return {
+		sessions: sessions.filter(isSession),
+		groups: groups.filter(isGroup),
+		unreadable: { sessions: sessions.filter((row) => !isSession(row)), groups: groups.filter((row) => !isGroup(row)) },
+	};
 }
 
 /**
@@ -292,15 +315,17 @@ async function updateCatalog(mutate: (rows: AgentSessionMeta[]) => AgentSessionM
  * not written at all, leaving an ungrouped catalog byte-identical.
  *
  * @param mutate - Transform of the current lists to the new lists. It may be
- *                 async: it runs inside the queue, so no other rewrite lands
- *                 between its read and its write.
+ *                 async, and runs again on the newer lists when another tab
+ *                 or window rewrote the catalog meanwhile.
  */
 async function updateCatalogLists(mutate: (lists: CatalogLists) => CatalogLists | Promise<CatalogLists>): Promise<void> {
 	const path = `${await agentsDir()}/catalog.json`;
 	const op = catalogChain.then(async () => {
-		const next = await mutate(await readCatalogLists(path));
-		const file: CatalogFile = { version: 1, sessions: next.sessions, ...(next.groups.length > 0 ? { groups: next.groups } : {}) };
-		await requireClient().fsWriteJson(path, file);
+		await updateStoredJson(requireClient(), path, async (stored) => {
+			const { sessions, groups, unreadable } = await mutate(catalogLists(stored, path));
+			const allGroups = [...groups, ...unreadable.groups];
+			return { version: 1, sessions: [...sessions, ...unreadable.sessions], ...(allGroups.length > 0 ? { groups: allGroups } : {}) };
+		});
 		emitFsChange(path, 'agent');
 	});
 	catalogChain = op.catch(() => undefined);
@@ -366,17 +391,30 @@ export async function getContext(sessionId: string): Promise<string> {
 }
 
 /**
+ * Deletes a session's file, behind that session's queued writes so none of them lands after it. A file already
+ * gone is not a failure: a delete whose catalog write failed is finished by deleting again.
+ *
+ * @param sessionId - The session GUID.
+ */
+function deleteSessionFile(sessionId: string): Promise<void> {
+	return queueSessionWrite(sessionId, async () => {
+		const path = await sessionPath(sessionId);
+		try {
+			await requireClient().fsDelete(path);
+		} catch (err) {
+			if (!provenAbsent(err)) throw err;
+		}
+		emitFsChange(path, 'agent');
+	});
+}
+
+/**
  * Deletes one session: its file and its catalog row.
  *
  * @param sessionId - The session GUID.
  */
 export async function deleteSession(sessionId: string): Promise<void> {
-	// step: the delete waits for the session's queued writes, so none of them lands after it
-	await queueSessionWrite(sessionId, async () => {
-		const path = await sessionPath(sessionId);
-		await requireClient().fsDelete(path);
-		emitFsChange(path, 'agent');
-	});
+	await deleteSessionFile(sessionId);
 	await updateCatalog((rows) => rows.filter((r) => r.sessionId !== sessionId));
 	// step: the samples uploaded for this chat go with it; a failure leaves them in the user's own storage
 	await deleteSamples(requireClient(), sessionId).catch(() => undefined);
@@ -401,6 +439,28 @@ export async function saveSession(session: AgentSessionFile, options?: { catalog
 	});
 	if (options?.catalog === false) return;
 	await saveSessionMeta({ sessionId: session.sessionId, date: session.date, title: session.title, ...(session.group !== undefined ? { group: session.group } : {}) });
+}
+
+/**
+ * Changes one stored conversation from what is stored now, so a change another
+ * tab or window wrote to it is kept (see updateStoredJson).
+ *
+ * @param sessionId - The session GUID.
+ * @param change - From the stored file (undefined: none) to the file to store; undefined writes nothing.
+ * @returns The file written, or undefined when nothing was.
+ * @throws When the stored file is not a conversation; it is not changed.
+ */
+export async function updateSession(sessionId: string, change: (stored: AgentSessionFile | undefined) => AgentSessionFile | undefined): Promise<AgentSessionFile | undefined> {
+	let written: AgentSessionFile | undefined;
+	await queueSessionWrite(sessionId, async () => {
+		const path = await sessionPath(sessionId);
+		written = await updateStoredJson(requireClient(), path, (stored) => {
+			if (stored !== undefined && (!isObject(stored) || !Array.isArray(stored.messages) || !stored.messages.every(isObject))) throw new Error(`The stored conversation could not be read: ${path} is damaged. It was not changed.`);
+			return change(stored as AgentSessionFile | undefined);
+		});
+		if (written) emitFsChange(path, 'agent');
+	});
+	return written;
 }
 
 /**
@@ -448,6 +508,7 @@ export async function saveAgentGroup(group: AgentSessionGroup): Promise<void> {
 export async function deleteAgentGroupIfEmpty(groupId: string): Promise<boolean> {
 	let removed = false;
 	await updateCatalogLists((lists) => {
+		removed = false;
 		// step: a session under it, read inside the queue: the group stays as it is
 		if (lists.sessions.some((r) => r.group === groupId)) return lists;
 		// step: an empty group's row goes
@@ -458,37 +519,29 @@ export async function deleteAgentGroupIfEmpty(groupId: string): Promise<boolean>
 }
 
 /**
- * Deletes one group: every session file in it, their rows, and the group row.
+ * Deletes the named sessions of one group (their files and rows), and the
+ * group's row once no session is left under it: one the caller did not name
+ * (added since it read the list) stays, and so does its group.
  *
  * @param groupId - The group's id.
+ * @param sessionIds - The sessions to delete with it.
  */
-export async function deleteAgentGroup(groupId: string): Promise<void> {
+export async function deleteAgentGroup(groupId: string, sessionIds: readonly string[]): Promise<void> {
+	const named = new Set(sessionIds);
 	// One queued rewrite reads the members, deletes their files and drops their
 	// rows: a save whose row commits during it is queued behind it, so the files
 	// deleted and the rows removed are always the same set.
 	await updateCatalogLists(async (lists) => {
-		// step: the group's sessions, as the catalog lists them inside the rewrite
-		const members = lists.sessions.filter((r) => r.group === groupId);
+		// step: the named sessions, as the catalog lists them inside the rewrite
+		const members = lists.sessions.filter((r) => r.group === groupId && named.has(r.sessionId));
 
-		// step: each session's file first, behind that session's queued writes (which
-		// never wait on the catalog, so this cannot deadlock); a file already gone is not a failure
-		for (const member of members) {
-			await queueSessionWrite(member.sessionId, async () => {
-				const path = await sessionPath(member.sessionId);
-				try {
-					await requireClient().fsDelete(path);
-				} catch (err) {
-					if (!provenAbsent(err)) throw err;
-				}
-				emitFsChange(path, 'agent');
-			});
-		}
+		// step: each session's file first (its queued writes never wait on the catalog, so this cannot deadlock)
+		for (const member of members) await deleteSessionFile(member.sessionId);
 
-		// step: then exactly those rows, and the group row
+		// step: then exactly those rows, and the group row when nothing else is under it
 		const gone = new Set(members.map((m) => m.sessionId));
-		return {
-			sessions: lists.sessions.filter((r) => !gone.has(r.sessionId)),
-			groups: lists.groups.filter((g) => g.id !== groupId),
-		};
+		const sessions = lists.sessions.filter((r) => !gone.has(r.sessionId));
+		const kept = sessions.some((r) => r.group === groupId);
+		return { ...lists, sessions, groups: kept ? lists.groups : lists.groups.filter((g) => g.id !== groupId) };
 	});
 }

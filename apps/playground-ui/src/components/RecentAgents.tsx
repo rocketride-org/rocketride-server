@@ -122,8 +122,8 @@ export interface IRecentAgentsProps {
 	onOpenAgent: (agentId: string) => void;
 	/** Opens one conversation. */
 	onOpenConversation: (agentId: string, sessionId: string) => void;
-	/** Removes an opened agent from the list with its conversations (already confirmed). */
-	onRemoveAgent: (agentId: string) => void;
+	/** Removes an opened agent from the list with the conversations the confirmation counted. */
+	onRemoveAgent: (agentId: string, sessionIds: string[]) => void;
 	/** Deletes one conversation. */
 	onDeleteConversation: (sessionId: string) => void;
 	/** Where the tree could not be read, if it could not. */
@@ -267,7 +267,10 @@ export const RecentAgents: React.FC<IRecentAgentsProps> = ({ tree, selected, onI
 					confirmLabel="Remove"
 					destructive
 					onConfirm={() => {
-						onRemoveAgent(confirming.group.id);
+						onRemoveAgent(
+							confirming.group.id,
+							confirming.conversations.map((c) => c.sessionId)
+						);
 						setConfirming(null);
 					}}
 					onCancel={() => setConfirming(null)}
