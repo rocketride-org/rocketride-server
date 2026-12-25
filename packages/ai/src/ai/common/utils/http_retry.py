@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, Optional, Tuple, Union
 import httpx
 import requests
 from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+from urllib3.exceptions import ReadTimeoutError
 
 from .no_env_http import no_cookie_session
 
@@ -61,6 +62,16 @@ def _is_retryable_httpx(exc: BaseException) -> bool:
     if isinstance(exc, httpx.HTTPStatusError):
         return _retryable_status(exc.response.status_code)
     return False
+
+
+def _is_retryable_post(exc: BaseException) -> bool:
+    """:func:`_is_retryable` for a POST: a read timeout is final, the server may already be acting on the request."""
+    if isinstance(exc, requests.exceptions.Timeout) and not isinstance(exc, requests.exceptions.ConnectTimeout):
+        return False
+    # requests raises a read timeout on the answer's body as a ConnectionError around urllib3's ReadTimeoutError
+    if isinstance(exc, requests.exceptions.ConnectionError) and any(isinstance(a, ReadTimeoutError) for a in exc.args):
+        return False
+    return _is_retryable(exc)
 
 
 def _retrying(
@@ -307,7 +318,13 @@ def _send_httpx(
         resp.raise_for_status()
         return resp
 
-    return _retrying(max_attempts, base_delay, max_delay, _is_retryable_httpx)(_attempt)
+    def _retryable(exc: BaseException) -> bool:
+        # A POST's read timeout is final; once a redirect made it a GET (resume), the retry is that GET
+        if method == 'POST' and not resume and isinstance(exc, httpx.ReadTimeout):
+            return False
+        return _is_retryable_httpx(exc)
+
+    return _retrying(max_attempts, base_delay, max_delay, _retryable)(_attempt)
 
 
 def post_with_retry(
@@ -330,8 +347,9 @@ def post_with_retry(
     to ``Session.post`` on a session built by ``no_cookie_session`` -- one for the
     whole retry sequence, closed when it ends -- which reads no proxy, no
     ``.netrc`` and no CA bundle from the environment and keeps no cookie, through
-    a redirect as well as between calls. Retries on timeouts, connection errors, and
-    429 / 5xx responses. Returns the successful ``requests.Response``. When all
+    a redirect as well as between calls. Retries on connect timeouts, connection
+    errors, and 429 / 5xx responses; a read timeout is raised at once, as the
+    server may already be acting on the request. Returns the successful ``requests.Response``. When all
     attempts are exhausted the last exception is re-raised (``HTTPError`` for a
     final 429/5xx, ``Timeout`` / ``ConnectionError`` for transport failures).
     4xx responses other than 429 are raised immediately without retry.
@@ -345,9 +363,9 @@ def post_with_retry(
       ``is_success`` in place of ``ok``);
     - a final 429/5xx, or any other 4xx at once, raises
       ``httpx.HTTPStatusError`` (its ``response`` set);
-    - a transport failure retries and finally raises its
-      ``httpx.TimeoutException``, ``httpx.NetworkError`` (``ConnectError``
-      among them), ``httpx.RemoteProtocolError`` or ``httpx.ProxyError``;
+    - a transport failure other than a read timeout retries and finally
+      raises its ``httpx.TimeoutException``, ``httpx.NetworkError``
+      (``ConnectError`` among them), ``httpx.RemoteProtocolError`` or ``httpx.ProxyError``;
     - a redirect is followed, as requests followed it, only while it stays
       on the client's own connection (its base URL's origin, under its path), up to
       :data:`MAX_REDIRECTS`, with requests' methods (a 303 or a 302 becomes a
@@ -383,7 +401,7 @@ def post_with_retry(
             resp.raise_for_status()
             return resp
 
-        return _retrying(max_attempts, base_delay, max_delay)(_attempt)
+        return _retrying(max_attempts, base_delay, max_delay, _is_retryable_post)(_attempt)
 
 
 def get_with_retry(
@@ -399,8 +417,9 @@ def get_with_retry(
 ) -> Union[requests.Response, httpx.Response]:
     """GET with exponential-backoff retry (via ``tenacity``).
 
-    Same policy as :func:`post_with_retry` (shared ``_retrying`` / ``_is_retryable``):
-    retries timeouts, connection errors, and 429 / 5xx responses; other 4xx are raised
+    Same policy as :func:`post_with_retry` (shared ``_retrying`` / ``_is_retryable``),
+    read timeouts included, a GET being safe to send again: retries timeouts,
+    connection errors, and 429 / 5xx responses; other 4xx are raised
     immediately. Returns the successful ``requests.Response``; the last exception is
     re-raised when all attempts are exhausted. With no ``client`` it sends on a session
     of its own on the same terms -- one for the whole sequence, closed when it ends,

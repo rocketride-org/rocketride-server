@@ -121,6 +121,37 @@ def test_the_loader_is_called_as_the_facade_calls_it():
     assert Loader.loads == [('m', 'cpu', {'revision': '1'}), ('n', None, {'task': 'ner'})]
 
 
+def test_a_load_reports_its_status_until_it_ends(monkeypatch):
+    """A long first load (the weights download) keeps reporting, so the run shows it and the start wait goes on."""
+    import rocketlib
+
+    from ai.common.models import base
+
+    statuses = []
+    monkeypatch.setattr(rocketlib, 'monitorStatus', statuses.append, raising=False)
+    monkeypatch.setattr(base, 'CONST_LOAD_STATUS_SECONDS', 0.02)
+    shared.acquire(_loader(delay=0.2), 'org/big-model')
+
+    assert statuses[0] == 'Loading model org/big-model' and statuses[-1] == ''
+    assert len([s for s in statuses[1:-1] if s.startswith('Loading model org/big-model (')]) >= 2
+
+
+def test_a_load_stops_reporting_after_the_ceiling(monkeypatch):
+    """A load that never ends stops reporting, so the engine's start wait still ends the start."""
+    import rocketlib
+
+    from ai.common.models import base
+
+    statuses = []
+    monkeypatch.setattr(rocketlib, 'monitorStatus', statuses.append, raising=False)
+    monkeypatch.setattr(base, 'CONST_LOAD_STATUS_SECONDS', 0.01)
+    monkeypatch.setattr(base, 'CONST_LOAD_STATUS_MAX_SECONDS', 0.05)
+    with base.load_status('org/stuck-model'):
+        time.sleep(0.4)
+
+    assert len([s for s in statuses if s.startswith('Loading model org/stuck-model (')]) <= 5
+
+
 @pytest.mark.full
 def test_the_last_release_drops_the_copy_after_the_idle_hold(monkeypatch):
     monkeypatch.setattr(shared, 'CONST_MODEL_IDLE_SECONDS', 0.05)
