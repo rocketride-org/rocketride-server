@@ -360,7 +360,7 @@ class DocumentStoreBase(ABC):
             if objectId in objectIds:
                 if doc.score > objectIds[objectId].score:
                     objectIds[objectId].score = doc.score
-                    continue
+                continue
 
             # We will be filling this all in
             doc.page_content = ''
@@ -408,8 +408,8 @@ class DocumentStoreBase(ABC):
             documents[key] = doc
 
         def _addDoc(doc: Doc):
-            # If it doesn't meet our score threshold, skip it
-            if doc.score < self.threshold_search:
+            # If it doesn't meet our score threshold, skip it; GET results carry no similarity score
+            if type != QuestionType.GET and doc.score < self.threshold_search:
                 return
 
             # Get the key for this document
@@ -442,6 +442,16 @@ class DocumentStoreBase(ABC):
                 if not query.embedding_model:
                     raise Exception(
                         'Question has no embedding model name. Embed questions with the same model as the stored documents.'
+                    )
+
+                # Another model's vector lies in another space: refuse it as a write is refused.
+                # The collection's model is read once; a collection that records none is not checked.
+                if not self.modelName:
+                    self.doesCollectionExist()
+                if self.modelName and query.embedding_model != self.modelName:
+                    raise Exception(
+                        f'The collection uses {self.modelName} but the question was encoded with {query.embedding_model}. '
+                        'Embed questions with the same model as the stored documents.'
                     )
 
                 # Do a find operation

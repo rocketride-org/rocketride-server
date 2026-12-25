@@ -257,7 +257,7 @@ webhook → parse → preprocessor → qdrant   ← WILL NOT WORK
 chat → embedding_transformer → qdrant → llm → response_answers
 ```
 
-The embedding model used for ingestion and the one used for search **must be the same** (same model, same vector dimensions), otherwise similarity scores will be meaningless.
+The embedding model used for ingestion and the one used for search **must be the same** (same model, same vector dimensions): a pipeline search with a question embedded by another model is refused, naming both models.
 
 ### Vector Databases (Stores)
 
