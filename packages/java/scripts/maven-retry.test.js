@@ -80,3 +80,25 @@ test('compilation and test failures take precedence over earlier transfer failur
 		assert.equal(calls, 1);
 	}
 });
+
+test('informational output does not suppress a later repository retry', async () => {
+	let calls = 0;
+	await withMavenRetry(async (_, output) => {
+		if (++calls === 1) {
+			output('[INFO] COMPILATION ERROR example\n');
+			throw new Error('Could not transfer artifact example');
+		}
+	}, { sleep: async () => {} });
+	assert.equal(calls, 2);
+});
+
+test('Maven error lines suppress retries even across output chunks', async () => {
+	let calls = 0;
+	await assert.rejects(withMavenRetry(async (_, output) => {
+		calls++;
+		output('Could not transfer metadata example\n[ERR');
+		output('OR] COMPILATION ERROR :');
+		throw new Error('Maven failed');
+	}, { sleep: async () => {} }), /Maven failed/);
+	assert.equal(calls, 1);
+});

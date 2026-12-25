@@ -12,14 +12,16 @@ async function withMavenRetry(run, { task, sleep = delay } = {}) {
 			const output = tail + chunk;
 			resolutionFailed ||= /Could not transfer (?:artifact|metadata)|No plugin found for prefix 'dependency'/i.test(output);
 			resolutionFailed ||= /was cached in the local repository, resolution will not be reattempted/i.test(output);
-			buildFailed ||= /COMPILATION ERROR|There are test failures/i.test(output);
+			buildFailed ||= /^\[ERROR\][^\r\n]*(?:COMPILATION ERROR|There are test failures)/im.test(output);
 			tail = output.slice(-16384);
 		};
 		try {
 			// Maven caches failed downloads. Force a fresh resolution on retries.
 			return await run(attempt ? ['-U'] : [], onOutput);
 		} catch (error) {
-			onOutput(error.message || '');
+			const message = error.message || '';
+			buildFailed ||= /^(?:COMPILATION ERROR|There are test failures)/i.test(message);
+			onOutput(message);
 			if (buildFailed || !resolutionFailed || attempt === 2) throw error;
 			const waitMs = 1000 * (attempt + 1);
 			if (task) {
