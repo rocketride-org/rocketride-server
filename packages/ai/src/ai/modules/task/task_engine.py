@@ -1049,14 +1049,11 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
 
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
-# so the engine enforces the same rule itself. Any service built on the MCP
-# client node is refused in stdio mode while the task gets --shared-host
-# (TaskEngine._shares_host): that transport launches a command. Its HTTP transports
-# are fine. Matching is on the node module, not the provider name: several
-# services share the node (tool_butterbase is one) and provider lookup is
-# case-insensitive.
+# so the engine enforces the same rule itself. The MCP client's stdio transport
+# is its MCP server connection's, not its config's: the node itself refuses it
+# while the task gets --shared-host (TaskEngine._shares_host, read by the node
+# through the hosting module).
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
-CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 
 # Nodes that read or write files on the engine's host (filesys, local-text-output): refused in a container or a pod
 CONST_HOST_FILES_CAPABILITY = 'filesystem'
@@ -1635,22 +1632,15 @@ def _service_capabilities(service: Any) -> List[str]:
     return [str(c).lower() for c in (caps or [])]
 
 
-def saas_pipeline_violation(
-    pipeline: Dict[str, Any],
-    get_service: Callable[[str], Any],
-    resolve_node_config: Callable[[str, Dict[str, Any]], Mapping],
-    shared_host: bool = True,
-) -> Optional[str]:
+def saas_pipeline_violation(pipeline: Dict[str, Any], get_service: Callable[[str], Any]) -> Optional[str]:
     """Return why a hosted engine must refuse ``pipeline``, or None if it may run.
 
-    ``get_service`` and ``resolve_node_config`` are ``rocketlib.getServiceDefinition``
-    and ``resolve_node_config`` (the resolver on the engine-resolved schema) in
-    production. The MCP transport is resolved the way the node resolves it (schema
-    defaults under the component config), because the schema default is itself
-    stdio. Anything that cannot be resolved is refused, a node with no service
-    definition included: whether it is nosaas cannot be read, so the gate fails
-    closed rather than leaning on an earlier check. ``shared_host`` says the
-    task gets ``--shared-host``; only then is stdio MCP refused.
+    ``get_service`` is ``rocketlib.getServiceDefinition`` (or the node store's
+    definition of a node the rail serves) in production. A node with no service
+    definition is refused: whether it is nosaas cannot be read, so the gate
+    fails closed rather than leaning on an earlier check. The MCP client's stdio
+    transport is not asked here: it is the node's connection's, which the node
+    refuses itself on a shared host.
     """
     for component in pipeline.get('components', []) or []:
         provider = str(component.get('provider') or '')
@@ -1665,19 +1655,6 @@ def saas_pipeline_violation(
 
         if CONST_SAAS_BLOCKED_CAPABILITY in _service_capabilities(service):
             return f'Node "{label}" ({provider}) is not available on RocketRide Cloud.'
-
-        if shared_host and str((service or {}).get('path') or '').lower() == CONST_MCP_CLIENT_NODE_PATH:
-            try:
-                transport = str(
-                    resolve_node_config(provider, component.get('config') or {}).get('transport') or 'stdio'
-                )
-            except Exception:
-                transport = 'unresolved'
-            if transport.strip().lower() not in ('streamable-http', 'sse'):
-                return (
-                    f'Node "{label}": the stdio MCP transport is not available on RocketRide Cloud. '
-                    'Use streamable-http or sse.'
-                )
     return None
 
 
@@ -1911,15 +1888,16 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     string that holds the engine's ``$ENV[...]`` macro
     (``pipeline.engine_env_macro_errors``): a pipeline reads no environment, a
     self-hosted engine's included. On a hosted engine only: the
-    hosted policy (nosaas nodes, the stdio MCP transport;
-    ``saas_pipeline_violation``). The name is the hosted policy's, which came
-    first; the server calls it on every control either way.
+    hosted policy (nosaas nodes; ``saas_pipeline_violation``). The name is the
+    hosted policy's, which came first; the server calls it on every control
+    either way.
 
     The server asks on EVERY control before it holds an engine, warm or cold
-    (``TaskServer.start_task``): the stdio MCP transport is a per-config
-    question, and the table a per-node one, so an engine's own start cannot
-    answer them for the controls that attach later. A hosted engine's task always
-    shares its host (``TaskEngine._shares_host``).
+    (``TaskServer.start_task``): the table is a per-config question (an
+    endpoint a node's environment names), so an engine's own start cannot
+    answer it for the controls that attach later. A hosted engine's task always
+    shares its host (``TaskEngine._shares_host``); the MCP client refuses its
+    connection's stdio transport there itself.
 
     Args:
         pipeline: The control's spec.
@@ -1944,7 +1922,7 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
         return refusal
 
     # Step 3: on a hosted engine, the hosted policy
-    return saas_pipeline_violation(pipeline, get_service, resolve_node_config, shared_host=True)
+    return saas_pipeline_violation(pipeline, get_service)
 
 
 def _is_saas_engine() -> bool:
@@ -2982,8 +2960,9 @@ class TaskEngine(DAPBase):
 
         A hosted engine's task does, whatever the runtime, a container or a pod
         included; #3524 tracks dropping it for the runtimes that isolate the
-        task. The pre-launch check and the task's command line both ask here,
-        so they agree.
+        task. The environment and argument policies and the task's command
+        line all ask here, so they agree; the MCP client node reads the flag
+        (``hosting.is_shared_host``) to refuse its connection's stdio transport.
 
         Returns:
             True for a task of a hosted engine.
@@ -7683,9 +7662,9 @@ class TaskEngine(DAPBase):
             # The pre-launch refusals (the engine's own environment on every
             # engine, the hosted policy on a hosted one), asked again at every
             # start. A shared engine's spec is its SHAPE (every config emptied),
-            # which cannot answer a per-config question such as the MCP
-            # transport or the HydraDB endpoint; the server checks every
-            # control's own config before it holds it
+            # which cannot answer a per-config question such as the HydraDB
+            # endpoint; the server checks every control's own config before it
+            # holds it
             if not self.shared and not prechecked_hosted:
                 refusal = hosted_refusal(checked)
                 if refusal:

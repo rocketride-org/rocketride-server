@@ -18,9 +18,10 @@
 		"Exposes Google Calendar operations as agent tools.\n",
 		"List, get, create, update, move, and delete events (including recurring-series instances and natural-language ",
 		"quick-add); query free/busy; manage calendars and access-control (ACL) rules.\n",
-		"Supports incremental sync via syncToken and sends attendee invites at the write tier. Signs in with a Google ",
-		"connection: a person's Google sign-in. For runs with no one signing in (schedules, webhooks), use Google ",
-		"Calendar (app)."
+		"Supports incremental sync via syncToken and sends attendee invites at the write tier. Takes a Google ",
+		"connection: a person's Google sign-in, or, for runs with no one signing in (schedules, webhooks), a service ",
+		"account's key acting for the Google Workspace user the connection names through domain-wide delegation, or as ",
+		"the service account itself."
 	],
 	"lanes": {},
 	"propertyDefinitions": {
@@ -71,18 +72,22 @@
 	"properties": ["type", "calendarAccess", "allowDelete", "allowPublicSharing"],
 	//
 	// Required:
-	//		The node's Google sign-in connection: the grant the person signed in
-	//		with and the accesses it allows (core/services.common.google.json).
-	//		beginGlobal reads its token with self.server.credentials('google').
-	//		What the connection allows of calendarAccess (the Google accesses this
-	//		service may use) is held by the connection; a node whose level it
-	//		does not allow is refused when the pipeline starts.
+	//		The node's Google connection (core/services.common.google.json), in
+	//		one of two credential modes: user, the grant the person signed in
+	//		with, or serviceAccount, a service account's key and the Google
+	//		Workspace user it acts for (none: the service account itself).
+	//		beginGlobal reads it with self.server.credentials('google') and
+	//		branches on its credentialMode. What the connection allows of
+	//		calendarAccess (the Google accesses this service may use) is held
+	//		by the connection; a node whose level it does not allow is refused
+	//		when the pipeline starts, in either mode.
 	//
 	"credentials": {
 		"type": "google",
 		"label": "Google",
-		"description": "Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) as the Google account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
-		"properties": ["google.grant"],
+		"description": "Google, in one of three ways: signed in as a person's Google account, for Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) with the accesses the connection lists, the server keeping the sign-in fresh and handing a node a short-lived token alone; as a Google Cloud service account with its JSON key, for Firestore, Cloud Storage, Vertex AI Vector Search and Google Workspace, acting for the Workspace user the connection names through the account's domain-wide delegation, or as the account itself; or with a Gemini API key, for the Gemini models. A service account connection reaches everything the account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["google.credentialMode"],
+		"credentialModes": ["user", "serviceAccount"],
 		"scopes": [{ "field": "calendarAccess", "title": "Google Calendar access" }]
 	}
 }

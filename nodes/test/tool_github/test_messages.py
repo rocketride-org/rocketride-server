@@ -115,11 +115,12 @@ def _start_error(cfg):
 
 START_CONFIGS = [
     {'pat': 'a*b c'},
-    {'pat': '*', 'appId': '*'},
+    {'credentialMode': '*', 'pat': '*'},
     {'pat': '', 'installationId': ''},
-    {'appId': '*'},
-    {'appId': '1', 'privateKey': 'not a pem*'},
-    {'appId': '1', 'privateKey': 'x', 'installationId': '1*2'},
+    {'credentialMode': 'app', 'appId': '*'},
+    {'credentialMode': 'app', 'appId': '1', 'privateKey': 'not a pem*'},
+    {'credentialMode': 'app', 'appId': '1', 'privateKey': 'x', 'installationId': '1*2'},
+    {'apiUrl': 'http://*.example.com/*', 'pat': 'tok'},
     {'pat': 'tok', 'defaultRepo': 'acme/*'},
 ]
 

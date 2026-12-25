@@ -67,7 +67,7 @@ class IInstance(MicrosoftToolInstanceBase):
         return values
 
     def _base(self) -> str:
-        return graph_client.user_base(self.IGlobal.cfg, self.IGlobal.signed_in)
+        return graph_client.user_base(self.IGlobal.acting, self.IGlobal.signed_in)
 
     def _wb(self, file: str) -> str:
         return wb(self._base(), file)

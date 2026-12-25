@@ -8,10 +8,12 @@ store_weaviate reaches Weaviate on the caller's own connection, holding no addre
 
 The node's service declares a ``weaviate`` credential whose scope is the
 collection, per call: the collection stays a parameter and the node is
-granted every collection its connection lists. The connection holds the URL,
-the gRPC port of an own server and the key; the node keeps only its host
-type (``profile``), which says how the client connects. ``beginGlobal`` is
-served the caller's connection and opens ONE Weaviate client from it.
+granted every collection its connection lists. The connection holds
+everything about the server: the URL, its host type (its credential mode,
+``own`` or ``cloud``), which says how the client connects, the gRPC port of
+an own server and the key. The node's config is flat: the score, the
+collection and the tool name. ``beginGlobal`` is served the caller's
+connection and opens ONE Weaviate client from it.
 
 The config is the real resolver's view of the registered ``weaviate``
 schema (the engine serves this tree's nodes), and the IGlobal is the node's
@@ -55,17 +57,23 @@ _STUBBED = (
 )
 
 #: An own server's connection as the server serves it, by the fields' short names: no key.
-OWN = {'url': 'http://weaviate.internal:8081/', 'grpcPort': 50052}
+OWN = {'credentialMode': 'own', 'url': 'http://weaviate.internal:8081/', 'grpcPort': 50052}
 
 #: A Weaviate Cloud connection: the cluster URL and its key.
-CLOUD = {'url': 'https://my-cluster.weaviate.cloud', 'apikey': 'wv-the-key'}
+CLOUD = {'credentialMode': 'cloud', 'url': 'https://my-cluster.weaviate.cloud', 'apikey': 'wv-the-key'}
 
 #: What either connection allows: the collection the tests' calls name.
 SCOPES = {'collection': ['ROCKETRIDE']}
 
-#: The sentence a cloud host type on a connection with no key is refused with.
+#: The sentence a Weaviate Cloud connection with no key is refused with.
 NO_CLOUD_KEY = (
     'Weaviate: Weaviate Cloud needs an API key: check the connection chosen for this node in Agent Connections'
+)
+
+#: The sentence a connection that states no host type is refused with.
+NO_HOST_TYPE = (
+    'Weaviate: the connection states no type of Weaviate host (your own server or Weaviate Cloud): '
+    'check the connection chosen for this node in Agent Connections'
 )
 
 
@@ -76,9 +84,9 @@ def _service() -> dict:
     return service
 
 
-def _branches(service: dict) -> dict:
-    """The host type's branches: name -> the properties it lists."""
-    (selector,) = [p for p in service['properties'] if isinstance(p, dict) and p.get('name') == 'profile']
+def _modes(service: dict) -> dict:
+    """The connection's credential modes: name -> the fields it lists."""
+    selector = service['propertyDefinitions']['weaviate.credentialMode']
     return {name: branch['properties'] for name, branch in selector['enum'].items()}
 
 
@@ -137,47 +145,57 @@ def test_the_service_declares_a_weaviate_credential_scoped_by_its_collection():
     assert {k: v for k, v in _service().get('credentials', {}).items() if k != 'description'} == {
         'type': 'weaviate',
         'label': 'Weaviate',
-        'properties': ['weaviate.url', 'weaviate.grpcPort', 'weaviate.apikey'],
+        'properties': ['weaviate.url', 'weaviate.credentialMode'],
         'scopes': [{'field': 'collection', 'segment': True}],
     }
 
 
-def test_neither_host_type_lists_a_host_port_or_key():
-    """Both branches keep the host type's choice only: the address and the key are the connection's."""
+def test_the_node_config_is_flat_and_holds_nothing_about_the_server():
+    """No host type selector: the score, the collection and the tool name, the same whatever hosts Weaviate."""
     service = _service()
-    branches = _branches(service)
 
-    assert set(branches) == {'local', 'cloud'}
-    shared = [
+    assert service['properties'] == [
         {'base': 'vector.score', 'param': True},
         {'base': 'vector.collection', 'param': True, 'tool': False},
         'weaviate.serverName',
     ]
-    assert branches['local'] == shared and branches['cloud'] == shared
+    assert 'profile' not in json.dumps(service['properties'])
+
+
+def test_the_host_type_is_the_connections_credential_mode():
+    """Your own server takes a gRPC port and an optional key; Weaviate Cloud a required key; the URL is shared."""
+    service = _service()
     definitions = service['propertyDefinitions']
-    assert not [name for name in definitions if name.startswith(('weaviate.cloud.', 'weaviate.local.'))]
-    # The only key defined is the connection's form field, and it is not required: an own server may take none
-    assert definitions['weaviate.apikey'] == {
-        'base': 'vector.apikey',
-        'description': definitions['weaviate.apikey']['description'],
+    mode = definitions['weaviate.credentialMode']
+
+    assert (mode['name'], mode['default']) == ('credentialMode', 'own')
+    assert _modes(service) == {
+        'own': ['weaviate.own.grpcPort', 'weaviate.own.apikey'],
+        'cloud': ['weaviate.cloud.apikey'],
     }
     assert definitions['weaviate.url']['format'] == 'url' and definitions['weaviate.url']['required'] is True
-    assert definitions['weaviate.grpcPort']['default'] == 50051
+    assert definitions['weaviate.own.grpcPort']['default'] == 50051
+    # Both keys are secret by their base; only Weaviate Cloud's is required: an own server may take none
+    assert definitions['weaviate.own.apikey']['base'] == definitions['weaviate.cloud.apikey']['base'] == 'vector.apikey'
+    assert 'required' not in definitions['weaviate.own.apikey']
+    assert definitions['weaviate.cloud.apikey']['required'] is True
+    for gone in ('weaviate.apikey', 'weaviate.grpcPort'):
+        assert gone not in definitions, gone
 
 
-def test_the_tile_names_the_host_type_and_no_host():
+def test_the_tile_names_no_host_type_and_no_host():
     tile = ' '.join(_service()['tile'])
 
-    assert 'host' not in tile and 'port' not in tile
-    assert '${parameters.weaviate.profile}' in tile
+    assert 'host' not in tile and 'port' not in tile and 'profile' not in tile
+    assert '${parameters.weaviate.collection}' in tile
 
 
 def test_the_test_connects_to_the_local_server_with_no_key():
     test = _service()['test']
 
-    assert test['profiles'] == ['local']
+    assert 'profiles' not in test
     assert test.get('connection') == {
-        'fields': {'url': 'http://localhost:8080'},
+        'fields': {'url': 'http://localhost:8080', 'credentialMode': 'own'},
         'scopes': {'collection': ['ROCKETRIDE']},
     }
     assert 'ROCKETRIDE_WEAVIATE' not in json.dumps(_service())
@@ -226,7 +244,7 @@ def test_an_own_server_whose_connection_holds_a_key_is_sent_it(monkeypatch):
     ids=['no-port', 'spaces-and-slashes', 'no-scheme'],
 )
 def test_a_url_with_no_port_is_reached_on_8080(monkeypatch, url, host, port):
-    _glb, weaviate, _init, _served = _begun(monkeypatch, fields={'url': url})
+    _glb, weaviate, _init, _served = _begun(monkeypatch, fields={'credentialMode': 'own', 'url': url})
 
     kwargs = weaviate.connect_to_local.call_args.kwargs
     assert (kwargs['host'], kwargs['port']) == (host, port)
@@ -244,7 +262,7 @@ def test_a_url_with_no_port_is_reached_on_8080(monkeypatch, url, host, port):
 )
 def test_an_own_server_whose_url_says_https_is_reached_over_tls_for_rest_and_grpc(monkeypatch, url, host, port, apikey):
     """connect_to_local only speaks plain HTTP and insecure gRPC: an https URL must never reach it, least of all with a key."""
-    fields = {'url': url, 'grpcPort': 50052}
+    fields = {'credentialMode': 'own', 'url': url, 'grpcPort': 50052}
     if apikey is not None:
         fields['apikey'] = apikey
     _glb, weaviate, init, _served = _begun(monkeypatch, fields=fields)
@@ -261,8 +279,8 @@ def test_an_own_server_whose_url_says_https_is_reached_over_tls_for_rest_and_grp
 
 
 def test_weaviate_cloud_is_opened_at_the_cluster_with_the_connections_key(monkeypatch):
-    """The cloud host type: the cluster host as written, its key as Auth.api_key, no local connect."""
-    glb, weaviate, init, served = _begun(monkeypatch, {'profile': 'cloud'}, fields=CLOUD)
+    """A Weaviate Cloud connection: the cluster host as written, its key as Auth.api_key, no local connect."""
+    glb, weaviate, init, served = _begun(monkeypatch, fields=CLOUD)
 
     kwargs = weaviate.connect_to_weaviate_cloud.call_args.kwargs
     assert kwargs['cluster_url'] == 'my-cluster.weaviate.cloud'
@@ -278,13 +296,29 @@ def test_weaviate_cloud_on_a_connection_with_no_key_is_refused_before_any_client
     fields = {k: v for k, v in CLOUD.items() if k != 'apikey'}
     if apikey is not None:
         fields['apikey'] = apikey
-    glb, weaviate, _init, _served = _global(monkeypatch, {'profile': 'cloud'}, fields)
+    glb, weaviate, _init, _served = _global(monkeypatch, {}, fields)
 
     with pytest.raises((RuntimeError, ValueError)) as raised:
         glb.beginGlobal()
 
     assert str(raised.value) == NO_CLOUD_KEY
     assert not weaviate.connect_to_weaviate_cloud.called and not weaviate.connect_to_local.called
+
+
+@pytest.mark.parametrize('mode', [None, '', 'local'], ids=['absent', 'empty', 'unknown'])
+def test_a_connection_that_states_no_host_type_is_refused_before_any_client(monkeypatch, mode):
+    """The host type is the connection's alone: nothing guesses it from the URL or from which fields are filled."""
+    fields = {k: v for k, v in OWN.items() if k != 'credentialMode'}
+    if mode is not None:
+        fields['credentialMode'] = mode
+    glb, weaviate, _init, _served = _global(monkeypatch, {}, fields)
+
+    with pytest.raises(ValueError) as raised:
+        glb.beginGlobal()
+
+    assert str(raised.value) == NO_HOST_TYPE
+    assert not weaviate.connect_to_weaviate_cloud.called and not weaviate.connect_to_local.called
+    assert not weaviate.connect_to_custom.called
 
 
 def test_a_refused_connection_fails_the_start_with_the_servers_own_code(monkeypatch):
@@ -304,19 +338,40 @@ def test_a_refused_connection_fails_the_start_with_the_servers_own_code(monkeypa
 
 
 # =============================================================================
-# A stored config that still holds the address or the key
+# A stored config that still holds the host type, the address or the key
 # =============================================================================
 
 
 @pytest.mark.parametrize(
-    'branch, key',
-    [('cloud', 'host'), ('cloud', 'apikey'), ('local', 'host'), ('local', 'port'), ('local', 'grpc_port')],
+    'stored, key',
+    [
+        ({'profile': 'local'}, 'profile'),
+        ({'profile': 'cloud'}, 'profile'),
+        ({'cloud': {'host': 'x'}}, 'cloud'),
+        ({'cloud': {'apikey': 'x'}}, 'cloud'),
+        ({'local': {'host': 'x'}}, 'local'),
+        ({'local': {'grpc_port': 50051}}, 'local'),
+        ({'url': 'http://x:8080'}, 'url'),
+        ({'grpcPort': 50051}, 'grpcPort'),
+        ({'apikey': 'x'}, 'apikey'),
+    ],
+    ids=[
+        'profile-local',
+        'profile-cloud',
+        'cloud-host',
+        'cloud-apikey',
+        'local-host',
+        'local-grpc',
+        'url',
+        'grpc',
+        'key',
+    ],
 )
-def test_a_config_that_still_holds_a_host_port_or_key_does_not_resolve(monkeypatch, branch, key):
+def test_a_config_that_still_holds_a_host_type_host_port_or_key_does_not_resolve(monkeypatch, stored, key):
     """Nothing converts it: the resolver refuses the key as unknown, before any connection is fetched."""
-    glb, weaviate, _init, served = _global(monkeypatch, {'profile': branch, branch: {key: 'x'}})
+    glb, weaviate, _init, served = _global(monkeypatch, stored)
 
-    with pytest.raises(ConfigError, match=re.escape(f'unknown config key "{branch}.{key}"')):
+    with pytest.raises(ConfigError, match=re.escape(f'unknown config key "{key}')):
         glb.beginGlobal()
 
     assert served.fetches == []

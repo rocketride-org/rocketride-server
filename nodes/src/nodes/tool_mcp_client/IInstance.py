@@ -30,7 +30,7 @@ Uses the dynamic tools escape hatch — tools are discovered at runtime from
 the external MCP server, not declared with @tool_function decorators.
 
 The MCP session is the caller's working area, started when the request first
-needs it and held by the request. A remote (streamable-http) session is kept
+needs it and held by the request. A remote (Streamable HTTP) session is kept
 for the caller's later requests by the ``Mcp-Session-Id`` saved in the caller's
 node state, for the configured keep time. A stdio server (a child process of
 this engine) and a legacy SSE session (an open stream) cannot be reached again

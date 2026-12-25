@@ -287,7 +287,8 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
  * (the lock and the catalog's action read them), the Agent tab's turn controller, the
  * workspace's cached view, its sidebar module list, its staged file system's
  * write conflict and glob matcher, its partition names, and how a connection is
- * named by name and type and listed by the Connection field are among them: this
+ * named by name and type and listed by the Connection field, whether one is in a credential mode a node takes,
+ * and the name a node's connection is added and looked up under are among them: this
  * package's modules take each through the barrel, and a value left undefined
  * (a base class above all) fails the module that uses it as it loads.
  */
@@ -310,7 +311,13 @@ const SHELL_PURE = {
 	],
 	'workspace/workspaceFs.ts': ['StaleWriteError', 'globToRegExp'],
 	'workspace/workspaceStore.ts': ['appPartition'],
-	'modules/agent-connections/connections.ts': ['connectionWithType', 'availableOfType', 'connectionLabel'],
+	'modules/agent-connections/connections.ts': [
+		'connectionWithType',
+		'availableOfType',
+		'connectionLabel',
+		'inCredentialModes',
+	],
+	'modules/agent-connections/connectionForm.ts': ['connectionNameFor'],
 };
 
 /**

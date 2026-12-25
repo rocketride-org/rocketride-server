@@ -27,12 +27,12 @@ from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
-    """The Bedrock chat of one caller, built from the access key of the node's ``aws`` connection."""
+    """The Bedrock chat of one caller, built from the access key and the Region of the node's ``aws`` connection."""
 
     chat: ChatBase | None = None
 
     def beginGlobal(self):
-        """Fetch the node's AWS connection and build the chat from its access key and the node's region."""
+        """Fetch the node's AWS connection and build the chat from its access key and its Region."""
         from depends import depends  # type: ignore
 
         # Load the requirements
@@ -44,7 +44,8 @@ class IGlobal(IGlobalBase):
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
-        # The node's connection: the access key, and a session token for temporary credentials, come from its fields
+        # The node's connection: the access key, a session token for temporary credentials, and the Region the
+        # requests go to, come from its fields
         creds = self.server.credentials('aws')
 
         # Get a chat to interface
@@ -55,6 +56,7 @@ class IGlobal(IGlobalBase):
             creds.fields.get('accessKeyId'),
             creds.fields.get('secretAccessKey'),
             creds.fields.get('sessionToken'),
+            region=creds.fields.get('region'),
         )
         # Every call's model is checked against the models the connection allows
         self._chat.connection = creds

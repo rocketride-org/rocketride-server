@@ -19,8 +19,7 @@ operation sets `supportsAllDrives` so shared-drive items work transparently.
 
 | Field | Notes |
 |-------|-------|
-| `connection` | The node's connection, by name: a Google connection, or a Google Cloud connection for Google Drive (app) (see Setup). The node holds no credential of its own. |
-| `actAsUser` | Google Drive (app) only: the Google Workspace user the node acts for, through the service account's domain-wide delegation. Empty, it acts as the service account itself and reaches only what is shared with the account's email. |
+| `connection` | The node's connection, by name: a Google connection, signed in as a user or holding a service account's key (see Setup). The node holds no credential of its own, and no acting user: that is the connection's. |
 | `driveAccess` | `readonly` or `write` (default). Resolved by the shared `DRIVE` spec in `core/google_access.py`; scopes are never hand-entered. Node configuration only, never a pipeline parameter. The connection must allow the level. |
 | `allowPublicSharing` | Off by default. Gate for anyone-with-link and external-domain grants (see Sharing gate). A pipeline parameter a caller may set and an agent may not. |
 | `allowHardDelete` | Off by default. Gate for `file_delete` (permanent delete, bypasses Trash, irreversible). A pipeline parameter a caller may set and an agent may not. |
@@ -64,7 +63,8 @@ workflow.
 
 Granting access is gated so an agent cannot silently make files public or share
 them externally. The account's **own domain** is resolved from the `hd`
-(hosted domain) or `email` the server serves with the sign-in's token; a
+(hosted domain) or `email` the server serves with the sign-in's token, or, on
+a service account connection, from the connection's Act as user; a
 consumer domain (`gmail.com`, `googlemail.com`) and a domain that can't be
 determined are **unknown**.
 
@@ -107,25 +107,26 @@ The node takes a **Google** connection, named in its config:
 "config": { "connection": "Google", "driveAccess": "readonly" }
 ```
 
-A person creates the connection on the connection screen (Settings > Agent
-Connections) by signing in with Google. The connection says which levels of
-`driveAccess` it allows, and signing in asks Google for exactly those. The
-server keeps the sign-in fresh and hands the node a short-lived access token
-only. When the pipeline starts, a node whose `driveAccess` the connection does
-not allow is refused (reason `not_allowed`). The node acts as the Google
-account that signed in.
+The connection states its credential mode, and Google Drive takes two:
 
-**Google Drive (app)** (`tool_drive_app`) is for runs with no one signing in (a
-schedule, a webhook). It takes a **Google Cloud** connection instead: a Google
-Cloud service account's JSON key, which also serves the Firestore, Cloud Storage
-and Vertex AI Vector Search nodes. It acts for the Google Workspace user
-`actAsUser` names, through the account's domain-wide delegation, authorized for
-this node's scopes in the Google Workspace Admin console. Empty, it acts as the
-service account itself and reaches only what is shared with the account's email.
+- **Sign in as a user.** A person creates the connection on the connection
+  screen (Settings > Agent Connections) by signing in with Google. The
+  connection says which levels of `driveAccess` it allows, and signing in asks
+  Google for exactly those. The server keeps the sign-in fresh and hands the
+  node a short-lived access token only. The node acts as the Google account
+  that signed in.
+- **Service account**, for runs with no one signing in (a schedule, a
+  webhook). The connection holds a Google Cloud service account's JSON key,
+  which also serves the Firestore, Cloud Storage and Vertex AI Vector Search
+  nodes, and optionally its **Act as user**: the Google Workspace user the node
+  acts for, through the account's domain-wide delegation, authorized for this
+  node's scopes in the Google Workspace Admin console. With none, the node acts
+  as the service account itself, reaches only what is shared with the
+  account's email, and its own domain is unknown to the sharing gate.
 
-```jsonc
-"config": { "connection": "Google Cloud", "actAsUser": "ana@example.com", "driveAccess": "readonly" }
-```
+In either mode, when the pipeline starts, a node whose `driveAccess` the
+connection does not allow is refused (reason `not_allowed`). A connection in the
+API key mode is refused.
 
 ## Limits
 

@@ -35,10 +35,10 @@ class IGlobal(IGlobalBase):
     """
     Global state for the Text Output node: one caller's SMB share and its sessions.
 
-    The server and login are the node's SMB share connection's, fetched when the
-    control starts; the store path is the node's own. They are checked, and the
-    share is signed in to on sessions of this global's own, so no other
-    configuration in the process can reach them.
+    The server, the store path on it and the login are the node's SMB share
+    connection's, fetched when the control starts; the anonymize switch is the
+    node's own. They are checked, and the share is signed in to on sessions of
+    this global's own, so no other configuration in the process can reach them.
     """
 
     target: Optional[SmbTarget] = None

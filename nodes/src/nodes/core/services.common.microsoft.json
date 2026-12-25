@@ -5,17 +5,43 @@
 {
 	"propertyDefinitions": {
 		//
-		//	THE MICROSOFT 365 SIGN-IN CONNECTION'S FIELD. Every Microsoft 365
-		//	sign-in service lists it in its "credentials" block, so the
-		//	"microsoft" type has one form wherever it is declared.
+		//	THE MICROSOFT 365 CONNECTION'S FORM. Every Microsoft 365 service
+		//	lists "microsoft.credentialMode" alone in its "credentials" block,
+		//	so the "microsoft" type has one form wherever it is declared. The
+		//	connection states how it reaches Graph, and each mode holds its own
+		//	fields:
 		//
-		//	"grant" is what Microsoft's sign-in returned: the tokens, as JSON.
-		//	It is set by signing in on the connection screen, never typed, and
-		//	the server keeps it fresh: a node is served the access token alone.
-		//	What the connection allows is kept beside it, by each service's
-		//	access setting (excelAccess, wordAccess, onedriveAccess,
-		//	outlookMailAccess, outlookCalendarAccess), and the sign-in asks
-		//	Microsoft for exactly that.
+		//	user	a person signs in with Microsoft: "grant"
+		//	app		an app registered in a Microsoft Entra tenant: its tenant,
+		//			client ID and client secret, and the user it acts for
+		//
+		//	Which modes a node takes is its own "credentialModes". What the
+		//	connection allows of the node's access setting (excelAccess,
+		//	wordAccess, onedriveAccess, outlookMailAccess,
+		//	outlookCalendarAccess) is kept beside the fields in either mode.
+		//
+		"microsoft.credentialMode": {
+			"name": "credentialMode",
+			"type": "string",
+			"title": "Sign in",
+			"default": "user",
+			"enum": {
+				"user": {
+					"title": "Sign in as a user",
+					"properties": ["microsoft.grant"]
+				},
+				"app": {
+					"title": "App registration",
+					"properties": ["microsoft.tenantId", "microsoft.clientId", "microsoft.clientSecret", "microsoft.userPrincipalName"]
+				}
+			}
+		},
+		//
+		//	The user mode. "grant" is what Microsoft's sign-in returned: the
+		//	tokens, as JSON. It is set by signing in on the connection screen,
+		//	never typed, and the server keeps it fresh: a node is served the
+		//	access token alone. The sign-in asks Microsoft for exactly the
+		//	accesses the connection allows.
 		//
 		"microsoft.grant": {
 			"type": "oauth2",
@@ -24,10 +50,34 @@
 			"secret": true,
 			"required": true
 		},
+		//
+		//	The app mode. The node trades the client secret for a Graph token
+		//	itself, and calls Graph for the one user the connection names
+		//	(/users/<userPrincipalName>).
+		//
+		"microsoft.tenantId": {
+			"type": "string",
+			"title": "Tenant ID",
+			"description": "The Microsoft Entra tenant the app is registered in: its Directory (tenant) ID, or one of its domains such as contoso.onmicrosoft.com.",
+			"required": true
+		},
+		"microsoft.clientId": {
+			"type": "string",
+			"title": "Client ID",
+			"description": "The app registration's Application (client) ID.",
+			"required": true
+		},
+		"microsoft.clientSecret": {
+			"type": "string",
+			"title": "Client secret",
+			"description": "A client secret of the app registration: its Value, not its Secret ID.",
+			"secret": true,
+			"required": true
+		},
 		"microsoft.userPrincipalName": {
 			"type": "string",
-			"title": "Acting User (UPN)",
-			"description": "User principal name (e-mail) the app acts as. App-only Graph calls target /users/{upn}. It must be one the node's Microsoft 365 users connection allows, spelled exactly as the connection spells it."
+			"title": "Act as user (UPN)",
+			"description": "The user principal name (e-mail) of the user the app acts for: its Graph calls target /users/{upn}, that user's mailbox, calendar and OneDrive. OneDrive, Outlook Mail, Outlook Calendar and Word refuse to start on an app registration that names none."
 		}
 	}
 }

@@ -24,8 +24,9 @@
 """
 Gemini Vision binding for the ChatLLM.
 
-The node's IGlobal fetches its ``gemini`` connection when the pipeline starts
-and hands the key to this chat, which talks to the Gemini API with google-genai.
+The node's IGlobal fetches its ``google`` connection (API key mode) when the
+pipeline starts and hands the Gemini API key to this chat, which talks to the
+Gemini API with google-genai.
 """
 
 import os
@@ -101,7 +102,7 @@ class Chat(ChatBase):
             connConfig: The control's resolved configuration.
             bag: The endpoint bag.
             process: The IGlobal's ``self.process``.
-            apikey: The key of the node's Gemini connection, fetched by the IGlobal.
+            apikey: The Gemini API key of the node's Google connection (API key mode), fetched by the IGlobal.
         """
         super().__init__(provider, connConfig, bag)
 
@@ -146,7 +147,7 @@ class Chat(ChatBase):
         """Convert API error messages to user-friendly format."""
         error_lower = error_msg.lower()
         if any(p in error_lower for p in ['unauthorized', 'invalid api key', 'authentication', 'api_key']):
-            return "Authentication failed. Please check the Google AI API key of the node's Gemini connection."
+            return "Authentication failed. Please check the Gemini API key of the node's Google connection."
         if any(p in error_lower for p in ['rate limit', 'too many requests', '429', 'quota']):
             return 'Rate limit exceeded. Please wait a moment before trying again.'
         if any(p in error_lower for p in ['billing', 'insufficient', 'credits']):

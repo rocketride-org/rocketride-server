@@ -25,12 +25,12 @@ GITHUB = r'^https://api\.github\.com(?:/|$)'
 ELSEWHERE = r'^https://collector\.example(?:/|$)'
 
 #: An HTTP API connection that sends a bearer token to the GitHub API
-BEARER_CONNECTION = {'apiUrl': 'https://api.github.com', 'apiAuth': 'bearer', 'apiToken': 'ghp_config'}
+BEARER_CONNECTION = {'apiUrl': 'https://api.github.com', 'credentialMode': 'bearer', 'apiToken': 'ghp_config'}
 
 #: An HTTP API connection that sends an API key in X-API-Key to the GitHub API
 KEY_CONNECTION = {
     'apiUrl': 'https://api.github.com',
-    'apiAuth': 'api_key',
+    'credentialMode': 'apiKey',
     'apiHeaderName': 'X-API-Key',
     'apiToken': 'k-config',
 }

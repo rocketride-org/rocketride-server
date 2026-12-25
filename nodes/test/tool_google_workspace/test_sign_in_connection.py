@@ -8,11 +8,11 @@
 """
 The Google Workspace services sign in with their Google connection, never with anything in their own settings.
 
-A node fetches its ``google`` connection when the control starts and builds every tier's service from the access
-token the server served. A grant left in the node's stored settings is not read. A call renews the token through
-the calling instance's server once it nears its expiry. (The (app) services, which sign in from a Google Cloud
-connection instead, are ``test_app_services.py``'s.) Nothing reaches a network: the services are built by a stand-in
-that records the credential each is built from.
+A node fetches its ``google`` connection when the control starts and, in the connection's ``user`` credential mode,
+builds every tier's service from the access token the server served. A grant left in the node's stored settings is
+not read. A call renews the token through the calling instance's server once it nears its expiry. (A connection in
+its ``serviceAccount`` mode is ``test_service_account_mode.py``'s.) Nothing reaches a network: the services are built
+by a stand-in that records the credential each is built from.
 """
 
 from __future__ import annotations
@@ -31,14 +31,14 @@ STORED = {'access_token': 'stored-token', 'refresh_token': 'stored-refresh', 'ex
 
 
 def _served(token: str, *, expires_in: float = 3600) -> dict:
-    """A Google connection's fields as the server serves them: the access part of the grant alone."""
+    """A Google connection's fields as the server serves them in its user mode: the access part of the grant alone."""
     grant = {
         'access_token': token,
         'expiry_date': int((time.time() + expires_in) * 1000),
         'scope': 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive',
         'token_type': 'Bearer',
     }
-    return {'grant': json.dumps(grant), 'scopes': ['sheets_write', 'drive_write']}
+    return {'credentialMode': 'user', 'grant': json.dumps(grant), 'scopes': ['sheets_write', 'drive_write']}
 
 
 #: What the Google connection allows in these tests: every level of every service
