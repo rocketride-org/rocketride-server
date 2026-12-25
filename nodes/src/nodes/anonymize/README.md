@@ -104,8 +104,10 @@ plan for, especially before selecting a larger profile.
 
 ### Long text and prediction failures
 
-Text is processed in 1,024-character chunks with 128-character overlap, label
-lists are sent in batches of 32, and up to four chunks run concurrently.
+Text is processed in 1,024-character chunks with 128-character overlap; a chunk
+also ends at the model's `max_len`-th word (384 or more for the shipped
+profiles), counted with the model's own word splitter, since GLiNER reads no
+further. Label lists are sent in batches of 32, and up to four chunks run concurrently.
 Duplicate entities from overlapping chunks are removed. If prediction fails for
 any chunk or label batch, the document fails with an error that names the chunk
 and the cause, and the node emits no text for it; other documents continue. If

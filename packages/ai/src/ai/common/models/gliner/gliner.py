@@ -129,6 +129,9 @@ class GLiNERLoader(BaseLoader):
             'model_name': model_name,
             'loader': 'gliner',
             'estimated_memory_gb': memory_gb,
+            # How many words the model reads and how it splits them: callers chunk text to fit
+            'max_len': getattr(model.config, 'max_len', None),
+            'words_splitter_type': getattr(model.config, 'words_splitter_type', None),
         }
 
         return model, metadata, gpu_index

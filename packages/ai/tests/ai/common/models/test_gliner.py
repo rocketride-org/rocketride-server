@@ -22,6 +22,7 @@ class _FakeGLiNERModel:
     """Stand-in for the upstream gliner.GLiNER class."""
 
     last_from_pretrained: tuple = ()
+    config = types.SimpleNamespace(max_len=384, words_splitter_type='whitespace')
 
     @classmethod
     def from_pretrained(cls, model_name, **kwargs):
