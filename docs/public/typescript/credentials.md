@@ -272,8 +272,9 @@ await client.credentials.update(connectionId, { scopes: { model: '*' } });
   the one way to rename a connection, enable or disable it, or change what it
   allows. `scopes` replaces the map; it is never inside `fields` (that is refused
   as `fields.scopes`). `secretFields` sets the secret fields it names and keeps
-  the others; `clearSecretFields` removes optional ones. `status` is `'active'`
-  or `'disabled'`.
+  the others; `clearSecretFields` removes optional ones and, on a change of
+  credential mode, the old mode's held ones, a required one included. `status`
+  is `'active'` or `'disabled'`.
 - `delete(id)`: deletes the connection. A node that names it then finds the next
   one of that name: your home team's after your own, then the workspace's.
 - `test(id)`: no connection type has a test today. The call checks that the
@@ -542,20 +543,42 @@ has.
   in the Windows certificate store instead, as S3 on Windows does not apply CA
   files).
 
-## Sign-in connections
+## Credential modes and sign-in connections
+
+A type that signs in more than one way has a credential mode: the connection
+states one in its field `credentialMode`, and each mode holds its own fields,
+stored as `<mode>.<name>` (the fields every mode shares keep their names). A
+node is handed the mode, the shared fields and its mode's fields by their short
+names. A save that states no mode, lacks a field its mode requires or holds a
+field of another mode is refused. A node that takes only some modes of its type
+lists them in its `credentials` block's `credentialModes`, and a connection in
+another mode is refused for it (`connection_mismatch`). A node that takes
+exactly one mode, and not the type's default mode (its `credentialMode`
+field's `default`), names its connection, by default, the type's standard name
+then that mode's title (`Google API key`). Every other node names it the bare
+standard name (`Google`): a node that takes only the type's default mode, one
+that takes several modes or lists none, and any node of a type without modes.
 
 The types `google` (label `Google`) and `microsoft` (label `Microsoft 365`) are
-connections a person signs in to on the connection screen (a popup on the web,
-the system browser in VS Code). The grant is the connection's secret field
-`grant`; the accesses it covers are its `scopes`. Signing in again replaces the
-grant. The grant is never in a pipeline file and never a node setting. The server
-refreshes the access token; when the provider refuses it, the connection's status
-becomes `auth_required` and runs that name it are refused `sign_in_needed` until
-its owner signs in again.
+sign-in connections in their `user` mode: a person signs in on the connection
+screen (a popup on the web, the system browser in VS Code). The grant is the
+connection's secret field `user.grant` (a node reads it as `grant`); the
+accesses it covers are its `scopes`. Signing in again replaces the grant. The
+grant is never in a pipeline file and never a node setting. The server
+refreshes the access token; when the provider refuses it, the connection's
+status becomes `auth_required` and runs that name it are refused
+`sign_in_needed` until its owner signs in again.
 
-The app-registration types stay their own: `microsoft_users` (`Microsoft 365
-users (app)`), `google_cloud` (`Google Cloud`, a service account's key, which
-the Google Workspace `(app)` services act for a user with) and `sharepoint`.
+Their other modes hold a key of their own, which no one signs in for: a Google
+connection's `serviceAccount` mode holds a Google Cloud service account's key
+(`serviceAccount.serviceAccountKey`), optionally the Google Cloud project the
+Cloud nodes work in when it is not the key's (`serviceAccount.projectId`), and,
+for the Google Workspace nodes, the user it acts for
+(`serviceAccount.actAsUser`), and its `apiKey` mode a Gemini
+API key (`apiKey.apikey`); a Microsoft 365 connection's `app` mode holds an
+Entra app's tenant, client ID and secret (`app.tenantId`, `app.clientId`,
+`app.clientSecret`) and the one user it acts for (`app.userPrincipalName`).
+`sharepoint` stays a type of its own.
 
 ## Types
 

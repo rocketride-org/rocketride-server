@@ -182,11 +182,11 @@ engines, including `--runtime=spawn`, do not apply these extra rules):
   spanning or inside one, refuses server start and every task's start, naming
   the entry. None of these reaches a task by default on any engine; self-hosted
   opt-in is unchanged
-- Google Cloud Application Default Credentials on `tool_vertex_search` are
-  refused on managed engines, naming Service Account JSON instead (a
-  self-hosted engine may still use ADC on a permitted host). `db_firestore`
-  always requires a Service Account JSON key on both managed and self-hosted
-  engines
+- no node uses the engine host's own Google identity (Google Cloud
+  Application Default Credentials), on a managed or a self-hosted engine:
+  `tool_vertex_search`, `db_firestore` and `tool_gcs` take a Google
+  connection whose credential is a service account, with its JSON key, and
+  a connection of another kind is refused for them
 - a variable that passes only by a prefix does
   not pass when its name looks like a secret: a `_`-separated part of it
   starts or ends with `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`,

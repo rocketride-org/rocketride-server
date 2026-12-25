@@ -19,6 +19,7 @@ import type { ShellApiV1 } from '../contract/versions/v1';
 import type { ShellApiV2 } from '../contract/versions/v2';
 import type { ShellApiV3 } from '../contract/versions/v3';
 import type { ShellApiV4 } from '../contract/versions/v4';
+import type { ShellApiV5 } from '../contract/versions/v5';
 import type { CredentialScope as Frozen_CredentialScope } from '../contract/versions/v0';
 import type { CredentialScope as Current_CredentialScope } from './api';
 import type { CredentialStatus as Frozen_CredentialStatus } from '../contract/versions/v0';
@@ -1155,6 +1156,8 @@ const _floor_v3: ShellApiV3 = {} as ShellApiShape;
 void _floor_v3;
 const _floor_v4: ShellApiV4 = {} as ShellApiShape;
 void _floor_v4;
+const _floor_v5: ShellApiV5 = {} as ShellApiShape;
+void _floor_v5;
 
 // TYPE floors — each frozen exported type must still be satisfied.
 // Generic floors are emitted APPLIED (<any, …> at the frozen arity):

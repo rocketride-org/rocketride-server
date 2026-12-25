@@ -24,9 +24,11 @@
 """
 n8n tool node - global (shared) state.
 
-The n8n instance URL, API key, webhook credential and TLS verification are the
-node's n8n connection's, held on the instance; the webhook auth kind and its
-header name are the node's settings. The run options (default workflow,
+The n8n instance URL, API key, TLS verification and webhook authentication are
+the node's n8n connection's, held on the instance: the connection's credential
+mode (``credentialMode``) is the webhook auth kind, and the mode's own fields
+are its credential (header auth's header name and value, basic auth's user and
+password, a bearer or JWT token). The run options (default workflow,
 result mode and timeouts, payload mode, read-only) are each call's settings
 (``IInstance._run_options``). Tool logic lives on IInstance via
 @tool_function; pipeline lane handlers live there too (dual node).
@@ -44,6 +46,9 @@ from . import n8n_client
 
 #: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'n8n'
+
+#: The connection's credential modes: the webhook auth kinds, each the mode of the same name
+WEBHOOK_MODES = ('none', 'header', 'basic', 'bearer', 'jwt')
 
 
 def _missing(value: Any) -> bool:
@@ -66,14 +71,14 @@ class IGlobal(IGlobalBase):
         """Fetch the node's n8n connection, hold its URL and credentials here, and open the caller's HTTP session.
 
         Raises:
-            ValueError: No connection could be had, its URL is empty, or it lacks the webhook credential the
-                selected kind sends. Never quotes a credential.
+            ValueError: No connection could be had, its URL is empty, it states no webhook auth this node knows, or
+                it lacks the webhook credential its auth sends. Never quotes a credential.
+            ConfigError: The stored config does not fit the schema (a setting it no longer declares among them).
         """
-        # The resolved config: the webhook auth kind and its header name, every value typed by the schema, no
-        # process-env fallback
-        cfg = self.config
+        # The node's config is resolved first: one its schema refuses stops the start before anything is fetched
+        _ = self.config
 
-        # The URL, API key and webhook credential of the node's n8n connection, held on this instance.
+        # The URL, API key and webhook authentication of the node's n8n connection, held on this instance.
         # NOTE: deliberately NOT validated via validate_public_url: n8n is commonly self-hosted on localhost or a
         # private IP, which that SSRF guard rejects. Like the database / vector-store nodes, the host is accepted
         # as given; SSRF is contained at the tool face instead (IInstance).
@@ -82,7 +87,7 @@ class IGlobal(IGlobalBase):
         if not self.base_url:
             raise ValueError("tool_n8n: the n8n connection's URL is empty")
         self.api_key = str(fields.get('apikey') or '').strip()
-        self.webhook_auth = self._build_webhook_auth(cfg, fields)
+        self.webhook_auth = self._build_webhook_auth(fields)
 
         # TLS verification is the connection's: the pipeline cannot turn it off for the connection's credentials,
         # and a call cannot either. Fail safe: only a false value turns it off; an absent, None or unreadable one
@@ -97,8 +102,9 @@ class IGlobal(IGlobalBase):
         The n8n connection's fields, fetched from the server for this control.
 
         Returns:
-            The connection's fields: ``url``, and the optional ``apikey``, ``webhookUser``, ``webhookPassword``,
-            ``webhookHeaderValue``, ``webhookToken`` and ``verifyTls``. Its credentials go only to its ``url``.
+            The connection's fields: ``url``, the optional ``apikey`` and ``verifyTls``, its ``credentialMode`` (the
+            webhook auth) and that mode's own fields (``webhookHeaderName`` and ``webhookHeaderValue``,
+            ``webhookUser`` and ``webhookPassword``, or ``webhookToken``). Its credentials go only to its ``url``.
 
         Raises:
             ValueError: No connection could be had: the server's words, and what to do. Never quotes a credential.
@@ -112,29 +118,34 @@ class IGlobal(IGlobalBase):
             ) from None
 
     @staticmethod
-    def _build_webhook_auth(cfg: Mapping, connection: Mapping) -> Optional[Dict[str, str]]:
+    def _build_webhook_auth(connection: Mapping) -> Optional[Dict[str, str]]:
         """
-        Assemble the per-webhook auth dict (separate from the REST API key) from the selected kind.
+        Assemble the per-webhook auth dict (separate from the REST API key) from the connection's credential mode.
 
         Args:
-            cfg: The node's resolved config: the auth kind and the header name are the node's.
-            connection: The n8n connection's fields, whose webhook credential is sent.
+            connection: The n8n connection's fields: its ``credentialMode`` names the webhook auth kind, and that
+                mode's own fields are the credential sent.
 
         Returns:
             The auth dict ``n8n_client`` sends, or None for no webhook auth.
 
         Raises:
-            ValueError: The header name or token is blank, or the connection lacks the credential the selected kind
-                sends; the message names the field, never the value.
+            ValueError: The connection states no webhook auth this node knows, its header name or token is blank,
+                or it lacks the credential its auth sends; the message names the field, never the value.
         """
-        kind = cfg['webhookAuth']
-        # The schema's `required` refuses a missing or empty header name but lets a
+        kind = connection.get('credentialMode')
+        if kind not in WEBHOOK_MODES:
+            raise ValueError(
+                'tool_n8n: the n8n connection states no webhook auth this node knows (its credentialMode is not one '
+                f'of {", ".join(WEBHOOK_MODES)}); choose one in the connection (Settings > Agent Connections)'
+            )
+        # The server refuses a connection missing a field its mode requires but lets a
         # whitespace-only one through; refuse it here so the failure names the
         # field instead of surfacing as an invalid header or a bare "Bearer ".
         if kind == 'header':
-            name = cfg['webhookHeaderName'].strip()
+            name = str(connection.get('webhookHeaderName') or '').strip()
             if not name:
-                raise ValueError('tool_n8n: webhookHeaderName must not be blank')
+                raise ValueError("tool_n8n: the n8n connection's webhookHeaderName must not be blank")
             value = connection.get('webhookHeaderValue')
             if _missing(value):
                 raise ValueError(

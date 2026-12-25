@@ -10,7 +10,8 @@
 /**
  * What a start screen needs to connect a model provider without a trip to Settings, beside the shell's
  * keyFieldOf and addKeyConnection: the providers in the order it offers them, and what the person reads
- * when a key could not be saved. A provider's pipeline names its connection by the type's standard name,
+ * when a key could not be saved. A provider's pipeline names its connection by the type's standard name
+ * (with the title of the one credential mode its node takes, for a type with modes: `Google API key`),
  * so a key saved as the person's own connection under that name is all a provider needs.
  */
 

@@ -14,8 +14,9 @@ wrapper all run as in the engine. Every credential here is a fake.
 
 The node takes its credential from its GitHub connection: ``real_node`` gives it a
 stand-in server whose credential call serves the connection fields the flat config
-names (``pat``, ``appId``, ``privateKey``, ``installationId``), or ``CONNECTION_TOKEN``
-when it names none.
+names (``apiUrl``, ``credentialMode``, ``pat``, ``appId``, ``privateKey``,
+``installationId``; GitHub.com and the ``pat`` mode unless it names them), or
+``CONNECTION_TOKEN`` on GitHub.com when it names none.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ import requests
 
 from rocketlib.testing.credentials import StandInServer
 
-from ._stubs import conn_config, connection_fields, scoped_stubs
+from ._stubs import GITHUB_COM, conn_config, connection, connection_fields, scoped_stubs
 
 #: The personal access token the GitHub connection holds when a test names no connection fields
 CONNECTION_TOKEN = 'ghp_fake_connection_token'
@@ -96,7 +97,7 @@ class FakeGitHub:
         self.mint_delay = 0.0
 
     def __call__(self, method, url, headers=None, params=None, json=None, timeout=None, stream=False, auth=None):
-        path = url.removeprefix('https://api.github.com')
+        path = url.removeprefix(GITHUB_COM)
         bearer = (headers or {}).get('Authorization', '').removeprefix('Bearer ')
         call = Call(method, path, bearer, params, json)
         self.calls.append(call)
@@ -146,7 +147,7 @@ def connection_server(fields: dict | None = None):
             bound, or ``CONNECTION_TOKEN`` as its personal access token when it bound none.
     """
     if fields is None:
-        fields = connection_fields() or {'pat': CONNECTION_TOKEN}
+        fields = connection_fields() or connection(pat=CONNECTION_TOKEN)
     return StandInServer({'github': fields})
 
 
@@ -188,8 +189,8 @@ def dispatch(inst, tool: str, args: dict):
 
 
 def app_config(pem: str, **overrides) -> dict:
-    """A flat config whose GitHub connection is a GitHub App without an installation ID; ``overrides`` may set either."""
-    return {'appId': '111', 'privateKey': pem, 'installationId': '', **overrides}
+    """A flat config whose GitHub connection is in the GitHub App mode, without an installation ID; ``overrides`` may set either."""
+    return {'credentialMode': 'app', 'appId': '111', 'privateKey': pem, 'installationId': '', **overrides}
 
 
 def claims(bearer: str, pem: str) -> dict:

@@ -36,7 +36,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
 
-from .credential_types import BLANKS, CredentialType
+from .credential_types import BLANKS, MODE_FIELD, CredentialType, in_mode
 
 #: The refusal of an update that changes where a stored key goes without the
 #: key: ``{}`` is the fields it changes.
@@ -147,13 +147,20 @@ class KeyGuard:
     without the spaces, tabs, CRs and LFs around it unless its field keeps
     its value exactly (``CredentialType.untrimmed``), and a value missing,
     None or blank text as the field's declared default, so a form sending a
-    default the row never stored moves nothing and states the same place.
+    default the row never stored moves nothing and states the same place. A
+    field of a credential mode other than the connection's has neither: its
+    key never goes there (``credential_types.in_mode``). The row is read in
+    the mode it states, the fields an update writes in the mode they state,
+    and a stated destination in the mode of the row after the update, so a
+    change of mode from one default to another moves where the key goes.
 
     Attributes:
         ctype: The row's credential type.
         sending: Its sending fields, in the type's order.
         defaults: Their declared defaults, ``(name, value)``.
         stored: Their values as the update writes them; empty when it writes no fields.
+        mode: The credential mode the fields the update writes state (``credential_types.MODE_FIELD``); None
+            when it writes none, or for a type with no modes.
         writes_fields: Whether the update writes fields (they replace the row's whole).
         carries_key: Whether it carries a new key (``secretFields`` holding a field).
         stated: The destination it states, ``(name, value)``; None when it
@@ -169,13 +176,25 @@ class KeyGuard:
     sending: Tuple[str, ...]
     defaults: Tuple[Tuple[str, Any], ...] = ()
     stored: Tuple[Tuple[str, Any], ...] = ()
+    mode: Any = None
     writes_fields: bool = True
     carries_key: bool = False
     stated: Optional[Tuple[Tuple[str, Any], ...]] = None
     moved_at_write: List[Tuple[str, ...]] = field(default_factory=list, init=False, compare=False, repr=False)
 
     def _value(self, fields: Mapping[str, Any], name: str) -> Any:
-        """A field's value as it is read: its own, or its declared default when it holds none."""
+        """
+        A field's value as it is read: its own, or its declared default when it holds none.
+
+        Args:
+            fields: The fields, the credential mode they state among them.
+            name: The sending field.
+
+        Returns:
+            The value; None for a field of another credential mode than theirs, whatever it holds or declares.
+        """
+        if not in_mode(self.ctype, name, fields.get(MODE_FIELD)):
+            return None
         found = fields.get(name)
         if _blank(found):
             return dict(self.defaults).get(name)
@@ -205,9 +224,11 @@ class KeyGuard:
             row: The row, as the keyring holds it.
 
         Returns:
-            Its fields after the update.
+            Its fields after the update, the credential mode they state among them.
         """
-        return dict(self.stored) if self.writes_fields else effective_fields(self.ctype, row)
+        if self.writes_fields:
+            return {**dict(self.stored), MODE_FIELD: self.mode}
+        return effective_fields(self.ctype, row)
 
     def values(self, row: SavedRow) -> Dict[str, Any]:
         """
@@ -248,13 +269,24 @@ class KeyGuard:
             row: The row, as the keyring holds it.
 
         Returns:
-            Those fields, in the type's order; none when the update states no destination.
+            Those fields, in the type's order; none when the update states no destination. A field of another
+            credential mode than the row will be in, stated with a value, is one of them: the place it names is
+            not where the key goes (a destination confirmed for the mode the row was in before another write
+            changed it).
         """
         if self.stated is None:
             return ()
         after = self._after(row)
-        stated = dict(self.stated)
-        return tuple(name for name in self.sending if self._compared(stated, name) != self._compared(after, name))
+        mode = after.get(MODE_FIELD)
+        given = dict(self.stated)
+        # Stated for the row after the update: read in its mode
+        stated = {**given, MODE_FIELD: mode}
+        return tuple(
+            name
+            for name in self.sending
+            if self._compared(stated, name) != self._compared(after, name)
+            or (not _blank(given.get(name)) and not in_mode(self.ctype, name, mode))
+        )
 
     def check_destination(self, row: SavedRow) -> None:
         """

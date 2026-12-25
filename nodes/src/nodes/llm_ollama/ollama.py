@@ -32,11 +32,14 @@ from ai.common.utils import close_async_client, openai_ignores_the_environment, 
 from langchain_openai import ChatOpenAI
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 
-#: What a person does with a login in the Ollama node's server address: the node has no connection to keep one
+#: What a person does with a login in the Ollama connection's server address: the connection keeps no login
 OLLAMA_TAKES_NO_LOGIN = (
     'remove it. The Ollama node signs in to no server; for a server that needs a key, use the OpenAI-Compatible API '
     'node with its connection'
 )
+
+#: The Ollama connection's server address, as a person fixes it
+OLLAMA_URL_SETTING = "Ollama: the Ollama connection's LLM URL"
 
 
 class Chat(ChatBase):
@@ -51,21 +54,29 @@ class Chat(ChatBase):
     # They need a non-zero temperature so they emit a final answer instead of empty content.
     REASONING_HINTS = ('gpt-oss', 'deepseek-r1', 'qwen3', 'qwen4', 'qwq', 'magistral', '-thinking')
 
-    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any]):
+    def __init__(self, provider: str, connConfig: Dict[str, Any], bag: Dict[str, Any], serverbase: Any):
         """
         Initialize the ollama chat bot.
+
+        Args:
+            provider: The node's logical type.
+            connConfig: The node's resolved config.
+            bag: The endpoint's shared bag.
+            serverbase: The server's address, the node's Ollama connection's ``serverbase`` field.
+
+        Raises:
+            ValueError: The address is empty or holds a login. Names the field, never its value.
         """
         # Init the base
         super().__init__(provider, connConfig, bag)
 
-        # Get the nodes configuration
-        config = self._config
-
         # Get the server address, always passed to ChatOpenAI: left out, it would
         # read OPENAI_API_BASE or OPENAI_BASE_URL. A login in it would sit in the
-        # pipeline in clear, so it is refused
-        serverbase = config['serverbase']
-        refuse_login(serverbase, 'Ollama: the LLM URL', OLLAMA_TAKES_NO_LOGIN)
+        # connection's plain fields in clear, so it is refused
+        serverbase = str(serverbase or '').strip()
+        if not serverbase:
+            raise ValueError(f'{OLLAMA_URL_SETTING} is empty')
+        refuse_login(serverbase, OLLAMA_URL_SETTING, OLLAMA_TAKES_NO_LOGIN)
 
         if not serverbase.rstrip('/').endswith('/v1'):
             serverbase = serverbase.rstrip('/') + '/v1'

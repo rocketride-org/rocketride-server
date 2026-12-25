@@ -188,7 +188,9 @@ class IGlobal(IGlobalBase):
     # retry budget and the row cap are per-call parameters: the instance reads
     # them from its settings.
     endpoint: str = ''
-    database: str = '_system'
+
+    #: The database the node opens: its own, or the one its connection allows when it names none
+    database: str = ''
 
     #: Whether the execute tool may run raw AQL: the node's setting, which a call cannot turn on
     allow_execute: bool = False
@@ -207,18 +209,21 @@ class IGlobal(IGlobalBase):
         The resolver applied the defaults. The database and the execute gate
         are the node's settings, read here: everything else a call decides is
         a parameter. The endpoint and the login are the node's ArangoDB
-        connection's, fetched once here and held on this instance.
+        connection's, fetched once here and held on this instance. The
+        database has no default: the connection must allow it, and a node
+        that names none takes the one database the connection allows
+        (``_fetch_connection``).
 
         Raises:
             ValueError: The server could not be reached, refused the login, or
                 has no such database (one sentence naming the setting to fix);
                 or no connection could be had (the server's words) or it holds
                 no usable login.
+            CredentialRefused: The connection does not allow the node's
+                database, or allows no one database for a node that names none.
         """
         self.graph_schema = {'collections': {}, 'graphs': [], 'views': []}
         config = self.config
-
-        self.database = config.database.strip()
 
         # The execute gate is the node's setting, not a param: a call cannot turn it on. Fail safe:
         # only an explicit true turns it on; an absent or None value (a config the schema's default
@@ -260,7 +265,8 @@ class IGlobal(IGlobalBase):
         The connection holds one of a password and a token, or neither with its No password switch on: then the
         node sends the user with an empty password, which a server with authentication off does not check
         (python-arango always sends a login). The login is returned the way ``open_database`` reads it, with the
-        node's Database.
+        database it opens: the node's Database, or the one database the connection allows when the node names none,
+        which the connection must allow (set as ``database``).
 
         Returns:
             ``(endpoint, login)``: the endpoint stripped, and the login as ``open_database`` takes it
@@ -270,14 +276,17 @@ class IGlobal(IGlobalBase):
             ValueError: No connection could be had (the server's words, and what to do), or it holds no endpoint,
                 or a login in its endpoint, or both a password and a token, or neither without No password, or one
                 of them with No password on. Never quotes a password, a token or the endpoint.
+            CredentialRefused: The connection does not allow the node's database, or allows no one database for a
+                node that names none (code ``not_allowed``, naming the connection).
         """
         try:
-            fields = self.server.credentials(CONNECTION_TYPE).fields
+            credential = self.server.credentials(CONNECTION_TYPE)
         except Exception as e:
             raise ValueError(
                 f'ArangoDB signs in with an ArangoDB connection, but none could be had ({e}); choose a connection '
                 'for this node in its settings, or add one under Settings > Agent Connections'
             ) from None
+        fields = credential.fields
         endpoint = str(fields.get('endpoint') or '').strip()
         if not endpoint:
             raise ValueError("ArangoDB: the ArangoDB connection's endpoint is empty")
@@ -302,6 +311,10 @@ class IGlobal(IGlobalBase):
                 'ArangoDB: the ArangoDB connection holds neither a password nor a token: set one, or turn on No '
                 'password for a server with authentication off'
             )
+        # The database: the node's, or the connection's one when the node names none; the connection must allow it
+        database = str(self.config.get('database') or '').strip() or credential.only('database')
+        credential.require('database', database)
+        self.database = str(database)
         if token:
             return endpoint, {'database': self.database, 'auth_method': 'token', 'token': token}
         user = str(fields.get('user') or '').strip() or 'root'

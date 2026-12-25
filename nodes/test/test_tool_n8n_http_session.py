@@ -110,10 +110,10 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
 
     monkeypatch.setattr(gmod.n8n_client, 'no_cookie_session', _stand_in_session)
 
-    # Start the caller on its n8n connection: one session, nothing read from the environment
+    # Start the caller on its n8n connection (its webhooks take no auth): one session, nothing read from the environment
     from rocketlib.testing.credentials import StandInServer
 
-    served = StandInServer({'n8n': {'url': 'https://n8n.test:5678', 'apikey': 'k'}})
+    served = StandInServer({'n8n': {'url': 'https://n8n.test:5678', 'apikey': 'k', 'credentialMode': 'none'}})
     monkeypatch.setattr(gmod.IGlobal, 'server', served, raising=False)
     glb = gmod.IGlobal()
     glb.glb = SimpleNamespace(logicalType='rocketride.tool_n8n', connConfig={})
