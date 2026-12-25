@@ -19,8 +19,9 @@ key does not always match the resource (`GET /contacts/{id}/appointments` return
 the node documents, and custom fields are projected into one object keyed by field id.
 
 Authentication is a sub-account **Private Integration Token** held by the node's
-**GoHighLevel connection** (Agent Connections), and the **location id** is a required field
-of the node's: the pipeline fails to start without a connection or a location id. Write
+**GoHighLevel connection** (Agent Connections), together with the **location id** of the
+sub-account that token belongs to: the pipeline fails to start without a connection or
+with a connection that has no location id. Write
 operations are **allowed by default**; enable **read-only mode** to hide every mutating
 tool from the agent.
 
@@ -373,10 +374,11 @@ The node accepts exactly one credential: a **sub-account Private Integration Tok
 Create it under Settings -> Private Integrations, pick the scopes, and copy the token when
 it is shown. There is no way to read it again afterwards.
 
-The node has no token field and holds no token. Its service declares a `gohighlevel`
-credential, so the token is the one held by an **Agent Connections** connection of the
-GoHighLevel type: add one in Settings → Agent Connections with the token, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings), and set the node's **Location ID**
-to the sub-account that token belongs to. The node fetches its token when the pipeline
+The node has no token or location field and holds neither. Its service declares a `gohighlevel`
+credential, so the token and the location id are the ones held by an **Agent Connections** connection of the
+GoHighLevel type: add one in Settings → Agent Connections with the token and the **Location ID** of the
+sub-account that token belongs to (Settings -> Business Profile), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings).
+The node fetches its token and location id when the pipeline
 starts; `ROCKETRIDE_GOHIGHLEVEL_TOKEN` is not read. A pipeline started while the node names no connection is refused with
 `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
@@ -403,8 +405,8 @@ Three consequences are worth knowing before you deploy this node.
 **One credential reaches exactly one sub-account.** A location token authenticates that
 location and nothing else. There is no fan-out: minting per-location tokens from an agency
 credential runs through `POST /oauth/locationToken`, which is OAuth-only and refuses a
-Private Integration Token. N sub-accounts need N node instances, each with its own token
-and its own `locationId`. Agency-scoped endpoints answer `403 Forbidden resource` to a
+Private Integration Token. N sub-accounts need N connections, each with its own token
+and its own location id. Agency-scoped endpoints answer `403 Forbidden resource` to a
 sub-account token, and no configuration change grants access.
 
 **Rotation is a silent cliff.** Rotating with "expire later" keeps the old token working
@@ -532,7 +534,6 @@ independently.
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `gohighlevel.allowRawRequest` | `boolean` | **Allow raw API requests**<br/>Publishes the generic <b>request</b> tool, which can call any GoHighLevel v2 endpoint by method and path. It uses the same authentication, version header, rate-limit handling and read-only enforcement as the typed tools. Message-send paths under /conversations/messages additionally require the message_sending tool group. Disable to restrict the agent to the typed tools only. | `true` |
-| `gohighlevel.locationId` | `string` | **Location ID**<br/>The sub-account (location) this node operates on, from Settings -> Business Profile: the one the connection's Private Integration Token belongs to. The token is opaque, so the location cannot be derived from it. Without this value GoHighLevel answers <code>403</code> with a message that blames the token rather than the missing parameter. | `""` |
 | `gohighlevel.readOnly` | `boolean` | **Read-only mode**<br/>When enabled, every create, update and delete tool is hidden from the agent rather than merely refused, and the generic request tool only accepts GET. Safe for agents that should only inspect the account. | `false` |
 | `gohighlevel.toolGroups` | `array` | **Tool groups**<br/>Which groups of GoHighLevel tools this node publishes to the agent. This node implements 101 tools across 18 groups, far more than an LLM can choose between reliably, so only the listed groups are exposed. <b>Leave this empty for the recommended set</b>: the 71 tools marked default below, which is everything an agent needs to run lead nurture and appointment booking end-to-end. Use <b>all</b> to publish all 101. Naming groups replaces the default set rather than adding to it, and a value that names only unknown groups stops the pipeline at startup rather than widening back to the defaults. <b>message_sending</b> (send a message, cancel a scheduled send) is a deliberate opt-in: sends from an unattended pipeline cannot be recalled. | `[]` |
 

@@ -28,7 +28,8 @@ The engine is the one parser of a type (the types the registered nodes declare, 
 it. The connection screens list it (the Agent Connections landing, Add Connection's service list, every
 connection form), and the connection commands check a connection's fields against it.
 
-A resolved type is its connection's form: its label, description, fields and ``oneOf`` groups.
+A resolved type is its connection's form: its label, description and fields, the fields of each credential mode
+under its ``credentialMode`` selector.
 """
 
 import copy
@@ -61,9 +62,24 @@ def type_fields(resolved: Mapping[str, Any]) -> List[Dict[str, Any]]:
     return [copy.deepcopy(dict(prop)) for prop in resolved.get('properties') or [] if isinstance(prop, Mapping)]
 
 
+def leaf_fields(resolved: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    """
+    Every field of a type that holds a value: its top-level fields and each credential mode's own.
+
+    Args:
+        resolved: The resolved type.
+
+    Returns:
+        The field definitions, in the form's order (``credential_types.form_fields``), each with its ``path``.
+    """
+    from ai.credentials.credential_types import form_fields
+
+    return [prop for prop, _mode in form_fields(resolved)]
+
+
 def field_paths(resolved: Mapping[str, Any]) -> Tuple[Dict[str, bool], Dict[str, bool]]:
     """
-    A type's plain and secret fields by path, each with whether it is required.
+    A type's plain and secret fields by path, each with whether it is required (a credential mode's field: in that mode).
 
     Args:
         resolved: The resolved type.
@@ -73,7 +89,7 @@ def field_paths(resolved: Mapping[str, Any]) -> Tuple[Dict[str, bool], Dict[str,
     """
     plain: Dict[str, bool] = {}
     sealed: Dict[str, bool] = {}
-    for prop in type_fields(resolved):
+    for prop in leaf_fields(resolved):
         path = prop.get('path')
         if isinstance(path, str) and path:
             (sealed if prop.get('secret') is True else plain)[path] = prop.get('required') is True
@@ -82,6 +98,8 @@ def field_paths(resolved: Mapping[str, Any]) -> Tuple[Dict[str, bool], Dict[str,
 
 #: The marker a type's field carries when it holds the connection's own CA (``caCertificate``, ``sslrootcert``)
 CA_ROLE = 'ca'
+#: The format marker a type's field carries when it holds a service URL or URI
+URL_FORMAT = 'url'
 
 
 def ca_field_paths(resolved: Mapping[str, Any]) -> List[str]:
@@ -98,9 +116,29 @@ def ca_field_paths(resolved: Mapping[str, Any]) -> List[str]:
     """
     return [
         prop['path']
-        for prop in type_fields(resolved)
+        for prop in leaf_fields(resolved)
         if prop.get('role') == CA_ROLE and prop.get('secret') is not True and isinstance(prop.get('path'), str)
     ]
+
+
+def url_field_paths(resolved: Mapping[str, Any]) -> Tuple[List[str], List[str]]:
+    """
+    A type's URL fields by path: the plain and secret fields its form marks ``"format": "url"``, a credential
+    mode's own among them (``<mode>.<name>``).
+
+    Args:
+        resolved: The resolved type.
+
+    Returns:
+        ``(plain, secret)`` lists of paths, each in the form's order.
+    """
+    plain: List[str] = []
+    sealed: List[str] = []
+    for prop in leaf_fields(resolved):
+        path = prop.get('path')
+        if prop.get('format') == URL_FORMAT and isinstance(path, str) and path:
+            (sealed if prop.get('secret') is True else plain).append(path)
+    return plain, sealed
 
 
 def listing_entry(name: str, resolved: Mapping[str, Any]) -> Dict[str, Any]:

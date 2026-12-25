@@ -56,13 +56,13 @@
 				[false, "No"]
 			]
 		},
-		"tool_guild.owner": {
+		"tool_guild_connection.owner": {
 			"type": "string",
 			"title": "Workspace owner",
 			"description": "The owner name that the workspace lives under, as it appears in the Guild app URL (app.guild.ai/<owner>/<workspace>). Sessions are started at /api/workspaces/<owner>/<workspace>.",
 			"required": true
 		},
-		"tool_guild.workspace": {
+		"tool_guild_connection.workspace": {
 			"type": "string",
 			"title": "Workspace",
 			"description": "The Guild workspace holding the agent to run, as it appears in the app URL.",
@@ -105,11 +105,11 @@
 			"description": "Cap on Guild sessions this node may start in one pipeline run. Guild bills per automation (the free tier allows 100/month), so this bounds a runaway agent loop."
 		}
 	},
-	"properties": ["type", "tool_guild.owner", "tool_guild.workspace", "tool_guild.agent", "tool_guild.resultMode", "tool_guild.timeout", "tool_guild.maxSessions"],
+	"properties": ["type", "tool_guild.agent", "tool_guild.resultMode", "tool_guild.timeout", "tool_guild.maxSessions"],
 	"test": {
 		"requires": ["ROCKETRIDE_GUILD_KEY_ID", "ROCKETRIDE_GUILD_KEY_SECRET", "ROCKETRIDE_GUILD_OWNER", "ROCKETRIDE_GUILD_WORKSPACE", "ROCKETRIDE_GUILD_AGENT"],
 		"profiles": ["default"],
-		"connection": { "secretFields": { "keyId": "${ROCKETRIDE_GUILD_KEY_ID}", "keySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}" } },
+		"connection": { "fields": { "owner": "${ROCKETRIDE_GUILD_OWNER}", "workspace": "${ROCKETRIDE_GUILD_WORKSPACE}" }, "secretFields": { "keyId": "${ROCKETRIDE_GUILD_KEY_ID}", "keySecret": "${ROCKETRIDE_GUILD_KEY_SECRET}" } },
 		"cases": [
 			{
 				"name": "Run agent smoke test (needs a live Guild workspace + trigger API key)",
@@ -123,7 +123,7 @@
 	"credentials": {
 		"type": "guild",
 		"label": "Guild",
-		"description": "The Guild API (Guild Cloud, or an enterprise or self-hosted Guild at the connection's custom endpoint), with a trigger API key: its id and secret, sent as HTTP Basic, and whether the endpoint's TLS certificate is checked. The node sends the key only to that endpoint.",
-		"properties": ["tool_guild_connection.keyId", "tool_guild_connection.keySecret", "tool_guild_connection.endpoint", "tool_guild_connection.caCertificate", "tool_guild_connection.verifyTls"]
+		"description": "The Guild API (Guild Cloud, or an enterprise or self-hosted Guild at the connection's custom endpoint), with the workspace it runs agents in (its owner and name) and a trigger API key: its id and secret, sent as HTTP Basic, and whether the endpoint's TLS certificate is checked. The node sends the key only to that endpoint.",
+		"properties": ["tool_guild_connection.owner", "tool_guild_connection.workspace", "tool_guild_connection.keyId", "tool_guild_connection.keySecret", "tool_guild_connection.endpoint", "tool_guild_connection.caCertificate", "tool_guild_connection.verifyTls"]
 	}
 }

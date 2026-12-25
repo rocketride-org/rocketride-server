@@ -95,6 +95,9 @@ const {
 	embeddedPythonProblems,
 	embeddedPythonBuildProblems,
 	takenOverSystemSymbols,
+	executableStackProblem,
+	distinctElfFiles,
+	missingEngineFiles,
 } = require('./runtime-libs');
 
 // Paths
@@ -231,11 +234,11 @@ async function engineSignature(task) {
 		parts.push(`server/${file}=${crypto.createHash('sha256').update(text).digest('hex')}`);
 	}
 	parts.push(`java=${await cachedContentHash(JAVA_DIR, 'engine.inputs.java', { task, exclude: ['target'] })}`);
-	// The JRE in the bundle is downloaded by the Java version the root package.json
-	// names (packages/java reads it there, 17 when it names none): another version
-	// is another bundle
+	// The JRE in the bundle is the Temurin release the root package.json pins
+	// (packages/java reads it there, and refuses a package.json that pins none):
+	// another release is another bundle
 	const rootPackage = (await readJson(path.join(PROJECT_ROOT, 'package.json'))) ?? {};
-	parts.push(`jdk=${rootPackage.java?.jdkVersion || '17'}`);
+	parts.push(`jdk=${rootPackage.java?.jdkVersion ?? ''}`);
 	parts.push(`vcpkg=${await vcpkg.getVcpkgVersion()}`);
 
 	// Read when called: the nodes module reads this one's exports as it loads
@@ -311,7 +314,7 @@ async function engineDigest() {
 	dirs.server = SERVER_DIR;
 	parts.push(`java=${await tree('java', JAVA_DIR, ['target'])}`);
 	const rootPackage = (await readJson(path.join(PROJECT_ROOT, 'package.json'))) ?? {};
-	const inputs = { jdk: String(rootPackage.java?.jdkVersion || '17'), vcpkg: String(await vcpkg.getVcpkgVersion()) };
+	const inputs = { jdk: String(rootPackage.java?.jdkVersion ?? ''), vcpkg: String(await vcpkg.getVcpkgVersion()) };
 	parts.push(`jdk=${inputs.jdk}`);
 	parts.push(`vcpkg=${inputs.vcpkg}`);
 
@@ -1436,6 +1439,88 @@ function makeCheckEmbeddedPythonAction() {
 	};
 }
 
+// What the stack check reads: the engine, crashpad's handler, the engine's
+// libraries and the staged C++ runtime, each C++ node's library, in its seed
+// and where a run puts it beside the engine, the JRE's libraries (libjvm.so
+// loads with libengine.so) and the embedded Python's extension modules
+const EXEC_STACK_FILES = [
+	'engine',
+	'crashpad_handler',
+	'lib*.so',
+	'lib*.so.*',
+	'lib/lib*.so*',
+	'seed/nodes/*/*.so',
+	'nodes/*/*.so',
+	'java/jre/lib/*.so',
+	'java/jre/lib/server/*.so',
+	'lib/python3.*/lib-dynload/*.so',
+];
+
+// No staged engine, C++ library, JRE library or Python extension module asks
+// for an executable stack (see executableStackProblem): the Linux links pass
+// -z noexecstack
+async function checkExecutableStack() {
+	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
+
+	// Found before readelf: a check that read no engine checked nothing, so it
+	// fails, downloaded or not, as the embedded Python check does
+	const found = [];
+	for (const pattern of EXEC_STACK_FILES) {
+		found.push(...(await glob(pattern, { cwd: DIST_DIR, absolute: true, nodir: true })));
+	}
+	const files = distinctElfFiles(found);
+	const missing = missingEngineFiles(files, DIST_DIR);
+	if (missing.length) {
+		throw new Error(
+			`No ${missing.join(' and no ')} among the ${files.length} ELF file(s) the stack check found in ` +
+				`${DIST_DIR} (${EXEC_STACK_FILES.join(', ')}): the engine is not staged there`
+		);
+	}
+
+	const { tool: readelf, tried } = await findBinutil('readelf');
+	if (!readelf) {
+		const reason = `No readelf runs here (tried ${tried.join(', ')}): the stack flags cannot be checked`;
+		// As for the C++ runtime: a downloaded engine was checked where it was built
+		if (await getState('server.downloadHash')) {
+			const note = `Skipped on a downloaded engine: ${reason} (install binutils to check it)`;
+			return { checked: false, reason: note };
+		}
+		throw new Error(reason);
+	}
+
+	const { execFile } = require('child_process');
+	const { promisify } = require('util');
+	const problems = [];
+	for (const file of files) {
+		const { stdout } = await promisify(execFile)(readelf, ['-l', '-W', file], { maxBuffer: 16 * 1024 * 1024 });
+		const problem = executableStackProblem(stdout);
+		if (problem) problems.push(`${path.relative(DIST_DIR, file)}: ${problem}`);
+	}
+	if (problems.length) {
+		throw new Error(
+			`${problems.length} staged file(s) ask for an executable stack:\n  ${problems.join('\n  ')}\n` +
+				'Every thread stack of a process that loads one is then executable, so code that a stack overflow ' +
+				'writes there can run. Fix the link of what built the file, with -Wl,-z,noexecstack: for the ' +
+				'engine and the C++ nodes, packages/server/cmake/flags/x64-linux-clang-rocketride.cmake; for a ' +
+				'vcpkg port (crashpad_handler, lib-dynload), VCPKG_LINKER_FLAGS in ' +
+				'packages/server/cmake/triplets/x64-linux-clang-rocketride.cmake; the JRE and the libc++ copied ' +
+				"from the compiler's lib dir come prebuilt: take a fixed build from their supplier"
+		);
+	}
+	return { checked: true, files: files.length };
+}
+
+function makeCheckExecutableStackAction() {
+	return {
+		run: async (ctx, task) => {
+			const result = await checkExecutableStack();
+			task.output = result.checked
+				? `None of ${result.files} ELF files asks for an executable stack`
+				: result.reason;
+		},
+	};
+}
+
 function makeSetupSambaAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
@@ -2061,6 +2146,10 @@ function makeBuildAction() {
 			// thread state directly, and is built with ThinLTO. A lost setting
 			// only makes it slower, so nothing else would fail
 			'server:check-embedded-python',
+			// Linux: no staged engine, C++ library, JRE library or Python extension
+			// module asks for an executable stack, which GNU ld gives without a
+			// word when an input lacks .note.GNU-stack
+			'server:check-exec-stack',
 			// After sync, the engine's own requirement files are in the dist, so depends()
 			// has the engine's constraint set — install the test/runtime deps through it.
 			'server:setup-test-deps',
@@ -2566,6 +2655,7 @@ const serverModule = {
 		{ name: 'server:setup-rocketlib', action: makeSetupRocketlibAction },
 		{ name: 'server:check-runtime-libs', action: makeCheckRuntimeLibsAction },
 		{ name: 'server:check-embedded-python', action: makeCheckEmbeddedPythonAction },
+		{ name: 'server:check-exec-stack', action: makeCheckExecutableStackAction },
 		{ name: 'server:compile-tests', action: makeCompileTestsAction },
 		{ name: 'server:setup-pip', action: makeInstallPipAction },
 		{ name: 'server:setup-test-deps', action: makeSetupTestDepsAction },

@@ -6,7 +6,7 @@ Production-ready Helm chart for deploying the RocketRide data processing engine 
 
 - Kubernetes 1.25+
 - Helm 3.10+
-- An external PostgreSQL instance (or deploy one separately, see `examples/`)
+- Any databases or vector stores your pipelines use, provisioned externally and configured in Settings > Agent Connections (or per-node pipeline settings)
 
 ## Quick Start
 
@@ -75,9 +75,9 @@ Key parameters:
 
 ## Managing Secrets
 
-These are the engine's own settings (its store, database and signing keys). A model provider's API key is not one of
-them: it belongs in a connection (Agent Connections). A bare provider variable such as `OPENAI_API_KEY` set here never
-reaches a pipeline.
+These are the engine's own settings (its API key, store and signing keys). Database, vector store, and model provider
+credentials are not among them: they belong in Settings > Agent Connections (or the node's own pipeline settings).
+Variables such as `OPENAI_API_KEY`, `POSTGRES_*`, or `CHROMA_*` set here never reach a pipeline.
 
 **Development**: set `engine.secrets` in your values file:
 
@@ -86,7 +86,6 @@ engine:
   secrets:
     RR_APIKEY: 'a-long-random-value'
     RR_STORE_SECRET_KEY: '{"access_key_id": "...", "secret_access_key": "..."}'
-    POSTGRES_PASSWORD: 'my-password'
 ```
 
 `RR_APIKEY` is required: the engine listens on all interfaces in the pod and refuses to start without it. Clients send the same value as `ROCKETRIDE_APIKEY`. With `engine.existingSecret`, put `RR_APIKEY` in that Secret.
@@ -105,17 +104,15 @@ The chart will mount the named Secret as environment variables and will not crea
 
 Pre-built value overlays are in [`../examples/`](../examples/):
 
-| File                     | Purpose                                               |
-| ------------------------ | ----------------------------------------------------- |
-| `external-postgres.yaml` | Connect to an external PostgreSQL / pgvector instance |
-| `external-chroma.yaml`   | Connect to an external ChromaDB instance              |
-| `gpu-values.yaml`        | Enable GPU resource requests (NVIDIA)                 |
-| `keda-gpu-scaling.yaml`  | KEDA-based autoscaling for GPU inference workloads    |
+| File                    | Purpose                                             |
+| ----------------------- | --------------------------------------------------- |
+| `gpu-values.yaml`       | Enable GPU resource requests (NVIDIA)               |
+| `keda-gpu-scaling.yaml` | KEDA-based autoscaling for GPU inference workloads  |
 
 Apply an example overlay:
 
 ```bash
-helm install rocketride deploy/helm/rocketride/ -f deploy/helm/examples/external-postgres.yaml
+helm install rocketride deploy/helm/rocketride/ -f deploy/helm/examples/gpu-values.yaml
 ```
 
 ## HA Tuning

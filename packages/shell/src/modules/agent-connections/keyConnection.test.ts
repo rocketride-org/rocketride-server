@@ -22,7 +22,8 @@
 
 /**
  * node:test suite for a connection that is nothing but its key: which types
- * take a key alone (`keyFieldOf`), and what adding one sends
+ * take a key alone (`keyFieldOf`), a type with credential modes among them
+ * from a node that takes one mode, and what adding one sends
  * (`addKeyConnectionTo`). Run via `./builder shell:test-run`.
  */
 
@@ -32,6 +33,7 @@ import type { ServiceProperty } from 'rocketride';
 
 import type { AgentConnectionsApi, IConnectionRecord, IConnectionType, ICreateConnectionInput } from './api';
 import { addKeyConnectionTo, keyFieldOf } from './keyConnection';
+import { GOOGLE_MODES } from './sampleWorkspace';
 import { createAgentConnectionsStore } from './store';
 
 // =============================================================================
@@ -138,4 +140,33 @@ test('a key that is empty, or a type that needs more than a key, adds nothing an
 	await assert.rejects(addKeyConnectionTo(store, ANTHROPIC, '   '), /Paste your Anthropic key/);
 	await assert.rejects(addKeyConnectionTo(store, COMPATIBLE, 'sk-secret-value'), (error: Error) => /OpenAI-compatible server connection needs more than a key/.test(error.message) && !error.message.includes('sk-secret-value'));
 	assert.equal(created.length, 0);
+});
+
+// =============================================================================
+// A TYPE WITH CREDENTIAL MODES
+// =============================================================================
+
+test("a type with credential modes takes a key alone only from a node that takes one mode, and then that mode's secret is the key", () => {
+	// Gemini takes Google's API key mode alone: its key, at the mode's path
+	assert.equal(keyFieldOf(GOOGLE_MODES, ['apiKey']), 'apiKey.apikey');
+	// Every mode, several, a mode whose key is not one secret (a sign-in), or one the type does not have: the connection screen
+	assert.equal(keyFieldOf(GOOGLE_MODES), null);
+	assert.equal(keyFieldOf(GOOGLE_MODES, ['apiKey', 'user']), null);
+	assert.equal(keyFieldOf(GOOGLE_MODES, ['user']), null);
+	assert.equal(keyFieldOf(GOOGLE_MODES, ['retired']), null);
+	// A service account's key is one secret with an optional project: a key alone too
+	assert.equal(keyFieldOf(GOOGLE_MODES, ['serviceAccount']), 'serviceAccount.serviceKey');
+	// A type without modes ignores the list
+	assert.equal(keyFieldOf(ANTHROPIC, ['apiKey']), 'llm_anthropic.apikey');
+});
+
+test('adding a key in a credential mode states the mode and stores the key under its path, no other mode sent', async () => {
+	const { api, created } = recordingApi();
+	const store = createAgentConnectionsStore({ getApi: () => api });
+	await addKeyConnectionTo(store, GOOGLE_MODES, ' the-pasted-key ', ['apiKey']);
+	// Under the standard name and the mode's title, never the bare standard name a sign-in of the type holds
+	assert.deepEqual(created, [{ type: 'google', level: { kind: 'user' }, name: 'Google API key', fields: { credentialMode: 'apiKey' }, secretFields: { 'apiKey.apikey': 'the-pasted-key' } }]);
+	// No single mode named: more than a key, said without the key
+	await assert.rejects(addKeyConnectionTo(store, GOOGLE_MODES, 'AIza-secret-value'), (error: Error) => /Google connection needs more than a key/.test(error.message) && !error.message.includes('AIza-secret-value'));
+	assert.equal(created.length, 1);
 });

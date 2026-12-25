@@ -49,8 +49,10 @@ version control.
 
 The model key is not in the environment or the pipeline: it is a field of a
 **connection**, stored encrypted in the keyring and managed in Settings > Agent
-Connections. The model node names the connection in the pipeline file; you add a
-connection by that name below.
+Connections (open Settings from the sidebar footer in the RocketRide web app — a
+local engine serves it at its own address, such as `http://localhost:5565/` — or
+in the RocketRide VS Code extension). The model node names the connection in the
+pipeline file; you add a connection by that name below.
 
 ## The pipeline
 
@@ -230,5 +232,5 @@ and [Advanced Agents](/guides/advanced-agents) for more patterns.
 - [Agent Templates](/examples/agent-templates): runnable agent pipelines to start from, such as support triage with a manager and specialists, and a write-and-review loop.
 - [Python SDK: Chat](/clients/python/chat): instructions, examples and JSON answers.
 - [Python SDK: Sending Data](/clients/python/data): `send()` for text and files.
-- [Webhook Pipeline](/examples/webhook-pipeline): call the same pipeline over HTTP with `curl`.
+- [Webhook Pipeline](/examples/webhook-pipeline): call the same pipeline over HTTP with `curl`, or [publish it](/examples/webhook-pipeline#publish-and-share-it) with `rocketride deploy add` and `rocketride deploy publish`.
 - [Use RocketRide from a coding agent](/quickstart/coding-agents): the hosted MCP server and a local engine.

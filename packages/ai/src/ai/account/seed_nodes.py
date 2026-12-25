@@ -874,8 +874,8 @@ async def seed_nodes_from_manifest(account: Any, org_id: str, actor: Dict[str, A
     """
     try:
         entries = load_manifest_entries()
-    except FileNotFoundError as exc:
-        debug(f'[seed_nodes] skipping: {exc}')
+    except (OSError, ValueError) as exc:
+        warning(f'[seed_nodes] failed to load seed/nodes.json: {exc}')
         return {'total': 0, 'seeded': 0, 'skipped': 0, 'failed': 0, 'error': str(exc)}
 
     from ai.common.node_summary import NotOffered

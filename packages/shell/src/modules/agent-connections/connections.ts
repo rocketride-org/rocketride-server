@@ -30,9 +30,10 @@
 // name finds, for the person, the connection the server marks `used` for that
 // type and name. What stops it serving the node and the client can tell
 // without a run: no name, a name that finds nothing, a connection disabled or
-// signed out, or a value it does not allow for a setting it narrows (the one
-// comparison, `allows`, as the server's start makes it). The server's answer
-// still has the last word.
+// signed out, a connection in a credential mode the node does not take (its
+// block's `credentialModes`), or a value it does not allow for a setting it
+// narrows (the one comparison, `allows`, as the server's start makes it). The
+// server's answer still has the last word.
 // =============================================================================
 
 import type { ServiceCredentials, ServiceProperty } from 'rocketride';
@@ -41,6 +42,7 @@ import type { IAllowedValues, IConfigTree } from '../../components/node-config/m
 import { allows, allowsSome } from '../../components/node-config/scopes';
 
 import type { IConnection, IConnectionProblem, IConnectionType } from './api';
+import { CREDENTIAL_MODE, connectionNameFor } from './connectionForm';
 
 // =============================================================================
 // TYPES
@@ -112,14 +114,31 @@ export function connectionLabel(connection: Pick<IConnection, 'name' | 'level' |
 }
 
 /**
- * The connections a name finds for the person, one per name, of a type, by name.
+ * Whether a connection is in one of the credential modes a node takes: its
+ * plain field `credentialMode` is one of them. A node that lists none takes
+ * every mode, and every connection of a type without modes.
+ *
+ * @param connection - The connection.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent or empty: every one.
+ * @returns True when the node takes it.
+ */
+export function inCredentialModes(connection: Pick<IConnection, 'fields'>, credentialModes?: readonly string[]): boolean {
+	if (!credentialModes || credentialModes.length === 0) return true;
+	const mode = connection.fields[CREDENTIAL_MODE];
+	return typeof mode === 'string' && credentialModes.includes(mode);
+}
+
+/**
+ * The connections a name finds for the person, one per name, of a type, by
+ * name; for a node that takes only some credential modes, those in them.
  *
  * @param connections - The connections the person can see.
  * @param type - The type.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The ones the person uses, by name.
  */
-export function availableOfType(connections: readonly IConnection[], type: string): IConnection[] {
-	return connections.filter((connection) => connection.used && connection.type === type).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+export function availableOfType(connections: readonly IConnection[], type: string, credentialModes?: readonly string[]): IConnection[] {
+	return connections.filter((connection) => connection.used && connection.type === type && inCredentialModes(connection, credentialModes)).sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 }
 
 /**
@@ -207,16 +226,36 @@ export function connectionNameOf(config: IConfigTree): string | undefined {
 /**
  * The connection a name finds for the person, among the ones they can see:
  * the one of that type and name the server marks `used` (names ignore case).
+ * Given the credential modes a node takes, only one in them: the server's
+ * lookup finds the name all the same and refuses the run on its mode
+ * ({@link modeProblem}), never going on to another level, so a caller that
+ * says why a node cannot run looks the name up without them.
  *
  * @param connections - The connections the person can see.
  * @param type - The credential type.
  * @param name - The name, or undefined.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The connection, or undefined when the name finds none.
  */
-export function findConnection(connections: IConnection[], type: string, name: string | undefined): IConnection | undefined {
+export function findConnection(connections: IConnection[], type: string, name: string | undefined, credentialModes?: readonly string[]): IConnection | undefined {
 	if (name === undefined || name.trim().length === 0) return undefined;
 	const key = nameKey(name);
-	return connections.find((connection) => connection.used && connection.type === type && nameKey(connection.name) === key);
+	return connections.find((connection) => connection.used && connection.type === type && nameKey(connection.name) === key && inCredentialModes(connection, credentialModes));
+}
+
+/**
+ * What stops a found connection from serving a node that takes only some
+ * credential modes: it is in none of them. In the server's code and words
+ * (`connection_mismatch`, `<name> (<whose>) is not in a credential mode this
+ * node takes (<modes>)`).
+ *
+ * @param found - The connection the node's name finds.
+ * @param credentialModes - The modes the node takes; absent or empty: every one.
+ * @returns The problem, or null when the node takes the connection's mode.
+ */
+export function modeProblem(found: IConnection, credentialModes?: readonly string[]): IConnectionProblem | null {
+	if (inCredentialModes(found, credentialModes)) return null;
+	return { reason: 'connection_mismatch', text: `${found.name} (${WHOSE[found.level.kind]}) is not in a credential mode this node takes (${(credentialModes ?? []).join(' or ')}).`, connection: found };
 }
 
 /**
@@ -332,8 +371,9 @@ export function allowedValuesOf(service: ServiceWithCredentials, connection: ICo
 /**
  * What stops a node's connection from serving it, as far as the client can
  * tell without a run: no name, a name that finds nothing, a connection
- * disabled or signed out, or a value it does not allow for a setting it
- * narrows. Null when the node takes none or nothing is wrong. The server's
+ * disabled or signed out, one in a credential mode the node does not take,
+ * or a value it does not allow for a setting it narrows. Null when the node
+ * takes none or nothing is wrong. The server's
  * answer still has the last word.
  *
  * @param service - The node's service, or undefined when not known.
@@ -355,6 +395,8 @@ export function connectionProblem(service: ServiceWithCredentials, config: IConf
 	// Step 3: one that is found but cannot be used refuses the run; it never falls through to the next level
 	const status = statusProblem(found);
 	if (status) return status;
+	const mode = modeProblem(found, block.credentialModes);
+	if (mode) return mode;
 
 	// Step 4: a value the connection does not allow for a setting it narrows
 	const lacks = notAllowed(service, config, found);
@@ -382,18 +424,23 @@ export function statusProblem(found: IConnection): IConnectionProblem | null {
 /**
  * The name to write into a newly dropped node: the type's standard name when
  * a connection of it is available to the person, else the name of the only
- * connection of the type available to them, else undefined.
+ * connection of the type available to them, else undefined. For a node that
+ * takes only some credential modes, only a connection in one of them counts,
+ * and for a node of one mode the standard name is the one
+ * `connectionNameFor` gives (`Google API key`).
  *
  * @param type - The node's credential type, or undefined when not known.
  * @param connections - The connections the person can see.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The name, or undefined.
  */
-export function initialConnection(type: IConnectionType | undefined, connections: IConnection[]): string | undefined {
+export function initialConnection(type: IConnectionType | undefined, connections: IConnection[], credentialModes?: readonly string[]): string | undefined {
 	if (!type) return undefined;
-	// Step 1: the standard name, when it finds a connection
-	if (type.standardName && findConnection(connections, type.type, type.standardName)) return type.standardName;
-	// Step 2: the only name of the type the person's lookup finds
+	// Step 1: the standard name (with the mode's title, for a node of one mode), when it finds a connection the node takes
+	const standard = connectionNameFor(type, credentialModes);
+	if (standard && findConnection(connections, type.type, standard, credentialModes)) return standard;
+	// Step 2: the only name of the type the person's lookup finds in a mode the node takes
 	const names = new Map<string, string>();
-	for (const connection of connections) if (connection.used && connection.type === type.type) names.set(nameKey(connection.name), connection.name);
+	for (const connection of availableOfType(connections, type.type, credentialModes)) names.set(nameKey(connection.name), connection.name);
 	return names.size === 1 ? [...names.values()][0] : undefined;
 }
