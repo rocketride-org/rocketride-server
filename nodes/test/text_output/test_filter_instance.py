@@ -12,7 +12,8 @@ build exactly that, with the configuration as a plain mapping put where
 ``IGlobalBase.config`` caches its resolved view and the connection served by
 rocketlib's ``StandInServer``, and check:
 
-* an object runs open -> writeText -> close onto ``//server/storePath/<relative>.txt``,
+* an object runs open -> writeText -> close onto ``//server/storePath/<relative>.txt``, the
+  server and the store path both the connection's,
   signed in as the connection's user on the global's own session cache;
 * the relative path is derived from the object's own path (``relative_target_path``);
 * an object that carries no instance tags (a webhook's) is written without a
@@ -127,13 +128,13 @@ def smb_calls(monkeypatch):
 
 def node_config(**overrides):
     """The node's resolved configuration, what ``self.config`` serves: a plain mapping read with ``.get``."""
-    config = {'storePath': STORE_PATH, 'anonymize': False}
+    config = {'anonymize': False}
     config.update(overrides)
     return config
 
 
 #: The node's SMB share connection, as the server serves its fields
-CONNECTION = {'server': SERVER, 'username': USER[0], 'password': USER[1]}
+CONNECTION = {'server': SERVER, 'storePath': STORE_PATH, 'username': USER[0], 'password': USER[1]}
 
 
 def make_global(**overrides):

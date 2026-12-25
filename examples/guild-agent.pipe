@@ -29,8 +29,6 @@
       "config": {
         "connection": "Guild",
         "type": "rocketride.tool_guild",
-        "owner": "your-guild-owner",
-        "workspace": "your-workspace",
         "agent": "your-agent",
         "resultMode": "wait",
         "timeout": 300

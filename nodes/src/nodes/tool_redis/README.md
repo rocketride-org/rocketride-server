@@ -79,8 +79,8 @@ Grant PING for startup; SELECT (`+select`) when Database is not 0, since redis-p
 Open `example.pipe` for direct SDK calls or `agent-example.pipe` for a read-only
 chat example from the node directory in VS Code. Both examples' Redis node
 names a connection called Redis, and the chat example's Gemini node a
-connection called Google Gemini: add them in Settings > Agent Connections
-before running them.
+connection called Google API key (a Google connection in its API key mode):
+add them in Settings > Agent Connections before running them.
 
 Keep writes disabled for unverified agents. An agent can choose to call a tool
 more than once even with client retries disabled, and each successful

@@ -29,7 +29,8 @@
 //    usable only while that pipeline runs.
 //  - 'direct': names the database kind (the node's provider), the keyring
 //    connection the node logs in with by its TYPE and NAME, whose that
-//    connection was when the record was saved, and the database on it; the
+//    connection was when the record was saved, and the database on it (none
+//    when the connection names the database, as ClickHouse's does); the
 //    resolver starts a temporary tool pipeline on demand whose node names
 //    that connection (see resolver.ts).
 //
@@ -126,8 +127,12 @@ export interface DirectDatabase extends SavedDatabaseBase {
 	provider: string;
 	/** The keyring connection the node logs in with, by type and name. */
 	connection: NamedConnection;
-	/** The database on that connection the node opens. */
-	database: string;
+	/**
+	 * The database on that connection the node opens, written into the node's
+	 * own setting for it. Absent for a node with no such setting, which opens
+	 * the database its connection names (ClickHouse).
+	 */
+	database?: string;
 }
 
 /** One saved database. */
@@ -273,8 +278,8 @@ function savedRecordOf(stored: unknown): SavedDatabase | null {
 		};
 	}
 
-	// Step 3: a direct record names its database kind, its keyring connection and the database
-	if (stored.mode !== 'direct' || !isText(stored.provider) || !isText(stored.database)) return null;
+	// Step 3: a direct record names its database kind, its keyring connection and the database, unless the connection names it
+	if (stored.mode !== 'direct' || !isText(stored.provider) || (stored.database !== undefined && !isText(stored.database))) return null;
 	const named = stored.connection;
 	if (!isObject(named) || !isText(named.type) || !isText(named.name) || !LEVELS.includes(named.level as ConnectionLevel)) return null;
 	return {
@@ -283,7 +288,7 @@ function savedRecordOf(stored: unknown): SavedDatabase | null {
 		mode: 'direct',
 		provider: stored.provider,
 		connection: { type: named.type, name: named.name, level: named.level as ConnectionLevel },
-		database: stored.database,
+		...(isText(stored.database) ? { database: stored.database } : {}),
 	};
 }
 

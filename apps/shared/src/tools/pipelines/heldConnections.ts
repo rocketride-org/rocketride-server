@@ -8,11 +8,15 @@
  * choice shows: the template dialog lists them first, marked, and picks the
  * only one by itself; the Add Node list marks them.
  *
- * A type is held when the person can see a connection of it that their runs
- * get (the one their lookup finds) and that is active. Pure apart from the
- * shell's types, so the rules are tested under node:test.
+ * A connection is held when the person can see it, their runs get it (the
+ * one their lookup finds) and it is active. A provider holds one of its type,
+ * and, when its node takes only some credential modes of a type with modes,
+ * in one of those (a Google sign-in is not Gemini's: Gemini takes Google's
+ * API key mode alone). Pure apart from the shell, so the rules are tested
+ * under node:test.
  */
 
+import { inCredentialModes } from 'shell';
 import type { IConnection } from 'shell';
 
 import { credentialsOf } from './connectionCheck';
@@ -21,25 +25,26 @@ import { credentialsOf } from './connectionCheck';
 export const HELD_MARK = 'you have a key';
 
 /**
- * The connection types the person holds a usable connection of.
+ * The usable connections the person holds.
  *
  * @param connections - The connections the person can see, or null before they are known.
- * @returns The types; none before the connections are known.
+ * @returns The connections; none before the connections are known.
  */
-export function heldConnectionTypes(connections: readonly IConnection[] | null): ReadonlySet<string> {
-	return new Set((connections ?? []).filter((connection) => connection.used && connection.status === 'active').map((connection) => connection.type));
+export function heldConnections(connections: readonly IConnection[] | null): readonly IConnection[] {
+	return (connections ?? []).filter((connection) => connection.used && connection.status === 'active');
 }
 
 /**
- * Whether a service takes a connection of a held type.
+ * Whether a service takes a held connection: one of its type, in a credential mode its node takes.
  *
  * @param service - The service definition or catalog summary.
- * @param held - The held types ({@link heldConnectionTypes}).
+ * @param held - The held connections ({@link heldConnections}).
  * @returns True when the person holds a connection it can use.
  */
-export function holdsConnection(service: unknown, held: ReadonlySet<string>): boolean {
-	const type = credentialsOf(service)?.credentials?.type;
-	return type !== undefined && held.has(type);
+export function holdsConnection(service: unknown, held: readonly IConnection[]): boolean {
+	const credentials = credentialsOf(service)?.credentials;
+	const type = credentials?.type;
+	return type !== undefined && held.some((connection) => connection.type === type && inCredentialModes(connection, credentials?.credentialModes));
 }
 
 /**
@@ -47,10 +52,10 @@ export function holdsConnection(service: unknown, held: ReadonlySet<string>): bo
  * order it was given in.
  *
  * @param items - The providers, in the order the list draws them.
- * @param held - The held types ({@link heldConnectionTypes}).
+ * @param held - The held connections ({@link heldConnections}).
  * @returns The providers, held first, each with whether it is held.
  */
-export function heldFirst<T extends { key: string; service: unknown }>(items: readonly T[], held: ReadonlySet<string>): Array<T & { held: boolean }> {
+export function heldFirst<T extends { key: string; service: unknown }>(items: readonly T[], held: readonly IConnection[]): Array<T & { held: boolean }> {
 	const marked = items.map((item) => ({ ...item, held: holdsConnection(item.service, held) }));
 	return [...marked.filter((item) => item.held), ...marked.filter((item) => !item.held)];
 }

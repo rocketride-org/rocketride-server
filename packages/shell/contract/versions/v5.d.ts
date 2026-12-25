@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV5 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-24T20:32:30.489Z
-// Source commit: 9949dbfffed7e660223a3b00077bc0699146d47b
+// Generated:     2026-12-24T20:31:07.478Z
+// Source commit: 9fb32bb1d0a16566829aebb9d4327df259439bd3
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -256,10 +256,15 @@ export interface UpdateCredentialParams {
      */
     secretFields?: Record<string, string>;
     /**
-     * Held optional secret fields to remove, by path, at least one, none of
-     * them in `secretFields`. A required one is refused: it can only be
-     * replaced. One the credential does not hold removes nothing; `get` says
-     * which it holds.
+     * Held secret fields to remove, by path, at least one, none of them in
+     * `secretFields`. A field the connection's credential mode requires, the
+     * mode it is in after this update, is refused: it can only be replaced.
+     * A field of another mode is not required there: an update that changes
+     * the credential mode names here every secret field of the old mode the
+     * connection holds, a required one included, since a connection holds no
+     * field of another mode and a save that keeps one is refused (unless its
+     * `secretFields` replace the held ones whole, which drops them). One the
+     * credential does not hold removes nothing; `get` says which it holds.
      */
     clearSecretFields?: string[];
     /**
@@ -669,6 +674,12 @@ export interface ServiceCredentials {
      * named must hold one; with no `when`, the node always takes a connection.
      */
     when?: Record<string, Array<string | null>>;
+    /**
+     * The credential modes of the type the node takes a connection in (the
+     * branches of the type's `credentialMode` selector, e.g. `["apiKey"]`); a
+     * connection in any other mode refuses the run. Absent: every mode.
+     */
+    credentialModes?: string[];
 }
 /**
  * One setting of a node's own config that holds a secret (a property
@@ -6589,9 +6600,8 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next statement or commit fails with the code
- * `PIPE_RECLAIMED` and the transaction has ended: nothing of it is committed
- * but what no rollback undoes (above), and `rollback()` answers `ok: true`.
+ * After a reap the next call on the transaction fails with the server's
+ * error, and nothing of it is committed but what no rollback undoes (above).
  */
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
@@ -6634,10 +6644,7 @@ export interface DatabaseTransaction {
      * transaction has ended. A refusal carries the PipeException `code`
      * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
      * statement or insert batch ran in it, savepoint statements aside), so
-     * nothing of it can be in the database. The code `PIPE_RECLAIMED` says the
-     * pipe was reaped idle before the commit, which never ran (on MySQL a
-     * DDL statement in the transaction had already committed the work before
-     * it). Every other failure (any other
+     * nothing of it can be in the database. Every other failure (any other
      * refusal, the database failing the COMMIT, an answer that never came)
      * leaves the outcome unknown: some or all of it may have been committed.
      */
@@ -6648,7 +6655,7 @@ export interface DatabaseTransaction {
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
      * `ok: true` only when it certainly ended without a commit (rolled back,
-     * closed, reaped idle, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
      * once the pipe has closed when another rollback or close is still under
      * way; `ok: false` when it committed or when a commit's outcome is unknown
      * (any other commit failure, or an answer that never came or has not come
@@ -7023,48 +7030,6 @@ export declare class DatabaseApi {
         sequelizeOptions?: import("sequelize").Options;
     }): import("sequelize").Sequelize;
 }
-/**
- * Whether a path's file name is `.npmrc`, the one file a pack is refused for
- * by its content.
- *
- * Read as `isEnvFile` reads a name (any case, either reading of the name,
- * without leading whitespace or trailing dots and whitespace), and by its 8.3
- * short name (`NPMRC~1`). The name alone refuses nothing: an `.npmrc` is
- * refused only when `npmrcHoldsToken` finds a registry credential in it.
- * Mirrors the Python SDK's and the server's `is_npmrc_file`.
- *
- * @param path - A file path, relative or absolute, with `/` or `\` separators.
- * @returns True when the file name is `.npmrc`.
- */
-export declare function isNpmrcFile(path: string): boolean;
-/**
- * Whether an `.npmrc`'s content holds a registry credential, which refuses
- * the pack carrying it.
- *
- * The content is read as npm reads it (UTF-8, ini 2.0.0's `decode`): lines
- * split at `\r` and `\n`; a key is the text before a line's first `=`, the
- * value the text after it; each is trimmed of every whitespace JavaScript's
- * `trim` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
- * spaces), unquoted from a matching pair of `"` or `'` (then JSON-parsed when
- * it parses, and used as `String()` gives it: `'["_authToken"]'` is the key
- * `_authToken`), and otherwise cut at an inline `;` or `#` comment; a key
- * ending `[]` is an array key. A credential is a key whose last
- * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case),
- * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`),
- * quoted or not. A value that is exactly an environment reference after that
- * reading (`${NPM_TOKEN}`, `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret
- * and is not one; `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A
- * commented-out credential ships in the file all the same, so a comment line
- * is read without its markers, and every piece of a line between unescaped
- * comment markers is read as a line too, however many markers stand before
- * it (one pass, linear in the line's length). An `.npmrc` without one is
- * plain registry config and packs. Mirrors the Python SDK's and the server's
- * `npmrc_holds_token`.
- *
- * @param content - The file's bytes.
- * @returns True when a line sets one of the credential keys.
- */
-export declare function npmrcHoldsToken(content: Uint8Array): boolean;
 /** The result of {@link scaffoldPipe}. */
 export interface CreatedPipe {
     /** Workspace-relative POSIX path of the created folder. */
@@ -10088,51 +10053,6 @@ export declare function resolveTeamArg(input: string, _teams: DeployTeamRef[]): 
  * @returns The basename without its `.pipe` extension.
  */
 export declare function pipelineNameFromPath(filePath: string): string;
-/**
- * The app-folder-relative path the server will look for when a manifest declares an icon or
- * readme, or why it would look for none.
- *
- * Asked of the declaration as the manifest wrote it, before anything is resolved: the pack carries
- * it as written, and the server validates it again (`_safe_asset_rel`) and SKIPS an asset it
- * refuses without a word, so the app publishes without the icon its manifest promises. Resolving
- * first hid two of these: `missing/../icon.png` collapses into a file that does exist, and an
- * absolute path pointing INSIDE the folder resolves to itself.
- *
- * @param declared - The path as the manifest wrote it, with or without a leading `./`.
- * @returns The path as the server reads it, or the reason as a fragment that follows the asset name.
- */
-export declare function appAssetPath(declared: string): {
-    rel: string;
-    why?: undefined;
-} | {
-    rel?: undefined;
-    why: string;
-};
-/**
- * Why what stands at a declared asset's path is not an asset.
- *
- * @param declared - The path as the manifest wrote it.
- * @param rel - The path `appAssetPath` read from it.
- * @param kind - What is there: null for nothing, 'other' for neither a file nor a folder.
- * @returns The reason as a fragment that follows the asset name, or undefined for a file.
- */
-export declare function appAssetProblem(declared: string, rel: string, kind: "file" | "dir" | "other" | null): string | undefined;
-/**
- * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
- *
- * Normalization and validation travel together on purpose. They were split once -- preflight
- * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
- * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
- * checks then asked about the workspace root itself and passed. A preflight that approves what the
- * deploy will reject is worse than one that is merely strict.
- *
- * @param item - The entry exactly as the manifest spells it.
- * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
- */
-export declare function readIncludeEntry(item: string): {
-    entry: string;
-    problem: string | null;
-};
 interface ShellConnectionState {
     /**
      * The realm's RocketRideClient, or `null` while the realm has none yet.
@@ -17094,13 +17014,17 @@ export type ConnectionPaneRequest = (
 /**
  * Add one of a type; `name` is offered instead of the type's standard name;
  * `level` is whom it is provided for, honoured only when the person may
- * create at that level (else it is their own).
+ * create at that level (else it is their own); `credentialModes`, the modes
+ * of the type the node it is started from takes (its credentials block's),
+ * are the only ones its `credentialMode` offers, the one preselected when
+ * there is one. Absent: every mode.
  */
 {
     mode: "add";
     type: string;
     name?: string;
     level?: LevelRef;
+    credentialModes?: string[];
 }
 /** View (read-only) or edit a connection. */
  | {
@@ -17181,6 +17105,12 @@ export declare function ConnectionPane(props: IConnectionPaneProps): React$1.Rea
 export interface IConnectionFieldProps {
     /** The node's credential type. */
     type: string;
+    /**
+     * The credential modes of the type the node takes (its credentials block's
+     * `credentialModes`): the list holds only connections in them, and "Add
+     * connection…" offers only them. Absent: every mode.
+     */
+    credentialModes?: string[];
     /** The name the node gives its connection, or undefined. */
     value: string | undefined;
     /** The node names a connection: a row was picked. */
@@ -17496,13 +17426,25 @@ type ServiceWithCredentials = {
  */
 export declare function connectionLabel(connection: Pick<IConnection, "name" | "level" | "ownerName">): string;
 /**
- * The connections a name finds for the person, one per name, of a type, by name.
+ * Whether a connection is in one of the credential modes a node takes: its
+ * plain field `credentialMode` is one of them. A node that lists none takes
+ * every mode, and every connection of a type without modes.
+ *
+ * @param connection - The connection.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent or empty: every one.
+ * @returns True when the node takes it.
+ */
+export declare function inCredentialModes(connection: Pick<IConnection, "fields">, credentialModes?: readonly string[]): boolean;
+/**
+ * The connections a name finds for the person, one per name, of a type, by
+ * name; for a node that takes only some credential modes, those in them.
  *
  * @param connections - The connections the person can see.
  * @param type - The type.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The ones the person uses, by name.
  */
-export declare function availableOfType(connections: readonly IConnection[], type: string): IConnection[];
+export declare function availableOfType(connections: readonly IConnection[], type: string, credentialModes?: readonly string[]): IConnection[];
 /**
  * A connection as a line names it, by its name and its type: the name, then
  * ` · <type label>`; or, when the name is the type's label (ignoring case),
@@ -17534,13 +17476,18 @@ export declare function takesConnection(service: ServiceWithCredentials, config:
 /**
  * The connection a name finds for the person, among the ones they can see:
  * the one of that type and name the server marks `used` (names ignore case).
+ * Given the credential modes a node takes, only one in them: the server's
+ * lookup finds the name all the same and refuses the run on its mode
+ * ({@link modeProblem}), never going on to another level, so a caller that
+ * says why a node cannot run looks the name up without them.
  *
  * @param connections - The connections the person can see.
  * @param type - The credential type.
  * @param name - The name, or undefined.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The connection, or undefined when the name finds none.
  */
-export declare function findConnection(connections: IConnection[], type: string, name: string | undefined): IConnection | undefined;
+export declare function findConnection(connections: IConnection[], type: string, name: string | undefined, credentialModes?: readonly string[]): IConnection | undefined;
 /**
  * What the node form's fields may offer under a connection: the connection's
  * entry for each setting the node's credentials block says it narrows, by
@@ -17556,8 +17503,9 @@ export declare function allowedValuesOf(service: ServiceWithCredentials, connect
 /**
  * What stops a node's connection from serving it, as far as the client can
  * tell without a run: no name, a name that finds nothing, a connection
- * disabled or signed out, or a value it does not allow for a setting it
- * narrows. Null when the node takes none or nothing is wrong. The server's
+ * disabled or signed out, one in a credential mode the node does not take,
+ * or a value it does not allow for a setting it narrows. Null when the node
+ * takes none or nothing is wrong. The server's
  * answer still has the last word.
  *
  * @param service - The node's service, or undefined when not known.
@@ -17569,31 +17517,64 @@ export declare function connectionProblem(service: ServiceWithCredentials, confi
 /**
  * The name to write into a newly dropped node: the type's standard name when
  * a connection of it is available to the person, else the name of the only
- * connection of the type available to them, else undefined.
+ * connection of the type available to them, else undefined. For a node that
+ * takes only some credential modes, only a connection in one of them counts,
+ * and for a node of one mode the standard name is the one
+ * `connectionNameFor` gives (`Google API key`).
  *
  * @param type - The node's credential type, or undefined when not known.
  * @param connections - The connections the person can see.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The name, or undefined.
  */
-export declare function initialConnection(type: IConnectionType | undefined, connections: IConnection[]): string | undefined;
+export declare function initialConnection(type: IConnectionType | undefined, connections: IConnection[], credentialModes?: readonly string[]): string | undefined;
+/**
+ * The name a connection of a type is given when one is added for a node, and
+ * the name that node's own connection is looked up by: the type's standard
+ * name; for a type with credential modes and a node that takes exactly one of
+ * them, the standard name then that mode's title (`Google API key`), so a
+ * connection of the one mode never takes the name of the type's others (a
+ * Google sign-in named `Google`). The bare standard name is the name of the
+ * type's default mode: a node whose one mode is that default (Excel takes a
+ * Microsoft 365 sign-in alone) keeps it, so one sign-in serves it and the
+ * nodes that take every mode. Made a name as the server makes the
+ * standard name (`standard_name`): each character a name may not hold
+ * becomes a space, spaces around taken off, a run of spaces one. The one
+ * place this name is derived: the key-alone add and every lookup of a
+ * provider's connection both read it here.
+ *
+ * @param type - The connection type: its standard name, and its fields (its modes); fields unknown: no modes.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
+ * @returns The name, or null when the type has no standard name or the name made is not one the keyring keeps.
+ */
+export declare function connectionNameFor(type: {
+    standardName: string | null;
+    fields?: readonly ServiceProperty[] | readonly Record<string, unknown>[] | null;
+}, credentialModes?: readonly string[]): string | null;
 /**
  * The path of the one field a person fills to add a connection of the type,
  * when that field is its key: its one secret, every other field optional or
- * with a default, no choice of branch, and a standard name to add it under.
+ * with a default, no choice of branch, and a name to add it under
+ * ({@link connectionNameFor}: the type's standard name, with the mode's title).
+ * A type with credential modes takes a key alone only from a node that takes
+ * exactly one of its modes, and then that mode's fields are the ones looked
+ * at: its secret is the key, stored under its path (`apiKey.apikey`).
  *
  * @param type - The connection type.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The key field's path, or null when the type needs more than a key (or its fields are not known).
  */
-export declare function keyFieldOf(type: IConnectionType): string | null;
+export declare function keyFieldOf(type: IConnectionType, credentialModes?: readonly string[]): string | null;
 /**
  * Adds the person's own connection of a key-only type through the realm's
  * store, so every screen that lists connections shows it.
  *
  * @param type - The connection type.
  * @param key - The key, as pasted.
+ * @param credentialModes - The modes the node takes (its credentials block's `credentialModes`); absent: every one.
  * @returns The connection added.
  */
-export declare function addKeyConnection(type: IConnectionType, key: string): Promise<IConnection>;
+export declare function addKeyConnection(type: IConnectionType, key: string, credentialModes?: readonly string[]): Promise<IConnection>;
 /** How a setting's value is read: whether it is one URL path segment. */
 export interface IScopeReading {
     /**
@@ -21931,6 +21912,8 @@ export declare const shellApi: {
     readonly themeArt: typeof themeArt;
     readonly themeIcon: typeof themeIcon;
     readonly HOME_APP_ID: string;
+    readonly inCredentialModes: typeof inCredentialModes;
+    readonly connectionNameFor: typeof connectionNameFor;
     readonly BxPlusSquare: IconComponent;
     readonly BxPlusSquareSolid: IconComponent;
     readonly BxLock: IconComponent;

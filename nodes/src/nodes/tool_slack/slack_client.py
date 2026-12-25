@@ -26,8 +26,8 @@
 """
 Slack client wrapper for the RocketRide pipeline.
 
-Two auth modes, chosen by what the node's Slack connection holds; exactly one
-is in use:
+Two auth modes, chosen by the node's Slack connection's credential mode
+(``bot`` or ``webhook``); exactly one is in use:
 
 * **bot mode** — the connection's bot token unlocks every operation
   (``check_connection``, ``message_post``, ``channels_list``,

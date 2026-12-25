@@ -27,7 +27,7 @@ bedrock save-time validation.
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), then the checks that need no provider: the token
 limit is positive and the model id has the shape Bedrock names models with. The
-AWS keys are the node's AWS connection's, which only a start
+AWS keys and the Region are the node's AWS connection's, which only a start
 fetches. Nothing here calls AWS or installs anything: keys AWS refuses, a region
 it cannot be reached in or a model it does not have are reported when the
 pipeline first calls the model.
@@ -102,5 +102,5 @@ class IValidator(IValidatorBase):
             if is_arn and provider == 'openai' and ':imported-model/' in model:
                 warning(
                     'Amazon Bedrock: an imported model with OpenAI as its Model provider (an imported GPT-OSS) is '
-                    "not supported yet: choose another model that Bedrock serves in the node's Region."
+                    "not supported yet: choose another model that Bedrock serves in the AWS connection's Region."
                 )

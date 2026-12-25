@@ -225,6 +225,8 @@ export interface SecretSpan {
 	type?: string;
 	/** For a bare number under its key: the quote its replacement needs to stay a JSON string (`"`, or `\"` inside a JSON string). */
 	quote?: string;
+	/** The credential mode of that type the key is, for a type with modes (Google's `apiKey`); unset for a type without. */
+	credentialMode?: string;
 }
 
 /** A marker the file tools show in place of a secret value: `«secret:<id>»`. */
@@ -239,9 +241,11 @@ export const MARKERS = /«secret:[^»\s]{1,64}»/g;
  * token is not sure, since `Bearer` may precede an ordinary word. A URL password stops at `?`, `#`
  * and `«` (a marker). A prefix ordinary text shares (`fc-`, `pplx-70b-online`) needs a key's length.
  * A shape a model provider issues carries that provider's connection type, so a pasted key can be
- * offered as that connection; `sk-` is OpenAI's shape, though a few other providers copy it.
+ * offered as that connection; `sk-` is OpenAI's shape, though a few other providers copy it. For a
+ * type with credential modes it carries the mode the key is too: a Google `AIza` key is a Google
+ * connection in its `apiKey` mode (the Gemini nodes').
  */
-const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type?: string }> = [
+const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type?: string; credentialMode?: string }> = [
 	// An unclosed block (a read window cut it) runs to the end of the text.
 	{ kind: 'a private key', sure: true, pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g },
 	{ kind: 'Anthropic-style', sure: true, pattern: /(?<![\w-])sk-ant-[\w-]{16,}/g, type: 'anthropic' },
@@ -251,7 +255,7 @@ const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type
 	{ kind: 'GitHub-style', sure: true, pattern: /(?<![\w-])(?:gh[oprsu]_[A-Za-z0-9]{30,}|github_pat_\w{22,})/g },
 	{ kind: 'Hugging Face-style', sure: true, pattern: /(?<![\w-])hf_[A-Za-z0-9]{30,}/g },
 	{ kind: 'Slack-style', sure: true, pattern: /(?<![\w-])xox[abp]-[A-Za-z0-9-]{20,}/g },
-	{ kind: 'Google-style', sure: true, pattern: /(?<![\w-])AIza[\w-]{35,}/g, type: 'gemini' },
+	{ kind: 'Google-style', sure: true, pattern: /(?<![\w-])AIza[\w-]{35,}/g, type: 'google', credentialMode: 'apiKey' },
 	{ kind: 'xAI-style', sure: true, pattern: /(?<![\w-])xai-[A-Za-z0-9_]{80,}/g, type: 'xai' },
 	{ kind: 'Perplexity-style', sure: true, pattern: /(?<![\w-])pplx-[A-Za-z0-9]{48,}/g, type: 'perplexity' },
 	{ kind: 'Tavily-style', sure: true, pattern: /(?<![\w-])tvly-[\w-]{20,}/g },
@@ -337,9 +341,9 @@ function credentials(text: string): SecretSpan[] {
 	const touchesMarker = (start: number, end: number): boolean => markers.some((marker) => start < marker.end && end > marker.start);
 	if (markers.length > 0) text = text.replace(MARKERS, (marker) => '0'.repeat(marker.length));
 	const spans: SecretSpan[] = [];
-	for (const { kind, sure, pattern, type } of SHAPES) {
+	for (const { kind, sure, pattern, type, credentialMode } of SHAPES) {
 		for (const m of text.matchAll(pattern)) {
-			if (!touchesMarker(m.index, m.index + m[0].length)) spans.push({ start: m.index, end: m.index + m[0].length, kind, sure, ...(type ? { type } : {}) });
+			if (!touchesMarker(m.index, m.index + m[0].length)) spans.push({ start: m.index, end: m.index + m[0].length, kind, sure, ...(type ? { type } : {}), ...(credentialMode ? { credentialMode } : {}) });
 		}
 	}
 	for (const { slashes, pattern } of JSON_FIELDS) {
@@ -424,7 +428,7 @@ export function redactDeep<T>(value: T): T {
 	return value;
 }
 
-/** A credential in the user's message: what it looks like, the credential itself, and the model connection type its shape is issued for. */
+/** A credential in the user's message: what it looks like, the credential itself, and the model connection type (and credential mode) its shape is issued for. */
 export interface PastedKey {
 	/** What it looks like ("OpenAI-style"). */
 	kind: string;
@@ -432,6 +436,8 @@ export interface PastedKey {
 	key: string;
 	/** The model connection type a key of its shape is issued for; unset when the shape names no one provider's. */
 	type?: string;
+	/** The credential mode of that type the key is, for a type with modes (Google's `apiKey`); unset for a type without. */
+	credentialMode?: string;
 }
 
 /**
@@ -444,7 +450,7 @@ export interface PastedKey {
 export function pastedKey(text: string): PastedKey | null {
 	const span = credentials(text).find((found) => found.sure);
 	if (!span) return null;
-	return { kind: span.kind, key: text.slice(span.start, span.end), ...(span.type ? { type: span.type } : {}) };
+	return { kind: span.kind, key: text.slice(span.start, span.end), ...(span.type ? { type: span.type } : {}), ...(span.credentialMode ? { credentialMode: span.credentialMode } : {}) };
 }
 
 // =============================================================================

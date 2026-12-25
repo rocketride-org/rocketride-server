@@ -46,6 +46,24 @@ from rocketlib import debug, warning
 from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import CONTROL_OBJECT_ID, DocumentStoreBase
 
+#: Where the key and the type of index are set: the node's Pinecone connection.
+_CONNECTION = 'the connection chosen for this node in Agent Connections'
+
+#: The connection's serverless credential modes (its "credentialMode"), each with the cloud its index is created on.
+SERVERLESS_CLOUDS = {'serverlessAws': 'aws', 'serverlessGcp': 'gcp', 'serverlessAzure': 'azure'}
+
+#: The connection's credential mode for a pod-based index.
+POD = 'pod'
+
+#: Every type of index a connection may state: what the node creates a collection that does not exist yet as.
+INDEX_TYPES = (*SERVERLESS_CLOUDS, POD)
+
+#: The pods a new pod-based index is created with.
+_PODS = 1
+
+#: The sentence a connection that states no type of index is refused with, when the pipeline starts.
+NO_INDEX_TYPE = f'Pinecone: the connection states no type of Pinecone index: check {_CONNECTION}'
+
 
 def _index_field(index: Any, name: str, default: Any = None) -> Any:
     """Read a field from an index description (``describe_index()`` or a ``list_indexes()`` entry).
@@ -344,6 +362,45 @@ class _NamedIndex:
         return call
 
 
+def index_spec(index: Mapping) -> Any:
+    """
+    The spec a new index is created with, from the type of index the connection states and its fields.
+
+    A serverless type (``serverlessAws``, ``serverlessGcp``, ``serverlessAzure``) creates a
+    serverless index on that cloud in the connection's ``region``; ``pod`` creates a pod-based
+    index of one pod in the connection's ``environment`` on its ``podType``.
+
+    Args:
+        index: What the IGlobal hands the store from the connection: ``credentialMode`` and the
+            fields of that mode, by short name (``region``, or ``environment`` and ``podType``).
+
+    Returns:
+        A ``ServerlessSpec`` or a ``PodSpec``.
+
+    Raises:
+        ValueError: The connection states no type of index, or lacks a field its type needs; the
+            sentence names the connection, never a value.
+    """
+    mode = index.get('credentialMode')
+    if mode in SERVERLESS_CLOUDS:
+        region = str(index.get('region') or '').strip()
+        if not region:
+            raise ValueError(
+                f'Pinecone: the connection names no region for a new serverless index: check {_CONNECTION}'
+            )
+        return ServerlessSpec(cloud=SERVERLESS_CLOUDS[mode], region=region)
+    if mode == POD:
+        environment = str(index.get('environment') or '').strip()
+        pod_type = str(index.get('podType') or '').strip()
+        if not environment or not pod_type:
+            raise ValueError(
+                'Pinecone: the connection names no environment or pod type for a new pod-based index: '
+                f'check {_CONNECTION}'
+            )
+        return PodSpec(environment=environment, pods=_PODS, pod_type=pod_type)
+    raise ValueError(NO_INDEX_TYPE)
+
+
 """
 Note: a 'collection' as we know it is referred to as an index in pinecone
     * There are objects called 'collectons' within the pinecone architecture and can be found here:
@@ -367,20 +424,25 @@ class Store(DocumentStoreBase):
     metric: str | None = None
     threshold_search: float = 0.0
     client = None
-    # Whether the existing index's type was compared with the node's, which is done once per store
-    _profile_checked: bool = False
+    # The type of index the connection states and its fields (``credentialMode`` and its mode's own), never the key
+    index: Mapping = {}
+    # Whether the existing index's type was compared with the connection's, which is done once per store
+    _index_type_checked: bool = False
     # The store's index handle (its own data-plane connection), opened on first use and closed by close()
     _opened_index: Any = None
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any):
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], client: Any, index: Mapping):
         """
         Initialize the pinecone vector store. We use our own custom DocumentStoreBase.
 
         Args:
             provider: The node's logical type.
-            config: The resolved node config (defaults applied, active branch flattened).
+            config: The resolved node config (defaults applied).
             bag: The endpoint's shared bag.
             client: The caller's Pinecone client, built once by the IGlobal; the store keeps no key.
+            index: The type of index the caller's connection states and that mode's fields
+                (``credentialMode``, and ``region`` or ``environment`` and ``podType``), handed over by
+                the IGlobal: what a collection that does not exist yet is created as.
         """
         # Init the base
         super().__init__(provider, config, bag)
@@ -388,7 +450,8 @@ class Store(DocumentStoreBase):
         # Save our parameters
         self.collection = config['collection']  # name of our pinecone index
 
-        self.profile = config['profile']  # either pod-based or serverless-dense
+        # The connection's type of index: a serverless one on a cloud, or a pod-based one
+        self.index = dict(index)
         self.threshold_search = config['score']
 
         # The metric is pinned for new indexes: Pinecone accepts cosine,
@@ -429,8 +492,8 @@ class Store(DocumentStoreBase):
 
         Every operation passes here first, so this is where a wrong key or an
         unreachable service is named (the save no longer probes), and
-        where an existing index of the other type than the node's is reported,
-        once per store.
+        where an existing index of the other type than the connection's is
+        reported, once per store.
 
         Returns:
             Whether the index exists.
@@ -448,8 +511,8 @@ class Store(DocumentStoreBase):
         except Exception as e:
             raise _named_error(e) from e
 
-        if exists and not self._profile_checked:
-            self._warn_profile_mismatch()
+        if exists and not self._index_type_checked:
+            self._warn_index_type_mismatch()
         return exists
 
     def _index(self) -> _NamedIndex:
@@ -475,31 +538,33 @@ class Store(DocumentStoreBase):
                     raise _named_error(e) from e
             return self._opened_index
 
-    def _warn_profile_mismatch(self) -> None:
+    def _warn_index_type_mismatch(self) -> None:
         """
-        Warn, once per store, when the existing index is not of the type the node selects.
+        Warn, once per store, when the existing index is not of the type the connection states.
 
         The store keeps using the index as it is (the type only shapes a new
-        index); the warning tells the user which type to select for it. The
-        check is advisory: a description Pinecone does not give skips it and
-        never fails the operation that asked whether the index exists.
+        index); the warning tells the user which type of connection matches
+        it. The check is advisory: a description Pinecone does not give skips
+        it and never fails the operation that asked whether the index exists.
         """
-        self._profile_checked = True
+        self._index_type_checked = True
         try:
             description = self.client.describe_index(self.collection)
         except Exception as e:
             debug(f'Pinecone: the index type was not compared ({type(e).__name__})')
             return
         serverless = _is_serverless(description)
-        if self.profile == 'serverless-dense' and not serverless:
+        mode = self.index.get('credentialMode')
+        if mode in SERVERLESS_CLOUDS and not serverless:
             warning(
-                f"Collection '{self.collection}' exists and is pod-based but you selected serverless mode. "
-                "Please select 'Pinecone Pod-Based Index' to use this collection"
+                f"Collection '{self.collection}' exists and is pod-based but the connection's type of Pinecone "
+                "index is serverless. Please choose a Pinecone connection of type 'Pod-based index' to use this "
+                'collection'
             )
-        elif self.profile == 'pod-based' and serverless:
+        elif mode == POD and serverless:
             warning(
-                f"Collection '{self.collection}' exists and is serverless but you selected pod-based mode. "
-                "Please select 'Pinecone Serverless Dense Index' to use this collection"
+                f"Collection '{self.collection}' exists and is serverless but the connection's type of Pinecone "
+                'index is pod-based. Please choose a Pinecone connection of a serverless type to use this collection'
             )
 
     def _createCollection(self, vectorSize: int) -> bool:
@@ -525,18 +590,11 @@ class Store(DocumentStoreBase):
         Raises:
             RuntimeError: A call to Pinecone failed (a 403 for a project at its
                 index quota is the usual one), named in one sentence (``_named_error``).
+            ValueError: The connection lacks what its type of index needs (``index_spec``).
         """
         if not self._doesCollectionExist():
-            # Spec dependent on user choice of index config
-            if self.profile == 'serverless-dense':
-                spec = ServerlessSpec(cloud='aws', region='us-east-1')
-            else:
-                # You can customize this as needed
-                spec = PodSpec(
-                    environment='us-east1-gcp',  # example
-                    pods=1,
-                    pod_type='p1.x1',
-                )
+            # The connection's type of index, and where it is created
+            spec = index_spec(self.index)
 
             # Create the collection
             try:

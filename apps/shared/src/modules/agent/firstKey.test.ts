@@ -51,16 +51,24 @@ function node(title: string, credentials: string, models: Record<string, string>
 	};
 }
 
-/** The engine's provider nodes: Anthropic and OpenAI. */
+/** The engine's provider nodes: Anthropic, OpenAI, and Gemini, which runs on a Google connection in its API key mode alone. */
 const SERVICES: Record<string, Record<string, unknown>> = {
 	'rocketride.llm_anthropic': node('Anthropic', 'anthropic', { 'claude-sonnet-5-5': 'Claude Sonnet 5.5' }, 'claude-sonnet-5-5'),
 	'rocketride.llm_openai': node('OpenAI', 'openai', { 'gpt-5.2': 'GPT-5.2' }, 'gpt-5.2'),
+	'rocketride.llm_gemini': { ...node('Gemini', 'google', { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' }, 'models/gemini-3.1-pro-preview'), credentials: { type: 'google', scopes: [], credentialModes: ['apiKey'] } },
+};
+
+/** Google's credential modes: a person's sign-in, and a Gemini API key. */
+const GOOGLE_MODES = {
+	user: { title: 'Sign in as a user', properties: [{ name: 'grant', path: 'user.grant', type: 'oauth2' }] },
+	apiKey: { title: 'API key', properties: [{ name: 'apikey', path: 'apiKey.apikey', type: 'string', secret: true }] },
 };
 
 /** The connection types the server serves. */
 const TYPES = [
 	{ type: 'anthropic', label: 'Anthropic', standardName: 'Anthropic', description: '', fields: [] },
 	{ type: 'openai', label: 'OpenAI', standardName: 'OpenAI', description: '', fields: [] },
+	{ type: 'google', label: 'Google', standardName: 'Google', description: '', fields: [{ name: 'credentialMode', path: 'credentialMode', type: 'string', default: 'user', enum: GOOGLE_MODES }] },
 ];
 
 /** A ready connection of the person's own, as `credentials.list()` gives it. */
@@ -232,4 +240,24 @@ test('a key pasted into the chat never reaches a model or the saved conversation
 	const file = written.get(sessionPath(session.sessionId)) as AgentSessionFile;
 	assert.ok(file, 'the conversation was saved');
 	assert.ok(![...written.values()].some((value) => JSON.stringify(value).includes(key)), 'no saved file holds the key');
+});
+
+test("a pasted Google key is offered as Gemini's Google connection in its API key mode, though the person's Google sign-in is there", async () => {
+	const key = `AIza${'g'.repeat(35)}`;
+	// the person's Google Workspace sign-in, named "Google": another mode, so it is not Gemini's connection
+	client(() => [{ ...mine('google', 'Google'), fields: { credentialMode: 'user' } }]);
+	setAgentHost(host());
+	const session = AgentSession.newSession();
+	const chat = chatOf(session);
+	chat.send(session.screen(`my Gemini key is ${key}`).text);
+	await until(() => chat.snapshot().phase === 'idle' && closing(session, chat).length === 1);
+	const [row] = closing(session, chat);
+	assert.equal(row.text, 'That looks like your Google key. I did not send it to the model.');
+	const save = row.card?.actions?.find((action) => action.label === 'Save it as your Google connection');
+	assert.ok(save, 'the card offers to save it');
+
+	const { saved, handlers } = presses();
+	assert.equal(session.cardAction(row.id, { kind: 'action', id: save.id }, handlers), true);
+	await until(() => !closing(session, chat)[0].card?.actions?.length);
+	assert.deepEqual(saved, [['google', key]], 'the key goes to a Google connection, which the key-alone add makes in the one mode Gemini takes');
 });
