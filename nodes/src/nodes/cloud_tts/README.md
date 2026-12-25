@@ -33,10 +33,10 @@ the pipeline.
 | GPT-4o mini TTS **(default)** | `gpt-4o-mini-tts` | `alloy` |
 | TTS-1 | `tts-1` | `alloy` |
 | TTS-1 HD | `tts-1-hd` | `alloy` |
-| Eleven v3 | `eleven_v3` | `EXAVITQu4vr4xnSDxMaL` |
-| Eleven Flash v2.5 | `eleven_flash_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
-| Eleven Multilingual v2 **(default)** | `eleven_multilingual_v2` | `EXAVITQu4vr4xnSDxMaL` |
-| Turbo v2.5 | `eleven_turbo_v2_5` | `EXAVITQu4vr4xnSDxMaL` |
+| Eleven v3 | `eleven_v3` | `OZ0L6eISlOejga3XjDFt` |
+| Eleven Flash v2.5 | `eleven_flash_v2_5` | `OZ0L6eISlOejga3XjDFt` |
+| Eleven Multilingual v2 **(default)** | `eleven_multilingual_v2` | `OZ0L6eISlOejga3XjDFt` |
+| Turbo v2.5 | `eleven_turbo_v2_5` | `OZ0L6eISlOejga3XjDFt` |
 | Coda **(default)** | `coda` | `astra` |
 | Mist v3 | `mistv3` | `astra` |
 | Arcana | `arcana` | `astra` |
@@ -67,7 +67,9 @@ The OpenAI registration offers the `gpt-4o-mini-tts`, `tts-1`, and `tts-1-hd` pr
 
 ### ElevenLabs model and voice
 
-The ElevenLabs registration offers the `eleven_v3`, `eleven_flash_v2_5`, `eleven_multilingual_v2` and `eleven_turbo_v2_5` profiles, defaulting to `eleven_multilingual_v2` with the `EXAVITQu4vr4xnSDxMaL` voice ID. Select a profile to change the `model_id` sent to ElevenLabs and a listed premade voice ID to change the voice placed in the request URL. Keep the model and voice within the ElevenLabs registration: the engine dispatches only from the registration's logical type and does not translate settings between vendors.
+The ElevenLabs registration offers the `eleven_v3`, `eleven_flash_v2_5`, `eleven_multilingual_v2` and `eleven_turbo_v2_5` profiles, defaulting to `eleven_multilingual_v2` with the `OZ0L6eISlOejga3XjDFt` voice ID. Select a profile to change the `model_id` sent to ElevenLabs and a listed voice ID to change the voice placed in the request URL. Keep the model and voice within the ElevenLabs registration: the engine dispatches only from the registration's logical type and does not translate settings between vendors.
+
+The older premade voices (Rachel, Domi, Sarah, Antoni, Elli, Josh, Arnold, Adam and Sam) are deprecated. ElevenLabs ends its Default voices on [December 31, 2026](https://elevenlabs.io/docs/overview/capabilities/voices). The settings form does not offer the old voices for a new choice, and a pipeline that already uses one keeps it, so move it to a listed voice. The listed voices come from the ElevenLabs Voice Library, which needs a paid ElevenLabs plan for API use.
 
 ### Rime model and Speaker
 
@@ -129,7 +131,7 @@ On the `audio` lane, for each clip the provider returns:
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `model` | `string (selector)` | **Model**<br/>ElevenLabs model<br/>One of: `eleven_v3`, `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_turbo_v2_5` | `"eleven_multilingual_v2"` |
-| `voice` | `string` | **Voice**<br/>Premade ElevenLabs voice (voice_id). | `"EXAVITQu4vr4xnSDxMaL"` |
+| `voice` | `string` | **Voice**<br/>ElevenLabs voice (voice_id). | `"OZ0L6eISlOejga3XjDFt"` |
 
 ### Text To Speech (OpenAI) (`services.tts_openai.json`)
 
