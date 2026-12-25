@@ -62,6 +62,9 @@ class _FakeCapture:
         self._pos += 1
         return True, object()  # an opaque "frame"; nothing here inspects pixels
 
+    def grab(self):
+        return self.read()[0]
+
     def release(self):
         pass
 
@@ -228,9 +231,80 @@ def test_a_single_video_is_unchanged(node):
     assert [doc.metadata.name for doc in node.instance.docs] == ['clip.frame0', 'clip.frame1']
 
 
+def test_the_frame_limit_warns_when_it_cuts_the_video(node, monkeypatch):
+    """`max_frames` stopping before the end says where it stopped (#4315)."""
+    import embedding_video.IInstance as mod
+
+    messages = []
+    monkeypatch.setattr(mod, 'warning', messages.append)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _FakeCapture(5)))
+    node._settings.max_frames = 2
+
+    _video(node)
+    assert len(node.instance.docs) == 2
+    assert len(messages) == 1 and '2-frame limit at 2.0s' in messages[0]
+
+
+def test_the_frame_limit_is_silent_when_the_duration_ends_there(node, monkeypatch):
+    """The limit reached at the end of `duration` cut nothing that was asked for."""
+    import embedding_video.IInstance as mod
+
+    messages = []
+    monkeypatch.setattr(mod, 'warning', messages.append)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _FakeCapture(5)))
+    node._settings.max_frames = 2
+    node._settings.duration = 2.0
+
+    _video(node)
+    assert len(node.instance.docs) == 2
+    assert messages == []
+
+
 def test_a_video_without_a_descriptor_emits_no_name(node):
     """Nothing to derive a stem from, so `attach_name` stays a no-op."""
     _video(node, payload=b'')
 
     assert node.instance.docs, 'frames are still embedded without a descriptor'
     assert all(getattr(doc.metadata, 'name', None) is None for doc in node.instance.docs)
+
+
+class _NoCountCapture(_FakeCapture):
+    """A container that plays but reports 0 frames, as browser-recorded WebM can."""
+
+    def get(self, prop):
+        return 1.0 if prop == _FakeCv2.CAP_PROP_FPS else 0.0
+
+
+def test_a_video_reporting_no_frame_count_is_read_to_the_end(node, monkeypatch):
+    """A 0 frame count meant a 0s duration, so no frame was read (#4324)."""
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _NoCountCapture(3)))
+
+    _video(node)
+    assert [doc.metadata.frame_number for doc in node.instance.docs] == [0, 1, 2]
+
+
+def test_a_frame_limit_on_the_last_frame_of_an_uncounted_video_is_silent(node, monkeypatch):
+    """No frame count means no end time, so only a frame left unread is a cut."""
+    import embedding_video.IInstance as mod
+
+    messages = []
+    monkeypatch.setattr(mod, 'warning', messages.append)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _NoCountCapture(2)))
+    node._settings.max_frames = 2
+
+    _video(node)
+    assert len(node.instance.docs) == 2
+    assert messages == []
+
+
+def test_a_video_with_no_frames_warns(node, monkeypatch):
+    """Nothing to write used to end the video without a word."""
+    import embedding_video.IInstance as mod
+
+    messages = []
+    monkeypatch.setattr(mod, 'warning', messages.append)
+    monkeypatch.setattr(_FakeCv2, 'VideoCapture', staticmethod(lambda path: _NoCountCapture(0)))
+
+    _video(node)
+    assert node.instance.docs == []
+    assert messages == ['Video yielded no frames, nothing was embedded']
