@@ -13,6 +13,8 @@ request goes through the validated addresses.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import socket
 import sys
 import threading
@@ -210,6 +212,22 @@ def test_execute_plain_http_request_through_pinned_transport(monkeypatch):
     assert server.received_host == f'service.example:{port}'
 
 
+def test_execute_request_caps_a_large_body_and_says_so(monkeypatch):
+    """A body over 1 MiB comes back cut at the cap, flagged truncated and not parsed."""
+    resp = http_client.requests.Response()
+    resp.status_code = 200
+    resp.headers['Content-Type'] = 'application/json'
+    resp.raw = io.BytesIO(b'1' * (1024 * 1024 + 1))
+    session = Mock(request=Mock(return_value=resp))
+    monkeypatch.setattr(http_client, 'pinned_session', lambda addresses: contextlib.nullcontext(session))
+    monkeypatch.setattr(http_client, '_validate_public_url', lambda url: ())
+
+    result = http_client.execute_request(url='https://service.example/data', method='GET')
+
+    assert len(result['body']) == 1024 * 1024
+    assert result['truncated'] is True and result['json'] is None
+
+
 def test_execute_request_blocks_private_destination_before_network(monkeypatch):
     """A direct request to an unsafe destination never reaches requests."""
     _mock_dns(monkeypatch, '169.254.169.254')
@@ -278,7 +296,7 @@ def test_execute_request_disables_automatic_redirects(monkeypatch, status_code):
         headers={'Location': 'http://127.0.0.1/admin', 'Content-Type': 'text/plain'},
         text='',
     )
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     result = http_client.execute_request(url='https://service.example/redirect', method='GET')
@@ -291,7 +309,7 @@ def test_execute_request_validates_path_resolved_url(monkeypatch):
     """URL safety validation runs after path parameters are inserted."""
     _mock_dns(monkeypatch, '93.184.216.34')
     response = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain'}, text='ok')
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     http_client.execute_request(
@@ -337,7 +355,7 @@ def test_execute_request_query_value_cannot_change_destination(monkeypatch):
     """An internal URL inside a query value is data, not the request destination."""
     resolver = _mock_dns(monkeypatch, '93.184.216.34')
     response = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain'}, text='ok')
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     http_client.execute_request(
@@ -373,7 +391,7 @@ def test_execute_request_passes_final_query_url_to_transport(monkeypatch, query_
     """The transport receives the one canonical URL that guardrails check."""
     _mock_dns(monkeypatch, '93.184.216.34')
     response = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain'}, text='ok')
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     http_client.execute_request(
@@ -425,7 +443,7 @@ def test_execute_request_preserves_existing_request_options(monkeypatch):
     """The SSRF guard changes redirect behavior without dropping normal request options."""
     _mock_dns(monkeypatch, '93.184.216.34')
     response = Mock(status_code=200, reason='OK', headers={'Content-Type': 'text/plain'}, text='ok')
-    request = Mock(return_value=response)
+    request = Mock(return_value=(response, b'', False))
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', request)
 
     http_client.execute_request(
