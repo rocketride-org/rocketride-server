@@ -78,6 +78,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
 
 from sqlalchemy import (
+    BigInteger,
     Column,
     DateTime,
     Float,
@@ -413,6 +414,10 @@ def is_datetime_string(value: Any) -> bool:
     return False
 
 
+# Numeric column types from narrowest to widest: a column holding two of them takes the wider.
+_NUMERIC_WIDENING = (Integer, BigInteger, Float)
+
+
 def infer_column_type(value: Any) -> type:
     """Infer a SQLAlchemy column type from a Python value.
 
@@ -429,7 +434,8 @@ def infer_column_type(value: Any) -> type:
     python_type = type(value)
 
     if python_type is int:
-        return Integer
+        # INTEGER is 32-bit on PostgreSQL; a larger whole number (a phone number, an id) needs BIGINT.
+        return Integer if -(2**31) <= value < 2**31 else BigInteger
     elif python_type is float:
         return Float
     elif python_type is bool:
@@ -487,6 +493,8 @@ def table_from_data(
         # Text is two things here: the default for a None (no value seen yet) and a real string's type. Only the
         # default may be narrowed by a later value; once a value was seen, the column never narrows again.
         seen_value = col_value is not None
+        # A whole number past 2**53 has no exact float, so it keeps an int/float column from becoming Float.
+        inexact_in_float = type(col_value) is int and abs(col_value) > 2**53
 
         for row in sample_data[1:]:
             if not isinstance(row, dict):
@@ -504,12 +512,13 @@ def table_from_data(
                 break
 
             row_type = infer(row_value)
+            inexact_in_float = inexact_in_float or (type(row_value) is int and abs(row_value) > 2**53)
 
             # Type-widening / narrowing rules applied in priority order:
             #
             #   • Text (default from None, no value seen yet) takes the
             #     first concrete value's type.
-            #   • Integer widens to Float (Float is a numeric superset).
+            #   • Numbers widen Integer < BigInteger < Float, in either order.
             #   • Any concrete type + an actual string → must be Text.
             #   • Two incompatible concrete types (e.g. Integer vs
             #     DateTime) → no clean common SQL type; fall back to Text.
@@ -520,9 +529,12 @@ def table_from_data(
                     # Narrow from the null-default; may still widen to
                     # Text again on a later row.
                     inferred_type = row_type
-                elif inferred_type == Integer and row_type == Float:
-                    # Float can represent all integers; widen.
-                    inferred_type = Float
+                elif inferred_type in _NUMERIC_WIDENING and row_type in _NUMERIC_WIDENING:
+                    # The wider of the two numeric types holds both.
+                    inferred_type = max(inferred_type, row_type, key=_NUMERIC_WIDENING.index)
+                    if inferred_type is Float and inexact_in_float:
+                        # Float would round that whole number; text keeps every value exact.
+                        inferred_type = Text
                 elif row_type == Text and inferred_type != Text:
                     # A real string value forces the column to Text.
                     inferred_type = Text

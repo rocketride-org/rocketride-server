@@ -7,6 +7,8 @@ coercing numeric cells to int / float. generate_markdown_table is the inverse,
 and _excel_column_name is the helper that drives both.
 """
 
+import time
+
 import pytest
 
 from ai.common.table import Table
@@ -133,6 +135,40 @@ def test_parse_keeps_strings_with_spaces():
     assert rows == [['abc def', 'not_a_number']]
 
 
+def test_parse_keeps_text_that_is_not_a_plain_number():
+    """Only cells that print back unchanged become numbers; 007, 01234, nan, 1e3 stay text."""
+    md = """
+    | id | name | zip | exp | ratio |
+    | --- | --- | --- | --- | --- |
+    | 007 | nan | 01234 | 1e3 | 2.5 |
+    """
+    _, rows = Table.parse_markdown_table(md)
+    assert rows == [['007', 'nan', '01234', '1e3', 2.5]]
+
+
+def test_parse_keeps_plain_decimals_with_trailing_zeros_as_numbers():
+    """A NUMERIC value such as 2.50 is a number, like 2.5."""
+    md = """
+    | price |
+    | --- |
+    | 19.99 |
+    | 2.50 |
+    """
+    _, rows = Table.parse_markdown_table(md)
+    assert rows == [[19.99], [2.5]]
+
+
+def test_parse_keeps_a_decimal_the_float_would_round_as_text():
+    """9007199254740993.0 has no exact float (it would become ...992.0), so it stays text."""
+    md = """
+    | id |
+    | --- |
+    | 9007199254740993.0 |
+    """
+    _, rows = Table.parse_markdown_table(md)
+    assert rows == [['9007199254740993.0']]
+
+
 # ---------------------------------------------------------------------------
 # parse_markdown_table — column-count normalisation
 # ---------------------------------------------------------------------------
@@ -158,6 +194,51 @@ def test_parse_truncates_overlong_rows():
     """
     _, rows = Table.parse_markdown_table(md)
     assert rows == [['x', 'y']]
+
+
+def test_parse_keeps_empty_first_and_last_cells():
+    """Empty edge cells keep their column instead of shifting the row left."""
+    md = """
+    | id | name | age |
+    | --- | --- | --- |
+    |  | Smith | 42 |
+    | 2 | Jones |  |
+    """
+    _, rows = Table.parse_markdown_table(md)
+    assert rows == [['', 'Smith', 42], [2, 'Jones', '']]
+
+
+def test_parse_names_empty_header_cell_by_position():
+    """An empty corner cell gets a column name instead of a blank one."""
+    md = """
+    |  | Q1 | Q2 |
+    | --- | --- | --- |
+    | north | 1 | 2 |
+    """
+    headers, rows = Table.parse_markdown_table(md)
+    assert headers == ['A', 'Q1', 'Q2']
+    assert rows == [['north', 1, 2]]
+
+
+def test_parse_names_empty_header_cell_apart_from_a_real_header_of_that_name():
+    """| |A| keeps two columns: the corner cell's position name does not reuse the real 'A'."""
+    md = """
+    |  | A |
+    | --- | --- |
+    | north | 7 |
+    """
+    headers, rows = Table.parse_markdown_table(md)
+    assert headers == ['A_2', 'A']
+    assert rows == [['north', 7]]
+
+
+def test_parse_long_whitespace_run_in_a_cell_is_linear():
+    """A cell with a long run of spaces splits in linear time (no regex backtracking)."""
+    md = '| a |\n| --- |\n| x' + ' ' * 100_000 + 'y |'
+    start = time.monotonic()
+    _, rows = Table.parse_markdown_table(md)
+    assert time.monotonic() - start < 1.0
+    assert rows == [['x' + ' ' * 100_000 + 'y']]
 
 
 # ---------------------------------------------------------------------------

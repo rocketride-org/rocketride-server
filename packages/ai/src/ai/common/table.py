@@ -1,4 +1,6 @@
+import math
 import re
+from decimal import Decimal
 
 
 class Table:
@@ -16,21 +18,30 @@ class Table:
     @staticmethod
     def parse_markdown_table(md: str):
         def to_number(val):
-            """Convert string to int/float if possible."""
+            """Convert string to int/float if it prints back unchanged or is a plain decimal such as 2.50."""
             try:
-                return int(val)
+                num = int(val)
             except ValueError:
                 try:
-                    return float(val)
+                    num = float(val)
                 except ValueError:
                     return val
+                if not math.isfinite(num):
+                    return val
+            # A NUMERIC value prints as 2.50; leading zeros (007), exponents (1e3), nan and a decimal the float
+            # would round (9007199254740993.0) still stay text.
+            if str(num) == val:
+                return num
+            plain_decimal = re.fullmatch(r'-?(?:0|[1-9][0-9]*)\.[0-9]+', val)
+            return num if plain_decimal and Decimal(val) == Decimal(str(num)) else val
 
         lines = [line.strip() for line in md.strip().splitlines() if '|' in line]
 
         if not lines:
             return [], []
 
-        rows = [re.split(r'\s*\|\s*', line.strip('| ')) for line in lines]
+        # Drop only the outer pipes so empty first/last cells are kept; str.split stays linear on long cells.
+        rows = [[cell.strip() for cell in line.removeprefix('|').removesuffix('|').split('|')] for line in lines]
 
         has_header = False
         if len(rows) > 1:
@@ -40,7 +51,18 @@ class Table:
                 has_header = True
 
         if has_header:
-            headers = rows[0]
+            # An empty header (the corner cell of a table with row labels) is named by position, with a
+            # suffix when a real header already has that name (| |A| would otherwise give two 'A' columns).
+            taken = {h for h in rows[0] if h}
+            headers = []
+            for i, h in enumerate(rows[0]):
+                if not h:
+                    h = base = Table._excel_column_name(i)
+                    n = 2
+                    while h in taken:
+                        h, n = f'{base}_{n}', n + 1
+                    taken.add(h)
+                headers.append(h)
             data_rows = rows[2:]
         else:
             data_rows = rows
