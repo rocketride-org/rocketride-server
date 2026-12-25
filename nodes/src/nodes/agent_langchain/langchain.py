@@ -28,7 +28,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from rocketlib import ToolDescriptor
@@ -392,8 +392,25 @@ _LOOSE_FINAL_OPEN = re.compile(r"""\{\s*(?:type|'type')\s*:\s*["']final["']""")
 #: A word: a letter or a digit. Punctuation, a brace and an underscore are not words.
 _WORD = re.compile(r'[^\W_]')
 
+_SPACE = re.compile(r'\s*')
+
 #: A first object in an explicit code expression is data, even with name/args keys.
 _CODE_OBJECT_PREFIX = re.compile(r'(?:^[ \t]*(?:return|yield)\b|(?:[=(]|=>)\s*$)')
+
+#: A key whose value is an object or a list. In an answer written as a JavaScript object its key may have no quotes.
+_NESTED_VALUE = re.compile(r"""(?<!\\)["']\s*:\s*[\[{]""")
+_LOOSE_NESTED_VALUE = re.compile(r"""(?<!\\)["'\w]\s*:\s*[\[{]""")
+
+#: After an answer that never closes, how many more objects that never close are read to the end of the reply. The
+#: time to read a reply must not take the square of its length. A `final` that holds no object is not read at all.
+_UNCLOSED_READS = 8
+#: How much of an object is looked at after that many, to tell one more `final` that never closes from the rest.
+_SHORT_READ = 500
+#: A brace whose first quote is an escaped one, as in JSON that is the text of a string. The next plain quote can
+#: be far away.
+_ESCAPED_OPEN = re.compile(r'\{(?:[^"\\{}\[\]]|\\[^"{}\[\]])*\\"')
+#: A quote, or an escaped character. Group 1 is set only for a quote that is not escaped.
+_QUOTE = re.compile(r'\\.|(")')
 
 #: A word after an object on its line. Punctuation and closings are not words, and the line is read no
 #: further than a markup tag, a comment or another object that opens there.
@@ -405,6 +422,9 @@ _STRINGS_BEFORE_A_KEY = 3
 
 #: What the walk over an object stops at: a string, the quote of a string that never ends, a brace or a bracket.
 _TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|["{}\[\]]', re.S)
+#: The same for an object written as JavaScript or Python has it, where a string in single quotes is one too. An
+#: escaped quote opens none: after one that never closes, each would be read to the end of the line again.
+_LOOSE_TOKEN = re.compile(_TOKEN.pattern + r"""|(?<!\\)'[^'\\\r\n]*(?:\\.[^'\\\r\n]*)*'|(?<!\\)'""", re.S)
 
 #: What follows a key: its colon, and its value when that is a string. Group 1 is the value, as written.
 _MEMBER_VALUE = re.compile(r'\s*:(?:\s*"([^"\\]*(?:\\.[^"\\]*)*)")?', re.S)
@@ -554,9 +574,19 @@ def _own_members(text: str, at: int) -> Tuple[Dict[str, Optional[str]], Optional
     return members, None, stray
 
 
-def _mentions(text: str) -> Tuple[List[int], List[str], List[int], List[int]]:
+#: Where a reply names envelope members (``_mentions``): tool call types, their kinds, `final` types, ``args`` keys,
+#: where its closed markdown blocks open, its double quotes, where the block holding each tool call type opens (-1
+#: for none), and, for each count of double quotes before a block (even, odd), the next tool call type at or after
+#: each one that is not in such a block
+_Mentions = Tuple[
+    List[int], List[str], List[int], List[int], List[int], List[int], List[int], Tuple[List[int], List[int]]
+]
+
+
+def _mentions(text: str) -> _Mentions:
     """
     Where the text names what an envelope has: the tool call types with their positions, the `final` types, the ``args`` keys.
+    Also where its closed markdown blocks open, where its double quotes stand, and which tool call types are in a block.
 
     Collected in one pass, so that asking what is named after one object or another costs a lookup.
     """
@@ -572,24 +602,154 @@ def _mentions(text: str) -> Tuple[List[int], List[str], List[int], List[int]]:
         else:
             calls.append(named.start())
             kinds.append(named.group(1))
-    return calls, kinds, finals, args
+    blocks = list(_closed_fences(text))
+    quotes = [quote.start() for quote in _QUOTE.finditer(text) if quote.group(1)]
+    # The block each tool call type stands in, both in order: each is looked at once
+    in_block, block = [-1] * len(calls), 0
+    for index, at in enumerate(calls):
+        while block < len(blocks) and blocks[block][1] <= at:
+            block += 1
+        if block < len(blocks) and blocks[block][0] <= at:
+            in_block[index] = blocks[block][0]
+    # From the last one back: the next tool call type not in a block that opens after an even or odd count of quotes
+    outside: Tuple[List[int], List[int]] = ([len(calls)] * (len(calls) + 1), [len(calls)] * (len(calls) + 1))
+    for index in range(len(calls) - 1, -1, -1):
+        parity = bisect_left(quotes, in_block[index]) % 2 if in_block[index] >= 0 else -1
+        for count in (0, 1):
+            outside[count][index] = outside[count][index + 1] if parity == count else index
+    return calls, kinds, finals, args, [start for start, _end in blocks], quotes, in_block, outside
 
 
-def _named(
-    mentions: Tuple[List[int], List[str], List[int], List[int]], at: int, stop: int
-) -> Tuple[Optional[str], bool]:
+def _named(mentions: _Mentions, at: int, stop: int, *, examples_after: bool = False) -> Tuple[Optional[str], bool]:
     """
     What the text names from `at` up to `stop`: an envelope type, and whether a tool call's arguments.
 
-    A tool call's type comes before `final`, because a broken call must stay a call.
+    With `examples_after`, a closed markdown block after `at` quotes examples: a tool call type in it does not count,
+    and the search for `final` and arguments stops at the first one. A tool call type after the block still counts. A
+    block is no example when it opens while a quote after `at` is still open, as it may be that quote's text. A tool
+    call's type comes before `final`, because a broken call must stay a call.
     """
-    calls, kinds, finals, args = mentions
+    calls, kinds, finals, args, fences, quotes, in_block, outside = mentions
+    fence = bisect_right(fences, at) if examples_after else len(fences)
+    parity = bisect_left(quotes, at) % 2
+    if fence < len(fences) and bisect_left(quotes, fences[fence]) % 2 == parity:
+        stop_others = min(stop, fences[fence])
+    else:
+        stop_others = stop
     call, final, arg = bisect_left(calls, at), bisect_left(finals, at), bisect_left(args, at)
+    if examples_after and call < len(calls) and not 0 <= in_block[call] < at:
+        # Past the ones in a block that opens after `at` with every quote since `at` closed
+        call = outside[parity][call]
     if call < len(calls) and calls[call] < stop:
         named_type: Optional[str] = kinds[call]
     else:
-        named_type = 'final' if final < len(finals) and finals[final] < stop else None
-    return named_type, arg < len(args) and args[arg] < stop
+        named_type = 'final' if final < len(finals) and finals[final] < stop_others else None
+    return named_type, arg < len(args) and args[arg] < stop_others
+
+
+def _unread_tool_call(text: str, at: int) -> bool:
+    """Whether the object at `at`, whose members cannot be read, still opens with a tool call's type."""
+    loose = _TYPE_FIRST.match(text, at)
+    return bool(_MISWRITTEN_TYPE.match(text, at) or (loose and _type_first(loose) in _TOOL_CALL_KINDS))
+
+
+def _passed_over(text: str, at: int, mentions: _Mentions) -> bool:
+    """
+    Whether the object at `at` is one more `final` that needs no reading after an answer that never closed.
+
+    It names its type before the next brace, its own closing included: what follows that says nothing of it. When
+    one of its keys holds an object or a list, that is read with it: a tool call in there is part of the answer.
+    """
+    following = text.find('{', at + 1)
+    stop = following if following >= 0 else len(text)
+    if _LOOSE_FINAL_OPEN.match(text, at):
+        return not _LOOSE_NESTED_VALUE.search(text, at, stop + 1)
+    closing = text.find('}', at, stop)
+    if _named(mentions, at, closing if closing >= 0 else stop)[0] != 'final':
+        return False
+    return not _NESTED_VALUE.search(text, at, stop + 1)
+
+
+def _loose_end(text: str, at: int) -> Tuple[Optional[int], bool]:
+    """
+    Where the object at `at` closes, whatever its keys are, and whether a double quote in it is out of place.
+
+    The end is None when it does not close. A string in single quotes ends on its line, as JavaScript and Python have it.
+    """
+    depth, stray = 0, False
+    for token in _LOOSE_TOKEN.finditer(text, at):
+        written = token.group()
+        if written == '"':
+            break
+        if written == "'":
+            # A single quote that never closes on its line: what follows may be its text
+            stray = True
+        elif written[0] == '"':
+            stray = stray or not _AFTER_STRING.match(text, token.end())
+        elif len(written) == 1:
+            depth += 1 if written in '{[' else -1
+            if depth == 0:
+                return token.end(), stray
+    return None, stray
+
+
+def _short_read(text: str, at: int) -> Tuple[bool, bool]:
+    """Whether the first ``_SHORT_READ`` characters of the object at `at` show it to be a `final`, and to close."""
+    if _ESCAPED_OPEN.match(text, at):
+        return False, False
+    opening = text[at : at + _SHORT_READ]
+    members, end, stray = _own_members(opening, 0)
+    loose_final = bool(_LOOSE_FINAL_OPEN.match(opening))
+    if loose_final or (members and not stray):
+        end, stray = _loose_end(opening, 0)
+    return loose_final or members.get('type') == 'final', end is not None and not stray
+
+
+def _type_first(loose: 're.Match[str]') -> Optional[str]:
+    """The type an object opens with, as ``_TYPE_FIRST`` matched it."""
+    return loose.group(1) or loose.group(2) or loose.group(3)
+
+
+def _closing_is_a_later_one(text: str, at: int, end: int) -> bool:
+    """
+    Whether the closing found at `end` for the object at `at` belongs to an object that opens inside it.
+
+    A string that was cut off puts the walk out of step: a brace in the text of a later object then looks
+    like the closing of the one that was cut off. A tool call whose members cannot be read is taken for one that
+    reaches past `end`, so a broken answer that closes and shows such a call counts as cut off. The closing of an
+    object inside that is out of step itself is not believed either: what it holds is looked at too. After a few
+    of those the answer counts as cut off, so that the time stays in step with the length. Nor is a closing that
+    comes after a tool call with no word before it on its line, unless a quote stands right before it.
+    """
+    read_to, strays = at, 0
+    # A closing right after a quote ends the text the answer had open; any other may be a brace of later text
+    after_text = text[at : end - 1].rstrip()[-1:] in ('"', "'")
+    # Where the line of the latest opening starts, the answer's own included; looked at once
+    line = looked_to = at
+    # The first word at or after `line`, found again only when the line moves past it: each character is read once
+    first_word = -1
+    for opening in _OBJECT_OPENING.finditer(text, at + 1, end):
+        start = opening.start()
+        line = max(line, text.rfind('\n', looked_to, start) + 1, text.rfind('\r', looked_to, start) + 1)
+        looked_to = start
+        if start < read_to or _ESCAPED_OPEN.match(text, start):
+            continue
+        members, stop, stray = _own_members(text, start)
+        if members and not stray:
+            stop, stray = _loose_end(text, start)
+        if (stop is None or stop >= end) if members else _unread_tool_call(text, start):
+            return True
+        if first_word < line:
+            word = _WORD.search(text, line)
+            first_word = word.start() if word else len(text)
+        if not after_text and members.get('type') in _TOOL_CALL_KINDS and first_word >= start:
+            # A call with no word before it on its line: the answer may have ended before it
+            return True
+        strays += stray
+        if strays > _UNCLOSED_READS:
+            return True
+        read_to = start if stray or stop is None else stop
+    return False
 
 
 def _closed_fences(text: str) -> Iterator[Tuple[int, int]]:
@@ -651,8 +811,12 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
 
     After a parsed final, a new closed markdown block quotes an example. Its objects are not
     pending work. A call outside that block, or inside an unclosed block, still counts. A broken
-    `final`, its keys unquoted included, after a parsed final is yielded and read past to its closing, so it cannot hide a
-    call that follows it; one that never closes still ends the walk.
+    `final`, its keys unquoted included, after a parsed final is yielded and read past to its
+    closing, so it cannot hide a call that follows it. After one that never closes only a tool
+    call counts, and only when it starts a line or no double quote is open before it on its line.
+    Such a call is pending even when it stands in the broken answer's own text, which cannot be
+    told apart. Nor can the closing of a broken answer always be told from a brace in a later
+    object: when they may be mixed up, the answer counts as one that never closes. So does data after it.
 
     An object that does not parse is read by its own members (``_own_members``): its type, or a
     tool call's name and arguments with no type. When it has neither, what its own text names
@@ -668,47 +832,94 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
     after a brace is a tool call anywhere when only the key or its colon is miswritten
     (``_MISWRITTEN_TYPE``).
 
-    A brace that opens no object costs a look at what follows it. An object is read once, with
-    what is inside it, and the reply is searched once for what it names. So the time this takes
-    grows with the length of the reply and no faster.
+    A brace that opens no object costs a look at what follows it. An object is read a fixed
+    number of times, with what is inside it, and the reply is searched once for what it names.
+    Only a few objects that never close are read as the rest of the reply (``_UNCLOSED_READS``).
+    After those, one more `final` is known by its first characters (``_SHORT_READ``). So the time
+    this takes grows with the length of the reply and no faster.
     """
     first, read_to, looked_to, word_before = text.find('{'), 0, 0, False
-    final_end = 0
+    final_end, cut, open_quote, doubted, followed, unclosed = 0, 0, False, 0, 0, 0
     fences, fenced = _closed_fences(text), (0, 0)
-    mentions: Optional[Tuple[List[int], List[str], List[int], List[int]]] = None
+    mentions: Optional[_Mentions] = None
     for opening in _OBJECT_OPENING.finditer(text):
         at = opening.start()
         # Whether a word stands before the brace on its line. The text between one brace and the next is
         # looked at once, and a brace earlier on the line is no word.
         line = max(text.rfind('\n', looked_to, at), text.rfind('\r', looked_to, at)) + 1
         if line:
-            word_before, looked_to = False, line
+            word_before, looked_to, open_quote = False, line, False
         word_before = word_before or bool(_WORD.search(text, looked_to, at))
+        if final_end:
+            for quote in _QUOTE.finditer(text, looked_to, at):
+                open_quote ^= bool(quote.group(1))
         looked_to, no_word_before = at, not word_before
         if at < read_to:
             continue
+        # Whether it comes right after the closing of the object before it
+        follows, followed = read_to > followed and _SPACE.match(text, read_to).end() == at, read_to
         if final_end:
             while fenced[1] <= at:
                 fenced = next(fences, (len(text), len(text)))
             if final_end <= fenced[0] <= at < fenced[1]:
                 read_to = fenced[1]
                 continue
-        members, end, stray = _own_members(text, at)
+        if cut:
+            # The rest of the reply after an answer that never closed: only a tool call counts. After a closing
+            # that was doubted, up to the next answer, a quote may be the first one's own text and hides nothing
+            mentions = mentions or _mentions(text)
+            if _passed_over(text, at, mentions):
+                if 0 < doubted <= at:
+                    doubted, open_quote = 0, False
+                continue
+            if open_quote and not 0 < doubted <= at:
+                continue
+            if cut > _UNCLOSED_READS:
+                # Too many to read each one to the end of the reply, so one more is not read
+                is_final, closes = _short_read(text, at)
+                if is_final and not closes:
+                    continue
+                if unclosed >= _UNCLOSED_READS and not closes:
+                    # Nor is anything else after a few more that never close: what the rest names decides, up to
+                    # a closed markdown block, which quotes examples as it does for an object that is read
+                    named_type, names_args = _named(mentions, at, len(text), examples_after=True)
+                    if named_type in _TOOL_CALL_KINDS or names_args or _unread_tool_call(text, at):
+                        yield named_type if named_type in _TOOL_CALL_KINDS else 'tool_call', None, at
+                        return
+                    continue
+        if cut and _ESCAPED_OPEN.match(text, at):
+            members, end, stray = {}, None, False
+        else:
+            members, end, stray = _own_members(text, at)
+        loose_final = bool((no_word_before or (final_end and follows)) and _LOOSE_FINAL_OPEN.match(text, at))
+        answer = loose_final or members.get('type') == 'final'
+        if final_end and (answer or (cut and members)):
+            if loose_final or not stray:
+                # The member walk stops at a key with no quotes, and takes a brace in single quotes for one of its own
+                end, stray = _loose_end(text, at)
+            if stray and end is not None and _closing_is_a_later_one(text, at, end):
+                # Out of step, so the closing may be a later object's. Then this one never closed.
+                doubted, end = end if answer else doubted, None
+        unclosed += end is None and cut > _UNCLOSED_READS
         miswritten = None if 'type' in members else _MISWRITTEN_TYPE.match(text, at)
         if miswritten:
             yield miswritten.group(1), None, at
             return
-        if no_word_before and _LOOSE_FINAL_OPEN.match(text, at):
-            yield 'final', None, at
-            # After a parsed final, one that closes is read past, as a broken final is below.
-            if not (final_end and end is not None):
+        if loose_final and (no_word_before or end is None):
+            if no_word_before:
+                yield 'final', None, at
+            else:
+                # Known only by the object it comes after, so its open quote hides no call
+                doubted = at
+            # After a parsed final it is read past, as a broken final is below.
+            if not final_end:
                 return
-            read_to = end
+            cut, read_to = cut + (end is None), end or 0
             continue
         if not members:
             loose = _TYPE_FIRST.match(text, at) if no_word_before else None
-            if loose and (loose.group(1) or loose.group(2) or loose.group(3)) in _TOOL_CALL_KINDS:
-                yield loose.group(1) or loose.group(2) or loose.group(3), None, at
+            if loose and _type_first(loose) in _TOOL_CALL_KINDS:
+                yield _type_first(loose), None, at
                 return
             # A damaged first key can put every later string out of step. A literal envelope type
             # still counts; braces in code and sets do not acquire a type from unrelated later text.
@@ -741,12 +952,17 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
         else:
             mentions = mentions or _mentions(text)
             if own is not None:
-                # Another type, and not read to its closing: a tool call named after its first line still counts.
+                # Another type, and not read to its closing: a tool call named after its first line still counts,
+                # unless a closed markdown block after a parsed final quotes it.
                 line_end = text.find('\n', at)
-                named_type, _names_args = _named(mentions, len(text) if line_end < 0 else line_end, len(text))
+                named_type, _names_args = _named(
+                    mentions, len(text) if line_end < 0 else line_end, len(text), examples_after=bool(final_end)
+                )
                 kind = named_type if named_type in _TOOL_CALL_KINDS else None
             else:
-                named_type, names_args = _named(mentions, at, end if read else len(text))
+                named_type, names_args = _named(
+                    mentions, at, end if read else len(text), examples_after=bool(final_end)
+                )
                 has_a_name = may_lack_type and not read and isinstance(members.get('name'), str)
                 names_a_call = named_type in _TOOL_CALL_KINDS
                 kind = 'tool_call' if names_args and has_a_name and not names_a_call else named_type
@@ -756,12 +972,20 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             yield kind, parsed, at
             # After a parsed final the turn is already that answer, so a broken final that closes
             # after it is set aside like the answer's own trailing text: a tool call after it is
-            # still pending work. Anywhere else an unparsed envelope ends the walk.
-            if parsed is None and not (kind == 'final' and final_end and end is not None):
+            # still pending work, and so is one after a broken final that never closes. Anywhere else
+            # an unparsed envelope ends the walk.
+            if parsed is None and not (kind == 'final' and final_end):
                 return
+            if parsed is None and end is None:
+                cut += 1
+                continue
         if end is None:
-            # It never closes, so the rest of the text is inside it.
-            break
+            # It never closes, so the rest of the text is inside it. After an answer that never closed it may be
+            # a part of that answer, and a tool call can still follow.
+            if not cut:
+                break
+            cut += 1
+            continue
         read_to = end
     return None
 
@@ -778,7 +1002,7 @@ def _pending_tool_call(text: str) -> Optional[str]:
     """
     The type of the first tool call that is pending work in the text, or None when there is none.
 
-    Unlike ``_unfinished_envelope``, a broken `final` after a parsed one does not stop the look:
+    Unlike ``_unfinished_envelope``, a broken `final` after a parsed one does not stop the look, closed or not:
     with or without it in the middle, a final followed by a tool call is the same reply.
     """
     return next((kind for kind, _parsed, _at in _envelopes(text, allow_code=False) if kind in _TOOL_CALL_KINDS), None)
