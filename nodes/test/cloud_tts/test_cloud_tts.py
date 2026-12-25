@@ -162,6 +162,27 @@ class TestSharedVoiceSchema:
 
         assert 'eleven_v4' not in offered and 'eleven_v4_turbo' not in offered
 
+    def test_elevenlabs_offers_no_retired_voice_and_keeps_the_old_ones_loading(self):
+        """The Default voices expire on December 31, 2026 (https://elevenlabs.io/docs/overview/capabilities/voices).
+
+        A pipeline that stored one of the old ids still loads; the list does not offer it for a new choice.
+        """
+        field = parse_service_json(_DIR / 'services.tts_elevenlabs.json')['propertyDefinitions']['tts_elevenlabs.voice']
+        deprecated = {row[0] for row in field['enum'] if len(row) > 2 and row[2].get('deprecated')}
+
+        assert deprecated == {
+            '21m00Tcm4TlvDq8ikWAM',
+            'AZnzlk1XvdvUeBnXmlld',
+            'EXAVITQu4vr4xnSDxMaL',
+            'ErXwobaYiN019PkySvjV',
+            'MF3mGyEYCl7XYWbV9V6O',
+            'TxGEqnHWrfWFTfGW9XjX',
+            'VR6AewLTigWG4xSOukaG',
+            'pNInz6obpgDQGcFmaJgB',
+            'yoZ06aMxZJJ28mfd3POQ',
+        }
+        assert field['default'] not in deprecated
+
 
 # --------------------------------------------------------------------------- #
 # Rime — the third vendor registration (services.tts_rime.json + rime_tts).
