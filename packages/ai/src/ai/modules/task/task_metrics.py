@@ -1122,8 +1122,9 @@ class MetricsSampler(Protocol):
         between two readings is the CPU of that stretch up to the reading's
         moment, which a rate cannot say for the last stretch of a task. Two
         more attributes bound a total the task could alter: ``cpu_limit``, the
-        cores its container can use at most, and ``last_window``, the ``(start,
-        end, CPU seconds)`` measured outside the container for the last reading.
+        cores its container can use at most, and ``last_window``, the newest
+        ``(start, end, CPU seconds)`` measured outside the container, also when
+        ``sample`` gave None for want of the memory.
         """
         ...
 
@@ -3564,8 +3565,7 @@ class TaskMetrics:
                         self._apply_sampler_reading(reading)
                         billed = reading is not None and not self._ends_outside_run(reading)
                         if self._has_odometer():
-                            if reading is not None:
-                                self._note_window()
+                            self._note_window()
                             # The percent stands for the time up to its arrival: what came during
                             # the total's read is the next total's
                             seconds = self._ready_seconds(last_sample_time, odo_began)
@@ -4614,13 +4614,14 @@ class TaskMetrics:
                 if billed:
                     return end.at
             reading = await (self._sampler.sample() if look is None else look)
-            if reading is None:
-                return None
             self._apply_sampler_reading(reading)
-            if self._has_odometer() and len(reading) > 2:
-                # A pod's, with no window too: nothing says then which time its average is of
+            if self._has_odometer() and (reading is None or len(reading) > 2):
+                # A pod's, with no window too: nothing says then which time its average is of. With no
+                # reading at all the windows bill the same: the newest may have come without its memory
                 billed = self._bill_windows(last, end, closing)
                 return end.at if billed else None
+            if reading is None:
+                return None
             if self._ends_outside_run(reading):
                 self._track_peaks()
                 return None
@@ -4640,7 +4641,7 @@ class TaskMetrics:
             listed = look is not None and look.done() and not look.cancelled() and look.exception() is None
             if odo is not None and self._odo_prev is not None:
                 billed = self._bill_total(last, end, odo, began)
-            if not billed and listed and look.result() is not None:
+            if not billed and listed:
                 # Dropped because the pipeline is up again, it is not the last one any more
                 billed = self._bill_windows(last, end, closing and closes_at == self._billing_closes_at)
             if billed:

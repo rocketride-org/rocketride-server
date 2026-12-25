@@ -1408,14 +1408,14 @@ class PodMetrics:
                 try:
                     containers = item.get('containers') or []
                     pod = [container.get('usage', {}) for container in containers]
-                    if not all(isinstance(usage, dict) for usage in pod):
-                        continue
                     name = item['metadata']['name']
-                    usages[name] = pod
+                    if all(isinstance(usage, dict) for usage in pod):
+                        usages[name] = pod
+                    # The task's own CPU, whatever the API says of the containers beside it
                     cores = [
                         parse_quantity(usage.get('cpu'))
                         for container, usage in zip(containers, pod)
-                        if container.get('name') == CONST_CONTAINER_NAME
+                        if container.get('name') == CONST_CONTAINER_NAME and isinstance(usage, dict)
                     ]
                     if len(cores) == 1 and cores[0] is not None:
                         used[name] = cores[0]
@@ -1464,7 +1464,7 @@ class K8sMetricsSampler:
         self._pod = pod
         self._cli = cli
         self._cpu = CgroupCpuReader(self._cat)
-        # The window of the last reading and the CPU seconds the task used in it, for TaskMetrics;
+        # The newest window listed and the CPU seconds the task used in it, for TaskMetrics;
         # None when the API did not say
         self.last_window: Optional[Tuple[float, float, float]] = None
 
@@ -1522,14 +1522,17 @@ class K8sMetricsSampler:
             ``(cpu_percent, memory_bytes, window_end)``: the usage is an average
             over a window, and ``window_end`` is when it ended (None when the API
             did not say). None when the cluster has no metrics API or no sample
-            of this pod yet.
+            of this pod yet, or a container of it has no memory that can be read:
+            ``last_window`` is the newest all the same.
         """
         usages = await self._metrics.usages(self._pod)
         cores = self._metrics.cores(self._pod)
-        memories = [parse_quantity(usage.get('memory')) for usage in usages]
-        if cores is None or None in memories:
+        if cores is None:
             return None
         self.last_window = self._metrics.window(self._pod)
+        memories = [parse_quantity(usage.get('memory')) for usage in usages]
+        if not memories or None in memories:
+            return None
         # Cores to percent summed over cores, the way psutil reports it
         return cores * 100.0, int(sum(memories)), self._metrics.window_end(self._pod)
 

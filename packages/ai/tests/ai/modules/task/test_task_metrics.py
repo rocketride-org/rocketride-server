@@ -7368,11 +7368,19 @@ class _Script(_Odometer):
         return total
 
 
-async def _run_loop(fake_psutil, monkeypatch, baseline, steps, cpu_limit=None):
+class _ScriptNoMemory(_Script):
+    """The same, of a pod whose memory cannot be read: its window is listed, and there is no reading."""
+
+    async def sample(self):
+        """Take the next step; None."""
+        await super().sample()
+
+
+async def _run_loop(fake_psutil, monkeypatch, baseline, steps, cpu_limit=None, make=_Script):
     """Open the gate at 1000.0, let the real loop take ``steps``, and give back its TaskMetrics."""
     clock = [1000.0]
     monkeypatch.setattr(task_metrics, 'time', SimpleNamespace(time=lambda: clock[0], monotonic=lambda: clock[0]))
-    sampler = _Script(clock, baseline, steps, cpu_limit)
+    sampler = make(clock, baseline, steps, cpu_limit)
     sampler.min_interval = 0.001
     tm, _ = _make_sampled(fake_psutil, sampler, sample_interval=0.001)
     tm._report_to_billing_system = MagicMock(side_effect=lambda: asyncio.sleep(0))
@@ -7425,11 +7433,15 @@ async def test_the_loop_bills_what_the_containers_total_adds(fake_psutil, monkey
     assert tm._cpu_seconds == pytest.approx(billed)
 
 
+@pytest.mark.parametrize('make', [_Script, _ScriptNoMemory], ids=['read', 'no-memory'])
 @pytest.mark.parametrize('altered', [50.0, 50.001, 1.0], ids=['flat', 'too-little', 'falling'])
-async def test_a_task_that_alters_its_total_is_billed_what_was_measured_outside(fake_psutil, monkeypatch, altered):
+async def test_a_task_that_alters_its_total_is_billed_what_was_measured_outside(
+    fake_psutil, monkeypatch, altered, make
+):
     """A pod's total is printed inside the pod: a task that makes it say less still pays the metrics API's windows."""
     windows = [(1000.0, 1015.0), (1015.0, 1030.0), (1030.0, 1045.0)]
-    tm = await _run_loop(fake_psutil, monkeypatch, 50.0, [(15, 200.0, altered, window) for window in windows])
+    steps = [(15, 200.0, altered, window) for window in windows]
+    tm = await _run_loop(fake_psutil, monkeypatch, 50.0, steps, make=make)
     assert tm._cpu_seconds == pytest.approx(90.0)
 
 
@@ -7669,6 +7681,37 @@ class _Held(_Odometer):
         await self.listed.wait()
         self.last_window = self.window
         return 0.0, 0, self.window[1]
+
+
+class _HeldNoMemory(_Held):
+    """The same, of a pod whose memory cannot be read: its window is listed, and there is no reading."""
+
+    async def sample(self):
+        """None, once the window is listed."""
+        await super().sample()
+
+
+@pytest.mark.parametrize('totals', [[None, None], [10.0, 11.0], [10.0, None]], ids=['none', 'altered', 'missed'])
+async def test_a_last_window_bills_whatever_became_of_the_pods_memory(fake_psutil, monkeypatch, totals):
+    """The metrics API measured 30 s of CPU and could not say the memory: the CPU is billed."""
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, totals, make=_HeldNoMemory)
+    sampler.window = (1001.0, 1016.0, 30.0)
+    clock[0] += 20.0
+    tm.close_billing()
+    await tm._closing_task
+    assert tm._cpu_seconds == pytest.approx(30.0)
+
+
+async def test_a_last_window_without_memory_bills_when_the_total_hangs(fake_psutil, monkeypatch):
+    """The total's read is cut at the bound; the window was listed by then."""
+    monkeypatch.setattr(task_metrics, 'CONST_METRICS_CLOSING_TIMEOUT', 0.05)
+    tm, clock, sampler = await _opened(fake_psutil, monkeypatch, [None, None], make=_HeldNoMemory)
+    sampler.window = (1001.0, 1016.0, 30.0)
+    sampler.hold = asyncio.Event()
+    clock[0] += 20.0
+    tm.close_billing()
+    await tm._closing_task
+    assert (tm._cpu_seconds, tm._billing_gated) == (pytest.approx(30.0), True)
 
 
 @pytest.mark.parametrize('total', [10.0, 11.0], ids=['flat', 'too-little'])

@@ -3146,6 +3146,25 @@ async def test_a_reading_says_the_window_it_was_measured_over(window, seconds):
 
 
 @pytest.mark.parametrize(
+    'usages',
+    [
+        ({'cpu': '500m'},),
+        ({'cpu': '500m', 'memory': 'lots'},),
+        ({'cpu': '500m', 'memory': '1Mi'}, {'cpu': '3'}),
+        ({'cpu': '500m', 'memory': '1Mi'}, 'unavailable'),
+    ],
+    ids=['none', 'unreadable', 'sidecar-without', 'sidecar-unreadable'],
+)
+async def test_a_pod_without_its_memory_is_no_reading_and_keeps_its_window(usages):
+    """The CPU the API measured for the task holds the pod's own total, so it is not dropped with the reading."""
+    listed = _pod_metrics(*usages, timestamp='2026-11-26T10:00:15Z')
+    sampler = _sampler(FakeKubectl(metrics=CliResult(0, listed, '')))
+    assert await sampler.sample() is None
+    end = datetime(2026, 11, 26, 10, 0, 15, tzinfo=timezone.utc).timestamp()
+    assert sampler.last_window == (end - 15.0, end, 7.5)
+
+
+@pytest.mark.parametrize(
     'result',
     [
         CliResult(
