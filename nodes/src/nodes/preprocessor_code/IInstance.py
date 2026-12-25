@@ -34,12 +34,12 @@ class IInstance(IInstanceBase):
     tableId: int = 0
 
     def _writeTableOrText(self, text: str, isTable: bool = False):
-        # Fill in the metadata
+        # Fill in the metadata; every chunk of a table carries its id
         metadata = DocMetadata(
             self,
             chunkId=0,
             isTable=isTable,
-            tableId=0,
+            tableId=self.tableId if isTable else 0,
             isDeleted=False,
         )
 
@@ -61,12 +61,6 @@ class IInstance(IInstanceBase):
             document.metadata.chunkId = self.chunkId
             self.chunkId = self.chunkId + 1
 
-            # If this is a table or not
-            if isTable:
-                self.tableId = self.tableId
-            else:
-                self.tableId = 0
-
             # Append it to the list
             documents.append(document)
 
@@ -76,7 +70,6 @@ class IInstance(IInstanceBase):
 
         # If this is a table
         if isTable:
-            metadata.tableId = self.tableId
             self.tableId += 1
 
         # Write the documents
