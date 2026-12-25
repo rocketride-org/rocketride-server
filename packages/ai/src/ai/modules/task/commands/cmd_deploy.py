@@ -542,6 +542,43 @@ class _DeployBase(DAPConn):
                 out.append(team_id)
         return out
 
+    @staticmethod
+    def _require_public_artifact_rules(subject: str, *, kind: Any = None, artifact: Any = None) -> None:
+        """Store-gate rules that need no stored version: artifact kind and declared roots.
+
+        The one copy of these rules: the one-step ``add(..., deployTo='@public')``
+        check and ``_require_store_publishable`` both call it, so both answer alike.
+        """
+        if kind is not None and str(kind or 'pipe') not in ('pipe', 'node'):
+            raise ValueError(
+                f'{subject} is an app: point the store at an app with the app door '
+                '(rrext_deploy_app publish), which keeps its manifest'
+            )
+        if isinstance(artifact, dict):
+            roots = artifact.get('roots')
+            problem = roots_problem(roots)
+            if problem:
+                raise ValueError(f'{subject} can never start: {problem}')
+            if roots:
+                raise ValueError(
+                    f'{subject} declares roots ({roots_text(roots)}): '
+                    'a pipeline that reaches team or org files cannot be published to @public'
+                )
+
+    @classmethod
+    def _require_public_add_allowed(cls, project_id: str, artifact: Dict[str, Any]) -> None:
+        """Refuse a one-step ``add(..., deployTo='@public')`` before storing a version when the store gate cannot pass.
+
+        Checks every store-gate condition already known before ``deployments_publish``
+        runs (artifact kind, declared roots, and the review-ladder gate on the born
+        state ``'private'``), so a refused one-step publish never leaves an orphaned
+        registry version, withdrawn reviews, or audit rows behind.
+        """
+        cls._require_public_artifact_rules(project_id, kind=artifact.get('kind') or 'pipe', artifact=artifact)
+        refusal = publish_block_of(project_id, None, DEFAULT_REVIEW_STATE, True, bool(account.review_ladder))
+        if refusal:
+            raise ValueError(refusal)
+
     async def _require_store_publishable(
         self, org_id: str, project_id: str, version: int, *, added: bool = False
     ) -> None:
@@ -573,17 +610,13 @@ class _DeployBase(DAPConn):
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
         if entry is None:
             raise ValueError(f'version {version} is not published for {project_id}')
-        if str(entry.get('kind') or 'pipe') not in ('pipe', 'node'):
-            raise ValueError(
-                f'Version {version} of {project_id} is an app: point the store at an app with the app door '
-                '(rrext_deploy_app publish), which keeps its manifest'
-            )
+        subject = f'Version {version} of {project_id}'
+        self._require_public_artifact_rules(subject, kind=entry.get('kind') or 'pipe')
         state = str(entry.get('state') or DEFAULT_REVIEW_STATE)
         refusal = publish_block_of(project_id, version, state, True, bool(account.review_ladder))
         if not refusal and state != 'ready':
             refusal = (
-                f'Version {version} of {project_id} is not ready for the store (state {state!r}): '
-                'its deploy did not finish, so deploy it again'
+                f'{subject} is not ready for the store (state {state!r}): its deploy did not finish, so deploy it again'
             )
         if refusal:
             raise ValueError(refusal)
@@ -599,15 +632,7 @@ class _DeployBase(DAPConn):
         # publisher's org: the store serves callers of every org, so it is
         # refused there (plan 2.5)
         artifact = await require_whole_artifact(account, org_id, project_id, version, added=added)
-        roots = artifact.get('roots') if isinstance(artifact, dict) else None
-        problem = roots_problem(roots)
-        if problem:
-            raise ValueError(f'Version {version} of {project_id} can never start: {problem}')
-        if roots:
-            raise ValueError(
-                f'Version {version} of {project_id} declares roots ({roots_text(roots)}): '
-                'a pipeline that reaches team or org files cannot be published to @public'
-            )
+        self._require_public_artifact_rules(subject, artifact=artifact)
 
     def _billing_team_of(self, team_id: str) -> str:
         """The ABSOLUTE billing team stamped onto a publish at pointer time (plan 8.3).
@@ -829,10 +854,11 @@ class DeployCommands(_DeployBase):
         ``deployTo`` (an optional target, as ``teamId`` takes on ``deploy``:
         ``@me``, ``@<team>``, ``=team/<tid>``, ``@public``) is the
         OSS/two-man convenience: publish and point that target at the new
-        version in a single call. The target is read and authorized before
-        anything is written, so a refused target leaves the registry
-        untouched; only the store's gate on ``@public``, which reads the new
-        version's review state, runs after the write.
+        version in a single call. The target and every pre-write ``@public``
+        store-gate rule (kind, declared roots, review ladder) are checked
+        before anything is written, so a refused target leaves the registry
+        untouched; ``_require_store_publishable`` still runs as a post-write
+        backstop on the stored version's final state.
 
         The pipeline's components are checked against the nodes it names, as
         the rail serves them to the publisher, read first; a session replaced
@@ -1088,6 +1114,8 @@ class DeployCommands(_DeployBase):
             billing_team = self._billing_team_of(deploy_team)
             if go_live_refusal:
                 raise ValueError(go_live_refusal)
+            if deploy_team == PUBLIC_AUDIENCE:
+                self._require_public_add_allowed(project_id, artifact)
 
         org_id = self._org_id()
         # Born state (plan S8): every version is born 'private' (team and
@@ -1179,9 +1207,10 @@ class DeployCommands(_DeployBase):
         )
         require_standing(self, standing, session_changed)
         if deploy_team:
-            # One-step add+deploy onto the target read above. The store takes
-            # its gate on this door too: on a review-ladder server the version
-            # just added is a draft, so it cannot go public
+            # One-step add+deploy onto the target read above. Pre-write checks
+            # already refused known @public blocks (roots, kind, review ladder);
+            # _require_store_publishable remains as the post-write backstop on
+            # the stored version's final state and build status.
             if deploy_team == PUBLIC_AUDIENCE:
                 version = int(entry['version'])
                 before = await look_at_rung(account, org_id, deploy_team, project_id)
@@ -1398,7 +1427,7 @@ class DeployCommands(_DeployBase):
         """
         project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
-        if not isinstance(version, int):
+        if not isinstance(version, int) or isinstance(version, bool):
             raise ValueError('version is required and must be an integer')
 
         # The artifact BODY is the full pipeline JSON: prompts and node configuration that can carry
@@ -1539,7 +1568,7 @@ class DeployCommands(_DeployBase):
         """
         project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
-        if version is not None and not isinstance(version, int):
+        if version is not None and (not isinstance(version, int) or isinstance(version, bool)):
             raise ValueError('version must be an integer')
         org_id = self._org_id()
         standing, _actor = self._session_snapshot()

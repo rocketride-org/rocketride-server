@@ -65,11 +65,14 @@ from rocketride.otelbridge.config import (
     ENV_OTLP_HEADERS,
     ENV_SERVICE_NAME,
     InsecureTransportError,
+    InvalidOtelHeadersError,
     OtelConfig,
+    credential_header_names,
     effective_endpoint,
     endpoint_credential_locations,
     parse_headers,
     redact_endpoint,
+    validate_env_headers,
     validate_transport_security,
 )
 
@@ -526,6 +529,46 @@ class TestValidateTransportSecurity:
             with pytest.raises(InsecureTransportError):
                 validate_transport_security(config, env={var: 'Authorization=Basic cGs6c2s='})
 
+    @pytest.mark.parametrize(
+        ('raw_header', 'decoded_name'),
+        [
+            ('%41uthorization=Basic%20secret', 'Authorization'),
+            ('x-api%2Dkey=secret', 'x-api-key'),
+            ('%20%41uthorization%20=Basic%20secret', 'Authorization'),
+        ],
+    )
+    def test_percent_encoded_env_header_names_are_refused(self, raw_header, decoded_name):
+        # The OTel SDK percent-decodes env header names before sending them on
+        # the wire, so encoded credential names must trip the cleartext guard.
+        config = self._config(endpoint='http://collector.example:4318')
+        for var in (
+            'OTEL_EXPORTER_OTLP_HEADERS',
+            'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS',
+        ):
+            assert decoded_name in credential_header_names(config, {var: raw_header})
+            with pytest.raises(InsecureTransportError) as excinfo:
+                validate_transport_security(config, env={var: raw_header})
+            assert decoded_name in str(excinfo.value)
+            assert 'secret' not in str(excinfo.value)
+
+    def test_liberal_only_env_header_keeps_its_name_literal(self):
+        # The SDK decodes a name only when the whole pair matches its strict
+        # format; a value with a space matches only the liberal one, so the
+        # header goes on the wire named '%41uthorization', not 'Authorization'.
+        raw_header = '%41uthorization=Bearer tok'
+        config = self._config(endpoint='http://remote.example:4318')
+        for var in (
+            'OTEL_EXPORTER_OTLP_HEADERS',
+            'OTEL_EXPORTER_OTLP_TRACES_HEADERS',
+            'OTEL_EXPORTER_OTLP_METRICS_HEADERS',
+        ):
+            assert credential_header_names(config, {var: raw_header}) == []
+            validate_transport_security(config, env={var: raw_header})
+
+        sdk_re = pytest.importorskip('opentelemetry.util.re')
+        assert list(sdk_re.parse_env_headers(raw_header, liberal=True)) == ['%41uthorization']
+
     def test_signal_specific_env_endpoint_is_checked(self):
         config = self._config(headers={'x-api-key': 'k'})
         with pytest.raises(InsecureTransportError) as excinfo:
@@ -939,6 +982,119 @@ class TestProviderOwnership:
 
         assert code == 0
         assert build_calls == []
+
+
+class TestValidateEnvHeaders:
+    """Malformed OTEL_EXPORTER_OTLP_*HEADERS values fail cleanly without echoing secrets."""
+
+    @pytest.mark.parametrize(
+        ('var', 'raw', 'expected_header'),
+        [
+            ('OTEL_EXPORTER_OTLP_HEADERS', 'Authorization=Bearer qa;test-val-aaaa', 'Authorization'),
+            ('OTEL_EXPORTER_OTLP_TRACES_HEADERS', 'x-api-key=a"test-val-aaaa', 'x-api-key'),
+            ('OTEL_EXPORTER_OTLP_METRICS_HEADERS', 'x-api-key=é test-val-aaaa', 'x-api-key'),
+            ('OTEL_EXPORTER_OTLP_HEADERS', r'x-api-key=a\test-val-aaaa', 'x-api-key'),
+            ('OTEL_EXPORTER_OTLP_HEADERS', 'test-val-aaaa', None),
+            ('OTEL_EXPORTER_OTLP_HEADERS', 'bad secret=test-val-aaaa', None),
+        ],
+    )
+    def test_rejects_unparseable_env_headers_without_leaking_value(self, var, raw, expected_header):
+        cfg = OtelConfig(endpoint='http://127.0.0.1:4318')
+        with pytest.raises(InvalidOtelHeadersError) as excinfo:
+            validate_env_headers(cfg, env={var: raw})
+        msg = str(excinfo.value)
+        assert var in msg
+        assert 'test-val-aaaa' not in msg
+        assert 'bad secret' not in msg
+        if expected_header:
+            assert expected_header in msg
+
+    def test_allows_valid_env_headers_and_skips_overridden_vars(self):
+        cfg = OtelConfig(endpoint='http://127.0.0.1:4318')
+        validate_env_headers(cfg, env={'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=Bearer%20ok,x-api-key=abc 123'})
+        # Explicit --headers overrides all env header vars
+        validate_env_headers(
+            OtelConfig(endpoint='http://127.0.0.1:4318', headers={'Authorization': 'Bearer a;secret'}),
+            env={'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=a;secret'},
+        )
+        # Metrics-only invalid env var ignored when --no-metrics is set
+        validate_env_headers(
+            OtelConfig(endpoint='http://127.0.0.1:4318', no_metrics=True),
+            env={'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-api-key=a;secret'},
+        )
+        # Generic invalid env var shadowed when both signals set their own valid vars
+        validate_env_headers(
+            cfg,
+            env={
+                'OTEL_EXPORTER_OTLP_HEADERS': 'Authorization=a;secret',
+                'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'x-api-key=ok',
+                'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-api-key=ok',
+            },
+        )
+        # Explicitly empty signal header var overrides the generic env var for HTTP (matches OTel SDK behavior)
+        validate_env_headers(
+            OtelConfig(endpoint='http://127.0.0.1:4318', no_metrics=True),
+            env={
+                'OTEL_EXPORTER_OTLP_TRACES_HEADERS': '',
+                'OTEL_EXPORTER_OTLP_HEADERS': 'x-scope-orgid=tenant;inactive',
+            },
+        )
+        # For gRPC, an empty signal header var falls back to the generic env var, so generic headers must be validated
+        with pytest.raises(InvalidOtelHeadersError):
+            validate_env_headers(
+                OtelConfig(endpoint='http://127.0.0.1:4317', protocol='grpc', no_metrics=True),
+                env={
+                    'OTEL_EXPORTER_OTLP_TRACES_HEADERS': '',
+                    'OTEL_EXPORTER_OTLP_HEADERS': 'x-scope-orgid=tenant;inactive',
+                },
+            )
+        # Transport security matches the same HTTP empty-override vs gRPC fallback rules
+        from rocketride.otelbridge.config import InsecureTransportError, validate_transport_security
+
+        validate_transport_security(
+            OtelConfig(endpoint='http://collector.example.com:4318', protocol='http', no_metrics=True),
+            env={
+                'OTEL_EXPORTER_OTLP_TRACES_HEADERS': '',
+                'OTEL_EXPORTER_OTLP_HEADERS': '%41uthorization=Bearer%20dummy',
+            },
+        )
+        with pytest.raises(InsecureTransportError):
+            validate_transport_security(
+                OtelConfig(endpoint='http://collector.example.com:4317', protocol='grpc', no_metrics=True),
+                env={
+                    'OTEL_EXPORTER_OTLP_TRACES_HEADERS': '',
+                    'OTEL_EXPORTER_OTLP_HEADERS': '%41uthorization=Bearer%20dummy',
+                },
+            )
+        # Absent signal header var still falls back to and validates the generic env var
+        with pytest.raises(InvalidOtelHeadersError):
+            validate_env_headers(
+                OtelConfig(endpoint='http://127.0.0.1:4318', no_metrics=True),
+                env={'OTEL_EXPORTER_OTLP_HEADERS': 'x-scope-orgid=tenant;inactive'},
+            )
+        # Unused exporter's headers are skipped when with_meter=False or with_tracer=False
+        validate_env_headers(
+            cfg,
+            env={'OTEL_EXPORTER_OTLP_METRICS_HEADERS': 'x-api-key=a;secret'},
+            with_meter=False,
+        )
+        validate_env_headers(
+            cfg,
+            env={'OTEL_EXPORTER_OTLP_TRACES_HEADERS': 'x-api-key=a;secret'},
+            with_tracer=False,
+        )
+
+    def test_header_name_detail_never_echoes_values_or_control_char_names(self):
+        from rocketride.otelbridge.config import _header_name_detail
+
+        assert _header_name_detail('Authorization=Bearer super;secret') == " (header 'Authorization')"
+        assert _header_name_detail('x-api-key=value-secret') == " (header 'x-api-key')"
+        assert _header_name_detail('secret-without-equals') == ''
+        assert _header_name_detail('bad%00name=secret') == ''
+        assert _header_name_detail('bad%0aname=secret') == ''
+        assert _header_name_detail('bad\x07name=secret') == ''
+        assert _header_name_detail('bad space=secret') == ''
+        assert _header_name_detail('=secret') == ''
 
 
 class TestStopCancelsHungConnect:

@@ -80,6 +80,7 @@ from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
 from ai.constants import CONST_SUBMIT_INLINE_MAX
 
 from ..address import parse_target, refuse_team_option
+from ..task_control import parse_threads
 from ..task_credentials import levels_seen
 from ..types import TaskError, require_session
 
@@ -251,6 +252,9 @@ class SubmitCommands(DAPConn):
         launch = None
         if wants_isolation(args.get('args') or []):
             launch = {key: args[key] for key in ISOLATED_KEEPS if args.get(key) is not None}
+            # Refused as a start refuses it: `true` or `1.0` would compare equal to a 1-thread control (`_isolates`)
+            if 'threads' in launch:
+                launch['threads'] = parse_threads(launch['threads'])
 
         # Step 3: THE resolver (plan 3.2)
         resolution = await self._server.resolve_target(self._account_info, target, 'task.data', launch=launch)

@@ -285,6 +285,22 @@ def _normalize_modelserver(address: str) -> str:
     return address
 
 
+def _int_in_range(minimum: int, maximum: Optional[int] = None):
+    """Return an argparse type validator requiring an integer within ``[minimum, maximum]``."""
+
+    def parse(value: str) -> int:
+        try:
+            parsed = int(value)
+        except ValueError:
+            raise argparse.ArgumentTypeError(f'invalid int value: {value!r}') from None
+        if parsed < minimum or (maximum is not None and parsed > maximum):
+            bound = f'between {minimum} and {maximum}' if maximum is not None else f'at least {minimum}'
+            raise argparse.ArgumentTypeError(f'must be {bound} (got {parsed})')
+        return parsed
+
+    return parse
+
+
 def create_parser() -> argparse.ArgumentParser:
     """Create argument parser for EAAS server."""
     parser = argparse.ArgumentParser(
@@ -334,13 +350,13 @@ Examples:
     # Task port allocation
     parser.add_argument(
         '--base_port',
-        type=int,
+        type=_int_in_range(1, 65535),
         default=20000,
         help='Base port for task data/debug allocation (default: 20000, range: base to base+port_window-1)',
     )
     parser.add_argument(
         '--port_window',
-        type=int,
+        type=_int_in_range(1),
         default=10000,
         help='Number of task ports allocated from base_port (default: 10000, range: base to base+port_window-1)',
     )
@@ -559,6 +575,15 @@ async def run(config: Dict[str, Any] = None) -> None:
         config['verbose'] = args.verbose
         if args.node_path is not None:
             warning("--node_path is no longer read: put a custom node in the engine's nodes/ directory")
+
+    if 'base_port' in config:
+        base_port = config['base_port']
+        if isinstance(base_port, bool) or not isinstance(base_port, int) or not (1 <= base_port <= 65535):
+            raise SystemExit(f'--base_port must be between 1 and 65535 (got {base_port!r})')
+    if 'port_window' in config:
+        port_window = config['port_window']
+        if isinstance(port_window, bool) or not isinstance(port_window, int) or port_window < 1:
+            raise SystemExit(f'--port_window must be at least 1 (got {port_window!r})')
 
     if config.get('modelserver'):
         config['modelserver'] = _normalize_modelserver(config['modelserver'])

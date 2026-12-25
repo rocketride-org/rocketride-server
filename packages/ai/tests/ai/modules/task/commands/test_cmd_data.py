@@ -919,6 +919,43 @@ async def test_a_handle_whose_slot_a_later_open_took_is_refused_by_its_tree(cata
     await _frame(conn, subcommand='write', pipeId=1, data=b'x')
     assert len(sent) == opens + 2
 
+    # On protocol 2, a frame omitting traceId (or sending None) is refused when the open returned one
+    conn._protocol = 2
+    for subcommand in ('write', 'tool', 'cancel', 'close'):
+        with pytest.raises(PermissionError, match='requires the traceId'):
+            await _frame(conn, subcommand=subcommand, pipeId=1, data=b'x', tool='execute')
+    assert len(sent) == opens + 2
+    await _frame(conn, subcommand='write', pipeId=1, traceId='1.1.8', data=b'x')
+    assert len(sent) == opens + 3
+
+
+@pytest.mark.asyncio
+async def test_open_with_pipe_id_is_refused_without_retiring_live_pipe(catalog, engines, engine_log):
+    """An open naming a pipeId is refused before forwarding and leaves the live pipe and control counts untouched."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _data_conn(ts, control)
+    slot = await _opened(ts, conn)
+    record = control.open_pipes[slot][0]
+    await _frame(conn, subcommand='write', pipeId=slot, traceId=record.trace_id, data=b'abc')
+    sent_before = len(engine_log)
+
+    with pytest.raises(ValueError, match='An open request names no pipeId'):
+        await _frame(
+            conn,
+            subcommand='open',
+            pipeId=slot,
+            traceId=record.trace_id,
+            object={'name': 'x'},
+            mimeType='text/plain',
+        )
+
+    assert len(engine_log) == sent_before
+    assert control.open_pipes[slot] == [record]
+    assert (control.stats.totalCount, control.stats.failedCount) == (1, 0)
+    await _frame(conn, subcommand='close', pipeId=slot, traceId=record.trace_id)
+    assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == (1, 1, 0)
+
 
 @pytest.mark.asyncio
 async def test_frames_of_an_open_pipe_stay_on_the_engine_it_opened_on(catalog, engines, engine_log):
@@ -1747,6 +1784,41 @@ async def test_an_open_granted_after_its_connection_closed_is_released_at_once(
     assert session_end == [opened['correlationId']]
     assert ts.trace_owners.opened_by(1) == []
     # The engine got the release its idle reaper would have sent a minute later
+    record = SimpleNamespace(engine=opened['engine'], trace_id='1.1.7', correlation_id=opened['correlationId'])
+    _assert_released(engine_log[1:], record, 1)
+
+
+@pytest.mark.asyncio
+async def test_an_open_granted_after_its_control_was_terminated_is_released_at_once(
+    catalog, engines, engine_log, monkeypatch
+):
+    """An open whose control is terminated while waiting fails TASK_STOPPED and frees its slot."""
+    ts = _server()
+    control = await _start(ts, _pipeline())
+    conn = _session_data_conn(ts, control)
+    conn._transport.is_connected = MagicMock(return_value=True)
+    failed = control.stats.failedCount
+    session_end: List[str] = []
+    monkeypatch.setattr(TaskEngine, 'end_binding', lambda self, correlation_id: session_end.append(correlation_id))
+
+    answer = TaskEngine._send_data
+
+    async def granted_after_terminate(self, request):
+        if request['arguments'].get('subcommand') == 'open':
+            ts._unregister_control(control, keep_hold=True)
+        return await answer(self, request)
+
+    monkeypatch.setattr(TaskEngine, '_send_data', granted_after_terminate)
+
+    with pytest.raises(TaskError) as excinfo:
+        await _opened(ts, conn)
+    await _engine_releases()
+
+    assert excinfo.value.code == TaskError.STOPPED
+    opened = engine_log[0]
+    assert control.open_pipes == {}
+    assert control.stats.failedCount == failed + 1
+    assert session_end == [opened['correlationId']]
     record = SimpleNamespace(engine=opened['engine'], trace_id='1.1.7', correlation_id=opened['correlationId'])
     _assert_released(engine_log[1:], record, 1)
 

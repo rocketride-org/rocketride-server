@@ -25,8 +25,9 @@
 """
 Small string utilities.
 
-This is the single home of ``safe_str`` and of the lone-surrogate check
-(``LONE_SURROGATE``, ``LONE_SURROGATE_ERROR``, ``reject_lone_surrogates``). Both node-side agent drivers and
+This is the single home of ``safe_str``, of ``allocate_keys`` and of the
+lone-surrogate check (``LONE_SURROGATE``, ``LONE_SURROGATE_ERROR``,
+``reject_lone_surrogates``). Both node-side agent drivers and
 ``ai.common.agent`` internals import from here — there is no duplicate
 copy anywhere else in the codebase.
 """
@@ -34,7 +35,8 @@ copy anywhere else in the codebase.
 from __future__ import annotations
 
 import re
-from typing import Any, List, Optional, Tuple
+from collections import Counter
+from typing import Any, Dict, List, Optional, Tuple
 
 # A lone surrogate (half a UTF-16 pair: the JSON escape a string cut through an
 # emoji leaves) has no UTF-8 encoding, so any message or response carrying one
@@ -43,6 +45,33 @@ LONE_SURROGATE = re.compile(r'[\ud800-\udfff]')
 
 #: What a value holding a lone surrogate is refused with, after the name of the value
 LONE_SURROGATE_ERROR = 'contains a lone surrogate (U+D800 to U+DFFF), which UTF-8 cannot carry; fix the text encoding'
+
+
+def allocate_keys(keys: List[str]) -> List[str]:
+    """One result key per submitted field, in submission order.
+
+    A field name that appears once keeps its name; a repeated name gets the
+    task data door's ``_0``, ``_1`` suffixes -- allocated against the WHOLE
+    submitted namespace, so ``file``, ``file``, ``file_0`` becomes ``file_1``,
+    ``file_2``, ``file_0`` and no generated key can shadow a submitted one
+    (the result map would otherwise silently drop an object).
+    """
+    counts = Counter(keys)
+    taken = set(keys)
+    out: List[str] = []
+    next_index: Dict[str, int] = {}
+    for key in keys:
+        if counts[key] == 1:
+            out.append(key)
+            continue
+        index = next_index.get(key, 0)
+        while f'{key}_{index}' in taken:
+            index += 1
+        candidate = f'{key}_{index}'
+        taken.add(candidate)
+        next_index[key] = index + 1
+        out.append(candidate)
+    return out
 
 
 def safe_str(value: Any) -> str:

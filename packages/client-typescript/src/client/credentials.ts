@@ -171,7 +171,7 @@ export class CredentialsApi {
 			...(name !== undefined && { name }),
 			...(fields !== undefined && { fields }),
 			...(secretFields !== undefined && { secretFields }),
-			...(clearSecretFields !== undefined && { clearSecretFields: [...clearSecretFields] }),
+			...(clearSecretFields !== undefined && { clearSecretFields: Array.isArray(clearSecretFields) ? [...clearSecretFields] : clearSecretFields }),
 			...(destination !== undefined && { destination }),
 			...(status !== undefined && { status }),
 			...(scopes !== undefined && { scopes }),

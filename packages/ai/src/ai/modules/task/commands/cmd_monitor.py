@@ -53,6 +53,7 @@ hub that respects access permissions and client preferences.
 """
 
 import json
+import math
 import time
 import asyncio
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
@@ -1317,34 +1318,42 @@ class MonitorCommands(DAPConn):
             else:
                 team_id, run_kind = deploy_scope_of(team_id, str(self._account_info.userId or ''))
 
+        def parse_bitmask(value: Any, field: str) -> int:
+            """Read an integer bitmask: an int, a whole-number float, or a string of ASCII digits."""
+
+            def refuse(message: str) -> TaskError:
+                return TaskError(TaskError.INVALID_ARGUMENT, message, field=field)
+
+            if isinstance(value, bool):
+                raise refuse(f'{field} must not be a boolean')
+            if isinstance(value, int):
+                return value
+            if isinstance(value, float):
+                if math.isfinite(value) and value.is_integer():
+                    return int(value)
+                raise refuse(f'{field} must be a whole-number bitmask, got {value!r}')
+            if isinstance(value, str) and value.isascii() and value.isdigit():
+                return int(value)
+            if field == 'types':
+                raise refuse('types must be a list of EVENT_TYPE names or an integer bitmask')
+            raise refuse(f'{field} must be an integer bitmask')
+
         # Determine the desired event subscription level
         types = args.get('types', None)
 
         # Handle string array, integer bitmask, and legacy listenType formats
         bitmask_field = 'types'
-        if types is None:
-            # Fallback to legacy listenType or no events
+        if types is not None:
+            if isinstance(types, list):
+                bitmask_value = strings_to_bitmask(types)
+            else:
+                bitmask_value = parse_bitmask(types, 'types')
+        elif args.get('listenType', None) is not None:
+            # Fallback to legacy listenType
             bitmask_field = 'listenType'
-            listen_type = args.get('listenType', 0)
-            if isinstance(listen_type, bool) or not isinstance(listen_type, int):
-                raise TaskError(
-                    TaskError.INVALID_ARGUMENT,
-                    'listenType must be an integer bitmask',
-                    field='listenType',
-                )
-            bitmask_value = listen_type
-        elif isinstance(types, list):
-            bitmask_value = strings_to_bitmask(types)
-        elif isinstance(types, int) and not isinstance(types, bool):
-            bitmask_value = types
-        elif isinstance(types, str) and types.isascii() and types.isdigit():
-            bitmask_value = int(types)
+            bitmask_value = parse_bitmask(args['listenType'], 'listenType')
         else:
-            raise TaskError(
-                TaskError.INVALID_ARGUMENT,
-                'types must be a list of EVENT_TYPE names or an integer bitmask',
-                field='types',
-            )
+            bitmask_value = 0
 
         if bitmask_value < 0 or (bitmask_value & ~all_valid_bits) != 0:
             raise TaskError(

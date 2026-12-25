@@ -35,6 +35,7 @@ server's refusal sentences, with no credential in them.
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import threading
 import time
@@ -545,34 +546,6 @@ def test_filesystem_probe_refuses_a_root_that_is_a_file(tmp_path):
     assert root.read_text() == 'not a folder'
 
 
-class _StuckRoot:
-    """A store root on a filesystem that does not answer: its metadata reads block until ``release`` is set."""
-
-    def __init__(self, release):
-        self._release = release
-        self.parent = self
-
-    def stat(self):
-        self._release.wait(5)
-        raise FileNotFoundError(2, 'No such file or directory', '/mnt/stuck/store')
-
-    def __str__(self):
-        return '/mnt/stuck/store'
-
-
-class _RefusedRoot:
-    """A store root whose metadata read the system refuses."""
-
-    def __init__(self):
-        self.parent = self
-
-    def stat(self):
-        raise PermissionError(13, 'Permission denied', '/mnt/locked/store')
-
-    def __str__(self):
-        return '/mnt/locked/store'
-
-
 def test_filesystem_probe_refuses_a_root_below_a_file(tmp_path):
     """
     ``<file>/store``: no write could ever make that folder, so the start is refused.
@@ -597,15 +570,24 @@ def test_filesystem_probe_passes_a_root_several_missing_folders_deep(tmp_path):
     assert root.is_dir()
 
 
-def test_filesystem_probe_reads_a_refused_metadata_read_as_unreachable_with_the_reason(tmp_path):
+def test_filesystem_probe_reads_a_refused_metadata_read_as_unreachable_with_the_reason(tmp_path, monkeypatch):
     """No permission to look at the root: the start is refused with the system's reason, not crashed."""
-    store = FilesystemStore(f'filesystem://{tmp_path.as_posix()}')
-    store._root_path = _RefusedRoot()
+    target = tmp_path / 'locked' / 'store'
+    resolved = filesystem_module._os_path(target.resolve())
+    real_stat = Path.stat
+
+    def refused_stat(self, *args, **kwargs):
+        if self == resolved:
+            raise PermissionError(13, 'Permission denied', str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', refused_stat)
+    store = FilesystemStore(f'filesystem://{target.as_posix()}')
     with pytest.raises(StoreUnavailable) as exc:
         _probe(store)
     assert exc.value.missing is False
     assert exc.value.reason == 'PermissionError: Permission denied'
-    assert exc.value.what == 'The store folder /mnt/locked/store'
+    assert exc.value.what == f'The store folder {resolved}'
 
 
 @pytest.mark.full
@@ -613,12 +595,209 @@ def test_filesystem_probe_that_gets_no_answer_in_time_is_unreachable_and_does_no
     """A network filesystem that does not answer: refused at the limit, the event loop never blocked on its stat."""
     monkeypatch.setattr(filesystem_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
     release = threading.Event()
-    store = FilesystemStore(f'filesystem://{tmp_path.as_posix()}')
-    store._root_path = _StuckRoot(release)
+    target = tmp_path / 'stuck' / 'store'
+    resolved = filesystem_module._os_path(target.resolve())
+    real_stat = Path.stat
+
+    def stuck_stat(self, *args, **kwargs):
+        if self == resolved:
+            release.wait(5)
+            raise FileNotFoundError(2, 'No such file or directory', str(self))
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', stuck_stat)
+    store = FilesystemStore(f'filesystem://{target.as_posix()}')
     refusal, seconds = _refusal_with_a_call_still_blocked(store, release)
     assert refusal.missing is False
     assert refusal.reason == "no answer within 0.2 s, the start-up check's limit"
     assert seconds < 2, seconds
+
+
+def test_filesystem_relative_root_does_not_resolve_in_init_and_probes_cleanly(tmp_path, monkeypatch):
+    """Relative roots are anchored to CWD in __init__ without touching the store path on disk."""
+    monkeypatch.chdir(tmp_path)
+    target = Path(os.path.abspath('rel/store'))
+    real_resolve = Path.resolve
+    resolve_calls = []
+
+    def tracking_resolve(self, *args, **kwargs):
+        if self == target:
+            resolve_calls.append(self)
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', tracking_resolve)
+    monkeypatch.setattr(FilesystemStore, 'start_sweep', lambda self: None)
+
+    store = FilesystemStore('filesystem://rel/store')
+    assert resolve_calls == []
+    assert store._raw_root == target
+
+    assert _probe(store) is None
+    assert resolve_calls == [target]
+    assert (tmp_path / 'rel' / 'store').is_dir()
+
+
+def test_filesystem_sweeper_retries_after_root_resolution_recovers(tmp_path, monkeypatch):
+    """If the startup sweep exits because root resolution failed, a later successful probe retries the sweep."""
+    target = tmp_path / 'recovered' / 'store'
+    real_resolve = Path.resolve
+    broken = {'flag': True}
+    swept = []
+    swept_done = threading.Event()
+
+    def flaky_resolve(self, *args, **kwargs):
+        if self == target and broken['flag']:
+            raise RuntimeError(f'Symlink loop from {self}')
+        return real_resolve(self, *args, **kwargs)
+
+    def record_sweep(root):
+        swept.append(root)
+        swept_done.set()
+        return 0
+
+    monkeypatch.setattr(Path, 'resolve', flaky_resolve)
+    monkeypatch.setattr(filesystem_module, '_sweep_stale_temporaries', record_sweep)
+
+    store = FilesystemStore(f'filesystem://{target.as_posix()}')
+    store._sweeper.join(timeout=2)
+    assert swept == []
+
+    broken['flag'] = False
+    assert _probe(store) is None
+    assert swept_done.wait(timeout=2)
+    assert swept == [filesystem_module._os_path(target.resolve())]
+
+
+@pytest.mark.full
+def test_filesystem_constructor_does_not_resolve_and_probe_bounds_a_hung_resolve(tmp_path, monkeypatch):
+    """FilesystemStore.__init__ does no filesystem I/O; a hung Path.resolve() is bounded by probe()'s timeout."""
+    monkeypatch.setattr(filesystem_module, 'PROBE_TIMEOUT_SECONDS', 0.2)
+    release = threading.Event()
+    target = tmp_path / 'hung' / 'store'
+    real_resolve = Path.resolve
+
+    def slow_resolve(self, *args, **kwargs):
+        if self == target:
+            release.wait(5)
+            raise OSError('hung mount')
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', slow_resolve)
+    try:
+        started = time.monotonic()
+        store = FilesystemStore(f'filesystem://{target.as_posix()}')
+        assert time.monotonic() - started < 2
+
+        refusal, seconds = _refusal_with_a_call_still_blocked(store, release)
+        assert refusal.missing is False
+        assert refusal.what == f'The store folder {target}'
+        assert refusal.reason == "no answer within 0.2 s, the start-up check's limit"
+        assert seconds < 2, seconds
+    finally:
+        release.set()
+
+
+def test_filesystem_probe_and_sweeper_convert_symlink_loop_runtime_error(tmp_path, monkeypatch):
+    """A symlink-loop RuntimeError from Path.resolve() becomes StoreUnavailable and never crashes the sweeper."""
+    target = tmp_path / 'loop' / 'store'
+    real_resolve = Path.resolve
+    thread_errors = []
+
+    def loop_resolve(self, *args, **kwargs):
+        if self == target:
+            raise RuntimeError(f'Symlink loop from {self}')
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', loop_resolve)
+    monkeypatch.setattr(threading, 'excepthook', lambda args: thread_errors.append(args.exc_value))
+
+    store = FilesystemStore(f'filesystem://{target.as_posix()}')
+    store._sweeper.join(timeout=2)
+    assert not store._sweeper.is_alive()
+    assert thread_errors == []
+
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(store)
+    assert exc.value.missing is False
+    assert 'RuntimeError: Symlink loop from' in exc.value.reason
+
+
+def test_filesystem_constructor_rejects_nul_bytes(tmp_path):
+    """A filesystem URL containing a NUL byte is rejected at construction with ValueError."""
+    bad_root = f'{tmp_path.as_posix()}/bad\x00store'
+    with pytest.raises(ValueError, match='NUL'):
+        FilesystemStore(f'filesystem://{bad_root}')
+
+
+def test_filesystem_drive_relative_root_takes_its_drive_directory_at_construction():
+    """A Windows ``C:store`` root is anchored to drive C's current directory, with ``..`` kept, not left unanchored."""
+    import ntpath
+
+    drive_dirs = {'C:': 'C:\\work'}
+    nt = SimpleNamespace(
+        isabs=ntpath.isabs,
+        splitdrive=ntpath.splitdrive,
+        join=ntpath.join,
+        abspath=lambda drive: drive_dirs[drive],
+    )
+    # The process's current directory is on another drive: joining with it would keep 'C:store' as given
+    assert ntpath.join('D:\\other', 'C:store') == 'C:store'
+    assert filesystem_module._anchor_root('C:store\\..\\x', path=nt, getcwd=lambda: 'D:\\other') == (
+        'C:\\work\\store\\..\\x'
+    )
+    # An absolute root is kept as given; a plain relative one joins the process's current directory
+    assert filesystem_module._anchor_root('C:\\abs', path=nt, getcwd=lambda: 'D:\\other') == 'C:\\abs'
+    assert filesystem_module._anchor_root('rel\\..\\x', path=nt, getcwd=lambda: 'D:\\other') == (
+        'D:\\other\\rel\\..\\x'
+    )
+
+
+def test_filesystem_constructor_takes_its_root_from_anchor_root(tmp_path, monkeypatch):
+    """The constructor anchors the URL's path through ``_anchor_root`` once, at construction, and keeps what it returns."""
+    anchored = tmp_path / 'anchored'
+    anchored.mkdir()
+    calls = []
+
+    def spy(raw):
+        calls.append(raw)
+        return str(anchored)
+
+    monkeypatch.setattr(filesystem_module, '_anchor_root', spy)
+    store = FilesystemStore('filesystem://C:store')
+    store._sweeper.join(timeout=2)
+
+    assert calls == ['C:store']
+    assert store._raw_root == anchored
+
+
+def test_filesystem_sweeper_and_probe_share_one_canonical_root(tmp_path, monkeypatch):
+    """Redirecting a symlink after first resolution cannot split sweeper and operational roots."""
+    if sys.platform == 'win32':
+        pytest.skip('symlinks require elevated privileges on Windows')
+    first = tmp_path / 'first'
+    second = tmp_path / 'second'
+    first.mkdir()
+    second.mkdir()
+    link = tmp_path / 'active'
+    link.symlink_to(first)
+
+    swept = []
+    swept_done = threading.Event()
+
+    def record_sweep(root):
+        swept.append(root)
+        swept_done.set()
+        return 0
+
+    monkeypatch.setattr(filesystem_module, '_sweep_stale_temporaries', record_sweep)
+    store = FilesystemStore(f'filesystem://{link.as_posix()}')
+    assert swept_done.wait(timeout=2)
+    link.unlink()
+    link.symlink_to(second)
+
+    assert _probe(store) is None
+    assert swept == [first.resolve()]
+    assert store._root_path == first.resolve()
 
 
 def test_filesystem_probe_makes_a_missing_root_as_the_first_write_would_and_leaves_it_empty(tmp_path):
@@ -726,6 +905,42 @@ def test_filesystem_unprobed_root_lost_after_first_write_is_not_recreated(tmp_pa
     assert not root.exists()
 
 
+def test_filesystem_root_present_at_construction_and_gone_at_first_resolve_is_not_recreated(tmp_path, monkeypatch):
+    """A root that existed when the store was built and is gone at the first call is refused, not recreated."""
+    import shutil
+
+    # No start-up sweep: the first resolve of the root is the call below, after the root is gone
+    monkeypatch.setattr(FilesystemStore, 'start_sweep', lambda self: None)
+    root = tmp_path / 'store'
+    root.mkdir()
+    store = FilesystemStore(f'filesystem://{root.as_posix()}')
+    store._root_witness.join(timeout=2)
+    assert store._resolved_root is None
+    shutil.rmtree(root)
+
+    with pytest.raises(StorageError, match='store root'):
+        asyncio.run(store.write_file('a.txt', '1'))
+    assert not root.exists()
+    with pytest.raises(StoreUnavailable) as exc:
+        _probe(store)
+    assert exc.value.missing is True
+    assert not root.exists()
+
+
+def test_filesystem_construction_does_not_wait_for_a_hung_root_look(tmp_path, monkeypatch):
+    """The construction-time look at the root runs off the caller's thread: a hung one does not hold up __init__."""
+    release = threading.Event()
+    monkeypatch.setattr(FilesystemStore, '_witness_root', lambda self: release.wait(5))
+    monkeypatch.setattr(FilesystemStore, 'start_sweep', lambda self: None)
+    try:
+        started = time.monotonic()
+        store = FilesystemStore(f'filesystem://{(tmp_path / "store").as_posix()}')
+        assert time.monotonic() - started < 1
+        assert store._root_witness.is_alive()
+    finally:
+        release.set()
+
+
 def test_filesystem_root_replaced_by_file_fails_without_leaking_host_path(tmp_path):
     """A root replaced by a regular file fails reads, lists, stats and writes as a store-root error."""
     root = tmp_path / 'store'
@@ -747,6 +962,60 @@ def test_filesystem_root_replaced_by_file_fails_without_leaking_host_path(tmp_pa
         assert not isinstance(exc.value, StorageNotFoundError)
         assert 'not a directory' in str(exc.value).lower()
         assert str(tmp_path) not in str(exc.value)
+
+
+# Where NTFS parks a folder deleted while a handle on it is open (POSIX-semantics delete)
+_NTFS_DELETED = Path('/$Extend/$Deleted/00020000001B6070243310E8')
+
+
+def _resolve_root_into_deleted_space(monkeypatch, root: Path) -> None:
+    """Windows' race on any OS: resolving the root returns NTFS's hidden deleted-item path, as a resolve that races the root's delete does."""
+    real_resolve = Path.resolve
+
+    def resolve(self, *args, **kwargs):
+        if self == root:
+            return _NTFS_DELETED
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'resolve', resolve)
+
+
+def test_a_root_resolved_into_ntfs_deleted_space_resolves_under_its_parent(tmp_path, monkeypatch):
+    """The root's own name, under its resolved parent, is kept, not the ``$Extend\\$Deleted`` path NTFS reported."""
+    root = tmp_path / 'store'
+    _resolve_root_into_deleted_space(monkeypatch, root)
+
+    assert filesystem_module._resolve_root(root) == filesystem_module._os_path(tmp_path.resolve() / 'store')
+
+
+def test_ntfs_deleted_space_is_told_apart_in_every_spelling():
+    assert filesystem_module._in_ntfs_deleted_space(Path('/$Extend/$Deleted/0002'))
+    assert filesystem_module._in_ntfs_deleted_space('\\\\?\\C:\\$Extend\\$Deleted\\0002')
+    assert filesystem_module._in_ntfs_deleted_space('C:\\$extend\\$deleted\\0002')
+    assert not filesystem_module._in_ntfs_deleted_space('C:\\Users\\$Extend\\$Deleted\\0002')
+    assert not filesystem_module._in_ntfs_deleted_space(Path('/srv/store'))
+
+
+def test_a_root_replaced_by_a_file_mid_resolve_still_says_not_a_directory(tmp_path, monkeypatch):
+    """Windows CI: the resolve that raced the root's delete must not turn "not a directory" into "missing"."""
+    root = tmp_path / 'store'
+    root.mkdir()
+    _resolve_root_into_deleted_space(monkeypatch, root)
+    store = FilesystemStore(f'filesystem://{root.as_posix()}', defer_sweep=True)
+    root.rmdir()
+    root.write_text('not a dir')
+
+    with pytest.raises(StorageError) as exc:
+        asyncio.run(store.write_file('a.txt', 'x'))
+    assert 'not a directory' in str(exc.value).lower()
+    assert str(tmp_path) not in str(exc.value)
+    assert '$deleted' not in str(exc.value).lower()
+
+    # The folder coming back is seen again: the store was not left pointing at the deleted one
+    root.unlink()
+    root.mkdir()
+    asyncio.run(store.write_file('a.txt', 'x'))
+    assert (root / 'a.txt').read_text() == 'x'
 
 
 def test_mkdir_under_root_never_recreates_missing_root(tmp_path):
@@ -987,3 +1256,23 @@ def test_only_the_server_probes_the_store():
         str(path.relative_to(source)) for path in source.rglob('*.py') if '.probe()' in path.read_text(encoding='utf-8')
     )
     assert callers == ['eaas.py']
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX symlink traversal test')
+def test_filesystem_store_preserves_parent_components_past_symlinks(tmp_path, monkeypatch):
+    """Anchoring in __init__ must not lexically collapse '..' before Path.resolve() follows symlinks."""
+    actual_child = tmp_path / 'actual' / 'child'
+    actual_store = tmp_path / 'actual' / 'store'
+    wrong_store = tmp_path / 'store'
+    actual_child.mkdir(parents=True)
+    actual_store.mkdir(parents=True)
+    wrong_store.mkdir(parents=True)
+    link = tmp_path / 'link'
+    link.symlink_to(actual_child)
+
+    abs_store = FilesystemStore(f'filesystem://{link}/../store')
+    assert abs_store._root_path == actual_store.resolve()
+
+    monkeypatch.chdir(tmp_path)
+    rel_store = FilesystemStore('filesystem://link/../store')
+    assert rel_store._root_path == actual_store.resolve()

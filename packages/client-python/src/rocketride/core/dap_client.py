@@ -40,7 +40,7 @@ Key Features:
 """
 
 import asyncio
-from typing import Dict, Any, Optional, TYPE_CHECKING
+from typing import Any, Dict, Optional, Set, Tuple, TYPE_CHECKING
 from .dap_base import DAPBase
 from .redaction import traced
 from .transport import transport_is_draining, wait_for_drain
@@ -53,6 +53,8 @@ if TYPE_CHECKING:
 #: Read through ``getattr`` with a default, so a future put into ``_pending_requests`` by hand
 #: -- which the tests do -- is simply not attributed to any transport.
 SENT_ON = '_rocketride_sent_on'
+#: Fallback token recorded on an open request's future so a cancelled-vs-receive race still releases its pipe.
+OPEN_TOKEN = '_rocketride_open_token'
 
 
 class DAPClient(DAPBase):
@@ -90,6 +92,9 @@ class DAPClient(DAPBase):
 
         # Request/response correlation system for async operations
         self._pending_requests: Dict[int, asyncio.Future] = {}
+        # Timed-out or cancelled rrext_process open requests: seq -> (fallback token, transport)
+        self._abandoned_opens: Dict[int, Tuple[str, Any]] = {}
+        self._cleanup_tasks: Set[asyncio.Task] = set()
         # Default request timeout in ms (None = no timeout); converted to seconds for asyncio
         self._request_timeout: Optional[float] = kwargs.get('request_timeout', None)
         # Auth response body from the last successful connect. Set before on_connected fires.
@@ -217,8 +222,11 @@ class DAPClient(DAPBase):
             if not future.done():
                 future.set_exception(connection_error)
 
-        # Clear pending requests
+        # Clear pending requests and any abandoned-open tracking (server closes pipes on disconnect)
         self._pending_requests.clear()
+        abandoned = getattr(self, '_abandoned_opens', None)
+        if abandoned is not None:
+            abandoned.clear()
 
         # Notify parent classes
         await super().on_disconnected(reason, has_error)
@@ -294,8 +302,15 @@ class DAPClient(DAPBase):
 
                 if not future.done():
                     future.set_result(message)
+                elif future.cancelled() and hasattr(future, OPEN_TOKEN):
+                    if getattr(future, SENT_ON, None) is self._transport:
+                        self._schedule_abandoned_pipe_release(message, getattr(future, OPEN_TOKEN), self._transport)
                 else:
                     self.debug_message(traced('Response received for already completed request', message))
+            elif request_seq is not None and request_seq in getattr(self, '_abandoned_opens', ()):
+                fallback_token, sent_on = self._abandoned_opens.pop(request_seq)
+                if sent_on is self._transport:
+                    self._schedule_abandoned_pipe_release(message, fallback_token, sent_on)
 
         elif message_type == 'event':
             # Forward events to event handler
@@ -357,6 +372,13 @@ class DAPClient(DAPBase):
         future = asyncio.Future()
         sent_on = self._transport
         setattr(future, SENT_ON, sent_on)
+        arguments = message.get('arguments')
+        if (
+            message.get('command') == 'rrext_process'
+            and isinstance(arguments, dict)
+            and arguments.get('subcommand') == 'open'
+        ):
+            setattr(future, OPEN_TOKEN, str(message.get('token') or arguments.get('token') or ''))
         self._pending_requests[seq] = future
         try:
             # One deadline for the whole request, started before the transmit as TypeScript's timer is: a server that
@@ -373,11 +395,18 @@ class DAPClient(DAPBase):
                 # timeout set, a timeout can only be the transport's own, which is a send that failed
                 if effective_timeout is None:
                     self.raise_exception(ConnectionError('Could not send request'))
+                self._track_abandoned_open(seq, future, sent_on)
                 self.raise_exception(timed_out)
+            except asyncio.CancelledError:
+                self._track_abandoned_open(seq, future, sent_on)
+                raise
             except ValueError as refused:
                 # The transport refused the message itself (over the server's size limit, or not
                 # JSON) before sending anything: the caller gets that reason, the connection is fine
                 self.raise_exception(refused)
+            except ConnectionError as err:
+                # Preserve transport-specific connection errors (e.g. send timeout, lost connection)
+                self.raise_exception(err)
             except Exception:
                 self.raise_exception(ConnectionError('Could not send request'))
 
@@ -403,9 +432,14 @@ class DAPClient(DAPBase):
                 self.raise_exception(ConnectionError(f'{e}'))
 
             except asyncio.TimeoutError:
+                self._track_abandoned_open(seq, future, sent_on)
                 # Handle timeouts specifically
                 # As TypeScript words it; wait_for only raises this when effective_timeout is set
                 self.raise_exception(self._timed_out(effective_timeout))
+
+            except asyncio.CancelledError:
+                self._track_abandoned_open(seq, future, sent_on)
+                raise
 
             except Exception as e:
                 # Handle other errors
@@ -414,6 +448,68 @@ class DAPClient(DAPBase):
         finally:
             # Always clean up the pending request, including cancellation during transmit
             self._pending_requests.pop(seq, None)
+
+    def _track_abandoned_open(self, seq: int, future: asyncio.Future, sent_on: Any) -> None:
+        """Record a timed-out or cancelled pipe open so its late response is released instead of leaking a slot."""
+        if not hasattr(future, OPEN_TOKEN):
+            return
+        token = getattr(future, OPEN_TOKEN)
+        was_pending = self._pending_requests.pop(seq, None) is future
+        if future.done() and not future.cancelled() and future.exception() is None:
+            if sent_on is self._transport:
+                self._schedule_abandoned_pipe_release(future.result(), token, sent_on)
+            return
+        if not was_pending:
+            return
+        abandoned = getattr(self, '_abandoned_opens', None)
+        if abandoned is None:
+            abandoned = {}
+            self._abandoned_opens = abandoned
+        if len(abandoned) >= 1024:
+            abandoned.pop(next(iter(abandoned)), None)
+        abandoned[seq] = (token, sent_on)
+
+    def _schedule_abandoned_pipe_release(self, message: Dict[str, Any], fallback_token: str, sent_on: Any) -> None:
+        """Schedule cancel+close for a pipe whose open response arrived after the caller gave up."""
+        if not isinstance(message, dict) or not message.get('success'):
+            return
+        body = message.get('body')
+        if not isinstance(body, dict) or body.get('pipeId') is None:
+            return
+        control_token = str(body.get('controlId') or fallback_token)
+        if not control_token:
+            return
+        try:
+            task = asyncio.create_task(
+                self._release_abandoned_pipe(control_token, body['pipeId'], body.get('traceId'), sent_on)
+            )
+        except RuntimeError:
+            return
+        cleanup_tasks = getattr(self, '_cleanup_tasks', None)
+        if cleanup_tasks is None:
+            cleanup_tasks = set()
+            self._cleanup_tasks = cleanup_tasks
+        cleanup_tasks.add(task)
+        task.add_done_callback(cleanup_tasks.discard)
+
+    async def _release_abandoned_pipe(self, token: str, pipe_id: Any, trace_id: Any, sent_on: Any) -> None:
+        """Best-effort cancel then close of an orphaned pipe so its engine slot frees at once."""
+        binding: Dict[str, Any] = {'pipeId': pipe_id}
+        if trace_id is not None:
+            binding['traceId'] = trace_id
+        for subcommand in ('cancel', 'close'):
+            if (
+                self._transport is not sent_on
+                or sent_on is None
+                or not sent_on.is_connected()
+                or transport_is_draining(sent_on)
+            ):
+                return
+            try:
+                req = self.build_request('rrext_process', arguments={'subcommand': subcommand, **binding}, token=token)
+                await self.request(req, timeout=5000)
+            except Exception as exc:
+                self.debug_message(f'Abandoned pipe {pipe_id} {subcommand} failed: {exc}')
 
     async def dap_request(
         self,

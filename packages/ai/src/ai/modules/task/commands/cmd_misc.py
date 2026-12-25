@@ -436,16 +436,11 @@ class MiscCommands(DAPConn):
                 pipeline, _ref = await resolve_app_pipe(self, args)
                 if not self._validating_still(identity, team, standing):
                     raise SessionChanged("The session changed while the app's pipe was loaded: validate it again")
-            # Accept the wrapped .pipe file form too — the config is
-            # whatever sits under its 'pipeline' key; everything below
-            # (source inference included) walks the flat config.
-            if isinstance(pipeline.get('pipeline'), dict):
-                pipeline = pipeline['pipeline']
-
-            # Callers that already send the {'pipeline': ...} envelope must not be
-            # double-wrapped: the MCP validate_pipeline tool (modules/mcp/tools/
-            # introspection.py, #2082) pre-wraps client-side as a workaround for
-            # the very bug this handler now fixes. Unwrap first, wrap once below.
+            # Accept one wrapped .pipe / {'pipeline': {...}} envelope —
+            # matching execute / SDK use() and the MCP execute tool's inline
+            # pipeline (modules/mcp/tools/execute.py, ``_unwrapped``) — and wrap once below.
+            # Peel at most once so a doubly wrapped document is rejected rather
+            # than silently passing validation when run/use refuse it.
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 

@@ -3895,6 +3895,35 @@ def test_cap_trace_payload_leaves_unserializable_payloads_alone():
     assert cap_trace_payload(payload) is payload
 
 
+def test_cap_trace_payload_measures_utf8_bytes_not_ascii_escapes():
+    """Non-ASCII payloads under the 1 MB UTF-8 cap pass whole; oversized ones report UTF-8 originalBytes."""
+    import json as _json
+
+    under_cap = {'data': '日' * 200_000}  # ~600 KB UTF-8 (would be ~1.2 MB ASCII-escaped)
+    assert cap_trace_payload(under_cap) is under_cap
+
+    over_cap = {'data': '日' * 400_000}  # ~1.2 MB UTF-8
+    expected_bytes = len(_json.dumps(over_cap, ensure_ascii=False).encode('utf-8'))
+    capped = cap_trace_payload(over_cap)
+    assert capped['truncated'] is True
+    assert capped['originalBytes'] == expected_bytes
+    assert '日' in capped['preview']
+    assert len(_json.dumps(capped, ensure_ascii=False).encode('utf-8')) <= CONST_TRACE_PAYLOAD_CAP
+
+
+def test_cap_trace_payload_measures_lone_surrogates_as_ascii_escaped():
+    """Lone-surrogate traces expand to \\uXXXX escapes when serialized and must not bypass the 1 MB cap."""
+    import json as _json
+
+    blob = {'data': '\ud800' * 200_000}
+    expected_bytes = len(_json.dumps(blob, ensure_ascii=True).encode('utf-8'))
+    assert expected_bytes > CONST_TRACE_PAYLOAD_CAP
+    capped = cap_trace_payload(blob)
+    assert capped['truncated'] is True
+    assert capped['originalBytes'] == expected_bytes
+    assert len(_json.dumps(capped, ensure_ascii=True).encode('utf-8')) <= CONST_TRACE_PAYLOAD_CAP
+
+
 # ---------------------------------------------------------------------------
 # on_event: pipeline activity
 # ---------------------------------------------------------------------------
@@ -4522,6 +4551,8 @@ def _exit_task(exit_event_seen=False):
     t._process_killed = False
     t._start_failed = False
     t._launch = None
+    t.nodes = {}
+    t.platform_nodes = {}
     return t
 
 
@@ -4530,6 +4561,43 @@ async def test_process_exit_code_used_when_no_exit_event():
     """A task that exits before it can report (a refusal) is not recorded as exit 0."""
     t = _exit_task()
     await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
+    assert t._status.exitCode == 1
+    assert t._status.exitMessage == 'Stopped'
+
+
+@pytest.mark.asyncio
+async def test_refusal_warning_becomes_exit_message_when_no_exit_event():
+    """A task self-refusal warning (e.g. conflicting node pins) becomes exitMessage without the file:line wrapper."""
+    t = _exit_task()
+    t._status.errors = ['Error*Failed to compile constraints: unsatisfiable*/srv/depends.py:1,371']
+    t._status.warnings = [
+        'Warning*Refusing to run: node_a and node_b cannot be installed together: six==1.* vs six==2.*/srv/node.py:512'
+    ]
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
+    assert t._status.exitCode == 1
+    assert t._status.exitMessage == (
+        'Refusing to run: node_a and node_b cannot be installed together: six==1.* vs six==2.'
+    )
+
+
+@pytest.mark.asyncio
+async def test_refusal_exit_message_names_the_node_by_its_id():
+    """The exit message names a node by its id (rocketride.qa), not its folder, as the server log does."""
+    t = _exit_task()
+    t.nodes, t.platform_nodes = {'rocketride.qa': {}}, {'rocketride.other': {}}
+    t._status.warnings = [
+        'Warning*Refusing to run: rocketride__qa cannot be installed with the engine: × No solution*node.py:2'
+    ]
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason)
+    assert t._status.exitMessage == 'Refusing to run: rocketride.qa cannot be installed with the engine: × No solution'
+
+
+@pytest.mark.asyncio
+async def test_refusal_warning_after_running_does_not_become_exit_message():
+    """A warning starting with Refusing to run emitted by a running task is not reused as exitMessage on later failure."""
+    t = _exit_task()
+    t._status.warnings = ['Warning*Refusing to run: transient node check*/srv/node.py:512']
+    await TaskEngine._apply_process_exit_code(t, 1, t._stop_reason, was_running=True)
     assert t._status.exitCode == 1
     assert t._status.exitMessage == 'Stopped'
 

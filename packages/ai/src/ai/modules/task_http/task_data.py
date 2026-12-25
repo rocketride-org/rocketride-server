@@ -10,6 +10,7 @@ from rocketlib import Entry, getObject
 from rocketlib.config import coerce
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.handshake_gate import handshake_gate
+from ai.common.utils import allocate_keys
 from ai.constants import CONST_HTTP_UNPACK_WRITE_BYTES
 from ai.web import WebServer, response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
@@ -640,31 +641,8 @@ class RequestProcessing:
                 self._client.debug_message('No form data found')
                 return dataResults
 
-            # Extract just the keys to count duplicates
-            all_keys = [key for key, value in all_items]
-
-            # First pass: count occurrences of each key
-            key_counts = {}
-            for key in all_keys:
-                key_counts[key] = key_counts.get(key, 0) + 1
-
-            # Second pass: create unique keys and form items in submission order
-            key_counters = {}  # Track current counter for each key
             form_items = []
-
-            for key, value in all_items:
-                # Determine unique key based on whether this key appears multiple times
-                if key_counts[key] > 1:
-                    # Key appears multiple times, use counter
-                    if key not in key_counters:
-                        key_counters[key] = 0
-                    else:
-                        key_counters[key] += 1
-                    unique_key = f'{key}_{key_counters[key]}'
-                else:
-                    # Key is unique, use as-is
-                    unique_key = key
-
+            for unique_key, (_, value) in zip(allocate_keys([k for k, _ in all_items]), all_items):
                 if isinstance(value, UploadFile):  # It's a file upload
                     form_items.append(('file', unique_key, value))
                 elif isinstance(value, FormField):  # It's a part without a filename, with the type it names

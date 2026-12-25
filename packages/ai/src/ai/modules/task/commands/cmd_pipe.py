@@ -345,7 +345,7 @@ class DeployPipeCommands(_DeployBase):
         """
         project_id = self._registry_id(args.get('projectId'))
         version = args.get('version')
-        if not isinstance(version, int):
+        if not isinstance(version, int) or isinstance(version, bool):
             raise ValueError('version is required and must be an integer')
 
         # The org and the actor of one session, read before the first await:
@@ -606,7 +606,7 @@ class DeployPipeCommands(_DeployBase):
         # Run window: None/absent = until the pipeline finishes; a positive
         # integer = seconds the task stays up (the 'fixed window' option).
         ttl = args.get('ttl')
-        if ttl is not None and (not isinstance(ttl, int) or ttl <= 0):
+        if ttl is not None and (isinstance(ttl, bool) or not isinstance(ttl, int) or ttl <= 0):
             raise ValueError('ttl must be a positive integer (seconds) or omitted')
 
         team_id = self._require_team(args, 'task.control', unattended=True)
@@ -887,7 +887,7 @@ class DeployPipeCommands(_DeployBase):
             raise ValueError('schedule is required')
 
         count = args.get('count', _PREVIEW_DEFAULT)
-        if not isinstance(count, int) or count < 1:
+        if isinstance(count, bool) or not isinstance(count, int) or count < 1:
             raise ValueError('count must be a positive integer')
         count = min(count, _PREVIEW_MAX)
 

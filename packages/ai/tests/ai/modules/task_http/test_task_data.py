@@ -1211,6 +1211,37 @@ async def test_a_caller_who_disconnects_during_a_form_aborts_every_field_still_r
 
 
 @pytest.mark.asyncio
+async def test_processMultipart_avoids_generated_key_colliding_with_submitted_field(monkeypatch):
+    """Repeated fields like (file, file, file_0) allocate file_1, file_2, file_0 so no result is dropped."""
+    _stub_objects(monkeypatch)
+    pipes = [
+        _FakePipe({'text': ['alpha']}),
+        _FakePipe({'text': ['bravo']}),
+        _FakePipe({'text': ['charlie']}),
+    ]
+    client = _make_client()
+    client.pipe = AsyncMock(side_effect=[_SdkPipeCM(pipe) for pipe in pipes])
+    proc = RequestProcessing(client, 'acme.docBrain.webhook_1')
+    request = _Request(
+        fields=[
+            ('file', UploadFile(io.BytesIO(b'alpha'), filename='a.txt')),
+            ('file', UploadFile(io.BytesIO(b'bravo'), filename='b.txt')),
+            ('file_0', UploadFile(io.BytesIO(b'charlie'), filename='c.txt')),
+        ],
+        content_type='multipart/form-data; boundary=x',
+    )
+
+    results = await asyncio.wait_for(proc._processMultipart(request), 5)
+
+    assert results.objectsRequested == 3
+    assert results.objectsCompleted == 3
+    assert set(results.objects.keys()) == {'file_1', 'file_2', 'file_0'}
+    assert results.objects['file_1']['text'] == ['alpha']
+    assert results.objects['file_2']['text'] == ['bravo']
+    assert results.objects['file_0']['text'] == ['charlie']
+
+
+@pytest.mark.asyncio
 async def test_a_pipe_that_opens_after_the_caller_left_is_cancelled_at_once():
     """An open still in flight when the caller left was not there to cancel: it is cancelled as it opens and sends nothing."""
     # The caller has already gone when this pipe finishes opening

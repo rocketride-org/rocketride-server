@@ -89,9 +89,11 @@ from ...otelbridge.config import (
     DEFAULT_GRPC_ENDPOINT,
     DEFAULT_HTTP_ENDPOINT,
     InsecureTransportError,
+    InvalidOtelHeadersError,
     OtelConfig,
     effective_endpoint,
     redact_endpoint,
+    validate_env_headers,
     validate_transport_security,
 )
 
@@ -229,7 +231,8 @@ async def run_otel(args, client=None) -> int:
     # endpoint is echoed or a single span is exported.
     try:
         validate_transport_security(config)
-    except InsecureTransportError as e:
+        validate_env_headers(config)
+    except (InsecureTransportError, InvalidOtelHeadersError) as e:
         print(f'Error: {e}', file=sys.stderr)
         return 2
 
@@ -259,7 +262,7 @@ async def run_otel(args, client=None) -> int:
         # Run the bridge until stopped (returns 0) or startup fails (2)
         return await run_bridge(client, config)
 
-    except InsecureTransportError as e:
+    except (InsecureTransportError, InvalidOtelHeadersError) as e:
         # Re-checked inside build_providers; the environment could have
         # been read differently there (e.g. embedded use).
         print(f'Error: {e}', file=sys.stderr)

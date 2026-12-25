@@ -34,7 +34,7 @@ the account on the request: every call carries your `rr_` API key (or your
 session), and the server checks on every call that this account owns the control
 it names (a control id you do not own is `permission_denied`).
 
-Beyond `filepath`/`pipeline`, the options accept `source`, `threads`,
+Beyond `filepath`/`pipeline`, the options accept `source`, `threads` (`1`..`64` on an isolated run, which refuses a value outside that range with `TASK_INVALID_ARGUMENT`),
 `useExisting`, `args`, `ttl`, `pipelineTraceLevel` (trace verbosity for the
 [run log](/clients/typescript/logs)), `name` (a display name for the task),
 `appId` (the app the pipeline is run for,

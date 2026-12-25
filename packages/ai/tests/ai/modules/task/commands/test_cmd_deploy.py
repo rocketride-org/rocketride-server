@@ -205,6 +205,13 @@ def _bundle(pipeline, files=None):
 README = '# P\n\nReads an invoice and returns its total.\n'
 WITH_README = {**PIPE, 'store': {'readme': 'README.md'}}
 README_BUNDLE = _bundle(WITH_README, {'README.md': README})
+
+
+def _roots_bundle(roots):
+    """A bundle that may go live (README and all) whose pipe declares ``roots``."""
+    return _bundle({**WITH_README, 'roots': roots}, {'README.md': README})
+
+
 ARTIFACT_PATH = 'orgs/org-1/files/.deployments/acme.proj-1/v000003-abc.json'
 HAS_README = {'artifactPath': ARTIFACT_PATH, 'metadata': {'manifest': {'readme': 'README.md', 'mode': 'free'}}}
 
@@ -2041,11 +2048,61 @@ class TestPublicDeploy:
     @pytest.mark.asyncio
     async def test_add_with_deploy_to_public_takes_the_store_gate(self, account_stub):
         # The one-step add+deploy is a door to the store too: on a review-ladder
-        # server the version it just added is a draft, so the store refuses it
-        account_stub.deployments_versions.return_value = [{'version': 3, 'state': 'private'}]
+        # server the version it would add is a draft, so the store refuses it
+        # BEFORE storing any version
         conn = _make_conn(_account_info())
         with pytest.raises(ValueError, match='not approved for the store yet'):
             await conn._deploy_add_pipe({}, {'data': README_BUNDLE, 'deployTo': '@public'})
+        account_stub.deployments_publish.assert_not_awaited()
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_add_with_deploy_to_public_refuses_roots_before_storing(self, account_stub):
+        # Plan 2.5 / R11-C02-07-b1: a pipeline declaring roots cannot go to
+        # @public, so one-step add+deploy refuses it BEFORE storing a version
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        pipe_with_roots = {**WITH_README, 'roots': ['@org']}
+        with pytest.raises(ValueError, match='declares roots'):
+            await conn._deploy_add_pipe(
+                {}, {'data': _bundle(pipe_with_roots, {'README.md': README}), 'deployTo': '@public'}
+            )
+        account_stub.deployments_publish.assert_not_awaited()
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('roots', ['@org', 5, True, {'@org': 1}])
+    async def test_add_with_deploy_to_public_refuses_malformed_roots_before_storing(self, account_stub, roots):
+        # A roots value no start could take gets the start's own sentence on
+        # the one-step path, not a join over a string or a TypeError
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='"roots" must be a list'):
+            await conn._deploy_add_pipe({}, {'data': _roots_bundle(roots), 'deployTo': '@public'})
+        account_stub.deployments_publish.assert_not_awaited()
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('roots', ['@org', 5, True, {'@org': 1}, ['@org'], ['@Development/kb', '@org']])
+    async def test_both_store_doors_answer_a_roots_value_alike(self, account_stub, roots):
+        # One roots rule: the one-step add and the deploy of a stored version
+        # refuse the same roots with the same sentence, after their own subject
+        account_stub.review_ladder = False
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError) as added:
+            await conn._deploy_add_pipe({}, {'data': _roots_bundle(roots), 'deployTo': '@public'})
+
+        self._rail(account_stub, 'ready')
+        account_stub.deployments_artifact.return_value = {'schema': 2, 'components': [], 'roots': roots}
+        with pytest.raises(ValueError) as stored:
+            await conn._deploy_deploy({}, dict(self._DEPLOY))
+
+        assert str(added.value).startswith('acme.proj-1 ')
+        assert str(stored.value).startswith('Version 1 of acme.proj-1 ')
+        assert str(added.value).removeprefix('acme.proj-1 ') == str(stored.value).removeprefix(
+            'Version 1 of acme.proj-1 '
+        )
+        account_stub.deployments_publish.assert_not_awaited()
         account_stub.deployments_deploy.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -2623,6 +2680,24 @@ class TestPreview:
         resp = await conn._deploy_preview({}, {'schedule': 'manual'})
         assert resp['body'] == {'valid': True, 'next': []}
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_count', [True, False, 0, -1, '3'])
+    async def test_preview_rejects_non_positive_int_and_bool_count(self, account_stub, bad_count):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='count must be a positive integer'):
+            await conn._deploy_preview({}, {'schedule': '*/5 * * * *', 'count': bad_count})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_ttl', [True, False, 0, -5, '60', 1.5])
+    async def test_schedule_set_rejects_bool_and_non_positive_int_ttl(self, account_stub, bad_ttl):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='ttl must be a positive integer'):
+            await conn._deploy_schedule_set(
+                {},
+                {'projectId': 'proj-1', 'sourceId': 'fs_1', 'teamId': '@me', 'schedule': '0 9 * * *', 'ttl': bad_ttl},
+            )
+        account_stub.deployments_schedule_set.assert_not_awaited()
+
 
 # ============================================================================
 # interfaces — the publication that answers an address, by classType (plan 3.6)
@@ -3156,6 +3231,7 @@ class TestSessionReplacedMidHandler:
         from ai.modules.task.types import SessionChanged
 
         monkeypatch.setattr(cmd_deploy, 'write_pipe_content', AsyncMock(return_value=[]))
+        account_stub.review_ladder = False
         conn = _session_conn()
 
         async def replaced_then_refused(*args, **kwargs):
@@ -3570,3 +3646,31 @@ class TestFailures:
         from ai.modules.task.commands.cmd_deploy import _READ_SUBCOMMANDS
 
         assert 'failures' in _READ_SUBCOMMANDS
+
+
+class TestBoolVersionRejected:
+    """Boolean values must not pass isinstance(version, int) checks as version 1 or 0."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_version', [True, False])
+    async def test_deploy_rejects_bool_version(self, account_stub, bad_version):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='version is required and must be an integer'):
+            await conn._deploy_deploy({}, {'projectId': 'proj-1', 'teamId': 'team-1', 'version': bad_version})
+        account_stub.deployments_deploy.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_version', [True, False])
+    async def test_artifact_rejects_bool_version(self, account_stub, bad_version):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='version is required and must be an integer'):
+            await conn._deploy_artifact({}, {'projectId': 'proj-1', 'version': bad_version})
+        account_stub.deployments_artifact.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('bad_version', [True, False])
+    async def test_failures_rejects_bool_version(self, account_stub, bad_version):
+        conn = _make_conn(_account_info())
+        with pytest.raises(ValueError, match='version must be an integer'):
+            await conn._deploy_failures({}, {'projectId': 'proj-1', 'version': bad_version})
+        account_stub.deployments_history.assert_not_awaited()

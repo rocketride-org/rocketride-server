@@ -137,6 +137,12 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', scopes: { collection: ['docs'] }, revision: '4' });
 	});
 
+	it('update does not spread a non-array clearSecretFields into a character array', async () => {
+		const client = fakeClient(record);
+		await new CredentialsApi(client).update('row-1', { clearSecretFields: 'readPassword' as unknown as string[] });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', clearSecretFields: 'readPassword' });
+	});
+
 	it('delete sends the credential and resolves to undefined', async () => {
 		const client = fakeClient({ id: 'row-1' });
 		expect(await new CredentialsApi(client).delete('row-1')).toBeUndefined();

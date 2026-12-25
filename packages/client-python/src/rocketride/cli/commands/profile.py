@@ -277,7 +277,7 @@ def format_profile_list(entries: List[Dict[str, Any]], active_only: bool = False
                     'active' if active else 'inactive',
                     _seconds(status.get('runtime') or 0) if active else '-',
                     '-' if active else ('yes' if status.get('has_report') else 'no'),
-                    (status.get('session') if active else None) or '-',
+                    str(status.get('session')) if active and status.get('session') else '-',
                 ]
             )
         widths = [max(len(title), *(len(row[i]) for row in rows)) for i, title in enumerate(header)]

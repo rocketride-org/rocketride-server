@@ -285,6 +285,90 @@ describe('LogEventStream disk first', () => {
 		session.closeEventStream();
 	});
 
+	it('getTraces preserves true beginSeq, beginTime, and calls for traces open across a segment seal (R14-C03-03-b2)', async () => {
+		const client = new HarnessClient();
+		client.segments.set(
+			1,
+			[
+				JSON.stringify({
+					type: 'keyframe',
+					ver: 2,
+					status: {},
+					byPipe: {},
+					openTraces: [
+						{ id: 7, doc: 'loader', beginSeq: 55, beginTime: BASE + 1, calls: 3, touched: [0] },
+						{ id: 9, doc: 'between', beginSeq: 80, beginTime: BASE + 2, calls: 2, touched: [0] },
+					],
+					openFrames: [
+						{ id: 7, component: 'qa_1', doc: 'loader', beginSeq: 55, beginTime: BASE + 1, calls: 3, enterSeq: 60, enterTime: BASE + 2, touched: [0] },
+						{ id: 8, component: 'legacy_1', doc: 'legacy', enterSeq: 75, enterTime: BASE + 4, touched: [0] },
+					],
+					closedRecent: [],
+					console: { lines: [], truncated: false },
+				}),
+				line('apaevt_flow', 100, 5, { op: 'enter', id: 7, component: 'parser' }),
+				line('apaevt_flow', 101, 6, { op: 'end', id: 7, component: 'loader' }),
+			].join('\n') + '\n',
+		);
+		client.timeline = {
+			chapters: [{ beginTime: BASE, beginSeq: 1, endTime: BASE + 6, outcome: 'ok' }] as LogChaptersResult['chapters'],
+			segments: [{ id: 1, seq: 100, startTime: BASE + 5, endTime: BASE + 6, chapterStart: false }],
+			horizonSeq: 0,
+			completed: true,
+		};
+		const { session } = open(client);
+		await session.seek(BASE + 5);
+		const mid = await session.getTraces(50);
+		expect(mid.open.find((t) => t.id === 7)).toMatchObject({ beginSeq: 55, beginTime: BASE + 1, calls: 4, open: true, touched: [0, 1] });
+		// Between-frames openTraces-only entry survives without an openFrames entry.
+		expect(mid.open.find((t) => t.id === 9)).toMatchObject({ beginSeq: 80, beginTime: BASE + 2, calls: 2, open: true, touched: [0] });
+		// Legacy openFrames entry without beginSeq/beginTime/calls falls back cleanly and omits calls.
+		const legacy = mid.open.find((t) => t.id === 8);
+		expect(legacy).toMatchObject({ beginSeq: 75, beginTime: BASE + 4, open: true, touched: [0] });
+		expect(legacy?.calls).toBeUndefined();
+
+		// Seeking before any interior event must not see segment 1 leaked into cached keyframe touched.
+		await session.seek(BASE + 4.5);
+		const before = await session.getTraces(50);
+		expect(before.open.find((t) => t.id === 7)?.touched).toEqual([0]);
+
+		await session.seek(BASE + 6);
+		const end = await session.getTraces(50);
+		expect(end.closed.find((t) => t.id === 7)).toMatchObject({ beginSeq: 55, beginTime: BASE + 1, calls: 4, elapsed: 5, open: false });
+		session.closeEventStream();
+	});
+
+	it('getTraces includes SSE-only segments in touched without incrementing calls', async () => {
+		const client = new HarnessClient();
+		client.segments.set(
+			1,
+			[
+				JSON.stringify({
+					type: 'keyframe',
+					ver: 2,
+					status: {},
+					byPipe: {},
+					openTraces: [{ id: 9, doc: 'between', beginSeq: 80, beginTime: BASE + 2, calls: 2, touched: [0] }],
+					openFrames: [],
+					closedRecent: [],
+					console: { lines: [], truncated: false },
+				}),
+				line('apaevt_sse', 100, 5, { pipeId: 9, text: 'narration' }),
+			].join('\n') + '\n',
+		);
+		client.timeline = {
+			chapters: [{ beginTime: BASE, beginSeq: 1, endTime: BASE + 6, outcome: 'ok' }] as LogChaptersResult['chapters'],
+			segments: [{ id: 1, seq: 100, startTime: BASE + 5, endTime: BASE + 6, chapterStart: false }],
+			horizonSeq: 0,
+			completed: true,
+		};
+		const { session } = open(client);
+		await session.seek(BASE + 5);
+		const res = await session.getTraces(50);
+		expect(res.open.find((t) => t.id === 9)).toMatchObject({ id: 9, beginSeq: 80, calls: 2, open: true, touched: [0, 1] });
+		session.closeEventStream();
+	});
+
 	it('getStatus folds status deltas (counts, message, error, warning, object) between snapshots', async () => {
 		const client = new HarnessClient();
 		client.timeline = {

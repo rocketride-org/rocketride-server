@@ -714,6 +714,64 @@ class TestRetention:
             await writer.end_run('ok')
         assert len(writer._control['chapters']) == 3
 
+    @pytest.mark.asyncio
+    async def test_ring_eviction_trims_evicted_run_chapter_and_advances_horizon(self, istore, spool_root, monkeypatch):
+        """Evicting a single-segment run trims its chapter too, so chapters()[0] is readable (R14-C03-04-b2)."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENTS', 2)
+        stamp, raise_floor, _ = make_stamp()
+        begin_seqs = []
+        for i in range(4):
+            writer = RunLogWriter(
+                make_file_store(istore),
+                OWNER,
+                PROJECT,
+                SOURCE,
+                KIND,
+                stamp,
+                raise_floor,
+                spool_root=spool_root,
+            )
+            await writer.open(trigger='manual', user=CLIENT, pipeline_hash='h', trace_level=None)
+            begin_seqs.append(writer.chapter_begin_seq)
+            writer.append(stamp(output_event(f'run-{i}')))
+            await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        listing = await reader.chapters()
+        assert len(listing['segments']) == 2
+        assert [ch['beginSeq'] for ch in listing['chapters']] == begin_seqs[2:]
+        assert listing['horizonSeq'] == listing['segments'][0]['seq'] == begin_seqs[2]
+
+        # Reading an evicted run reports truncation at the first retained seq.
+        evicted_page = await reader.read(from_seq=begin_seqs[1], max_events=1)
+        assert evicted_page['truncatedAtSeq'] == begin_seqs[2]
+        assert evicted_page['events'][0]['body']['logSeq'] == begin_seqs[2]
+
+        # Reading the oldest listed chapter returns that exact run with no truncation marker.
+        oldest_page = await reader.read(from_seq=listing['chapters'][0]['beginSeq'], max_events=1)
+        assert oldest_page.get('truncatedAtSeq') is None
+        assert oldest_page['events'][0]['body']['logSeq'] == begin_seqs[2]
+
+    @pytest.mark.asyncio
+    async def test_ring_eviction_keeps_straddling_multi_segment_chapter(self, istore, spool_root, monkeypatch):
+        """A multi-segment run whose first segment is evicted keeps its chapter while later segments remain (R14-C03-04-b2)."""
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 300)
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENTS', 2)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        begin_seq = writer.chapter_begin_seq
+        for i in range(12):
+            writer.append(stamp(output_event(f'chunk-{i:02d}-' + 'x' * 80)))
+        await writer.end_run('ok')
+
+        reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+        listing = await reader.chapters()
+        assert len(listing['segments']) == 2
+        assert listing['segments'][0]['chapterStart'] is False
+        assert [ch['beginSeq'] for ch in listing['chapters']] == [begin_seq]
+        page = await reader.read(from_seq=begin_seq, max_events=1)
+        assert page['truncatedAtSeq'] == listing['segments'][0]['seq'] == listing['horizonSeq']
+
 
 # =============================================================================
 # STORE-SIDE RECOVERY
@@ -809,6 +867,18 @@ class TestTruncation:
     def test_small_events_pass_untouched(self):
         msg = output_event('short')
         assert truncate_event(msg, max_bytes=1024) is msg
+
+    def test_non_ascii_event_under_utf8_cap_passes_untouched_and_over_cap_reports_utf8_bytes(self):
+        # 12,000 CJK chars = 36 KB UTF-8 (under 64 KB), even though ASCII-escaped JSON would exceed 72 KB
+        under = flow_event(data={'text': '日' * 12_000})
+        assert truncate_event(under) is under
+
+        # 25,000 CJK chars = 75 KB UTF-8 (over 64 KB): __originalBytes must report UTF-8 bytes, not escaped length
+        over = flow_event(data={'text': '日' * 25_000})
+        expected_bytes = len(json.dumps(over, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        clipped = truncate_event(over)
+        assert clipped['__truncated'] is True
+        assert clipped['body']['trace']['data'] == {'__truncated': True, '__originalBytes': expected_bytes}
 
     def test_a_token_after_a_literal_escape_is_never_cut_through(self):
         # Failing first: a literal escape (written doubled) right before a sealed token read as escaping the
@@ -2399,6 +2469,117 @@ async def test_a_delete_before_a_time_moves_the_horizon_to_the_first_seq_still_h
 
 
 @pytest.mark.asyncio
+async def test_delete_before_time_dropping_all_segments_advances_horizon_past_dropped(istore, spool_root, monkeypatch):
+    """Dropping every sealed segment via before_time advances horizonSeq past the dropped events (R14-C03-08-b1)."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    for index in range(2):
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+        for line in range(3):
+            writer.append(stamp(output_event(f'run-{index}-{line}')))
+        assert await writer.end_run('ok') is True
+
+    control_path = STORE_PREFIX + control_store_path(PROJECT, SOURCE, KIND)
+    control = stored_control(await istore.read_file(control_path))
+    last_seq = int(control['lastSeq'])
+    dropped_last_start = int(control['segments'][-1]['seq'])
+    assert last_seq > dropped_last_start
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    assert (await reader.delete(before_time=time.time() + 60.0))['deletedSegments'] == 2
+
+    # Reading any seq inside the last dropped segment (including its final event) reports truncation.
+    listing = await reader.chapters()
+    assert listing['horizonSeq'] == last_seq + 1
+    page = await reader.read(from_seq=last_seq)
+    assert page['events'] == []
+    assert page.get('truncatedAtSeq') == last_seq + 1
+
+    # With a live writer holding an active segment, dropping all prior sealed segments sets horizonSeq to active start.
+    live_writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    live_writer.append(stamp(output_event('in-active-seg')))
+    active_start = int(live_writer._active_start_seq)
+    # Seal one segment then append to a fresh active segment.
+    live_writer._seal_active()
+    await live_writer._drain_uploads()
+    live_writer.append(stamp(output_event('after-seal-active')))
+    new_active_start = int(live_writer._active_start_seq)
+    assert new_active_start > active_start
+
+    assert (await reader.delete(before_time=time.time() + 60.0))['deletedSegments'] == 1
+    assert (await reader.chapters())['horizonSeq'] == new_active_start
+    dropped_page = await reader.read(from_seq=active_start + 1)
+    assert dropped_page.get('truncatedAtSeq') == new_active_start
+    active_page = await reader.read(from_seq=new_active_start)
+    assert active_page.get('truncatedAtSeq') is None
+
+    # Live writer immediately after _seal_active() with no open active file advances to lastSeq + 1.
+    live_writer._seal_active()
+    await live_writer._drain_uploads()
+    assert live_writer._active_file is None
+    sealed_last = int(live_writer._control['lastSeq'])
+    assert (await reader.delete(before_time=time.time() + 60.0))['deletedSegments'] == 1
+    assert (await reader.chapters())['horizonSeq'] == sealed_last + 1
+
+    # Age eviction via _apply_retention() dropping all sealed segments also advances horizonSeq.
+    live_writer.append(stamp(output_event('pre-age-evict')))
+    live_writer._seal_active()
+    await live_writer._drain_uploads()
+    live_writer.append(stamp(output_event('in-active-during-age-evict')))
+    active_during_evict = int(live_writer._active_start_seq)
+    cutoff_shift = CONST_LOG_HISTORY_SECONDS + 1000
+    for seg in live_writer._control['segments']:
+        seg['startTime'] -= cutoff_shift
+        seg['endTime'] -= cutoff_shift
+    live_writer._apply_retention()
+    assert live_writer._control['segments'] == []
+    assert live_writer._control['horizonSeq'] == active_during_evict
+
+    # Age eviction with no active segment advances to lastSeq + 1.
+    live_writer._seal_active()
+    await live_writer._drain_uploads()
+    age_last = int(live_writer._control['lastSeq'])
+    for seg in live_writer._control['segments']:
+        seg['startTime'] -= cutoff_shift
+        seg['endTime'] -= cutoff_shift
+    live_writer._apply_retention()
+    assert live_writer._control['segments'] == []
+    assert live_writer._control['horizonSeq'] == age_last + 1
+    assert await live_writer.end_run('ok') is True
+
+
+@pytest.mark.asyncio
+async def test_delete_before_future_time_keeps_live_open_chapter(istore, spool_root, monkeypatch):
+    """delete(before_time=future) during a live run drops older sealed segments without dropping the open chapter (R14-C03-08-b3)."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    # One completed run followed by one live run.
+    first = await open_writer(istore, spool_root, stamp, raise_floor)
+    first.append(stamp(output_event('first-run')))
+    assert await first.end_run('ok') is True
+
+    live = await open_writer(istore, spool_root, stamp, raise_floor)
+    live_begin_seq = live.chapter_begin_seq
+    live.append(stamp(output_event('live-before-delete')))
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    result = await reader.delete(before_time=time.time() + 60.0)
+    assert result['deletedSegments'] == 1
+
+    mid = await reader.chapters()
+    assert [ch['beginSeq'] for ch in mid['chapters']] == [live_begin_seq]
+    assert mid['chapters'][0]['endTime'] is None
+
+    live.append(stamp(output_event('live-after-delete')))
+    assert await live.end_run('ok') is True
+
+    after = await reader.chapters()
+    assert [ch['beginSeq'] for ch in after['chapters']] == [live_begin_seq]
+    assert after['chapters'][0]['endTime'] is not None
+    assert after['chapters'][0]['outcome'] == 'ok'
+
+
+@pytest.mark.asyncio
 async def test_delete_raises_and_warns_when_store_refuses(istore, spool_root, monkeypatch):
     """A store refusal during segment delete or control write raises, warns, and keeps the un-deleted catalog intact."""
     monkeypatch.setattr(run_log, 'WRITERS', {})
@@ -2717,6 +2898,159 @@ async def test_a_keyframe_after_an_oversized_status_carries_that_statuss_counts(
     assert (status.get('completedCount'), status.get('failedCount'), status.get('state')) == (7, 2, 3)
     assert status.get('errors') == ['the one real error']
     await writer.end_run('ok')
+
+
+@pytest.mark.asyncio
+async def test_read_advances_paging_with_small_max_bytes_and_negative_limits(istore, spool_root, monkeypatch):
+    """A max_bytes smaller than the next event, or negative max_events/max_bytes, still emits >=1 event per page."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('small')))
+    writer.append(stamp(output_event('X' * 4096)))
+    writer.append(stamp(output_event('tail')))
+    await writer.end_run('ok')
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    full = (await reader.read())['events']
+    expected_seqs = [e['body']['logSeq'] for e in full]
+    assert len(expected_seqs) >= 4
+
+    # 1. max_bytes smaller than the oversized event must still walk every event to completion
+    for limit in (500, 1, -1):
+        seen = []
+        cursor = None
+        for _ in range(len(expected_seqs) + 2):
+            page = await reader.read(cursor=cursor, max_bytes=limit)
+            assert page['events'], f'stalled with empty page for max_bytes={limit} cursor={cursor}'
+            seen.extend(e['body']['logSeq'] for e in page['events'])
+            nxt = page.get('nextSeq')
+            if nxt is None:
+                break
+            assert nxt != cursor
+            cursor = nxt
+        else:
+            pytest.fail(f'paging did not terminate for max_bytes={limit}')
+        assert seen == expected_seqs
+
+    # 2. negative max_events floors to 1 and advances one event per page
+    page1 = await reader.read(max_events=-5)
+    assert len(page1['events']) == 1
+    assert page1['nextSeq'] == expected_seqs[1]
+    page2 = await reader.read(cursor=page1['nextSeq'], max_events=-5)
+    assert len(page2['events']) == 1
+    assert page2['events'][0]['body']['logSeq'] == expected_seqs[1]
+    assert page2['nextSeq'] == expected_seqs[2]
+
+
+@pytest.mark.asyncio
+async def test_writer_stores_non_ascii_as_utf8_within_cap_and_reader_counts_utf8_bytes(istore, spool_root, monkeypatch):
+    """Stored JSONL uses UTF-8 matching truncate_event's byte cap; _active_bytes and read() count UTF-8 bytes."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+    # 12,000 CJK chars = 36 KB UTF-8 (under 64 KB cap; ASCII-escaped would exceed 72 KB)
+    cjk_event = stamp(flow_event(data={'text': '日' * 12_000}))
+    writer.append(cjk_event)
+    assert writer._active_path is not None
+    assert writer._active_bytes == os.path.getsize(writer._active_path)
+
+    raw_lines = open(writer._active_path, 'rb').read().splitlines()
+    cjk_line = next(line for line in raw_lines if b'\xe6\x97\xa5' in line)
+    assert len(cjk_line) <= run_log.CONST_LOG_EVENT_PAYLOAD_BYTES
+    parsed = json.loads(cjk_line.decode('utf-8'))
+    assert parsed.get('__truncated') is not True
+    assert parsed['body']['trace']['data'] == {'text': '日' * 12_000}
+
+    # Lone surrogate falls back to ASCII escaping instead of raising UnicodeEncodeError on write
+    writer.append(stamp(output_event('bad-\ud800-surrogate')))
+    assert writer._active_bytes == os.path.getsize(writer._active_path)
+
+    # Reader byte budgeting counts UTF-8 bytes, not characters: two 1,000-char CJK lines (~3 KB UTF-8 each)
+    # cannot share a 4,000-byte page.
+    e1 = stamp(output_event('日' * 1_000))
+    e2 = stamp(output_event('日' * 1_000))
+    writer.append(e1)
+    writer.append(e2)
+    await writer.end_run('ok')
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    page = await reader.read(from_seq=e1['body']['logSeq'], max_bytes=4_000)
+    assert [e['body']['logSeq'] for e in page['events']] == [e1['body']['logSeq']]
+    assert page['nextSeq'] == e2['body']['logSeq']
+
+
+@pytest.mark.asyncio
+async def test_writer_and_reader_preserve_unicode_line_separators_across_store_reads(istore, spool_root, monkeypatch):
+    """U+2028, U+2029, and U+0085 stay escaped on disk and round-trip intact through store-backed read()."""
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+    payloads = [
+        'first\u2028second',
+        'para\u2029break',
+        'nel\u0085next',
+        'ordinary-日本語-text',
+    ]
+    for text in payloads:
+        writer.append(stamp(output_event(text)))
+    assert writer._active_path is not None
+    assert writer._active_bytes == os.path.getsize(writer._active_path)
+
+    raw_text = open(writer._active_path, encoding='utf-8').read()
+    for sep in ('\u2028', '\u2029', '\u0085'):
+        assert sep not in raw_text
+    assert '日本語' in raw_text
+
+    await writer.end_run('ok')
+    await writer._drain_uploads()
+
+    for name in os.listdir(spool_root):
+        os.remove(os.path.join(spool_root, name))
+
+    reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
+    events = (await reader.read())['events']
+    outputs = [e['body']['output'] for e in events if e.get('event') == 'output']
+    assert outputs == payloads
+
+
+def test_truncate_event_measures_unstamped_escape_expansion_without_double_escaping_sealed():
+    """Unstamped records whose seal-escaped form exceeds the cap are truncated; already-sealed records are not."""
+    from ai.modules.task.run_log_seal import ESCAPE, escape_record
+
+    # 20,000 U+E002 chars = 60,000 raw UTF-8 bytes (< 64 KiB), but escape_record doubles them to 120,000 bytes (> 64 KiB).
+    unstamped = output_event(ESCAPE * 20_000)
+    clipped = truncate_event(unstamped)
+    assert clipped is not unstamped
+    assert clipped['__truncated'] is True
+    assert len(run_log._dumps_jsonl(escape_record(clipped)).encode('utf-8')) <= run_log.CONST_LOG_EVENT_PAYLOAD_BYTES
+
+    # Already-sealed record of 20,000 U+E002 chars (~60 KB) must not be escaped a second time.
+    already_sealed = {**output_event(ESCAPE * 20_000), 'seal': 1}
+    assert truncate_event(already_sealed) is already_sealed
+
+
+def test_trim_chapters_keeps_chapter_overlapping_resumed_segment_and_drops_wholly_evicted():
+    """A chapter straddling into a resumed segment survives even when endTime == horizon_time and chapterStart is True."""
+    # Chapter A (seq 1..10) overlaps retained segment (starts at seq 10, resumed with B's run-begin at seq 11).
+    chapters = [
+        {'beginSeq': 1, 'beginTime': 90.0, 'endTime': 100.0, 'outcome': 'ok'},
+        {'beginSeq': 11, 'beginTime': 100.0, 'endTime': 105.0, 'outcome': 'ok'},
+    ]
+    kept = run_log._trim_chapters(chapters, first_kept_seq=10, first_is_continuation=False, horizon_time=100.0)
+    assert [ch['beginSeq'] for ch in kept] == [1, 11]
+
+    # When chapter B begins right at first_kept_seq (seq 10), chapter A is wholly evicted and dropped.
+    chapters_exact = [
+        {'beginSeq': 1, 'beginTime': 90.0, 'endTime': 100.0, 'outcome': 'ok'},
+        {'beginSeq': 10, 'beginTime': 100.0, 'endTime': 105.0, 'outcome': 'ok'},
+    ]
+    kept_exact = run_log._trim_chapters(
+        chapters_exact, first_kept_seq=10, first_is_continuation=False, horizon_time=100.0
+    )
+    assert [ch['beginSeq'] for ch in kept_exact] == [10]
 
 
 @pytest.mark.asyncio

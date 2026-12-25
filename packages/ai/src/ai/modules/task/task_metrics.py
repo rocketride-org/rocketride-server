@@ -1317,6 +1317,10 @@ class TaskMetrics:
         # measured that no split weighed. It weighs in the next split only, its
         # share charged to nobody, so the window's other callers never pay it
         self._given_up_weights: Dict[int, float] = {}
+        # Highest split timers accounted for on each tree given up, kept for the
+        # closed-tree window so a later copy with higher CPU weighs its rise
+        # under _given_up_weights (charged to nobody) rather than onto other callers
+        self._given_up_timers: Dict[int, Dict[str, float]] = {}
         # Per control on this engine: what its requests measured, the weights
         # of its share of a shared engine's CPU. A control that released the
         # engine is dropped once everything it used is posted; the time it
@@ -3216,13 +3220,15 @@ class TaskMetrics:
             if taken:
                 self._unclaimed.pop(trace_id, None)
                 self._unclaimed_buckets.pop(trace_id, None)
-            elif bucket.get('closed'):
+            elif bucket.get('closed') or trace_id in self._orphans:
                 # Nobody has claimed the tree yet: its last copy waits for the
                 # claim (a borrowed tool pipe's arrives with the tool
                 # response). Forged on a tree a claim is still to come for,
                 # the mark only starts that wait early (a claim later than
                 # the grace then finds the tree given up: its reserved share
-                # is charged to nobody, never to another caller). Its figures
+                # is charged to nobody, never to another caller). Open copies
+                # arriving while the tree waits in _orphans still merge their
+                # rising figures without resetting the orphan grace. Its figures
                 # are running totals, as a claimed tree's are (_take_bucket):
                 # each kept at its highest over what is held (an earlier
                 # closed copy's, else its open figures so far), so a delayed
@@ -3245,10 +3251,11 @@ class TaskMetrics:
                     'timers': {k: max(timers.get(k, 0.0), held.get(k, 0.0)) for k in {*timers, *held}},
                     'counters': {k: max(counts.get(k, 0.0), held_counts.get(k, 0.0)) for k in {*counts, *held_counts}},
                 }
-                self._orphans[trace_id] = (bucket, time.time())
+                arrived = earlier[1] if (earlier and not bucket.get('closed')) else time.time()
+                self._orphans[trace_id] = (bucket, arrived)
                 self._unclaimed.pop(trace_id, None)
                 self._unclaimed_buckets.pop(trace_id, None)
-            elif trace_id not in self._orphans:
+            else:
                 # Keep the full open bucket (all timers + counters, at their highest)
                 # so once the claim lands it is adopted even if the trace goes idle
                 # and dirty-trace snapshots omit it until close.
@@ -3463,7 +3470,19 @@ class TaskMetrics:
         """
         final = self._final_usage.get(trace_id)
         if final is None:
-            # Given up, or past the window: nothing of it is booked again
+            # Given up: still weigh any rising split timers as given-up weight
+            # (charged to nobody) so other callers of the window never pay for them
+            given_up = self._given_up_timers.get(trace_id)
+            if given_up is None:
+                return
+            timers = _finite_figures(bucket.get('timers'))
+            rises = {name: timers.get(name, 0.0) - given_up.get(name, 0.0) for name in CONST_SPLIT_TIMERS}
+            added_weight = _cpu_weight({name: ms for name, ms in rises.items() if ms > 0})
+            if added_weight > 0:
+                for name, ms in rises.items():
+                    if ms > 0:
+                        given_up[name] = timers[name]
+                self._given_up_weights[trace_id] = self._given_up_weights.get(trace_id, 0.0) + added_weight
             return
         timers = _finite_figures(bucket.get('timers'))
         risen = {name: ms for name, ms in timers.items() if ms > float(final.timers.get(name, 0.0))}
@@ -3587,6 +3606,9 @@ class TaskMetrics:
         unweighed = _cpu_weight({name: timers.get(name, 0.0) - seen.get(name, 0.0) for name in CONST_SPLIT_TIMERS})
         if unweighed > 0:
             self._given_up_weights[trace_id] = self._given_up_weights.get(trace_id, 0.0) + unweighed
+        self._given_up_timers[trace_id] = {
+            name: max(timers.get(name, 0.0), seen.get(name, 0.0)) for name in CONST_SPLIT_TIMERS
+        }
         # What was held for it goes; an end the server sent for it is done
         self._reserved.pop(trace_id, None)
         self._reserved_claims.pop(trace_id, None)
@@ -3674,6 +3696,7 @@ class TaskMetrics:
             forgotten = self._closed_order.popleft()[1]
             self._closed_trees.discard(forgotten)
             self._final_usage.pop(forgotten, None)
+            self._given_up_timers.pop(forgotten, None)
 
     def _prune_advisory_shown(self, now: Optional[float] = None) -> None:
         """Forget advisory-shown baselines older than ``CONST_CLOSED_TREE_SECONDS`` in O(1) amortized."""

@@ -159,7 +159,7 @@ export interface LogReadParams {
 	cursor?: number;
 	/** Page limit (server clamps to its maximum). */
 	maxEvents?: number;
-	/** Page byte limit (server clamps to its maximum). */
+	/** Page byte limit (server clamps to 1..maximum; a page always emits at least one matching event so paging advances). */
 	maxBytes?: number;
 	/** Server-side event-type filter (e.g. ['output'] for the Log page). */
 	types?: string[];

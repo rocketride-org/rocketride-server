@@ -518,9 +518,10 @@ async def test_on_rrext_validate_wraps_config_in_pipeline_envelope(monkeypatch):
 async def test_on_rrext_validate_does_not_double_wrap_enveloped_config(monkeypatch):
     """An already-enveloped config is wrapped exactly once.
 
-    The MCP ``validate_pipeline`` tool (modules/mcp/tools/introspection.py, #2082)
-    pre-wraps the config client-side as a workaround for the missing envelope.
-    Double-wrapping it would make every MCP validation fail with
+    A ``.pipe`` file and the SDK's ``use()`` send the config inside one
+    ``{'pipeline': {...}}`` envelope (the MCP ``execute`` tool takes the same
+    one off its inline pipeline, modules/mcp/tools/execute.py ``_unwrapped``).
+    Double-wrapping it would make every such validation fail with
     "'pipeline.components' must be an array".
     """
     captured = {}
@@ -539,6 +540,27 @@ async def test_on_rrext_validate_does_not_double_wrap_enveloped_config(monkeypat
     assert 'pipeline' not in captured['pipeline']
     assert captured['pipeline']['components'] == [{'id': 'webhook_1', 'config': {}}]
     assert captured['pipeline']['version'] == 1
+
+
+@pytest.mark.asyncio
+async def test_on_rrext_validate_rejects_doubly_wrapped_pipeline(monkeypatch):
+    """A doubly wrapped {'pipeline': {'pipeline': ...}} is peeled at most once and refused."""
+    called = False
+
+    def _should_not_run(payload, custom):
+        nonlocal called
+        called = True
+        return {'ok': True}
+
+    monkeypatch.setattr(cmd_misc, 'validatePipeline', _should_not_run)
+    conn = _make_conn()
+    doubly_wrapped = {'pipeline': {'pipeline': {'schema': 2, 'components': [{'id': 'webhook_1'}], 'version': 1}}}
+
+    with pytest.raises(cmd_misc.TaskError) as exc_info:
+        await MiscCommands.on_rrext_validate(conn, {'arguments': {'pipeline': doubly_wrapped}})
+
+    assert exc_info.value.code == cmd_misc.TaskError.INVALID_ARGUMENT
+    assert not called
 
 
 @pytest.mark.asyncio

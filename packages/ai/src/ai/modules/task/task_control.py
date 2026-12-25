@@ -73,7 +73,7 @@ from ai.account.audience import compose_owner, parse_audience
 from ai.account.roots import KIND_ORG, KIND_PUBLIC, KIND_TEAM, KIND_USER
 from ai.common import node_config
 from ai.common.parameters import resolve_call_params
-from ai.constants import CONST_SPEND_ALLOW_SECONDS
+from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_SPEND_ALLOW_SECONDS
 
 from .engine_key import EngineContent, IndexMap, index_map_of
 from . import state_key
@@ -168,6 +168,23 @@ def parse_ttl(value: Any) -> float:
             TaskError.INVALID_ARGUMENT,
             'ttl must be a finite number of seconds, 0 or more (0: no idle limit)',
             field='ttl',
+        )
+    return value
+
+
+def parse_threads(value: Any) -> int:
+    """
+    A ``threads`` argument as the engine's thread count: a whole number from 1 to ``CONST_DEFAULT_MAX_THREADS``.
+
+    Raises:
+        TaskError: ``TASK_INVALID_ARGUMENT`` (``field='threads'``) when the value is
+            not an integer (a bool, float, string, ...) or outside 1..CONST_DEFAULT_MAX_THREADS.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > CONST_DEFAULT_MAX_THREADS:
+        raise TaskError(
+            TaskError.INVALID_ARGUMENT,
+            f'threads must be a whole number from 1 to {CONST_DEFAULT_MAX_THREADS}',
+            field='threads',
         )
     return value
 

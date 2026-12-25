@@ -191,6 +191,7 @@ from .task_control import (
     control_key,
     is_control_id,
     mint_control_id,
+    parse_threads,
     parse_ttl,
 )
 from .engine_key import (
@@ -7739,6 +7740,9 @@ class TaskServer(DAPBase):
         # threads, and its args unless the server set them for a deployment's
         # run, are not applied, and the reply names them
         control.isolated = wants_isolation(args.get('args') or [])
+        if control.isolated and args.get('threads') is not None:
+            # Refused before any launch work: a thread count the engine cannot take
+            parse_threads(args['threads'])
         if not control.isolated:
             if args.get('threads') is not None:
                 ignored.append('threads')
@@ -8881,7 +8885,7 @@ class TaskServer(DAPBase):
         if control.isolated:
             requested_threads = launch_args.get('threads')
             if requested_threads is not None:
-                threads = requested_threads
+                threads = parse_threads(requested_threads)
             engine_args = list(launch_args.get('args') or [])
             properties = properties_digest(threads, engine_args, control.orgId)
             owner_id = control.caller_id or control.owner_id
@@ -10321,6 +10325,8 @@ class TaskServer(DAPBase):
             str: A message beginning 'No available ports'.
         """
         if first_port > last_port:
+            if window < 1:
+                return f'No available ports: configured port_window {window} must be at least 1.'
             return f'No available ports: configured base_port {base_port} leaves no ports at or below 65535.'
 
         # On a tie, dict order would silently always pick the same cause.
