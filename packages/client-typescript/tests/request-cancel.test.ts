@@ -564,9 +564,10 @@ describe('the call waits for the answer of the cancel, not of the request', () =
 interface SharedCase {
 	name: string;
 	path: 'one-frame' | 'pipe' | 'stream';
-	signalWhile: 'process' | 'open' | 'write' | null;
+	signalWhile: 'process' | 'open' | 'write' | 'close' | null;
 	cancelAnswer: 'accepted' | 'refused' | 'timeout' | 'never';
 	requestAnswer: 'held' | 'result' | 'refused';
+	closeAnswer?: 'held';
 	requestTimeout?: number | null;
 	cancelTimeout?: number;
 	frames: string[];
@@ -610,7 +611,11 @@ function sharedServer(shared: SharedCase): { client: RocketRideClient; sent: Pac
 				cancelTimeouts.push(timeout);
 				// Too late to stop: the request answers with its result as the cancel is refused
 				if (shared.requestAnswer === 'result') for (const settle of held.splice(0)) settle({ success: true, body: pipe ? {} : SHARED.result });
-				if (shared.cancelAnswer === 'refused') return { success: false, message: 'Cancel request is too late: its close has begun' };
+				if (shared.cancelAnswer === 'refused') {
+					// A held close is in its close pass: it answers as the cancel is refused
+					if (shared.closeAnswer === 'held') for (const settle of held.splice(0)) settle({ success: true, body: SHARED.result });
+					return { success: false, message: 'Cancel request is too late: its close has begun' };
+				}
 				if (shared.cancelAnswer === 'timeout') throw new Error('Request timed out after 50ms');
 				if (shared.cancelAnswer === 'never') {
 					// As the client's request does: with no timeout it waits for good, with one it runs out
@@ -619,7 +624,10 @@ function sharedServer(shared: SharedCase): { client: RocketRideClient; sent: Pac
 				}
 				return { success: true, body: { cancelled: true } };
 			}
-			if (subcommand === 'close') return shared.cancelAnswer === 'refused' ? { success: true, body: SHARED.result } : CANCELLED;
+			if (subcommand === 'close') {
+				if (shared.closeAnswer === 'held') return new Promise<Packet>((resolve) => held.push(resolve));
+				return shared.cancelAnswer === 'refused' ? { success: true, body: SHARED.result } : CANCELLED;
+			}
 			return { success: true, body: {} };
 		},
 		features,
@@ -681,5 +689,77 @@ describe('a cancelled call ends as the shared case says', () => {
 		if (shared.returns.message !== undefined) {
 			expect('error' in ended ? String(ended.error) : 'resolved').toContain(shared.returns.message);
 		}
+	});
+});
+
+describe('what a cancelled call leaves behind', () => {
+	it.each([['one-frame'], ['pipe']] as const)('a cancelled call releases its SSE callback at once (%s)', async (path) => {
+		// Held: neither the request nor the close that releases the pipe answers while the test looks
+		const { client } = scripted(
+			async (request) => {
+				const subcommand = args(request).subcommand;
+				if (subcommand === 'open') return { success: true, body: { pipeId: 7, traceId: '1.2.9' } };
+				if (subcommand === 'process' || subcommand === 'write' || subcommand === 'close') return new Promise<Packet>(() => undefined);
+				return { success: true, body: { cancelled: true } };
+			},
+			path === 'one-frame' ? ['process'] : []
+		);
+		// The client's private registry of a one-frame request's callback (the pipe's two maps are its public ones)
+		const listening = client as unknown as { _sseRequestCallbacks: Map<number, unknown> };
+		const registered = (): number[] => [listening._sseRequestCallbacks.size, client._ssePipeCallbacks.size, client._sseTraceCallbacks.size];
+		const controller = new AbortController();
+		const onSSE = async (): Promise<void> => undefined;
+
+		const call = client.submit({ token: TOKEN, data: 'hello', onSSE, signal: controller.signal });
+		await flush();
+		expect(registered().some((size) => size > 0)).toBe(true);
+		controller.abort();
+		await expect(call).rejects.toMatchObject({ code: 'TASK_CANCELLED' });
+		// Ended cancelled, its request and its close still out: nothing of the call is listening
+		expect(registered()).toEqual([0, 0, 0]);
+	});
+
+	it.each([
+		['one request', ['process']],
+		['pipe', []],
+	] as const)('a cancelled call leaves nothing pending once the cancel bound runs out (%s)', async (_name, features) => {
+		const sent: Packet[] = [];
+		const client = new RocketRideClient({ env: {}, persist: false });
+		// The private seams: what the server named at login, the bound, the transport, and the pending requests
+		const seams = client as unknown as {
+			_connectResult: Packet;
+			_cancelAnswerMs: number;
+			_transport: { isConnected: () => boolean; send: (message: Packet) => Promise<void> };
+			_pendingRequests: Map<number, unknown>;
+		};
+		seams._connectResult = { serverFeatures: [...features] };
+		seams._cancelAnswerMs = 20;
+		seams._transport = {
+			isConnected: () => true,
+			send: async (message: Packet) => {
+				sent.push(message);
+				// Only the open and the close that releases the pipe are answered; the request and the cancel never are
+				const subcommand = args(message).subcommand;
+				const answer = subcommand === 'open' ? { success: true, body: { pipeId: 7, traceId: '1.2.9' } } : subcommand === 'close' ? { success: false, message: 'Pipe 7: the request was cancelled' } : undefined;
+				const seq = message.seq;
+				if (answer !== undefined && typeof seq === 'number') queueMicrotask(() => void client.onReceive({ type: 'response', seq: 0, request_seq: seq, ...answer }));
+			},
+		};
+		const controller = new AbortController();
+
+		const outcome = client.submit({ token: TOKEN, data: 'hi', signal: controller.signal }).then(
+			() => 'resolved',
+			(error: unknown) => error
+		);
+		await flush();
+		controller.abort();
+		// The bound runs out (20 ms), and the close the call leaves behind goes
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		await flush();
+
+		expect(await outcome).toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(String(await outcome)).toContain('did not confirm the cancel');
+		expect(seams._pendingRequests.size).toBe(0);
+		expect(sent.map((message) => args(message).subcommand)).toEqual(features.length > 0 ? ['process', 'cancel'] : ['open', 'write', 'cancel', 'close']);
 	});
 });

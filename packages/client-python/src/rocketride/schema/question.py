@@ -1484,7 +1484,8 @@ class Question(BaseModel):
         items_text = _text_of(self.items)
         if self.questions or items_text:
             lines = ['### Current Task:']
-            for q in self.questions:
+            # None as no questions: a question may hold items alone
+            for q in self.questions or []:
                 lines.append(f'    {q.text}')
             if items_text:
                 lines.append(f'    {items_text}')

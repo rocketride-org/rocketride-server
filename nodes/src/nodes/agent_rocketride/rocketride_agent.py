@@ -79,7 +79,7 @@ def _planning_failure(exc: Exception, trace: Dict[str, Any]) -> AgentRunError:
     """
     said = str(exc).strip().rstrip('.') if isinstance(exc, ExplainedError) else ''
     if said:
-        return AgentRunError(f'{_PLANNING_FAILED}: {said}. {_RUN_FAILED}', trace, code=exc.code)
+        return AgentRunError(f'{_PLANNING_FAILED}: {said}. {_RUN_FAILED}', trace, code=exc.code, reason=exc.reason)
     return AgentRunError(f'{_PLANNING_FAILED}. {_RUN_FAILED}', trace)
 
 

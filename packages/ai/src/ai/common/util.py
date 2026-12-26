@@ -1,7 +1,7 @@
 import json
 import textwrap
 import re
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 from engLib import debug
 
 __OBFUSCATE_DISPLAY_BUFFER_SIZE = 4  # Number of characters to display before obfuscation
@@ -49,12 +49,21 @@ class ExplainedError(ValueError):
         message: The sentence.
         code: ``provider_error`` (the default) for a call the provider failed or refused;
             ``invalid_request`` for one our code refused before anything was sent, which the
-            person fixes and does not retry.
+            person fixes and does not retry; ``tools_unsupported`` for tools the model cannot
+            call (an agent carries a model node's answer error with this one).
+        reason: ``not_allowed`` for a value the node's connection does not allow (an
+            ``invalid_request``), as the Answer's error names it; None otherwise.
     """
 
-    def __init__(self, message: str, code: Literal['invalid_request', 'provider_error'] = 'provider_error') -> None:
+    def __init__(
+        self,
+        message: str,
+        code: Literal['tools_unsupported', 'invalid_request', 'provider_error'] = 'provider_error',
+        reason: Optional[Literal['not_allowed']] = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
+        self.reason = reason
 
 
 class ThinkTruncatedError(ExplainedError):

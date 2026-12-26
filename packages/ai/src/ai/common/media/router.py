@@ -69,6 +69,7 @@ from .parts import (
     MEDIA_URL_MAX_REDIRECTS,
     MediaPart,
     MediaUrl,
+    host_names,
 )
 
 #: The client's folder for a node's ``self.files.tmp`` (a caller scope): a stored item's client path is this plus its name.
@@ -266,13 +267,15 @@ def _check_url(url: Any, hosts: Tuple[str, ...]) -> None:
 
     Raises:
         ValueError: The link is not https, or its host is not one of ``hosts``.
+        TypeError: ``hosts`` is not a list of host names (it can be assigned after the value is built).
     """
     import httpx
 
+    names = host_names(hosts)
     parsed = httpx.URL(str(url))
     if parsed.scheme != 'https':
         raise ValueError('a media URL is https')
-    if parsed.host not in {host.lower() for host in hosts}:
+    if parsed.host not in names:
         raise ValueError('a media URL is on one of the hosts its node names')
 
 

@@ -1533,6 +1533,31 @@ def test_a_gzip_form_whose_packed_bytes_pass_the_bound_answers_413_as_it_arrives
     assert sum(read) <= 4 * 1024 * 1024 + 64 * 1024 < len(packed)  # refused once past the bound; the rest never read
 
 
+class _ClosedByNobody(list):
+    """Starlette's list of the files it closes on a failure, kept empty: Starlette 1.5.0 closes them for its own errors and OSError only."""
+
+    def append(self, file):
+        """Keep nothing."""
+
+
+@pytest.mark.parametrize('starlette', ['closes on any failure', 'closes on its own errors only'])
+def test_a_form_refused_for_its_bound_closes_every_file_it_opened(starlette):
+    """A ``BodyTooLarge`` (a ``ValueError``) closes the parts' spooled files whatever Starlette closes itself."""
+    headers, body = _form(('a', 'text/plain', 'a.txt', b'a' * 1000), ('b', 'text/plain', 'b.txt', b'b' * 100_000))
+    stream = body_mod._at_most(_in_chunks(body, 4096), 50_000, body_mod._form_too_large)
+    parser = body_mod._FormParser(Headers(dict(headers)), stream)
+    if starlette == 'closes on its own errors only':
+        parser._files_to_close_on_error = _ClosedByNobody()
+
+    with pytest.raises(body_mod.BodyTooLarge):
+        asyncio.run(parser.parse())
+
+    # The first part ended and was kept; the second was being written when the bound was passed
+    ((_, first),) = parser.items
+    second = parser._current_part.file
+    assert (first.file.closed, second.file.closed) == (True, True)
+
+
 def _padded_form(pad):
     """``(headers, body)`` of a form of one file part that also carries the header ``X-Pad`` of ``pad`` bytes."""
     body = (

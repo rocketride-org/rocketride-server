@@ -18,6 +18,7 @@ Run with::
 from __future__ import annotations
 
 import base64
+import collections
 import hashlib
 import json
 import re
@@ -294,6 +295,7 @@ def test_provider_url_is_streamed_once_with_its_content_type_and_length():
     assert item.type == 'video' and item.value.mimeType == 'video/mp4'
 
 
+@pytest.mark.full
 def test_a_cancel_while_the_url_is_opening_reaches_the_hook_and_stores_nothing():
     """The provider holds back the response headers: the status worker watches the cancel during the open too."""
     flag = {'cancelled': False}
@@ -534,3 +536,14 @@ def test_a_media_url_whose_hosts_are_one_string_is_refused_when_it_is_built():
     """A single string would be read as its characters, each a host: `e` would allow https://e/."""
     with pytest.raises(TypeError, match='not one string'):
         MediaUrl('https://e/a.png', 'cdn.provider.example')
+
+
+@pytest.mark.parametrize(
+    'hosts', ['cdn.provider.example', collections.UserString('cdn.provider.example'), (host for host in ['e'])]
+)
+def test_hosts_set_to_something_else_after_the_url_is_built_is_refused_when_the_link_is_checked(hosts):
+    """The field can be assigned after the build: a string or a generator is refused where the link is read."""
+    url = MediaUrl('https://e/a.png', ('cdn.provider.example',))
+    url.hosts = hosts
+    with pytest.raises(TypeError, match='not one string'):
+        router._check_url(url.url, url.hosts)

@@ -39,9 +39,11 @@ from ai.common.util import ExplainedError
 
 
 #: The field of an ``IInvokeLLM.Ask`` (its extra fields are allowed) by which a caller asks ``ask`` to answer a
-#: failure our own code explains (``ExplainedError``) as the Answer's ``error``, its code and sentence, instead of
-#: raising it: what an invoke raises reaches the caller across the engine as a plain ``Exception`` with the message
-#: alone. Any other failure is raised as before. The agents' ``call_llm`` and ``call_llm_json`` set it.
+#: failure our own code classifies (``_explained_error``: an ``ExplainedError``, a refusal of the question such as
+#: media or tools the model does not take, a setting the node lacks, a value its connection does not allow) as the
+#: Answer's ``error``, as ``writeQuestions`` answers it, instead of raising it: what an invoke raises reaches the
+#: caller across the engine as a plain ``Exception`` with the message alone. Any other failure is raised as before.
+#: The agents' ``call_llm`` and ``call_llm_json`` set it.
 EXPLAINED_AS_ANSWER = 'explained_as_answer'
 
 
@@ -67,6 +69,18 @@ def _answer_error(e: Exception, node: str) -> AnswerError:
     names, a tool result with no call, media its model does not take, a media file that
     cannot be read or is too large) is ``invalid_request`` in its own words.
     """
+    explained = _explained_error(e, node)
+    if explained is not None:
+        return explained
+    return AnswerError(code='provider_error', message=f'the model provider call failed ({type(e).__name__})')
+
+
+def _explained_error(e: Exception, node: str) -> Optional[AnswerError]:
+    """The error of a failed call our own code classifies, with its code and our sentence; None for any other.
+
+    The classified part of ``_answer_error`` (see there): ``ask`` answers these as data for a caller that asks
+    (``EXPLAINED_AS_ANSWER``), and raises any other.
+    """
     from rocketlib import CredentialRefused
 
     if isinstance(e, CredentialRefused) and e.code == 'not_allowed':
@@ -78,8 +92,8 @@ def _answer_error(e: Exception, node: str) -> AnswerError:
     if isinstance(e, InvalidRequest):
         return AnswerError(code='invalid_request', message=str(e))
     if isinstance(e, ExplainedError):
-        return AnswerError(code=e.code, message=str(e))
-    return AnswerError(code='provider_error', message=f'the model provider call failed ({type(e).__name__})')
+        return AnswerError(code=e.code, reason=e.reason, message=str(e))
+    return None
 
 
 class LLMBase(IInstanceBase):
@@ -359,14 +373,18 @@ class LLMBase(IInstanceBase):
         with turn_usage() as read_usage:
             try:
                 answer = self._question(param.question, stop=getattr(param, 'stop', None))
-            except ExplainedError as e:
+            except Exception as e:
                 # An invoke raises back across the engine as a plain Exception with the message
                 # alone, losing the type and the code. A caller that asks for it (the agents'
-                # call_llm, EXPLAINED_AS_ANSWER) gets our sentence as data instead: the Answer's error
-                if not getattr(param, EXPLAINED_AS_ANSWER, False):
+                # call_llm, EXPLAINED_AS_ANSWER) gets a failure our code classifies as data instead:
+                # the Answer's error, as writeQuestions answers it. Any other failure is raised
+                explained = (
+                    _explained_error(e, self._node_title()) if getattr(param, EXPLAINED_AS_ANSWER, False) else None
+                )
+                if explained is None:
                     raise
-                debug(f'ask: the call failed, answered with its error: {e}')
-                answer = Answer(error=AnswerError(code=e.code, message=str(e)))
+                debug(f'ask: the call failed, answered with its error: {type(e).__name__}: {explained.message}')
+                answer = Answer(error=explained)
             usage = read_usage()
             if usage:
                 answer.tokens = usage  # shown in the Trace "Tokens" grid on this invoke's row
