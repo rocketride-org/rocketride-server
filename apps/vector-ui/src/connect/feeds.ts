@@ -11,6 +11,7 @@
  */
 
 import type { PipeSource } from 'rocketride';
+import { LANES } from 'shared/explorer';
 import type { ExplorerClient } from 'shared/explorer';
 import type { SavedVectorConnection } from './savedConnections';
 
@@ -31,15 +32,6 @@ export interface FeedingSource {
 /** The sources that feed a store, or why they are not known. */
 export type Feeds = { sources: FeedingSource[] } | { unknown: string };
 
-/** The lane any file can enter a pipeline on: its parser reads it. */
-const ANY_FILE = 'tags';
-
-/** The lane on which a vector store takes what it is to keep. */
-const TO_KEEP = 'documents';
-
-/** The lane on which a store is only searched. A store of files keeps what comes on any other. */
-const TO_SEARCH = 'questions';
-
 /**
  * Reads which sources feed a connection's store.
  *
@@ -55,8 +47,8 @@ export async function readFeeds(client: Pick<ExplorerClient, 'interfaces'>, conn
 	} catch (err) {
 		return { unknown: `Files cannot be uploaded from here now: the sources of this pipeline could not be read. ${err instanceof Error ? err.message : String(err)}` };
 	}
-	const open = Object.values(described ?? {}).filter((source) => source.kind === 'request' && source.entry === 'data' && source.lanes.includes(ANY_FILE));
-	const feeding = open.filter((source) => source.stores?.some((store) => store.nodeId === conn.storeNodeId && store.lanes.includes(TO_KEEP)));
+	const open = Object.values(described ?? {}).filter((source) => source.kind === 'request' && source.entry === 'data' && source.lanes.includes(LANES.anyFile));
+	const feeding = open.filter((source) => source.stores?.some((store) => store.nodeId === conn.storeNodeId && store.lanes.includes(LANES.storeAdd)));
 	if (feeding.length === 0 && (!described || open.some((source) => !source.stores))) {
 		return { unknown: 'Files cannot be uploaded from here: this server does not say which source of the pipeline feeds the store.' };
 	}
@@ -67,7 +59,7 @@ export async function readFeeds(client: Pick<ExplorerClient, 'interfaces'>, conn
 			nodeId,
 			name: shared(name) ? `${name} (${nodeId})` : name,
 			address: `${conn.address}.${nodeId}`,
-			stores: stores!.filter((store) => store.lanes.some((lane) => lane !== TO_SEARCH)).map((store) => store.nodeId),
+			stores: stores!.filter((store) => store.lanes.some((lane) => lane !== LANES.storeSearch)).map((store) => store.nodeId),
 		})),
 	};
 }

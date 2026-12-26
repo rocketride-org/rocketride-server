@@ -10,6 +10,7 @@
 
 export type { ExplorerEndpoint, ExplorerClient } from './types';
 export { endpointKey, endpointFromChoice } from './discovery';
+export { LANES } from './lanes';
 export { createExplorerSession } from './session';
 export type { ExplorerSession } from './session';
 export { createSavedConnectionsStore, newConnectionId } from './savedConnections';

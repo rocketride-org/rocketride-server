@@ -82,10 +82,10 @@ async function cancelQuietly(pipe: { isOpened: boolean; cancel: () => Promise<vo
  * @throws When it was stopped (`signal.aborted`) or failed while the file was being sent, or the server ends it with an error.
  */
 export async function sendFile(client: Pick<ExplorerClient, 'pipe'>, address: string, file: File, params: Record<string, unknown> | undefined, callbacks: SendCallbacks, signal?: AbortSignal): Promise<Record<string, unknown>> {
-	const stopped = (): void => {
+	const throwIfStopped = (): void => {
 		if (signal?.aborted) throw new Error('Cancelled.');
 	};
-	stopped();
+	throwIfStopped();
 	const mime = file.type || 'application/octet-stream';
 	const pipe = await client.pipe(address, { name: file.name, size: file.size || 1 }, mime, undefined, sseHandler(callbacks.onThinking), undefined, params);
 	// Also while the server works on the whole file: the close is then what fails.
@@ -100,7 +100,7 @@ export async function sendFile(client: Pick<ExplorerClient, 'pipe'>, address: st
 		let sent = 0;
 		try {
 			for (;;) {
-				stopped();
+				throwIfStopped();
 				const { done, value } = await reader.read();
 				if (done) break;
 				await pipe.write(value);
