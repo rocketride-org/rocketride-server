@@ -42,6 +42,7 @@ from ai.modules.task.types import TaskError
 
 from . import run_log_helpers as helpers
 from .run_log_helpers import flow, reader_of
+from .test_task_engine_sharing import frame_written
 
 catalog, engines, run = helpers.catalog, helpers.engines, helpers.run
 
@@ -150,7 +151,12 @@ async def test_a_request_that_ran_under_another_id_says_its_own_there_too(run, m
     """The engine was started again before the frame reached it, and numbered the request itself."""
     this = await run('metadata')
     answer = {'pipeId': 1, 'traceId': this.engine.trace_ref(9)}
-    monkeypatch.setattr(TaskEngine, '_send_data', AsyncMock(return_value={'body': answer}))
+
+    async def send(engine, request, *, on_send=None):
+        frame_written(on_send)
+        return {'body': answer}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
     await (_submit(this, 'full') if how == 'submit' else this.call('full', subcommand=how))
     await this.emit(9)
     assert [level for _id, level in await this.rows()] == [says]

@@ -544,6 +544,54 @@ def test_a_scoped_files_door_names_its_word_on_every_request_and_a_path_may_name
     assert recorder.requests[-1] == ('fs_put_json', {'correlationId': 'cid', 'path': '@team/x.json', 'value': 1}, None)
 
 
+def test_a_tmp_files_door_names_its_folder_on_every_request_and_the_default_door_names_none(channel):
+    recorder = channel(
+        ({'handle': 'h'}, None),
+        ({'bytesWritten': 4}, None),
+        ({'bytesWritten': 2}, None),
+        ({}, None),
+        ({'url': 'https://x/task/fetch?token=t'}, None),
+        ({'bytesWritten': 1}, None),
+    )
+    files = NodeFiles('cid')
+    files.tmp.write('2026-12/img.png', b'abcdef')
+    assert files.tmp.get_url('2026-12/img.png', expires_in=3600) == 'https://x/task/fetch?token=t'
+    # Every frame of the write, the handle frames included, and the link name the folder
+    assert [(r[0], r[1].get('folder')) for r in recorder.requests[:5]] == [
+        ('fs_open', '.tmp'),
+        ('fs_write', '.tmp'),
+        ('fs_write', '.tmp'),
+        ('fs_close', '.tmp'),
+        ('fs_geturl', '.tmp'),
+    ]
+    assert recorder.requests[4][1]['expires_in'] == 3600
+    # The default door's request names no folder
+    files.put_json('x.json', 1)
+    assert recorder.requests[-1] == ('fs_put_json', {'correlationId': 'cid', 'path': 'x.json', 'value': 1}, None)
+
+
+def test_a_scope_and_a_folder_combine_either_way_round_into_one_door(channel):
+    recorder = channel(({}, None))
+    files = NodeFiles('cid')
+    assert files.tmp is files.tmp and files.tmp is files.folder('.tmp')
+    assert files.tmp.at('@org') is files.at('@org').tmp is files.org.tmp
+    assert files.tmp.folder('.node-storage') is files and files.org.tmp.at('') is files.tmp
+    files.team.tmp.delete('a.png')
+    assert recorder.requests == [
+        ('fs_delete', {'correlationId': 'cid', 'path': 'a.png', 'scope': '@team', 'folder': '.tmp'}, None)
+    ]
+
+
+@pytest.mark.parametrize('folder', ['.logs', '.deployments', '.projects', 'tmp', '.tmp/', '../.tmp', '', None, 7])
+def test_a_files_folder_other_than_the_two_is_refused_before_anything_is_sent(channel, folder):
+    recorder = channel()
+    with pytest.raises(DoorError, match='a files folder is .node-storage or .tmp'):
+        NodeFiles('cid').folder(folder)
+    with pytest.raises(DoorError, match='a files folder is .node-storage or .tmp'):
+        NodeFiles('cid', folder=folder)
+    assert recorder.requests == []
+
+
 # ==== The doors on an instance ===================================================
 
 

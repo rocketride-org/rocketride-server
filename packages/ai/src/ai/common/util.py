@@ -1,7 +1,7 @@
 import json
 import textwrap
 import re
-from typing import Any
+from typing import Any, Literal
 from engLib import debug
 
 __OBFUSCATE_DISPLAY_BUFFER_SIZE = 4  # Number of characters to display before obfuscation
@@ -34,7 +34,30 @@ def safeString(value: str) -> str:
     return str(value).strip().replace('"', "'")
 
 
-class ThinkTruncatedError(ValueError):
+class ExplainedError(ValueError):
+    """A failed call our own code explains, in a sentence written for the person calling.
+
+    ``LLMBase`` answers it with its ``code`` and its sentence as written; every other failure of
+    a model call is answered with its exception type alone. The sentence is built only from what
+    our own code classified (the kind of failure, an HTTP status, the node's title and settings),
+    never from the provider's text, which can hold request ids, organization names or an echo of
+    the key: the provider's words stay in the run log.
+
+    Subclasses ``ValueError`` so callers that already handle a failed call that way are unaffected.
+
+    Args:
+        message: The sentence.
+        code: ``provider_error`` (the default) for a call the provider failed or refused;
+            ``invalid_request`` for one our code refused before anything was sent, which the
+            person fixes and does not retry.
+    """
+
+    def __init__(self, message: str, code: Literal['invalid_request', 'provider_error'] = 'provider_error') -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ThinkTruncatedError(ExplainedError):
     """Raised by ``parseJson`` when all that arrived is an unterminated ``<think>`` block.
 
     The model exhausted its output budget while still reasoning and never reached the
@@ -43,12 +66,11 @@ class ThinkTruncatedError(ValueError):
     catches this specifically and fails fast rather than spending its repair retries
     on a budget problem.
 
-    Subclasses ``ValueError`` so callers that already handle a parse failure that way
-    are unaffected.
+    An ``ExplainedError`` (a ``provider_error``): its sentence names the setting to raise.
     """
 
 
-class EmptyResponseError(ValueError):
+class EmptyResponseError(ExplainedError):
     """Raised by ``ChatBase.chat`` when a JSON-expecting call gets no text at all.
 
     A reasoning model does this when it spends its whole output budget before writing
@@ -56,8 +78,7 @@ class EmptyResponseError(ValueError):
     budget that already overflowed, so the call fails at once and the message names
     ``modelOutputTokens``.
 
-    Subclasses ``ValueError`` so callers that already handle a parse failure that way
-    are unaffected.
+    An ``ExplainedError`` (a ``provider_error``): its sentence names the setting to raise.
     """
 
 

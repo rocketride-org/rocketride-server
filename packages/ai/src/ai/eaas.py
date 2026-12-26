@@ -33,6 +33,15 @@ import sys as _sys
 if _sys.path and (_sys.path[0].endswith('ai') or _sys.path[0].endswith('ai\\') or _sys.path[0].endswith('ai/')):
     _sys.path.pop(0)
 
+# Started as the server: every certificate this process checks is checked against the operating system's trust
+# store from here on (ai.common.ssl). Before any other import, so no library this process loads can keep a
+# reference to the ssl.SSLContext class the switch replaces (botocore and pymongo do, and recurse without end
+# when they build a context on it after the switch). Not when this file is imported as a module (the tests)
+if __name__ == '__main__':
+    from ai.common.ssl import ensure as _use_os_trust_store
+
+    _use_os_trust_store()
+
 import argparse
 import asyncio
 import errno

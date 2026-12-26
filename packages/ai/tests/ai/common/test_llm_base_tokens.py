@@ -137,7 +137,8 @@ def test_write_questions_error_answer_still_carries_the_burnt_tokens():
     node.writeQuestions(_FakeQuestion())
 
     written = node.instance.written[0]
-    assert 'RuntimeError' in written.getText()
+    assert written.error.code == 'provider_error' and 'RuntimeError' in written.error.message
+    assert written.items() == []
     assert written.tokens == {'input': 10, 'output': 4, 'cache_read': 0, 'cache_creation': 0, 'model': 'm1'}
 
 

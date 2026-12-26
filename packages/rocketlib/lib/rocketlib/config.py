@@ -1292,7 +1292,7 @@ def _overlay_error(problems: Dict[str, str]) -> ConfigError:
 
     Args:
         problems: Key -> reason; a validator's reason already opens with the
-            quoted path it checked, any other is a phrase about the key.
+            quoted name of the setting it checked, any other is a phrase about the key.
     """
     parts = [reason if reason.startswith('"') else f'"{key}" {reason}' for key, reason in problems.items()]
     return ConfigError('parameters: ' + '; '.join(parts), problems=problems)
@@ -1315,8 +1315,25 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, float) and math.isfinite(value)
 
 
+def _named(path: str, names: Optional[Mapping[str, str]]) -> Optional[str]:
+    """
+    What a refusal calls the setting at ``path``.
+
+    Args:
+        path: The setting's schema path.
+        names: The names a caller knows the settings by, by path (``ConfigView.overlay``), or None.
+
+    Returns:
+        The path itself when ``names`` is None; else the name ``names`` gives it, None when it gives none.
+    """
+    return path if names is None else names.get(path)
+
+
 def _bound_problems(
-    values: Mapping[str, Any], descriptors: Mapping[str, Any], paths: Mapping[str, str]
+    values: Mapping[str, Any],
+    descriptors: Mapping[str, Any],
+    paths: Mapping[str, str],
+    names: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, str]:
     """
     Check every reachable leaf's ``exclusiveMaximumOf`` against the value of the setting it names.
@@ -1327,8 +1344,15 @@ def _bound_problems(
     setting is not reached, or either value not a number (unset, a placeholder, refused by its own
     check), is not judged here. Both settings are named, never a value, as the fixed bounds are.
 
+    Args:
+        values: The resolved values, by short name.
+        descriptors: The reachable leaves' descriptors, by short name.
+        paths: The reachable leaves' schema paths, by short name.
+        names: What the problem calls each setting, by path (``ConfigView.overlay``); a setting it
+            gives no name is called "another setting". None calls each by its path.
+
     Returns:
-        Short name of the bounded leaf -> the problem, which opens with its quoted path.
+        Short name of the bounded leaf -> the problem, which opens with its quoted name.
     """
     found: Dict[str, str] = {}
     for name, descriptor in descriptors.items():
@@ -1337,7 +1361,9 @@ def _bound_problems(
             continue
         value, limit = values.get(name), values[other]
         if _is_number(value) and _is_number(limit) and value >= limit:
-            found[name] = f'"{paths[name]}" must be < the value of "{paths[other]}"'
+            bounded, bound = _named(paths[name], names), _named(paths[other], names)
+            subject = f'"{bounded}"' if bounded else 'another setting'
+            found[name] = f'{subject} must be < the value of ' + (f'"{bound}"' if bound else 'another setting')
     return found
 
 
@@ -1587,7 +1613,7 @@ class ConfigView(Mapping):
             provider=self._provider,
         )
 
-    def overlay(self, params: Optional[Mapping[str, Any]]) -> 'ConfigView':
+    def overlay(self, params: Optional[Mapping[str, Any]], names: Optional[Mapping[str, str]] = None) -> 'ConfigView':
         """
         Return a view with the caller's parameters applied (plan 5.1).
 
@@ -1595,7 +1621,8 @@ class ConfigView(Mapping):
         path (``service.customerId``) or a short name. Only ``param``-flagged
         leaves may be overlaid, each value validated against its leaf (an
         array's elements against its item). Selector parameters apply FIRST:
-        when one is among them the view is RE-RESOLVED against the schema
+        a value that is none of the selector's choices is refused by the
+        selector's name; otherwise the view is RE-RESOLVED against the schema
         (``resolveConfig(schema, config + selectors)``), cached per distinct
         selector-value set, so the branch leaves a call reaches are the ones its
         selector values select; a leaf no branch of the call reaches is
@@ -1604,14 +1631,23 @@ class ConfigView(Mapping):
 
         Args:
             params: The node's admitted parameters, or None.
+            names: What the reasons in ``problems`` call each setting, by its
+                schema path: the public names a pipeline's ``parameters`` map
+                gives them, for a caller who never sees the paths. A setting
+                the caller supplied that it does not name is called by the
+                caller's key; any other setting it does not name is not named
+                at all, and the resolver's own sentence for a branch that does
+                not resolve, which names settings by their paths, is left out.
+                None (the node's own view) calls every setting by its path.
 
         Returns:
             ConfigView: The call's effective configuration, never refusing.
 
         Raises:
             ConfigError: A key that is not a parameter, a value that does not
-                fit, a selector value whose branch does not resolve, or a leaf
-                the call's branch set does not reach.
+                fit, a selector value that is none of its choices or whose
+                branch does not resolve, or a leaf the call's branch set does
+                not reach.
         """
         if not params:
             return self._with_values(self._values)
@@ -1621,6 +1657,7 @@ class ConfigView(Mapping):
         problems: Dict[str, str] = {}
         values_by_path: Dict[str, Any] = {}
         target_of: Dict[str, str] = {}
+        label_of: Dict[str, str] = {}
         for target, value in params.items():
             path = self.leaf_path(str(target))
             if path is None:
@@ -1631,31 +1668,44 @@ class ConfigView(Mapping):
                 continue
             if value is None:
                 continue
+            # The name a reason gives this setting: its path, or the caller's name for it
+            label = _named(path, names) or str(target)
             descriptor = index.leaves[path].descriptor if index is not None else self._descriptors[self._short(path)]
             # Refuse oversized arrays before _thawed() deep-copies their elements
             if descriptor.get('type') == 'array' and isinstance(value, (list, tuple)):
                 limit = descriptor.get('maxItems', _MAX_ARRAY_ITEMS)
                 if len(value) > limit:
-                    problems[str(target)] = f'"{path}" must have at most {limit} items'
+                    problems[str(target)] = f'"{label}" must have at most {limit} items'
                     continue
             # A frozen caller's value arrives as read-only views; the view
             # keeps a plain private copy
             value = _thawed(value)
             found = _BoundedProblems()
-            _validate_value(path, value, descriptor, found, setting=True)
+            _validate_value(label, value, descriptor, found, setting=True)
             if found:
                 problems[str(target)] = found.format()
                 continue
             values_by_path[path] = _as_declared(value, descriptor)
             target_of[path] = str(target)
+            label_of[path] = label
         if problems:
             raise _overlay_error(problems)
 
-        # Step 2: selector values first. One among them re-resolves the view
-        # with the call's values, so the branches it reaches are the call's
+        # Step 2: selector values first. A value that is none of its selector's
+        # choices (an empty one passes the leaf's own check) is refused by the
+        # selector's name, as the resolver words it; any other re-resolves the
+        # view with the call's values, so the branches it reaches are the call's
         selectors = [path for path in values_by_path if index is not None and path in index.selectors]
+        for path in selectors:
+            branches = index.selectors[path].branches
+            if values_by_path[path] not in branches:
+                problems[target_of[path]] = (
+                    f'"{label_of[path]}" is set to a value that is not one of its options {list(branches)}'
+                )
+        if problems:
+            raise _overlay_error(problems)
         if selectors:
-            base = self._reresolved(values_by_path, selectors, [target_of[path] for path in selectors])
+            base = self._reresolved(values_by_path, selectors, [target_of[path] for path in selectors], names)
         else:
             base = self
 
@@ -1673,7 +1723,8 @@ class ConfigView(Mapping):
             raise _overlay_error(problems)
         # Step 4: a bound one setting takes from another holds on the call's values too. Each problem is keyed by
         # the parameter the caller supplied, as the checks above key theirs: the bounded one, else the bound
-        for name, reason in _bound_problems(values, base._descriptors, base._paths).items():
+        called = None if names is None else {**names, **label_of}
+        for name, reason in _bound_problems(values, base._descriptors, base._paths, called).items():
             path, other = base._paths[name], base._paths.get(base._descriptors[name].get(BOUND_OF_KEY))
             problems[target_of.get(path) or target_of.get(other) or path] = reason
         if problems:
@@ -1715,6 +1766,7 @@ class ConfigView(Mapping):
         values_by_path: Dict[str, Any],
         selector_paths: List[str],
         selector_targets: List[str],
+        names: Optional[Mapping[str, str]] = None,
     ) -> 'ConfigView':
         """
         Return the view resolved again with the call's selectors in the stored tree (cached).
@@ -1724,6 +1776,9 @@ class ConfigView(Mapping):
             selector_paths: The selector leaf paths present in ``values_by_path``.
             selector_targets: The caller's keys of the selectors among them,
                 named when the branch they select does not resolve.
+            names: The overlay's ``names``. Given, the reason for a branch that
+                does not resolve leaves out the resolver's sentence, which
+                names settings by their paths.
 
         Returns:
             ConfigView: The re-resolved view, never refusing.
@@ -1785,21 +1840,22 @@ class ConfigView(Mapping):
                 provider=self._provider,
             )
 
+        def _unresolved(e: ConfigError) -> ConfigError:
+            # The resolver's sentence names settings by their paths: told only where paths are the names
+            reason = 'selects a branch that does not resolve' + ('' if names is not None else f': {e}')
+            return _overlay_error({target: reason for target in selector_targets})
+
         try:
             derived = _resolve_with(selector_values)
         except ConfigError as e:
             # A newly selected branch may declare a required param leaf with no
             # stored/default value that this call supplies alongside the selector.
             if not has_non_selectors or fallback_key is None:
-                raise _overlay_error(
-                    {target: f'selects a branch that does not resolve: {e}' for target in selector_targets}
-                )
+                raise _unresolved(e)
             try:
                 derived = _resolve_with(values_by_path)
             except ConfigError as e2:
-                raise _overlay_error(
-                    {target: f'selects a branch that does not resolve: {e2}' for target in selector_targets}
-                )
+                raise _unresolved(e2)
             self._shared.put(fallback_key, derived)
             return derived
 

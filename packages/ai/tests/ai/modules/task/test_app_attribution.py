@@ -36,7 +36,7 @@ argument; and a call that names no app behaves exactly as before.
 
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -50,7 +50,7 @@ from ai.modules.task.task_server_facade import _InProcessConn
 from ai.modules.task.types import TaskError
 
 from . import test_task_engine_sharing as sharing
-from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _server, _start
+from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _server, _start, frame_written
 
 # The runtime-model fixtures, shared with the engine-sharing tests
 catalog = sharing.catalog
@@ -100,7 +100,8 @@ def data_path(monkeypatch):
     number the server's ``_caller`` named, in the wire form ``_send_data`` returns.
     """
 
-    async def send(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def send(self, request: Dict[str, Any], *, on_send: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
+        frame_written(on_send)
         arguments = request['arguments']
         if arguments['subcommand'] == 'process':
             tree = self.trace_ref(arguments['_caller']['traceId'])

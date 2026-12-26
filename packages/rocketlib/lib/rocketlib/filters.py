@@ -233,7 +233,7 @@ class IEndpointBase:
         and resolves the scope through the rung that control was started from
         (a person's run that person, a team deployment the team, an org
         deployment the org). Work inside a binding uses the instance's own
-        ``self.files``.
+        ``self.files``. ``.tmp`` is that scope's ``.tmp`` folder.
         """
         return NodeFiles('')
 
@@ -1046,6 +1046,23 @@ class IServiceFilterInstance(Protocol):
         """
         pass
 
+    def isRequestCancelled(self) -> bool:
+        """
+        Whether the caller cancelled the request this binding serves.
+
+        A node that waits inside its own code (a provider's long job) asks this
+        to see its caller's cancel: the engine checks it only between nodes.
+        One read of the pipe's cancel state: it never blocks, and it may be
+        called as often as needed, from the node's thread or a worker of the
+        call. Once True it stays True for the binding, and every lane write but
+        ``close`` is refused with ``Ec.Cancelled``. Not
+        ``rocketlib.isCancelled()``, which is the engine or its thread ending.
+
+        Returns:
+            bool: True once a cancel was accepted for this request.
+        """
+        pass
+
     def sendSSE(self, type: str, /, **data) -> None:
         """
         Send a real-time SSE event for the binding this pipe is serving.
@@ -1768,7 +1785,13 @@ class IInstanceBase:
 
     @property
     def files(self) -> NodeFiles:
-        """The ``.node-storage`` folder of the scope the server resolves for this binding (plan 5.7)."""
+        """
+        The ``.node-storage`` folder of the scope the server resolves for this binding (plan 5.7).
+
+        ``self.files.tmp`` is the same scope's ``.tmp`` folder: the one a
+        client's own ``.tmp/...`` path names, for what a caller uploads and
+        what a node generates.
+        """
         # One door per instance, built on first use; like the state door it reads the binding at each request
         door = self.__dict__.get(_FILES_KEY)
         if door is None:

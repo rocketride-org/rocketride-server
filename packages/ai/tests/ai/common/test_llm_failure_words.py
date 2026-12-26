@@ -22,9 +22,10 @@
 
 """A model node's refusals reach the person in plain words: the node and what it lacks, never a Python class name.
 
-An LLM node that cannot make a call writes the failure as its answer. A setting the node holds no value for names
-the node by its title and the setting; a refusal of the node's connection is the connection's own sentence. Neither
-carries the kind of error. A provider's failure keeps its kind beside its words.
+An LLM node that cannot make a call writes an answer whose ``error`` says why, with no content, for every
+question. A setting the node holds no value for names the node by its title and the setting; a refusal of the
+node's connection is the connection's own sentence. Neither carries the kind of error. A provider's failure
+names only its kind: the provider's words can echo a key, and they are in the log.
 """
 
 import contextlib
@@ -90,17 +91,26 @@ def _answer(error: Exception):
 def test_a_node_with_no_model_says_so_with_its_title_and_where_to_set_it():
     from ai.common.chat import SettingMissing
 
-    text = _answer(SettingMissing('model')).getText()
-    assert text == "**LLM error** — OpenAI-Compatible API has no model. Set it in the node's settings."
+    answer = _answer(SettingMissing('model'))
+    assert (answer.error.code, answer.error.message) == (
+        'invalid_request',
+        "OpenAI-Compatible API has no model. Set it in the node's settings.",
+    )
+    assert answer.getText() == '' and answer.items() == []
 
 
 def test_a_refusal_of_the_node_connection_is_its_own_sentence_without_a_class_name():
     refusal = CredentialRefused('Local LLM (yours) allows more than one model: choose one', 'not_allowed')
 
-    text = _answer(refusal).getText()
-    assert text == '**LLM error** — Local LLM (yours) allows more than one model: choose one'
+    answer = _answer(refusal)
+    assert answer.error.message == 'Local LLM (yours) allows more than one model: choose one'
+    assert answer.getText() == ''
 
 
-def test_a_provider_failure_keeps_its_kind():
-    text = _answer(RuntimeError('provider down')).getText()
-    assert text == '**LLM error** — RuntimeError: provider down'
+def test_a_provider_failure_names_its_kind_and_no_text():
+    answer = _answer(RuntimeError('provider down'))
+    assert (answer.error.code, answer.error.message) == (
+        'provider_error',
+        'the model provider call failed (RuntimeError)',
+    )
+    assert answer.getText() == '' and answer.stopReason is None

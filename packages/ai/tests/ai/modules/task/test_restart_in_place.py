@@ -79,7 +79,17 @@ from . import test_task_engine_sharing as sharing
 from .commands import test_cmd_data as data_tests
 from .commands import test_cmd_submit as submit_tests
 from .test_task_engine import _reach_or_join
-from .test_task_engine_sharing import ADDRESS, _account, _attach, _caller, _data_conn, _pipeline, _server, _start
+from .test_task_engine_sharing import (
+    ADDRESS,
+    _account,
+    _attach,
+    _caller,
+    _data_conn,
+    _pipeline,
+    _server,
+    _start,
+    frame_written,
+)
 
 # The runtime-model fixtures, under their own names
 catalog = sharing.catalog
@@ -311,8 +321,9 @@ async def test_a_slot_open_on_both_engines_of_a_moved_control_keeps_a_record_for
     # Every engine answers slot 1 to every open, on a tree of its own
     sent, trees = [], {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
         """The engine's data path: slot 1, under the tree of this engine's launch."""
+        frame_written(on_send)
         arguments = request['arguments']
         sent.append((self, arguments.get('subcommand')))
         if arguments.get('subcommand') == 'open':
@@ -1175,8 +1186,9 @@ async def test_a_submit_that_fails_while_its_control_moves_settles_the_drain_whe
     ts = _server()
     seen: Dict[str, Any] = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
         """The engine: a restart lands while the request runs, and the request fails."""
+        frame_written(on_send)
         arguments = request['arguments']
         # The control moves while its request is open here: this engine drains it
         seen['engine'] = self

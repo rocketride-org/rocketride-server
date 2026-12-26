@@ -1344,8 +1344,11 @@ def _run_in_order(monkeypatch, order, server):
     import types
 
     import ai
+    import ai.common.ssl
     import rocketlib
 
+    # The switch to the OS trust store is process-wide and never undone: only its place in the order matters here
+    monkeypatch.setattr(ai.common.ssl, 'ensure', lambda: order.append('trust store'))
     # The real guard imports the model stack; only its install call matters here
     monkeypatch.setitem(
         sys.modules, 'ai.common.models.gpu_guard', types.SimpleNamespace(install_gpu_guard=lambda: None)
@@ -1377,7 +1380,15 @@ def test_a_run_compiles_its_requirements_before_the_engine_loads_its_nodes(monke
 
     node.run()
 
-    assert order == ['environment', 'announce', ('requirements', None), ('nodes', None), 'baseline', 'load']
+    assert order == [
+        'environment',
+        'trust store',
+        'announce',
+        ('requirements', None),
+        ('nodes', None),
+        'baseline',
+        'load',
+    ]
 
 
 def test_a_run_loads_the_folders_of_the_nodes_it_installed_and_no_other(monkeypatch):
@@ -1391,6 +1402,7 @@ def test_a_run_loads_the_folders_of_the_nodes_it_installed_and_no_other(monkeypa
 
     assert order == [
         'environment',
+        'trust store',
         ('signal', '1'),
         'install',
         ('signal', '2'),
@@ -1601,13 +1613,13 @@ def test_a_run_with_its_own_folder_compiles_nothing_later_and_names_no_folder_be
     node.run()
 
     # Its nodes are in the folder it was started with: the engine loads that folder and the shared core
-    assert order == ['environment', ('nodes', []), 'baseline', 'load']
+    assert order == ['environment', 'trust store', ('nodes', []), 'baseline', 'load']
 
     # A run of a server with node sources still names its downloaded nodes beside the engine
     order.clear()
     monkeypatch.setattr(node, '_env_holds_nodes', False)
     node.run()
-    assert order == ['environment', ('nodes', ['llm_x']), 'baseline', 'load']
+    assert order == ['environment', 'trust store', ('nodes', ['llm_x']), 'baseline', 'load']
 
 
 def test_a_node_package_replaces_the_requirement_files_written_for_it(monkeypatch, tmp_path):
