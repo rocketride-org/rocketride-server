@@ -296,6 +296,9 @@ def _shared_server(case, state, client_timeouts):
                 for held in state['held']:
                     held.set_result({'success': True, 'body': {} if pipe else SHARED['result']})
             if case['cancelAnswer'] == 'refused':
+                # A held close is in its close pass: it answers as the cancel is refused
+                for close in state['closes']:
+                    close.set_result({'success': True, 'body': SHARED['result']})
                 return {'success': False, 'message': 'Cancel request is too late: its close has begun'}
             if case['cancelAnswer'] == 'timeout':
                 raise asyncio.TimeoutError('Request timed out after 50ms')
@@ -307,6 +310,10 @@ def _shared_server(case, state, client_timeouts):
                 raise asyncio.TimeoutError(f'Request timed out after {timeout}ms')
             return {'success': True, 'body': {'cancelled': True}}
         if subcommand == 'close':
+            if case.get('closeAnswer') == 'held':
+                close = loop.create_future()
+                state['closes'].append(close)
+                return await close
             return {'success': True, 'body': SHARED['result']} if case['cancelAnswer'] == 'refused' else CANCELLED
         return {'success': True, 'body': {}}
 
@@ -317,7 +324,7 @@ def _shared_server(case, state, client_timeouts):
 def test_a_cancelled_call_ends_as_the_shared_case_says(case, monkeypatch):
     # The bound on a cancel's answer, read at each cancel, set to the fixture's
     monkeypatch.setattr(constants, 'CANCEL_ANSWER_MS', SHARED['cancelAnswerMs'])
-    state = {'held': []}
+    state = {'held': [], 'closes': []}
     timeouts = {}
     features = {'one-frame': ('process',), 'pipe': (), 'stream': (constants.FEATURE_STREAM,)}[case['path']]
     client = _client(
@@ -345,7 +352,7 @@ def test_a_cancelled_call_ends_as_the_shared_case_says(case, monkeypatch):
         # Ended, though the requests the server holds have not answered
         assert call.done(), _names(client)
         # They answer now, as a landed cancel makes them: the call has nothing left to take from them
-        for held in state['held']:
+        for held in state['held'] + state['closes']:
             if not held.done():
                 held.set_result(CANCELLED)
         await _flush()
@@ -970,3 +977,68 @@ def test_the_watch_ends_on_the_pipe_path_too():
 
     assert _run(main()) == {'answers': ['ok']}
     assert _frames(client, 'cancel') == []
+
+
+# ---- what a cancelled call leaves behind --------------------------------------------------
+
+
+@pytest.mark.parametrize('path', ['one-frame', 'pipe'])
+def test_a_cancelled_call_releases_its_sse_callback_at_once(path):
+    async def answer(message):
+        subcommand = _sub(message)
+        if subcommand == 'open':
+            return {'success': True, 'body': {'pipeId': 7, 'traceId': '1.2.9'}}
+        if subcommand in ('process', 'write', 'close'):
+            # Held: neither the request nor the close that releases the pipe answers while the test looks
+            await asyncio.get_running_loop().create_future()
+        return {'success': True, 'body': {'cancelled': True}}
+
+    client = _client(answer, features=('process',) if path == 'one-frame' else ())
+
+    async def on_sse(kind, data):
+        """The call's SSE callback; never reached here."""
+
+    async def main():
+        signal = asyncio.Event()
+        call = asyncio.ensure_future(client.submit(token=TOKEN, data='hello', on_sse=on_sse, signal=signal))
+        await _flush()
+        assert client._sse_request_callbacks or client._sse_pipe_callbacks
+        signal.set()
+        with pytest.raises(PipeException):
+            await call
+        await _flush()
+        # Ended cancelled, its request and its close still out: nothing of the call is listening
+        return dict(client._sse_request_callbacks), dict(client._sse_pipe_callbacks)
+
+    assert _run(main()) == ({}, {})
+
+
+def test_pipe_path_a_task_cancelled_while_the_open_is_out_releases_the_pipe_once_the_open_answers():
+    gate = {}
+
+    async def answer(message):
+        subcommand = _sub(message)
+        if subcommand == 'open':
+            # The server answers the open whatever the client does meanwhile
+            await asyncio.shield(gate['open'])
+            return {'success': True, 'body': {'pipeId': 7, 'traceId': '1.2.9'}}
+        if subcommand == 'close':
+            return CANCELLED
+        return {'success': True, 'body': {'cancelled': True}}
+
+    client = _client(answer, features=())
+
+    async def main():
+        gate['open'] = asyncio.get_running_loop().create_future()
+        call = asyncio.ensure_future(client.send(TOKEN, 'hello'))
+        await _flush()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        assert [_sub(message) for message in client.sent] == ['open']
+        # The open answers after the caller has gone: the pipe it opened is cancelled, then closed
+        gate['open'].set_result(None)
+        await _flush()
+
+    _run(main())
+    assert [_sub(message) for message in client.sent] == ['open', 'cancel', 'close']

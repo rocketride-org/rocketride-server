@@ -217,6 +217,14 @@ describe('building an Answer', () => {
 });
 
 describe('Question items and history items', () => {
+	it('an item-only question with no questions renders its text items', () => {
+		// `questions` is never null on a TypeScript Question: a null one from the wire is read as none
+		const question = Question.fromDict({ questions: null, items: [{ type: 'text', value: 'hello' }] });
+
+		expect(question.questions).toEqual([]);
+		expect(question.getPrompt()).toContain('hello');
+	});
+
 	it('round-trips a question with items and item history', () => {
 		const sent = Question.fromDict(FIXTURE.question).toDict();
 
@@ -241,10 +249,7 @@ describe('Question items and history items', () => {
 		question.addHistory({ role: 'assistant', content: 'hello' });
 		question.addQuestion('What changed?');
 
-		expect(question.getPrompt()).toBe(
-			'### Instructions:\r\n    1) **Answer the following questions**: Answer the following questions.\r\n\r\n' +
-				'### Conversation History:\r\n    user: hi\r\n    assistant: hello\r\nWhat changed?\r\n'
-		);
+		expect(question.getPrompt()).toBe('### Instructions:\r\n    1) **Answer the following questions**: Answer the following questions.\r\n\r\n' + '### Conversation History:\r\n    user: hi\r\n    assistant: hello\r\nWhat changed?\r\n');
 	});
 
 	it('gives a text history entry the same prompt as its string', () => {
@@ -374,7 +379,12 @@ describe('Question.mediaReturn', () => {
 describe('Question.hasStructuredContent', () => {
 	it.each(FIXTURE.structured)('finds a $item.type item in items and in history', ({ item, structured }) => {
 		const inItems = Question.fromDict({ items: [item] });
-		const inHistory = Question.fromDict({ history: [{ role: 'user', content: 'plain' }, { role: 'assistant', content: [item] }] });
+		const inHistory = Question.fromDict({
+			history: [
+				{ role: 'user', content: 'plain' },
+				{ role: 'assistant', content: [item] },
+			],
+		});
 
 		expect(inItems.hasStructuredContent()).toBe(structured);
 		expect(inHistory.hasStructuredContent()).toBe(structured);

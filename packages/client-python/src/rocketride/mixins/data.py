@@ -528,9 +528,10 @@ class DataMixin(DAPClient):
                     ack.cancel()
                 # What arrived is part of the object, not the object: the request is cancelled, so
                 # the close that releases the pipe commits nothing. Once only: a cancel of the pipe
-                # that has already gone (the caller's signal) is the one. The stream's own error is
-                # the one raised, whatever the cancel answers
-                if not self._cancel_sent:
+                # that has already gone (the caller's signal) is the one, and one still out is joined
+                # (cancel() sends no second frame) and waited for as this one would be. The stream's
+                # own error is the one raised, whatever the cancel answers
+                if not self._cancel_sent or self._cancel_out is not None:
                     if isinstance(interrupted, asyncio.CancelledError):
                         # The caller's task is ending and cannot wait here: the cancel is sent on its own,
                         # and the close waits for its answer
@@ -1010,8 +1011,12 @@ class DataMixin(DAPClient):
                 Refused (too late: the close pass has begun), it is logged and the pipe's own
                 answers decide. Set during the open (no pipe to name before it answers), no data
                 is written: the cancel goes once the open has answered, and the call raises once
-                the cancel has answered. The caller's task cancelled: its cancellation is raised
-                at once, and the cancel and the close go on their own.
+                the cancel has answered. After a failed open, write or close, the close that
+                releases the pipe is still under the signal: a cancel that lands or goes
+                unanswered ends the call ``TASK_CANCELLED`` without that close's answer; a refused
+                one leaves the failure as the call's error. The caller's task cancelled: its
+                cancellation is raised at once, and the cancel and the close go on their own; with
+                the open still out, they go on a task of their own once it has answered.
 
         Returns:
             The close body.
@@ -1088,12 +1093,27 @@ class DataMixin(DAPClient):
                 await pipe.write(buffer)
             return await pipe.close()
 
+        def release_sse() -> None:
+            """Ended cancelled: the call's SSE callback goes now, not when the close that releases the pipe answers."""
+            if on_sse is not None and pipe.trace_id is not None:
+                self._unregister_sse_pipe(pipe.trace_id)
+
+        async def release_once_open() -> None:
+            """The open a cancelled caller left answers: the pipe it opened is cancelled, then closed (nothing went)."""
+            await asyncio.wait({opening})
+            if not opening.cancelled() and opening.exception() is None and pipe.is_opened:
+                await pipe._close_interrupted(cancel_pipe())
+
         watcher = asyncio.ensure_future(signal.wait()) if signal is not None else None
         work: Optional[asyncio.Future] = None
         # The cancel went unanswered: the call's error says the server did not confirm it
         unconfirmed = False
+        # Waited for, never awaited: a caller cancelled while the open is out leaves the open to answer,
+        # and the pipe it opens is then released on a task of its own
+        opening = asyncio.ensure_future(pipe.open())
         try:
-            await pipe.open()
+            await asyncio.wait({opening})
+            opening.result()
             if signal is not None and signal.is_set():
                 # Set while the open was out: no data goes, and the call ends once the cancel has answered
                 await cancel_lands(cancel_pipe())
@@ -1110,21 +1130,34 @@ class DataMixin(DAPClient):
 
         except asyncio.CancelledError:
             # The caller's task is ending and cannot wait here: cancel and close on their own. The cancel is
-            # the one already sent (the signal's), else one sent now through cancel_pipe()
-            if pipe.is_opened and not pipe._closed:
+            # the one already sent (the signal's), else one sent now through cancel_pipe(). With the open
+            # still out, both wait for its answer
+            if not opening.done():
+                task = asyncio.ensure_future(release_once_open())
+                task.add_done_callback(lambda done: done.cancelled() or done.exception())
+            elif pipe.is_opened and not pipe._closed:
                 task = asyncio.ensure_future(pipe._close_interrupted(cancel_pipe()))
                 task.add_done_callback(lambda done: done.cancelled() or done.exception())
             raise
         except Exception:
-            # The open, the write or the close failed. The watch ends first, so nothing cancels the pipe
-            # while the close that releases it is out
-            if watcher is not None:
-                watcher.cancel()
-            if pipe.is_opened:
+            # The open, the write or the close failed. The close that releases the pipe stays under the signal,
+            # through the same one cancel: landed or unanswered, the call ends cancelled without that close's
+            # answer; refused, the close is waited for and the failure raised
+            if pipe.is_opened and not pipe._closed:
+                cleanup = asyncio.ensure_future(pipe.close())
+                cleanup.add_done_callback(lambda done: done.cancelled() or done.exception())
                 try:
-                    await pipe.close()
-                except Exception:
-                    pass  # Ignore cleanup errors
+                    await asyncio.wait(
+                        {cleanup} if watcher is None else {cleanup, watcher}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if not cleanup.done() and await cancel_lands(cancel_pipe()):
+                        release_sse()
+                        raise cancelled_error(unconfirmed) from None
+                    await asyncio.wait({cleanup})
+                except asyncio.CancelledError:
+                    # The caller's task ended during the cleanup: the close in flight is cancelled once, on its own
+                    cancel_pipe()
+                    raise
             raise
         finally:
             # On every path: an event reused by the caller's next call is watched by nothing of this one
@@ -1137,7 +1170,8 @@ class DataMixin(DAPClient):
                 work.add_done_callback(lambda done: done.cancelled() or done.exception())
 
         # Cancelled: the call ends now, and the close that releases the pipe goes on its own, after the cancel
-        # (a cancelled pipe's close finishes nothing)
+        # (a cancelled pipe's close finishes nothing); the call's SSE callback goes now
+        release_sse()
         task = asyncio.ensure_future(pipe._close_interrupted(cancelling))
         task.add_done_callback(lambda done: done.cancelled() or done.exception())
         raise cancelled_error(unconfirmed)

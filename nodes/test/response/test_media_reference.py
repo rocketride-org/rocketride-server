@@ -744,7 +744,9 @@ def test_past_the_ceiling_with_no_tmp_the_object_fails_and_holds_nothing(monkeyp
     door = _Tmp(refuse_open=True)
     node = _node(door)
 
-    with pytest.raises(RuntimeError, match=r'passed 16 bytes and the caller has no \.tmp to store it in'):
+    with pytest.raises(
+        RuntimeError, match=r"the object's media held with no \.tmp passed 16 bytes at the image stream"
+    ):
         _stream(node, 'image', 'image/png', [b'AAAA'] * 5)
 
     assert door.opens == 1
@@ -776,6 +778,50 @@ def test_streams_each_under_the_ceiling_whose_sum_passes_it_fail_the_object_and_
 
     assert len(node._media_buffers['image']) == 0
     assert node.instance.currentObject.response.get('image', []) == [], 'no unstored stream of the object stays'
+
+
+def test_the_refusal_holds_for_the_rest_of_the_object_on_every_lane(monkeypatch):
+    # An image stream open beside the video that passes the object's bound: after the refusal neither holds a
+    # byte, nothing more is held, and neither gets an entry
+    monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
+    monkeypatch.setattr(response_module, 'UNSTORED_MAX_BYTES', 16)
+    node = _node(_Tmp(refuse_open=True))
+
+    _stream(node, 'image', 'image/png', [b'A' * 10], end=False)
+    with pytest.raises(RuntimeError, match=r"the object's media held with no \.tmp passed 16 bytes"):
+        _stream(node, 'video', 'video/mp4', [b'B' * 4, b'B' * 4], end=False)
+    assert len(node._media_buffers['image']) == 0 and len(node._media_buffers['video']) == 0
+
+    for lane, mime in (('image', 'image/png'), ('video', 'video/mp4')):
+        write = getattr(node, _WRITERS[lane])
+        for action, data in ((AVI_ACTION.WRITE, b'C' * 4), (AVI_ACTION.END, b'')):
+            with pytest.raises(RuntimeError, match=r"the object's media held with no \.tmp passed 16 bytes"):
+                write(action, mime, data)
+        assert len(node._media_buffers[lane]) == 0, f'the {lane} stream held bytes after the refusal'
+    response = node.instance.currentObject.response
+    assert response.get('image', []) == [] and response.get('video', []) == []
+
+
+def test_the_refusal_takes_the_unstored_entries_out_of_the_engines_own_result_and_keeps_the_others(monkeypatch):
+    # The engine's result is an IJson, whose array removes by index only: a stream returned by value under the
+    # limit stays, the unstored one is taken out, and the error is the limit's
+    import rocketlib
+
+    monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
+    monkeypatch.setattr(response_module, 'UNSTORED_MAX_BYTES', 16)
+    node = _node(_Tmp(refuse_open=True))
+    node.instance.currentObject.response = rocketlib.IJson()
+
+    _stream(node, 'image', 'image/png', [b'NN'])
+    _stream(node, 'image', 'image/png', [b'A' * 10])
+    with pytest.raises(Exception) as raised:
+        _stream(node, 'image', 'image/png', [b'B' * 4, b'B' * 4])
+
+    assert isinstance(raised.value, RuntimeError) and "the object's media held with no .tmp" in str(raised.value), (
+        f'the limit error was replaced: {type(raised.value).__name__}: {raised.value}'
+    )
+    entries = node.instance.currentObject.response['image']
+    assert len(entries) == 1 and base64.b64decode(str(entries[0]['image'])) == b'NN'
 
 
 def test_streams_whose_sum_stays_under_the_ceiling_with_no_tmp_stay_by_value(monkeypatch):

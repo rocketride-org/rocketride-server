@@ -62,6 +62,7 @@ from ai.common.egress_chat import sanitize_provider_message
 from ai.common.media import (
     MEDIA_KINDS,
     JobState,
+    MediaCancelled,
     MediaJob,
     MediaPart,
     ProviderUnreachable,
@@ -263,7 +264,7 @@ def _hosted(client: genai.Client, job: MediaJob, kind: str, uri: str) -> bytes:
     Raises:
         ExplainedError: Gemini failed the file, or reported it in a state the node does not know.
     """
-    name = f'files/{uri.split("/")[-1]}'
+    name = _hosted_name(uri)
 
     def download(handle: str) -> bytes:
         """Fetch the ready file by the name it was polled under, saying so in the status events."""
@@ -319,6 +320,58 @@ def _create(client: genai.Client, request: Dict[str, Any]) -> Any:
     return client.interactions.create(**request, automatic_continuation=False)
 
 
+def _hosted_name(uri: str) -> str:
+    """The Gemini file name (``files/<id>``) of a hosted file's link, as Google's example takes it: its last segment."""
+    return f'files/{uri.split("/")[-1]}'
+
+
+def _submit(client: genai.Client, job: MediaJob, request: Dict[str, Any], message: str) -> Any:
+    """
+    Send the create inside the job's wait; on a cancel that lands while it runs, delete the files its reply links.
+
+    The wait raises :class:`MediaCancelled` as it ends when the caller cancelled during the create, before the
+    reply is read; a hosted file the reply links would then stay at Google, since nothing will download it. Each
+    is deleted (best effort, with ``FILE_CALL_CONFIG``) and the cancel goes on. A create that raised has no reply,
+    and nothing is deleted.
+
+    Args:
+        client: The node's client.
+        job: This call's job.
+        request: The ``interactions.create`` body.
+        message: The wait's status sentence.
+
+    Returns:
+        The interaction Gemini answered.
+
+    Raises:
+        MediaCancelled: The caller cancelled while the create ran.
+    """
+    interaction = None
+    try:
+        with job.working(message):
+            interaction = _create(client, request)
+    except MediaCancelled:
+        if interaction is not None:
+            _delete_linked(client, interaction)
+        raise
+    return interaction
+
+
+def _delete_linked(client: genai.Client, interaction: Any) -> None:
+    """Delete every Google-hosted file a reply's output links, each attempt on its own (best effort)."""
+    for step in interaction.steps or []:
+        if step.type != 'model_output':
+            continue
+        for block in step.content or []:
+            if block.type not in MEDIA_KINDS or not block.uri:
+                continue
+            try:
+                client.files.delete(name=_hosted_name(block.uri), config=FILE_CALL_CONFIG)
+            except Exception as e:
+                # Best effort: the caller's cancel is what is raised, and Google expires a file left behind
+                warning(f'Gemini: deleting the {block.type} file of a cancelled request failed: {type(e).__name__}')
+
+
 def _parts(client: genai.Client, job: MediaJob, interaction: Any) -> Iterator[Any]:
     """
     The interaction's text and media, in the model's order.
@@ -364,8 +417,7 @@ def generate_image(client: genai.Client, question: Question, job: MediaJob) -> I
     }
     if shape:
         request['response_format'] = {'type': 'image', **shape}
-    with job.working('Generating the image'):
-        interaction = _create(client, request)
+    interaction = _submit(client, job, request, 'Generating the image')
     yield from _parts(client, job, interaction)
 
 
@@ -384,8 +436,7 @@ def generate_speech(client: genai.Client, question: Question, job: MediaJob) -> 
         'response_format': {'type': 'audio', 'mime_type': 'audio/wav'},
         'generation_config': {'speech_config': [{'voice': job.settings.voice}]},
     }
-    with job.working('Generating the speech'):
-        interaction = _create(client, request)
+    interaction = _submit(client, job, request, 'Generating the speech')
     yield from _parts(client, job, interaction)
 
 
@@ -410,8 +461,7 @@ def generate_video(client: genai.Client, question: Question, job: MediaJob) -> I
             'duration': f'{settings.duration}s',
         },
     }
-    with job.working('Generating the video'):
-        interaction = _create(client, request)
+    interaction = _submit(client, job, request, 'Generating the video')
     yield from _parts(client, job, interaction)
 
 

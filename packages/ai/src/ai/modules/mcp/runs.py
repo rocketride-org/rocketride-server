@@ -32,7 +32,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Callable, Dict, List, Optional
+from typing import Any, AsyncIterator, Callable, Dict, List, Optional, Tuple
 
 import mcp.types as types
 from mcp.shared.exceptions import MCPError
@@ -247,7 +247,7 @@ class Runs:
         engine = self._factory()
         try:
             started = await _start(engine, run)
-            payload = await engine.with_sdk(lambda sdk: self._drive(sdk, run, started, text, files, params))
+            payload, stored = await engine.with_sdk(lambda sdk: self._drive(sdk, run, started, text, files, params))
             more = (
                 f'The whole answer is in your store at {run.output_path}: read it with execute_read fs_read, '
                 'which takes offset and length.'
@@ -255,7 +255,7 @@ class Runs:
             run.note(
                 'completed',
                 'Finished.' if payload.get('ok') else payload.get('message', 'Failed.'),
-                outcome=Outcome(payload, untrusted=True, more=more),
+                outcome=Outcome(payload, untrusted=True, more=more, stored=stored),
             )
         except asyncio.CancelledError:
             run.note('cancelled', 'Cancelled. Work a node finished before the cancel stays done.')
@@ -288,13 +288,17 @@ class Runs:
         text: Optional[str],
         files: List[str],
         params: Dict[str, Any],
-    ) -> Dict[str, Any]:
+    ) -> Tuple[Dict[str, Any], Tuple[str, ...]]:
         """Send each input to the started run, save what the pipe answered to the store, and return it.
 
         Each input's result holds its answers as items and all its media by link, never by bytes
         (``answers.linked_result``; media that came by value is stored in the caller's ``.tmp`` first,
         ``answers.store_held``), in the store as in the tool result. An input whose close carries an
-        error, or whose answer does, fails the run.
+        error, or whose answer does, fails the run. The media of the inputs that answered is stored
+        whether or not a later one failed.
+
+        Returns:
+            The payload, and the paths of the files stored for it (``Outcome.stored``).
         """
         outputs: List[Dict[str, Any]] = []
         held: Held = []
@@ -306,6 +310,7 @@ class Runs:
             'output_path': run.output_path,
             'outputs': outputs,
         }
+        error: Optional[Exception] = None
         try:
             if text is not None:
                 data = text.encode('utf-8')
@@ -314,7 +319,15 @@ class Runs:
             for path in files:
                 answer = await _send_file(sdk, run.token, path, params)
                 outputs.append({'input': path, 'result': linked_result(answer, held)})
-            await store_held(sdk, held)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a lost connection is raised by normalize_error
+            error = exc
+        # The media of every input that answered, a later input's failure or not (bounded as every result's is)
+        stored = tuple(await store_held(sdk, held))
+        if error is not None:
+            payload = {**normalize_error(error), **encode(result)}
+        else:
             failed = next(
                 (out for out in outputs if object_failed(out['result']) or answer_failure(out['result'])), None
             )
@@ -322,12 +335,8 @@ class Runs:
                 payload = {'ok': True, 'result': encode({'status': 'completed', **result})}
             else:
                 payload = {**_pipeline_failed(failed), 'result': encode({'status': 'failed', **result})}
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - a lost connection is raised by normalize_error
-            payload = {**normalize_error(exc), **encode(result)}
         await _save(sdk, run.output_path, payload)
-        return payload
+        return payload, stored
 
     # ==== The tasks extension ======================================================================
 

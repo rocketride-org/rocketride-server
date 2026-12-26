@@ -81,7 +81,7 @@ A cancel during the download ends the request at once, as cancelled: the file be
 
 ### Errors
 
-A per-call model the node does not offer, or a value outside a field's limits, is refused by the server before the node runs (`TASK_PARAM_REJECTED`). A side that is not a multiple of 8, a size above 1024 x 1024 pixels in all and a description longer than 4000 characters are refused by the node as `invalid_request`, before any model loads. A question with `tools`, with a `messages` conversation, with media items or with no text is refused the same way. Any failure of the model itself (for example, out of GPU memory) is a `provider_error` naming only the exception's type.
+A per-call model the node does not offer, or a value outside a field's limits, is refused by the server before the node runs (`TASK_PARAM_REJECTED`). A side that is not a multiple of 8, a size above 1024 x 1024 pixels in all and a description longer than 4000 characters are refused by the node as `invalid_request`, before any model loads. A question with a `messages` conversation, with media items or with no text is refused the same way. A question with `tools` is refused before any model loads with `tools_unsupported`. Any failure of the model itself (for example, out of GPU memory) is a `provider_error` naming only the exception's type.
 
 ## Upstream docs
 

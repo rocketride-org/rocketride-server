@@ -27,7 +27,8 @@ import pytest
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.chat import ChatCall
 from ai.common.llm_base import LLMBase
-from ai.common.schema import Question
+from ai.common.llm_tools import ToolsUnsupported
+from ai.common.schema import ImageItem, MediaValue, Question
 from ai.common.util import ExplainedError
 
 SAID = 'Test Node: Test Service refused the key: check the connection chosen for this node in Agent Connections'
@@ -138,6 +139,66 @@ def test_a_failure_the_node_does_not_explain_is_still_its_type_alone(call):
     assert (answer.error.code, answer.error.message) == ('provider_error', 'the agent run failed (Exception)')
 
 
+def _written(failure: Exception, question: Question) -> Any:
+    """The error the model node answers on its questions lane (``writeQuestions``) for the same failure."""
+    node = _node(failure)
+    node.instance = _Lane()
+    node.writeQuestions(question)
+    (answer,) = node.instance.written
+    return answer.error
+
+
+def _text_question() -> Question:
+    """A plain question."""
+    question = Question()
+    question.addQuestion('Summarize.')
+    return question
+
+
+def _picture_question() -> Question:
+    """A question with an image: the agent hands it to its model, which takes text only."""
+    question = Question()
+    question.addQuestion('What is in this picture?')
+    question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/cat.png')))
+    return question
+
+
+@pytest.mark.parametrize('call', ['call_llm', 'call_llm_json'])
+def test_media_the_model_does_not_take_reaches_the_agents_answer_as_the_node_words_it(call):
+    """The node's own refusal (``MediaInputUnsupported``, before any provider call), not its type alone."""
+    ii = _IInstance(_Engine(_node(RuntimeError('the provider is never reached'))))
+    _agent(call).run_agent(ii, _picture_question())
+    (answer,) = ii.instance.written
+
+    expected = _written(RuntimeError('the provider is never reached'), _picture_question())
+    assert expected.code == 'invalid_request' and 'does not take image input' in expected.message
+    assert answer.error == expected
+
+
+@pytest.mark.parametrize('call', ['call_llm', 'call_llm_json'])
+def test_tools_the_model_does_not_support_reach_the_agents_answer_with_their_code(call):
+    failure = ToolsUnsupported('test-model')
+
+    answer = _answer(failure, call)
+
+    assert (answer.error.code, answer.error.message) == (
+        'tools_unsupported',
+        'test-model does not support native tool calling',
+    )
+    assert answer.error == _written(failure, _text_question())
+
+
+@pytest.mark.parametrize('call', ['call_llm', 'call_llm_json'])
+def test_a_value_the_connection_does_not_allow_keeps_its_reason(call):
+    from rocketlib import CredentialRefused
+
+    said = "The connection 'Team OpenAI' does not allow the model 'gpt-9'."
+
+    answer = _answer(CredentialRefused(said, code='not_allowed'), call)
+
+    assert (answer.error.code, answer.error.reason, answer.error.message) == ('invalid_request', 'not_allowed', said)
+
+
 def test_a_caller_that_does_not_ask_for_the_error_as_data_still_gets_the_raise():
     """The pipeline nodes that invoke ask (summarization, extract_data, ...) see the same failure as before."""
     from rocketlib.types import IInvokeLLM
@@ -147,5 +208,14 @@ def test_a_caller_that_does_not_ask_for_the_error_as_data_still_gets_the_raise()
 
     with pytest.raises(Exception, match='refused the key') as raised:
         _Engine(_node(ExplainedError(SAID))).invoke(IInvokeLLM.Ask(question=question))
+
+    assert type(raised.value) is Exception
+
+
+def test_an_unflagged_caller_still_gets_the_raise_for_a_local_refusal_too():
+    from rocketlib.types import IInvokeLLM
+
+    with pytest.raises(Exception, match='does not support native tool calling') as raised:
+        _Engine(_node(ToolsUnsupported('test-model'))).invoke(IInvokeLLM.Ask(question=_text_question()))
 
     assert type(raised.value) is Exception

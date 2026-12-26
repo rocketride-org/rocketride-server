@@ -13,6 +13,7 @@ surface: knowledge lives in Skills, not MCP prompts.
 import asyncio
 import json
 import logging
+import posixpath
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -24,7 +25,7 @@ from mcp.shared.exceptions import MCPError
 from mcp_types.version import is_version_at_least
 from pydantic import ValidationError
 
-from .answers import cut_items, media_links
+from .answers import STORE_MAX_FILES, cut_items, media_links
 from .cache_policy import (
     CACHE_SCOPE,
     PIPELINES_READ_TTL_MS,
@@ -312,16 +313,15 @@ def _result(outcome: Outcome, links: bool = True) -> types.CallToolResult:
     A failure's own text (its top-level strings) is cleaned of credentials (``redact.py``),
     whichever path built it. A pipeline's answers are already items with media by link
     (``answers.py``): a result over ``RESULT_CHARS`` that holds them is cut at an item boundary
-    first, and with ``links`` each media item and Return lane entry with a link also gets a
-    ``resource_link`` block, in order, taken before either cut so that a cut never drops the link to
-    a file stored for this result. A finished task's result (``runs.py``) always has them: tasks are
-    2026-07-28 only.
+    first. Its media links are taken before either cut, so a cut never drops the link to a file stored
+    for this result (``_shown_links``): with ``links`` each is a ``resource_link`` block, in order;
+    without (an app before 2025-06-18), each the cut text does not hold is a short text block. A
+    finished task's result (``runs.py``) always has them: tasks are 2026-07-28 only.
     """
     payload = outcome.payload
     if not payload.get('ok'):
         payload = {key: clean_text(value) if isinstance(value, str) else value for key, value in payload.items()}
-    # Every media's link, taken before either cut: a cut shortens the JSON, never the links to what was stored
-    links_shown = media_links(payload) if links else []
+    shown, left_out = _shown_links(media_links(payload), outcome.stored)
     text = json.dumps(payload, default=str)
     if len(text) > RESULT_CHARS:
         trimmed = cut_items(payload, RESULT_CHARS, outcome.more or 'Narrow the call to get the rest.')
@@ -342,10 +342,41 @@ def _result(outcome: Outcome, links: bool = True) -> types.CallToolResult:
             }
             text = json.dumps(payload)
             keep = keep * RESULT_CHARS // len(text) - 1
-    content: List[types.ContentBlock] = [types.TextContent(type='text', text=text), *links_shown]
+    content: List[types.ContentBlock] = [types.TextContent(type='text', text=text)]
+    if links:
+        content += shown
+    else:
+        # An app before resource_link blocks reads a link in the text: each the cut text does not already hold
+        content += [
+            types.TextContent(type='text', text=link.model_dump_json(by_alias=True, exclude_none=True))
+            for link in shown
+            if json.dumps(link.uri)[1:-1] not in text
+        ]
+    if left_out:
+        more = outcome.more or 'Narrow the call to get the rest.'
+        content.append(types.TextContent(type='text', text=f'{left_out} more media links are not shown here. {more}'))
     if outcome.untrusted:
         content.append(types.TextContent(type='text', text=UNTRUSTED_NOTICE))
     return types.CallToolResult(content=content, structured_content=json.loads(text), is_error=not payload.get('ok'))
+
+
+def _shown_links(links: List[types.ResourceLink], stored: Tuple[str, ...]) -> Tuple[List[types.ResourceLink], int]:
+    """The links a result shows, in document order, and how many it leaves out.
+
+    Every link to a file stored for this result (``stored``, at most ``STORE_MAX_FILES`` by
+    ``store_held``'s bound) is shown; the others follow, in order, while the result shows fewer than
+    ``STORE_MAX_FILES`` links in at most ``RESULT_CHARS`` characters. A stored file's link block is
+    named by its file name (``media_links`` names a store-form path's link so).
+    """
+    names = {posixpath.basename(path) for path in stored}
+    chosen, chars = set(), 0
+    for index in sorted(range(len(links)), key=lambda index: links[index].name not in names):
+        size = len(links[index].model_dump_json(by_alias=True, exclude_none=True))
+        if links[index].name not in names and (len(chosen) >= STORE_MAX_FILES or chars + size > RESULT_CHARS):
+            continue
+        chosen.add(index)
+        chars += size
+    return [link for index, link in enumerate(links) if index in chosen], len(links) - len(chosen)
 
 
 async def _caller(engine: Any) -> Dict[str, Any]:
