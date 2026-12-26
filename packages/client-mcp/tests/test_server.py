@@ -165,6 +165,27 @@ async def test_handle_call_gives_an_answers_items_in_order_with_media_by_link_an
     assert PNG[:40] not in json.dumps(out)
 
 
+async def test_only_a_web_link_becomes_a_link_block_and_only_a_store_path_is_named_in_it() -> None:
+    items = [
+        {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'javascript:alert(1)'}},
+        {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'file:///C:/Users/me/secrets.txt'}},
+        {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'http:no-host'}},
+        {
+            'type': 'image',
+            'value': {'mimeType': 'image/png', 'url': 'https://files.example/x.png', 'path': '../../etc/x'},
+        },
+        {'type': 'image', 'value': IMAGE},
+    ]
+
+    out = await _called({'answers': [{'answer': items}]})
+
+    links = [block for block in out['content'] if block['type'] == 'resource_link']
+    assert [link['uri'] for link in links] == ['https://files.example/x.png', IMAGE['url']]
+    assert links[0]['name'] == 'x.png' and '../../etc/x' not in links[0]['description']
+    assert 'in your store' not in links[0]['description']
+    assert links[1]['name'] == 'chart.png' and IMAGE['path'] in links[1]['description']
+
+
 async def test_handle_call_reads_an_old_string_answer_and_a_json_one() -> None:
     out = await _called({'answers': ['hello', {'total': 5}]})
 

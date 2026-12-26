@@ -35,7 +35,7 @@ value from an older server, the turn form):
   ``inline: true``. Tool calls, tool results, reasoning and unknown item types are left out.
 - ``answer_blocks`` gives the tool result's content blocks for those items, in order: a text
   block for a text item and for a JSON item (its JSON), a ``resource_link`` block for a media item
-  with a link, and a text block describing one without.
+  with an http or https link, and a text block describing one without.
 - ``answer_failure`` names the error of the first answer that has one.
 """
 
@@ -43,12 +43,24 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 import urllib.parse
 from typing import Any, Dict, List, Optional
 
 from rocketride.schema import Answer, is_json_item, is_media_item, is_text_item
 
 ANSWERS = 'answers'
+
+# The schemes a stored file's link has: a store's /task/fetch link or a presigned object URL.
+_LINK_SCHEMES = ('https', 'http')
+
+# What a link block's words may repeat of an item, each only in the form the store writes it: a client path in a
+# .tmp (the caller's, a scope word's or a team's), a MIME type, and an expiry in ISO 8601 UTC.
+_STORE_PATH = re.compile(
+    r'(?:@[A-Za-z0-9_-][A-Za-z0-9._-]*/|=team/[A-Za-z0-9_-][A-Za-z0-9._-]*/)?\.tmp(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+'
+)
+_MIME_TYPE = re.compile(r'[A-Za-z0-9][A-Za-z0-9.+_-]*/[A-Za-z0-9][A-Za-z0-9.+_-]*')
+_EXPIRY = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z')
 
 _UNREADABLE = 'This answer entry is not in a form this server can read.'
 
@@ -164,15 +176,18 @@ def _block(item: Dict[str, Any], links: bool) -> Dict[str, Any]:
         return {'type': 'text', 'text': json.dumps(item['value'], ensure_ascii=False)}
     value = item['value']
     url = value.get('url')
-    if not url or not links:
+    if not _web_link(url) or not links:
         # No link block to give: the item is described as text, by its path and link or as returned inline.
         return {'type': 'text', 'text': json.dumps(item, ensure_ascii=False)}
-    path = value.get('path')
-    about = f'{item["type"]} ({value["mimeType"]})'
+    # The block's words repeat the item's path, type and expiry only in the forms the store writes them
+    path = _store_form(value.get('path'), _STORE_PATH)
+    mime_type = _store_form(value['mimeType'], _MIME_TYPE)
+    about = f'{item["type"]} ({mime_type})' if mime_type else item['type']
     if path:
         about += f', in your store at {path}'
-    if value.get('urlExpires'):
-        about += f'; the link expires {value["urlExpires"]}'
+    expires = _store_form(value.get('urlExpires'), _EXPIRY)
+    if expires:
+        about += f'; the link expires {expires}'
     return {
         'type': 'resource_link',
         'uri': url,
@@ -180,3 +195,19 @@ def _block(item: Dict[str, Any], links: bool) -> Dict[str, Any]:
         'mimeType': value['mimeType'],
         'description': about + '.',
     }
+
+
+def _web_link(url: Any) -> bool:
+    """Return whether ``url`` is a link a stored file can have: http or https, with a host."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in _LINK_SCHEMES and bool(parts.netloc)
+
+
+def _store_form(text: Any, form: re.Pattern) -> Optional[str]:
+    """Return ``text`` when it is a string wholly in ``form``, else None: a link block's words repeat nothing else."""
+    return text if isinstance(text, str) and form.fullmatch(text) else None
