@@ -510,6 +510,39 @@ operator's `RR_OUTBOUND_CA_FILE`, not a connection's field. The forms lint's
 `ca-role` rule fails a `caCertificate` or `sslrootcert` field without the
 marker, a marker on anything but a plain text field, and any other role.
 
+**`"sending": false`: a field that does not decide where the key goes.** Every
+plain (not `"secret": true`) field of a connection's form is a _sending field_
+unless it says otherwise: the node reads every field beside the key, so any of
+them may decide where the key is sent (a URL, a host, a region, an account).
+An update that changes a sending field of a connection that holds a key must
+carry the key again, so a connection's key goes only where it was entered for;
+one that does not is refused, and the form asks for the key. A connection that
+holds no key (a keyless Qdrant or Ollama server) has none to move, and its
+sending fields change freely. A field that decides nothing of that
+declares `"sending": false`, and changing it needs no key:
+
+```jsonc
+"postgres.mayWrite": { "type": "boolean", "title": "May write", "default": true, "sending": false }
+```
+
+- Only the literal `false` is read (`credential_types.sending_fields`). The
+  member has no effect on a secret field, which is the key itself, or on the
+  `credentialMode` selector, which is never a sending field: a change of mode
+  compares the connection in its old mode with the new fields in theirs.
+- Declare it only for a field that cannot move the key or weaken how it
+  travels: a flag the node reads (`mayWrite`), a header name or a user name
+  sent to the same server, a project the same key works in. A URL, a host, a
+  port, a region, a TLS switch or a CA is always a sending field, an `http` or
+  `https` scheme included: changing `https://` to `http://` on a URL field
+  asks for the key again.
+- A field of another credential mode than the connection's, its default
+  included, is no place its key goes and is not compared.
+- All of this is for an enabled connection. The server opens no secret of a
+  connection that is not active, so it cannot tell what key it holds: an update
+  of its fields alone is refused whatever field it changes, a `"sending":
+  false` one included, until the connection is enabled. An update that carries
+  the key (`secretFields`, with `destination`) is taken as on an enabled one.
+
 ## `credentialMode`: a connection that signs in more than one way
 
 A connection that can sign in more than one way (a personal access token, or a

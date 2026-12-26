@@ -120,7 +120,7 @@ START_CONFIGS = [
     {'credentialMode': 'app', 'appId': '*'},
     {'credentialMode': 'app', 'appId': '1', 'privateKey': 'not a pem*'},
     {'credentialMode': 'app', 'appId': '1', 'privateKey': 'x', 'installationId': '1*2'},
-    {'apiUrl': 'http://*.example.com/*', 'pat': 'tok'},
+    {'apiUrl': 'ftp://*.example.com/*', 'pat': 'tok'},
     {'pat': 'tok', 'defaultRepo': 'acme/*'},
 ]
 

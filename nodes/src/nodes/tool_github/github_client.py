@@ -216,12 +216,13 @@ class Api:
 
     Built from the connection's API URL (``Api.of``) and held by the control for
     the run, so every request it sends -- a tool call, a token mint, an
-    installation lookup -- starts at that GitHub (a redirect is followed only to
-    an https URL, ``_refuse_insecure_redirect``): GitHub.com
+    installation lookup -- starts at that GitHub (a redirect of an https request
+    is followed only to an https URL, ``_refuse_insecure_redirect``): GitHub.com
     (``https://api.github.com``, GraphQL at ``https://api.github.com/graphql``),
     GitHub Enterprise Cloud with data residency (``https://api.<name>.ghe.com``,
     the same shape), or GitHub Enterprise Server (``https://<host>/api/v3``,
-    GraphQL at ``https://<host>/api/graphql``).
+    GraphQL at ``https://<host>/api/graphql``). A connection may name any of
+    them, or a test server, over plain ``http`` instead; the layout is the same.
 
     Attributes:
         rest: The REST API's base URL, with no trailing slash; a request's path is appended to it.
@@ -328,8 +329,9 @@ def _refuse_insecure_redirect(response: requests.Response, *args, **kwargs) -> r
     the Authorization header on that hop, but not the body. The ``Location`` is read as ``requests``
     reads it: requoted first (``requote_uri``, which turns ``%68ttp://`` into ``http://``), then, when
     relative or scheme-relative, joined to the request's own URL. A redirect from a plain http
-    request is left alone: the connection's API URL is https only (``node_config.read_api_url``), so
-    every chain starts on https and each hop this lets through is https too.
+    request is left alone: only a connection whose API URL is http (``node_config.read_api_url``)
+    starts one, and what it sent travelled unencrypted already. A chain that starts on https stays on
+    https: each hop this lets through is https too.
 
     Raises:
         RedirectRefused: The redirect leaves https; the response is closed, and nothing is sent.
