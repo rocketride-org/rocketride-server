@@ -44,8 +44,17 @@ Dynamic Field Access Pattern:
 
     result_types = {"text": "text", "answers": "answers", "details": "json"}
     result["text"]      # Contains List[str] - text content
-    result["answers"]   # Contains List[str] - AI responses
+    result["answers"]   # Contains one entry per AI answer - read each with Answer.fromEntry
     result["details"]   # Contains List[dict] - JSON objects
+
+Answers:
+    An entry under an "answers" field is an Answer's dump, its content a list of items
+    ({"answer": [{"type": "text", "value": "..."}], "stopReason": "end_turn", ...}). An
+    older server writes a string, a JSON value, or a turn object instead. Never read an
+    entry as a string: Answer.fromEntry (or answer_items) reads every form.
+
+        from rocketride.schema import Answer
+        answers = [Answer.fromEntry(entry) for entry in result.get('answers', [])]
 
 Usage:
     from rocketride.types import PIPELINE_RESULT, UPLOAD_RESULT
@@ -97,7 +106,8 @@ class PIPELINE_RESULT(TypedDict, total=False):
 
     Field Type Mappings:
     - "text": List[str] (array of text segments)
-    - "answers": List[str] (AI-generated chat responses)
+    - "answers": list of answer entries (AI-generated chat responses); read each with
+      Answer.fromEntry, never as a string
     - Other types: depends on pipeline configuration
 
     Usage Example:
@@ -111,7 +121,7 @@ class PIPELINE_RESULT(TypedDict, total=False):
             if field_type == 'text' and field_data:
                 print(f"Text content: {field_data}")
             elif field_type == 'answers' and field_data:
-                print(f"AI responses: {field_data}")
+                print(f"AI responses: {[Answer.fromEntry(entry).getText() for entry in field_data]}")
     else:
         # Basic response without processing
         print(f"Processed item: {result['name']}")

@@ -287,10 +287,11 @@ calls `close()`.
 | `cancel` | `async def cancel(self) -> None` | - | Cancels the request in flight: the pending `write()` fails with code `TASK_CANCELLED` at the next node boundary. A node mid-step finishes it first, and a cancel during the last node lets that write complete. The pipe stays open: call `close()` afterwards to release it. After an accepted cancel, `close()` finishes nothing (what the pipe still held is dropped, and no node's close-time work completes the object) and raises a `PipeException` whose code is `TASK_CANCELLED`. A cancel is accepted until the engine's close pass begins: while `close()` frames the end of the object and while the nodes' flush pass runs (where a text body is worked on and the nodes finish their output), it still lands. A cancel sent once the close pass has begun is refused with a `PipeException` saying it is too late, because a node may already have committed the object, and `close()` then returns the object's result as usual. Work a node finished before the cancel landed is not undone. |
 | `tool` | `async def tool(self, *, tool: str, node_id: str = '', input: dict = None) -> Any` | `Any` | Invokes a pipeline tool function through the pipe. |
 
-`open()` retries once automatically if it hits a transient "Connect call
-failed" while the pipeline's data listener is still starting up (worst case
-adds ~1.75s); a `PipeException` from `open()` means it kept failing past that
-retry budget.
+`open()` sends one open request. A `PipeException` from it carries the
+server's message, `hint` (the common causes) and `code`; a "Connect call
+failed" answer, which the engine gives while the pipeline's data listener is
+still starting, is raised like any other refusal, as the TypeScript client
+does.
 
 ## Question
 
@@ -351,7 +352,7 @@ From `rocketride.schema`. Parses chat response content — see
 - **UPLOAD_RESULT**: Per-file result with `action`, `filepath`, `error?`, `result?`, `upload_time?`, etc.
 - **TASK_STATUS**: Task status with `completedCount`, `totalCount`, `completed`, `state`, `exitCode`, and many more fields. `awaitingRequestAfterRestart: Optional[bool]` is `True` only on a control a restart moved off its engine; it defaults to `None` and `model_dump()` leaves it out while it is `None`.
 - **TASK_EVENT**: the `apaevt_task` body union (`TASK_EVENT_RUNNING`, `TASK_EVENT_BEGIN`, `TASK_EVENT_END`, `TASK_EVENT_RESTART`). `TASK_EVENT_END` has an optional `reason`: `'restart'` when a restart moved the control off its engine or let an engine go, otherwise the stop's reason (`'user'`, `'ttl'`, ...).
-- **Exceptions**: every `DAPException` exposes `code` and `hint` beside `dap_result`, and for a `TASK_AUTH_REQUIRED` refusal `missing` (a tuple of `MissingCredential`), `reason` (`'publisher_left'` when no node is to blame, else `None`) and `authUrl` (the Agent Connections page, or `None`); see [Error Handling](/clients/python/errors#connection-refusals).
+- **Exceptions**: every `DAPException` exposes `code` and `hint` beside `dap_result`, and for a `TASK_AUTH_REQUIRED` refusal `missing` (a tuple of `MissingCredential`), `reason` (`'publisher_left'` when no node is to blame, else `None`) and `authUrl` (the Agent Connections page, or `None`); see [Error Handling](/clients/python/errors#connection-refusals). For a `TASK_PARAM_REJECTED` refusal, `errors` (a tuple of `ParamRejection`, `{name, reason}`, one per refused parameter by its public name); see [Parameter refusals](/clients/python/errors#parameter-refusals).
 - **ConnectResult**: Identity payload returned by `connect()`/`login()` — `userToken`, `userId`, `displayName`, organizations, apps, teams (all optional). `endpoints` (`list[str] | None`) is the API key's task-address scope (`developerId.pipelineId.source` or `developerId.pipelineId.*` patterns the key may reach); `None` means an unscoped key.
 - **SERVICES_RESPONSE**: `{ 'services': dict, 'icons'?, 'version'? }` — the result of `get_services()`; each entry is a **SERVICE_SUMMARY**.
 - **SERVICE_SUMMARY**: A service's display fields (`title`, `protocol`, `classType`, `capabilities`, `description`, `lanes`, `input`, `invoke`, `tile`, `icon`, `documentation`, ...), plus `credentials` (a **SERVICE_CREDENTIALS**: present only on a node with a `credentials` block) or `secrets` (a list of **SERVICE_SECRET_FIELD**: present only on a node with no `credentials` block whose own settings hold a secret), and `sha256`: the digest of the node version the server serves this caller (a published node's publish digest; for a node the server runs from its own node sources, a digest of its full definition, which changes when the definition does). A client that keeps definitions asks `get_service` again only for a node whose digest changed; a summary with no `sha256` (from a server that predates it) says nothing about change, so that node must be fetched again every time.
