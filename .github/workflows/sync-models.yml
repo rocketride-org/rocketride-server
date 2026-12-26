@@ -171,6 +171,34 @@ jobs:
             echo 'SYNC_EOF'
           } >> "$GITHUB_ENV"
 
+      # The sync edits services.json but no README. Rebuild the generated Profiles
+      # tables from it, so the README check passes on the sync PR. No secrets here.
+      - name: Regenerate README Profiles tables
+        id: profiles
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          python scripts/gen-node-profiles.py 2>&1 | tee /tmp/profiles.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            # Tell the reviewer in the PR body: the manifests may be updated while a README is not.
+            {
+              echo 'SYNC_OUTPUT<<SYNC_EOF'
+              echo "$SYNC_OUTPUT"
+              echo
+              echo '## README Profiles tables: regeneration FAILED'
+              echo
+              echo 'The manifests in this PR may be updated while some READMEs are not. Fix the input, then re-run the sync or run `python scripts/gen-node-profiles.py`.'
+              echo
+              echo '```'
+              cat /tmp/profiles.log
+              echo '```'
+              echo 'SYNC_EOF'
+            } >> "$GITHUB_ENV"
+          fi
+          exit "$rc"
+
       # A PR opened with GITHUB_TOKEN holds its CI for "Approve workflows to run"; an App
       # token's PR starts CI itself. Minted after the sync steps so their code can't read it.
       - name: Generate a GitHub App token
@@ -201,8 +229,8 @@ jobs:
       # The PR is opened first (above) so findings reach a human even on a bad run;
       # the job is failed here so the run is visibly red rather than silently green.
       - name: Fail if a sync step reported findings
-        if: always() && (steps.sync_with_key.outcome == 'failure' || steps.sync_without_key.outcome == 'failure')
+        if: always() && (steps.sync_with_key.outcome == 'failure' || steps.sync_without_key.outcome == 'failure' || steps.profiles.outcome == 'failure')
         shell: bash
         run: |
-          echo "::error::A sync step exited non-zero — a provider failed to sync, or the catalogue gate found a profile sending its context window as max_tokens. See the step logs and the PR body."
+          echo "::error::A sync step exited non-zero — a provider failed to sync, the catalogue gate found a profile sending its context window as max_tokens, or the README Profiles tables could not be regenerated. See the step logs and the PR body."
           exit 1

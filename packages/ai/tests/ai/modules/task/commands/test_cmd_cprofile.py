@@ -26,7 +26,8 @@ Coverage focus: PROXY-MODE AUTHORIZATION. The proxy path forwards profiler
 commands into a pipeline's engine subprocess, so the target lookup must
 require ``task.control`` on the TARGET TASK'S team — a devTeam holder
 must not be able to profile another team's engine (the cross-team hole this
-suite pins closed). Direct mode (no target) keeps its devTeam check.
+suite pins closed). Direct mode (no target) targets the shared server
+process, so it also requires ``sys.admin`` or ``internal``.
 
 The profiler gate (plan 7.5): an engine profile is engine-level signal, so a
 caller other than ``sys.admin``/``internal`` may profile only a private engine
@@ -39,6 +40,8 @@ Same harness conventions as the sibling suites: __init__ bypassed via
 
 from __future__ import annotations
 
+import asyncio
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -67,7 +70,7 @@ def _make_conn(*, account_info=None, server=None, connection_id=7):
     return conn
 
 
-def _account_info():
+def _account_info(*, sys_permissions=None):
     """AccountInfo-shaped stub for an apikey session."""
     return SimpleNamespace(
         userId='user-1',
@@ -75,7 +78,7 @@ def _account_info():
         userToken='token-user-1',
         devTeam='team-1',
         organization={'id': 'org-1', 'teams': [{'id': 'team-1', 'permissions': ['task.control']}]},
-        sysPermissions=[],
+        sysPermissions=list(sys_permissions) if sys_permissions is not None else [],
     )
 
 
@@ -394,15 +397,60 @@ def test_a_closing_connection_ends_only_the_servers_own_session_and_tells_no_eng
 
 
 # ---------------------------------------------------------------------------
-# Direct mode is untouched
+# Direct mode: server process requires sys.admin or internal
 # ---------------------------------------------------------------------------
+
+_DIRECT_HANDLERS = [
+    (CProfileCommands.on_rrext_cprofile_start, 'start'),
+    (CProfileCommands.on_rrext_cprofile_stop, 'stop'),
+    (CProfileCommands.on_rrext_cprofile_status, 'status'),
+    (CProfileCommands.on_rrext_cprofile_report, 'report'),
+    (CProfileCommands.on_rrext_cprofile_report_tree, 'report_tree'),
+    (CProfileCommands.on_rrext_cprofile_threads, 'threads'),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('handler, method_name', _DIRECT_HANDLERS)
+@pytest.mark.parametrize('arguments', [{}, {'target': None}, {'target': ''}], ids=['omitted', 'none', 'empty'])
+async def test_direct_mode_refuses_non_operator(monkeypatch, handler, method_name, arguments):
+    """Without sys.admin / internal, every direct-mode handler refuses before touching the profiler."""
+    mock_fn = MagicMock()
+    monkeypatch.setattr(cmd_cprofile.profiler, method_name, mock_fn)
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server)
+
+    with pytest.raises(PermissionError, match='Profiling requires a private engine or sys.admin') as refused:
+        await handler(conn, {'arguments': arguments})
+
+    assert refused.value.required == 'private engine or sys.admin'
+    mock_fn.assert_not_called()
+    server.control_by_id.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sys_permissions', [['sys.admin'], ['internal']])
+@pytest.mark.parametrize('handler, method_name', _DIRECT_HANDLERS)
+async def test_direct_mode_allows_operators(monkeypatch, sys_permissions, handler, method_name):
+    """sys.admin and internal may run every direct-mode handler against the server process."""
+    mock_fn = MagicMock(return_value={'ok': method_name})
+    monkeypatch.setattr(cmd_cprofile.profiler, method_name, mock_fn)
+    server = MagicMock()
+    conn = _make_conn(account_info=_account_info(sys_permissions=sys_permissions), server=server)
+
+    response = await handler(conn, {'arguments': {}})
+
+    # Status adds whether this caller can stop the session (``owned``) to the profiler's own answer
+    assert {k: v for k, v in response['body'].items() if k != 'owned'} == {'ok': method_name}
+    mock_fn.assert_called_once()
+    server.control_by_id.assert_not_called()
 
 
 @pytest.mark.asyncio
 async def test_direct_mode_does_not_touch_task_lookup():
-    """Without a target, the local profiler runs and no task lookup happens."""
+    """Without a target, an operator runs the local profiler and no task lookup happens."""
     server = MagicMock()
-    conn = _make_conn(account_info=_account_info(), server=server)
+    conn = _make_conn(account_info=_account_info(sys_permissions=['sys.admin']), server=server)
 
     response = await CProfileCommands.on_rrext_cprofile_status(conn, {'arguments': {}})
 
@@ -413,7 +461,7 @@ async def test_direct_mode_does_not_touch_task_lookup():
 @pytest.mark.asyncio
 async def test_direct_threads_checks_permission_and_lists():
     """The new verb is gated like the others and answers from the local profiler."""
-    conn = _make_conn(account_info=_account_info())
+    conn = _make_conn(account_info=_account_info(sys_permissions=['sys.admin']))
 
     response = await CProfileCommands.on_rrext_cprofile_threads(conn, {'arguments': {}})
 
@@ -427,8 +475,294 @@ async def test_direct_report_tree_forwards_the_thread(monkeypatch, arguments, ex
     """The thread argument reaches the profiler as sent, 0 included, else None."""
     report_tree = MagicMock(return_value={'tree': None})
     monkeypatch.setattr(cmd_cprofile.profiler, 'report_tree', report_tree)
-    conn = _make_conn(account_info=_account_info())
+    conn = _make_conn(account_info=_account_info(sys_permissions=['sys.admin']))
 
     await CProfileCommands.on_rrext_cprofile_report_tree(conn, {'arguments': arguments})
 
     assert report_tree.call_args.kwargs['thread'] == expected
+
+
+# ---------------------------------------------------------------------------
+# Proxied session ownership (R14-C10-09-b3)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_proxy_strips_the_engine_side_owner_release_and_detached_keys_a_client_sends():
+    """A client may not name the engine-side owner or ask for a release: every engine session is the data link's."""
+    control = _running_control()
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=42)
+    arguments = {'target': TARGET, 'session': 's', '_owner': 'task:1', '_release': True, 'detached': True}
+    req = {'command': 'rrext_cprofile_start', 'arguments': arguments}
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, req)
+
+    forwarded = control.task._send_data.await_args.args[0]
+    assert forwarded['arguments'] == {'target': TARGET, 'session': 's'}
+    # Original caller dict is untouched
+    assert req['arguments']['_owner'] == 'task:1'
+
+
+@pytest.mark.asyncio
+async def test_proxy_status_reports_owned_as_can_stop_for_every_connection():
+    """An engine's session stops for any authorized caller, so a proxied status says owned exactly while it is active."""
+    control = _running_control()
+    server = _server_for(control)
+    conn_a = _make_conn(account_info=_account_info(), server=server, connection_id=11)
+    conn_b = _make_conn(account_info=_account_info(), server=server, connection_id=12)
+
+    control.task._send_data = AsyncMock(
+        return_value={'body': {'active': True, 'owner': 'data:engine', 'session': 'held', 'runtime': 1.2}}
+    )
+    status_a = (await CProfileCommands.on_rrext_cprofile_status(conn_a, {'arguments': {'target': TARGET}}))['body']
+    status_b = (await CProfileCommands.on_rrext_cprofile_status(conn_b, {'arguments': {'target': TARGET}}))['body']
+    assert status_a['owned'] is True
+    assert status_b['owned'] is True
+
+    control.task._send_data = AsyncMock(return_value={'body': {'active': False, 'owner': None, 'session': None}})
+    idle = (await CProfileCommands.on_rrext_cprofile_status(conn_a, {'arguments': {'target': TARGET}}))['body']
+    assert idle['owned'] is False
+
+
+# ---------------------------------------------------------------------------
+# Engine sessions belong to the data link: stops and later CLI invocations
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_stop_strips_a_client_release_flag_and_a_later_close_tells_no_engine():
+    """An explicit stop forwards no client-supplied _release flag, and the connection's close sends the engine nothing."""
+    control = _running_control()
+    control.task._send_data = AsyncMock(
+        side_effect=[{'body': {'status': 'started'}}, {'body': {'status': 'completed'}}]
+    )
+    server = _server_for(control)
+    server._in_background = MagicMock()
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=21)
+
+    await CProfileCommands.on_rrext_cprofile_start(conn, {'arguments': {'target': TARGET}})
+    await CProfileCommands.on_rrext_cprofile_stop(conn, {'arguments': {'target': TARGET, '_release': True}})
+
+    stop_sent = control.task._send_data.await_args_list[1].args[0]
+    assert '_release' not in stop_sent['arguments']
+
+    CProfileCommands.release_profiler(conn)
+    server._in_background.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_proxied_session_outlives_disconnect_and_can_be_stopped_by_another_conn(monkeypatch):
+    """A session on an engine outlives the connection that opened it: separate CLI invocations inspect and stop it."""
+    from ai.common.cprofile_manager import CProfileManager
+    from ai.modules.data import data_conn as data_conn_mod
+
+    local_profiler = CProfileManager()
+    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
+
+    dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
+    dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
+
+    async def route_to_dataconn(req):
+        cmd = req['command']
+        handler = getattr(data_conn_mod.DataConn, f'on_{cmd}')
+        return await handler(dc, req)
+
+    control = _running_control()
+    control.task._send_data = AsyncMock(side_effect=route_to_dataconn)
+    server = _server_for(control)
+    server._in_background = MagicMock()
+
+    try:
+        # Invocation 1: profile start --token, then disconnects
+        conn_start = _make_conn(account_info=_account_info(), server=server, connection_id=101)
+        started = (
+            await CProfileCommands.on_rrext_cprofile_start(
+                conn_start,
+                {
+                    'command': 'rrext_cprofile_start',
+                    'arguments': {'target': TARGET, 'session': 'ts-cli'},
+                },
+            )
+        )['body']
+        assert started['status'] == 'started'
+        assert started['owner'].startswith('data:')
+
+        CProfileCommands.release_profiler(conn_start)
+        server._in_background.assert_not_called()
+
+        # Invocation 2: profile status --token on a brand new connection
+        conn_status = _make_conn(account_info=_account_info(), server=server, connection_id=102)
+        status = (
+            await CProfileCommands.on_rrext_cprofile_status(
+                conn_status,
+                {'command': 'rrext_cprofile_status', 'arguments': {'target': TARGET}},
+            )
+        )['body']
+        assert status['active'] is True
+        assert status['session'] == 'ts-cli'
+        assert status['owned'] is True
+        assert 'detached_owned' not in status
+
+        # Invocation 3: profile stop --token on a third connection
+        conn_stop = _make_conn(account_info=_account_info(), server=server, connection_id=103)
+        stopped = (
+            await CProfileCommands.on_rrext_cprofile_stop(
+                conn_stop,
+                {'command': 'rrext_cprofile_stop', 'arguments': {'target': TARGET}},
+            )
+        )['body']
+        assert stopped['status'] == 'completed'
+        assert stopped['session'] == 'ts-cli'
+    finally:
+        local_profiler.release(data_conn_mod.PROFILE_OWNER)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_through_a_reconnected_data_link_ends_the_engine_session(monkeypatch):
+    """A session started through one data link stops through the next one a reconnect of the data channel brings."""
+    from ai.common.cprofile_manager import CProfileManager
+    from ai.modules.data import data_conn as data_conn_mod
+
+    local_profiler = CProfileManager()
+    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
+
+    def _link():
+        dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
+        dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
+        return dc
+
+    first, second = _link(), _link()
+    links = [first]
+
+    async def route_to_current_link(req):
+        handler = getattr(data_conn_mod.DataConn, f'on_{req["command"]}')
+        return await handler(links[-1], req)
+
+    control = _running_control()
+    control.task._send_data = AsyncMock(side_effect=route_to_current_link)
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=77)
+
+    try:
+        started = (
+            await CProfileCommands.on_rrext_cprofile_start(
+                conn, {'command': 'rrext_cprofile_start', 'arguments': {'target': TARGET, 'session': 'recon'}}
+            )
+        )['body']
+        assert started['status'] == 'started'
+
+        # The data channel reconnects: the engine now answers through a new DataConn
+        links.append(second)
+        assert id(first) != id(second)
+
+        status = (
+            await CProfileCommands.on_rrext_cprofile_status(
+                conn, {'command': 'rrext_cprofile_status', 'arguments': {'target': TARGET}}
+            )
+        )['body']
+        assert status['active'] is True and status['owned'] is True
+
+        stopped = (
+            await CProfileCommands.on_rrext_cprofile_stop(
+                conn, {'command': 'rrext_cprofile_stop', 'arguments': {'target': TARGET}}
+            )
+        )['body']
+        assert stopped['status'] == 'completed'
+        assert stopped['session'] == 'recon'
+        assert local_profiler.status()['active'] is False
+        assert control.task.profiling is None
+    finally:
+        local_profiler.release(data_conn_mod.PROFILE_OWNER)
+
+
+@pytest.mark.asyncio
+async def test_stop_with_session_rejects_mismatched_active_session(monkeypatch):
+    """Timed stops carrying expected session must not stop a newer replacement session."""
+    from ai.common.cprofile_manager import CProfileManager
+    from ai.modules.data import data_conn as data_conn_mod
+
+    local_profiler = CProfileManager()
+    monkeypatch.setattr(data_conn_mod, 'profiler', local_profiler)
+
+    dc = data_conn_mod.DataConn.__new__(data_conn_mod.DataConn)
+    dc.build_response = MagicMock(side_effect=lambda req, body=None: {'type': 'response', 'body': body})
+
+    async def route_to_dc(req):
+        handler = getattr(data_conn_mod.DataConn, f'on_{req["command"]}')
+        return await handler(dc, req)
+
+    control = _running_control()
+    control.task._send_data = AsyncMock(side_effect=route_to_dc)
+    server = _server_for(control)
+    conn = _make_conn(account_info=_account_info(), server=server, connection_id=95)
+
+    try:
+        started_b = (
+            await CProfileCommands.on_rrext_cprofile_start(
+                conn,
+                {
+                    'command': 'rrext_cprofile_start',
+                    'arguments': {'target': TARGET, 'session': 'sess-B'},
+                },
+            )
+        )['body']
+        assert started_b['status'] == 'started'
+
+        # Delayed stop from sess-A must be refused
+        refused = (
+            await CProfileCommands.on_rrext_cprofile_stop(
+                conn, {'command': 'rrext_cprofile_stop', 'arguments': {'target': TARGET, 'session': 'sess-A'}}
+            )
+        )['body']
+        assert refused['status'] == 'error'
+        assert local_profiler.status()['active'] is True
+        assert local_profiler.status()['session'] == 'sess-B'
+        # sess-B runs on, so the engine still records who profiles it
+        assert control.task.profiling == 'user-1'
+
+        # Matching session stops cleanly
+        stopped = (
+            await CProfileCommands.on_rrext_cprofile_stop(
+                conn, {'command': 'rrext_cprofile_stop', 'arguments': {'target': TARGET, 'session': 'sess-B'}}
+            )
+        )['body']
+        assert stopped['status'] == 'completed'
+        assert stopped['session'] == 'sess-B'
+        assert control.task.profiling is None
+    finally:
+        local_profiler.release(data_conn_mod.PROFILE_OWNER)
+
+
+@pytest.mark.asyncio
+async def test_direct_report_tree_runs_off_event_loop(monkeypatch):
+    """Direct report_tree() runs in a worker thread so the event loop stays responsive."""
+    loop_tid = threading.get_ident()
+    worker_tid = None
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_report_tree(**kwargs):
+        nonlocal worker_tid
+        worker_tid = threading.get_ident()
+        entered.set()
+        assert release.wait(timeout=5.0), 'test timed out waiting to release worker'
+        return {'tree': None, 'truncated': False}
+
+    monkeypatch.setattr(cmd_cprofile.profiler, 'report_tree', slow_report_tree)
+    conn = _make_conn(account_info=_account_info(sys_permissions=['sys.admin']))
+
+    task = asyncio.create_task(
+        CProfileCommands.on_rrext_cprofile_report_tree(conn, {'arguments': {'max_depth': 500, 'min_pct': 0}})
+    )
+    ticks = 0
+    while not entered.is_set() and ticks < 500:
+        await asyncio.sleep(0.005)
+        ticks += 1
+
+    assert entered.is_set(), 'report_tree did not start without blocking the event loop'
+    assert worker_tid != loop_tid
+    release.set()
+
+    response = await task
+    assert response['body'] == {'tree': None, 'truncated': False}

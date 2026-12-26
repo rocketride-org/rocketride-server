@@ -89,7 +89,10 @@ rocketride validate ./chat.pipe
 When the name finds no connection you may use, `validate` reports the file as
 `invalid`, exits with status 1, and names the node:
 `connection: llm_1: no OpenAI connection called "OpenAI" is available to you`.
-Add the connection, validate again (it reports `valid`), then start it:
+Add the connection in Settings > Agent Connections (in the RocketRide VS Code
+extension or the RocketRide web app; a local engine serves the web app at its
+own address, such as `http://localhost:5565/`, with Settings in the sidebar
+footer), validate again (it reports `valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe
@@ -313,6 +316,37 @@ Give the LLM a persona by adding a `prompt` node:
 ```
 
 Then wire `llm_1` to receive from `prompt_1` instead of `source_1`.
+
+## Publish and share it
+
+To serve the pipeline by address without keeping a dev `rocketride start` run
+alive, deploy a version and publish it to yourself (`@me`) or a team
+(`@<team>`):
+
+```bash
+rocketride deploy add ./chat.pipe --comment "v1"
+rocketride deploy publish webhook-example 1 --team @me
+```
+
+Stop any dev run (`rocketride stop --token <token>`). The published pipeline
+finds `llm_1`'s connection by the name it names, `OpenAI`, as the dev run did. A
+run with no person behind it, such as a webhook call, starts at the level the
+pipeline was published on: published to `@me`, your own `OpenAI` connection
+serves it; published to a team, add a team or workspace connection of that name
+in **Settings > Agent Connections**.
+
+Once published, call the same webhook URL — the server starts the published
+pipeline on the first request:
+
+```bash
+curl -X POST "http://localhost:5565/webhook/rocketride.webhook-example.source_1" \
+  -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
+  -H "Content-Type: application/rocketride-question" \
+  -d '{"type":"question","questions":[{"text":"What is RocketRide?"}]}'
+```
+
+See [CLI reference: `deploy`](/connect/cli#deploy) for team targets,
+versioning, and schedules.
 
 ## Next steps
 

@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { catalogMatches, catalogParts, searchResults, type PartsEntry, type Shelf } from './catalogParts';
+import { catalogMatches, catalogParts, makerWords, searchResults, type PartsEntry, type Shelf } from './catalogParts';
 
 const entry = (id: string, fields: Partial<PartsEntry> = {}): PartsEntry =>
 	({ id, moduleId: id.replace('.', '_'), name: id, mode: 'free', appStatus: 'free', onDesktop: false, ...fields }) as PartsEntry;
@@ -115,4 +115,11 @@ test('search results ignore the switch, split by the Desktop, names that start w
 	// One added from the results stays where it was pressed
 	const added = entries.map((e) => (e.id === 'zeta.notes' ? { ...e, onDesktop: true } : e));
 	assert.deepEqual(searchResults(added, 'notes', new Set(['zeta.notes'])).cat.map((e) => e.id), ['zeta.notes', 'zeta.planner']);
+});
+
+test('a row names no publisher, only the viewer and their workspace', () => {
+	const chat = { id: 'acme.chat', moduleId: 'acme_chat', name: 'Chat', publisher: 'acme', publisherName: 'Acme Tools' } as PartsEntry;
+	assert.equal(makerWords(chat), '');
+	assert.equal(makerWords({ ...chat, rung: 'personal' }), 'You');
+	assert.equal(makerWords({ ...chat, rung: 'org' }), 'Your workspace');
 });

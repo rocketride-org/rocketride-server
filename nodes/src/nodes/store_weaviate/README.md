@@ -11,7 +11,7 @@ RocketRide pipeline or agent to use the same collection.
 
 ## What it does
 
-The node accepts embedded documents on its `documents` lane and can retrieve matching documents for incoming questions. It also exposes the store to an agent as tools. A collection is created when documents are first added, and incoming chunks without embeddings are rejected. Pick it over the sibling vector stores when Weaviate is the database the workload already operates, including when the node should use Weaviate's local REST and gRPC connection or its cloud connection.
+The node accepts embedded documents on its `documents` lane and can retrieve matching documents for incoming questions. It also exposes the store to an agent as tools. A collection is created when documents are first added, and incoming chunks without embeddings are rejected. Pick it over the sibling vector stores when Weaviate is the database the workload already operates, whether it is your own server (REST and gRPC) or Weaviate Cloud: the connection says which.
 
 The driver creates the collection without a vectorizer and gives it an HNSW vector index. It stores document content and metadata as collection properties, allowing semantic or keyword retrieval with the same metadata filters.
 
@@ -43,37 +43,35 @@ The configured tool-server name defaults to `weaviate`.
 
 `search` accepts an optional `filter` object honoring only `objectId`, `nodeId` and `parent`; any other key is rejected. `upsert` accepts an optional `metadata` object storing `nodeId`, `parent` and `chunkId`; `nodeId` defaults to `"vectordb_tool"`, `parent` to `"/"`, and `chunkId` to the document's position among the chunks sent for its object ID in the call (0 for the first), and an explicit `chunkId` may not repeat within the call.
 
-## Profiles
-
-Default: **Your own Weaviate server** (`local`).
-
-The node's **Type of Weaviate host** says how the client connects; where Weaviate answers, and the key, are the node's Weaviate connection's (see Authentication).
-
-| Profile | How the node connects | What it reads from the connection |
-| --- | --- | --- |
-| Your own Weaviate server **(default)** | REST on the URL's host and port, gRPC on the connection's gRPC port | `url` (a URL with no port is reached on `8080`), `grpcPort` (default `50051`), `apikey` when it holds one |
-| Weaviate cloud server | Weaviate Cloud's own connection to the cluster | `url` (the cluster URL), `apikey` (required) |
-
 ## Configuration
 
-Choose the host type, then the collection and, if needed, the retrieval score. The node holds no host, port or key: they are the fields of its Weaviate connection. The host type changes the connection method, so decide which service you are connecting to before adjusting search settings.
+Choose the collection and, if needed, the retrieval score. The node holds nothing about the server: where Weaviate answers, whether it is your own server or Weaviate Cloud, the gRPC port and the key are the fields of its Weaviate connection (see Authentication), so one pipeline serves callers whose Weaviate is hosted either way.
 
 ### Host type, connection, and first use
 
+The connection's **Type of Weaviate host** (its credential mode) says how the client connects:
+
+| Type of Weaviate host | How the node connects | What it reads from the connection |
+| --- | --- | --- |
+| Your own Weaviate server (`own`, the form's default) | REST on the URL's host and port, gRPC on the connection's gRPC port | `url` (a URL with no port is reached on `8080`), `grpcPort` (default `50051`), `apikey` when it holds one |
+| Weaviate Cloud server (`cloud`) | Weaviate Cloud's own connection to the cluster | `url` (the cluster URL), `apikey` (required) |
+
 The runtime takes the connection's URL, trims whitespace, strips a leading
-`http://` or `https://`, and removes trailing slashes. Cloud mode opens Weaviate
-Cloud's connection to what is left with the connection's API key; a connection
-with no key is refused before any client opens: "Weaviate: Weaviate Cloud needs
-an API key: check the connection chosen for this node in Agent Connections".
-Local mode reads the host and the REST port from the URL (`8080` when it names
-none) and the gRPC port from the connection (`50051` when it names none), and
-sends the connection's API key when it holds one: an own server that takes a key
-works (before the connection, this host type had no key field, so it did not),
-and one that takes none is reached with no key. A URL that starts with
-`https://` is reached over TLS for both REST and gRPC; `http://` or no scheme
-is plain HTTP and an insecure gRPC channel, key included, as a local server
-usually answers. Use the local host type
-for a service that exposes both endpoints. Saving the node never contacts
+`http://` or `https://`, and removes trailing slashes. A Weaviate Cloud
+connection opens Weaviate Cloud's connection to what is left with the
+connection's API key; one with no key is refused before any client opens:
+"Weaviate: Weaviate Cloud needs an API key: check the connection chosen for
+this node in Agent Connections". A connection to your own server reads the host
+and the REST port from the URL (`8080` when it names none) and the gRPC port
+from the connection (`50051` when it names none), and sends the connection's
+API key when it holds one: an own server that takes a key works, and one that
+takes none is reached with no key. A URL that starts with `https://` is reached
+over TLS for both REST and gRPC; `http://` or no scheme is plain HTTP and an
+insecure gRPC channel, key included, as a local server usually answers. Use
+your own server's type for a service that exposes both endpoints. A connection
+that states neither type is refused before any client opens: "Weaviate: the
+connection states no type of Weaviate host (your own server or Weaviate Cloud):
+check the connection chosen for this node in Agent Connections". Saving the node never contacts
 Weaviate: the client is opened once when the pipeline starts, shared by every
 collection the pipeline's calls use and closed when the pipeline ends; it takes
 no proxy or trust roots from the server's environment. A failure to open it is
@@ -83,7 +81,7 @@ the gRPC port of the connection chosen for this node in Agent Connections" when
 an own server's gRPC check fails, and `timed out` or `TLS refused` in place of
 `unreachable`), or "Weaviate: Weaviate refused the key: check the API key of the
 connection chosen for this node in Agent Connections". Either can also mean the
-node's Type of Weaviate host does not match the service. A 403, which Weaviate
+connection's Type of Weaviate host does not match the service. A 403, which Weaviate
 sends for a key it knows whose roles do not permit the call, is not a refused
 key: it reads "Weaviate: Weaviate answered with an error (HTTP 403): " followed
 by Weaviate's own explanation, with any address or key in it removed (any other
@@ -107,9 +105,9 @@ The client uses separate initialization, query, and insert timeouts of 30, 60,
 and 120 seconds. They are fixed by this node's implementation, so a slow
 connection cannot be tuned from this panel. If only large writes time out while
 queries work, reduce the ingest workload or investigate the service path; if
-all operations time out, start with the node's Type of Weaviate host and its
-connection's URL, gRPC port, and API key instead of treating it as a
-retrieval-score problem.
+all operations time out, start with the connection's Type of Weaviate host,
+URL, gRPC port, and API key instead of treating it as a retrieval-score
+problem.
 
 ### Tool Server Name
 
@@ -122,13 +120,17 @@ The node's configuration names no server and no key. It declares that it needs a
 | Field | What it is |
 | --- | --- |
 | `url` | Where the Weaviate answers: the cluster URL for Weaviate Cloud (`https://<your-instance>.weaviate.cloud`), or your own server's address with its HTTP port (`http://localhost:8080`; a URL with no port is reached on `8080`) |
-| `grpcPort` | Your own server's gRPC port (default `50051`); not used for Weaviate Cloud |
-| `apikey` | The API key (secret). Weaviate Cloud needs one; leave it empty for your own server that takes none: the node then sends none |
+| `credentialMode` | The type of Weaviate host: `own` (your own server) or `cloud` (Weaviate Cloud) |
+| `own.grpcPort` | Your own server's gRPC port (default `50051`) |
+| `own.apikey` | Your own server's API key (secret), if it takes one; leave it empty for a server that takes none: the node then sends none |
+| `cloud.apikey` | The Weaviate Cloud cluster's API key (secret, required) |
 | `scopes` | The collections the connection may reach. A new connection allows every collection; an empty list allows none. |
+
+A connection holds its type's own fields only (stored under `own.` or `cloud.`); the node reads them as `grpcPort` and `apikey`.
 
 Connections are added under **Settings › Agent Connections**. An own server that takes no key also needs a connection, since it is where the address lives, as with the Qdrant and Chroma nodes. A connection belongs to one level: a person, a team or the workspace. The node names its connection in its config (`"connection": "<name>"`), and a run finds that name as the person's own connection, else their home team's, else the workspace's. A run whose name finds no connection of this type, or whose connection allows no collection at all, does not start: the refusal names the node and what is missing. A call naming a collection the connection does not allow is refused before anything is sent to Weaviate. The node sends the collection a call names with the connection's key, so the key's own roles decide what it may do there.
 
-A pipeline saved before the node used a connection, which still stores the host, the ports or the key in the node's settings (`cloud.host`, `cloud.apikey`, `local.host`, `local.port`, `local.grpc_port`), is refused at validate and at start with `unknown config key "<key>"`: nothing converts it. Remove those settings from the node and choose a Weaviate connection for it.
+A pipeline saved before the node used a connection, which still stores the host, the ports or the key in the node's settings (`cloud.host`, `cloud.apikey`, `local.host`, `local.port`, `local.grpc_port`), is refused at validate and at start with `unknown config key "<key>"`: nothing converts it. So is one that still stores the node's former host type (`profile`, with its `local` or `cloud` block): the type is now the connection's. Remove those settings from the node and choose a Weaviate connection of the right type for it.
 
 The API key is the connection's, kept encrypted in the server's keyring.
 
@@ -169,7 +171,6 @@ transaction across the prior objects and the new batch.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `profile` | `string (selector)` | **Type of Weaviate host**<br/>Connect to...<br/>One of: `local`, `cloud` | `"local"` |
 | `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
 | `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
 | `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names weaviate.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"weaviate"` |

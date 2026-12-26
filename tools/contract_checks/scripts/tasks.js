@@ -16,9 +16,9 @@
  *                                        nightly cron lane to catch fresh
  *                                        upstream releases.
  *   check-externals:test                 Run unit tests for the framework
- *                                        itself (extractor, runner, own folder). No
- *                                        engine trees are built; only the
- *                                        engine binary is needed.
+ *                                        itself (extractor, runner, own folder,
+ *                                        matplotlib guard). No engine trees are
+ *                                        built; only the engine binary is needed.
  *
  * Internal commands (used as compound-step targets; visible in
  * `--list-actions` but not in `--help` since they have no description):
@@ -138,7 +138,7 @@ function makeRunTestsAction(options = {}) {
 			// would require the four trees to be built). A pattern may name
 			// tests of one file only: a file that holds none is let through,
 			// and the last fails only when no file ran a test (runPartition)
-			const files = ['test_extractor.py', 'test_runner.py', 'test_own_folder.py'];
+			const files = ['test_extractor.py', 'test_runner.py', 'test_own_folder.py', 'test_matplotlib_guard.py'];
 			for (const fname of files) {
 				await runPartition({
 					ctx,

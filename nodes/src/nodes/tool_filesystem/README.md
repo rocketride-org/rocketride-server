@@ -143,7 +143,15 @@ was. `skip` compares against an existing **file** — a directory sharing the na
 not by itself cause a skip.
 
 **What it emits**: on the `json` lane, one `{path, url?}` object per persisted file —
-`path` is the store-relative path; `url` is a time-limited signed download URL, only
+`path` is where the caller's own `fs_*` calls (the SDK's, MCP's `fs_read`) find the
+file as given: the `.node-storage` folder, then the path the sink wrote, e.g.
+`.node-storage/output/report.md` (`@Alpha/.node-storage/out/report.md` for a target
+directory that begins with a scope word). Name a team as `@<team name>/` or
+`=team/<team id>/`: `@team/` writes to the caller's default team, but callers' paths
+no longer take `@team`, so `fs_*` refuses the path reported for it. A run with no caller writes in its rung's
+files, so there the path is relative to that team's or org's files. To hand the file
+to the File Store Source or the File System tool, which work inside `.node-storage`,
+drop the `.node-storage/` segment. `url` is a time-limited signed download URL, only
 present when **Emit download URL** (`emitUrl`) is on. Plain JSON, no Doc/chunkId
 metadata. The signed URL is minted server-side via the store's `get_url` (no agent
 `task.store` permission needed); **URL expiry (seconds)** (`urlExpiresIn`, default

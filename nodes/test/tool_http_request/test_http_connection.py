@@ -32,7 +32,7 @@ SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_http_re
 #: The connection the server hands the node in these tests: a bearer token for one API, under /v2
 CONNECTION = {
     'apiUrl': 'https://api.example.com/v2',
-    'apiAuth': 'bearer',
+    'credentialMode': 'bearer',
     'apiToken': 'conn-token-1234',
 }
 
@@ -95,8 +95,27 @@ def test_the_service_offers_no_authentication_or_an_http_connection_and_no_crede
     assert block['when'] == {'authType': ['connection']}
     definitions = services['propertyDefinitions']
     assert all(name in definitions for name in block['properties'])
-    assert definitions['http_request.apiToken']['secret'] is True
-    assert definitions['http_request.apiPassword']['secret'] is True
+    # The URL, the secret headers and the CA every credential mode shares; the mode holds the credential itself
+    assert block['properties'] == [
+        'http_request.apiUrl',
+        'http_request.credentialMode',
+        'http_request.apiHeaders',
+        'http_request.caCertificate',
+    ]
+    selector = definitions['http_request.credentialMode']
+    assert selector['name'] == 'credentialMode' and selector['default'] == 'bearer'
+    assert {mode: branch['properties'] for mode, branch in selector['enum'].items()} == {
+        'bearer': ['http_request.bearer.apiToken'],
+        'basic': ['http_request.apiUsername', 'http_request.apiPassword'],
+        'apiKey': ['http_request.apiHeaderName', 'http_request.apiKey.apiToken'],
+    }
+    mode_fields = [name for branch in selector['enum'].values() for name in branch['properties']]
+    assert all(name in definitions for name in mode_fields)
+    # The old flat selector and its shared token field are gone
+    assert 'http_request.apiAuth' not in definitions and 'http_request.apiToken' not in definitions
+    for name in ('bearer.apiToken', 'apiKey.apiToken', 'apiPassword'):
+        assert definitions[f'http_request.{name}']['secret'] is True, name
+    assert definitions['http_request.apiPassword']['trim'] is False
     assert definitions['http_request.apiUrl']['required'] is True
     # The connection's own CA: plain, optional, the last of its fields
     assert block['properties'][-1] == 'http_request.caCertificate'
@@ -116,9 +135,8 @@ def test_the_service_offers_no_authentication_or_an_http_connection_and_no_crede
     # The plain default headers hold no secret: the description says so, points to the connection, shows no key
     said = definitions['http_request.defaultHeaders']['description']
     assert 'not secret' in said and 'HTTP API connection' in said and 'X-API-Key' in said
-    own_secrets = [
-        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
-    ]
+    connection_fields = {*block['properties'], *mode_fields}
+    own_secrets = [name for name, field in definitions.items() if field.get('secret') and name not in connection_fields]
     assert own_secrets == []
 
 
@@ -224,12 +242,17 @@ def test_a_call_on_the_connection_reaches_its_server_with_its_bearer_token(node_
 def test_a_basic_connection_and_an_api_key_connection_are_sent_as_their_types(node_modules, monkeypatch):
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    basic = {'apiUrl': 'https://api.example.com', 'apiAuth': 'basic', 'apiUsername': 'svc', 'apiPassword': 'pw'}
+    basic = {'apiUrl': 'https://api.example.com', 'credentialMode': 'basic', 'apiUsername': 'svc', 'apiPassword': 'pw'}
     control, _asked = _connected(monkeypatch, iglobal, basic)
     _call(iinstance, control, 'https://api.example.com/anything')
     assert sent['auth'] is not None and (sent['auth'].username, sent['auth'].password) == ('svc', 'pw')
     sent.clear()
-    keyed = {'apiUrl': 'https://api.example.com', 'apiAuth': 'api_key', 'apiHeaderName': 'X-API-Key', 'apiToken': 'k1'}
+    keyed = {
+        'apiUrl': 'https://api.example.com',
+        'credentialMode': 'apiKey',
+        'apiHeaderName': 'X-API-Key',
+        'apiToken': 'k1',
+    }
     control, _asked = _connected(monkeypatch, iglobal, keyed)
     _call(iinstance, control, 'https://api.example.com/anything')
     assert sent['headers']['X-API-Key'] == 'k1'
@@ -240,7 +263,12 @@ def test_a_basic_connections_password_is_sent_with_its_spaces(node_modules, monk
     # part of it could not sign in, though the connection keeps it as typed ("trim": false)
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    basic = {'apiUrl': 'https://api.example.com', 'apiAuth': 'basic', 'apiUsername': 'svc', 'apiPassword': ' p w '}
+    basic = {
+        'apiUrl': 'https://api.example.com',
+        'credentialMode': 'basic',
+        'apiUsername': 'svc',
+        'apiPassword': ' p w ',
+    }
     control, _asked = _connected(monkeypatch, iglobal, basic)
     _call(iinstance, control, 'https://api.example.com/anything')
     assert (sent['auth'].username, sent['auth'].password) == ('svc', ' p w ')
@@ -443,15 +471,22 @@ def test_no_connection_is_refused_naming_what_to_do(node_modules, monkeypatch):
         ({**CONNECTION, 'apiUrl': 'ftp://api.example.com'}, 'http or https'),
         ({**CONNECTION, 'apiUrl': ''}, 'not a URL'),
         ({**CONNECTION, 'apiToken': ''}, 'token is empty'),
-        ({**CONNECTION, 'apiAuth': 'digest'}, 'credential type must be one of'),
-        ({**CONNECTION, 'apiAuth': 'basic'}, 'user name is empty'),
-        ({**CONNECTION, 'apiAuth': 'api_key'}, 'names no header'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'Host'}, 'cannot be Host'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'Connection'}, 'cannot be Connection'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'transfer-encoding'}, 'cannot be transfer-encoding'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'Upgrade'}, 'cannot be Upgrade'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'Proxy-Authorization'}, 'cannot be Proxy'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'X Bad'}, 'not a valid HTTP header name'),
+        ({**CONNECTION, 'credentialMode': 'digest'}, 'credential type must be one of'),
+        # The mode is stored on the connection, never taken from a default; the old selector's value is no mode
+        ({k: v for k, v in CONNECTION.items() if k != 'credentialMode'}, 'credential type must be one of'),
+        ({**CONNECTION, 'credentialMode': 'api_key', 'apiHeaderName': 'X-API-Key'}, 'credential type must be one of'),
+        ({**CONNECTION, 'credentialMode': None, 'apiAuth': 'bearer'}, 'credential type must be one of'),
+        ({**CONNECTION, 'credentialMode': 'basic'}, 'user name is empty'),
+        ({**CONNECTION, 'credentialMode': 'apiKey'}, 'names no header'),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'Host'}, 'cannot be Host'),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'Connection'}, 'cannot be Connection'),
+        (
+            {**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'transfer-encoding'},
+            'cannot be transfer-encoding',
+        ),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'Upgrade'}, 'cannot be Upgrade'),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'Proxy-Authorization'}, 'cannot be Proxy'),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'X Bad'}, 'not a valid HTTP header name'),
     ],
 )
 def test_a_connection_that_cannot_be_used_fails_the_start_without_quoting_its_secret(

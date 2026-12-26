@@ -14,6 +14,7 @@ import type { IConnectionType } from 'shell';
 import { modelAmong, type ModelChoice, type OfferConnection, type ProviderOffer } from 'shared/modules/agent/model';
 import type { ModelSetup } from 'shared/modules/agent/modelEngine';
 import { keyFieldsOf, readinessOf } from './readiness';
+import { shortModels } from './shortModels';
 
 const offer = (id: string, connection: OfferConnection | null = null): ProviderOffer => ({
 	id,
@@ -64,4 +65,37 @@ test('a key alone connects a provider that lists its models and whose type is no
 	const typed: ProviderOffer = { ...offer('openai_api'), models: { kind: 'typed' } };
 	const fields = keyFieldsOf([ANTHROPIC, OPENAI, typed], [keyOnly('anthropic', 'anthropic'), keyOnly('openai', null), keyOnly('openai_api', 'openai_api')]);
 	assert.deepEqual([...fields], [['anthropic', 'apikey']], 'no standard name: no name to add it under; a typed-name provider has no default model to start on');
+});
+
+test("the short model list is each ready provider's default, plus the model asked when it is another one", () => {
+	const names = (ready: ProviderOffer[], asked?: ModelChoice) => shortModels({ ready }, asked).map((row) => `${row.choice.model}${row.current ? '*' : ''}`);
+	const openai = offer('openai', serving('openai'));
+	const typed: ProviderOffer = { ...offer('compatible', serving('compatible')), models: { kind: 'typed' } };
+	assert.deepEqual(names([ANTHROPIC, openai], { provider: 'openai', model: 'm-openai' }), ['m-anthropic', 'm-openai*']);
+	assert.deepEqual(names([ANTHROPIC, openai], { provider: 'openai', model: 'other' }), ['m-anthropic', 'other*', 'm-openai']);
+	assert.deepEqual(names([ANTHROPIC, typed]), ['m-anthropic']);
+	assert.deepEqual(names([ANTHROPIC, typed], { provider: 'compatible', model: 'mine' }), ['m-anthropic', 'mine*']);
+});
+
+test("a key alone connects a provider whose type has credential modes when its node takes one mode that is a key, under that mode's path", () => {
+	const google = {
+		type: 'google',
+		label: 'Google',
+		standardName: 'Google',
+		fields: [
+			{
+				name: 'credentialMode',
+				path: 'credentialMode',
+				type: 'string',
+				default: 'user',
+				enum: {
+					user: { title: 'Google account', properties: [{ name: 'grant', path: 'user.grant', type: 'oauth2', secret: true, required: true }] },
+					apiKey: { title: 'API key', properties: [{ name: 'apikey', path: 'apiKey.apikey', type: 'string', secret: true, required: true }] },
+				},
+			},
+		],
+	} as unknown as IConnectionType;
+	const gemini: ProviderOffer = { ...offer('gemini'), credentialType: 'google', credentialModes: ['apiKey'] };
+	const workspace: ProviderOffer = { ...offer('workspace'), credentialType: 'google' };
+	assert.deepEqual([...keyFieldsOf([gemini, workspace], [google])], [['gemini', 'apiKey.apikey']], 'a node that takes every mode needs the connection screen');
 });

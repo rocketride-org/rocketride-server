@@ -24,14 +24,16 @@
 """
 MCP tool client node - global (shared) state.
 
-- Reads the selected transport and its connection settings from the resolved
-  config (the active transport branch is flattened in: commandLine for stdio,
-  endpoint/headers for streamable-http, sse_endpoint/headers for the legacy
-  SSE transport); a bearer token, a secret header or a secret environment
-  variable is only ever a connection's, and a plain header named as a
-  credential is refused
+- Reads how to reach the server from the node's connection, which it always
+  takes: the MCP Client's MCP server connection, whose credential mode is the
+  transport (the URL, bearer token, headers and CA of streamableHttp or sse;
+  the command line and environment variables of stdio), or the Butterbase
+  preset's Butterbase connection (its key, and the /mcp endpoint of its
+  server). The node's own config holds only the tools' namespace, the allowed
+  tools and the session keep time
 - Builds one pooled HTTP client for the two HTTP transports (none for stdio),
-  closed in endGlobal, which every MCP client it builds borrows
+  closed in endGlobal, which every MCP client it builds borrows; every request
+  it sends is held to the connection's origin
 - Builds MCP clients of that transport; it keeps none. The session is the
   caller's working area: the instance starts it (or rejoins a remote one by
   the id kept in the caller's node state) and holds it for one request
@@ -41,10 +43,9 @@ MCP tool client node - global (shared) state.
   (rate-limited, through the asking request's session), so tools added or
   renamed on a running server become callable without restarting the engine
   (issue #1402)
-- Passes the plain environment variables, and on a connection its secret ones,
-  to a stdio server, and exposes only the allowed tools when a call sets an
-  allow list (a per-call parameter the instance reads and passes in; the cached
-  catalog itself stays whole)
+- Passes the connection's environment variables to a stdio server, and exposes
+  only the allowed tools when a call sets an allow list (a per-call parameter
+  the instance reads and passes in; the cached catalog itself stays whole)
 """
 
 from __future__ import annotations
@@ -55,11 +56,14 @@ import re
 import shlex
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 
 import httpx
+
+# httpx's own URL, by a name of its own: what an endpoint's path is on the wire (``_endpoint_origin``)
+from httpx import URL as _WireUrl, InvalidURL
 
 from rocketlib import IGlobalBase, warning
 
@@ -101,48 +105,25 @@ class ToolUnavailableError(Exception):
     """
 
 
-#: The usual names a credential travels under, by their lower-case form: a plain header of one of these names is
-#: refused, as a key or token belongs in the connection. The list catches the common carriers, not every one
-_CREDENTIAL_HEADERS = {
-    'authorization': 'Authorization',
-    'proxy-authorization': 'Proxy-Authorization',
-    'cookie': 'Cookie',
-    'x-api-key': 'X-API-Key',
-    'api-key': 'Api-Key',
-    'x-auth-token': 'X-Auth-Token',
-}
-
 #: An HTTP header name (RFC 9110 token)
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 
 #: An environment variable name as a shell writes one
 _ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 
-#: A plain environment variable named as a secret: its last word is one of the usual words for a key or password.
-#: The list catches the common names, not every one
-_SECRET_ENV_WORD = re.compile(r'(?:^|[_-])(?:API_?KEY|KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|PAT|CREDENTIALS?)$', re.I)
+#: The MCP server connection's credential modes (its ``credentialMode``): the transport the node reaches the server by
+STREAMABLE_HTTP = 'streamableHttp'
+SSE = 'sse'
+STDIO = 'stdio'
+_TRANSPORTS = (STREAMABLE_HTTP, SSE, STDIO)
 
-#: What a person does with a login or secret found in the node's plain settings
-_USE_A_CONNECTION = (
-    'remove it, and sign in with An MCP server connection, which keeps a token, secret headers and secret '
-    'environment variables secret'
+#: What a person does with a login found in the connection's URL
+_TOKEN_IN_ITS_FIELD = "remove it, and put the token in the connection's bearer token or headers"
+
+#: What a person does with a login found in an argument of the connection's command line
+_SECRET_IN_THE_ENVIRONMENT = (
+    "remove it, and give the server the secret in the connection's environment variables, which are kept secret"
 )
-
-
-def _refuse_credential_headers(cfg) -> None:
-    """
-    Refuse plain headers named as a credential: a key or token in the node's settings would sit in the pipeline.
-
-    Raises:
-        Exception: A plain header has one of the usual credential names; the message names the header, not its value.
-    """
-    for name in cfg.get('headers') or {}:
-        shown = _CREDENTIAL_HEADERS.get(str(name).strip().lower())
-        if shown is not None:
-            raise Exception(
-                f'mcp_client headers must not name {shown}: a key or token belongs in an MCP server connection '
-                '(Sign in with), as its bearer token or a secret header'
-            )
 
 
 def _secret_lines(text: Any, separator: str, valid: re.Pattern, what: str) -> Dict[str, str]:
@@ -175,38 +156,22 @@ def _secret_lines(text: Any, separator: str, valid: re.Pattern, what: str) -> Di
     return read
 
 
-def _merged(plain: Optional[Dict[str, str]], secret: Dict[str, str]) -> Dict[str, str]:
-    """The plain values with the connection's secret ones over them; a name in both, in any case, is the secret's."""
-    merged = dict(plain or {})
-    for name, value in secret.items():
-        set_header(merged, name, value)
-    return merged
-
-
-def _headers(cfg, bearer: str, secret: Optional[Dict[str, str]] = None) -> Optional[Dict[str, str]]:
+def _headers(connection_headers: Optional[Dict[str, str]], bearer: str) -> Optional[Dict[str, str]]:
     """
-    The HTTP headers of the active transport branch, with the connection's secret headers and bearer token over them.
+    The HTTP headers every request sends: the connection's headers, with its bearer token over them.
 
     Args:
-        cfg: The resolved config (the active transport branch flattened in).
+        connection_headers: The connection's headers (``_secret_lines`` already stripped each value of the spaces
+            and tabs around it, which HTTP itself ignores and h11 refuses quoting the value), None for none.
         bearer: The connection's bearer token, '' for none.
-        secret: The connection's secret headers, None for none.
 
     Returns:
         The headers, or None when there are none.
 
     Raises:
-        Exception: The plain headers are not a dictionary, or a header holds a control character; never quotes a
-            value.
+        Exception: A header holds a control character; never quotes a value.
     """
-    raw = cfg.get('headers') or None
-    if raw is not None and not (hasattr(raw, 'get') and hasattr(raw, 'items')):
-        raise Exception('mcp_client headers must be a dictionary of strings')
-    # A value's leading or trailing space or tab is stripped, as HTTP itself ignores it: h11 (0.16.0,
-    # _headers.py:166) refuses such a value with the whole value in its message, which may be a key
-    headers = {str(k): str(v).strip(' \t') for k, v in raw.items()} if raw else None
-    if secret:
-        headers = _merged(headers, secret)
+    headers = dict(connection_headers) if connection_headers else None
     if bearer:
         headers = dict(headers or {})
         set_header(headers, 'Authorization', f'Bearer {bearer}')
@@ -240,23 +205,74 @@ BUTTERBASE_PROVIDER = 'rocketride.tool_butterbase'
 #: The Butterbase production server, the origin of a Butterbase connection with no custom endpoint
 BUTTERBASE_SERVER = 'https://api.butterbase.ai'
 
+#: The path of the Butterbase MCP endpoint under its connection's server
+BUTTERBASE_MCP_PATH = '/mcp'
+
 
 class Connection(NamedTuple):
-    """The connection mode's token and secret headers, the origin they may be sent to and its own CA."""
+    """An HTTP connection's endpoint, token and headers, the origin they may be sent to and its own CA."""
 
     bearer: str
     origin: Any  # ai.common.utils.ConnectionOrigin
     #: The connection's own CA (PEM), '' for none: with one, the client trusts it and the operator's only
     ca: str = ''
-    #: The connection's secret headers, sent beside the token on the same origin; None for none
+    #: The connection's headers, sent beside the token on the same origin; None for none
     headers: Optional[Dict[str, str]] = None
+    #: The MCP endpoint the node calls (the Streamable HTTP endpoint, or the legacy transport's SSE URL)
+    endpoint: str = ''
+
+
+def _endpoint_origin(url: str) -> Any:  # noqa: ANN401 - ai.common.utils.ConnectionOrigin, imported late
+    """
+    The origin an MCP server connection's token may go to: its URL's server, under the path the URL sits in.
+
+    The URL is the endpoint itself (``https://mcp.example.com/v1/mcp``), so the origin is its parent path
+    (``https://mcp.example.com/v1``): a legacy server's message URL beside its SSE URL (``/messages`` beside
+    ``/sse``) is on it, and the endpoint always is. The URL's query, if any, is no part of the origin.
+
+    The URL is checked as written (a space, a backslash or a control character anywhere is refused), but the
+    origin returned is the parent path's wire form: httpx sends a path's non-ASCII characters percent-encoded
+    (``/équipe`` as ``/%C3%A9quipe``), and the request hook compares what it sends, segment by segment, so a
+    prefix kept raw would refuse the connection's own endpoint.
+
+    Raises:
+        ConnectionOriginError: The URL names no http or https origin, or a path that could climb out of itself.
+    """
+    from ai.common.utils import ConnectionOrigin, ConnectionOriginError
+
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise ConnectionOriginError("The connection's URL is not a valid URL") from None
+    parent = urlunsplit((parts.scheme, parts.netloc, parts.path.rpartition('/')[0], '', ''))
+    # The URL itself, read raw against its raw parent: a space, a backslash or a control character anywhere is
+    # refused here, before httpx would encode it away
+    ConnectionOrigin.of(parent).require(url, "The connection's URL")
+    # The same parent as httpx puts it on the wire, which is what the request hook reads
+    try:
+        wire = str(_WireUrl(parent))
+    except InvalidURL:
+        raise ConnectionOriginError("The connection's URL is not a valid URL") from None
+    return ConnectionOrigin.of(wire)
 
 
 def _refuse_off_origin(origin: Any) -> Callable[[httpx.Request], None]:
-    """A request hook that refuses, before it is sent, any request off the connection's origin (redirects included)."""
+    """
+    A request hook that refuses, before it is sent, any request off the connection's origin (redirects included).
+
+    The refusal names no URL: the origin's own text is the endpoint's path, which can hold the key (a hosted server's
+    ``/s/<key>/mcp``), and this error reaches the caller of a tool call, a tool list or a session reopened inside one
+    unsanitized, where an agent hands its text to the model.
+    """
+    from ai.common.utils import ConnectionOriginError
 
     def refuse(request: httpx.Request) -> None:
-        origin.require(str(request.url), 'An MCP request URL')
+        try:
+            origin.require(str(request.url), 'An MCP request URL')
+        except ConnectionOriginError:
+            raise ConnectionOriginError(
+                "An MCP request URL is off the connection's server or path; the key is not sent"
+            ) from None
 
     return refuse
 
@@ -279,13 +295,14 @@ def _open_http(
     is refused), so a request to any other origin is a redirect's: it leaves
     without the configured headers, the bearer token and the session id.
 
-    In the connection mode (``connection_origin`` given) every request is
-    held to the connection's origin before it is sent: a redirect, or a legacy
-    message URL, off its server or outside its path is refused, not sent bare.
-    Its trust is the connection's (``connection_httpx_kwargs``): the system's
-    store and the operator's CA, or, when the connection gives its own CA
-    (``connection_ca``), that CA and the operator's only, a public certificate
-    refused in words.
+    The node always passes its connection's origin (``connection_origin``):
+    every request is then held to it before it is sent, so a redirect, or a
+    legacy message URL, off its server or outside its path is refused, not
+    sent bare. Its trust is the connection's (``connection_httpx_kwargs``):
+    the system's store and the operator's CA, or, when the connection gives
+    its own CA (``connection_ca``), that CA and the operator's only, a public
+    certificate refused in words. A client built with no origin keeps only
+    the rule above.
     """
     # deferred: an engine-path import (a test may stand in for ai while the node loads)
     from ai.common.utils.outbound import connection_httpx_kwargs
@@ -304,9 +321,9 @@ def _open_http(
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=20)
     return httpx.Client(
         # The system's store with the operator's outbound CA and proxy when the install names them; on a connection
-        # that gives its own CA, that CA and the operator's only. With no CA (every mode but such a connection) this
-        # is exactly httpx_kwargs(system_store=True), as before. Such a connection's keywords carry a transport, and
-        # a client given one ignores its own limits, so the same limits go to that transport's pool too
+        # that gives its own CA, that CA and the operator's only. With no CA this is exactly
+        # httpx_kwargs(system_store=True). Such a connection's keywords carry a transport, and a client given one
+        # ignores its own limits, so the same limits go to that transport's pool too
         **connection_httpx_kwargs(
             connection_ca if connection_origin is not None else '', base='system', pinned=True, limits=limits
         ),
@@ -321,30 +338,75 @@ def _open_http(
     )
 
 
-def _env(cfg) -> Optional[Dict[str, str]]:
+def _transport(fields: Any) -> str:  # noqa: ANN401 - the connection's fields, a mapping
     """
-    The plain environment variables of the stdio branch, as strings; None when none are set.
-
-    A variable named as a secret (its last word KEY, TOKEN, SECRET, PASSWORD and the like) or holding a URL with a
-    login is refused: it belongs in the connection's secret environment variables. Other names and values are not
-    looked at.
+    The transport an MCP server connection states: its credential mode, stored on the connection.
 
     Raises:
-        Exception: The variables are not a dictionary, or one carries a secret; the message names it, never a value.
+        Exception: The connection states no transport the node knows; nothing is inferred from its other fields.
     """
-    raw = cfg.get('env') or None
-    if raw is not None and not (hasattr(raw, 'get') and hasattr(raw, 'items')):
-        raise Exception('mcp_client env must be a dictionary of strings')
-    env = {str(k): str(v) for k, v in raw.items()} if raw else None
-    for name, value in (env or {}).items():
-        if _SECRET_ENV_WORD.search(name):
-            raise Exception(
-                f'mcp_client: the environment variable {name} is named as a secret: {_USE_A_CONNECTION}, and put it '
-                "in the connection's secret environment variables"
+    mode = str(fields.get('credentialMode') or '').strip()
+    if mode not in _TRANSPORTS:
+        raise Exception(
+            'mcp_client: the mcp connection states no transport the node knows (Streamable HTTP, legacy HTTP+SSE or '
+            'STDIO); edit the connection and choose one'
+        )
+    return mode
+
+
+def _http_connection(fields: Any) -> Connection:  # noqa: ANN401 - the connection's fields, a mapping
+    """
+    An HTTP transport's endpoint, token, headers, CA and origin, from the MCP server connection's fields.
+
+    The URL is the endpoint itself (the Streamable HTTP endpoint, or the legacy transport's SSE URL); the token and
+    the headers go only to its origin (``_endpoint_origin``). A server that asks for no secret has an empty token and
+    no headers.
+
+    Raises:
+        Exception: The URL carries a login or names no usable origin, a header line is malformed, or the connection
+            holds both a token and an Authorization header. Never quotes a secret or the URL.
+    """
+    from ai.common.utils import ConnectionOriginError
+
+    url = str(fields.get('url') or '').strip()
+    # A login in the URL would reach the server as a Basic header in place of the connection's token (httpx makes
+    # one of it), and the URL is shown and logged as it is: refused, naming neither part
+    refuse_url_login(url, "mcp_client: the mcp connection's URL", _TOKEN_IN_ITS_FIELD)
+    try:
+        origin = _endpoint_origin(url)
+    except ConnectionOriginError as e:
+        raise Exception(f'mcp_client: the mcp connection cannot be used: {e}') from None
+    token = str(fields.get('bearer') or '').strip()
+    headers = _secret_lines(fields.get('headers'), ':', _HEADER_NAME, 'headers') or None
+    if token and any(name.lower() == 'authorization' for name in headers or {}):
+        raise Exception(
+            'mcp_client: the mcp connection holds both a bearer token and an Authorization header; keep one'
+        )
+    return Connection(token, origin, str(fields.get('caCertificate') or ''), headers, url)
+
+
+def _stdio_args(fields: Any) -> Dict[str, Any]:  # noqa: ANN401 - the connection's fields, a mapping
+    """
+    What a STDIO client is built from: the MCP server connection's command line and environment variables.
+
+    Returns:
+        The command, its arguments, and the environment variables (None when the connection sets none).
+
+    Raises:
+        Exception: The command line is empty, an argument is a URL with a login, or an environment line is
+            malformed. Never quotes a value.
+    """
+    parts = shlex.split(str(fields.get('commandLine') or ''))
+    if not parts:
+        raise Exception("mcp_client: the mcp connection's command line is empty")
+    # A login written into an argument's URL would be shown with the connection's plain fields
+    for part in parts:
+        if '://' in part:
+            refuse_url_login(
+                part, "mcp_client: an argument of the mcp connection's command line", _SECRET_IN_THE_ENVIRONMENT
             )
-        if '://' in value:
-            refuse_url_login(value, f'mcp_client: the environment variable {name}', _USE_A_CONNECTION)
-    return env
+    env = _secret_lines(fields.get('env'), '=', _ENV_NAME, 'environment variables') or None
+    return {'command': parts[0], 'args': parts[1:], 'env': env}
 
 
 class IGlobal(IGlobalBase):
@@ -352,69 +414,38 @@ class IGlobal(IGlobalBase):
 
     #: The pooled HTTP client of the two HTTP transports, built in beginGlobal and closed in endGlobal; None for stdio
     _http: Optional[httpx.Client] = None
-    #: The connection mode's token and origin, set on the instance in that mode only; None in every other mode
+    #: The HTTP connection's endpoint, token and origin, set on the instance over HTTP only; None for stdio
     connection: Optional[Connection] = None
 
     def beginGlobal(self) -> None:
-        """Read the transport and its settings, then read the catalog once on a session ended at once."""
-        # Step 1: the resolved config: the transport branch, its endpoint required by the
-        # schema. serverName is the call's namespace over the catalog, not the control's
+        """Read the transport and its settings from the connection, then the catalog on a session ended at once."""
+        # Step 1: the resolved config holds only the node's own use of the server: serverName is the call's
+        # namespace over the catalog, sessionKeepMinutes below. The server, its transport and every secret are the
+        # connection's
         cfg = self.config
-        self.transport = cfg.transport
 
         try:
-            # Step 2: what a client of the transport is built from; a secret reaches the node only through its
-            # connection
-            if self.transport == 'stdio':
-                parts = shlex.split(cfg.commandLine)
-                if not parts:
-                    raise Exception('mcp_client commandLine must not be empty')
-                # A login written into an argument's URL would sit in the pipeline in clear
-                for part in parts:
-                    if '://' in part:
-                        refuse_url_login(part, 'mcp_client: an argument of the command line', _USE_A_CONNECTION)
-                # On a connection, its secret environment variables go over the plain ones, to the server process only
-                env = _env(cfg)
-                secret_env = self._secret_env(cfg)
-                if secret_env is not None:
-                    env = _merged(env, secret_env)
-                self._client_args = {'command': parts[0], 'args': parts[1:], 'env': env}
+            # Step 2: what a client of the transport is built from, all of it the connection's
+            if getattr(getattr(cfg, 'node', None), 'provider', '') == BUTTERBASE_PROVIDER:
+                self.transport = STREAMABLE_HTTP
+                connection = self._butterbase_connection()
             else:
-                endpoint = (cfg.sse_endpoint if self.transport == 'sse' else cfg.endpoint).strip()
-                # A key or token never travels in the node's own headers: it is only ever a connection's
-                _refuse_credential_headers(cfg)
-                # The connection mode: the token and secret headers are the connection's, and the endpoint must be on
-                # its origin. Set on the instance in that mode only, so the no-sign-in global holds no connection
-                bearer = ''
-                connection = self._connection(cfg)
-                if connection is not None:
-                    connection.origin.require(endpoint, 'The MCP endpoint')
-                    # A login in the endpoint would reach the server as a Basic header in place of the connection's
-                    # token (httpx makes one of it): which credential signs the requests would be unclear, so it is
-                    # refused, naming neither part. The origin check above refused any backslash, space or control
-                    # character, so urlsplit reads the authority as the client does
-                    if '@' in urlsplit(endpoint).netloc:
-                        raise Exception(
-                            'The MCP endpoint must not carry a user name or password when the node signs in with a '
-                            "connection: the connection's token signs every request. Remove them from the endpoint."
-                        )
-                    bearer = connection.bearer
-                    self.connection = connection
-                else:
-                    # With no connection, a login in the endpoint would sit in the pipeline in clear
-                    refuse_url_login(endpoint, 'mcp_client: the endpoint', _USE_A_CONNECTION)
-                headers = _headers(cfg, bearer, connection.headers if connection is not None else None)
-                key = 'sse_endpoint' if self.transport == 'sse' else 'endpoint'
-                self._client_args = {key: endpoint, 'headers': headers}
+                fields = self._connection_fields('mcp')
+                self.transport = _transport(fields)
+                connection = None if self.transport == STDIO else _http_connection(fields)
+                if connection is None:
+                    self._client_args = _stdio_args(fields)
 
-                # The one pooled HTTP client every session of this caller borrows; on a connection, every request it
-                # sends is held to the connection's origin
-                if connection is not None:
-                    self._http = _open_http(
-                        endpoint, headers, connection_origin=connection.origin, connection_ca=connection.ca
-                    )
-                else:
-                    self._http = _open_http(endpoint, headers)
+            if connection is not None:
+                # The connection's headers and token on every request; the one pooled HTTP client every session of
+                # this caller borrows holds every request it sends to the connection's origin
+                headers = _headers(connection.headers, connection.bearer)
+                key = 'sse_endpoint' if self.transport == SSE else 'endpoint'
+                self._client_args = {key: connection.endpoint, 'headers': headers}
+                self.connection = connection
+                self._http = _open_http(
+                    connection.endpoint, headers, connection_origin=connection.origin, connection_ca=connection.ca
+                )
 
             # Step 3: how long a remote session stays its caller's, and the name it
             # is kept under in the caller's state: the endpoint and every header,
@@ -462,76 +493,37 @@ class IGlobal(IGlobalBase):
             return self.server.credentials(kind).fields
         except Exception as e:
             raise Exception(
-                f'mcp_client signs in with a {kind} connection, but none could be had ({e}); pick one in this '
-                "node's settings, or add one under Settings > Agent Connections"
+                f'mcp_client reaches its server through a {kind} connection, but none could be had ({e}); pick one '
+                "in this node's settings, or add one under Settings > Agent Connections"
             ) from None
 
-    def _secret_env(self, cfg) -> Optional[Dict[str, str]]:
+    def _butterbase_connection(self) -> Connection:
         """
-        A STDIO server's secret environment variables, from the MCP server connection; None when the node has none.
+        The Butterbase preset's connection: its key, and the /mcp endpoint of its server, fetched from the server.
 
-        Args:
-            cfg: The resolved configuration (the stdio branch flattened in).
+        The server is the connection's custom endpoint, or the production server when it names none; the key goes
+        to that server only, under its path.
 
         Returns:
-            The variables, or None when ``authMode`` is not "connection".
+            The connection's key, origin, CA and endpoint.
 
         Raises:
-            Exception: No connection to be had, or one holding no variable or a malformed line. Never quotes a value.
-        """
-        if str(cfg.get('authMode') or 'none') != 'connection':
-            return None
-        env = _secret_lines(
-            self._connection_fields('mcp').get('connectionEnv'), '=', _ENV_NAME, 'secret environment variables'
-        )
-        if not env:
-            raise Exception(
-                'mcp_client: the mcp connection holds no secret environment variables for a STDIO server; add them '
-                'to the connection, one NAME=value per line'
-            )
-        return env
-
-    def _connection(self, cfg) -> Optional[Connection]:
-        """
-        An HTTP connection's token, secret headers and origin, fetched from the server; None when the node has none.
-
-        The MCP Client is on a connection when its ``authMode`` is "connection"; the Butterbase preset always is.
-        Neither holds a secret of its own.
-
-        Args:
-            cfg: The resolved configuration (the active transport branch flattened in).
-
-        Returns:
-            The connection's token, secret headers and origin, or None.
-
-        Raises:
-            Exception: No connection to be had (the server's words, and what to do), or an unusable connection.
-                Never quotes a secret.
+            Exception: No connection to be had (the server's words, and what to do), an empty key, or a custom
+                endpoint that names no usable origin. Never quotes the key.
         """
         from ai.common.utils import ConnectionOrigin, ConnectionOriginError
 
-        if getattr(getattr(self.config, 'node', None), 'provider', '') == BUTTERBASE_PROVIDER:
-            kind, fields_url, fields_token = 'butterbase', 'customEndpoint', 'apikey'
-        else:
-            if str(cfg.get('authMode') or 'none') != 'connection':
-                return None
-            kind, fields_url, fields_token = 'mcp', 'connectionUrl', 'connectionBearer'
-        fields = self._connection_fields(kind)
-        url = str(fields.get(fields_url) or '').strip() or (BUTTERBASE_SERVER if kind == 'butterbase' else '')
-        token = str(fields.get(fields_token) or '').strip()
-        headers = _secret_lines(fields.get('connectionHeaders'), ':', _HEADER_NAME, 'secret headers') or None
-        if kind == 'butterbase' and not token:
-            raise Exception(f"mcp_client: the {kind} connection's token is empty")
-        if not token and not headers:
-            raise Exception(f'mcp_client: the {kind} connection holds neither a token nor a secret header')
-        if token and any(name.lower() == 'authorization' for name in headers or {}):
-            raise Exception(
-                f'mcp_client: the {kind} connection holds both a bearer token and an Authorization header; keep one'
-            )
+        fields = self._connection_fields('butterbase')
+        token = str(fields.get('apikey') or '').strip()
+        if not token:
+            raise Exception("mcp_client: the butterbase connection's token is empty")
         try:
-            return Connection(token, ConnectionOrigin.of(url), str(fields.get('caCertificate') or ''), headers)
+            origin = ConnectionOrigin.of(str(fields.get('customEndpoint') or '').strip() or BUTTERBASE_SERVER)
         except ConnectionOriginError as e:
-            raise Exception(f'mcp_client: the {kind} connection cannot be used: {e}') from None
+            raise Exception(f'mcp_client: the butterbase connection cannot be used: {e}') from None
+        # The origin's own URL: the server as compared, with no login and no trailing slash
+        endpoint = origin.url.rstrip('/') + BUTTERBASE_MCP_PATH
+        return Connection(token, origin, str(fields.get('caCertificate') or ''), None, endpoint)
 
     def _close_http(self) -> None:
         """Close the pooled HTTP client, if this transport has one."""
@@ -545,19 +537,19 @@ class IGlobal(IGlobalBase):
 
     @property
     def keeps_sessions(self) -> bool:
-        """Whether a caller's session outlives a request: a remote (streamable-http) one with a keep time.
+        """Whether a caller's session outlives a request: a remote (Streamable HTTP) one with a keep time.
 
         A stdio server is a child process of one engine and a legacy SSE
         session lives as long as its open stream: neither can be reached
         again from another request or engine, so each is one request's.
         """
-        return self.transport == 'streamable-http' and self.session_keep_minutes > 0
+        return self.transport == STREAMABLE_HTTP and self.session_keep_minutes > 0
 
     def new_client(self) -> Any:  # noqa: ANN401
-        """An MCP client of the configured transport, not started: a stdio one spawns its server on start."""
-        if self.transport == 'stdio':
+        """An MCP client of the connection's transport, not started: a stdio one spawns its server on start."""
+        if self.transport == STDIO:
             return McpStdioClient(**self._client_args, process=self.process)
-        if self.transport == 'sse':
+        if self.transport == SSE:
             # Legacy HTTP+SSE transport
             return McpSseClient(**self._client_args, process=self.process, http_client=self._http)
         return McpStreamableHttpClient(**self._client_args, http_client=self._http)

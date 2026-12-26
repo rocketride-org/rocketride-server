@@ -32,7 +32,8 @@ export type TurnModel = (setup: ModelSetup) => ModelChoice | undefined;
 /**
  * The key field of each provider a key alone connects: one that lists its models (so a default model is
  * there to start on) and whose connection type takes only a key (the shell's keyFieldOf, which also needs
- * the type's standard name, the name the provider's pipeline gives its connection).
+ * the type's standard name, the name the provider's pipeline gives its connection), in the one credential
+ * mode its node takes for a type with modes.
  *
  * @param providers - The providers the start screen offers.
  * @param types - The connection types, as `useConnections()` gives them.
@@ -43,7 +44,7 @@ export function keyFieldsOf(providers: readonly Provider[], types: readonly ICon
 	for (const provider of providers) {
 		if (provider.models.kind !== 'listed') continue;
 		const type = types.find((candidate) => candidate.type === provider.credentialType);
-		const field = type ? keyFieldOf(type) : null;
+		const field = type ? keyFieldOf(type, provider.credentialModes) : null;
 		if (field) fields.set(provider.id, field);
 	}
 	return fields;

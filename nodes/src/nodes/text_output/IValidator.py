@@ -25,9 +25,10 @@
 Text Output save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
-resolver (``self.config``), then the share's rules for the node's own settings
-(the store path, the anonymize switch). The server and login are the node's
-SMB share connection's, which only a start fetches, so saving never signs in.
+resolver (``self.config``), then the share's rule for the node's own setting
+(the anonymize switch). The server, the store path and the login are the
+node's SMB share connection's, which only a start fetches and checks, so saving
+never signs in.
 """
 
 from rocketlib import IValidatorBase
@@ -36,7 +37,7 @@ from .smb import SmbTarget
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the share's rules for the node's own settings."""
+    """Schema check through the resolver, then the share's rule for the node's own setting."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """

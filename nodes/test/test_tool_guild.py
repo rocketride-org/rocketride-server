@@ -1078,11 +1078,12 @@ def test_has_more_reads_flag_then_total_count():
 # ---------------------------------------------------------------------------
 
 
-#: The node's stored config: it names its connection under the type's standard name, and where its agent lives
-_FULL_CONFIG = {'connection': 'Guild', 'owner': 'acme', 'workspace': 'ws'}
+#: The node's stored config: it names its connection under the type's standard name
+_FULL_CONFIG = {'connection': 'Guild'}
 
-#: The Guild connection the server hands the node in these tests: a trigger key, on Guild Cloud
-CONNECTION = {'keyId': 'kid', 'keySecret': 'ksec'}
+#: The Guild connection the server hands the node in these tests: the workspace its agents live in and a trigger
+#: key, on Guild Cloud
+CONNECTION = {'owner': 'acme', 'workspace': 'ws', 'keyId': 'kid', 'keySecret': 'ksec'}
 
 
 def _served(fields=None):
@@ -1112,9 +1113,7 @@ def test_begin_global_reads_config():
 
 
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
-    """The key is the connection's, the owner and workspace the node's settings: none is read from the environment."""
-    from rocketlib.config import ConfigError
-
+    """The key, the owner and the workspace are the connection's: none is read from the environment."""
     for name, val in [
         ('ROCKETRIDE_GUILD_KEY_ID', 'envid'),
         ('ROCKETRIDE_GUILD_KEY_SECRET', 'envsecret'),
@@ -1122,8 +1121,12 @@ def test_begin_global_has_no_process_env_fallback(monkeypatch):
         ('ROCKETRIDE_GUILD_WORKSPACE', 'envws'),
     ]:
         monkeypatch.setenv(name, val)
-    with pytest.raises(ConfigError, match='"owner" is required'):
-        _run_begin_global({})
+    # A connection that holds no workspace: the environment's never fills it
+    with pytest.raises(ValueError, match="connection's workspace owner is empty"):
+        _run_begin_global({}, _served({'keyId': 'kid', 'keySecret': 'ksec'}))
+    g = _run_begin_global({})
+    assert (g.owner, g.workspace, g.http.auth) == ('acme', 'ws', ('kid', 'ksec'))
+    g.endGlobal()
 
     # The key is its Guild connection's, never the environment's
     served = _served()
@@ -1213,22 +1216,27 @@ def test_begin_global_reads_start_mode():
     assert g.config.overlay(None).resultMode == 'start'
 
 
-@pytest.mark.parametrize('field', ['owner', 'workspace'])
-def test_begin_global_refuses_a_blank_owner_or_workspace(field):
-    """A whitespace-only value would address /api/workspaces//...: a required setting of only spaces is no value."""
-    with pytest.raises(ValueError, match=f'"{field}" is required'):
-        _run_begin_global({**_FULL_CONFIG, field: '   '})
+@pytest.mark.parametrize(
+    ('field', 'named'), [('owner', 'workspace owner is empty'), ('workspace', 'workspace is empty')]
+)
+@pytest.mark.parametrize('value', [None, '', '   '], ids=['absent', 'empty', 'blank'])
+def test_begin_global_refuses_a_connection_without_owner_or_workspace(field, named, value):
+    """Guild addresses /api/workspaces/<owner>/<workspace>: a connection without either fails the start."""
+    fields = {**CONNECTION, field: value}
+    if value is None:
+        del fields[field]
+    with pytest.raises(ValueError, match=f"the Guild connection's {named}") as refused:
+        _run_begin_global(_FULL_CONFIG, _served(fields))
+    assert 'ksec' not in str(refused.value)
 
 
-def test_begin_global_requires_owner_and_workspace():
-    """Guild addresses /api/workspaces/<owner>/<workspace>: both are required by the schema."""
+@pytest.mark.parametrize('key', ['owner', 'workspace'])
+def test_a_stored_owner_or_workspace_is_refused_by_the_schema(key):
+    """The workspace is the connection's: the node's config has no field for either any more."""
     from rocketlib.config import ConfigError
 
-    with pytest.raises(ConfigError) as raised:
-        _run_begin_global({'connection': 'Guild'})
-    message = str(raised.value)
-    for key in ('owner', 'workspace'):
-        assert f'"{key}" is required' in message
+    with pytest.raises(ConfigError, match=f'"{key}"'):
+        _run_begin_global({**_FULL_CONFIG, key: 'acme'})
 
 
 # ---------------------------------------------------------------------------
@@ -1341,9 +1349,10 @@ def test_a_call_cannot_change_tls_verification(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Credential env-var mapping. Pins that the smoke test's plain env vars resolve
-# to the node's real config fields; the key's two go to its connection (the
-# services file's test.connection), never to a setting.
+# Credential env-var mapping. Pins that the smoke test's env vars resolve to
+# the node's real field names: the agent is a config field, and the owner, the
+# workspace and the key's two go to its connection (the services file's
+# test.connection), never to a setting.
 # ---------------------------------------------------------------------------
 
 
@@ -1362,5 +1371,6 @@ def test_credential_env_vars_map_to_config_fields():
     assert _parse_credential_env_var('ROCKETRIDE_GUILD_AGENT', 'tool_guild') == 'agent'
     test = _services()['test']
     assert test['connection'] == {
-        'secretFields': {'keyId': '${ROCKETRIDE_GUILD_KEY_ID}', 'keySecret': '${ROCKETRIDE_GUILD_KEY_SECRET}'}
+        'fields': {'owner': '${ROCKETRIDE_GUILD_OWNER}', 'workspace': '${ROCKETRIDE_GUILD_WORKSPACE}'},
+        'secretFields': {'keyId': '${ROCKETRIDE_GUILD_KEY_ID}', 'keySecret': '${ROCKETRIDE_GUILD_KEY_SECRET}'},
     }

@@ -35,7 +35,9 @@ def _request(config):
     spec = importlib.util.spec_from_file_location('_llm_ollama_reasoning_test', _MOD_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    chat = module.Chat('llm_ollama', resolveConfig(rocketlib.getServiceSchema('rocketride.llm_ollama'), {}), {})
+    # The Ollama connection's default server: no request is sent
+    schema = rocketlib.getServiceSchema('rocketride.llm_ollama')
+    chat = module.Chat('llm_ollama', resolveConfig(schema, {}), {}, 'http://localhost:11434/v1')
     try:
         with chat.calling(chat.resolve_call(view)):
             return chat.call_kwargs()

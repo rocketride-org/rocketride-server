@@ -15,6 +15,11 @@
 	//
 	"protocol": "rocketride.discord://",
 	//
+	// Required for a node shipped with the engine:
+	//		The most the node can do with any settings: read, write or destructive
+	//
+	"permission": "write",
+	//
 	// Required:
 	//		Class type of the node - what it does
 	//

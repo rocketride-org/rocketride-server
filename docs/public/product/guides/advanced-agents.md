@@ -50,16 +50,17 @@ tool latencies.
 ## Agent-as-tool via MCP
 
 The engine's built-in [MCP server](/connect/mcp/http) lets any MCP client build,
-validate, run and observe pipelines. A Claude, Claude Code or Cursor session can
-start your pipeline with the `run_pipeline` tool and read its result, making your
-pipeline an agent capability in an external system.
+validate, run and observe pipelines. Publish your pipeline, and a Claude, Claude
+Code or Cursor session can find it with `search`, run it by its address and read
+its result, making your pipeline an agent capability in an external system.
 
 To run a pipeline from another RocketRide agent, add a `tool_mcp_client` node to
 the consuming agent, choose the Streamable HTTP transport, point it at the
 engine's `/mcp` endpoint and set an `rr_` API key as the bearer token. The agent
-then gets the engine's MCP tools (`run_pipeline`, `monitor` and the rest) and
-starts the specialist pipeline by passing its definition, or a template saved
-with `save_template`.
+then gets the engine's five MCP tools (`search`, the three execute tools and
+`upload_file`). It runs the specialist pipeline by its address once published,
+or passes its definition, or a template saved with `save_template`, to the
+`submit` function.
 
 ## Memory strategies
 
