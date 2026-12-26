@@ -28,6 +28,7 @@ TypeScript tests (``question.items.test.ts``) read the same file, so the two SDK
 drift apart on the wire shape, on what the reader returns, or on what they refuse.
 """
 
+import copy
 import json
 import os
 
@@ -302,6 +303,43 @@ def test_an_answer_built_with_a_local_file_keeps_it_out_of_its_dump():
 
     assert [item.value.file for item in answer.media()] == [b'\x89PNG', b'\x89PNG']
     assert answer.model_dump()['answer'] == [{'type': 'image', 'value': {'mimeType': 'image/png'}}] * 2
+
+
+def _with_string_file(case, local) -> dict:
+    """The fixture case's item as a plain dict, its value's ``file`` the local file's path as a string."""
+    item = copy.deepcopy(case['item'])
+    item['value']['file'] = str(local)
+    return item
+
+
+@pytest.mark.parametrize('case', FIXTURE['stringFile']['cases'], ids=lambda case: case['name'])
+def test_a_string_file_is_refused_wherever_an_item_is_added(case, tmp_path):
+    # Failing first: a dict's string file was kept, so chat() would read and upload that local path
+    local = tmp_path / 'secret.txt'
+    local.write_bytes(b'not for upload')
+    rule = FIXTURE['stringFile']['rule']
+    question, answer = Question(), Answer()
+
+    with pytest.raises(ValueError, match=rule):
+        question.addItem(_with_string_file(case, local))
+    with pytest.raises(ValueError, match=rule):
+        answer.addItem(_with_string_file(case, local))
+    with pytest.raises(ValueError, match=rule):
+        answer.setItems([_with_string_file(case, local)])
+    with pytest.raises(ValueError, match=rule):
+        MediaValue(**_with_string_file(case, local)['value'])
+    assert question.items == [] and answer.items() == []
+
+
+def test_a_local_file_is_a_path_bytes_or_an_open_binary_file(tmp_path):
+    local = tmp_path / 'cat.png'
+    local.write_bytes(b'\x89PNG')
+    with open(local, 'rb') as handle:
+        question = Question()
+        for source in (local, b'\x89PNG', bytearray(b'\x89PNG'), memoryview(b'\x89PNG'), handle):
+            question.addItem({'type': 'image', 'value': {'mimeType': 'image/png', 'file': source}})
+
+        assert [item.value.file for item in question.items] == [local, b'\x89PNG', b'\x89PNG', b'\x89PNG', handle]
 
 
 # ---- mediaReturn -------------------------------------------------------------------------

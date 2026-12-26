@@ -198,6 +198,34 @@ class AnswerError(BaseModel):
 # the wire form with no aliases.
 
 
+def check_local_file(file: Any) -> Any:
+    """
+    Return a media item's local file as given, refusing a string.
+
+    A string is never read as a local path: an item can come from someone else's JSON (an
+    app forwarding what it received), and the SDK must not upload whatever file it names.
+    A local file to upload is a `pathlib.Path`, bytes or an open binary file object; a file
+    already stored goes in `path`. `MediaValue` checks its `file` with this, and `chat()` /
+    `resolve_attachments()` check a dict question's items with it before anything is read.
+    The TypeScript SDK refuses a string `file` with the same sentence, naming its own kinds.
+
+    Args:
+        file: The value of a media item's `file`.
+
+    Returns:
+        The same value.
+
+    Raises:
+        ValueError: `file` is a string.
+    """
+    if isinstance(file, str):
+        raise ValueError(
+            "a media item's file cannot be a string: pass the local file as a pathlib.Path, its bytes "
+            'or an open binary file object, or name a stored file in path'
+        )
+    return file
+
+
 class MediaValue(BaseModel):
     """
     An image, audio or video file inside an item.
@@ -208,11 +236,12 @@ class MediaValue(BaseModel):
     inline. An item has at least one of `path`, `url`, `data` and `file`. Fields that are
     not set are left out of the dump.
 
-    `file` is a local file not uploaded yet: a path, bytes or a binary file object.
-    `chat()` uploads it to the caller's `.tmp/` and replaces the value with
-    `{mimeType, path}` before anything is sent. It is never dumped, and an item read from
-    its wire form (a dict) has no `file`: attach one by building a MediaValue, or with
-    `addItem` / `setItems`, which keep it.
+    `file` is a local file not uploaded yet: a `pathlib.Path`, bytes or a binary file object.
+    A string is refused (`check_local_file`): it is never read as a local path, so an item
+    forwarded from someone else's JSON cannot name a file on this machine. `chat()` uploads
+    it to the caller's `.tmp/` and replaces the value with `{mimeType, path}` before anything
+    is sent. It is never dumped, and an item read from its wire form (a dict) has no `file`:
+    attach one by building a MediaValue, or with `addItem` / `setItems`, which keep it.
     """
 
     mimeType: str = Field(min_length=1)
@@ -221,6 +250,12 @@ class MediaValue(BaseModel):
     urlExpires: Optional[str] = None
     data: Optional[str] = None
     file: Optional[Any] = Field(default=None, exclude=True)
+
+    @field_validator('file')
+    @classmethod
+    def _local_file(cls, value: Any) -> Any:
+        """Refuse a string `file`: a local file is never read from a string (`check_local_file`)."""
+        return check_local_file(value)
 
     @model_validator(mode='after')
     def _has_content(self) -> 'MediaValue':
@@ -673,7 +708,7 @@ class Answer(BaseModel):
         becomes `end_turn` when it is not set yet.
 
         Args:
-            items: Item models, or their dicts (a media value's `file` is kept).
+            items: Item models, or their dicts (a media value's `file` is kept; a string `file` is refused).
 
         Raises:
             ValueError: If an item is malformed.
@@ -690,7 +725,7 @@ class Answer(BaseModel):
         the message's content. `stopReason` becomes `end_turn` when it is not set yet.
 
         Args:
-            item: An item model, or its dict (a media value's `file` is kept).
+            item: An item model, or its dict (a media value's `file` is kept; a string `file` is refused).
 
         Raises:
             ValueError: If the item is malformed (the answer is left as it was).
@@ -1373,7 +1408,8 @@ class Question(BaseModel):
         prompt after the questions; media is sent to the model beside the prompt.
 
         Args:
-            item: An item model, or its dict (a media value's `file` is kept, to be uploaded by `chat()`).
+            item: An item model, or its dict (a media value's `file` is kept, to be uploaded by `chat()`;
+                a string `file` is refused, never read as a local path).
 
         Raises:
             ValueError: If the item is malformed, or the Question is in turn mode.

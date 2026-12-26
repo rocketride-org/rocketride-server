@@ -30,6 +30,9 @@
  * one fixture, `client-python/tests/fixtures/tmp_files.json`.
  */
 
+// Type-only, so erased from the output: no runtime cycle with client.ts, which imports this file
+import type { UploadSource } from './client.js';
+
 /** The folder of the caller's file space an attachment is uploaded to before its question is sent. */
 export const ATTACHMENT_FOLDER = '.tmp';
 
@@ -116,4 +119,29 @@ export function tmpFileName(mimeType: string | null | undefined, fileName = ''):
 	const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
 	const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 	return `${id}${mediaExtension(mimeType, fileName)}`;
+}
+
+/**
+ * A media item's local file as given, refusing a string.
+ *
+ * A string is never read as a local path: an item can come from someone else's JSON (an app
+ * forwarding what it received), and the SDK must not upload whatever file it names. A local
+ * file to upload is a `Blob` or `File`, bytes, or a stream of bytes (in Node, a file is
+ * `fs.createReadStream(path)`); a file already stored goes in `path`. `addItem` / `setItems`
+ * check a value's `file` with this, and `chat()` / `resolveAttachments()` check every item
+ * with it before anything is read. The Python SDK's `rocketride.schema.question.check_local_file`
+ * refuses a string with the same sentence, naming its own kinds.
+ *
+ * @param file - The value of a media item's `file`
+ * @returns The same value
+ * @throws Error when `file` is a string
+ */
+export function checkLocalFile(file: unknown): Exclude<UploadSource, string> {
+	if (typeof file === 'string') {
+		throw new Error(
+			"a media item's file cannot be a string: pass the local file as a Blob or File, its bytes or a stream of its bytes (in Node, fs.createReadStream(path)), or name a stored file in path",
+		);
+	}
+	// Taken as the caller gave it: the upload (fsUpload) refuses a value that is none of the UploadSource kinds
+	return file as Exclude<UploadSource, string>;
 }

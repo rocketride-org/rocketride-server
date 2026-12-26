@@ -34,6 +34,10 @@
  * The Python client's `test_chat_attachments.py` holds the same cases.
  */
 
+import { createReadStream, mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { open, type FileHandle } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { describe, expect, it } from '@jest/globals';
 
 import { RocketRideClient, type ChatOptions, type SubmitOptions } from '../src/client/client';
@@ -55,7 +59,7 @@ const STAMPS = { token: '=control/1234abcd1234abcd1234abcd1234abcd', address: 'a
 interface ClientSeams {
 	_connectResult: Packet;
 	request: (request: Packet) => Promise<Packet>;
-	_loadNodeFsPromises: () => Promise<{ open: (path: string, flags: string) => Promise<never> }>;
+	_loadNodeFsPromises: () => Promise<{ open: (path: string, flags: string) => Promise<FileHandle> }>;
 }
 
 /**
@@ -113,6 +117,42 @@ function bytes(count: number) {
 	const out = new Uint8Array(count);
 	for (let i = 0; i < count; i += 1) out[i] = i % 251;
 	return out;
+}
+
+/** The shared fixture's string-file cases (`answer_items.json`, `stringFile`), as the Python suite reads them. */
+const STRING_FILE: { rule: string; cases: Array<{ name: string; item: { type: string; value: Record<string, unknown> } }> } = JSON.parse(
+	readFileSync(join(__dirname, '../../client-python/tests/fixtures/answer_items.json'), 'utf8'),
+).stringFile;
+
+/** A folder of this run's own, for the local files the cases read or must not read. */
+const LOCAL_DIR = mkdtempSync(join(tmpdir(), 'rr-attach-'));
+
+/** A local file a stream case reads. */
+const LOCAL_PHOTO = join(LOCAL_DIR, 'photo.png');
+
+/** A real local file no upload may read, by its path. */
+function secretFile(): string {
+	const path = join(LOCAL_DIR, 'secret.txt');
+	writeFileSync(path, 'not for upload');
+	return path;
+}
+
+/**
+ * Record every local path the upload's reader opens; the open itself is Node's own (`fs/promises`,
+ * which the client's run-time loader cannot load under jest).
+ *
+ * @param client - The client under test
+ * @returns The paths opened, in order
+ */
+function recordOpens(client: RocketRideClient): string[] {
+	const opened: string[] = [];
+	seams(client)._loadNodeFsPromises = async () => ({
+		open: (path: string, flags: string) => {
+			opened.push(path);
+			return open(path, flags);
+		},
+	});
+	return opened;
 }
 
 /** The question JSON a request carried. */
@@ -366,6 +406,56 @@ describe('attachments are uploaded and sent by path', () => {
 		expect(wire.items[0].value).toEqual({ mimeType: 'image/webp', path: open.path });
 		const written = storeCalls(sent).find((call) => call.subcommand === 'fs_write')!;
 		expect(Array.from(written.data as Uint8Array)).toEqual(Array.from(bytes(4)));
+	});
+
+	describe.each(['items', 'history'])('a string file in a wire object (%s)', (where) => {
+		it.each(STRING_FILE.cases)('is refused and nothing is read: $name', async ({ item }) => {
+			// Failing first: the object's string file was opened with fs/promises and its bytes uploaded to .tmp
+			const { client, sent } = scripted();
+			const opened = recordOpens(client);
+			const path = secretFile();
+			const media = { ...item, value: { ...item.value, file: path } };
+			const wire = where === 'items' ? { items: [media], history: [] } : { history: [{ role: 'user', content: [media] }] };
+
+			await expect(client.resolveAttachments(wire)).rejects.toThrow(new RegExp(STRING_FILE.rule));
+
+			expect(opened).toEqual([]);
+			expect(storeCalls(sent)).toEqual([]);
+			expect(media.value.file).toBe(path);
+		});
+	});
+
+	it('refuses a string file put in a history entry, and sends nothing', async () => {
+		// Failing first: addHistory keeps an entry as given, so its item's path reached the upload
+		const { client, sent } = scripted();
+		const opened = recordOpens(client);
+		const question = new Question();
+		question.addQuestion('Describe it');
+		question.addHistory(JSON.parse(JSON.stringify({ role: 'user', content: [{ type: 'image', value: { mimeType: 'image/png', file: secretFile() } }] })));
+
+		await expect(client.chat({ token: STAMPS.token, question })).rejects.toThrow(new RegExp(STRING_FILE.rule));
+
+		expect(opened).toEqual([]);
+		expect(sent).toEqual([]);
+	});
+
+	it.each([
+		['a Blob', (payload: Uint8Array<ArrayBuffer>) => new Blob([payload])],
+		['a ReadableStream', (payload: Uint8Array<ArrayBuffer>) => new Blob([payload]).stream()],
+		['a Node file stream', (_payload: Uint8Array<ArrayBuffer>) => createReadStream(LOCAL_PHOTO)],
+	])('still attaches the bytes of %s', async (_kind, source) => {
+		const { client, sent } = scripted();
+		const payload = bytes(STREAM_CHUNK + 3);
+		writeFileSync(LOCAL_PHOTO, payload);
+		const question = new Question();
+		question.addQuestion('Describe it');
+		question.addItem({ type: 'image', value: { mimeType: 'image/png', file: source(payload) } });
+
+		await client.chat({ token: STAMPS.token, question });
+
+		const writes = storeCalls(sent).filter((call) => call.subcommand === 'fs_write').map((call) => Buffer.from(call.data as Uint8Array));
+		expect(Buffer.concat(writes).equals(Buffer.from(payload))).toBe(true);
+		expect(question.items[0].value).toEqual({ mimeType: 'image/png', path: expect.stringMatching(/^\.tmp\/[0-9a-f]{32}\.png$/) });
 	});
 
 	it('sends nothing when an upload fails', async () => {

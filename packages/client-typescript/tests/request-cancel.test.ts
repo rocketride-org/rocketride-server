@@ -39,9 +39,13 @@
  * `_process` alone has).
  */
 
+import { readFileSync } from 'fs';
+import { join } from 'path';
+
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
 import { RocketRideClient, type SubmitOptions } from '../src/client/client';
+import { FEATURE_STREAM, STREAM_CHUNK } from '../src/client/constants';
 import { PipeException } from '../src/client/exceptions';
 import { Question } from '../src/client/schema/Question';
 import { TraceType } from '../src/client/types/client';
@@ -81,15 +85,15 @@ function flush(): Promise<void> {
  * @param features - What the server named at login (`process`: one-frame requests)
  * @param onTrace - The client's onTrace callback, if any
  */
-function scripted(answer: (request: Packet) => Promise<Packet>, features: string[] = ['process'], onTrace?: (traceType: TraceType) => void): { client: RocketRideClient; sent: Packet[] } {
+function scripted(answer: (request: Packet, timeout?: number) => Promise<Packet>, features: string[] = ['process'], onTrace?: (traceType: TraceType) => void, requestTimeout?: number): { client: RocketRideClient; sent: Packet[] } {
 	const sent: Packet[] = [];
-	const client = new RocketRideClient({ env: {}, persist: false, onTrace });
+	const client = new RocketRideClient({ env: {}, persist: false, onTrace, requestTimeout });
 	// The two private seams a fake server replaces: what the server named at login, and the transport's request()
-	const seams = client as unknown as { _connectResult: Packet; request: (request: Packet) => Promise<Packet> };
+	const seams = client as unknown as { _connectResult: Packet; request: (request: Packet, timeout?: number) => Promise<Packet> };
 	seams._connectResult = { serverFeatures: features };
-	seams.request = (request: Packet) => {
+	seams.request = (request: Packet, timeout?: number) => {
 		sent.push(request);
-		return answer(request);
+		return answer(request, timeout);
 	};
 	return { client, sent };
 }
@@ -444,7 +448,7 @@ describe('the pipe path is cancelled through the pipe', () => {
 		expect(cancel.requestSeq).toBeUndefined();
 	});
 
-	it('aborted while the open is out: nothing is written, and the call ends without waiting for the cancel', async () => {
+	it('aborted while the open is out: nothing is written, and the call ends once the cancel has answered', async () => {
 		const gate = deferred<void>();
 		const cancelGate = deferred<void>();
 		const { client, sent } = pipeServer(gate.promise, cancelGate.promise);
@@ -466,14 +470,15 @@ describe('the pipe path is cancelled through the pipe', () => {
 		gate.resolve();
 		await flush();
 
-		// The cancel has gone and its answer is held: the call has ended all the same, and no data went
-		expect(settled).toBe(true);
-		expect(await outcome).toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		// The cancel has gone and its answer is held: the call waits for it, and no data went
+		expect(settled).toBe(false);
 		expect(sent.map((request) => args(request).subcommand)).toEqual(['open', 'cancel']);
 
-		// The close that releases the pipe goes once the cancel has answered
+		// The cancel answers: the call ends, and the close that releases the pipe goes
 		cancelGate.resolve();
 		await flush();
+		expect(settled).toBe(true);
+		expect(await outcome).toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
 		expect(sent.map((request) => args(request).subcommand)).toEqual(['open', 'cancel', 'close']);
 	});
 });
@@ -521,5 +526,160 @@ describe('the abort listener ends with the call', () => {
 		controller.abort();
 		await flush();
 		expect(frames(sent, 'cancel')).toEqual([]);
+	});
+});
+
+describe('the call waits for the answer of the cancel, not of the request', () => {
+	it('the call waits for the cancel answer and not for the request', async () => {
+		const cancelAnswer = deferred<Packet>();
+		const { client, sent } = scripted(async (request) => {
+			const subcommand = args(request).subcommand;
+			// Never answered: the call must not wait for it
+			if (subcommand === 'process') return new Promise<Packet>(() => undefined);
+			if (subcommand === 'cancel') return cancelAnswer.promise;
+			return { success: true, body: {} };
+		});
+		const controller = new AbortController();
+
+		let settled = false;
+		const outcome = client.submit({ token: TOKEN, data: 'hello', signal: controller.signal }).then(
+			() => 'resolved',
+			(error: unknown) => error
+		);
+		void outcome.then(() => (settled = true));
+		await flush();
+		controller.abort();
+		await flush();
+		// The answer of the cancel is out: the call waits for it
+		expect(settled).toBe(false);
+		cancelAnswer.resolve({ success: true, body: { cancelled: true } });
+		await flush();
+		expect(settled).toBe(true);
+		expect(await outcome).toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(sent.map((request) => args(request).subcommand)).toEqual(['process', 'cancel']);
+	});
+});
+
+/** One case of the fixture both SDKs run (`fixtures/request_cancel.json`, see its `about`). */
+interface SharedCase {
+	name: string;
+	path: 'one-frame' | 'pipe' | 'stream';
+	signalWhile: 'process' | 'open' | 'write' | null;
+	cancelAnswer: 'accepted' | 'refused' | 'timeout' | 'never';
+	requestAnswer: 'held' | 'result' | 'refused';
+	requestTimeout?: number | null;
+	cancelTimeout?: number;
+	frames: string[];
+	returns: { code?: string; result?: boolean; message?: string };
+}
+
+/** The fixture both SDKs run, as `request_cancel.json` holds it. */
+interface SharedFixture {
+	result: Packet;
+	cancelAnswerMs: number;
+	cases: SharedCase[];
+}
+
+/** The cases both SDKs run: `test_request_cancel.py` reads the same file. */
+const SHARED: SharedFixture = JSON.parse(readFileSync(join(__dirname, '../../client-python/tests/fixtures/request_cancel.json'), 'utf8'));
+
+/**
+ * The server a shared case describes, on a client whose requests and stream events are recorded.
+ *
+ * @param shared - The case
+ * @returns The client, every frame in the order sent, the open's gate, the requests the server holds, and the timeouts the cancels went with
+ */
+function sharedServer(shared: SharedCase): { client: RocketRideClient; sent: Packet[]; open: Deferred<void>; held: Array<(answer: Packet) => void>; cancelTimeouts: Array<number | undefined> } {
+	const open = deferred<void>();
+	const held: Array<(answer: Packet) => void> = [];
+	const cancelTimeouts: Array<number | undefined> = [];
+	const pipe = shared.path !== 'one-frame';
+	const features = { 'one-frame': ['process'], pipe: [], stream: [FEATURE_STREAM] }[shared.path];
+	const { client, sent } = scripted(
+		async (request, timeout) => {
+			const subcommand = args(request).subcommand;
+			if (subcommand === 'open') {
+				if (shared.signalWhile === 'open') await open.promise;
+				return { success: true, body: { pipeId: 7, traceId: '1.2.9' } };
+			}
+			if (subcommand === 'process' || subcommand === 'write') {
+				if (shared.requestAnswer === 'refused') return { success: false, message: 'frame 3 never arrived' };
+				return new Promise<Packet>((resolve) => held.push(resolve));
+			}
+			if (subcommand === 'cancel') {
+				cancelTimeouts.push(timeout);
+				// Too late to stop: the request answers with its result as the cancel is refused
+				if (shared.requestAnswer === 'result') for (const settle of held.splice(0)) settle({ success: true, body: pipe ? {} : SHARED.result });
+				if (shared.cancelAnswer === 'refused') return { success: false, message: 'Cancel request is too late: its close has begun' };
+				if (shared.cancelAnswer === 'timeout') throw new Error('Request timed out after 50ms');
+				if (shared.cancelAnswer === 'never') {
+					// As the client's request does: with no timeout it waits for good, with one it runs out
+					if (timeout === undefined) return new Promise<Packet>(() => undefined);
+					throw new Error(`Request timed out after ${timeout}ms`);
+				}
+				return { success: true, body: { cancelled: true } };
+			}
+			if (subcommand === 'close') return shared.cancelAnswer === 'refused' ? { success: true, body: SHARED.result } : CANCELLED;
+			return { success: true, body: {} };
+		},
+		features,
+		undefined,
+		shared.requestTimeout ?? undefined
+	);
+	// The bound on the answer of a cancel without a request timeout (CANCEL_ANSWER_MS), set to the fixture's
+	(client as unknown as { _cancelAnswerMs: number })._cancelAnswerMs = SHARED.cancelAnswerMs;
+	// A stream's events have no answer: recorded where the requests are
+	(client as unknown as { _sendFrame: (event: Packet) => Promise<void> })._sendFrame = async (event: Packet) => {
+		sent.push(event);
+	};
+	return { client, sent, open, held, cancelTimeouts };
+}
+
+/** Every frame sent, in order: a request by its subcommand, a stream event by its event name. */
+function names(sent: Packet[]): unknown[] {
+	return sent.map((frame) => (frame.type === 'event' ? frame.event : args(frame).subcommand));
+}
+
+describe('a cancelled call ends as the shared case says', () => {
+	it.each(SHARED.cases.map((shared) => [shared.name, shared] as const))('%s', async (_name, shared) => {
+		const { client, sent, open, held, cancelTimeouts } = sharedServer(shared);
+		const controller = new AbortController();
+		const data = shared.path === 'stream' ? new Uint8Array(STREAM_CHUNK + 1) : 'hello';
+
+		let settled = false;
+		const outcome = client.submit({ token: TOKEN, data, signal: controller.signal }).then(
+			(result: unknown) => ({ result }),
+			(error: unknown) => ({ error })
+		);
+		void outcome.then(() => (settled = true));
+		await flush();
+		if (shared.signalWhile !== null) {
+			expect(names(sent)[names(sent).length - 1]).toBe(shared.signalWhile);
+			controller.abort();
+			if (shared.signalWhile === 'open') open.resolve();
+		}
+		await flush();
+		// Ended, though the requests the server holds have not answered
+		expect(settled).toBe(true);
+		// They answer now, as a landed cancel makes them: the call has nothing left to take from them
+		for (const settle of held.splice(0)) settle(CANCELLED);
+		await flush();
+
+		expect(names(sent)).toEqual(shared.frames);
+		if (shared.cancelTimeout !== undefined) {
+			// The cancel went with the client's request timeout, or CANCEL_ANSWER_MS without one
+			expect(cancelTimeouts).toEqual([shared.cancelTimeout]);
+		}
+		const ended = await outcome;
+		if (shared.returns.result) {
+			expect(ended).toEqual({ result: SHARED.result });
+			return;
+		}
+		if (shared.returns.code !== undefined) {
+			expect(ended).toMatchObject({ error: { name: 'PipeException', code: shared.returns.code } });
+		}
+		if (shared.returns.message !== undefined) {
+			expect('error' in ended ? String(ended.error) : 'resolved').toContain(shared.returns.message);
+		}
 	});
 });
