@@ -376,7 +376,7 @@ export class TransportWebSocket extends TransportBase {
 			}
 
 			const headerText = new TextDecoder().decode(dataArray.slice(0, newlinePos));
-			await this._receiveText(headerText, dataArray.slice(newlinePos + 1));
+			await this._receiveText(headerText, dataArray.subarray(newlinePos + 1));
 		} catch (error) {
 			if (this._owns(epoch)) this._debugMessage(`Error processing WebSocket message: ${error}`);
 		}
@@ -386,7 +386,7 @@ export class TransportWebSocket extends TransportBase {
 	 * Deliver one message from its JSON text. A response that is not valid JSON fails the request it answers.
 	 *
 	 * @param text - The message's JSON (a binary frame's header)
-	 * @param data - A binary frame's payload
+	 * @param data - A binary frame's payload, a view of the frame: copied only for a message that is delivered
 	 * @throws The parse error of a message no caller is known to wait on, for the receive path to log
 	 */
 	private async _receiveText(text: string, data?: Uint8Array): Promise<void> {
@@ -402,7 +402,7 @@ export class TransportWebSocket extends TransportBase {
 		}
 		if (data) {
 			message.arguments ??= {};
-			message.arguments.data = data;
+			message.arguments.data = data.slice();
 		}
 		await this._transportReceive(message);
 	}
