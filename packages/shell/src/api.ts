@@ -393,7 +393,8 @@ import { AgentConnections } from './modules/agent-connections/AgentConnections';
 import { ConnectionPane } from './modules/agent-connections/ConnectionPane';
 import { ConnectionField } from './modules/agent-connections/ConnectionField';
 import { useConnections } from './modules/agent-connections/useConnections';
-import { takesConnection, findConnection, connectionProblem, initialConnection, allowedValuesOf, availableOfType, connectionLabel, connectionWithType } from './modules/agent-connections/connections';
+import { takesConnection, findConnection, connectionProblem, initialConnection, allowedValuesOf, availableOfType, connectionLabel, connectionWithType, inCredentialModes } from './modules/agent-connections/connections';
+import { connectionNameFor } from './modules/agent-connections/connectionForm';
 import { keyFieldOf, addKeyConnection } from './modules/agent-connections/keyConnection';
 import { allows, only } from './components/node-config/scopes';
 import { ConsentDialog } from './modules/connection-consent/ConsentDialog';
@@ -564,7 +565,7 @@ export {
 export type { IButtonProps, ButtonVariant } from './components/button/Button';
 export type { IStatusBadgeProps, IStatusDotProps, StatusVariant } from './components/status-badge/StatusBadge';
 export type { IChatViewProps, ChatMessage, UseChatMessagesOptions, TextResult } from './components/chat/types';
-export type { ChatMessageBody, ChatMessageBodyRenderer } from './components/chat/types';
+export type { ChatMessageBody, ChatMessageBodyRenderer, ChatVariant, ChatAvatarRenderer } from './components/chat/types';
 export type { ChatInputFieldProps } from './components/chat/components/ChatInputField';
 // A chat turn, its cards and its approval question: the Agent tab builds them.
 export type { ChatCard, ChatCardAction, ChatTurn, ChatAskCard, ChatAsking, ChatAskAnswer } from './components/chat/types';
@@ -1030,6 +1031,10 @@ export const shellApi = {
 	get themeArt() { return themeArt; },
 	get themeIcon() { return themeIcon; },
 	get HOME_APP_ID() { return HOME_APP_ID; },
+	// A node's connection of a type with credential modes: whether a connection is in a mode the node takes,
+	// and the name its connection is added and looked up under (the standard name, with the one mode's title)
+	get inCredentialModes() { return inCredentialModes; },
+	get connectionNameFor() { return connectionNameFor; },
 } as const;
 
 // =============================================================================
@@ -1108,6 +1113,9 @@ export {
 	useViewportSize, installKeyboardMode, SCROLL_ROOT, EASE, LIFT_LG,
 	trapFocus, FOCUSABLE_SELECTOR, forgetFirstUse,
 	ChoiceTile, themeArt, themeIcon, HOME_APP_ID,
+	// A node's connection of a type with credential modes: whether a connection is in a mode the node takes,
+	// and the name its connection is added and looked up under
+	inCredentialModes, connectionNameFor,
 };
 
 /**

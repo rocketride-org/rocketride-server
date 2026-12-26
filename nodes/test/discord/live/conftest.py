@@ -14,15 +14,21 @@ import os
 
 import pytest
 
-from .live_support import (  # noqa: F401 — live_bot is a re-exported fixture
-    LIVE_ENV_FLAG,
-    DriverBot,
-    EngineSession,
-    driver_token_available,
-    engine_reachable,
-    live_bot,
-    load_engine_config,
-)
+try:
+    from .live_support import (  # noqa: F401 — live_bot is a re-exported fixture
+        LIVE_ENV_FLAG,
+        DriverBot,
+        EngineSession,
+        driver_token_available,
+        engine_reachable,
+        live_bot,
+        load_engine_config,
+    )
+except pytest.skip.Exception:
+    # No discord.py. A skip raised while a conftest is imported ends the whole pytest run when a file
+    # here is named on the command line, as nodes:test-full does. The test modules import live_support
+    # themselves and skip one by one, so none of the fixtures below is ever used.
+    LIVE_ENV_FLAG = 'DISCORD_LIVE'
 
 
 @pytest.fixture(scope='session')

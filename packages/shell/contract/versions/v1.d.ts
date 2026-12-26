@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV1 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-23T13:48:09.700Z
-// Source commit: a051ef6d92f7a898a3fe662032ddd05994d55142
+// Generated:     2026-12-23T07:28:11.161Z
+// Source commit: 7e22c1c564cfba9ada793250eba710d3d7928e23
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -3035,16 +3035,6 @@ export interface PipeInterfaceNode {
  * carries (`database`, `tool`, `llm`, ...).
  */
 export type PipeInterfaceMap = Record<string, Record<string, PipeInterfaceNode[]>>;
-/** One store node of a pipeline, as the data of one source is wired to it. */
-export interface PipeSourceStore {
-    /** The store's component id. */
-    nodeId: string;
-    /**
-     * The store's own input lanes that the source's data arrives on:
-     * `documents` is the one for adding, `questions` the one for searching.
-     */
-    lanes: string[];
-}
 /**
  * One source of a pipeline, as its service declares it.
  *
@@ -3069,18 +3059,6 @@ export interface PipeSource {
     entry: "data" | "tool";
     /** The lanes its service declares on `_source`, in its order. */
     lanes: string[];
-    /**
-     * The store nodes (catalog classType `store`, the File Store included)
-     * its data is wired to, through any number of nodes, in the pipeline's
-     * order. Read from the wiring and the lanes each node's service declares:
-     * no proof that anything was stored, since a store can take its input and
-     * write nothing. Empty when, by those lanes, it is wired to none; another
-     * node may still keep the data. A store it reaches only as
-     * an agent's tool is not listed: that is a call, not its data. Absent
-     * when the server did not say (one that predates it, or a node on the way
-     * that its catalog cannot describe): not known, not the same as none.
-     */
-    stores?: PipeSourceStore[];
 }
 /** What each source is, by the source's own address (the address the interface map gives it). */
 export type PipeSourceMap = Record<string, PipeSource>;
@@ -3494,9 +3472,8 @@ export interface LogChapter {
     endTime?: number | null;
     /** 'ok' | 'error' | 'cancelled'; null while the run is live. */
     outcome?: string | null;
-    /** The trace level the run was started with, or a higher one that a
-        request in it was recorded at (null/'none' = nothing traced; absent
-        on chapters recorded before the stamp existed). */
+    /** The run's trace level (null/'none' = tracing off; absent on
+        chapters recorded before the stamp existed). */
     traceLevel?: string | null;
 }
 /** One activity span (segment time range) for the activity bar. */
@@ -5212,6 +5189,28 @@ export interface TASK_STATUS {
     idleLongestSeconds?: number;
     /** Epoch when the longest unused stretch began (0 while none is recorded). */
     idleLongestAt?: number;
+    /**
+     * Run address (`developerId.pipelineId[.source]`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    address?: string;
+    /**
+     * Opaque control id (`=control/<32 hex>`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    controlId?: string;
+    /**
+     * Engine availability projection (`{ availability: 'starting' | 'running' | 'stopped' }`).
+     * Present on status projections; absent on servers that predate it.
+     */
+    engine?: {
+        availability: "starting" | "running" | "stopped";
+    };
+    /**
+     * Engine availability (`'starting' | 'running' | 'stopped'`), matching `engine.availability`.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    engineState?: "starting" | "running" | "stopped";
     /**
      * True when a restart moved this control off its engine and no request has
      * started or joined the engine of its new pipeline yet: the status reads
@@ -8487,7 +8486,7 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
      * @param options.source - Override pipeline source
      * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
-     * @param options.useExisting - Attach to your run that serves this pipe as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+     * @param options.useExisting - Validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
      * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
@@ -8773,8 +8772,7 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address, and which
-     * store nodes its data is wired to (`stores`).
+     * from its service's declaration, by the same address.
      *
      * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
      *                  `submit()`, and the map covers the whole pipe whichever source is named.

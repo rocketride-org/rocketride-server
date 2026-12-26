@@ -715,6 +715,11 @@ class ControlStats:
     completedSize: int = 0
     failedSize: int = 0
 
+    @property
+    def in_flight(self) -> int:
+        """Bindings opened and not yet closed: the control's requests still in progress."""
+        return max(0, self.totalCount - self.completedCount - self.failedCount)
+
 
 # ==== The open-pipe record =======================================================
 
@@ -995,6 +1000,11 @@ class TaskControl:
             attached to one, tells the control's ``begin``, so a later move's
             ``end`` never overtakes it. Only whoever set it clears it: a later
             restart of the control waits for it before setting its own.
+        restart_seq: Monotonic arrival counter bumped before a restart's first
+            await so an earlier restart whose checks finish after a newer one
+            already applied can tell it was superseded (``restart_applied``).
+        restart_applied: Highest ``restart_seq`` whose spec was applied to this
+            control.
         stopping: How many stops are ending the control
             (``TaskServer.stop_task``), set before a stop's first await. While
             it is nonzero a restart, or a submit's values, is refused
@@ -1211,6 +1221,8 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+    restart_seq: int = field(default=0, repr=False, compare=False)
+    restart_applied: int = field(default=0, repr=False, compare=False)
 
     # How many stops (a terminate, an idle expiry) are ending this control:
     # while any is, a restart or a submit's values are refused
@@ -1942,10 +1954,13 @@ class TaskControl:
         engine-level diagnostics (warnings, errors, component stats, slowest
         documents, metrics, the status message, the exit text) are scrubbed,
         the body names this control, and no holder count rides anywhere
-        (``pipeflow`` is empty).
+        (``pipeflow`` is empty). A crashed listener's restart notice
+        (``TaskEngine.listener_restart_notice``) names no holder's data, so
+        it stays the status message (and at the cap the exit text).
 
-        On every engine, private or shared, ``advisoryUsage`` is this
-        control's own measured counts (R520): the engine keeps no engine-wide
+        On every engine, private or shared, ``inFlightCount`` is how many of
+        this control's own requests are still open (``ControlStats.in_flight``),
+        and ``advisoryUsage`` is this control's own measured counts (R520): the engine keeps no engine-wide
         map, because a shared engine serves callers of other orgs and nothing
         crosses an org. On a shared engine, where the holder does not own the
         pipe, the counts are per provider (``llm.<kind>:<provider>``), the
@@ -1973,6 +1988,9 @@ class TaskControl:
         body = dict(status)
         # Step 1: the availability projection every holder is entitled to
         body['engine'] = {'availability': self.engine_state}
+        # Step 1e: this control's own requests still open on its engine, so a holder can tell a run
+        # with nothing in progress from one that is working, on a shared engine too
+        body['inFlightCount'] = self.stats.in_flight
         # Step 1c: this control's own measured counts, never another's (R520)
         body['advisoryUsage'] = dict(advisory) if isinstance(advisory, dict) else {}
         # Step 1a: the engine aggregates by STACK INDEX; this control's user
@@ -2043,6 +2061,14 @@ class TaskControl:
         ):
             if key in body:
                 body[key] = empty
+        # Step 3a: a crashed listener's automatic restart, scheduled or given up at the cap, names only the
+        # engine's restart delay or count: every holder reads it; a private engine's own status says it only at the cap
+        notice = getattr(self.task, 'listener_restart_notice', None)
+        if isinstance(notice, dict) and isinstance(notice.get('message'), str) and notice['message']:
+            if 'status' in body:
+                body['status'] = notice['message']
+            if notice.get('capped') and 'exitMessage' in body:
+                body['exitMessage'] = notice['message']
         # Step 4: the tokens this control was charged, never the engine's sum (R107)
         if 'tokens' in body and isinstance(tokens, dict):
             body['tokens'] = tokens

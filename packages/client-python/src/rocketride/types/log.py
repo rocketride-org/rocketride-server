@@ -148,6 +148,8 @@ class LogReadResult(TypedDict, total=False):
     nextSeq: int
     # Present when the request reached below the retention horizon.
     truncatedAtSeq: int
+    # Lines of the segment that could not be decoded and were skipped.
+    corruptLines: int
 
 
 class LogDeleteResult(TypedDict, total=False):

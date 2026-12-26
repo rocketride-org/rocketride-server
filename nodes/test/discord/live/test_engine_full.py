@@ -54,12 +54,17 @@ import wave
 from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlparse
 
-import discord
 import pytest
 
-from .fake_llm import ERROR_TEXT, FINAL_CONTENT, RETRY_ANSWER, FakeLLM
-from .live_support import EngineSession, engine_reachable, live_ids, live_only
-from .test_engine_e2e import SKIP_REASON as L3_SKIP_REASON
+# discord.py, imported past the node package of the same name; skips the
+# module without it, fails when DISCORD_LIVE=1 (see live_support.import_discord_py)
+from .live_support import import_discord_py
+
+discord = import_discord_py()
+
+from .fake_llm import ERROR_TEXT, FINAL_CONTENT, RETRY_ANSWER, FakeLLM  # noqa: E402
+from .live_support import EngineSession, engine_reachable, live_ids, live_only  # noqa: E402
+from .test_engine_e2e import SKIP_REASON as L3_SKIP_REASON  # noqa: E402
 
 TASK_STATE_RUNNING = 3
 PROJECT_ID = '5d1f0e2a-7c3b-4e9a-8f21-6b0c9d4e3a17'

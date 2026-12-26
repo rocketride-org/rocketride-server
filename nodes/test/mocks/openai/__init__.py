@@ -27,6 +27,10 @@ class APIConnectionError(APIError):
     pass
 
 
+class APITimeoutError(APIConnectionError):
+    pass
+
+
 class OpenAIError(APIError):
     pass
 

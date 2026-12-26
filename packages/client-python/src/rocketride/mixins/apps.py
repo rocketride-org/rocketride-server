@@ -257,7 +257,8 @@ class AppsMixin(DAPClient):
         """
         Wait for one app version's server build to finish — deploying returns
         at once with ``buildStatus: 'queued'``, and publish/submit/serve all
-        gate on a finished ('ok') build. Polls the version rail.
+        gate on a finished ('ok') build. Polls the version rail. A version
+        with no build at all (a pipeline) has nothing to wait for.
 
         Args:
             app_id: App id.
@@ -267,11 +268,12 @@ class AppsMixin(DAPClient):
             on_status: Called whenever the build status changes.
 
         Returns:
-            The version's rail entry once its build is 'ok'.
+            The version's rail entry once its build is 'ok', or at once when
+            it has no build.
 
         Raises:
-            RuntimeError: When the build failed, the version is unknown, or
-                the wait timed out.
+            RuntimeError: When the build or the deploy failed, the version is
+                unknown, or the wait timed out.
         """
         deadline = time.monotonic() + timeout
         last_status = None
@@ -285,15 +287,18 @@ class AppsMixin(DAPClient):
                 last_status = status
                 if on_status:
                     on_status(status)
-            if status == 'ok':
-                return row
-            if status == 'failed' or row.get('state') == 'failed':
+            if status == 'failed':
                 raise RuntimeError(
                     f'Version {registry_version} of {app_id} failed its server build — read it with build_log({app_id!r}, {registry_version})'
                 )
+            if row.get('state') == 'failed':
+                # It never reached a build, so there is no log to read
+                raise RuntimeError(f'Version {registry_version} of {app_id} failed to deploy — deploy it again')
+            if status in ('ok', ''):
+                return row
             if time.monotonic() >= deadline:
                 raise RuntimeError(
-                    f"Timed out waiting for version {registry_version} of {app_id} to build (status '{status or 'unknown'}')"
+                    f"Timed out waiting for version {registry_version} of {app_id} to build (status '{status}')"
                 )
             await asyncio.sleep(interval)
 

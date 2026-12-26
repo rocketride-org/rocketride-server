@@ -90,5 +90,6 @@ rocketride stop --token <task-token>
 ## Next steps
 
 - [CLI reference](/connect/cli): every command, flag, and the file-store operations.
+- [Publish a pipeline](/examples/webhook-pipeline#publish-and-share-it): version and publish with `rocketride deploy add` and `rocketride deploy publish` (full flags in [CLI reference: `deploy`](/connect/cli#deploy)).
 - [Integrate with an SDK](/quickstart/sdk-integration): the same operations, in code.
 - [Examples](/examples/rag-pipeline): full pipelines to run.

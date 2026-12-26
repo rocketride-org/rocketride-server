@@ -1014,6 +1014,138 @@ def test_a_streamed_value_the_server_refuses_fails_the_object():
 
 
 # ---------------------------------------------------------------------------
+# The engine is told to stop while requests run (R03-C11-03-b1)
+# ---------------------------------------------------------------------------
+
+
+def _ending(monkeypatch, *, ending=True):
+    """The whole engine was told to stop, as ``isCancelled`` says, or it runs on."""
+    monkeypatch.setattr('ai.modules.data.data_conn.isCancelled', lambda: ending)
+
+
+def _refusal_of_a_finished_call():
+    """What a node's binding raises for a step of a request its engine is ending under."""
+    error = RuntimeError('doors_1: this instance belongs to a call that has finished (its pipe was put back)')
+    error.code = int(Ec.Cancelled)
+    return error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['write', 'close', 'process', 'tool', 'open'])
+@pytest.mark.parametrize('failure', [RuntimeError('the endpoint is ending'), _refusal_of_a_finished_call()])
+async def test_what_fails_while_the_engine_ends_is_told_as_the_engines_end(monkeypatch, subcommand, failure):
+    """Before: the engine's inner words, with no code (or TASK_CANCELLED for a request nobody cancelled)."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, f'_{subcommand}', AsyncMock(side_effect=failure))
+    _ending(monkeypatch)
+    with pytest.raises(Exception, match='^The engine stopped$') as told:
+        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
+    assert getattr(told.value, 'code', None) == 'ENGINE_CUT'
+
+    # The same failure on an engine that runs on is the request's own, as before
+    _ending(monkeypatch, ending=False)
+    with pytest.raises(Exception) as own:
+        await conn.on_rrext_process({'arguments': {'subcommand': subcommand, 'pipeId': 1}})
+    assert getattr(own.value, 'code', None) != 'ENGINE_CUT'
+
+
+@pytest.mark.asyncio
+async def test_a_close_whose_object_failed_while_the_engine_ends_is_told_as_the_engines_end(monkeypatch):
+    """A close answered with the object's error, while the engine ends: its work did not complete."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_close', AsyncMock(return_value={'body': {'error': 'cut short'}}))
+    _ending(monkeypatch)
+    with pytest.raises(Exception) as told:
+        await conn.on_rrext_process({'arguments': {'subcommand': 'close', 'pipeId': 1}})
+    assert getattr(told.value, 'code', None) == 'ENGINE_CUT'
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_completed_while_the_engine_ends_keeps_its_answer(monkeypatch):
+    """The work was done: its result goes to the caller."""
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_process', AsyncMock(return_value={'body': {'answers': ['done']}}))
+    _ending(monkeypatch)
+    assert await conn.on_rrext_process({'arguments': {'subcommand': 'process'}}) == {'body': {'answers': ['done']}}
+
+
+# ---------------------------------------------------------------------------
+# A node that cannot start for a request: the server is told which (R01-C11-04-b2)
+# ---------------------------------------------------------------------------
+
+_START_TEXT = 'QA_FAIL_BEGIN marker: this node refuses to start'
+
+
+def _node_that_cannot_start():
+    """A node global, as the engine builds it for request ``req-1``, whose start raises."""
+    from rocketlib.filters import IGlobalBase
+
+    class Refuses(IGlobalBase):
+        def beginGlobal(self):
+            raise RuntimeError(_START_TEXT)
+
+    node_global = Refuses()
+    node_global._rr_binding = 'req-1'
+    node_global._rr_node = 'f_1'
+    return node_global
+
+
+def _request_of(subcommand):
+    return {
+        'seq': 3,
+        'command': 'rrext_process',
+        'arguments': {'subcommand': subcommand, 'pipeId': 1, '_caller': {'correlationId': 'req-1'}},
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['process', 'open', 'write', 'close'])
+async def test_a_request_a_node_could_not_start_for_names_it_to_the_server(monkeypatch, subcommand):
+    """Before: the caller's error alone, and the server could not tell its publisher."""
+    _ending(monkeypatch, ending=False)
+    node_global = _node_that_cannot_start()
+
+    async def starts_the_node(*_args, **_kwargs):
+        node_global.beginGlobal()
+
+    conn = _make_conn()
+    conn._next_seq = MagicMock(return_value=9)
+    monkeypatch.setattr(conn, f'_{subcommand}', starts_the_node)
+    response = await conn.on_rrext_process(_request_of(subcommand))
+
+    # The caller's answer is the error it was: the server takes the mark off before it goes on
+    assert (response['success'], response['message']) == (False, _START_TEXT)
+    assert response.get('failedStart') == {'node': 'f_1', 'text': _START_TEXT}
+
+
+@pytest.mark.asyncio
+async def test_a_result_whose_error_is_a_node_that_could_not_start_names_it_too(monkeypatch):
+    _ending(monkeypatch, ending=False)
+    node_global = _node_that_cannot_start()
+
+    async def answers_the_failure(*_args, **_kwargs):
+        try:
+            node_global.beginGlobal()
+        except RuntimeError as error:
+            return {'body': {'error': {'message': str(error)}}}
+
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_close', answers_the_failure)
+    response = await conn.on_rrext_process(_request_of('close'))
+    assert response['body'] == {'error': {'message': _START_TEXT}}
+    assert response.get('failedStart') == {'node': 'f_1', 'text': _START_TEXT}
+
+
+@pytest.mark.asyncio
+async def test_any_other_failure_goes_as_it_did(monkeypatch):
+    _ending(monkeypatch, ending=False)
+    conn = _make_conn()
+    monkeypatch.setattr(conn, '_process', AsyncMock(side_effect=RuntimeError('the model answered 500')))
+    with pytest.raises(RuntimeError, match='the model answered 500'):
+        await conn.on_rrext_process(_request_of('process'))
+
+
+# ---------------------------------------------------------------------------
 # _open / _tool / _cleanup_pipe — the caller rides the PIPE and the hold is booked
 # ---------------------------------------------------------------------------
 
@@ -2187,6 +2319,52 @@ async def test_close_still_closes_the_pipe_when_end_is_refused(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_close_raises_when_pipe_close_fails_during_engine_stop(monkeypatch):
+    """If the engine stops and tears down the pipe during close without failing the entry, _close must fail instead of returning a bare dict."""
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    monkeypatch.setattr(data_conn, 'isCancelled', lambda: True)
+    conn_pipe.pipe.close.side_effect = RuntimeError('pipe: this instance belongs to a call that has finished')
+
+    with pytest.raises(RuntimeError, match='The task stopped while closing the pipe'):
+        await conn._close({}, {'pipeId': 1})
+
+    assert conn_pipe.has_failed
+    assert not conn_pipe.is_open
+    assert failed == [0] and completed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
+async def test_close_raises_request_cancelled_when_close_sync_raises_before_cancel_flag_visible(monkeypatch):
+    """If _close_sync raises during stop before seeing conn_pipe.cancelled, _close still resolves to RequestCancelled on the event loop."""
+    from ai.modules.data.data_conn import RequestCancelled
+
+    conn, conn_pipe = _make_text_conn(monkeypatch)
+    completed, failed = _count_outcomes(monkeypatch)
+    monkeypatch.setattr(data_conn, 'isCancelled', lambda: True)
+    conn_pipe.pipe.close.side_effect = RuntimeError('pipe: this instance belongs to a call that has finished')
+
+    async def _run_then_mark_cancelled(func, *args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except RuntimeError:
+            conn_pipe.cancelled = True
+            raise
+
+    monkeypatch.setattr(data_conn.asyncio, 'to_thread', _run_then_mark_cancelled)
+
+    with pytest.raises(RequestCancelled, match='Pipe 1: the request was cancelled') as exc_info:
+        await conn._close({}, {'pipeId': 1})
+
+    assert isinstance(exc_info.value.__cause__, RuntimeError)
+    assert conn_pipe.has_failed
+    assert not conn_pipe.is_open
+    assert failed == [0] and completed == []
+    assert 1 not in conn._closing
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_pipe_refuses_a_tool_dispatch_before_any_candidate_runs(monkeypatch):
     """Tool functions are invoked directly, without the binder: the dispatch reads the record's flag itself."""
     from ai.modules.data.data_conn import DataConnPipe, RequestCancelled
@@ -2953,6 +3131,59 @@ def test_a_full_trace_carries_the_tool_calls_input_and_output():
     assert _tool_payloads(sent) == [{'apiKey': 'sk-secret'}, {'rows': ['private']}]
 
 
+def test_broadcast_tool_candidates_follow_pipeline_order_over_sorted_chain():
+    """With empty node_id, tool_order sorts candidates into author pipeline order instead of engine chain order."""
+    # Chain built in canonical id-sorted order: chat_1 -> aa_db -> zz_db -> extra_1
+    extra = MagicMock(next=None)
+    extra.pipeType.id = 'extra_1'
+    zz_db = MagicMock(next=extra)
+    zz_db.pipeType.id = 'zz_db'
+    aa_db = MagicMock(next=zz_db)
+    aa_db.pipeType.id = 'aa_db'
+    chat = MagicMock(next=aa_db)
+    chat.pipeType.id = 'chat_1'
+
+    # Author pipeline placed zz_db before aa_db
+    ordered = DataConn._tool_candidates(chat, '', ('chat_1', 'zz_db', 'aa_db'))
+    assert [n.pipeType.id for n in ordered] == ['chat_1', 'zz_db', 'aa_db', 'extra_1']
+
+    # Without tool_order, chain order is preserved
+    default = DataConn._tool_candidates(chat, '')
+    assert [n.pipeType.id for n in default] == ['chat_1', 'aa_db', 'zz_db', 'extra_1']
+
+    # Explicit node_id still targets that node directly
+    pinned = DataConn._tool_candidates(chat, 'aa_db', ('chat_1', 'zz_db', 'aa_db'))
+    assert [n.pipeType.id for n in pinned] == ['aa_db']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'caller, expected',
+    [
+        ({'toolOrder': ['chat_1', 'zz_db', 'aa_db']}, ('chat_1', 'zz_db', 'aa_db')),
+        ({'toolOrder': ['zz_db', 123, '', 'aa_db']}, ('zz_db', 'aa_db')),
+        ({'toolOrder': 'not-a-list'}, ()),
+        (None, ()),
+    ],
+)
+async def test_tool_extracts_caller_tool_order_into_tool_call(caller, expected):
+    """DataConn._tool plumbs valid _caller['toolOrder'] entries onto ToolCall.tool_order for broadcast calls."""
+    captured = []
+    conn = DataConn.__new__(DataConn)
+    conn._pipe_sem = asyncio.Semaphore(1)
+    conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
+    conn._tool_call = lambda call, conn_pipe, c: captured.append(call) or ({'ok': True}, 42)
+    conn.build_response = lambda req, body=None: {'body': body}
+
+    args = {'tool': 'db_query', 'nodeId': '', 'input': {'sql': 'select 1'}}
+    if caller is not None:
+        args['_caller'] = caller
+    response = await conn._tool({'seq': 1}, args)
+
+    assert response == {'body': {'result': {'ok': True}, 'traceId': 42}}
+    assert len(captured) == 1 and captured[0].tool_order == expected
+
+
 def test_a_failed_tool_call_below_full_says_it_failed_without_its_input():
     """The error text is metadata, as on the engine's invoke trace; the input still stays out."""
 
@@ -3229,3 +3460,106 @@ def test_the_worker_pool_is_two_per_engine_thread_and_never_smaller_than_asyncio
         data_conn._size_worker_pool(loop, not_a_count)
 
     assert loop.sizes == [28, 128]
+
+
+@pytest.mark.asyncio
+async def test_failed_open_counts_failure_closes_trace_and_reports_error(monkeypatch):
+    """R15-C11-01-b2: a node raising in pipe.open() counts failed, closes the opened trace, and emits monitorError."""
+    pipe = MagicMock(pipeId=7, traceId=41)
+    pipe.open.side_effect = ValueError('qa_startfail: widget setting missing')
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    entry = MagicMock(hasSize=True, size=128)
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: entry)
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(ValueError, match='widget setting missing'):
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(object={'name': 'q0.txt'}),
+        )
+
+    assert failed_sizes == [128]
+    pipe.emitTrace.assert_called_once_with(
+        'END',
+        'q0.txt',
+        {'result': 'error', 'error': 'qa_startfail: widget setting missing'},
+    )
+    assert emitted_errors == ['qa_startfail: widget setting missing']
+    target.putPipe.assert_called_once_with(pipe)
+
+
+@pytest.mark.asyncio
+async def test_failure_before_pipe_open_counts_failure_without_stray_end_trace(monkeypatch):
+    """R15-C11-01-b2: a failure before pipe.open() still counts failed and does not emit an orphan END trace."""
+    pipe = MagicMock(pipeId=7, traceId=42)
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    conn._determine_lane = MagicMock(side_effect=ValueError('unsupported mime'))
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(ValueError, match='unsupported mime'):
+        await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+
+    assert failed_sizes == [0]
+    pipe.emitTrace.assert_not_called()
+    assert emitted_errors == []
+    target.putPipe.assert_called_once_with(pipe)
+
+
+@pytest.mark.asyncio
+async def test_failed_open_prefers_entry_file_name_for_end_trace(monkeypatch):
+    """R15-C11-01-b2: synthetic END trace prefers entry.fileName over a generated obj['name']."""
+    pipe = MagicMock(pipeId=7, traceId=43)
+    pipe.open.side_effect = ValueError('open refused')
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    entry = MagicMock(hasSize=False, fileName='report.pdf')
+    monkeypatch.setattr(data_conn, 'getObject', lambda obj: entry)
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(ValueError, match='open refused'):
+        await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(object={'name': 'random-uuid-name', 'url': 'file:///tmp/report.pdf'}),
+        )
+
+    assert failed_sizes == [0]
+    pipe.emitTrace.assert_called_once_with(
+        'END',
+        'report.pdf',
+        {'result': 'error', 'error': 'open refused'},
+    )
+    assert emitted_errors == ['open refused']
+    target.putPipe.assert_called_once_with(pipe)
+
+
+@pytest.mark.asyncio
+async def test_failure_after_pipe_open_skips_synthetic_end_trace(monkeypatch):
+    """R15-C11-01-b2: if _begin() raises after pipe.open() succeeded, putPipe closes the trace instead of a duplicate END."""
+    pipe = MagicMock(pipeId=7, traceId=44)
+    conn, target = _make_process_conn(monkeypatch, pipe)
+    conn._begin = MagicMock(side_effect=RuntimeError('begin failed'))
+
+    failed_sizes = []
+    emitted_errors = []
+    monkeypatch.setattr(data_conn, 'monitorFailed', failed_sizes.append)
+    monkeypatch.setattr(data_conn, 'monitorError', emitted_errors.append)
+
+    with pytest.raises(RuntimeError, match='begin failed'):
+        await conn._process({'command': 'rrext_process', 'seq': 1, 'arguments': {}}, _process_arguments())
+
+    assert failed_sizes == [0]
+    pipe.open.assert_called_once()
+    pipe.emitTrace.assert_not_called()
+    assert emitted_errors == ['begin failed']
+    target.putPipe.assert_called_once_with(pipe)

@@ -72,7 +72,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
-import { addKeyConnection, Button, ChatView, ConnectionPane, ConsentDialog, ToggleGroup, findConnection, getClient, useChatMessages, useConnections, useShellConnection, useWorkspace, commonStyles } from 'shell';
+import { Check, ChevronDown } from 'lucide-react';
+import { addKeyConnection, AnchoredPopup, Button, ChatView, ConnectionPane, ConsentDialog, MarkdownRenderer, PopupRow, findConnection, getClient, useChatMessages, useConnections, useShellConnection, useWorkspace, commonStyles } from 'shell';
 import type { ChatCardAction, ChatMessage, ConnectionPaneRequest, DevToolProps, IConnection } from 'shell';
 import { AgentWatchSlot } from '../../components/agent-watch/AgentWatchSlot';
 import { AgentSession } from '../../modules/agent/agent';
@@ -83,10 +84,12 @@ import type { ProviderOffer } from '../../modules/agent/model';
 import { readModelOffers } from '../../modules/agent/modelEngine';
 import { KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY } from '../../modules/agent/turn';
 import { APPROVAL_MODE_TEXT } from '../toolSettings';
+import { segmentAvatar } from './AgentAvatar';
 import { AgentMascot } from './AgentMascot';
 import { keyProviders } from './modelKey';
 import { ADD_KEY_TITLE, ModelKeyCard } from './ModelKeyCard';
 import { ModelPicker } from './ModelPicker';
+import { drawsChecks, proseWithoutChecks, turnOutcome } from './TurnOutcome';
 
 // =============================================================================
 // STARTING POINTS
@@ -198,6 +201,7 @@ const styles: Record<string, CSSProperties> = {
 		maxWidth: 680,
 		marginBottom: 16,
 	},
+	modeCheck: { display: 'flex', flexShrink: 0, width: 14 },
 	// A key card's turn once a key was added some other way: its sentence and Ask again.
 	keyAdded: {
 		display: 'flex',
@@ -218,7 +222,7 @@ const MODE_OPTIONS: Array<{ id: ApprovalMode; label: string }> = [
 ];
 
 /**
- * The chat's two-part switch for the agent's approval mode. A choice applies to
+ * The chat's menu for the agent's approval mode. A choice applies to
  * every agent chat. Choosing Auto while a card waits approves that card, since
  * the run hears the setting change. Its hover text is the settings row's, so
  * the two never drift.
@@ -227,21 +231,41 @@ const MODE_OPTIONS: Array<{ id: ApprovalMode; label: string }> = [
  */
 const ApprovalModeSwitch: React.FC<{ controls: ApprovalControls }> = ({ controls }) => {
 	const { mode } = useSyncExternalStore(controls.subscribe, controls.read);
+	const [open, setOpen] = useState(false);
+	const anchorRef = useRef<HTMLDivElement>(null);
+	const pick = (id: ApprovalMode): void => {
+		controls.setMode(id);
+		setOpen(false);
+	};
 	return (
-		<span title={APPROVAL_MODE_TEXT[mode]}>
-			<ToggleGroup options={MODE_OPTIONS} value={mode} onChange={controls.setMode} />
-		</span>
+		<div ref={anchorRef}>
+			<Button variant="ghost" small ariaExpanded={open} title={APPROVAL_MODE_TEXT[mode]} onClick={() => setOpen(!open)}>
+				{MODE_OPTIONS.find((option) => option.id === mode)?.label}
+				<ChevronDown size={12} />
+			</Button>
+			<AnchoredPopup anchorRef={anchorRef} open={open} onClose={() => setOpen(false)} placement="above" style={commonStyles.popupMenu}>
+				{MODE_OPTIONS.map(({ id, label }) => (
+					<PopupRow key={id} onClick={() => pick(id)}>
+						<span style={styles.modeCheck}>{id === mode && <Check size={14} />}</span>
+						<span title={APPROVAL_MODE_TEXT[id]}>{label}</span>
+					</PopupRow>
+				))}
+			</AnchoredPopup>
+		</div>
 	);
 };
 
 /**
  * Which screen of the connection pane opens for a connection of a type and a name: the one the name finds for
  * the person, to edit when it is theirs to change and to view (and override) otherwise, or a new one of that
- * type with that name offered; on the choices of `service` (a provider's chat node) when one is given.
+ * type with that name offered, in the credential modes the provider's node takes when it takes only some (a
+ * Gemini key opens on the API key, never on "Sign in as a user"); on the choices of `service` (a provider's
+ * chat node) when one is given.
  */
-function paneRequestFor(found: IConnection | undefined, type: string, name: string, service: string | undefined): ConnectionPaneRequest {
+function paneRequestFor(found: IConnection | undefined, type: string, name: string, service: string | undefined, credentialModes: readonly string[] | undefined): ConnectionPaneRequest {
 	const from = service ? { service } : {};
-	if (!found) return { mode: 'add', type, name, ...from };
+	const modes = credentialModes && credentialModes.length > 0 ? { credentialModes: [...credentialModes] } : {};
+	if (!found) return { mode: 'add', type, name, ...modes, ...from };
 	return { mode: found.canEdit ? 'edit' : 'view', connectionId: found.id, ...from };
 }
 
@@ -464,23 +488,9 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		[pulse]
 	);
 
-	// step: a card's connection button, the key card, the model picker's Add… and the start screen open the connection pane over the
-	// conversation, on the connection the name finds for the person; the pane remembers the card row it was opened from (null: the picker
-	// or the first screen) and the provider a key card opened it for, so a save carries that turn on
+	// step: the providers as the model menu reads them, for the key card and the modes an add takes, read again when the person's
+	// connections change
 	const { connections, types } = useConnections();
-	// `chooseService`: a new connection saved on the pane starts the conversation on the provider of that chat node, read when it is saved
-	const [pane, setPane] = useState<{ request: ConnectionPaneRequest; from: number | null; provider: ProviderOffer | null; chooseService?: string } | null>(null);
-	const openFrom = useCallback(
-		(from: number | null, type: string, name: string, service?: string, provider: ProviderOffer | null = null, chooseNew = false) => {
-			const request = paneRequestFor(findConnection(connections, type, name), type, name, service);
-			setPane({ request, from, provider, chooseService: chooseNew && request.mode === 'add' ? service : undefined });
-		},
-		[connections]
-	);
-	const openConnection = useCallback((type: string, name: string, service?: string) => openFrom(null, type, name, service), [openFrom]);
-	const closePane = useCallback(() => setPane(null), []);
-
-	// step: the providers as the model menu reads them, for the key card, read again when the person's connections change
 	const [offers, setOffers] = useState<readonly ProviderOffer[] | null>(null);
 	const newestOffers = useRef(0);
 	useEffect(() => {
@@ -489,6 +499,23 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 			if (newestOffers.current === id) setOffers(next);
 		});
 	}, [connections, isConnected]);
+
+	// step: a card's connection button, the key card, the model picker's Add… and the start screen open the connection pane over the
+	// conversation, on the connection the name finds for the person; an add takes the credential modes of the provider's node (the key
+	// card's provider, else the offer of the service named). The pane remembers the card row it was opened from (null: the picker or the
+	// first screen) and the provider a key card opened it for, so a save carries that turn on
+	// `chooseService`: a new connection saved on the pane starts the conversation on the provider of that chat node, read when it is saved
+	const [pane, setPane] = useState<{ request: ConnectionPaneRequest; from: number | null; provider: ProviderOffer | null; chooseService?: string } | null>(null);
+	const openFrom = useCallback(
+		(from: number | null, type: string, name: string, service?: string, provider: ProviderOffer | null = null, chooseNew = false) => {
+			const modes = (provider ?? offers?.find((offer) => offer.service === service))?.credentialModes;
+			const request = paneRequestFor(findConnection(connections, type, name), type, name, service, modes);
+			setPane({ request, from, provider, chooseService: chooseNew && request.mode === 'add' ? service : undefined });
+		},
+		[connections, offers]
+	);
+	const openConnection = useCallback((type: string, name: string, service?: string) => openFrom(null, type, name, service), [openFrom]);
+	const closePane = useCallback(() => setPane(null), []);
 	// Whether a model connection can serve: until one can, the first screen asks for a key
 	const ready = offers?.some((offer) => offer.connection?.ready) ?? false;
 	const rootRef = useRef<HTMLDivElement>(null);
@@ -529,8 +556,9 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		async (type: string, key: string) => {
 			const known = types.find((candidate) => candidate.type === type);
 			if (!known) throw new Error('This server does not offer that kind of connection.');
-			await addKeyConnection(known, key);
 			const provider = offers ? keyProviders(offers).find((offer) => offer.credentialType === type) : undefined;
+			// In the one credential mode the provider's node takes, for a type with modes
+			await addKeyConnection(known, key, provider?.credentialModes);
 			const usable = offers?.find((offer) => offer.id === session.model?.provider)?.connection?.ready;
 			if (provider && !usable) choose(provider);
 			focusComposer();
@@ -549,6 +577,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 					void findAgentHost()?.openFile?.(path);
 				},
 				openConnection: (type, name, service) => openFrom(messageId, type, name, service),
+				openUpload: (address, node) => findAgentHost()?.openUpload?.(address, node),
 				send: handleSend,
 				note: addSystemMessage,
 				saveKey,
@@ -586,11 +615,15 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 
 	/**
 	 * The bubble of a turn that asked for a model key: the key card while it is open, then its sentence. When a
-	 * key was added some other way (the model menu) it offers Ask again, which sends the kept message.
+	 * key was added some other way (the model menu) it offers Ask again, which sends the kept message. A finished
+	 * turn whose checks its outcome draws as lines shows its answer without the code's "Checked: …" paragraph.
 	 */
 	const renderBody = useCallback(
 		(message: ChatMessage) => {
-			if (message.body?.kind !== MODEL_KEY_BODY) return null;
+			if (message.body?.kind !== MODEL_KEY_BODY) {
+				const prose = message.sender === 'bot' && drawsChecks(message, session.turnFor(message.id)) ? proseWithoutChecks(message.text) : null;
+				return prose === null ? null : <MarkdownRenderer content={prose} untrusted inheritText />;
+			}
 			const data = (message.body.data ?? {}) as { open?: boolean; service?: string };
 			if (!data.open) return null;
 			if (ready) {
@@ -605,8 +638,31 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 			}
 			return <ModelKeyCard title={KEY_NEEDED} offers={offers} service={data.service} disabled={!isConnected} focusKey onAdded={(provider) => keyAdded(message.id, provider)} onOpenConnection={(provider) => openFrom(message.id, provider.credentialType, provider.connectionName, provider.service, provider)} />;
 		},
-		[offers, ready, isConnected, keyAdded, openFrom]
+		[offers, ready, isConnected, keyAdded, openFrom, session]
 	);
+
+	// step: the agent segments (the rows after a user row) whose turn failed, by their first row: an older
+	// segment's avatar shows them stuck, so a failure can be found by scanning back
+	const failedSegments = useMemo(() => {
+		const failed = new Set<number>();
+		let segment: number[] = [];
+		for (const m of shown) {
+			if (m.sender === 'user') {
+				segment = [];
+				continue;
+			}
+			segment.push(m.id);
+			const outcome = session.turnFor(m.id)?.outcome;
+			if (m.isError || outcome === 'failed' || outcome === 'incomplete') segment.forEach((id) => failed.add(id));
+		}
+		return failed;
+	}, [shown, session]);
+
+	/** The avatar of an agent segment (transcript look): the live one on the latest, else a still grey one. */
+	const renderAvatar = useCallback((message: ChatMessage, at: { isLatest: boolean }) => segmentAvatar(session.sessionId, at.isLatest, failedSegments.has(message.id)), [session, failedSegments]);
+
+	/** A row's outcome drawn from its kept turn; null keeps the stock card (old rows, pasted keys). */
+	const renderCard = useCallback((message: ChatMessage) => turnOutcome({ message, turn: session.turnFor(message.id), undo: session.undoFor(message.id), onAction: handleCardAction }), [session, handleCardAction]);
 
 	// step: a starting point fills the composer's box (the last one in the conversation: the composer comes
 	// after the thread) and puts the cursor at its end; the person finishes the sentence and sends it
@@ -679,7 +735,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 			addKey: async (provider, key) => {
 				const type = types.find((candidate) => candidate.type === provider.credentialType);
 				if (!type) throw new Error('This server does not offer that kind of connection.');
-				await addKeyConnection(type, key);
+				await addKeyConnection(type, key, provider.credentialModes);
 				choose(provider);
 			},
 		}),
@@ -736,7 +792,7 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 					<StartView {...startProps} />
 				</div>
 			) : (
-				<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={welcome} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} renderBody={renderBody} />
+				<ChatView messages={shown} isTyping={isTyping} isConnected={isConnected} onSend={handleSend} placeholder="Reply to the agent..." emptySlot={welcome} controlsRow={composerControls} turn={controls} onCardAction={handleCardAction} renderBody={renderBody} variant="transcript" renderAvatar={renderAvatar} renderCard={renderCard} />
 			)}
 			{/* After the chat: its effects run after the box's, which has stored the draft by then */}
 			<StatusReport session={session} isTyping={isTyping} asks={controls.asks?.length ?? 0} lastIsError={lastIsError} draft={controls.draft} phase={controls.phase} returned={controls.returned} pulse={pulse} />

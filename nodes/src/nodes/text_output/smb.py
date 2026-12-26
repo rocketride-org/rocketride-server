@@ -24,11 +24,12 @@
 """
 The SMB share a Text Output node writes to: its settings, their checks and its own sessions.
 
-One ``SmbTarget`` is one configuration's share: the server and login of the
-node's SMB share connection, and the node's own store path. The node's
-``IGlobal`` holds one for a caller's writes, and ``IValidator`` builds one to
-check the node's own settings; both read the same rules here, so a start
-refuses what validation refuses.
+One ``SmbTarget`` is one configuration's share: the server, the store path
+(the share and the folder under it) and the login of the node's SMB share
+connection, and the node's own anonymize switch. The node's ``IGlobal`` holds
+one for a caller's writes, and ``IValidator`` builds one to check the node's
+own settings; both read the same rules here, so a start refuses what
+validation refuses.
 """
 
 import errno
@@ -103,13 +104,14 @@ class SmbTarget:
         Read the share's settings from a resolved configuration and the node's SMB share connection.
 
         Args:
-            config: The node's resolved configuration (``self.config``): ``storePath`` and ``anonymize``.
-            connection: The SMB share connection's fields: ``server``, ``username`` and ``password``.
+            config: The node's resolved configuration (``self.config``): ``anonymize``.
+            connection: The SMB share connection's fields: ``server``, ``storePath``, ``username`` and
+                ``password``.
         """
         self.smb_server: Optional[str] = connection.get('server')
+        self.store_path: Optional[str] = connection.get('storePath')
         self.username: Optional[str] = connection.get('username')
         self.password: Optional[str] = connection.get('password')
-        self.store_path: Optional[str] = config.get('storePath')
         self.anonymize: bool = bool(config.get('anonymize', False))
         # This target's own SMB connections and sessions, never smbclient's
         # process-wide pool, so no other configuration can reach them; open
@@ -154,6 +156,9 @@ class SmbTarget:
         HOSTNAME_REGEX = r'^(([a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9\-]*[a-zA-Z0-9])\.)*([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9\-]*[A-Za-z0-9])$'
         SERVER_REGEX = f'{IP_REGEX}|{HOSTNAME_REGEX}'
         SmbTarget.validate_param('Server Name', self.smb_server, pattern=SERVER_REGEX)
+        SmbTarget.validate_param(
+            'Store Path', self.store_path, min_lenght=3, max_length=256, validator=SmbTarget.validate_smb_path
+        )
 
         # An empty pair would log in as the engine's own account, so both are
         # required; a value of only whitespace counts as empty.
@@ -164,14 +169,11 @@ class SmbTarget:
 
     def check_node_settings(self) -> None:
         """
-        Check the node's own settings' syntax: the store path and the anonymize switch; nothing is connected.
+        Check the node's own setting: the anonymize switch; nothing is connected.
 
         Raises:
-            ValueError: The first setting that is missing or not valid, in words naming it.
+            ValueError: The setting is not valid, in words saying so.
         """
-        SmbTarget.validate_param(
-            'Store Path', self.store_path, min_lenght=3, max_length=256, validator=SmbTarget.validate_smb_path
-        )
         # In a pipeline the node is one component: it adds no classification
         # of its own, so a setting that promises masking is refused, never ignored
         if self.anonymize:

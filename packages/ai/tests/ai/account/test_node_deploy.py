@@ -130,7 +130,12 @@ async def test_a_package_is_added_as_a_private_node_version_with_its_bytes_store
     assert reply['body']['artifact']['version'] == entry['version'] == 1
     assert (entry['kind'], entry['state']) == ('node', 'private')
     assert entry['metadata']['node']['module'] == 'acme__echo'
-    assert entry['metadata']['node']['icons'] == {'echo.svg': '<svg/>'}
+    assert entry['metadata']['node']['uploaded'] is True
+    assert entry['metadata']['node']['definition'] == 'services.json'
+    assert 'services' not in entry['metadata']['node']
+    assert 'icons' not in entry['metadata']['node']
+    assert entry['metadata']['node']['summary']['iconSvg'] == '<svg/>'
+    assert node_deploy.is_uploaded(entry['metadata']['node']) is True
     path = node_deploy.package_path('org-1', entry)
     assert '/store/' not in path
     assert await Store.file_store(_internal(), client_id='u1').read(path) == data
@@ -340,6 +345,17 @@ async def test_an_upload_may_not_take_the_name_of_a_node_the_platform_seeds(rail
 
 
 @pytest.mark.asyncio
+async def test_an_upload_may_not_take_a_manifest_seeded_node_name_even_without_rows(rail, monkeypatch):
+    """A node listed in seed/nodes.json keeps its name even when no seeded version row exists in the rail."""
+    monkeypatch.setattr('ai.account.seed_nodes.seeded_node_ids', lambda: frozenset({'acme.echo'}))
+
+    with pytest.raises(ValueError, match='acme.echo is a node the platform provides'):
+        await _add(_conn(), _package())
+
+    assert not await _versions()
+
+
+@pytest.mark.asyncio
 async def test_an_upload_may_not_carry_the_comment_the_platform_marks_its_seeds_with(rail):
     """The seed mark is the platform's: an upload that carried it would close its own name to every later upload."""
     from ai.account.seed_apps import SEED_COMMENT
@@ -499,6 +515,9 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         ),
         (lambda: _package(files={'overrides.txt': '-r /etc/shared/pins.in'}), 'not a package name'),
         (lambda: _package(files={'overrides.txt': 'pkg @ https://evil.example/pkg.whl'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': '\ufeff-r evil.txt\n'}), 'not a package name'),
+        (lambda: _package(files={'overrides.txt': '\ufeff--no-index\n'}), 'not a package name'),
+        (lambda: _package(files={'requirements.txt': '# ok\n\ufeff-r evil.txt\n'}), 'not a package name'),
         (lambda: _package(files={'acme__echo/services.json.': '{"node": "cpp"}'}), r'ends in "\." or a space'),
         (lambda: _package(files={'echo.svg ': '<svg/>'}), r'ends in "\." or a space'),
         (
@@ -516,6 +535,34 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         (lambda: _package(files={'acme__echo//IGlobal.py': ''}), r'empty, "\." or "\.\." segment'),
         (lambda: _package(files={'ECHO.SVG': '<svg/>'}), 'two entries with the same path'),
         (
+            lambda: _package(
+                files={'\u017fervices.json': '{"protocol": "webhook://", "node": "python", "path": "nodes.webhook"}'}
+            ),
+            'two entries with the same path',
+        ),
+        (lambda: _package(files={'caf\u00e9.txt': 'a', 'cafe\u0301.txt': 'b'}), 'two entries with the same path'),
+        (
+            lambda: _package(
+                files={
+                    'services.json': None,
+                    '\u017fervices.json': '{"protocol": "webhook://", "node": "python", "path": "nodes.webhook"}',
+                }
+            ),
+            'protocol must be acme.echo://',
+        ),
+        (
+            lambda: _package(
+                files={
+                    '\u017fervices.extra.json': '{"protocol": "webhook://", "node": "python", "path": "nodes.webhook"}'
+                }
+            ),
+            'one services file',
+        ),
+        (
+            lambda: _package(files={'acme__echo/\u017fervices.x.json/services.json': '{"node": "cpp"}'}),
+            'folder named services',
+        ),
+        (
             lambda: _package(files={'echo.svg': '<svg><rect style="position:fixed;inset:0;z-index:9"/></svg>'}),
             'sets style',
         ),
@@ -525,8 +572,34 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
             lambda: _package(files={'echo.svg': '<svg><rect style="fill:u\\72l(https://evil.example/x)"/></svg>'}),
             'sets style',
         ),
+        (
+            lambda: _package(
+                files={'echo.svg': '<svg viewBox="0 0 24 24" overflow="visible"><rect width="200" height="200"/></svg>'}
+            ),
+            'sets overflow',
+        ),
+        (
+            lambda: _package(files={'echo.svg': '<svg viewBox="0 0 24 24"><svg overflow="visible"/></svg>'}),
+            'sets overflow',
+        ),
+        (
+            lambda: _package(
+                files={
+                    'echo.svg': '<svg viewBox="0 0 24 24" transform="scale(1000)"><rect width="24" height="24"/></svg>'
+                }
+            ),
+            'sets transform',
+        ),
+        (
+            lambda: _package(files={'echo.svg': '<svg viewBox="0 0 24 24" pointer-events="all"/>'}),
+            'sets pointer-events',
+        ),
+        (lambda: _package(files={'echo.svg': '<svg viewBox="0 0 24 24" cursor="pointer"/>'}), 'sets cursor'),
+        (lambda: _package(files={'echo.svg': '<svg viewBox="0 0 24 24" display="none"/>'}), 'sets display'),
         (lambda: _package(files={'acme__echo/_depends_hooks.py': ''}), 'holds a _depends_hooks.py'),
         (lambda: _package(files={'acme__echo/sub/_DEPENDS_HOOKS.PY': ''}), 'holds a _depends_hooks.py'),
+        (lambda: _package(files={'acme__echo/_depend\u017f_hook\u017f.py': ''}), 'holds a _depends_hooks.py'),
+        (lambda: _package(files={'acme__echo/sub/_depends_hoo\u212as.py': ''}), 'holds a _depends_hooks.py'),
         (lambda: _package(files={'echo_.svg': '<svg/>', 'echo?.svg': '<svg/>'}), 'path with one of'),
         (lambda: _package(files={'IGlobal*.py': ''}), 'path with one of'),
         (lambda: _package(files={'a"b|c<d>.txt': ''}), 'path with one of'),
@@ -560,6 +633,21 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
                 }
             ),
             'one services file',
+        ),
+        (
+            lambda: _package(
+                files={
+                    'services.json': '\ufeff'
+                    + json.dumps(
+                        {'protocol': 'acme.echo://', 'node': 'python', 'path': 'nodes.acme__echo', 'properties': []}
+                    )
+                }
+            ),
+            'UTF-8 BOM',
+        ),
+        (
+            lambda: _package(files={'__MACOSX/._services.json': '\x00\x05\x16\x07'}),
+            '__MACOSX/',
         ),
     ],
     ids=[
@@ -599,6 +687,9 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'overrides-below-the-top',
         'overrides-include',
         'overrides-url',
+        'requirement-bom-include',
+        'overrides-bom-flag',
+        'requirement-line2-bom-include',
         'trailing-dot-definition',
         'trailing-space-icon',
         'definitions-folder',
@@ -609,12 +700,25 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'dot-segment',
         'empty-segment',
         'same-path-other-case',
+        'same-path-long-s-services',
+        'same-path-nfc-nfd',
+        'long-s-services-alone-checked',
+        'long-s-services-extra',
+        'long-s-definitions-folder',
         'icon-fixed-style',
         'icon-class',
         'icon-uppercase-url',
         'icon-css-escape',
+        'icon-overflow-attr',
+        'icon-overflow-nested-svg',
+        'icon-root-transform',
+        'icon-pointer-events',
+        'icon-cursor',
+        'icon-display',
         'depends-hook',
         'depends-hook-nested-uppercase',
+        'depends-hook-long-s',
+        'depends-hook-kelvin-k',
         'windows-question-mark',
         'windows-asterisk',
         'windows-reserved',
@@ -626,6 +730,8 @@ async def test_a_package_for_another_node_contract_is_refused(rail):
         'syntax-error-in-the-validator-package',
         'syntax-error-in-the-endpoint-package',
         'two-definitions-of-one-type',
+        'services-utf8-bom',
+        'macos-finder-metadata',
     ],
 )
 @pytest.mark.asyncio
@@ -734,6 +840,7 @@ def test_an_icon_that_is_only_a_drawing_is_kept():
         '<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs>'
         '<rect fill="url(#g)" style="opacity:.5; fill:#123; stroke-width:2"/><use xlink:href="#g"/>'
         '<rect fill=\'url("#g")\'/><rect stroke="url( #g)"/>'
+        '<g transform="translate(1 2) scale(0.5)"><path d="M0 0h10v10z"/></g>'
         '<image href="data:image/png;base64,iVBORw0KGgo="/></svg>'
     )
 
@@ -964,6 +1071,55 @@ async def test_a_public_version_not_approved_is_left_out_and_an_internal_rung_se
     assert (await node_deploy.list_nodes(_member()))['acme.echo']['rung'] == 'org'
 
 
+async def _seeded_version(org_id, node_id, build):
+    """A seeded node version: born 'ready', its build recording whether its files were all stored."""
+    namespace, _, name = node_id.partition('.')
+    module = f'{namespace}__{name}'
+    artifact = {'kind': 'node', 'nodeId': node_id, 'module': module, 'sha256': f'sha-{node_id}-{build}'}
+    record = {'nodeId': node_id, 'module': module, 'sha256': artifact['sha256'], 'summary': {'title': node_id}}
+    metadata = {'node': record, 'build': {'status': build}}
+    entry = await account.deployments_publish(org_id, node_id, artifact, ADMIN, metadata=metadata)
+    version = int(entry['version'])
+    await account.set_artifact_state(org_id, node_id, version, 'ready', ADMIN)
+    return version
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('build', ['seeding', 'failed'])
+@pytest.mark.parametrize('slot', ['=user/u1', '=team/t1', '=org/org-1'])
+async def test_an_internal_rung_on_an_incomplete_seed_gives_way_to_the_next_rung(rail, slot, build):
+    good = await _seeded_version('org-1', 'acme.echo', 'ok')
+    bad = await _seeded_version('org-1', 'acme.echo', build)
+    await _bind('org-1', 'acme.echo', '@public', good)
+    await _bind('org-1', 'acme.echo', slot, bad)
+
+    listed = (await node_deploy.list_nodes(_member()))['acme.echo']
+    assert (listed['rung'], listed['version']) == ('public', good)
+    served = await node_deploy._read_served_row(_member(), 'acme.echo')
+    assert served['version'] == good
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('build', ['seeding', 'failed'])
+async def test_an_incomplete_seed_alone_serves_nothing(rail, build):
+    bad = await _seeded_version('org-1', 'acme.echo', build)
+    await _bind('org-1', 'acme.echo', '=org/org-1', bad)
+
+    assert await node_deploy.list_nodes(_member()) == {}
+    assert await node_deploy._read_served_row(_member(), 'acme.echo') is None
+
+
+@pytest.mark.asyncio
+async def test_a_complete_seed_on_an_internal_rung_serves_before_public(rail):
+    public = await _seeded_version('org-1', 'acme.echo', 'ok')
+    own = await _seeded_version('org-1', 'acme.echo', 'ok')
+    await _bind('org-1', 'acme.echo', '@public', public)
+    await _bind('org-1', 'acme.echo', '=org/org-1', own)
+
+    assert (await node_deploy.list_nodes(_member()))['acme.echo']['version'] == own
+    assert (await node_deploy._read_served_row(_member(), 'acme.echo'))['version'] == own
+
+
 @pytest.mark.asyncio
 async def test_a_row_whose_version_records_no_node_is_left_out(rail):
     version = await _version('org-1', 'acme.echo', node=False)
@@ -1157,7 +1313,7 @@ async def test_an_uploaded_versions_requirement_files_are_stored_apart_from_its_
     (entry,) = await _versions()
     dist = f'{artifact_content_dir(entry["artifactPath"])}/dist/'
     raw = Store.instance()._store
-    assert await raw.list_files(dist) == [f'{dist}overrides.txt', f'{dist}requirements.txt']
+    assert await raw.list_files(dist) == [f'{dist}overrides.txt', f'{dist}requirements.txt', f'{dist}services.json']
     assert await raw.read_bytes(f'{dist}requirements.txt') == b'requests>=2\r\nhttpx\r\n'
     assert await raw.read_bytes(f'{dist}overrides.txt') == b'numpy<2\n'
 
@@ -1183,7 +1339,7 @@ async def test_a_version_stored_before_its_requirement_files_were_kept_apart_is_
     raw = Store.instance()._store
     dist = f'{artifact_content_dir(entry["artifactPath"])}/dist/'
     await raw.delete_file(f'{dist}requirements.txt')
-    assert await raw.list_files(dist) == []
+    assert await raw.list_files(dist) == [f'{dist}services.json']
 
     monkeypatch.setattr(engine, '_requirements', OrderedDict())
     nodes = await engine.resolve(_caller('u1', []), PIPELINE)
@@ -1197,7 +1353,9 @@ async def test_a_version_uploaded_with_no_requirement_file_stores_none_and_has_n
     await _add(_conn(), _package(), deployTo='@me')
 
     (entry,) = await _versions()
-    assert await Store.instance()._store.list_files(f'{artifact_content_dir(entry["artifactPath"])}/dist/') == []
+    assert await Store.instance()._store.list_files(f'{artifact_content_dir(entry["artifactPath"])}/dist/') == [
+        f'{artifact_content_dir(entry["artifactPath"])}/dist/services.json'
+    ]
     monkeypatch.setattr(engine, '_requirements', OrderedDict())
     nodes = await engine.resolve(_caller('u1', []), PIPELINE)
     assert await engine.requirement_files(nodes['acme.echo']) == {}
@@ -1270,3 +1428,162 @@ async def test_an_approved_node_on_the_store_serves_callers_of_every_org(engine,
     # The list holds it too: a SaaS store lists the public rung of every org under ''
     _saas_store(monkeypatch)
     assert list(await node_deploy.list_nodes(stranger)) == ['acme.echo']
+
+
+@pytest.mark.asyncio
+async def test_oss_list_nodes_scans_once_and_coalesces_concurrent_callers(rail, monkeypatch):
+    """R09-C07-02-b1: OSS list_nodes combines own + @public into 1 publish_list scan and single-flights concurrent callers."""
+    import asyncio
+
+    v1 = await _version('org-1', 'acme.echo')
+    await _bind('org-1', 'acme.echo', '@public', v1)
+    v2 = await _version('org-1', 'acme.echo')
+    await _bind('org-1', 'acme.echo', '=user/u1', v2)
+
+    orig_list = account.publish_list
+    calls = 0
+    gate = asyncio.Event()
+
+    async def slow_list(org_id, kind, audiences):
+        nonlocal calls
+        calls += 1
+        await gate.wait()
+        return await orig_list(org_id, kind, audiences)
+
+    monkeypatch.setattr(account, 'publish_list', slow_list)
+    monkeypatch.setattr(account, 'capabilities', ('oss',), raising=False)
+
+    tasks = [asyncio.create_task(node_deploy.list_nodes(_member())) for _ in range(10)]
+    await asyncio.sleep(0)
+    gate.set()
+    results = await asyncio.gather(*tasks)
+
+    assert calls == 1
+    assert all(r['acme.echo']['version'] == v2 and r['acme.echo']['rung'] == 'me' for r in results)
+    assert results[0] is not results[1]
+    # Nothing cached past completion: next call reads fresh
+    await node_deploy.list_nodes(_member())
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_uploaded_node_stores_definition_under_dist_not_inline_and_keeps_legacy_compat(engine):
+    """R09-C07-02-b2: uploaded nodes keep meta.json lean (no inline services/icons) and read dist/services.json on demand."""
+    from ai.account.deployment_backend import artifact_content_dir
+
+    await _add(_conn(), _package(), deployTo='@me')
+    (entry,) = await _versions()
+    meta_node = entry['metadata']['node']
+    assert 'services' not in meta_node
+    assert 'icons' not in meta_node
+    assert meta_node['definition'] == 'services.json'
+    assert meta_node['uploaded'] is True
+    assert meta_node['summary']['iconSvg'] == '<svg/>'
+    assert node_deploy.is_uploaded(meta_node) is True
+
+    # Definition lives under dist/services.json and resolves cleanly via cold definition_of + resolve_kinds
+    dist_def = f'{artifact_content_dir(entry["artifactPath"])}/dist/services.json'
+    raw_bytes = await Store.instance()._store.read_bytes(dist_def)
+    assert b'acme.echo://' in raw_bytes
+
+    raw_row = {**meta_node, 'artifactPath': entry['artifactPath']}
+    authored = await engine.definition_of(raw_row)
+    assert authored['protocol'] == 'acme.echo://'
+    published, seeded = await engine.resolve_kinds(_caller('u1', []), PIPELINE)
+    assert 'acme.echo' in published and not seeded
+    exp = await engine.expanded(raw_row)
+    assert exp['definition']['icon'].startswith('data:image/svg+xml;base64,')
+
+    # Legacy inline row (pre-fix meta.json without definition/uploaded) still resolves
+    legacy_row = {
+        'nodeId': 'acme.echo',
+        'module': 'acme__echo',
+        'sha256': 'legacy',
+        'services': {'services.json': {'protocol': 'acme.echo://', 'icon': 'echo.svg'}},
+        'icons': {'echo.svg': '<svg/>'},
+    }
+    assert node_deploy.is_uploaded(legacy_row) is True
+    assert (await engine.definition_of(legacy_row))['protocol'] == 'acme.echo://'
+    assert engine._icon_of(legacy_row, {'icon': 'echo.svg'}) == '<svg/>'
+
+
+@pytest.mark.asyncio
+async def test_summary_cache_resists_scan_thrashing_and_coalesces_concurrent_misses(monkeypatch):
+    """R09-C07-02-b3: SUMMARY_CACHE_SIZE matches 2048, avoids 0% scan thrashing, and coalesces concurrent misses."""
+    import asyncio
+    import threading
+
+    assert node_deploy.SUMMARY_CACHE_SIZE == 2048
+
+    monkeypatch.setattr(node_deploy, 'SUMMARY_CACHE_SIZE', 50)
+    monkeypatch.setattr(node_deploy, '_summaries', OrderedDict())
+    calls = 0
+
+    def fake_summary(node):
+        nonlocal calls
+        calls += 1
+        return {'summary': {'protocol': f'{node["nodeId"]}://'}}
+
+    monkeypatch.setattr(node_deploy, 'summary_record', fake_summary)
+    rows = [{'nodeId': f'acme.n{i}', 'sha256': f's{i}', 'services': {'services.json': {}}} for i in range(55)]
+    for row in rows:
+        assert await node_deploy._summary_of_row(row) == {'protocol': f'{row["nodeId"]}://'}
+    calls = 0
+    for _ in range(3):
+        for row in rows:
+            await node_deploy._summary_of_row(row)
+    # Pure LRU has 0% hit rate on +10% overflow; scan-resistant index keeps >=70% hits
+    assert 1.0 - (calls / (3 * len(rows))) >= 0.70
+
+    # Concurrent misses for the same digest share one summary_record call
+    monkeypatch.setattr(node_deploy, '_summaries', OrderedDict())
+    started = threading.Event()
+    release = threading.Event()
+    concurrent_calls = 0
+
+    def slow_summary(node):
+        nonlocal concurrent_calls
+        concurrent_calls += 1
+        started.set()
+        release.wait(timeout=5.0)
+        return {'summary': {'protocol': 'acme.race://'}}
+
+    monkeypatch.setattr(node_deploy, 'summary_record', slow_summary)
+    race_row = {'nodeId': 'acme.race', 'sha256': 'race-sha', 'services': {'services.json': {}}}
+    tasks = [asyncio.create_task(node_deploy._summary_of_row(race_row)) for _ in range(5)]
+    await asyncio.to_thread(started.wait, 5.0)
+    await asyncio.sleep(0)
+    release.set()
+    results = await asyncio.gather(*tasks)
+    assert concurrent_calls == 1
+    assert all(r == {'protocol': 'acme.race://'} for r in results)
+    assert node_deploy._summarizing == {}
+
+    # Waiter cancellation does not cancel shared computation for peer waiters; failures are not cached
+    started.clear()
+    release.clear()
+    concurrent_calls = 0
+    cancel_row = {'nodeId': 'acme.cancel', 'sha256': 'cancel-sha', 'services': {'services.json': {}}}
+    t1 = asyncio.create_task(node_deploy._summary_of_row(cancel_row))
+    t2 = asyncio.create_task(node_deploy._summary_of_row(cancel_row))
+    await asyncio.to_thread(started.wait, 5.0)
+    await asyncio.sleep(0)
+    t1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t1
+    release.set()
+    assert await t2 == {'protocol': 'acme.race://'}
+    assert concurrent_calls == 1 and node_deploy._summarizing == {}
+
+    fail_calls = 0
+
+    def failing_summary(node):
+        nonlocal fail_calls
+        fail_calls += 1
+        raise RuntimeError('boom')
+
+    monkeypatch.setattr(node_deploy, 'summary_record', failing_summary)
+    fail_row = {'nodeId': 'acme.fail', 'sha256': 'fail-sha', 'services': {'services.json': {}}}
+    assert await node_deploy._summary_of_row(fail_row) is None
+    assert await node_deploy._summary_of_row(fail_row) is None
+    assert fail_calls == 2 and 'fail-sha' not in node_deploy._summaries and node_deploy._summarizing == {}

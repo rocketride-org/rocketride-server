@@ -4,12 +4,13 @@
 # =============================================================================
 
 """
-OpenSearch signs in only with its OpenSearch connection; with no authentication it takes none.
+OpenSearch always reaches its server on its OpenSearch connection, whose credential mode says how it signs in.
 
-``auth`` "basic" asks the server for the node's ``opensearch`` connection when the control starts and builds the
-client, held on the IGlobal instance, on the connection's URL (over HTTPS), user and password, trusting the
-connection's own CA beside the usual roots. The node holds no login and its Host is not used. ``auth`` "none" asks for
-no connection and reaches the node's Host with no login. Nothing reaches a network: the client is a stand-in.
+Every start asks the server for the node's ``opensearch`` connection and builds the client, held on the IGlobal
+instance, on the connection's URL, trusting the connection's own CA beside the usual roots. In the connection's
+``basic`` mode the client signs in with the mode's user and password, over HTTPS; in its ``none`` mode it sends no
+login. The node holds no host, no authentication choice and no login. Nothing reaches a network: the client is a
+stand-in.
 """
 
 from __future__ import annotations
@@ -30,8 +31,17 @@ from nodes.store_elasticsearch.IGlobal import IGlobal
 from ..framework.discovery import _parse_service_json
 from .test_connection import NODE
 
-#: The connection the server hands the node in these tests
-CONNECTION = {'url': 'search.corp.example:9200', 'username': 'svc', 'password': ' conn pass '}
+#: The connection the server hands the node in these tests, in its basic mode. Fields are given as the node is
+#: handed them: the mode, the URL every mode shares, and the mode's own fields by short name
+CONNECTION = {
+    'url': 'search.corp.example:9200',
+    'credentialMode': 'basic',
+    'username': 'svc',
+    'password': ' conn pass ',
+}
+
+#: A connection in its none mode: a URL and no login, for a server that takes none
+NO_LOGIN = {'url': 'localhost:9200', 'credentialMode': 'none'}
 
 
 def _resolve(conn_config):
@@ -40,8 +50,8 @@ def _resolve(conn_config):
 
 
 def _resolved(**more):
-    """A resolved config on basic authentication, written by hand: the resolver refuses a login the node holds."""
-    config = {'auth': 'basic', 'host': 'http://node-host.example:9200', 'collection': 'docs', 'mode': 'index'}
+    """A resolved config written by hand: the resolver refuses a host, an authentication or a login the node holds."""
+    config = {'collection': 'docs', 'mode': 'index'}
     config.update(search=False, **more)
     return config
 
@@ -85,64 +95,90 @@ def _store_client(opensearch_client):
 # ==== The service file ================================================================
 
 
-def test_the_auth_selector_is_the_connection_or_no_authentication():
+def test_the_node_holds_no_host_or_authentication_and_its_connection_holds_both():
     service = _parse_service_json(str(NODE / 'services.opensearch.json'))
-    [selector] = [p for p in service['properties'] if isinstance(p, dict) and p.get('name') == 'auth']
-    assert selector['default'] == 'basic'
-    assert set(selector['enum']) == {'basic', 'none'}
-    assert not [name for name, choice in selector['enum'].items() if 'properties' in choice]
+    # The node's one selector is its store mode: no authentication choice, no host
+    assert [p['name'] for p in service['properties'] if isinstance(p, dict)] == ['mode']
+    assert 'opensearch.host' not in service['properties'] and 'opensearch.host' not in service['propertyDefinitions']
+    assert 'host' not in ' '.join(service['tile']) and '${parameters.opensearch.collection}' in ' '.join(
+        service['tile']
+    )
     definitions = service['propertyDefinitions']
-    # The only secret is the connection's form field
+    # The connection: the URL and CA every mode shares, beside its credential mode, always asked for
+    block = service['credentials']
+    assert 'when' not in block and 'credentialModes' not in block
+    assert block['properties'] == [
+        'opensearch_connection.url',
+        'opensearch_connection.credentialMode',
+        'opensearch_connection.caCertificate',
+    ]
+    mode = definitions['opensearch_connection.credentialMode']
+    assert (mode['name'], mode['type'], mode['default']) == ('credentialMode', 'string', 'basic')
+    assert {value: choice.get('properties', []) for value, choice in mode['enum'].items()} == {
+        'basic': ['opensearch_connection.username', 'opensearch_connection.password'],
+        'none': [],
+    }
+    # The only secret is the connection's basic mode's password
     assert [name for name, field in definitions.items() if field.get('secret')] == ['opensearch_connection.password']
     assert not {'opensearch.username', 'opensearch.password'} & set(definitions)
-    assert service['credentials']['when'] == {'auth': ['basic']}
     for required in ('url', 'username', 'password'):
         assert definitions[f'opensearch_connection.{required}']['required'] is True, required
     assert 'required' not in definitions['opensearch_connection.caCertificate']
+    # The test runs on a local server that takes no login, on a connection in the none mode
+    test = service['test']
+    assert 'profiles' not in test
+    assert test['connection'] == {'fields': {'url': 'http://localhost:9200', 'credentialMode': 'none'}}
 
 
-def test_the_node_decides_by_the_same_choice_its_service_names():
-    from nodes.store_elasticsearch.constants import OPENSEARCH_CONNECTION_AUTH
+def test_the_node_decides_by_the_same_modes_its_service_names():
+    from nodes.store_elasticsearch.constants import OPENSEARCH_MODE_BASIC, OPENSEARCH_MODE_NONE
 
     service = _parse_service_json(str(NODE / 'services.opensearch.json'))
-    assert service['credentials']['when'] == {'auth': [OPENSEARCH_CONNECTION_AUTH]}
+    mode = service['propertyDefinitions']['opensearch_connection.credentialMode']
+    assert list(mode['enum']) == [OPENSEARCH_MODE_BASIC, OPENSEARCH_MODE_NONE]
 
 
 @pytest.mark.parametrize(
     'stored, named',
     [
-        ({'basic': {'password': 'own-pass'}}, 'password'),
-        ({'auth': 'basic', 'basic': {'username': 'admin'}}, 'username'),
-        ({'auth': 'connection'}, '"auth" is set to a value that is not one of its options'),
+        # The node has no basic branch any more: a stored login under it is an unknown key
+        ({'basic': {'password': 'own-pass'}}, 'basic'),
+        ({'basic': {'username': 'admin'}}, 'basic'),
+        ({'password': 'own-pass'}, 'password'),
+        ({'auth': 'basic'}, 'auth'),
+        ({'auth': 'none'}, 'auth'),
+        ({'host': 'http://localhost:9200'}, 'host'),
     ],
-    ids=['own-password', 'own-username', 'connection-choice'],
+    ids=['own-password', 'own-username', 'flat-password', 'auth-basic', 'auth-none', 'host'],
 )
-def test_a_login_or_choice_the_service_no_longer_has_does_not_resolve(stored, named):
+def test_a_host_login_or_authentication_the_node_no_longer_has_does_not_resolve(stored, named):
+    """No conversion: a pipe saved before the move is refused, the old key named."""
     with pytest.raises(ConfigError, match=named):
         _resolve(stored)
 
 
-# ==== Basic authentication: the connection ==============================================
+# ==== Basic authentication: the connection's basic mode =================================
 
 
 def test_basic_authentication_reads_its_login_from_the_connection_never_from_the_config(opensearch_client, monkeypatch):
     asked = _server(monkeypatch)
-    glb = _iglobal({'auth': 'basic'})
-    glb._begin_opensearch(_resolved(username='admin', password='own-pass'))
+    glb = _iglobal({})
+    # Written by hand: a host, an authentication choice and a login the node holds are never read
+    glb._begin_opensearch(_resolved(host='http://node-host.example:9200', auth='none', username='admin', password='x'))
     assert asked == ['opensearch']
     built = _store_client(opensearch_client)
-    # The connection's server, reached over HTTPS; its login as it holds it; never the node's Host or a login it holds
+    # The connection's server, reached over HTTPS; its login as it holds it; never a host or login of the node's
     assert built['host'] == 'https://search.corp.example:9200' and glb.host == 'https://search.corp.example:9200'
     assert (built['username'], built['password']) == ('svc', ' conn pass ')
 
 
-@pytest.mark.parametrize('stored', [{'connection': 'OpenSearch'}, {'connection': 'OpenSearch', 'auth': 'basic'}])
+@pytest.mark.parametrize('stored', [{'connection': 'OpenSearch'}, {'connection': 'OpenSearch', 'collection': 'docs'}])
 def test_a_stored_pipeline_naming_its_connection_asks_once_and_signs_in_only_to_its_server(
     opensearch_client, monkeypatch, stored
 ):
     asked = _server(monkeypatch)
     glb = _iglobal(stored)
-    glb._begin_opensearch(_resolve({**stored, 'host': 'http://node-host.example:9200'}))
+    glb._begin_opensearch(_resolve(stored))
     assert asked == ['opensearch']
     built = _store_client(opensearch_client)
     assert built['host'] == 'https://search.corp.example:9200'
@@ -165,7 +201,7 @@ def test_the_connections_ca_is_trusted_beside_the_usual_roots(opensearch_client,
     monkeypatch.setattr(iglobal_module, 'ssl_context', ssl_context)
     ca = '-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----\n'
     _server(monkeypatch, {**CONNECTION, 'caCertificate': ca})
-    stored = {'auth': 'basic'}
+    stored = {}
     _iglobal(stored)._begin_opensearch(_resolve(stored))
     assert made == [ca]
     assert isinstance(_store_client(opensearch_client)['ssl_context'], ssl.SSLContext)
@@ -173,7 +209,7 @@ def test_the_connections_ca_is_trusted_beside_the_usual_roots(opensearch_client,
 
 def test_no_connection_is_refused_naming_the_remedy(opensearch_client, monkeypatch):
     _server(monkeypatch, refusal=RuntimeError('this node has no connection chosen'))
-    stored = {'auth': 'basic'}
+    stored = {}
     with pytest.raises(ValueError) as refused:
         _iglobal(stored)._begin_opensearch(_resolve(stored))
     message = str(refused.value)
@@ -194,23 +230,56 @@ def test_an_unusable_connection_is_refused_without_quoting_its_password(
     opensearch_client, monkeypatch, fields, refused
 ):
     _server(monkeypatch, fields)
-    stored = {'auth': 'basic'}
+    stored = {}
     with pytest.raises(ValueError, match=refused) as caught:
         _iglobal(stored)._begin_opensearch(_resolve(stored))
     assert 'conn pass' not in str(caught.value)
     opensearch_client.assert_not_called()
 
 
-# ==== No authentication ==================================================================
+@pytest.mark.parametrize('mode', [None, '', 'connection', 'Basic'], ids=['absent', 'empty', 'unknown', 'case'])
+def test_a_connection_stating_no_authentication_the_node_knows_is_refused(opensearch_client, monkeypatch, mode):
+    """No fallback: a connection with no mode is neither signed in with nor reached with no login."""
+    fields = {key: value for key, value in CONNECTION.items() if key != 'credentialMode'}
+    if mode is not None:
+        fields['credentialMode'] = mode
+    _server(monkeypatch, fields)
+    with pytest.raises(ValueError, match='states no authentication this node knows') as caught:
+        _iglobal({})._begin_opensearch(_resolve({}))
+    assert 'conn pass' not in str(caught.value)
+    opensearch_client.assert_not_called()
 
 
-def test_no_authentication_asks_for_no_connection_and_reaches_the_nodes_host(opensearch_client, monkeypatch):
-    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
-    stored = {'auth': 'none'}
+# ==== No authentication: the connection's none mode =====================================
+
+
+def test_no_authentication_reaches_the_connections_server_with_no_login(opensearch_client, monkeypatch):
+    asked = _server(monkeypatch, NO_LOGIN)
+    stored = {}
     _iglobal(stored)._begin_opensearch(_resolve(stored))
-    assert asked == []
+    assert asked == ['opensearch']
     built = _store_client(opensearch_client)
+    # A URL with no scheme is reached with http: no password travels, so nothing upgrades it
     assert (built['host'], built['username'], built['password']) == ('http://localhost:9200', None, None)
+
+
+def test_no_authentication_trusts_the_connections_ca_over_https(opensearch_client, monkeypatch):
+    import nodes.store_elasticsearch.IGlobal as iglobal_module
+
+    made = []
+
+    def ssl_context(*, system_store=False, extra_pem=''):
+        made.append(extra_pem)
+        return ssl.create_default_context()
+
+    monkeypatch.setattr(iglobal_module, 'ssl_context', ssl_context)
+    ca = '-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----\n'
+    _server(monkeypatch, {**NO_LOGIN, 'url': 'https://search.corp.example:9200', 'caCertificate': ca})
+    _iglobal({})._begin_opensearch(_resolve({}))
+    assert made == [ca]
+    built = _store_client(opensearch_client)
+    assert (built['username'], built['password']) == (None, None)
+    assert isinstance(built['ssl_context'], ssl.SSLContext)
 
 
 #: A password a person wrote into an address, which no log line or error may hold
@@ -235,13 +304,15 @@ def _logged(monkeypatch) -> list:
     ],
     ids=['with-scheme', 'no-scheme', 'slash-in-password'],
 )
-def test_a_login_in_the_host_is_refused_at_start_and_never_logged(opensearch_client, monkeypatch, host):
-    """No authentication reaches the Host with no login: a login written into it would be signed in with."""
-    _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
+def test_a_login_in_the_url_of_a_connection_with_no_authentication_is_refused_and_never_logged(
+    opensearch_client, monkeypatch, host
+):
+    """No authentication sends no login: a login written into the connection's URL would be signed in with."""
+    _server(monkeypatch, {**NO_LOGIN, 'url': host})
     logged = _logged(monkeypatch)
-    stored = {'auth': 'none'}
-    with pytest.raises(ValueError, match='OpenSearch: the Host holds a login') as refused:
-        _iglobal(stored)._begin_opensearch(_resolve({**stored, 'host': host}))
+    stored = {}
+    with pytest.raises(ValueError, match="OpenSearch: the OpenSearch connection's URL holds a login") as refused:
+        _iglobal(stored)._begin_opensearch(_resolve(stored))
     assert "a login belongs in the connection's own user and password fields" in str(refused.value)
     assert TYPED_PASSWORD not in str(refused.value) and 'search.example' not in str(refused.value)
     assert [line for line in logged if TYPED_PASSWORD in line] == []
@@ -251,7 +322,7 @@ def test_a_login_in_the_host_is_refused_at_start_and_never_logged(opensearch_cli
 def test_a_login_in_the_connections_url_is_refused_at_start_and_never_logged(opensearch_client, monkeypatch):
     _server(monkeypatch, {**CONNECTION, 'url': f'https://admin:{TYPED_PASSWORD}@search.corp.example:9200'})
     logged = _logged(monkeypatch)
-    stored = {'auth': 'basic'}
+    stored = {}
     with pytest.raises(ValueError, match="OpenSearch: the OpenSearch connection's URL holds a login") as refused:
         _iglobal(stored)._begin_opensearch(_resolve(stored))
     assert TYPED_PASSWORD not in str(refused.value) and 'conn pass' not in str(refused.value)
@@ -283,21 +354,21 @@ def test_without_authentication_the_scheme_is_kept_and_lowercased(host, expected
 
 @pytest.mark.parametrize('use_auth', [True, False])
 def test_a_scheme_other_than_http_or_https_is_refused_naming_the_setting_not_the_host(use_auth):
-    with pytest.raises(ValueError, match='Host must start with http:// or https://') as refused:
+    with pytest.raises(ValueError, match="OpenSearch connection's URL must start with http:// or https://") as refused:
         normalize_opensearch_host('ftp://secret-host.example', use_auth)
     assert 'secret-host' not in str(refused.value)
 
 
 def test_an_uppercase_http_connection_url_reaches_the_client_as_https(opensearch_client, monkeypatch):
     _server(monkeypatch, {**CONNECTION, 'url': 'HTTP://search.corp.example:9200'})
-    stored = {'auth': 'basic'}
+    stored = {}
     _iglobal(stored)._begin_opensearch(_resolve(stored))
     assert _store_client(opensearch_client)['host'] == 'https://search.corp.example:9200'
 
 
 def test_a_connection_url_with_another_scheme_is_refused_naming_the_connections_url(opensearch_client, monkeypatch):
     _server(monkeypatch, {**CONNECTION, 'url': 'ftp://search.corp.example'})
-    stored = {'auth': 'basic'}
+    stored = {}
     with pytest.raises(ValueError, match="OpenSearch connection's URL must start with") as refused:
         _iglobal(stored)._begin_opensearch(_resolve(stored))
     assert 'search.corp' not in str(refused.value) and 'conn pass' not in str(refused.value)

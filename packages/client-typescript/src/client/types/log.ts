@@ -203,6 +203,8 @@ export interface LogReadResult {
 	nextSeq?: number;
 	/** Present when the request reached below the retention horizon. */
 	truncatedAtSeq?: number;
+	/** Lines of the segment that could not be decoded and were skipped. */
+	corruptLines?: number;
 }
 
 /** Response of `client.log.delete()`. */
