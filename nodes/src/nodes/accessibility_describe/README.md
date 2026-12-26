@@ -149,11 +149,14 @@ retries for errors whose messages indicate a timeout, connection failure, HTTP
 `500`, `502`, `503`, or `504`, or an internal server error; retry waits are 1,
 2, and 4 seconds.
 
-If all attempts fail, it raises an accessibility-vision error. Authentication,
-rate-limit, invalid-input, unavailable-model, timeout, and safety-block
-messages are translated to user-facing error text; other failures retain the
-Google AI error message. A missing image or malformed image data URL raises a
-value error before the model request.
+If all attempts fail, the error is one of the node's own sentences:
+authentication, rate-limit, invalid-input, unavailable-model, timeout, and
+safety-block failures each have one, and any other failure reads
+`Google AI error: the run log holds its message.` The provider's own message
+never reaches the error, since it can hold request ids, project names or part of
+the key; it is written to the run log as a warning, with URLs, hosts and keys
+removed. A missing image or malformed image data URL raises a value error before
+the model request.
 
 ### Model sync
 

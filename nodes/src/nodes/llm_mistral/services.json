@@ -130,14 +130,16 @@
 					"title": "Mistral 5 Flash",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 256000 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 256000 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"mistral-5-nano": {
 					"title": "Mistral 5 Nano",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 256000 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 256000 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"mistral-large-4-0": {
@@ -145,7 +147,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 1000000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"mistral-small-2603": {
@@ -168,21 +171,24 @@
 					"title": "Ministral 3 (14B)",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 209715 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 209715 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"ministral-8b-2512": {
 					"title": "Ministral 3 (8B)",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 209715 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 209715 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"ministral-3b-2512": {
 					"title": "Ministral 3 (3B)",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 104857 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 104857 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"ministral-14b-latest": {
@@ -252,7 +258,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 256000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 209715 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 209715 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"magistral-medium-2509": {
@@ -308,7 +315,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"devstral-medium-2507": {
@@ -332,7 +340,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"mistral-medium-2505": {

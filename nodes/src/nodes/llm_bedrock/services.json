@@ -157,7 +157,8 @@
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true },
 						{ "name": "fixedTemperature", "type": "constant", "default": true },
-						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] }
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"anthropic.claude-sonnet-5-5": {
@@ -167,7 +168,8 @@
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true },
 						{ "name": "fixedTemperature", "type": "constant", "default": true },
-						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] }
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"anthropic.claude-opus-5-5": {
@@ -177,7 +179,8 @@
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true },
 						{ "name": "fixedTemperature", "type": "constant", "default": true },
-						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] }
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"anthropic.claude-fable-5-1": {
@@ -197,7 +200,8 @@
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true },
 						{ "name": "fixedTemperature", "type": "constant", "default": true },
-						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "au"] }
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "au"] },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"anthropic.claude-sonnet-5": {
@@ -207,21 +211,24 @@
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true },
 						{ "name": "fixedTemperature", "type": "constant", "default": true },
-						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "au"] }
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "au"] },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"amazon.nova-2-lite-v1:0": {
 					"title": "Nova 2 Lite",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp"] }
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp"] },
+						{ "name": "mediaInput", "type": "constant", "default": ["image", "video"] }
 					]
 				},
 				"amazon.nova-pro-v1:0": {
 					"title": "Nova Pro",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 300000 },
-						{ "name": "inferenceProfiles", "type": "constant", "default": ["us", "eu", "apac"] }
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["us", "eu", "apac"] },
+						{ "name": "mediaInput", "type": "constant", "default": ["image", "video"] }
 					]
 				},
 				"amazon.nova-micro-v1:0": {
@@ -235,7 +242,8 @@
 					"title": "Claude Opus 4.5",
 					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"anthropic.claude-haiku-4-5-20251001-v1:0": {
@@ -243,14 +251,16 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
-						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] }
+						{ "name": "inferenceProfiles", "type": "constant", "default": ["global", "us", "eu", "jp", "au"] },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"anthropic.claude-sonnet-4-5-20250929-v1:0": {
 					"title": "Claude Sonnet 4.5",
 					"deprecated": true,
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 }
+						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"meta.llama4-scout-17b-instruct-v1:0": {

@@ -60,6 +60,14 @@ class FakeAIMessage:
         self.tool_calls = tool_calls or []
 
 
+class FakeExplainedError(ValueError):
+    """Stands in for ai.common.util.ExplainedError: a failure in our own sentence, with its code."""
+
+    def __init__(self, message, code='provider_error'):
+        super().__init__(message)
+        self.code = code
+
+
 def _install_stubs():
     """
     Install the stubs and return (module, restore).
@@ -78,6 +86,7 @@ def _install_stubs():
         'ai.common.agent.types': types.ModuleType('ai.common.agent.types'),
         'ai.common.schema': types.ModuleType('ai.common.schema'),
         'ai.common.utils': types.ModuleType('ai.common.utils'),
+        'ai.common.util': types.ModuleType('ai.common.util'),
         'langchain_core': types.ModuleType('langchain_core'),
         'langchain_core.messages': types.ModuleType('langchain_core.messages'),
     }
@@ -91,6 +100,7 @@ def _install_stubs():
     stubs['ai.common.utils'].langchain_messages_to_transcript = lambda m: ''
     stubs['ai.common.utils'].normalize_bound_tools = lambda t: t
     stubs['ai.common.utils'].safe_str = lambda v: '' if v is None else str(v)
+    stubs['ai.common.util'].ExplainedError = FakeExplainedError
     stubs['langchain_core.messages'].AIMessage = FakeAIMessage
 
     for name, stub in stubs.items():
@@ -408,6 +418,25 @@ def test_a_tool_call_that_never_parses_fails_the_run(llm_answering):
     with pytest.raises(ValueError, match='No valid tool call or final answer'):
         model._generate([])
     assert len(prompts) == 3
+
+
+def test_a_tool_call_that_never_parses_fails_in_a_sentence_that_quotes_none_of_it(llm_answering):
+    """
+    The run's failure is our own sentence (an ExplainedError), so it reaches the caller's answer as written.
+
+    The caller reads it: it names the problem and quotes nothing of the reply, which is the
+    model's text. The retry hint the model was sent does quote it, and stays in the prompt.
+    """
+    broken_call = '{"type":"tool_call","name":"pipedrive.create","args":{"name":"a "quoted" org"}}'
+    model, prompts = llm_answering(broken_call)
+
+    with pytest.raises(FakeExplainedError) as failed:
+        model._generate([])
+
+    assert str(failed.value).startswith('No valid tool call or final answer after 3 attempts.')
+    assert 'quoted' not in str(failed.value)
+    assert 'It broke here' not in str(failed.value)
+    assert 'It broke here' in prompts[-1]
 
 
 def test_prose_that_skipped_the_sentinel_is_still_the_answer(llm_answering):
