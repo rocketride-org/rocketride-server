@@ -28,10 +28,11 @@ import io
 import sys
 import wave
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 import pytest
 
+from google.genai import errors as genai_errors
 from google.genai import interactions as gi
 from google.genai import types as gtypes
 from rocketlib import APERR, Ec
@@ -99,20 +100,23 @@ class Interactions:
 
 
 class HostedFiles:
-    """``client.files``: each ``get`` answers the next scripted ``File``; ``download`` answers ``data``; ``delete`` is kept."""
+    """``client.files``: each ``get`` answers the next scripted ``File`` (or raises the scripted SDK error); ``download`` answers ``data``; ``delete`` is kept."""
 
     def __init__(self) -> None:
         """No file scripted yet."""
-        self.states: List[gtypes.File] = []
+        self.states: List[Union[gtypes.File, genai_errors.APIError]] = []
         self.gets: List[str] = []
         self.downloads: List[str] = []
         self.deletes: List[str] = []
         self.data = b''
 
     def get(self, *, name: str) -> gtypes.File:
-        """The file's next state."""
+        """The file's next state, or the next scripted error raised as the SDK raises an HTTP error status."""
         self.gets.append(name)
-        return self.states.pop(0)
+        state = self.states.pop(0)
+        if isinstance(state, genai_errors.APIError):
+            raise state
+        return state
 
     def download(self, *, file: str) -> bytes:
         """The file's bytes."""
@@ -544,6 +548,40 @@ def test_a_video_request_gemini_ends_in_any_state_but_completed_fails_naming_it_
     assert (answer.error.code, answer.error.message) == ('provider_error', f'Gemini ended the request as {status}')
     assert glb.client.files.gets == [] and glb.client.files.downloads == []
     assert node.instance.lane['video'] == []
+
+
+@pytest.mark.parametrize('code', [503, 429])
+def test_a_file_state_read_gemini_answers_503_or_429_is_tried_again_and_the_video_comes(monkeypatch, fake_sdk, code):
+    glb = _global(monkeypatch, VIDEO)
+    glb.client.interactions.replies.append(_video_reply())
+    glb.client.files.states = [
+        _file('PROCESSING'),
+        genai_errors.ServerError(code, {}) if code >= 500 else genai_errors.ClientError(code, {}),
+        _file('ACTIVE'),
+    ]
+    glb.client.files.data = MP4
+    node = _node(glb, lanes=('answers', 'video'))
+
+    node.writeQuestions(question('a marble run', media_return='inline'))
+
+    assert glb.client.files.gets == ['files/abc123'] * 3, 'the failed read was tried again'
+    [answer] = node.instance.answers
+    assert answer.error is None
+    assert node.instance.lane_bytes('video') == MP4
+    assert any(event['message'].startswith('Cannot reach the provider') for event in _events(node))
+
+
+def test_a_file_state_read_gemini_refuses_with_a_400_fails_the_video_at_once(monkeypatch, fake_sdk):
+    glb = _global(monkeypatch, VIDEO)
+    glb.client.interactions.replies.append(_video_reply())
+    glb.client.files.states = [_file('PROCESSING'), genai_errors.ClientError(400, {}), _file('ACTIVE')]
+    node = _node(glb, lanes=('answers', 'video'))
+
+    node.writeQuestions(question())
+
+    assert glb.client.files.gets == ['files/abc123'] * 2, 'a refusal is not tried again'
+    [answer] = node.instance.answers
+    assert answer.error is not None and answer.items() == []
 
 
 def test_a_cancel_while_the_video_is_prepared_stops_the_wait(monkeypatch, fake_sdk):

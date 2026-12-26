@@ -94,7 +94,7 @@
 		"returnBy": {
 			"type": "string",
 			"title": "Return the video",
-			"description": "By value puts the video's bytes in the result as base64. By reference stores it in the caller's .tmp folder as it arrives and returns its path and a link. A video of 16 MiB or more is always returned by reference.",
+			"description": "By value puts the video's bytes in the result as base64. By reference stores it in the caller's .tmp folder as it arrives and returns its path and a link. A video of 16 MiB or more is returned by reference whatever this says; a caller with no .tmp folder to store it in gets it by value.",
 			"param": true,
 			"tool": false,
 			"default": "value",

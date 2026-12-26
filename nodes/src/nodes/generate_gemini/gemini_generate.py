@@ -49,10 +49,11 @@ from typing import Any, Callable, Dict, Iterator
 
 import filetype
 from google import genai
+from google.genai import errors as genai_errors
 from rocketlib import warning
 
 from ai.common.egress_chat import sanitize_provider_message
-from ai.common.media import MEDIA_KINDS, JobState, MediaJob, MediaPart, description_of
+from ai.common.media import MEDIA_KINDS, JobState, MediaJob, MediaPart, ProviderUnreachable, description_of
 from ai.common.schema import Question
 from ai.common.util import ExplainedError
 from ai.common.utils import close_async_client
@@ -169,6 +170,31 @@ def _file_state(hosted: Any, kind: str) -> JobState:
     raise ExplainedError(f'Gemini reported the {kind} file in a state the node does not know ({state or "no state"})')
 
 
+def _asked(call: Callable[[], Any]) -> Any:
+    """
+    Make one read of a hosted file, a 5xx or 429 from Gemini raised as the provider not reached.
+
+    google-genai raises an HTTP error status as its own ``APIError`` (``ServerError`` for a 5xx), which
+    ``run_job`` does not know as transient: as :class:`ProviderUnreachable` it is tried again for the
+    job's window. Any other status is Gemini's answer and is raised as it is.
+
+    Args:
+        call: The ``files.get`` or ``files.download`` call.
+
+    Returns:
+        What the call returned.
+
+    Raises:
+        ProviderUnreachable: Gemini answered 429 or a 5xx.
+    """
+    try:
+        return call()
+    except genai_errors.APIError as e:
+        if isinstance(e, genai_errors.ServerError) or e.code == 429:
+            raise ProviderUnreachable(f'Gemini answered {e.code}') from e
+        raise
+
+
 def _hosted(client: genai.Client, job: MediaJob, kind: str, uri: str) -> bytes:
     """
     Wait for a Google-hosted file to be ready, then download it.
@@ -195,11 +221,11 @@ def _hosted(client: genai.Client, job: MediaJob, kind: str, uri: str) -> bytes:
     def download(_name: str) -> bytes:
         """Fetch the ready file, saying so in the status events."""
         with job.working(f'Downloading the {kind}', status='downloading'):
-            return client.files.download(file=uri)
+            return _asked(lambda: client.files.download(file=uri))
 
     return job.run_job(
         start=lambda: name,
-        status=lambda handle: _file_state(client.files.get(name=handle), kind),
+        status=lambda handle: _file_state(_asked(lambda: client.files.get(name=handle)), kind),
         result=download,
         cancel=lambda handle: client.files.delete(name=handle),
         message=f'Gemini is preparing the {kind}',
