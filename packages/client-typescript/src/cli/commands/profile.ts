@@ -270,13 +270,13 @@ export function formatTree(result: CProfileReportTreeResponse, thread?: number):
  * @param name - The task's name from the task list.
  * @returns The task's entry, with its status or the error.
  */
-async function readTaskStatus(client: RocketRideClient, token: string, name: string | null): Promise<ProfileListEntry> {
+async function readTaskStatus(client: RocketRideClient, token: string | null, name: string | null): Promise<ProfileListEntry> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>((_, reject) => {
 		timer = setTimeout(() => reject(new Error(`no answer within ${LIST_TIMEOUT_SECONDS}s`)), LIST_TIMEOUT_SECONDS * 1000);
 	});
 	try {
-		return { token, name, status: await Promise.race([client.cprofileStatus(token), timeout]) };
+		return { token, name, status: await Promise.race([client.cprofileStatus(token ?? undefined), timeout]) };
 	} catch (err) {
 		return { token, name, error: err instanceof Error ? err.message : String(err) };
 	} finally {
@@ -396,11 +396,13 @@ export function registerProfileCommands(program: Command): void {
 				// Armed before the session exists: a signal between the start and
 				// the wait would otherwise leave a task profiling with nobody to stop it
 				const interrupt = armInterrupt();
+				let startedSession: string | null | undefined;
 				try {
 					const started = await client.cprofileStart(options.token, options.session);
 					if (started.status === 'error') {
 						return out.fail(started.message || 'Profiling did not start');
 					}
+					startedSession = started.session;
 					out.line(`Profiling started: session '${started.session}' on ${scopeOf(options.token)}`);
 					// stderr: prompts, so they show under bare --json without breaking stdout
 					console.error(seconds === undefined ? 'Press Ctrl+C to stop.' : `Stopping in ${options.duration}s — press Ctrl+C to stop sooner.`);
@@ -411,7 +413,7 @@ export function registerProfileCommands(program: Command): void {
 				} finally {
 					interrupt.release();
 				}
-				const stopped = await client.cprofileStop(options.token);
+				const stopped = await client.cprofileStop(options.token, startedSession);
 				if (stopped.status === 'error') {
 					return out.fail(stopped.message || 'Profiling did not stop');
 				}
@@ -451,7 +453,7 @@ export function registerProfileCommands(program: Command): void {
 		.action(async (options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectClient(options);
-				const entries: ProfileListEntry[] = [{ token: null, name: null, status: await client.cprofileStatus() }];
+				const entries: ProfileListEntry[] = [await readTaskStatus(client, null, null)];
 				const tasks = await client.getTasks();
 				entries.push(...(await Promise.all(tasks.map((task) => readTaskStatus(client, String(task.token), task.name == null ? null : String(task.name))))));
 				const activeOnly = options.active === true;

@@ -33,7 +33,7 @@ import type { CellBadgeVariant, GridColumnDefinition } from 'shell';
 import type { DashboardResponse, DashboardTask } from '../types';
 import { formatNumber, formatTimeAgo, formatUptime } from 'shell';
 import { ConnectionRecordPanel } from './ConnectionRecordPanel';
-import { TaskRecordPanel, taskStatusText } from './TaskRecordPanel';
+import { isTaskFinished, TaskRecordPanel, taskRowKey, taskStatusText } from './TaskRecordPanel';
 
 // =============================================================================
 // TYPES
@@ -65,6 +65,8 @@ interface ConnTaskRow extends Record<string, unknown> {
 	status: string;
 	/** Whether a task row has finished. */
 	completed: boolean;
+	/** Whether a moved control is awaiting its next request after restart(). */
+	awaitingRequestAfterRestart: boolean;
 	/** Exit code of a completed task; null otherwise. */
 	exitCode: number | null;
 	/** Connection id for client rows (opens the record panel); null on tasks. */
@@ -163,14 +165,16 @@ const domStyles = {
 // =============================================================================
 
 /**
- * Pick the status badge variant for a unified-table row: success for
- * connected clients and running tasks, warning near the idle timeout, muted
- * for a clean exit, error for a failed one.
+ * Pick the status badge variant for a unified-table row: info when awaiting a
+ * request after restart, success for connected clients and running tasks,
+ * warning near the idle timeout, muted for a clean exit, error for a failed
+ * one.
  *
  * @param row - The unified grid row.
  * @returns The badge variant.
  */
 function statusVariant(row: ConnTaskRow): CellBadgeVariant {
+	if (row.awaitingRequestAfterRestart) return 'info';
 	if (row.completed) return row.exitCode === 0 ? 'muted' : 'error';
 	if (row.status === 'idle (ttl)') return 'warning';
 	return 'success';
@@ -230,7 +234,7 @@ function nameCellEl(row: ConnTaskRow): HTMLElement {
 function typeCellEl(row: ConnTaskRow): HTMLElement {
 	const el = document.createElement('span');
 	Object.assign(el.style, domStyles.typeLabel);
-	el.style.color = row.kind === 'client' ? 'var(--rr-color-success)' : row.completed ? 'var(--rr-text-disabled)' : 'var(--rr-border-focus)';
+	el.style.color = row.kind === 'client' ? 'var(--rr-color-success)' : isTaskFinished(row) ? 'var(--rr-text-disabled)' : 'var(--rr-border-focus)';
 	el.textContent = row.kind;
 	return el;
 }
@@ -307,16 +311,18 @@ export const OverviewGrid: React.FC<IOverviewGridProps> = ({ data, onRefresh }) 
 			elapsedText: formatTimeAgo(conn.connectedAt),
 			status: 'connected',
 			completed: false,
+			awaitingRequestAfterRestart: false,
 			exitCode: null,
 			connId: conn.id,
 		}));
 		// Task rows: live metrics while running, dimmed exit state afterwards.
 		const taskRow = (task: DashboardTask): ConnTaskRow => {
 			const m = task.metrics as Record<string, number> | null;
+			const rowId = taskRowKey(task);
 			return {
-				key: `task-${task.id}`,
+				key: `task-${rowId}`,
 				kind: 'task',
-				taskId: task.id,
+				taskId: rowId,
 				name: task.name || task.id,
 				detail: `${task.provider} · ${task.projectId?.slice(0, 8) ?? ''}${task.source ? ` · ${task.source}` : ''}`,
 				messagesIn: null,
@@ -327,13 +333,14 @@ export const OverviewGrid: React.FC<IOverviewGridProps> = ({ data, onRefresh }) 
 				elapsedText: formatUptime(task.elapsedTime),
 				status: taskStatusText(task),
 				completed: task.completed,
+				awaitingRequestAfterRestart: Boolean(task.awaitingRequestAfterRestart),
 				exitCode: task.exitCode,
 				connId: null,
 			};
 		};
-		const running = data.tasks.filter((t) => !t.completed).map(taskRow);
+		const running = data.tasks.filter((t) => !isTaskFinished(t)).map(taskRow);
 		const completed = data.tasks
-			.filter((t) => t.completed)
+			.filter(isTaskFinished)
 			.slice(0, 5)
 			.map(taskRow);
 		return [...connRows, ...running, ...completed];
@@ -411,7 +418,7 @@ export const OverviewGrid: React.FC<IOverviewGridProps> = ({ data, onRefresh }) 
 				field: 'status',
 				rrType: 'enum',
 				rrDefault: true,
-				rrDescription: 'Live state: connected for clients; running or idle (ttl) for active tasks (idle when past 80% of the TTL); exit N once a task finishes (non-zero = failure).',
+				rrDescription: 'Live state: connected for clients; running, awaiting request (after a restart move), or idle (ttl) for active tasks (idle when past 80% of the TTL); completed or failed (exit code) once a task finishes.',
 				headerSort: true,
 				formatter: (cell: CellComponent) => {
 					const row = cell.getRow().getData() as ConnTaskRow;

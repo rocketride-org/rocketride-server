@@ -13,6 +13,7 @@ Each test builds ``DatabaseBackend`` on a file of its own and calls it as the do
 from __future__ import annotations
 
 import datetime
+import json
 import socket
 import sqlite3
 from decimal import Decimal
@@ -21,7 +22,7 @@ import pytest
 
 from ai.common.database.statements import StatementError
 from ai.doors import database
-from ai.doors.backend import MAX_REPLY_BYTES, DoorConnectFailure, DoorQueryFailure, DoorRefusal, Target
+from ai.doors.backend import MAX_REPLY_BYTES, DoorConnectFailure, DoorQueryFailure, DoorRefusal, Target, reply_bytes
 from ai.doors.database import DatabaseBackend
 from ai.doors.values import decode_value, encode_value
 
@@ -171,6 +172,25 @@ def test_a_result_over_the_reply_limit_is_an_overflow_naming_the_limit(door):
     assert over.kind == 'overflow' and str(MAX_REPLY_BYTES) in str(over)
 
 
+def test_a_write_whose_result_the_backend_takes_is_one_the_service_takes_and_past_it_nothing_is_committed(door):
+    """A backend and the service measure a reply the same way, so no committed write is answered as an overflow.
+
+    Fails before this change: the backend held the rows to the limit as UTF-8, and the service measured the whole
+    body with every non-ASCII character escaped (three times the bytes for this value), after the write committed.
+    """
+    # Two bytes a character as UTF-8: eight tenths of the limit
+    wide = MAX_REPLY_BYTES * 4 // 10
+    returning = "RETURNING printf('%.*c', {count}, 'é') AS v"
+    body = _call(door, 'execute', sql=f"INSERT INTO t (id, name) VALUES (1, 'a') {returning.format(count=wide)}")
+    assert len(body['rows'][0]['v']) == wide and _names(door) == ['a']
+    # What the service holds a reply to, and what it measured before (every character escaped)
+    assert reply_bytes(body) <= MAX_REPLY_BYTES < len(json.dumps(body))
+
+    # Past the limit by that one measure: an overflow, and the write is not committed
+    over = _failure(door, 'execute', sql=f"INSERT INTO t (id, name) VALUES (2, 'b') {returning.format(count=wide * 2)}")
+    assert over.kind == 'overflow' and _names(door) == ['a']
+
+
 def test_a_statement_past_the_time_limit_is_stopped_and_answered_as_a_timeout(door, monkeypatch):
     monkeypatch.setattr(database, 'OPERATION_SECONDS', 0.2)
     endless = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n'
@@ -238,6 +258,23 @@ def test_begin_commit_and_rollback_written_as_sql_are_the_doors_own(door):
     _call(door, 'execute', sql='BEGIN')
     _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (1, 'a')")
     assert _call(door, 'execute', sql='COMMIT')['inTransaction'] is False and _names(door) == ['a']
+
+
+@pytest.mark.parametrize('end', ['COMMIT', 'ROLLBACK'])
+def test_a_write_after_an_end_written_as_sql_is_never_answered_as_nothing_committed(door, handles, end):
+    # An SDK transaction handle still sends after its end: the write commits by itself, so the commit after it
+    # must not say nothing was committed (no_transaction carries the code the SDKs read so)
+    _call(door, 'execute', sql='BEGIN')
+    _call(door, 'execute', sql=end)
+    if end == 'ROLLBACK':
+        assert _kind(door, 'commit') == 'no_transaction'
+    _call(door, 'execute', sql="INSERT INTO t (id, name) VALUES (1, 'a')")
+    assert _names(handles()) == ['a']
+    assert (_kind(door, 'commit'), _kind(door, 'rollback')) == ('no_transaction_work', 'no_transaction_work')
+    # The next begin clears it
+    _call(door, 'begin')
+    _call(door, 'rollback')
+    assert _kind(door, 'commit') == 'no_transaction'
 
 
 def test_a_failed_statement_leaves_the_transaction_open_and_savepoints_work_inside_it(door):

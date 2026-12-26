@@ -165,6 +165,19 @@ test('the preview frame sits under the same chain of elements with and without p
 	assert.deepEqual(builder, coder);
 });
 
+test('a host frame replaces the toolbar, keeps the preview in place and writes no preference', () => {
+	const { host, writes } = hostWith('design');
+	const draw = (frame?: 'fill' | 'phone') => renderToStaticMarkup(<AppBuilderScreen host={host} app={APP} previewPane={PREVIEW} previewOnly previewFrame={frame} />);
+	const tagNames = (html: string) => enclosingTags(html).map((tag) => tag.replace(/[\s>].*$/, ''));
+	assert.match(draw(), /title="Preview options"/);
+	for (const frame of ['fill', 'phone'] as const) {
+		const html = draw(frame);
+		assert.doesNotMatch(html, /title="Preview options"/, `${frame}: no toolbar`);
+		assert.deepEqual(tagNames(html), tagNames(draw()), `${frame}: the same elements around the preview`);
+	}
+	assert.deepEqual(writes, []);
+});
+
 // =============================================================================
 // LIVE RENDER — a minimal document for react-dom/client
 // =============================================================================

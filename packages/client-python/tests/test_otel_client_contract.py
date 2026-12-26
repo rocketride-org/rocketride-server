@@ -319,14 +319,15 @@ class TestBridgeAgainstRealClient:
         monitor_calls = [kwargs for command, kwargs in client.calls if command == 'rrext_monitor']
         assert len(monitor_calls) == 1
         assert monitor_calls[0]['token'] == MONITOR_KEY['token'] == '*'
-        assert monitor_calls[0]['types'] == list(MONITOR_TYPES)
+        expected_types = [t.lower() for t in MONITOR_TYPES]
+        assert monitor_calls[0]['types'] == expected_types
 
         # The bridge subscribes exactly once and leans on the SDK to replay the
         # subscription after a reconnect. That replay reads _monitor_keys, so
         # the entry has to survive the call — assert it rather than trusting it.
         assert client._monitor_keys, 'the SDK kept no monitor entry to replay on reconnect'
         recorded = next(iter(client._monitor_keys.values()))
-        assert sorted(recorded) == sorted(MONITOR_TYPES)
+        assert sorted(recorded) == sorted(expected_types)
 
     @pytest.mark.full
     async def test_fixture_replay_exports_real_spans_and_metrics(self):

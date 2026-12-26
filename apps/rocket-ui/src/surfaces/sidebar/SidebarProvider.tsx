@@ -33,8 +33,10 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { STAGE_TAB_ORDER, StageNav, type StageSection } from './StageNav';
 import { useShellConnection, ConnectionManager, ConfirmDialog, useWorkspace, createWorkspaceFs } from 'shell';
 import type { ShellNotification } from 'shell';
+import { AgentSession } from 'shared/modules/agent/agent';
 import { getDocs } from '../../docs';
 import { SidebarChrome } from 'shared/tools/core/chrome/SidebarChrome';
 import { ToolHostProvider, useArmedToolPeers } from 'shared/tools/core';
@@ -74,7 +76,9 @@ import { INTRO_PAGES } from 'shared/tools/introCatalog';
 import type { IntroMode } from 'shared/tools/introCatalog';
 import { holdConfirm } from './confirmSlot';
 import type { ConfirmResolver } from './confirmSlot';
-import { useRocketMode } from '../mode/rocketMode';
+import { useBuilderLayout, useRocketMode } from '../mode/rocketMode';
+import { isAppDocument, stageChat, stageOf } from '../mode/stagePlace';
+import { openTarget } from '../../agent/userView';
 import { BUILTIN_TOOL_IDS } from 'shared/tools/builtinIds';
 import { BUILDER_MODULES } from '../devtools/moduleRail';
 
@@ -82,6 +86,8 @@ import { BUILDER_MODULES } from '../devtools/moduleRail';
 const BUILDER_MODE_PINS: readonly string[] = BUILDER_MODULES;
 /** Builder mode's strip order: the Agent's container, then Pipelines'. */
 const BUILDER_MODE_TAB_ORDER: string[] = [BUILTIN_TOOL_IDS.agent, BUILTIN_TOOL_IDS.pipelines];
+/** The stage layout's sidebar is one column, with no rail: these three, switched by the menu at its top. */
+const STAGE_PINS: readonly string[] = [...BUILDER_MODULES, `builtin.${BUILTIN_TOOL_IDS.apps}`];
 /** Builder mode never writes the module list. */
 const keepModuleList = (): void => undefined;
 
@@ -255,6 +261,12 @@ const SidebarProvider: React.FC = () => {
 	// What the tools highlight: a pipeline canvas by its workspace path (the
 	// Pipelines pane's entries are workspace paths), any other document by its URI
 	const [activeDocKey, setActiveDocKey] = useState('');
+	// Builder's stage shows two documents, so each section marks its own: Sessions the conversation, the others what is beside it
+	const stageLayout = useBuilderLayout();
+	const { prefs, updatePrefs } = useWorkspace();
+	const [stageSection, setStageSection] = useState<StageSection>(() => (prefs?.builderSection as StageSection | undefined) ?? 'agent');
+	const [stageKeys, setStageKeys] = useState({ chat: '', beside: '' });
+	const shownDocKey = !stageLayout ? activeDocKey : stageSection === BUILTIN_TOOL_IDS.agent ? stageKeys.chat : stageKeys.beside;
 	useEffect(() => {
 		const docs = getDocs();
 		if (!docs) return;
@@ -269,9 +281,16 @@ const SidebarProvider: React.FC = () => {
 		/** Sets both: the URI, and the key the tools highlight by. */
 		const apply = (): void => {
 			const uri = readActive();
-			const doc = uri ? docs.getState().documents[uri] : undefined;
+			const keyOf = (docUri: string): string => {
+				const doc = docUri ? docs.getState().documents[docUri] : undefined;
+				return doc && !doc.static ? pipelineViewPath(docUri) : docUri;
+			};
 			setActiveFilePath(uri);
-			setActiveDocKey(doc && !doc.static ? pipelineViewPath(uri) : uri);
+			setActiveDocKey(keyOf(uri));
+			const { chat, beside } = stageOf(docs.getState(), stageChat());
+			// an app the agent opened is open by its folder too (`tool:apps/<id>/<folder>`): its row goes by the id
+			const next = { chat: chat?.uri ?? '', beside: beside ? (isAppDocument(beside.uri) ? beside.uri.split('/').slice(0, 2).join('/') : keyOf(beside.uri)) : '' };
+			setStageKeys((prev) => (prev.chat === next.chat && prev.beside === next.beside ? prev : next));
 		};
 		apply();
 		return docs.subscribe(apply);
@@ -580,7 +599,6 @@ const SidebarProvider: React.FC = () => {
 
 	// --- Agent (MY SESSIONS) ---------------------------------------------------
 	// Fully owned by the AGENT TOOL (shared tools/agent) — nothing here.
-	const { prefs, updatePrefs } = useWorkspace();
 
 	// --- Dev tools (pinned tool tabs + catalog) --------------------------------
 
@@ -669,7 +687,7 @@ const SidebarProvider: React.FC = () => {
 		pipelineAction: handleSourceAction,
 		newPipeline: () => handleNavigate('new'),
 		openUnknownTask: handleOpenUnknownTask,
-		activeDocKey,
+		activeDocKey: shownDocKey,
 		appdevApps,
 		appdevFrames,
 		pipelineEntries: {
@@ -680,13 +698,16 @@ const SidebarProvider: React.FC = () => {
 			},
 			refresh,
 		},
-	}), [openPage, handleOpenFile, handleFileManage, handleExportPipeline, handleSourceAction, handleNavigate, handleOpenUnknownTask, showConfirm, activeDocKey, appdevApps, refresh]);
+	}), [openPage, handleOpenFile, handleFileManage, handleExportPipeline, handleSourceAction, handleNavigate, handleOpenUnknownTask, showConfirm, shownDocKey, appdevApps, refresh]);
 
 	// Shared builtin-strip glue: items (each with its OWN prefs partition), store
 	// rows, and the activation/deactivation discipline — over this host's
 	// per-tool peer/channel/documents and the Documents reveal verb.
 	const documentsFor = useCallback((toolId: string) => ({
-		open: (key: string, title: string) => getDocs()?.openStaticDocument(toolDocUri(toolId, key), title),
+		open: (key: string, title: string) => {
+			const docs = getDocs();
+			if (docs) openTarget(docs, toolDocUri(toolId, key), title);
+		},
 		close: (key: string) => getDocs()?.discardDocument(toolDocUri(toolId, key)),
 	}), []);
 	const channelFor = useCallback((toolId: string) => getToolChannel(toolId, 'sidebar'), []);
@@ -700,7 +721,7 @@ const SidebarProvider: React.FC = () => {
 		host: 'rocket',
 		services: toolServices,
 		prefsHub,
-		pins: builderMode ? BUILDER_MODE_PINS : pins,
+		pins: stageLayout ? STAGE_PINS : builderMode ? BUILDER_MODE_PINS : pins,
 		onPinsEdit: builderMode ? keepModuleList : editPins,
 		channelFor,
 		documentsFor,
@@ -768,9 +789,22 @@ const SidebarProvider: React.FC = () => {
 	/** Narrows a rail container id to the SidebarView mode union. */
 	const isKnownMode = (id: string | undefined): id is SidebarMode =>
 		id === 'agent' || id === 'apps' || id === 'nodes' || id === 'pipelines' || id === 'toolStore' || !!id?.startsWith('tool:');
+	const selectStageSection = (id: StageSection): void => {
+		// a closed sidebar opens on the section asked for (nothing changes in an open one)
+		ConnectionManager.getInstance().emit('shell:setSidebarCollapsed', { collapsed: false });
+		if (id === stageSection) return;
+		deactivateReplacedTab(stageSection, id);
+		announceBuiltinSelected(id);
+		setStageSection(id);
+		updatePrefs({ builderSection: id });
+	};
+	const startSession = (): void => {
+		const session = AgentSession.newSession();
+		getDocs()?.openStaticDocument(`tool:agent/${session.sessionId}`, session.title);
+	};
 	// Builder mode: the rail's Pipelines when it is selected, else the Agent
 	// (the compact drawer has no rail, so the in-panel strip is hidden below too)
-	const effectiveMode = builderMode ? (shellView?.activeViewId === BUILTIN_TOOL_IDS.pipelines ? 'pipelines' : 'agent') : shellView && isKnownMode(shellView.activeViewId) ? shellView.activeViewId : sidebarMode;
+	const effectiveMode = stageLayout ? stageSection : builderMode ? (shellView?.activeViewId === BUILTIN_TOOL_IDS.pipelines ? 'pipelines' : 'agent') : shellView && isKnownMode(shellView.activeViewId) ? shellView.activeViewId : sidebarMode;
 
 	// Rail → frame: SELECTING a tool's rail/strip container is REVEAL-ONLY —
 	// bring an already-open document of the tool forward, never create one.
@@ -819,6 +853,8 @@ const SidebarProvider: React.FC = () => {
 	// the promise stashed by showConfirm() would never resolve.
 	return (
 		<>
+			{/* Outside the gate: Builder's menu stays as icons while the sidebar is closed */}
+			{stageLayout && <StageNav section={stageSection} onSelect={selectStageSection} onNewSession={startSession} />}
 			<SidebarCollapsedGate>
 				<ToolHostProvider value={toolServices}>
 					{/* The module's body takes the sidebar's height */}
@@ -830,7 +866,7 @@ const SidebarProvider: React.FC = () => {
 							sidebarMode={effectiveMode}
 							onSidebarModeChange={handleSidebarModeChange}
 							toolTabs={toolTabs}
-							tabOrder={builderMode ? BUILDER_MODE_TAB_ORDER : tabOrder}
+							tabOrder={stageLayout ? STAGE_TAB_ORDER : builderMode ? BUILDER_MODE_TAB_ORDER : tabOrder}
 							{...(builderMode ? {} : { onMoveTab: moveTab })}
 						/>
 					</div>

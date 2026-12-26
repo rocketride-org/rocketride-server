@@ -59,10 +59,10 @@ except ImportError:  # pragma: no cover - standalone import (e.g. unit tests)
 
 #: What a server that stopped before it answered is told of its environment: it inherits none of the engine's
 #: variables (no ROCKETRIDE_* either), so a variable it needs, a RocketRide server's ROCKETRIDE_URI and key
-#: included, is set in this node's own setting. Nothing the server printed is quoted: its stderr goes to the null
-#: device (McpStdioClient.start), and a quote of a process's own output is only as safe as the masking it passes
+#: included, is set in the node's MCP server connection. Nothing the server printed is quoted: its stderr goes to the
+#: null device (McpStdioClient.start), and a quote of a process's own output is only as safe as the masking it passes
 ENV_SETTING_HINT = (
-    "Set any variable it needs in this node's Environment variables "
+    "Set any variable it needs in the MCP server connection's Environment variables "
     '(ROCKETRIDE_URI and ROCKETRIDE_APIKEY for the RocketRide server).'
 )
 
@@ -133,17 +133,19 @@ class McpStdioClient:
 
         # A task that shares the engine's host gets --shared-host (see the
         # hosting module). There, pipelines must not launch processes in the
-        # engine's container. The engine also refuses these pipelines before
-        # launch; this is the second layer.
+        # engine's container. The transport is the node's MCP server
+        # connection's, which the server does not read before launch: this is
+        # the refusal, before any process is started.
         if is_shared_host():
             raise RuntimeError(
-                'The stdio MCP transport is not available on RocketRide Cloud. Use streamable-http or sse.'
+                'The stdio MCP transport is not available on RocketRide Cloud. Use an MCP server connection whose '
+                'transport is Streamable HTTP or the legacy HTTP+SSE.'
             )
 
         # The server inherits nothing else from the engine: the OS basics it needs to
-        # start (child_environment, no ROCKETRIDE_* name), then the node's own env
-        # setting, which wins (a variable the server needs, AWS_PROFILE or
-        # ROCKETRIDE_URI say, goes in that setting)
+        # start (child_environment, no ROCKETRIDE_* name), then the connection's
+        # environment variables, which win (a variable the server needs, AWS_PROFILE
+        # or ROCKETRIDE_URI say, goes in the connection)
         env = child_environment(self._env)
 
         # Its stderr goes to the null device: nothing reads it, so nothing can wait on it, and a server that writes

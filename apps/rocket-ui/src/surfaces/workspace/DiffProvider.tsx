@@ -35,8 +35,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { commonStyles } from 'shell';
 import { getStagedWorkspace } from './vfs/workspace';
-import { diffLines } from '../../utils/lineDiff';
-import type { DiffLine } from '../../utils/lineDiff';
+import { diffLines } from 'shared/utils/lineDiff';
+import type { DiffLine } from 'shared/utils/lineDiff';
 
 // =============================================================================
 // STYLES

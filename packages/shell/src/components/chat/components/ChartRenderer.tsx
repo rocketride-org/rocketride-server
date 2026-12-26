@@ -4,22 +4,9 @@
 // =============================================================================
 
 import React, { useMemo, type CSSProperties } from 'react';
-import { Chart as ChartJS, CategoryScale, LinearScale, RadialLinearScale, PointElement, LineElement, BarElement, ArcElement, Filler, Tooltip, Legend, Title } from 'chart.js';
-import { Bar, Line, Pie, Doughnut, Radar, PolarArea, Scatter, Bubble } from 'react-chartjs-2';
 import { commonStyles } from '../../../themes/styles';
-
-ChartJS.register(CategoryScale, LinearScale, RadialLinearScale, PointElement, LineElement, BarElement, ArcElement, Filler, Tooltip, Legend, Title);
-
-const CHART_COMPONENTS: Record<string, React.ComponentType<any>> = {
-	bar: Bar,
-	line: Line,
-	pie: Pie,
-	doughnut: Doughnut,
-	radar: Radar,
-	polarArea: PolarArea,
-	scatter: Scatter,
-	bubble: Bubble,
-};
+import type { ChartCanvasProps } from './ChartCanvas';
+import { lazyWithPlain } from './lazyWithPlain';
 
 const S = {
 	container: {
@@ -43,7 +30,19 @@ const S = {
 		color: 'var(--rr-text-secondary)',
 		overflowX: 'auto' as const,
 	} as CSSProperties,
+
+	pending: {
+		margin: 0,
+		fontSize: 12,
+		color: 'var(--rr-text-secondary)',
+		overflowX: 'auto' as const,
+	} as CSSProperties,
 };
+
+/** The config as text: shown while the chart library loads, and kept if it cannot. */
+const PlainConfig = ({ config }: ChartCanvasProps) => <pre style={S.pending}>{config}</pre>;
+
+const ChartCanvas = lazyWithPlain(() => import('./ChartCanvas'), PlainConfig);
 
 /** Recursively strips stringified function values (LLMs may generate these). Exported for its test. */
 export function stripFunctionStrings(obj: unknown, visited = new Set<unknown>()): unknown {
@@ -77,6 +76,8 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({ config }) => {
 			const raw = JSON.parse(clean);
 			const parsed = stripFunctionStrings(raw) as Record<string, any>;
 			if (!parsed.type || !parsed.data) return { error: 'Chart config must include "type" and "data".', parsed: null };
+			const sets = parsed.data.datasets;
+			if (!Array.isArray(sets) || !sets.every((set) => set !== null && typeof set === 'object')) return { error: 'Chart data must include a "datasets" list.', parsed: null };
 			return { error: null, parsed };
 		} catch {
 			return { error: 'Invalid JSON in chart configuration.', parsed: null };
@@ -92,11 +93,9 @@ export const ChartRenderer: React.FC<ChartRendererProps> = ({ config }) => {
 		);
 	}
 
-	const { type, data, options = {} } = result.parsed;
-	const ChartComponent = CHART_COMPONENTS[type] ?? Bar;
 	return (
 		<div style={S.container}>
-			<ChartComponent data={data} options={{ ...options, responsive: true, maintainAspectRatio: true }} />
+			<ChartCanvas config={config} chart={result.parsed} />
 		</div>
 	);
 };

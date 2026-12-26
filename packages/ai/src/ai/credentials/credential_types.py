@@ -40,9 +40,14 @@ A resolved type holds:
   declaration order. None is at ``scopes``: what a connection allows is kept
   beside its fields, by the node settings the type's services scope
   (``ai.modules.task.connection_scopes``).
-- ``oneOf``: two or more groups of the type's fields, no field in two
-  (``[["user"], ["token"]]``): a connection holds exactly one group, every
-  field of it non-empty.
+
+A type whose connection can log in more than one way holds one selector among
+its fields, ``credentialMode`` (:data:`MODE_FIELD`): its value is the credential
+mode the connection states and stores, and each of its branches holds the
+fields of that mode alone, each kept under its path (``app.privateKey``). A
+connection holds its mode, the fields every mode shares and its own mode's
+fields, never another mode's (:func:`mode_problem`). A node is handed them by
+short name (:func:`served_fields`).
 
 Any other member (a cached answer of an older engine may carry some) is
 ignored: a node reaches its provider itself with the fields it is handed.
@@ -71,7 +76,11 @@ UNTRIMMED_FORMAT = 'textarea'
 #: What is taken off either end of a text value: spaces, tabs, CR and LF.
 BLANKS = ' \t\r\n'
 
-_ONE_OF_FORM = 'has a "oneOf" that is not a list of two or more groups of its fields, no field in two'
+#: The one selector a connection's form may hold: its value is the connection's credential mode.
+MODE_FIELD = 'credentialMode'
+
+#: The type of a field that holds a sign-in's grant.
+SIGN_IN_FIELD_TYPE = 'oauth2'
 
 
 class CredentialTypeError(ValueError):
@@ -105,20 +114,27 @@ class CredentialType:
         name: The type's name: what a node's block names.
         label: Its name for people.
         description: A sentence for people.
-        fields: Its top-level fields' short names, in declaration order.
+        fields: Its fields' paths, in declaration order: a top-level
+            field's is its short name, a credential mode's own field's is
+            ``<mode>.<short name>``.
         secret: The fields marked ``"secret": true``: kept in the keyring's seal.
         required: The fields marked ``"required": true``.
         untrimmed: The fields whose value is kept exactly as given: a
             multi-line one (``"format": "textarea"``: a PEM key, a service
             account's JSON) and one declaring ``"trim": false`` (a password).
-        one_of: The groups of fields a connection holds exactly one of
-            (``oneOf``), each by short name; empty when it has none.
         defaults: The value each field declaring a ``default`` takes when
-            none is entered, by short name: what the form fills in, so a
+            none is entered, by path: what the form fills in, so a
             saved value equal to it was not chosen.
         unsending: The plain fields declaring ``"sending": false``: they
             decide nothing about where a key goes or how safely (a database
             connection's "May write"), so changing one needs no key again.
+        modes: Its credential modes (the values of its
+            :data:`MODE_FIELD` selector), in declaration order; empty for a
+            type with no such selector.
+        mode_of: The mode each mode's own field belongs to, by path. A
+            field every mode shares is not in it.
+        short: Each field's short name, by path: what a node reads it by.
+        sign_in: The fields that hold a sign-in's grant (type ``oauth2``).
     """
 
     name: str
@@ -128,9 +144,12 @@ class CredentialType:
     secret: FrozenSet[str] = frozenset()
     required: FrozenSet[str] = frozenset()
     untrimmed: FrozenSet[str] = frozenset()
-    one_of: Tuple[Tuple[str, ...], ...] = ()
     defaults: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}), hash=False)
     unsending: FrozenSet[str] = frozenset()
+    modes: Tuple[str, ...] = ()
+    mode_of: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}), hash=False)
+    short: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}), hash=False)
+    sign_in: FrozenSet[str] = frozenset()
 
 
 def trimmed_fields(ctype: Optional[CredentialType], values: Mapping[str, Any]) -> Dict[str, Any]:
@@ -145,7 +164,7 @@ def trimmed_fields(ctype: Optional[CredentialType], values: Mapping[str, Any]) -
     Args:
         ctype: The connection's type; None (a type the server does not know)
             trims nothing.
-        values: The fields by short name.
+        values: The fields by path.
 
     Returns:
         A copy of the fields, each text value trimmed; a value left empty
@@ -165,7 +184,10 @@ def sending_fields(ctype: CredentialType) -> FrozenSet[str]:
 
     A connection update that changes any of them needs the key entered
     again: the node reads every field beside the key, so any of them may
-    decide where the key goes. A field the type declares ``"sending":
+    decide where the key goes. The credential mode (:data:`MODE_FIELD`) is
+    not one of them: it says which of the type's fields the connection
+    holds, and a key of another mode is never kept beside it
+    (:func:`mode_problem`). A field the type declares ``"sending":
     false`` decides nothing of that (a database connection's "May write",
     which says only whether a node is handed the write login). The name and
     what the connection allows are not fields.
@@ -174,9 +196,11 @@ def sending_fields(ctype: CredentialType) -> FrozenSet[str]:
         ctype: The credential type.
 
     Returns:
-        The fields' short names.
+        The fields' paths.
     """
-    return frozenset(name for name in ctype.fields if name not in ctype.secret and name not in ctype.unsending)
+    return frozenset(
+        name for name in ctype.fields if name not in ctype.secret and name not in ctype.unsending and name != MODE_FIELD
+    )
 
 
 def held_fields(values: Mapping[str, Any]) -> FrozenSet[str]:
@@ -184,7 +208,7 @@ def held_fields(values: Mapping[str, Any]) -> FrozenSet[str]:
     The fields a connection holds: those with a value that is not empty.
 
     Args:
-        values: Its fields, plain and secret, by short name.
+        values: Its fields, plain and secret, by path.
 
     Returns:
         The names of those holding something other than None, ``''``, ``[]`` or ``{}``.
@@ -192,38 +216,163 @@ def held_fields(values: Mapping[str, Any]) -> FrozenSet[str]:
     return frozenset(str(name) for name, value in values.items() if value not in (None, '', [], {}))
 
 
-def _group_words(groups: Iterable[Tuple[str, ...]]) -> str:
-    """``oneOf`` groups for people: ``user or token``; a group of several fields in parentheses."""
-    return ' or '.join(group[0] if len(group) == 1 else f'({" and ".join(group)})' for group in groups)
-
-
-def one_of_problem(ctype: CredentialType, held: Iterable[str]) -> Optional[str]:
+def in_mode(ctype: CredentialType, path: str, mode: Any) -> bool:
     """
-    Why a connection does not hold exactly one of its type's ``oneOf`` groups, as a sentence; None when it does.
-
-    A group is held when every field of it is (:func:`held_fields`).
+    Whether a connection in a credential mode holds a field: one every mode shares, or the mode's own.
 
     Args:
         ctype: The connection's type.
-        held: The names of the fields the connection holds.
+        path: The field's path.
+        mode: The connection's credential mode; anything that is none of the type's holds only the shared fields.
 
     Returns:
-        ``The arangodb connection holds user and token together: a connection
-        holds exactly one of user or token``, or ``... holds none of user or
-        token: ...``; names its fields, never a value. None for a type with
-        no ``oneOf``.
+        True for a field the connection may hold.
     """
-    if not ctype.one_of:
+    owner = ctype.mode_of.get(path)
+    return owner is None or owner == mode
+
+
+def mode_problem(ctype: CredentialType, fields: Mapping[str, Any], held: Iterable[str]) -> Optional[str]:
+    """
+    Why a connection does not hold what its credential mode says, as a sentence; None when it does.
+
+    A connection of a type with credential modes states one of them
+    (:data:`MODE_FIELD`), holds every field that mode requires, and holds no
+    field of another mode.
+
+    Args:
+        ctype: The connection's type.
+        fields: Its plain fields, by path: where its mode is.
+        held: The paths of the fields the connection holds, plain and secret (:func:`held_fields`).
+
+    Returns:
+        ``The github connection states no credential mode: one of pat or
+        app``, ``... holds app.appId, a field of the app credential mode: its
+        own is pat``, or ``... needs pat.token in the pat credential mode``;
+        names its fields, never a value. None for a type with no modes.
+    """
+    if not ctype.modes:
         return None
+    mode = fields.get(MODE_FIELD)
+    every = ' or '.join(ctype.modes)
+    if not isinstance(mode, str) or not mode:
+        return f'The {ctype.name} connection states no credential mode: one of {every}'
+    if mode not in ctype.modes:
+        return f"The {ctype.name} connection states a credential mode that is none of its type's: one of {every}"
     names = set(held)
-    found = [group for group in ctype.one_of if all(name in names for name in group)]
-    every = _group_words(ctype.one_of)
-    if not found:
-        return f'The {ctype.name} connection holds none of {every}: a connection holds exactly one of them'
-    if len(found) > 1:
-        together = ' and '.join(_group_words([group]) for group in found)
-        return f'The {ctype.name} connection holds {together} together: a connection holds exactly one of {every}'
+    for path in ctype.fields:
+        owner = ctype.mode_of.get(path)
+        if owner is not None and owner != mode and path in names:
+            return (
+                f'The {ctype.name} connection holds {path}, a field of the {owner} credential mode: its own is {mode}'
+            )
+    missing = [
+        path
+        for path in ctype.fields
+        if ctype.mode_of.get(path) == mode and path in ctype.required and path not in names
+    ]
+    if missing:
+        return f'The {ctype.name} connection needs {", ".join(missing)} in the {mode} credential mode'
     return None
+
+
+def served_fields(ctype: Optional[CredentialType], fields: Mapping[str, Any]) -> Dict[str, Any]:
+    """
+    A connection's fields as a node is handed them: each by its short name.
+
+    The node reads ``fields['privateKey']`` whatever mode holds it: the
+    connection's mode (:data:`MODE_FIELD`), the fields every mode shares and
+    the chosen mode's own, the last under their short names. A field of
+    another mode is never handed over, and neither is one the type does not
+    declare (a row saved before its type had modes may hold one, a sign-in's
+    grant among them, which would otherwise reach the node as stored).
+
+    Args:
+        ctype: The connection's type; None, or one with no modes, hands the fields as they are.
+        fields: The row's fields, plain and secret, by path.
+
+    Returns:
+        The fields by short name.
+    """
+    if ctype is None or not ctype.modes:
+        return dict(fields)
+    mode = fields.get(MODE_FIELD)
+    served: Dict[str, Any] = {}
+    for path, value in fields.items():
+        if path not in ctype.short:
+            continue
+        owner = ctype.mode_of.get(path)
+        if owner is None:
+            served[path] = value
+        elif owner == mode:
+            served[ctype.short[path]] = value
+    return served
+
+
+def grant_field(ctype: Optional[CredentialType], fields: Mapping[str, Any]) -> Optional[str]:
+    """
+    The path of the field a connection keeps its sign-in's grant in, or None for one that signs in to nothing.
+
+    A sign-in connection is one whose credential mode holds a field of type
+    ``oauth2``: a type with no modes that declares one, or a connection
+    whose stated mode does. One of the same type in another mode (a service
+    account's key) is no sign-in.
+
+    Args:
+        ctype: The connection's type; None is no sign-in.
+        fields: The connection's plain fields, by path: where its mode is.
+
+    Returns:
+        The grant field's path.
+    """
+    if ctype is None:
+        return None
+    mode = fields.get(MODE_FIELD)
+    for path in ctype.fields:
+        if path in ctype.sign_in and in_mode(ctype, path, mode):
+            return path
+    return None
+
+
+def form_fields(resolved: Any) -> List[Tuple[Mapping[str, Any], Optional[str]]]:
+    """
+    Every field of a resolved type with the credential mode it belongs to.
+
+    The top-level fields, and under the :data:`MODE_FIELD` selector each
+    mode's fields. A field every mode lists is expanded once beside the
+    selector (its path is its name) and belongs to no mode; it is listed
+    once.
+
+    Args:
+        resolved: The type as the engine resolved it.
+
+    Returns:
+        ``(field, mode)`` pairs in declaration order, ``mode`` None for a
+        field every mode shares; only fields with a ``path``.
+    """
+    found: List[Tuple[Mapping[str, Any], Optional[str]]] = []
+    seen: Set[str] = set()
+
+    def add(prop: Any, mode: Optional[str]) -> None:
+        path = prop.get('path') if isinstance(prop, Mapping) else None
+        if not isinstance(path, str) or not path or path in seen:
+            return
+        seen.add(path)
+        found.append((prop, mode))
+
+    properties = resolved.get('properties') if isinstance(resolved, Mapping) else None
+    for prop in properties or []:
+        add(prop, None)
+        branches = prop.get('enum') if isinstance(prop, Mapping) and prop.get('name') == MODE_FIELD else None
+        if not isinstance(branches, Mapping):
+            continue
+        for mode, branch in branches.items():
+            children = branch.get('properties') if isinstance(branch, Mapping) else None
+            for child in children or []:
+                path = child.get('path') if isinstance(child, Mapping) else None
+                own = isinstance(path, str) and path.startswith(f'{mode}.')
+                add(child, str(mode) if own else None)
+    return found
 
 
 # ==== Reading a type ==================================================================
@@ -239,51 +388,9 @@ def _text(schema: Mapping[str, Any], key: str, where: str) -> str:
     return value
 
 
-def _one_of(raw: Any, where: str, fields: Tuple[str, ...], required: FrozenSet[str]) -> Tuple[Tuple[str, ...], ...]:
-    """
-    A type's ``oneOf``: two or more groups of its fields, a connection holding exactly one.
-
-    Args:
-        raw: ``oneOf`` as the engine hands it over.
-        where: What a refusal names.
-        fields: Its fields' short names.
-        required: The short names of the fields it requires.
-
-    Returns:
-        The groups, each its fields' short names in order.
-
-    Raises:
-        CredentialTypeError: Not a list of two or more non-empty lists of
-            names, a field in two groups (or twice in one), a field the type
-            does not have, or one it requires (every connection holds it).
-    """
-    form = CredentialTypeError(f'{where} {_ONE_OF_FORM}')
-    if not isinstance(raw, list) or len(raw) < 2:
-        raise form
-    groups: List[Tuple[str, ...]] = []
-    seen: Set[str] = set()
-    for group in raw:
-        if not isinstance(group, list) or not group:
-            raise form
-        for name in group:
-            if not isinstance(name, str) or not name or name in seen:
-                raise form
-            seen.add(name)
-        groups.append(tuple(group))
-    for name in (name for group in groups for name in group):
-        if name not in fields:
-            raise CredentialTypeError(f'{where} reads ${name}, which is none of its fields')
-        if name in required:
-            raise CredentialTypeError(
-                f'{where} has a "oneOf" that names ${name}, a field the type requires - '
-                'a connection holds one group or another'
-            )
-    return tuple(groups)
-
-
 def parse_type(name: Any, schema: Any) -> CredentialType:
     """
-    Read one type as the engine hands it over: its label, description, properties and ``oneOf``.
+    Read one type as the engine hands it over: its label, description and properties.
 
     Any other member is ignored.
 
@@ -309,42 +416,63 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
     if schema.get('type', name) != name:
         raise CredentialTypeError(f'{where} names itself {schema.get("type")!r}')
 
-    # Step 2: its top-level fields: secret, required, kept exactly; none at scopes
+    # Step 2: its credential modes, when it has the selector that states one
     properties = schema.get('properties')
     if not isinstance(properties, list) or not properties:
         raise CredentialTypeError(f"{where}: properties lists the connection's fields")
+    modes: List[str] = []
+    for prop in properties:
+        if not isinstance(prop, Mapping):
+            raise CredentialTypeError(f'{where}: properties lists the expanded fields as objects')
+        if prop.get('name') == MODE_FIELD:
+            branches = prop.get('enum')
+            if not isinstance(branches, Mapping) or not branches:
+                raise CredentialTypeError(f"{where}: {MODE_FIELD} is a selector of the type's credential modes")
+            modes = [str(mode) for mode in branches]
+
+    # Step 3: its fields, the top-level ones and each mode's own: secret, required, kept exactly; none at scopes
     fields: List[str] = []
     secret: Set[str] = set()
     required: Set[str] = set()
     untrimmed: Set[str] = set()
     unsending: Set[str] = set()
     defaults: Dict[str, Any] = {}
-    for prop in properties:
-        if not isinstance(prop, Mapping):
-            raise CredentialTypeError(f'{where}: properties lists the expanded fields as objects')
-        if 'path' not in prop:
-            continue
+    mode_of: Dict[str, str] = {}
+    short_of: Dict[str, str] = {}
+    sign_in: Set[str] = set()
+    for prop, mode in form_fields(schema):
+        path = prop['path']
         short = prop.get('name')
         if not isinstance(short, str) or not short:
             raise CredentialTypeError(f'{where}: a field has a path and no name')
-        fields.append(short)
+        fields.append(path)
+        short_of[path] = short
+        if mode is not None:
+            mode_of[path] = mode
         if prop.get('secret') is True:
-            secret.add(short)
+            secret.add(path)
         if prop.get('required') is True:
-            required.add(short)
+            required.add(path)
         if prop.get('trim') is False or prop.get('format') == UNTRIMMED_FORMAT:
-            untrimmed.add(short)
+            untrimmed.add(path)
         if 'default' in prop:
-            defaults[short] = prop['default']
+            defaults[path] = prop['default']
         if prop.get('sending') is False and prop.get('secret') is not True:
-            unsending.add(short)
-        if prop.get('path') == RESERVED_FIELD:
+            unsending.add(path)
+        if prop.get('type') == SIGN_IN_FIELD_TYPE:
+            sign_in.add(path)
+        if path == RESERVED_FIELD:
             raise CredentialTypeError(
                 f'{where}: scopes is no field of a connection: what a connection allows is kept beside its fields'
             )
 
-    # Step 3: the groups of fields a connection holds exactly one of
-    one_of = _one_of(schema['oneOf'], where, tuple(fields), frozenset(required)) if 'oneOf' in schema else ()
+    # A node reads a mode's field by its short name beside the shared ones, so the two never share one,
+    # whichever the form lists first
+    for path, mode in mode_of.items():
+        if short_of[path] in short_of and short_of[path] not in mode_of:
+            raise CredentialTypeError(
+                f'{where}: {short_of[path]} is a field of the {mode} credential mode and one every mode shares'
+            )
 
     return CredentialType(
         name=name,
@@ -354,9 +482,12 @@ def parse_type(name: Any, schema: Any) -> CredentialType:
         secret=frozenset(secret),
         required=frozenset(required),
         untrimmed=frozenset(untrimmed),
-        one_of=one_of,
         defaults=MappingProxyType(defaults),
         unsending=frozenset(unsending),
+        modes=tuple(modes),
+        mode_of=MappingProxyType(mode_of),
+        short=MappingProxyType(short_of),
+        sign_in=frozenset(sign_in),
     )
 
 

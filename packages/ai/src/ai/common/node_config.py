@@ -35,10 +35,20 @@ import sys
 from typing import Any, Dict, Optional
 
 from rocketlib import ConfigError, ConfigView, IJson, getServiceSchema, resolveConfig
+from rocketlib.config import _CachedSchema
+
+_BUILTIN_SCHEMA_CACHE: Dict[str, _CachedSchema] = {}
 
 
 def node_schema(provider: str) -> Optional[Dict[str, Any]]:
     """Return the engine-resolved schema of ``provider`` as native dicts, or None when unknown.
+
+    Built-in engine schemas (from ``getServiceSchema``) are immutable for the life of the process and are
+    cached case-insensitively as ``_CachedSchema`` dicts so repeated resolves across large pipelines skip
+    C++ IJson conversion and schema re-indexing. Per-request ``node_store`` schemas are not cached globally.
+
+    The returned dict may be shared across calls and requests; callers must treat it as read-only and must
+    not mutate it (top-level or nested).
 
     Args:
         provider: Component provider, e.g. 'rocketride.tool_mcp_client'.
@@ -48,16 +58,28 @@ def node_schema(provider: str) -> Optional[Dict[str, Any]]:
         every leaf, ``params``, ``capabilities``), or None when neither the
         engine nor the node store knows a service of that name.
     """
+    use_cache = isinstance(provider, str) and bool(provider)
+    cache_key = provider.lower() if use_cache else ''
+    if use_cache:
+        cached = _BUILTIN_SCHEMA_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
     schema = getServiceSchema(provider)
+    if schema is not None:
+        converted = _CachedSchema(IJson.toDict(schema))
+        if use_cache:
+            _BUILTIN_SCHEMA_CACHE[cache_key] = converted
+        return converted
+    # A node the rail serves is not in the engine's registry: its schema
+    # is the one the engine resolved from its definition when the request
+    # being served resolved the node (node_store.use). The store is
+    # loaded only in the server's process, so it is read where it is
+    # loaded and never imported from here.
+    store = sys.modules.get('ai.modules.task.node_store')
+    schema = store.schema(provider) if store is not None and provider else None
     if schema is None:
-        # A node the rail serves is not in the engine's registry: its schema
-        # is the one the engine resolved from its definition when the request
-        # being served resolved the node (node_store.use). The store is
-        # loaded only in the server's process, so it is read where it is
-        # loaded and never imported from here.
-        store = sys.modules.get('ai.modules.task.node_store')
-        schema = store.schema(provider) if store is not None and provider else None
-    return None if schema is None else IJson.toDict(schema)
+        return None
+    return schema if isinstance(schema, _CachedSchema) else _CachedSchema(IJson.toDict(schema))
 
 
 def resolve_node_config(provider: str, config: Dict[str, Any]) -> ConfigView:

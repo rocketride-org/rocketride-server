@@ -94,15 +94,14 @@ class IGlobal(IGlobalBase):
         Read the resolved config and build the client; no sandbox is created here.
 
         Raises:
-            ValueError: No Daytona connection could be had (the server's words), the connection's key is empty, or
-                the node's Target Region disagrees with the connection's. Never quotes the key.
+            ValueError: No Daytona connection could be had (the server's words), or the connection's key is empty.
+                Never quotes the key.
         """
         cfg = self.config
 
-        # Step 1: the key, the endpoint and the region: the Daytona connection's, the region the node's own when
-        # the connection names none. The client built on them below is held on this instance and dropped in
-        # endGlobal
-        apikey, api_url, target = self._fetch_connection(str(cfg.target or '').strip())
+        # Step 1: the key, the endpoint and the region: the Daytona connection's. The client built on them below
+        # is held on this instance and dropped in endGlobal
+        apikey, api_url, target = self._fetch_connection()
 
         # Step 2: the sandbox's creation arguments
         self.snapshot = str(cfg.snapshot or '').strip()
@@ -134,25 +133,22 @@ class IGlobal(IGlobalBase):
         shape = [apikey, api_url, target, self.snapshot, self.language, self.auto_stop_minutes]
         self.area = hashlib.sha256(json.dumps(shape).encode('utf-8')).hexdigest()[:16]
 
-    def _fetch_connection(self, node_target: str) -> tuple[str, str, str]:
+    def _fetch_connection(self) -> tuple[str, str, str]:
         """
         The Daytona connection's API key, API URL and region, fetched from the server for this control.
 
         The key goes only to the connection's API URL (Daytona's cloud API when it names none). The region is the
-        connection's when it names one (a key scoped to a region), the node's own Target Region otherwise; a node
-        Target Region that differs from the connection's is refused, as neither may silently decide where the
-        sandboxes run.
-
-        Args:
-            node_target: The node's Target Region as resolved, stripped.
+        connection's (the region its key is scoped to), so one published pipeline runs each caller's sandboxes in
+        that caller's own region.
 
         Returns:
             ``(apikey, api_url, target)``, each stripped; the API URL empty when the connection names none (the
-            client is then given Daytona's cloud API), the region empty when neither names one.
+            client is then given Daytona's cloud API), the region empty when it names none (the organization
+            default).
 
         Raises:
-            ValueError: No connection to be had (the server's words, and what to do), a connection whose key is
-                empty, or a node Target Region other than the connection's. Never quotes the key.
+            ValueError: No connection to be had (the server's words, and what to do), or a connection whose key is
+                empty. Never quotes the key.
         """
         # Step 1: the connection, refused in the server's words with what to do
         try:
@@ -168,12 +164,7 @@ class IGlobal(IGlobalBase):
 
         # Step 2: the region: a key scoped to one runs its sandboxes there and nowhere else
         target = str(fields.get('target') or '').strip()
-        if target and node_target and target.lower() != node_target.lower():
-            raise ValueError(
-                "Daytona runs on a Daytona connection whose key is scoped to a region of its own, and the node's "
-                "Target Region is another; clear the node's Target Region or set it to the connection's"
-            )
-        return apikey, str(fields.get('api_url') or '').strip(), target or node_target
+        return apikey, str(fields.get('api_url') or '').strip(), target
 
     def create_sandbox(self) -> Sandbox:
         """Create a sandbox of this configuration's shape, for a caller.

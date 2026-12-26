@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import re
@@ -18,6 +19,23 @@ MAX_KEY_BYTES = 256
 MAX_TTL_SECONDS = 2**31 - 1
 MAX_DATABASE_INDEX = 2**31 - 1
 _MAX_REDIS_INTEGER = 2**63 - 1
+# The spaces the connection's host pattern (tool_redis_connection.host) refuses anywhere in a host
+_SPACES = ' \t\n\r\f\v'
+# The characters no Redis host holds once a rediss:// URL is read: a URL's slashes, a query, a fragment, a login, spaces,
+# brackets; and a colon, outside an IPv6 address (a port belongs in the Port field)
+_NOT_IN_HOST = frozenset('/?#@[]' + _SPACES)
+
+
+def _is_ipv6(text: str) -> bool:
+    """
+    Whether ``text`` is an IPv6 address as the resolver reads one: hexadecimal, an IPv4 tail (``::ffff:10.0.0.1``)
+    and a zone (``fe80::1%en0``) included. The connection's host pattern holds the same forms.
+    """
+    try:
+        ipaddress.IPv6Address(text)
+    except ValueError:
+        return False
+    return True
 
 
 class RedisNodeError(ValueError):
@@ -72,16 +90,30 @@ class Settings:
             if name in cfg and type(cfg[name]) is not bool:
                 raise RedisNodeError('invalid_input', f'{name} must be a boolean.')
         host = cfg.get('host', 'localhost')
+        # A host is printable ASCII, as the connection's host pattern holds it: a space or a control character is no
+        # part of one, and an international name is written in its xn-- form
+        if isinstance(host, str) and not all('!' <= character <= '~' for character in host):
+            raise RedisNodeError(
+                'invalid_input',
+                'host must be printable ASCII with no space: write an international name in its xn-- form.',
+            )
         if isinstance(host, str) and host.startswith('rediss://'):
             try:
                 parsed = urlsplit(host)
+                # urlsplit also takes a bracketed "future" address ("[v1.name]") and returns the name inside it; the
+                # only bracketed host Redis can use is an IPv6 address, as the connection's host pattern holds it
                 if (
                     not parsed.hostname
+                    or ('[' in parsed.netloc and not _is_ipv6(parsed.hostname))
                     or parsed.username is not None
                     or parsed.password is not None
                     or parsed.path
                     or parsed.query
                     or parsed.fragment
+                    # An empty query or fragment ("rediss://host?") is still one (a tab or a line break, which
+                    # urlsplit drops, is refused above as no printable ASCII)
+                    or '?' in host
+                    or '#' in host
                 ):
                     raise ValueError()
                 cfg['host'] = parsed.hostname
@@ -92,13 +124,24 @@ class Settings:
                     'invalid_input', 'Use rediss://host:port without credentials, path or query.'
                 ) from None
         result = cls(**cfg)
+        # A host is a name or an address: a scheme (its "//"), a path, a query, a fragment, a login or a space in
+        # one would never reach Redis. The connection's host pattern refuses the same characters.
         if (
             not isinstance(result.host, str)
             or not result.host.strip()
             or result.host != result.host.strip()
-            or '://' in result.host
+            or any(character in _NOT_IN_HOST for character in result.host)
         ):
             raise RedisNodeError('invalid_input', 'host must be a nonempty hostname or IP address, not a URL.')
+        # A colon is taken only in an IPv6 address. One colon reads as a port written into the host; more than one
+        # is an IPv6 address the resolver cannot read, and saying so beats pointing at the Port field
+        if ':' in result.host and not _is_ipv6(result.host):
+            if result.host.count(':') == 1:
+                raise RedisNodeError(
+                    'invalid_input',
+                    'host must be a hostname or IP address with no port: set the port in the Port field.',
+                )
+            raise RedisNodeError('invalid_input', 'host is not an IPv6 address (write it as 2001:db8::1).')
         integer(result.port, 'port', 1, 65535)
         integer(result.db, 'db', 0, MAX_DATABASE_INDEX)
         integer(result.default_ttl_seconds, 'default_ttl_seconds', 0, MAX_TTL_SECONDS)

@@ -2,6 +2,7 @@
 	"title": "CrewAI Subagent",
 	"version": "1.0.0",
 	"protocol": "rocketride.agent_crewai_subagent://",
+	"permission": "read",
 	"classType": ["crewai"],
 	"capabilities": ["invoke"],
 	"register": "filter",
