@@ -1027,8 +1027,10 @@ class NodeVector:
         deleted: bool = False,
         offset: Optional[int] = 0,
         limit: int = 100,
+        after: Optional[str] = None,
+        path_prefix: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """{items: [{objectId, parent, chunks}], total}."""
+        """{items: [{objectId, parent, chunks}], total}, and after and pathPrefix when given."""
         ...
     def paths(
         self, collection: str, *, parent: Optional[str] = None, offset: Optional[int] = 0, limit: int = 1000

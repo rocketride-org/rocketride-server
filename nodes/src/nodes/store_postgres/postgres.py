@@ -388,7 +388,9 @@ class Store(PgVectorStoreBase):
         points = [dict(zip([desc[0] for desc in cur.description], row)) for row in results]
         return self._convertToDocs(points)
 
-    def _listingFilter(self, parent: str | None, deleted: bool) -> tuple[str, list]:
+    def _listingFilter(
+        self, parent: str | None, deleted: bool, path_prefix: str | None, after: str | None = None
+    ) -> tuple[str, list]:
         """
         Build the WHERE clause shared by listDocuments and countDocuments.
 
@@ -401,10 +403,23 @@ class Store(PgVectorStoreBase):
         if parent is not None:
             where_clauses.append('parent = %s')
             params.append(parent)
+        if path_prefix:
+            # Not LIKE: % and _ are plain characters in a prefix
+            where_clauses.append('substr(parent, 1, %s) = %s')
+            params += [len(path_prefix), path_prefix]
+        if after is not None:
+            where_clauses.append('objectId > %s')
+            params.append(after)
         return ' AND '.join(where_clauses), params
 
     def listDocuments(
-        self, parent: str | None = None, offset: int = 0, limit: int = 100, deleted: bool = False
+        self,
+        parent: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+        deleted: bool = False,
+        after: str | None = None,
+        path_prefix: str | None = None,
     ) -> List[Dict[str, Any]]:
         """
         List documents one by one, ordered by object ID.
@@ -413,12 +428,14 @@ class Store(PgVectorStoreBase):
         @param offset: The number of documents to skip.
         @param limit: The maximum number of documents to return.
         @param deleted: False lists active documents, True the soft-deleted ones.
+        @param after: List only the documents whose object ID follows this one, or None for all.
+        @param path_prefix: The exact text a parent path must start with, or None for every path.
         @returns: One dict per document: object_id, parent (the lowest of its chunks' parents) and chunk_count.
         """
         if not self._doesCollectionExist():
             return []
 
-        where_sql, params = self._listingFilter(parent, deleted)
+        where_sql, params = self._listingFilter(parent, deleted, path_prefix, after)
         with self._cursor() as cur:
             cur.execute(
                 SQL_QUERIES['list_documents'].format(collection=self.collection, where_clause=where_sql),
@@ -431,18 +448,19 @@ class Store(PgVectorStoreBase):
             for object_id, parent_path, count in rows
         ]
 
-    def countDocuments(self, parent: str | None = None, deleted: bool = False) -> int:
+    def countDocuments(self, parent: str | None = None, deleted: bool = False, path_prefix: str | None = None) -> int:
         """
         Count the documents listDocuments pages through for the same filter.
 
         @param parent: An exact parent path to filter on, or None for every path.
         @param deleted: False counts active documents, True the soft-deleted ones.
+        @param path_prefix: The exact text a parent path must start with, or None for every path.
         @returns: The number of distinct object IDs.
         """
         if not self._doesCollectionExist():
             return 0
 
-        where_sql, params = self._listingFilter(parent, deleted)
+        where_sql, params = self._listingFilter(parent, deleted, path_prefix)
         with self._cursor() as cur:
             cur.execute(
                 SQL_QUERIES['count_listed_documents'].format(collection=self.collection, where_clause=where_sql),
