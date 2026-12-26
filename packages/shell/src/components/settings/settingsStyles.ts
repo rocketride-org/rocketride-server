@@ -19,10 +19,10 @@
 // control uses. Class names start rr-set- (the page) and rr-ovl- (the
 // dialog around it).
 //
-// Two layouts share the sections. By default a settings editor: a search bar,
-// then a side menu beside the section. With .is-desk (the Desktop's look) a
-// floating window: a nav column, then the section under a head band. The
-// look changes the layout only, never a colour.
+// One layout in every app and host: a nav column, then the section under a
+// head band (.rr-set.is-page), in a floating window where a dialog holds it.
+// .rr-set alone is the kit's root for a part drawn outside the page
+// (AccountView's tabs).
 //
 // Written for older browsers too: no flexbox gap (margins on siblings, under
 // .rr-set so they win over each control's own margin:0), no :focus-visible (rings under [data-rr-kbd], see util/keyboardMode), no
@@ -73,33 +73,24 @@ const R = '5px';
 
 /** The sheet's text. */
 const SETTINGS_CSS = [
-	// The dialog (cloud overlay only). The Desktop's: the scrim fades in, the panel rises, a phone gets the whole screen. One surface in both
+	// The dialog (cloud overlay only): the scrim fades in, the panel rises, a phone gets the whole screen
 	`.rr-ovl-scrim{position:absolute;top:0;right:0;bottom:0;left:0;z-index:200;display:flex;align-items:center;justify-content:center}`,
-	`.rr-ovl-scrim::before{content:'';position:absolute;top:0;right:0;bottom:0;left:0;background:${C.shadow}}`,
-	`.rr-ovl-dialog{position:relative;display:flex;flex-direction:column;overflow:hidden;width:min(940px,90vw);height:min(85vh,900px);border-radius:8px;background:${C.panel};box-shadow:0 8px 40px ${C.shadow}}`,
-	`.rr-ovl-scrim.is-desk::before{animation:rr-ovl-fade .2s both}`,
-	`.rr-ovl-scrim.is-desk > .rr-ovl-dialog{border-radius:16px;box-shadow:0 0 0 1px ${C.line},${LIFT_LG};animation:rr-ovl-rise .24s ${EASE} both}`,
+	`.rr-ovl-scrim::before{content:'';position:absolute;top:0;right:0;bottom:0;left:0;background:${C.shadow};animation:rr-ovl-fade .2s both}`,
+	`.rr-ovl-dialog{position:relative;display:flex;flex-direction:column;overflow:hidden;width:min(940px,90vw);height:min(85vh,900px);border-radius:16px;background:${C.panel};box-shadow:0 0 0 1px ${C.line},${LIFT_LG};animation:rr-ovl-rise .24s ${EASE} both}`,
 	`@keyframes rr-ovl-fade{from{opacity:0}to{opacity:1}}`,
 	`@keyframes rr-ovl-rise{from{opacity:0;transform:translateY(12px) scale(.98)}to{opacity:1;transform:none}}`,
 	// Full screen wherever 90vw falls under the 600px the page needs for its two columns (NARROW_BELOW), and on a phone held sideways
-	`@media (max-width:666px),(max-height:480px){.rr-ovl-scrim.is-desk > .rr-ovl-dialog{width:100%;height:100%;border-radius:0;box-shadow:none}}`,
-	`@media (prefers-reduced-motion:reduce){.rr-ovl-scrim.is-desk::before,.rr-ovl-scrim.is-desk > .rr-ovl-dialog{animation:none}}`,
+	`@media (max-width:666px),(max-height:480px){.rr-ovl-dialog{width:100%;height:100%;border-radius:0;box-shadow:none}}`,
+	`@media (prefers-reduced-motion:reduce){.rr-ovl-scrim::before,.rr-ovl-dialog{animation:none}}`,
 
-	// The page. A settings editor: the title, a search bar, then a side menu beside the section
+	// The kit's root: a column a part outside the page draws in
 	`.rr-set{position:relative;display:flex;flex-direction:column;flex:1;height:100%;min-height:0;background:${C.panel};color:${C.text};font-family:${F}}`,
 	`.rr-set button:focus,.rr-set input:focus,.rr-set select:focus{outline:0}`,
 	`[data-rr-kbd] .rr-set button:focus,[data-rr-kbd] .rr-set a:focus{outline:2px solid ${C.focus};outline-offset:2px}`,
 	`[data-rr-kbd] .rr-set input[type=checkbox]:focus{outline:2px solid ${C.focus};outline-offset:2px}`,
-	`.rr-set-bar{flex:none;display:flex;align-items:center;padding:16px 24px 12px;border-bottom:1px solid ${C.line}}`,
-	`.rr-set .rr-set-bar > * + *{margin-left:12px}`,
-	`.rr-set-bar .rr-set-count{flex:none;margin:0 0 0 12px}`,
-	`.rr-set-split{flex:1;min-height:0;display:flex;font:${T.body}}`,
-	`.rr-set-side{flex:none;width:200px;box-sizing:border-box;overflow-y:auto;padding:12px 8px;border-right:1px solid ${C.line};background:var(--rr-bg-surface-alt)}`,
-	`.rr-set-title{display:flex;align-items:center;margin-bottom:16px}`,
-	`.rr-set-title h3{margin:0;font:${T.section};outline:0}`,
 
-	// The Desktop's: a nav column, then the section under a head band
-	`.rr-set.is-desk{flex-direction:row;font:${T.body}}`,
+	// The page: a nav column, then the section under a head band
+	`.rr-set.is-page{flex-direction:row;font:${T.body}}`,
 	`.rr-set-nav{position:relative;flex:none;width:224px;display:flex;flex-direction:column;min-height:0;background:${C.nav};border-right:1px solid ${C.line}}`,
 	`.rr-set-nav-top{flex:none;padding:20px 10px 4px}`,
 	`.rr-set-nav-top h2{margin:0 10px 16px;font:${T.subhead};color:${C.text}}`,
@@ -128,7 +119,7 @@ const SETTINGS_CSS = [
 	`.rr-set.is-deep .rr-set-back{display:inline-flex !important;margin:0 8px 0 -12px}`,
 	`.rr-set-scroll{flex:1;min-width:0;min-height:0;overflow-y:auto}`,
 	`.rr-set-body{box-sizing:border-box;padding:24px 28px 40px}`,
-	`.rr-set.is-desk .rr-set-body{max-width:720px}`,
+	`.rr-set.is-page .rr-set-body{max-width:720px}`,
 	`.rr-set .rr-set-stack > * + *{margin-top:16px}`,
 	`.rr-set-empty{margin:14px 0;color:${C.text2}}`,
 	`.rr-set-foot{flex:none;display:flex;justify-content:flex-end;padding:12px 20px;border-top:1px solid ${C.line};background:${C.panel}}`,
@@ -158,18 +149,12 @@ const SETTINGS_CSS = [
 	`.rr-set-stack > .rr-set-actions,.rr-set-form .rr-set-actions,.rr-set-ask .rr-set-actions,.rr-set-picker .rr-set-actions{padding-bottom:0}`,
 	`.rr-set .rr-set-actions > * + *{margin-left:8px}`,
 
-	// An app's settings: the section's name and apps, then one row per setting with its mark when changed.
-	// The Desktop puts the rows in a card and names the section in its head band
-	`.rr-set-sechead{display:flex;align-items:baseline;padding:18px 0 2px 12px}`,
-	`.rr-set-sechead b{font:${T.section}}`,
-	`.rr-set-sechead span{margin-left:8px;font:400 11px/1.3 ${F};color:var(--rr-text-disabled)}`,
-	`.rr-set.is-desk .rr-set-sechead{padding:18px 0 8px}`,
-	`.rr-set.is-desk .rr-set-sechead b{font:${T.subhead}}`,
-	`.rr-set.is-desk .rr-set-sechead span,.rr-set.is-desk .rr-set-srow-cat{display:none}`,
-	`.rr-set-srow{position:relative;margin:6px 0;padding:10px 12px 12px;border-left:3px solid transparent;border-radius:3px}`,
+	// An app's settings: a card of rows, one per setting with its mark when changed. The head band names the
+	// section; a search names each section over its card
+	`.rr-set-sechead{display:flex;align-items:baseline;padding:18px 0 8px}`,
+	`.rr-set-sechead b{font:${T.subhead}}`,
+	`.rr-set-srow{position:relative;margin:0 0 0 -16px;padding:12px 0 12px 13px;border-left:3px solid transparent}`,
 	`.rr-set-srow.is-changed{border-left-color:var(--rr-accent)}`,
-	`.rr-set-srow-cat{font-weight:400;color:${C.text2}}`,
-	`.rr-set.is-desk .rr-set-srow{margin:0 0 0 -16px;padding:12px 0 12px 13px;border-radius:0}`,
 
 	// Fields: a label over a shared InputField
 	`.rr-set-field{display:block;position:relative}`,

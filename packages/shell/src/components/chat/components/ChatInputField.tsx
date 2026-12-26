@@ -15,7 +15,8 @@
  * `commonStyles.inputField` base the InputField wraps.
  *
  * With a `controlsRow` the composer is one bordered box at the chat column's
- * width: the input on top, and along the box's bottom edge the host's `start`
+ * width: the input on top, the host's `tray` under it when it has one, and along
+ * the box's bottom edge the host's `start`
  * controls at the left and its `end` controls, Stop and Send at the right. In a
  * narrow container the bar wraps: the right-hand group drops to a line of its
  * own, still at the right. Without a `controlsRow` the composer is the row it
@@ -107,6 +108,14 @@ const styles = {
 		opacity: disabled ? 0.6 : 1,
 	}),
 
+	// The host's tray, between the input and the bar, the box's full width under a top rule.
+	tray: {
+		margin: '4px 12px 0',
+		paddingTop: 10,
+		paddingBottom: 6,
+		borderTop: '1px solid var(--rr-border)',
+	} as CSSProperties,
+
 	// Along the box's bottom edge. It wraps in a narrow container. Every item's
 	// top margin spaces the lines and later items' left margin spaces the
 	// columns (flexbox gap needs Chrome 84 and Safari 14.1).
@@ -165,9 +174,11 @@ export interface ChatInputFieldProps {
 	 * The host's controls along the bottom edge of the composer, which is then
 	 * one bordered box at the chat column's width with the input on top: `start`
 	 * at the left, `end` at the right before Stop and Send. The bar wraps in a
-	 * narrow container.
+	 * narrow container. `tray`, when given, is drawn inside the box between the
+	 * input and the bar, at the box's full width under a top rule (a panel the
+	 * host opens from one of its controls); nothing is drawn without it.
 	 */
-	controlsRow?: { start?: ReactNode; end?: ReactNode };
+	controlsRow?: { start?: ReactNode; end?: ReactNode; tray?: ReactNode };
 	/** Turn controls: a Stop button and Esc while a turn runs, text handed back by Stop or Edit lands in the box, and the box keeps its text in `turn.draft` when it has one. */
 	turn?: ChatTurnView;
 	/** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
@@ -276,6 +287,7 @@ export const ChatInputField: React.FC<ChatInputFieldProps> = ({ onSend, disabled
 			<div style={open ? styles.containerOpen : styles.container}>
 				<div style={{ ...styles.box(focused, disabled), ...(open ? styles.boxOpen : {}) }}>
 					<textarea ref={textareaRef} rows={1} style={styles.boxText(disabled)} {...textareaProps} />
+					{controlsRow.tray && <div style={styles.tray}>{controlsRow.tray}</div>}
 					<div style={styles.bar} onMouseDown={focusInput}>
 						<div style={styles.barStart}>
 							{leadingInputSlot && <span style={styles.barLead}>{leadingInputSlot}</span>}

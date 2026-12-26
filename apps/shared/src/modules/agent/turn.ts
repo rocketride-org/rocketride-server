@@ -40,7 +40,7 @@ import type { StopReason } from 'rocketride';
 import type { ChatCard } from 'shell';
 
 import type { ApprovalMode } from './host';
-import type { KeyTrouble } from './model';
+import { MEDIA_MODEL_NOUNS, MEDIA_TITLES, type KeyTrouble, type MediaKind } from './model';
 import { UUID_RE } from './sessions';
 import { redactText } from './toolkits/common';
 import { durationText, tokensText, uncountedText, type Tokens } from './usage';
@@ -112,12 +112,16 @@ export interface TurnUsage {
  * asks the last two itself, before any model: `model_key` when no model
  * connection can serve at all (the row draws the key card, and the message
  * waits for the key), and `pasted_key` for a model provider's key the person
- * typed into the chat, which may be saved as that provider's connection.
+ * typed into the chat, which may be saved as that provider's connection. `media` comes from a generate tool
+ * called for a kind of media the person has not set up (no model chosen, or its node cannot run for them): the
+ * chat opens the model panel on that kind, and choosing a model carries the turn on.
  */
 export interface NeedsInputRequest {
 	/** A short id; the reply that answers a model's request says "(answering request <id>)" to the model. */
 	id: string;
-	kind: 'question' | 'connection' | 'model_key' | 'pasted_key' | 'sample';
+	kind: 'question' | 'connection' | 'model_key' | 'pasted_key' | 'sample' | 'media';
+	/** For a media model: the kind the agent needs one for. */
+	media?: MediaKind;
 	/** For a sample: the running upload page's address; `node` is its source. */
 	address?: string;
 	/** What the user is asked, as the turn's answer shows it. */
@@ -518,6 +522,25 @@ export const KEY_ADDED = 'key-added';
 /** The button that saves a pasted key as its provider's connection. */
 export const SAVE_KEY = 'save-key';
 
+/** A media request's button that opens the model panel on its kind. */
+export const OPEN_MODELS = 'open-models';
+
+/** What the model panel reports once the person chose a model for a media request's kind: the turn carries on. */
+export const MEDIA_CHOSEN = 'media-chosen';
+
+/** A media request's button, and what the panel reports when it is closed with the kind still off: the kind stays off. */
+export const LEAVE_MEDIA_OFF = 'leave-media-off';
+
+/** What a media request's reply says once a model is chosen. */
+export function mediaChosenText(kind: MediaKind): string {
+	return `I chose ${MEDIA_MODEL_NOUNS[kind]}. Go on.`;
+}
+
+/** What a media request's reply says when the person leaves the kind off. */
+export function mediaLeftOffText(kind: MediaKind): string {
+	return `Leave ${kind} generation off.`;
+}
+
 /** The body kind of a row whose turn asks for a model key: the host draws the key card in its bubble. */
 export const MODEL_KEY_BODY = 'model-key';
 
@@ -664,6 +687,9 @@ function requestParts(request: NeedsInputRequest | undefined): Pick<ChatCard, 'l
 		case 'pasted_key':
 			// step: the session shows Save only while the page holds the key (AgentSession.withCards)
 			return { actions: [{ id: SAVE_KEY, label: saveKeyLabel(request.label ?? request.type ?? '') }] };
+		case 'media':
+			// step: the model panel opens on the kind, as it does by itself when the request arrives; the choice there carries the turn on
+			return request.media ? { actions: [{ id: OPEN_MODELS, label: 'Choose a model' }, { id: LEAVE_MEDIA_OFF, label: `Leave ${MEDIA_TITLES[request.media]} off`, ...(disabled ? { disabled } : {}) }] } : {};
 		default:
 			// step: a saved session can hold a kind no longer asked (ask_user's old `variable`): Continue still answers it
 			return { lines: [UNKNOWN_REQUEST_LINE], actions: [{ id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };

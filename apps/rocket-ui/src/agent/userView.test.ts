@@ -39,6 +39,7 @@ import { registerUntitledSave, saveUntitledCanvas } from '../surfaces/pipelines/
 import { builderDocKey, parseBuilderDocKey, pickStoredApp, type StoredApp } from '../surfaces/preview/session/appStore';
 import type { AtaEngine } from '../surfaces/preview/session/ata';
 import { appModelUri, builderSession, findAgentOpenedSession, findDevSession, HELD_MESSAGE, holdAgentOpenedBuilder, WebDevSession } from '../surfaces/preview/session/devSession';
+import { documentApprovalSlot, type ApprovalSlot, type SavedApproval } from '../surfaces/preview/session/savedApproval';
 import { createWorkspace, storePathToVirtual, toScopedStorePath, type Workspace } from '../surfaces/workspace/vfs/workspace';
 import { createRocketAgentHost, feedApprovalSettings } from './agentHost';
 import { RunRecorder } from './appPage';
@@ -487,6 +488,7 @@ type AtaInner = ChangeInner & {
 	adoptions: Set<Promise<void>>;
 	vfs: { readMany(paths: string[]): Promise<Record<string, unknown>> };
 	wireModel(path: string, text: string): unknown;
+	loadTree(): Promise<boolean>;
 };
 
 /**
@@ -506,7 +508,7 @@ interface AtaSpy {
  * Mounts a session of daybook-ui with Monaco stood in and its type acquisition engine (ata.ts) replaced by
  * a spy: `queued` records each file it is asked to acquire types for, with the text it would read.
  */
-function mountForTypes(client: RocketRideClient, opts: { byFolder: boolean }): { session: WebDevSession; inner: AtaInner; queued: Array<[string, string]>; spy: AtaSpy } {
+function mountForTypes(client: RocketRideClient, opts: { byFolder: boolean; saved?: ApprovalSlot }): { session: WebDevSession; inner: AtaInner; queued: Array<[string, string]>; spy: AtaSpy } {
 	const session = builderSession(client, 'daybook', 'daybook-ui', 'Daybook', opts);
 	const inner = session as unknown as AtaInner;
 	const spy: AtaSpy = {
@@ -1206,4 +1208,243 @@ test("C: a builder waiting for the person's Reload preview reports the watch sta
 	assert.match(JSON.stringify(failed.last()), NO_DESCRIPTOR);
 	failed.session.dispose();
 	approve();
+});
+
+/** One session of the agent's builder of daybook-ui over a page's Documents, with its approval slot, Monaco and the preview shell stood in. */
+interface SavedMount {
+	session: WebDevSession;
+	inner: AtaInner;
+	/** Resolves with the approval kept, at the slot's next write. */
+	written(): Promise<SavedApproval | null>;
+	last(): WatchStatus;
+}
+
+/**
+ * The agent's builder of daybook-ui (src/App.tsx, package.json and README.md) with its document in a page's
+ * Documents whose workspace state outlives the page: reload() writes it, tears the page down and makes a new
+ * Documents from it, as a page reload restores the tabs. mount() makes a session of the builder over the page
+ * now, with the folder's files read into its models as open() reads them; reads() counts its reads of the files.
+ */
+async function savedBuilder(t: TestContext, teamId: string): Promise<{ ws: Workspace; mount(): Promise<SavedMount>; reload(): void; docs(): Documents; reads(): number }> {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
+	// step: the view's first walk of the stand-in store would drop what the view listed before it, so it walks first
+	await ws.view.stat('apps');
+	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', AGENT_ORIGIN);
+	await ws.view.write('apps/daybook-ui/package.json', '{ "name": "daybook" }\n', AGENT_ORIGIN);
+	await ws.view.write('apps/daybook-ui/README.md', '# Daybook\n', AGENT_ORIGIN);
+	let appState: Record<string, unknown> = {};
+	const binding = { get appState() { return appState; }, updateAppState: (update: (prev: Record<string, unknown>) => Record<string, unknown>) => void (appState = update(appState)) };
+	let page = new Documents(null, binding);
+	page.openStaticDocument(BUILDER, 'Daybook');
+	let reads = 0;
+	const mount = async (): Promise<SavedMount> => {
+		const kept = documentApprovalSlot(page, BUILDER);
+		let wake: (() => void) | null = null;
+		const saved: ApprovalSlot = {
+			read: () => kept.read(),
+			write: (approval) => {
+				kept.write(approval);
+				wake?.();
+			},
+		};
+		const { session, inner } = mountForTypes(client, { byFolder: true, saved });
+		const statuses: WatchStatus[] = [];
+		session.subscribeWatch((status) => void statuses.push(status));
+		inner.previewWindow = fakePreview().win;
+		inner.readSources = async () => {
+			reads += 1;
+			return new Map();
+		};
+		for (const path of ['src/App.tsx', 'package.json', 'README.md']) inner.wireModel(path, String(await ws.view.read(`apps/daybook-ui/${path}`)));
+		return { session, inner, written: () => new Promise((resolve) => void (wake = () => resolve(kept.read()))), last: () => statuses[statuses.length - 1]! };
+	};
+	const reload = (): void => {
+		page.flushPersistence();
+		page.destroy();
+		page = new Documents(null, binding);
+	};
+	return { ws, mount, reload, docs: () => page, reads: () => reads };
+}
+
+/** A builder the user approved with Approve and run, whose approval was kept with its document, then the page reloaded. */
+async function userApprovedThenReloaded(t: TestContext, teamId: string): Promise<{ b: Awaited<ReturnType<typeof savedBuilder>> }> {
+	const b = await savedBuilder(t, teamId);
+	const first = await b.mount();
+	await first.inner.queueBuild();
+	assert.deepEqual(first.last(), { state: 'held', reason: HELD_MESSAGE }, 'never approved: held, nothing read');
+	assert.equal(b.reads(), 0);
+	const kept = first.written();
+	first.session.approveByUser();
+	await first.inner.queueBuild();
+	assert.equal(b.reads(), 1, "the user's approval built the files");
+	assert.equal((await kept)?.by, 'user', 'and kept them as the user approved them');
+	first.session.dispose();
+	b.reload();
+	return { b };
+}
+
+test("a builder the user approved is restored running after a page reload: its first build reads the files with nothing asked, and it is the user's builder again, holding only the agent's next write", async (t) => {
+	const { b } = await userApprovedThenReloaded(t, 'saved-user');
+	const restored = await b.mount();
+	await restored.inner.queueBuild();
+	assert.equal(b.reads(), 2, 'the restored builder built the files');
+	assert.match(JSON.stringify(restored.last()), NO_DESCRIPTOR);
+	assert.deepEqual([restored.session.agentOpened, restored.session.adoptsExternalChanges, restored.session.awaitingApproval], [false, true, false]);
+	// step: as after the user's approval in memory: the agent's next write is held for the user's Approve and run
+	await writeAndAdopt(b.ws, restored.inner, 'src/App.tsx', 'export default 2;\n', AGENT_ORIGIN);
+	assert.equal(restored.session.holdsAgentChanges, true);
+	restored.session.dispose();
+	b.docs().destroy();
+});
+
+test("a builder a live turn's boot approval let build is restored running after a page reload with no hold in memory: nothing is asked, it stays the agent's held builder, and the agent's next write waits for a new approval", async (t) => {
+	const b = await savedBuilder(t, 'saved-chat');
+	const asked: string[] = [];
+	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => void asked.push('boot'));
+	const first = await b.mount();
+	const kept = first.written();
+	await first.inner.queueBuild();
+	assert.deepEqual([asked.length, b.reads()], [1, 1], "the turn's approval was asked, then the files read");
+	assert.equal((await kept)?.by, 'chat');
+	first.session.dispose();
+	// step: the page reloads: the memory-only hold is gone, the document and its kept approval come back
+	release();
+	b.reload();
+	const restored = await b.mount();
+	await restored.inner.queueBuild();
+	assert.deepEqual([asked.length, b.reads()], [1, 2], 'nothing asked, the files read');
+	assert.deepEqual([restored.session.agentOpened, restored.session.awaitingApproval], [true, false]);
+	// step: the agent writes again: with no live turn to ask, the next build waits for the user
+	await writeAndAdopt(b.ws, restored.inner, 'src/App.tsx', 'export default 2;\n', AGENT_ORIGIN);
+	await restored.session.rebuild();
+	assert.equal(b.reads(), 2, 'nothing read');
+	assert.deepEqual(restored.last(), { state: 'held', reason: HELD_MESSAGE });
+	restored.session.dispose();
+	b.docs().destroy();
+});
+
+test('a builder the agent opened that nothing approved is still held after a page reload: it reads nothing and waits for approval', async (t) => {
+	const b = await savedBuilder(t, 'saved-none');
+	b.reload();
+	const restored = await b.mount();
+	await restored.inner.queueBuild();
+	assert.equal(b.reads(), 0);
+	assert.deepEqual(restored.last(), { state: 'held', reason: HELD_MESSAGE });
+	assert.deepEqual([restored.session.agentOpened, restored.session.awaitingApproval], [true, true]);
+	restored.session.dispose();
+	b.docs().destroy();
+});
+
+test('an approved builder whose build inputs changed while the page was closed is held after the reload; a change to a file no build reads is not', async (t) => {
+	for (const [path, text, held] of [
+		['src/App.tsx', 'export default 2;\n', true],
+		['package.json', '{ "name": "daybook", "version": "2.0.0" }\n', true],
+		['README.md', '# Daybook, changed\n', false],
+	] as const) {
+		const { b } = await userApprovedThenReloaded(t, `saved-changed-${path.replace(/\W/g, '-')}`);
+		await b.ws.view.write(`apps/daybook-ui/${path}`, text, AGENT_ORIGIN);
+		const restored = await b.mount();
+		await restored.inner.queueBuild();
+		assert.equal(b.reads(), held ? 1 : 2, path);
+		assert.equal(restored.session.agentOpened, held, path);
+		if (held) assert.deepEqual(restored.last(), { state: 'held', reason: HELD_MESSAGE }, path);
+		restored.session.dispose();
+		b.docs().destroy();
+	}
+});
+
+test("a preview that is up before the editor has loaded still gets its first build: the build it asks for while open() loads the tree runs once the tree is in, and a failed load builds nothing after its error", async (t) => {
+	const client = storeClient();
+	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
+	await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'open-race' } });
+	for (const loads of [true, false]) {
+		const { session, inner } = mountForTypes(client, { byFolder: false });
+		let reads = 0;
+		inner.readSources = async () => {
+			reads += 1;
+			return new Map();
+		};
+		let finish: (loaded: boolean) => void = () => undefined;
+		inner.loadTree = () => new Promise<boolean>((resolve) => void (finish = resolve));
+		const statuses: WatchStatus[] = [];
+		const built = new Promise<WatchStatus>((resolve) =>
+			session.subscribeWatch((status) => {
+				statuses.push(status);
+				if (status.state === 'error') resolve(status);
+			})
+		);
+		const opening = session.open();
+		// step: the preview shell is up and attaches while the editor and the tree still load
+		await session.attachPreview(fakePreview().win);
+		assert.equal(reads, 0, 'nothing could be read while the tree loads');
+		assert.equal(statuses.some((status) => status.state === 'building'), false, 'and no build started');
+		finish(loads);
+		await opening;
+		if (loads) {
+			assert.match(JSON.stringify(await built), NO_DESCRIPTOR, 'the build ran once the tree was in');
+			assert.equal(reads, 1);
+		} else {
+			// step: a build from the files starts by saying so on the watch, before anything is awaited
+			assert.equal(statuses.some((status) => status.state === 'building'), false, 'after a failed load nothing builds over its error');
+		}
+		session.dispose();
+	}
+});
+
+/**
+ * Takes `crypto.subtle` away for the rest of the test, as a page outside a secure context (plain http by
+ * address) has none. randomUUID stays, since every session takes its bus id from it.
+ */
+function withoutSubtle(t: TestContext): void {
+	const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+	const real = globalThis.crypto;
+	Object.defineProperty(globalThis, 'crypto', { value: { randomUUID: () => real.randomUUID() }, configurable: true });
+	t.after(() => {
+		if (descriptor) Object.defineProperty(globalThis, 'crypto', descriptor);
+		else Reflect.deleteProperty(globalThis, 'crypto');
+	});
+}
+
+test('where the page cannot hash (no secure context, no crypto.subtle) a reload keeps an approved builder held, and approving builds but keeps nothing, with nothing thrown', async (t) => {
+	// step: an approval kept while the page could hash; then the page can no longer hash it
+	const { b } = await userApprovedThenReloaded(t, 'saved-no-hash');
+	withoutSubtle(t);
+	const logged: string[] = [];
+	t.mock.method(console, 'log', (...args: unknown[]) => void logged.push(args.map(String).join(' ')));
+	const restored = await b.mount();
+	await restored.inner.queueBuild();
+	assert.equal(b.reads(), 1, 'nothing read: the kept approval cannot be matched');
+	assert.deepEqual(restored.last(), { state: 'held', reason: HELD_MESSAGE });
+	assert.deepEqual([restored.session.agentOpened, restored.session.awaitingApproval], [true, true]);
+	assert.equal(logged.filter((line) => line.includes('not remembered')).length, 1, 'said once, as a log line');
+	restored.session.dispose();
+	b.docs().destroy();
+
+	// step: a builder approved on such a page builds, and nothing is kept with its document
+	const fresh = await savedBuilder(t, 'saved-no-hash-fresh');
+	const approved = await fresh.mount();
+	approved.session.approveByUser();
+	await approved.inner.queueBuild();
+	assert.equal(fresh.reads(), 1, 'the approval built the files');
+	assert.match(JSON.stringify(approved.last()), NO_DESCRIPTOR);
+	assert.equal(documentApprovalSlot(fresh.docs(), BUILDER).read(), null, 'nothing was kept');
+	assert.equal(logged.filter((line) => line.includes('not remembered')).length, 1, 'and nothing more was said');
+	approved.session.dispose();
+	fresh.docs().destroy();
+});
+
+test('closing the builder tab drops the approval kept with it: the folder reopened by the agent starts held', async (t) => {
+	const { b } = await userApprovedThenReloaded(t, 'saved-closed');
+	const page = b.docs();
+	const editorId = Object.values(page.getState().editors).find((editor) => editor.documentUri === BUILDER)!.id;
+	page.closeEditor(editorId);
+	page.openStaticDocument(BUILDER, 'Daybook');
+	const reopened = await b.mount();
+	await reopened.inner.queueBuild();
+	assert.equal(b.reads(), 1, 'nothing read');
+	assert.deepEqual(reopened.last(), { state: 'held', reason: HELD_MESSAGE });
+	reopened.session.dispose();
+	page.destroy();
 });

@@ -39,18 +39,19 @@
 
 import { getClient, TurnController } from 'shell';
 import type { ChatCard, ChatCardAction, ChatMessage, ChatTurn, TextResult } from 'shell';
-import type { ConsentQuestion } from 'rocketride';
+import type { ConsentQuestion, MediaItem } from 'rocketride';
 import { provenAbsent } from '../vfs/staging';
 import { findAgentHost, getAgentHost } from './host';
-import { modelAmong, parseModelChoice, type ModelChoice, type Provider, type ProviderId, type ProviderOffer } from './model';
+import { modelAmong, parseModelChoice, type MediaKind, type ModelChoice, type Provider, type ProviderId, type ProviderOffer } from './model';
 import { openChatModel, turnModel } from './modelEngine';
 import { BUILDER_PROMPTS } from './prompts';
 import { runAgent, type CarriedWork } from './run';
 import { configureSessions, deleteAgentGroup, deleteAgentGroupIfEmpty, deleteSession as deleteStoredSession, getAgentGroups, getAgentSessions, getContext, saveAgentGroup, saveSession, saveSessionMeta } from './sessions';
 import type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
 import { messageOf, pastedKey, redactDeep, redactText, type PastedKey } from './toolkits/common';
+import { MEDIA_ROW } from './toolkits/media';
 import type { UndoOutcome, UndoRecord } from './toolkits/undo';
-import { askedTurn, briefAnswer, choiceAction, CONTINUE, CONTINUE_TEXT, failedTurn, KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY, NO_SAMPLE, NO_SAMPLE_TEXT, OPEN_CONNECTIONS, OPEN_UPLOAD, SAMPLE_READY_TEXT, SAVE_KEY, thinkMs, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type NeedsInputRequest, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
+import { askedTurn, briefAnswer, choiceAction, CONTINUE, CONTINUE_TEXT, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, mediaChosenText, mediaLeftOffText, OPEN_MODELS, failedTurn, KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY, NO_SAMPLE, NO_SAMPLE_TEXT, OPEN_CONNECTIONS, OPEN_UPLOAD, SAMPLE_READY_TEXT, SAVE_KEY, thinkMs, TurnError, turnCard, turnEvent, turnReport, UNDO, undoParts, usageMeta, type NeedsInputRequest, type RunRecord, type TurnRecord, type TurnReport, type TurnResult } from './turn';
 import { STEP_CHUNK } from './wave/stepLabel';
 
 export type { AgentSessionFile, AgentSessionGroup, AgentSessionMeta } from './sessions';
@@ -175,6 +176,16 @@ export interface CardActionHandlers {
 	note?(text: string): void;
 	/** Saves a pasted key as the person's own connection of the type; rejects with why it was not saved. */
 	saveKey?(type: string, key: string): Promise<void>;
+	/** Opens the model panel on a media kind, with the request's question as its line (a media request's Choose a model). */
+	openModels?(kind: MediaKind, question: string): void;
+}
+
+/** The open media request the chat asks with its model panel: the row whose card holds it, the request, its kind. */
+export interface MediaAsk {
+	readonly messageId: number;
+	readonly id: string;
+	readonly kind: MediaKind;
+	readonly question: string;
 }
 
 /**
@@ -228,6 +239,8 @@ export class AgentSession {
 	private unwatch: (() => void) | null = null;
 	/** The request a card button answered, while its reply is on the way. */
 	private claimed: string | null = null;
+	/** The media requests a card press or the model panel answered as left off, by id, with their kind: the turn their reply starts refuses that kind. In memory only: the reply goes out at once. */
+	private readonly leftOff = new Map<string, MediaKind>();
 	/**
 	 * The conversation's model, which setModel changes. Unset while nothing was picked, until its first
 	 * turn takes the model the providers give it (modelAmong), which it then keeps.
@@ -535,6 +548,18 @@ export class AgentSession {
 	}
 
 	/**
+	 * The open request a generate tool made for a media kind the person has not set up, the latest: the chat opens
+	 * its model panel on the kind for it. Undefined while none is open (answered, or a card press is answering it).
+	 */
+	get mediaAsk(): MediaAsk | undefined {
+		for (let i = this.turns.length - 1; i >= 0; i--) {
+			const { messageId, request } = this.turns[i];
+			if (request?.kind === 'media' && request.media && request.answeredBy === undefined && request.id !== this.claimed) return { messageId, id: request.id, kind: request.media, question: request.question };
+		}
+		return undefined;
+	}
+
+	/**
 	 * Sets the conversation's model, for its next turn: a running turn holds its own copy. It is also
 	 * the last pick, which a new conversation starts from.
 	 */
@@ -697,13 +722,21 @@ export class AgentSession {
 		if (!choice) throw new Error(offers ? PICK_MODEL_MESSAGE : NO_MODEL_MESSAGE);
 		// step: this message is the user's reply to an open needs-you request, so it answers it, and the model reads which
 		const answering = this.takeRequest(turnId, text);
+		// step: a media request this message answers as left off: the turn refuses that kind, and never asks for it again
+		const leftOff = answering ? this.leftOff.get(answering) : undefined;
+		if (answering) this.leftOff.delete(answering);
 		starting();
 		const { callback, results } = routeChunks(onStatus);
 		const message = answering ? `${text}\n\n${answeringNote(answering)}` : text;
+		// step: each generated item is a row of its own, put in the thread as it is made, so a Stop after it keeps it (its file
+		// is already stored); it is drawn from its stored path by the chat's media control, never returned again with the answer,
+		// and a keyed row stays out of the history
+		const showMedia = (item: MediaItem, rowText: string): void => turn.showResult({ text: rowText, key: MEDIA_ROW, items: [item] });
+		// step: the person's media settings are read as the turn starts, and the turn keeps them as it keeps its model
 		const ended = await runAgent(
 			message,
 			callback,
-			{ history: [...turn.history], prompts: BUILDER_PROMPTS, chatModel: openChatModel(choice, getClient), signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), allow: (question) => this.askConsent(question, turn.signal), turnId, conversationId: this.sessionId, runs: this.runsStarted, carried: this.carried, undo, report },
+			{ history: [...turn.history], prompts: BUILDER_PROMPTS, chatModel: openChatModel(choice, getClient), signal: turn.signal, takeQueued: () => turn.takeQueued(), ask: (card) => turn.ask(card), allow: (question) => this.askConsent(question, turn.signal), turnId, conversationId: this.sessionId, runs: this.runsStarted, carried: this.carried, undo, report, media: findAgentHost()?.media?.read() ?? {}, mediaLeftOff: leftOff ? [leftOff] : [], showMedia },
 			{ host, client: getClient }
 		);
 		return { results, turn: ended };
@@ -1018,13 +1051,35 @@ export class AgentSession {
 			handlers.openUpload(request.address, request.node);
 			return true;
 		}
+		if (action.id === OPEN_MODELS) {
+			if (request?.kind !== 'media' || !request.media || !handlers.openModels) return false;
+			handlers.openModels(request.media, request.question);
+			return true;
+		}
 		if (action.id === SAVE_KEY) return this.saveKey(request, handlers);
 		if (!request || request.answeredBy !== undefined || this.claimed === request.id) return false;
+		if (request.kind === 'media') return this.answerMedia(request, action.id, handlers);
 		const carryOn = request.kind === 'model_key' ? request.message : request.kind === 'connection' ? CONTINUE_TEXT : undefined;
 		const reply = request.kind === 'question' ? request.choices?.find((_, i) => choiceAction(i) === action.id) : action.id === NO_SAMPLE ? NO_SAMPLE_TEXT : action.id === CONTINUE ? (request.kind === 'sample' ? SAMPLE_READY_TEXT : CONTINUE_TEXT) : action.id === KEY_ADDED ? carryOn : undefined;
 		if (reply === undefined) return false;
 		this.claimed = request.id;
 		handlers.send(reply);
+		return true;
+	}
+
+	/**
+	 * Answers an open media request, once: a model chosen for its kind (the model panel's MEDIA_CHOSEN) carries the
+	 * turn on, and the agent calls generate_media again; the kind left off (the card's button, or the panel closed
+	 * with the kind still off) is said, and the turn the reply starts refuses that kind without asking again.
+	 *
+	 * @returns Whether the press answered it.
+	 */
+	private answerMedia(request: NeedsInputRequest, actionId: string, handlers: CardActionHandlers): boolean {
+		const kind = request.media;
+		if (!kind || (actionId !== MEDIA_CHOSEN && actionId !== LEAVE_MEDIA_OFF)) return false;
+		if (actionId === LEAVE_MEDIA_OFF) this.leftOff.set(request.id, kind);
+		this.claimed = request.id;
+		handlers.send(actionId === MEDIA_CHOSEN ? mediaChosenText(kind) : mediaLeftOffText(kind));
 		return true;
 	}
 

@@ -66,9 +66,6 @@ const ANTHROPIC_TYPE = { type: 'anthropic', label: 'Anthropic', standardName: 'A
 const CONNECTIONS = { status: 'ready', connections: [], types: [ANTHROPIC_TYPE], context: null, refresh: async () => undefined };
 shell.useConnections = () => CONNECTIONS;
 shell.findConnection = () => undefined;
-/** The keys the conversation added as the person's connections, by type. */
-const added: Array<[string, string]> = [];
-shell.addKeyConnection = async (type: { type: string }, key: string) => void added.push([type.type, key]);
 /** What the connection pane over the conversation was last asked to show. */
 let paneRequest: unknown = null;
 /** The pane's onSaved, as it was last drawn: a test saves through it. */
@@ -257,16 +254,12 @@ test('a starting point fills the composer as typing would, cursor at the end, an
 	}
 });
 
-test("the start screen's key is added as the person's own connection of the provider's type and starts the conversation on that provider; its connection button opens the pane over the conversation", () =>
+test("the start screen's chat model is the conversation's: a model set there is the session's, and its connection button opens the pane over the conversation", () =>
 	withTab(startScreen(true).screen, async (tab) => {
-		const anthropic = { id: 'anthropic', service: 'rocketride.llm_anthropic', title: 'Anthropic', credentialType: 'anthropic', models: { kind: 'listed', offers: [{ model: 'm', title: 'M' }], retired: [], default: 'm' }, connectionName: 'Anthropic', connection: null, connectionText: 'No Anthropic connection', typeLabel: 'Anthropic' } as const;
-		added.length = 0;
-		await act(() => start.model.addKey(anthropic, 'sk-ant-1'));
-		assert.deepEqual(added, [['anthropic', 'sk-ant-1']]);
+		await act(() => start.model.set({ provider: 'anthropic', model: 'm' }));
 		assert.deepEqual(AgentSession.loaded(tab.id)?.model, { provider: 'anthropic', model: 'm' });
 		await act(() => start.model.openConnection('openai', 'OpenAI', 'rocketride.llm_openai'));
 		assert.deepEqual(paneRequest, { mode: 'add', type: 'openai', name: 'OpenAI', service: 'rocketride.llm_openai' });
-		await assert.rejects(start.model.addKey({ ...anthropic, credentialType: 'unknown' }, 'sk-1'), /does not offer that kind of connection/);
 	}));
 
 test('a new connection saved on the pane the start screen opened starts the conversation on its provider, though no offers were read when it opened', () =>

@@ -55,8 +55,9 @@ import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } fro
 import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, isBuildWrite, markAgentPath } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, FILE_URL_TOOL, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
+import { GENERATE_MEDIA_TOOL } from './media';
 import { moduleOf } from './nodePackage';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -186,6 +187,7 @@ const ALWAYS_LABELS: Readonly<Record<Grant, string>> = {
 	templateDeletes: 'Always allow deleting pipeline templates',
 	logSaves: 'Always allow saving run logs',
 	sqlQueries: 'Always allow running SQL on pipeline databases',
+	mediaGenerations: 'Always allow generating images, audio and video',
 };
 
 /** The act that runs an app's code in a preview signed in as the user (Approvals.bootApproved). No tool names it; its params are [appId, folder]. */
@@ -430,6 +432,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	fsReadJsonVersioned: never(FILES),
 	fsWriteJson: never(FILES),
 	fsWriteJsonVersioned: never(FILES),
+	fsUpload: never(FILES),
+	// step: it uploads a question's attachments to the store, so it is an fs write like the rest
+	resolveAttachments: never(FILES),
 
 	// Apps: versions, review, publishing
 	listDeployments: FREE,
@@ -577,6 +582,9 @@ const CLIENT_RULES: Readonly<Record<string, Rule>> = CLIENT_POLICY;
 
 /** The tool acts: tools rated by their own name, not by a client method (delete_file skips the client; deploy_app's deploy.add is free). Their params are their target. */
 const TOOL_LIST: Readonly<Record<string, Rule>> = {
+	// params are [path] (filesystem.ts), always a file the media tools generated under the caller's .tmp (prepareUrl refuses any
+	// other path): such a file holds nothing of the workspace and no secret of it, and a link changes nothing, so it is free, with no grant
+	[FILE_URL_TOOL]: FREE,
 	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts), so a folder has no grant
 	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
 	delete_folder: ask(async ([path]) => ({ title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' })),
@@ -599,6 +607,15 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 		grant: 'appUse',
 		freeWhen: ([, , ...kinds]) => kinds.every((kind) => kind === 'wait_for'),
 	}),
+	// params are [what ("an image"), node title, model, description, connection line or null for a node that takes none] (media.ts): a generation
+	// spends the user's provider credit and writes a file to their storage, so it asks unless granted
+	[GENERATE_MEDIA_TOOL]: ask(
+		async ([what, node, model, description, connection]) => ({
+			title: `Generate ${text(what)} with ${text(node)} (${text(model)})`,
+			detail: `${quoted(description)} ${connection === null ? 'The engine runs the model.' : `It runs on your connection ${text(connection)}, and the provider may charge for it.`} The file is kept in your storage under .tmp.`,
+		}),
+		{ grant: 'mediaGenerations' }
+	),
 };
 
 /** What a name the list lacks gets: ask, with a plain card. */

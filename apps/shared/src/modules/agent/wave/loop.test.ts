@@ -26,6 +26,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, test, type TestContext } from 'node:test';
+import { isToolResultItem } from 'rocketride';
 
 import { ModelFailure, type ChatModel, type ModelRequest, type ModelResponse } from '../model';
 import { CheckRecord } from '../run';
@@ -36,7 +37,7 @@ import { UsageMeter } from '../usage';
 import { runLoop, type FinishRule, type LoopOptions, type RanCall } from './loop';
 import { peek } from './memory';
 import type { PromptPrefix } from './plan';
-import { cut, done, notesIn, plan, raw, resultsIn, scriptedModel, type ScriptedModel, type Step } from './scripted';
+import { cut, done, notesIn, plan, raw, resultsIn, said, scriptedModel, type ScriptedModel, type Step } from './scripted';
 import { MODEL_CALL_LIMIT_MS, openSession } from './session';
 import { summarize } from './summary';
 import { stepLabel } from './stepLabel';
@@ -730,6 +731,27 @@ both('the partial report shows a path peek cut by characters with its real count
 	const result = await loop(model, [stub('big', () => JSON.stringify({ note: 'y'.repeat(40_000) }))]);
 	assert.match(result.answer, /note = y{2000} \.\.\. \(cut at 2,000 of 32,000 characters\) \(characters 0 to 32,000 of 40,000\)$/m);
 	assert.doesNotMatch(result.answer, /undefined/);
+});
+
+// =============================================================================
+// ITEMS — a native reply goes back in the next request's history as it came
+// =============================================================================
+
+test('a native reply holding a reasoning item and a type this version does not know goes back in the next request as it came, its call answered by a toolResult entry', async () => {
+	const reasoning = { type: 'reasoning', value: { state: { signature: 'EqQBsig==' } } };
+	const hologram = { type: 'hologram', value: { frames: 3 } };
+	const call = { type: 'toolCall', value: { id: 'k1', name: 'list', args: {} } };
+	const model = scripted([said(reasoning, hologram, call), done('listed')], true);
+	const result = await loop(model, [stub('list')]);
+	assert.equal(result.answer, 'listed');
+	const next = model.asked[1];
+	assert.ok(next.kind === 'turn');
+	assert.ok(!('messages' in next), 'the request carries no messages');
+	const [assistant, answered] = next.history.slice(-2);
+	assert.deepEqual(assistant, { role: 'assistant', content: [reasoning, hologram, call] });
+	assert.deepEqual(answered.role, 'user');
+	assert.ok(Array.isArray(answered.content), "the user's entry holds items");
+	assert.deepEqual(answered.content.map((item) => [item.type, isToolResultItem(item) ? item.value.callId : undefined]), [['toolResult', 'k1']]);
 });
 
 // =============================================================================

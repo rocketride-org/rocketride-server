@@ -61,7 +61,7 @@ import * as ReactJsxRuntime from 'react/jsx-runtime';
 import * as ReactJsxDevRuntime from 'react/jsx-dev-runtime';
 import * as rocketride from 'rocketride';
 import { ConnectionManager } from '../connection/connection';
-import { isDevHooksEnabled, isEmbeddedDevShell, isTrustedEmbedderMessage, normalizeDevRemoteEntry, trustedParentOrigin } from './devGate';
+import { devBootConfig, isDevHooksEnabled, isEmbeddedDevShell, isTrustedEmbedderMessage, normalizeDevRemoteEntry, trustedParentOrigin } from './devGate';
 import { registerLocalApp, unregisterLocalApp, invalidateAppDescriptor, registerDevRemote, failDevRemoteWait, isDevPreviewPage, previewLockedAppId } from './appLoader';
 import type { LocalAppMeta } from './appLoader';
 
@@ -405,7 +405,9 @@ export async function installDevHooks(): Promise<void> {
 		// params stripped, and keying registration on the raw URL left that
 		// boot waiting forever for a registration nothing would ever send.
 		const appId = previewLockedAppId();
-		if (!appId || !isDevPreviewPage()) return;
+		// An authored page (devBootConfig) is registered by the builder that authored it, never from a URL
+		// convention: probing would only fail its hold before that registration arrives
+		if (!appId || !isDevPreviewPage() || devBootConfig() !== null) return;
 		// Failure settles the TOP-LEVEL page's dev-remote hold (no embedder
 		// exists to register instead). A FRAMED page's fetch failing is the
 		// NORMAL web-builder case (blob injection, no /dev prefix) — there the
