@@ -75,7 +75,7 @@ from collections.abc import Iterable, Iterator
 from typing import Any, NamedTuple
 
 from ._pipejson import PipeDiffError, group_children, iter_components, json_equal, parse_pipe_json, validate_pipe
-from .model import EdgeChange, FieldChange, NodeChange, PipeDiff
+from .model import EdgeChange, EdgeWire, FieldChange, NodeChange, PipeDiff
 
 # The entry points and the error they raise; the other names imported from the
 # shared private module are not engine API.
@@ -353,9 +353,9 @@ def _diff_pipes(old: dict, new: dict, include_layout: bool) -> PipeDiff:
     new_edges = new_index.edges
     edge_changes: list[EdgeChange] = []
     for edge in sorted(new_edges - old_edges, key=_edge_sort_key):
-        edge_changes.append(EdgeChange(from_id=edge[0], lane=edge[1], to_id=edge[2], kind='added'))
+        edge_changes.append(EdgeChange(from_id=edge[0], lane=edge[1], to_id=edge[2], kind='added', wire=edge[3]))
     for edge in sorted(old_edges - new_edges, key=_edge_sort_key):
-        edge_changes.append(EdgeChange(from_id=edge[0], lane=edge[1], to_id=edge[2], kind='removed'))
+        edge_changes.append(EdgeChange(from_id=edge[0], lane=edge[1], to_id=edge[2], kind='removed', wire=edge[3]))
 
     version_change: tuple[Any, Any] | None = None
     old_version = old.get('version')
@@ -419,7 +419,7 @@ class _PipeIndex(NamedTuple):
     """What a comparison needs to know about one pipeline's components."""
 
     components: dict[str, dict]
-    edges: set[tuple[Any, Any, Any]]
+    edges: set[tuple[Any, Any, Any, EdgeWire]]
 
 
 def _index_pipe(pipe: dict) -> _PipeIndex:
@@ -446,16 +446,16 @@ def _index_pipe(pipe: dict) -> _PipeIndex:
         The components keyed by id, and the set of ``(from, lane, to)`` triples.
     """
     components: dict[str, dict] = {}
-    edges: set[tuple[Any, Any, Any]] = set()
+    edges: set[tuple[Any, Any, Any, EdgeWire]] = set()
     for component, _parent, _index in iter_components(pipe):
         to_id = component['id']
         components[to_id] = component
         for wire in component.get('input') or []:
             if isinstance(wire, dict):
-                edges.add((wire.get('from'), wire.get('lane'), to_id))
+                edges.add((wire.get('from'), wire.get('lane'), to_id, 'input'))
         for wire in component.get('control') or []:
             if isinstance(wire, dict):
-                edges.add((wire.get('from'), wire.get('classType'), to_id))
+                edges.add((wire.get('from'), wire.get('classType'), to_id, 'control'))
     return _PipeIndex(components, edges)
 
 
@@ -543,20 +543,20 @@ def _require_reportable(values: Iterable[Any]) -> None:
                     stack[-1][2] = max(stack[-1][2], frame[2] + 1)
 
 
-def _edge_sort_key(edge: tuple[Any, Any, Any]) -> tuple[str, str, str]:
+def _edge_sort_key(edge: tuple[Any, Any, Any, Any]) -> tuple[str, str, str, str]:
     """
-    Provide a total, deterministic ordering for edge triples.
+    Provide a total, deterministic ordering for edge tuples.
 
-    Coerces each element to ``str`` so triples containing ``None`` (malformed
+    Coerces each element to ``str`` so tuples containing ``None`` (malformed
     wires missing a ``from``/``lane``) still sort without raising.
 
     Args:
-        edge: A ``(from, lane, to)`` triple.
+        edge: A ``(from, lane, to, wire)`` 4-tuple.
 
     Returns:
-        A ``(str, str, str)`` sort key.
+        A ``(str, str, str, str)`` sort key.
     """
-    return (str(edge[0]), str(edge[1]), str(edge[2]))
+    return (str(edge[0]), str(edge[1]), str(edge[2]), str(edge[3]))
 
 
 def _layout_block(value: Any) -> Any:

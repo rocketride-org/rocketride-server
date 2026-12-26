@@ -162,6 +162,7 @@ def test_every_display_field_an_entry_has_rides_its_summary():
         'tile': ['x'],
         'documentation': 'https://example.com',
         'sourceKind': 'request',
+        'permission': 'read',
     }
 
     assert summary_of({**fields, 'params': [], 'sections': []}, None) == fields
@@ -281,6 +282,255 @@ def test_a_summary_from_a_definition_is_the_engines_expansion_of_it():
     assert isinstance(summary['capabilities'], int)
 
 
+def _probe(name: str, **block) -> dict:
+    """
+    A definition that declares a form (``apikey`` secret, ``account`` shown) and has four root settings, its block
+    given the members of ``block``: ``authMode`` (an enum), ``region`` (a parameter), ``host`` (text) and
+    ``verify`` (a boolean).
+    """
+    definition = _declaring(name)
+    definition['propertyDefinitions'] = {
+        **definition['propertyDefinitions'],
+        f'{name}.account': {'type': 'string', 'title': 'Account'},
+        f'{name}.authMode': {
+            'type': 'string',
+            'title': 'Sign in with',
+            'default': 'settings',
+            'enum': [['settings', 'These settings'], ['connection', 'A connection']],
+        },
+        f'{name}.region': {'type': 'string', 'title': 'Region', 'param': True},
+        f'{name}.host': {'type': 'string', 'title': 'Host'},
+        f'{name}.verify': {'type': 'boolean', 'title': 'Verify', 'default': True},
+    }
+    definition['properties'] = [f'{name}.authMode', f'{name}.region', f'{name}.host', f'{name}.verify']
+    definition['credentials'] = {**definition['credentials'], 'properties': [f'{name}.apikey', f'{name}.account']}
+    definition['credentials'].update(block)
+    return definition
+
+
+def _checked(definition: dict) -> None:
+    """The seed's check of a definition's credentials block, on the entry the engine lists for it."""
+    node_summary.refuse_bad_credentials(definition, node_summary.entry_of(definition))
+
+
+def _seed_verdict(definition: dict):
+    """What the seed says of the block (``seed_nodes.node_summary_of``): None when it is taken, else its sentence."""
+    import json
+
+    from ai.account.seed_nodes import node_summary_of
+
+    entry = {'moduleId': 'probe', 'services': 'services.json'}
+    try:
+        node_summary_of(entry, {'services.json': json.dumps(definition).encode('utf-8')})
+    except ValueError as exc:
+        return str(exc)
+    return None
+
+
+async def _validate_verdict(definition: dict, monkeypatch):
+    """
+    What a validation says of the block once the node is on the rail: None when it is taken, else its sentence.
+
+    The node is served as the rail serves it (``node_store.expanded``, then ``node_store.using``), the server
+    holds its declaration as a read of the rail leaves it, and the block is read through the door every
+    validation and start reads it through (``node_credential``), whose refusal a validation words with
+    ``declared_wrongly``.
+    """
+    from collections import OrderedDict
+
+    from ai.credentials.credential_types import forget_credential_types
+    from ai.modules.task import node_store
+    from ai.modules.task.task_credentials import declared_wrongly, node_credential
+
+    provider = node_summary.provider_of(definition)
+    monkeypatch.setattr(node_store, '_expanded', OrderedDict())
+    monkeypatch.setattr(node_store, '_declarations', [declaration_of(definition)])
+    node = {'nodeId': provider, 'sha256': provider, 'services': {'services.json': definition}, 'icons': {}}
+    forget_credential_types()
+    try:
+        served = {**node, **(await node_store.expanded(node))}
+        with node_store.using({provider: served}):
+            node_credential(provider, {})
+    except ValueError as exc:
+        return declared_wrongly(provider, exc)
+    finally:
+        forget_credential_types()
+    return None
+
+
+#: Blocks a validation takes. A scope may name a parameter (since #4551 a node checks each value it uses).
+TAKEN = [
+    pytest.param({}, id='type_alone'),
+    pytest.param({'when': {'authMode': ['connection', None]}}, id='when_on_a_root_enum_setting'),
+    pytest.param({'when': {'verify': [None]}}, id='when_null_on_a_boolean'),
+    pytest.param({'scopes': [{'field': 'host'}]}, id='scope_on_a_setting'),
+    pytest.param({'scopes': [{'field': 'region'}]}, id='scope_on_a_parameter'),
+    pytest.param({'scopes': [{'field': 'host', 'segment': True}]}, id='scope_as_a_segment'),
+    pytest.param({'scopes': [{'field': 'host', 'title': 'Host name'}]}, id='scope_with_a_title'),
+    pytest.param({'matches': {'account': 'host'}}, id='matches_a_shown_field'),
+]
+
+#: Blocks the engine takes (it checks the shape) and every validation refuses, with what the refusal says.
+REFUSED = [
+    pytest.param(
+        {'when': {'noSuch': ['x']}},
+        '"credentials.when" names "noSuch", which is no setting of the node',
+        id='when_on_no_setting',
+    ),
+    pytest.param(
+        {'when': {'authMode': ['bogus']}},
+        '"credentials.when" gives "authMode" \'bogus\', which is not one of its values',
+        id='when_outside_the_enum',
+    ),
+    pytest.param(
+        {'when': {'region': ['eu']}},
+        '"credentials.when" names "region", which is a parameter',
+        id='when_on_a_parameter',
+    ),
+    pytest.param(
+        {'when': {'verify': ['yes']}},
+        '"verify" is a boolean setting, which never holds one',
+        id='when_text_on_a_boolean',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'noSuch'}]},
+        'a scope names "noSuch", which is no setting of the node',
+        id='scope_on_no_setting',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'authMode', 'map': {'settings': ['a'], 'connection': ['b']}}]},
+        'The scope of "authMode" has the unknown member "map"',
+        id='scope_with_a_map',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'region', 'perCall': True}]},
+        'The scope of "region" has the unknown member "perCall"',
+        id='scope_per_call',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'host'}, {'field': 'host'}]}, 'The scope of "host" is declared twice', id='scope_twice'
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'host', 'segment': 'yes'}]},
+        'The scope of "host": "segment" is true or false',
+        id='segment_not_a_boolean',
+    ),
+    pytest.param(
+        {'scopes': [{'field': 'host', 'title': ' '}]},
+        'The scope of "host": "title" is text',
+        id='title_not_text',
+    ),
+    pytest.param(
+        {'scopes': ['read']},
+        'A "credentials.scopes" entry is {"field": "<setting>"}, not \'read\'',
+        id='scope_a_bare_word',
+    ),
+    pytest.param(
+        {'matches': {'nosuch': 'host'}},
+        '"credentials.matches" names "nosuch", which is no field of the summaryprobe type',
+        id='matches_no_field',
+    ),
+    pytest.param(
+        {'matches': {'apikey': 'host'}},
+        '"credentials.matches" names "apikey", a secret field',
+        id='matches_a_secret_field',
+    ),
+    pytest.param(
+        {'needs': ['pgvector']},
+        '"credentials.needs" names pgvector, which only a postgres connection has',
+        id='needs_another_type',
+    ),
+]
+
+
+@pytest.mark.parametrize('block', TAKEN)
+def test_a_block_a_validation_takes_is_taken(block):
+    _checked(_probe('summary_probe_taken', **block))
+
+
+def test_a_definition_with_no_block_is_taken_without_the_engine():
+    node_summary.refuse_bad_credentials({'protocol': 'x://'}, {})
+
+
+@pytest.mark.parametrize('block, says', REFUSED)
+def test_a_block_a_validation_refuses_is_refused_naming_the_node(block, says):
+    """The engine takes the block; the server's parser refuses it, in the words a validation gives."""
+    definition = _probe('summary_probe_refused', **block)
+    # The engine takes it
+    node_summary.engine_entry(definition)
+    with pytest.raises(ValueError) as refused:
+        _checked(definition)
+    assert str(refused.value).startswith('The services.json of summary_probe_refused declares its credential wrongly: ')
+    assert says in str(refused.value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('block', [*TAKEN, *(pytest.param(case.values[0], id=case.id) for case in REFUSED)])
+async def test_the_seed_and_a_validation_give_one_verdict_on_a_block(block, monkeypatch):
+    definition = _probe('summary_probe_verdict', **block)
+
+    assert _seed_verdict(definition) == await _validate_verdict(definition, monkeypatch)
+
+
 def test_a_definition_the_engine_refuses_raises_the_engines_sentence():
     with pytest.raises(Exception, match='properties'):
         node_summary.summary_from_definition({'protocol': 'summary_probe_old://', 'shape': []}, None)
+
+
+def test_scan_resistant_cache_index_edge_cases():
+    """R09-C07-02-b3: capacity<=0/1, shrink on update, manual delete+re-put, clear, and dict replacement."""
+    from collections import OrderedDict
+
+    idx = node_summary.ScanResistantCacheIndex()
+    cache = OrderedDict()
+
+    # capacity == 1
+    idx.put(cache, 'a', 1, 1)
+    idx.put(cache, 'b', 2, 1)
+    assert list(cache) == ['b'] and len(idx._keys) == 1
+
+    # capacity <= 0 clears on both put and get
+    idx.put(cache, 'c', 3, 0)
+    assert cache == OrderedDict() and idx._keys == []
+    cache['d'] = 4
+    assert idx.get(cache, 'd', 0) is None and cache == OrderedDict()
+
+    # Manual del + re-put keeps _keys/_pos duplicate-free and consistent
+    for k in ('k1', 'k2', 'k3', 'k4'):
+        idx.put(cache, k, k, 4)
+    for _ in range(5):
+        del cache['k2']
+        idx.put(cache, 'k2', 'k2-new', 4)
+        assert len(idx._keys) == len(set(idx._keys)) == len(idx._pos) == len(cache)
+        assert all(idx._keys[pos] == k for k, pos in idx._pos.items())
+
+    # Stale key miss cleans up index entry
+    del cache['k3']
+    assert idx.get(cache, 'k3', 4) is None
+    assert 'k3' not in idx._pos
+
+    # Capacity shrink on existing-key update preserves the updated key
+    cache['ext'] = 'ext'
+    idx.put(cache, 'ext', 'ext2', 2)
+    assert len(cache) == 2 and cache['ext'] == 'ext2'
+    assert 'ext' in idx._pos
+
+    # cache.clear() and external OrderedDict replacement both resync cleanly
+    cache.clear()
+    assert idx.get(cache, 'ext', 2) is None and idx._keys == []
+    cache2 = OrderedDict([('x', 10)])
+    assert idx.get(cache2, 'x', 2) == 10 and idx._keys == ['x']
+
+
+def test_a_definitions_permission_rides_the_engines_expansion_into_its_summary():
+    definition = {**_declaring('summary_probe_permission'), 'permission': 'write'}
+
+    assert node_summary.summary_from_definition(definition, None)['permission'] == 'write'
+
+
+def test_a_definition_with_a_permission_the_engine_does_not_know_is_refused():
+    # The seed (seed_nodes.node_summary_of) and an upload (node_deploy.summary_record) both refuse it so
+    definition = {**_declaring('summary_probe_admin'), 'permission': 'admin'}
+
+    with pytest.raises(Exception, match='permission'):
+        node_summary.summary_from_definition(definition, None)

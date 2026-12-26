@@ -235,6 +235,7 @@ const styles: Record<string, React.CSSProperties> = {
 	},
 	liveRow: {
 		display: 'flex',
+		flexWrap: 'wrap',
 		alignItems: 'center',
 		gap: 10,
 		padding: '11px 16px',
@@ -607,6 +608,9 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 		};
 	}, [publishCheck]);
 
+	/** One card action at a time, until the cards show its result: a second press would act on the old state. */
+	const [acting, setActing] = useState(false);
+
 	/** Publish: bind a version to the chosen audience — the one verb for
 	 * first publish, update, promote, and rollback. @public needs the
 	 * version approved (ready) first; the dialog gates that row. */
@@ -614,6 +618,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 		async (version: number, target: string): Promise<void> => {
 			if (!host.publish) return;
 			setPublishFor(null);
+			setActing(true);
 			setActionError('');
 			try {
 				await host.publish(version, target);
@@ -621,6 +626,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -630,6 +636,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 	const onRemovePin = useCallback(
 		async (pin: RungPin): Promise<void> => {
 			if (!host.removePublish) return;
+			setActing(true);
 			setActionError('');
 			try {
 				await host.removePublish(pin.target);
@@ -637,6 +644,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -647,6 +655,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 	const onDeleteVersion = useCallback(
 		async (version: number): Promise<void> => {
 			if (!host.deleteVersion) return;
+			setActing(true);
 			setActionError('');
 			try {
 				await host.deleteVersion(version);
@@ -654,6 +663,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -690,6 +700,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 	const onSubmit = useCallback(
 		async (version: number): Promise<void> => {
 			if (!host.submitForReview) return;
+			setActing(true);
 			setActionError('');
 			try {
 				await host.submitForReview(version);
@@ -697,6 +708,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -706,6 +718,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 	const onWithdraw = useCallback(
 		async (version: number): Promise<void> => {
 			if (!host.withdrawReview) return;
+			setActing(true);
 			setActionError('');
 			try {
 				await host.withdrawReview(version);
@@ -713,6 +726,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -781,7 +795,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 									    says the version is deletable — no rung pins it, it is
 									    not in review, its build is not running — and the host
 									    can delete. A read-only host offers no verbs at all. */}
-									<DeleteVersionMark version={v.registryVersion} deletable={v.deletable} subject={app.name} onDelete={host.deleteVersion && !readOnly ? onDeleteVersion : undefined} disabled={deployBusy} />
+									<DeleteVersionMark version={v.registryVersion} deletable={v.deletable} subject={app.name} onDelete={host.deleteVersion && !readOnly ? onDeleteVersion : undefined} disabled={deployBusy || acting} />
 									{/* Registry int IS the version identity; the package.json
 									    semver rides beside it in a pill — the same format the
 									    where-live rows render. */}
@@ -822,7 +836,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 									    private→submit edge; rejected/failed are terminal), and
 									    Withdraw on a version in review. A read-only host offers
 									    no verbs at all. */}
-									{!readOnly && <VersionCardActions actions={versionCardActionsOf({ version: v.registryVersion, ...(v.state ? { state: v.state } : {}), servable }, newestSubmittable, { publish: Boolean(host.publish), submit: Boolean(host.submitForReview), withdraw: Boolean(host.withdrawReview) })} onPublish={() => openPublish(v)} onSubmit={() => void onSubmit(v.registryVersion)} onWithdraw={() => void onWithdraw(v.registryVersion)} />}
+									{!readOnly && <VersionCardActions actions={versionCardActionsOf({ version: v.registryVersion, ...(v.state ? { state: v.state } : {}), servable }, newestSubmittable, { publish: Boolean(host.publish), submit: Boolean(host.submitForReview), withdraw: Boolean(host.withdrawReview) })} onPublish={() => openPublish(v)} disabled={acting} onSubmit={() => void onSubmit(v.registryVersion)} onWithdraw={() => void onWithdraw(v.registryVersion)} />}
 								</div>
 							);
 						})}
@@ -857,7 +871,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 										</span>
 										<span style={styles.liveWhen}>{p.deployedAt ? `deployed ${formatWhen(p.deployedAt)}` : ''}</span>
 										{host.removePublish && !readOnly && (
-											<button style={styles.liveRemove} onClick={() => setRemovePin(p)}>
+											<button style={styles.liveRemove} disabled={acting} onClick={() => setRemovePin(p)}>
 												Unpublish
 											</button>
 										)}
@@ -880,7 +894,11 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 			{deployOpen && active && (
 				<Modal
 					title="Deploy a new version"
-					onClose={() => setDeployOpen(false)}
+					closeOnEscape={!deployBusy}
+					onClose={() => {
+						// a failed deploy reports in this dialog
+						if (!deployBusy) setDeployOpen(false);
+					}}
 					footer={
 						<>
 							<Button variant="secondary" disabled={deployBusy} onClick={() => setDeployOpen(false)}>

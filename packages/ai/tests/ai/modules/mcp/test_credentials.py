@@ -2,6 +2,7 @@
 import asyncio
 import dataclasses
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -319,7 +320,7 @@ LABELS = {'openai': 'OpenAI', 'qdrant': 'Qdrant', 'sharepoint': 'SharePoint (app
 
 
 class _Keyring:
-    """A seam client answering credential_types and credential_list from fixed data.
+    """The caller's SDK client: ``credentials.types`` and ``.list`` answer from fixed data.
 
     ``types`` is a tuple or list of type names to serve, an exception to
     raise, or any other value, answered as given (a malformed answer).
@@ -331,6 +332,11 @@ class _Keyring:
         self.types = types
         self.records = records if records is not None else []
         self.list_calls = 0
+
+    @property
+    def credentials(self):
+        # Looked up per call, so a test that replaces one of the methods below is honored.
+        return SimpleNamespace(types=lambda: self.credential_types(), list=lambda: self.credential_list())
 
     async def credential_types(self):
         if isinstance(self.types, Exception):
@@ -565,7 +571,7 @@ class _Silent(_Keyring):
 
 @pytest.mark.parametrize('silent', ['types', 'list'])
 async def test_a_read_the_engine_never_answers_times_out_unconfirmed(silent, monkeypatch):
-    monkeypatch.setattr('ai.modules.mcp.tools._common.DEFAULT_TIMEOUT_SECONDS', 0.05)
+    monkeypatch.setattr('ai.modules.mcp.credentials.DEFAULT_TIMEOUT_SECONDS', 0.05)
     keyring = _Silent(silent, records=[_record('c1', 'OpenAI', 'user')])
     connections = await asyncio.wait_for(creds.fetch_connections(keyring, ['openai']), timeout=5)
 
@@ -674,6 +680,95 @@ async def test_an_unconfirmed_setup_block_says_the_read_failed():
     setup = creds.describe_state(spec, creds.evaluate(spec, connections))['setup']
 
     assert 'could not be read' in setup['note']
+
+
+#: A type with credential modes as the ``types`` answer gives it: its fields, the selector among them.
+GOOGLE_FIELDS = [
+    {
+        'name': 'credentialMode',
+        'path': 'credentialMode',
+        'type': 'string',
+        'enum': {
+            'user': {'title': 'Sign in as a user', 'properties': []},
+            'apiKey': {'title': 'API key', 'properties': []},
+        },
+    }
+]
+
+
+class _ModedKeyring(_Keyring):
+    """The caller's client serving the google type with its fields, as the server's ``types`` answer does."""
+
+    async def credential_types(self):
+        return [{'type': 'google', 'label': 'Google', 'fields': GOOGLE_FIELDS}]
+
+
+def _google(name, mode, **extra):
+    """A google connection record stating its credential mode."""
+    return _record(
+        name.lower().replace(' ', '-'), name, 'user', type='google', fields={'credentialMode': mode}, **extra
+    )
+
+
+def _gemini(modes=('apiKey',)):
+    """A node of the google type taking the given credential modes."""
+    block = {'type': 'google', 'label': 'Google', 'credentialModes': list(modes)}
+    return creds.catalog_from_definitions({'llm_gemini': {'title': 'Gemini', 'credentials': block}})['llm_gemini']
+
+
+async def test_a_node_taking_one_mode_is_ready_on_the_standard_name_then_the_modes_title():
+    keyring = _ModedKeyring(records=[_google('Google', 'user'), _google('Google API key', 'apiKey')])
+    connections = await creds.fetch_connections(keyring, ['google'])
+    spec = _gemini()
+
+    state = creds.evaluate(spec, connections)
+    described = creds.describe_state(spec, state)
+
+    assert spec.credential_modes == ('apiKey',) and spec.connection_name == 'Google'
+    assert (state['status'], state['connectionName']) == (creds.CONNECTED, 'Google API key')
+    assert [row['id'] for row in state['connections']] == ['google-api-key']
+    assert described['connectionName'] == 'Google API key'
+    assert 'The standard name is "Google API key"' in described['setup']['how']
+    # The mode rides in no reply: it only decides whether the node takes the connection
+    assert all(set(row) == set(creds.CONNECTION_ROW_KEYS) for row in described['setup']['connections'])
+
+
+async def test_a_connection_the_default_name_finds_in_a_mode_the_node_does_not_take_does_not_make_it_ready():
+    keyring = _ModedKeyring(records=[_google('Google API key', 'user')])
+    connections = await creds.fetch_connections(keyring, ['google'])
+
+    state = creds.evaluate(_gemini(), connections)
+
+    assert (state['status'], state['connections']) == (creds.AVAILABLE, [])
+
+
+async def test_a_node_taking_several_modes_or_every_one_is_ready_on_the_bare_standard_name():
+    keyring = _ModedKeyring(records=[_google('Google', 'user')])
+    connections = await creds.fetch_connections(keyring, ['google'])
+
+    for spec in (_gemini(('user', 'apiKey')), _gemini(())):
+        state = creds.evaluate(spec, connections)
+        assert (state['status'], state['connectionName']) == (creds.CONNECTED, 'Google'), spec.credential_modes
+
+
+@pytest.mark.parametrize('mode', [None, '', 'oauth'], ids=['no mode', 'an empty mode', 'a mode the type does not have'])
+async def test_a_connection_stating_none_of_its_types_modes_makes_no_node_ready(mode):
+    # One saved before its type had modes: a run refuses it until its owner saves it again with one, so it is not
+    # connected, for a node listing no modes (every one of the type's) as for one listing some
+    keyring = _ModedKeyring(records=[_google('Google', mode)])
+    connections = await creds.fetch_connections(keyring, ['google'])
+
+    for spec in (_gemini(()), _gemini(('user', 'apiKey'))):
+        state = creds.evaluate(spec, connections)
+        assert (state['status'], state['connections']) == (creds.AVAILABLE, []), spec.credential_modes
+
+
+def test_a_node_taking_one_mode_has_no_default_name_until_its_types_form_is_read():
+    # The mode's title is read from the type's form, so none is named rather than the wrong one
+    spec = _gemini()
+
+    assert creds.default_name(spec) is None
+    assert creds.describe_state(spec, creds.evaluate(spec))['connectionName'] is None
 
 
 def test_connection_kinds_name_only_the_connection_nodes():

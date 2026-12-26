@@ -110,13 +110,13 @@ def test_one_http_session_serves_every_call_and_endglobal_closes_it(monkeypatch)
     from rocketlib.testing.credentials import StandInServer
 
     monkeypatch.setattr(
-        gmod.IGlobal, 'server', StandInServer({'guild': {'keyId': 'kid', 'keySecret': 'ksec'}}), raising=False
+        gmod.IGlobal,
+        'server',
+        StandInServer({'guild': {'owner': 'acme', 'workspace': 'ws', 'keyId': 'kid', 'keySecret': 'ksec'}}),
+        raising=False,
     )
     glb = gmod.IGlobal()
-    glb.glb = SimpleNamespace(
-        logicalType='rocketride.tool_guild',
-        connConfig={'connection': 'Guild', 'owner': 'acme', 'workspace': 'ws'},
-    )
+    glb.glb = SimpleNamespace(logicalType='rocketride.tool_guild', connConfig={'connection': 'Guild'})
     glb.beginGlobal()
     assert len(_Session.built) == 1
     http = _Session.built[0]

@@ -2,6 +2,7 @@
 	"title": "Hybrid Rerank",
 	"version": "1.0.0",
 	"protocol": "rocketride.search_hybrid://",
+	"permission": "read",
 	"classType": ["rerank"],
 	"capabilities": ["experimental"],
 	"register": "filter",

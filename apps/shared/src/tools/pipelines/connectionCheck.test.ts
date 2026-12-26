@@ -43,6 +43,12 @@ const SIGNED_OUT = connectionOf({ id: 'c-4', name: 'Signed out', status: 'auth_r
 /** Every connection the person can see. */
 const ALL = [MINE, TEAMS, DISABLED, SIGNED_OUT];
 
+/** The person's own Google sign-in, which their Gmail and Drive nodes use. */
+const GOOGLE_SIGN_IN = connectionOf({ id: 'g-1', type: 'google', name: 'Google', fields: { credentialMode: 'user' } });
+
+/** The person's own Google API key, the mode a Gemini node takes. */
+const GOOGLE_KEY = connectionOf({ id: 'g-2', type: 'google', name: 'Google API key', fields: { credentialMode: 'apiKey' } });
+
 /** The model setting of a service whose connection narrows it. */
 const MODEL_PROPERTY = { name: 'model', type: 'string', title: 'Model', path: 'model', default: 'sonnet', enum: [['sonnet', 'Sonnet'], ['haiku', 'Haiku']] };
 
@@ -239,6 +245,41 @@ describe('connectionActionOf', () => {
 		assert.deepEqual(connectionActionOf({ reason: 'name_not_found' }, 'anthropic', 'Mine', service)?.request, { mode: 'add', type: 'anthropic', name: 'Mine', service });
 		assert.deepEqual(connectionActionOf({ reason: 'not_allowed', connection: MINE }, 'anthropic', 'Claude', service)?.request, { mode: 'edit', connectionId: 'c-1', service });
 		assert.deepEqual(connectionActionOf({ reason: 'not_allowed', connection: TEAMS }, 'anthropic', 'Team Claude', service)?.request, { mode: 'view', connectionId: 'c-2', service });
+	});
+
+	it('names the credential modes the node takes in an add, so the connection screen offers only those', () => {
+		const service = 'rocketride.llm_gemini';
+		assert.deepEqual(connectionActionOf({ reason: 'no_connection_name' }, 'google', undefined, service, ['apiKey'])?.request, { mode: 'add', type: 'google', credentialModes: ['apiKey'], service });
+		assert.deepEqual(connectionActionOf({ reason: 'name_not_found' }, 'google', 'Gemini', service, ['apiKey'])?.request, { mode: 'add', type: 'google', name: 'Gemini', credentialModes: ['apiKey'], service });
+		// An edit or a view opens the connection as it is; no modes, none named
+		assert.deepEqual(connectionActionOf({ reason: 'connection_mismatch', connection: GOOGLE_KEY }, 'google', 'Google API key', service, ['apiKey'])?.request, { mode: 'edit', connectionId: 'g-2', service });
+		assert.deepEqual(connectionActionOf({ reason: 'no_connection_name' }, 'google', undefined, service, [])?.request, { mode: 'add', type: 'google', service });
+	});
+
+	it('adds one in a mode the node takes, never edits or views, when the connection the name finds is in another mode (the other nodes that use it keep it)', () => {
+		const service = 'rocketride.llm_gemini';
+		const add = { label: ADD_CONNECTION, request: { mode: 'add', type: 'google', credentialModes: ['apiKey'], service } };
+		// The person's own sign-in and the team's: neither is changed, nor overridden under its name
+		assert.deepEqual(connectionActionOf({ reason: 'connection_mismatch', connection: GOOGLE_SIGN_IN }, 'google', 'Google', service, ['apiKey']), add);
+		assert.deepEqual(connectionActionOf({ reason: 'connection_mismatch', connection: connectionOf({ id: 'g-3', type: 'google', name: 'Google', canEdit: false, level: 'team', fields: { credentialMode: 'user' } }) }, 'google', 'Google', service, ['apiKey']), add);
+		// Turned off or signed out as well: turning it on or signing in still leaves a mode the node does not take
+		assert.deepEqual(connectionActionOf({ reason: 'connection_disabled', connection: { ...GOOGLE_SIGN_IN, status: 'disabled' } }, 'google', 'Google', service, ['apiKey']), add);
+		assert.deepEqual(connectionActionOf({ reason: 'sign_in_needed', connection: { ...GOOGLE_SIGN_IN, status: 'auth_required' } }, 'google', 'Google', service, ['apiKey']), add);
+		// A node that takes every mode, or another account in a mode it takes: the connection's own screen, as before
+		assert.deepEqual(connectionActionOf({ reason: 'connection_disabled', connection: GOOGLE_SIGN_IN }, 'google', 'Google', service)?.label, EDIT_CONNECTION);
+		assert.deepEqual(connectionActionOf({ reason: 'connection_mismatch', connection: GOOGLE_KEY }, 'google', 'Google API key', service, ['apiKey'])?.label, EDIT_CONNECTION);
+	});
+
+	it("a node's Save that the server refuses for a connection in another mode offers the add, with the node's modes", () => {
+		const gemini = credentialsOf({ title: 'Gemini', credentials: { type: 'google', label: 'Google', credentialModes: ['apiKey'] } });
+		const response = { errors: [], credentials: [{ node: 'gemini_1', type: 'google', name: 'Google', status: 'insufficient', reason: 'connection_mismatch', message: 'Google (yours) is not in a credential mode this node takes (apiKey)' }] };
+		const verdict = nodeSaveVerdictOf(response, 'gemini_1', gemini, { connection: 'Google' }, [GOOGLE_SIGN_IN, GOOGLE_KEY], 'rocketride.llm_gemini');
+		assert.deepEqual(verdict, {
+			kind: 'connection',
+			text: 'Google (yours) is not in a credential mode this node takes (apiKey).',
+			action: { label: ADD_CONNECTION, request: { mode: 'add', type: 'google', credentialModes: ['apiKey'], service: 'rocketride.llm_gemini' } },
+			word: serverWordOf(response.credentials[0], [GOOGLE_SIGN_IN, GOOGLE_KEY]),
+		});
 	});
 
 	it('offers nothing when no connection screen can help', () => {

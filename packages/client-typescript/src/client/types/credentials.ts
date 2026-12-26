@@ -171,10 +171,15 @@ export interface UpdateCredentialParams {
 	 */
 	secretFields?: Record<string, string>;
 	/**
-	 * Held optional secret fields to remove, by path, at least one, none of
-	 * them in `secretFields`. A required one is refused: it can only be
-	 * replaced. One the credential does not hold removes nothing; `get` says
-	 * which it holds.
+	 * Held secret fields to remove, by path, at least one, none of them in
+	 * `secretFields`. A field the connection's credential mode requires, the
+	 * mode it is in after this update, is refused: it can only be replaced.
+	 * A field of another mode is not required there: an update that changes
+	 * the credential mode names here every secret field of the old mode the
+	 * connection holds, a required one included, since a connection holds no
+	 * field of another mode and a save that keeps one is refused (unless its
+	 * `secretFields` replace the held ones whole, which drops them). One the
+	 * credential does not hold removes nothing; `get` says which it holds.
 	 */
 	clearSecretFields?: string[];
 	/**

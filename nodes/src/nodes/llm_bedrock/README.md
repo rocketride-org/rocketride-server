@@ -20,7 +20,7 @@ characters, such as code, may count low.
 
 The node prepends a cross-region inference prefix to the model ID. Each current listed
 model names the profiles AWS offers it through (`inferenceProfiles` in `services.json`),
-and the node picks the one of the configured region's geography: `us.` for `us-*` and
+and the node picks the one of the AWS connection's Region's geography: `us.` for `us-*` and
 `ca-*` regions, `eu.` for `eu-*`, `jp.` (else `apac.`) for Tokyo and Osaka, `au.` (else
 `apac.`) for Sydney and Melbourne, and `apac.` for the other `ap-*` regions (for example,
 `amazon.nova-2-lite-v1:0` becomes `jp.amazon.nova-2-lite-v1:0` in `ap-northeast-1`). A
@@ -44,12 +44,14 @@ first call to the model.
 
 ## Configuration
 
-Choose a model from the **Model** selector and the AWS region where that model is
-available (the region defaults to `us-east-1`). Each listed model pins its model ID
+Choose a model from the **Model** selector. Each listed model pins its model ID
 and context limit; most pipelines do not need to edit those values. The default is
-**Nova 2 Lite** (`amazon.nova-2-lite-v1:0`).
+**Nova 2 Lite** (`amazon.nova-2-lite-v1:0`). The AWS Region the model is called in is
+not a node setting: it is the **Region** of the node's AWS connection (see
+Authentication), so one published pipeline calls each caller's models in that caller's
+own Region. Choose a model that Bedrock serves in it.
 
-The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the key, secret and region and keeps one model object per model and output limit a call asks for. A caller may choose the model and its limits; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from the connection's key, secret and Region and keeps one model object per model and output limit a call asks for. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
@@ -135,7 +137,7 @@ Anthropic included, langchain-aws first asks Bedrock which model the profile fro
 (`bedrock:GetInferenceProfile`). An imported model (`...:imported-model/...`) with OpenAI as
 its provider, an imported GPT-OSS, is not supported yet: it takes an OpenAI chat-completions
 body that the node does not send. Saving warns, and a call on it is refused before anything
-is sent; choose another model that Bedrock serves in the node's Region. Prompt caching (below) marks an ARN only
+is sent; choose another model that Bedrock serves in the AWS connection's Region. Prompt caching (below) marks an ARN only
 when the ARN itself names a model that caches (`...:foundation-model/anthropic.claude-...`):
 the provider alone does not say which Claude a provisioned or custom model is, and a
 Claude 3 without caching would refuse the marker. See the
@@ -167,11 +169,16 @@ Cache reads and writes are metered separately from fresh input tokens.
 
 The node signs with an **AWS** connection (Settings > Agent Connections >
 Add connection > AWS), named in the node's settings (`"connection": "AWS"`): an AWS access
-key ID and secret access key with permission to invoke the chosen Bedrock model in the
-node's region, and for temporary credentials from AWS STS their **Session token**. One AWS
-connection serves every node that takes an AWS access key. The node fetches the connection
-when the pipeline starts and passes the keys directly to the Bedrock client; the region and
-the model are the node's settings.
+key ID and secret access key with permission to invoke the chosen Bedrock model, for
+temporary credentials from AWS STS their **Session token**, and the **Region** the
+requests go to (`us-east-1` unless you choose another; a Region AWS marks opt-in must be
+enabled for the account first). One AWS connection serves every node that takes an AWS
+access key. The node fetches the connection when the pipeline starts and passes the keys
+and the Region directly to the Bedrock client; the model is the node's setting. A
+connection with no Region is refused when the pipeline starts: the node never takes the
+host's `AWS_REGION` or `AWS_DEFAULT_REGION`. A pipeline saved before the Region moved to
+the connection, which still stores `region` in the node's settings, is refused as naming
+an unknown setting: remove it and set the Region on the connection.
 
 The IAM actions are the same whichever API a model is called through: `bedrock:InvokeModel`
 covers InvokeModel and Converse, and `bedrock:InvokeModelWithResponseStream` covers the
@@ -181,12 +188,12 @@ or an application inference profile), grant both on the profile and on the found
 in each Region the profile routes to: Bedrock checks both. An application inference profile,
 of any provider, also needs `bedrock:GetInferenceProfile` on the profile (see Custom model).
 
-Saving the node does not call AWS, so the keys, the region and the model are first
+Saving the node does not call AWS, so the keys, the Region and the model are first
 tried when the pipeline runs and calls the model; a failure is reported then. One
-gotcha: Bedrock returns a `ValidationException` (HTTP 400) when the **region** does
-not match your account or model availability, while incorrect keys surface as
-different error types. If the first run reports a `ValidationException`, verify the
-AWS region first.
+gotcha: Bedrock returns a `ValidationException` (HTTP 400) when the connection's
+**Region** does not match your account or model availability, while incorrect keys
+surface as different error types. If the first run reports a `ValidationException`,
+verify the connection's Region first.
 
 ---
 
@@ -202,7 +209,6 @@ AWS region first.
 | `custom.modelProvider` | `string` | **Model provider**<br/>For a model id that is an ARN only: whose model it is. A model id such as anthropic.claude-... names its provider itself. |  |
 | `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `256000` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `region` | `string` | **Region**<br/>This is defined and provided by the service provider. | `"us-east-1"` |
 
 ## Dependencies
 

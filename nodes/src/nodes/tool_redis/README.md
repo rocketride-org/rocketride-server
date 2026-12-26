@@ -42,7 +42,7 @@ The node's Redis connection (see [Authentication](#authentication)) holds the ho
 
 ### Host
 
-The connection's host is a hostname/IP plus Port (1–65535), or `rediss://host:port` to enable TLS. A login written into the host (`user:password@host`), URL credentials, paths, query strings and fragments are rejected; the username and password are the connection's own fields, and the database is the node's. Local engines can use localhost or private networks. On hosted/shared engines, TLS is required and every DNS result must be public. DNS is checked initially and for every new connection. Connections use the validated numeric addresses, and the connected peer is checked before the TLS handshake or Redis authentication. The original hostname is restored for TLS certificate and hostname verification. No user-configurable switch bypasses hosted checks. Network egress controls remain recommended.
+The connection's host is a hostname/IP plus Port (1–65535), or `rediss://host:port` to enable TLS. A login written into the host (`user:password@host`), URL credentials, paths, query strings and fragments are rejected; the username and password are the connection's own fields, and the database is the node's. Such a host, another scheme (`redis://`), a space, a port written into a plain host (`localhost:6379`: set it in the connection's Port instead), brackets around a plain IPv6 address (write `::1`), anything but an IPv6 address inside a `rediss://` URL's brackets (`rediss://[v1.localhost]`), a character outside printable ASCII (write an international name in its `xn--` form: `xn--hllo-bpa.example` for `héllo.example`), or a `rediss://` port outside 1–65535 is refused by the connection's form in Settings > Agent Connections when the connection is added or saved, and by the node when it starts, so it never reaches a call. A connection saved through the API instead (the Python or TypeScript client's `credentials.create` or `update`) is not checked against this rule when it is saved, and validating or publishing a pipeline does not read the connection's host: such a host is refused when the node starts. An IPv6 address is taken in every form the resolver reads, an IPv4 tail (`::ffff:10.0.0.1`) and a zone (`fe80::1%en0`) included. Local engines can use localhost or private networks. On hosted/shared engines, TLS is required and every DNS result must be public. DNS is checked initially and for every new connection. Connections use the validated numeric addresses, and the connected peer is checked before the TLS handshake or Redis authentication. The original hostname is restored for TLS certificate and hostname verification. No user-configurable switch bypasses hosted checks. Network egress controls remain recommended.
 
 ### Key prefix
 
@@ -79,8 +79,8 @@ Grant PING for startup; SELECT (`+select`) when Database is not 0, since redis-p
 Open `example.pipe` for direct SDK calls or `agent-example.pipe` for a read-only
 chat example from the node directory in VS Code. Both examples' Redis node
 names a connection called Redis, and the chat example's Gemini node a
-connection called Google Gemini: add them in Settings > Agent Connections
-before running them.
+connection called Google API key (a Google connection in its API key mode):
+add them in Settings > Agent Connections before running them.
 
 Keep writes disabled for unverified agents. An agent can choose to call a tool
 more than once even with client retries disabled, and each successful

@@ -348,4 +348,31 @@ TEST_CASE("json::parse") {
         REQUIRE(inv.isObject());
         REQUIRE(inv.size() == 3);
     }
+
+    SECTION("Lvl::Json never logs parsed values") {
+        _const TextView sentinel = "SENTINEL-JSON-PARSE-VALUE-9a4e"_tv;
+        auto logPath = testPath() / "json-parse-log.txt";
+        FILE *capture = std::fopen(logPath.gen().c_str(), "w+");
+        REQUIRE(capture);
+
+        {
+            auto &options = log::options();
+            auto saved = options.logFile;
+            options.logFile = capture;
+            util::Guard restore{[] {}, [&] {
+                                    options.logFile = saved;
+                                    std::fclose(capture);
+                                }};
+            auto scope = log::enableLevelScope(Lvl::Json);
+            auto parsed =
+                json::parse(_ts(R"({"secret": ")", sentinel, R"("})"));
+            REQUIRE_NO_ERROR(parsed);
+            REQUIRE(parsed->lookup<Text>("secret") == sentinel);
+        }
+
+        auto loggedText = file::fetchString(logPath);
+        REQUIRE_NO_ERROR(loggedText);
+        REQUIRE(loggedText->find("Parsed") != Text::npos);
+        REQUIRE(loggedText->find(sentinel) == Text::npos);
+    }
 }

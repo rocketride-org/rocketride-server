@@ -498,8 +498,10 @@ Error executeTask(const file::Path &path, json::Value &value) noexcept {
             return MONCCODE(error, ccode);
         }
 
+        // A job the stop cancelled did not fail: >EXIT reports the stop
         if (auto ccode = job->execute()) {
-            MONITOR(status, "Failed: " + ccode.message());
+            if (!monitor::isStopCancel(ccode))
+                MONITOR(status, "Failed: " + ccode.message());
             return MONCCODE(error, ccode);
         }
         return {};

@@ -17,6 +17,7 @@
 import React, { CSSProperties } from 'react';
 import type { DashboardResponse, DashboardTask, ActivityEvent, DashboardEvent } from '../types';
 import { OverviewGrid } from './OverviewGrid';
+import { isTaskFinished } from './TaskRecordPanel';
 import { getEventDisplay } from './ActivityPanel';
 import type { EventTone } from './ActivityPanel';
 import { formatUptime, formatTime, formatNumber } from 'shell';
@@ -209,7 +210,7 @@ function aggregateMetrics(tasks: DashboardTask[]) {
 
 	// Walk running tasks only; each contributes its current metric snapshot.
 	for (const t of tasks) {
-		if (t.completed) continue;
+		if (isTaskFinished(t)) continue;
 		const m = t.metrics as Record<string, number> | null;
 		if (m) {
 			totalCpu += m.cpu_percent ?? 0;
@@ -282,8 +283,8 @@ export interface IOverviewPanelProps {
 export const OverviewPanel: React.FC<IOverviewPanelProps> = ({ data, events, onRefresh }) => {
 	// Snapshot-derived slices (small arrays; recomputed per poll).
 	const { overview, connections, tasks } = data;
-	const runningTasks = tasks.filter((t) => !t.completed);
-	const completedTasks = tasks.filter((t) => t.completed);
+	const runningTasks = tasks.filter((t) => !isTaskFinished(t));
+	const completedTasks = tasks.filter(isTaskFinished);
 	const agg = aggregateMetrics(tasks);
 	const recentEvents = events.slice(0, 5);
 	const tickerEvents = events.slice(0, 4);

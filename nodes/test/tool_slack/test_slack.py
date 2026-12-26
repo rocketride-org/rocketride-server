@@ -1170,9 +1170,21 @@ def _no_install() -> ModuleType:
     return stub
 
 
-def _server(token=None, webhook=None):
-    """A stand-in for ``self.server``: serves a slack connection holding ``token`` and ``webhook``."""
-    return StandInServer({'slack': {'token': token, 'webhookUrl': webhook}})
+def _server(token=None, webhook=None, mode=None):
+    """
+    A stand-in for ``self.server``: serves a slack connection in ``mode``, holding that mode's field.
+
+    The fields are handed as the node is handed them: the mode, and the mode's own field by its short name. With no
+    ``mode``, it is the one the given value is the field of (``webhook`` for a URL, else ``bot``); a mode named
+    outright is served with the value given for it alone.
+    """
+    if mode is None:
+        mode = 'webhook' if webhook is not None else 'bot'
+    if mode == 'bot':
+        return StandInServer({'slack': {'credentialMode': mode, 'token': token}})
+    if mode == 'webhook':
+        return StandInServer({'slack': {'credentialMode': mode, 'webhookUrl': webhook}})
+    return StandInServer({'slack': {'credentialMode': mode, 'token': token, 'webhookUrl': webhook}})
 
 
 def _services():
@@ -1181,21 +1193,31 @@ def _services():
     return json.loads(re.sub(r'^\s*//.*$|\s//[^"\n]*$', '', text, flags=re.MULTILINE))
 
 
-def test_the_service_takes_one_slack_connection_holding_a_bot_token_or_a_webhook_url():
-    """Red on the services file whose webhook URL was the node's own setting and whose connection held a token only."""
+def test_the_service_takes_one_slack_connection_in_its_bot_or_its_webhook_mode():
+    """The connection states its mode: bot holds the bot token alone, webhook the incoming-webhook URL alone."""
     services = _services()
     block = services['credentials']
-    # The label stays the type's standard name, though the connection now holds a webhook URL too
+    # The label stays the type's standard name, though the connection may be in its webhook mode
     assert block['type'] == 'slack' and block['label'] == 'Slack bot' and block['description']
-    assert 'when' not in block
-    assert block['properties'] == ['slack.token', 'slack.webhookUrl']
+    assert 'when' not in block and 'credentialModes' not in block
+    assert block['properties'] == ['slack.credentialMode']
     definitions = services['propertyDefinitions']
-    for name in block['properties']:
+    mode = definitions['slack.credentialMode']
+    assert (mode['name'], mode['type'], mode['default']) == ('credentialMode', 'string', 'bot')
+    assert {value: branch['properties'] for value, branch in mode['enum'].items()} == {
+        'bot': ['slack.token'],
+        'webhook': ['slack.webhookUrl'],
+    }
+    # Each mode's one field is its secret, required in that mode
+    for name in ('slack.token', 'slack.webhookUrl'):
         field = definitions[name]
-        assert field['secret'] is True and field.get('optional') is True and 'required' not in field, name
+        assert field['secret'] is True and field['required'] is True and 'optional' not in field, name
     # The node's own settings hold nothing, and no tile reads a setting the node does not have
     assert services['properties'] == ['type']
     assert 'webhookUrl' not in json.dumps(services.get('tile', []))
+    # The test's connection is a bot, its token under the bot mode's stored key
+    connection = services['test']['connection']
+    assert connection['fields'] == {'credentialMode': 'bot'} and list(connection['secretFields']) == ['bot.token']
 
 
 class TestIGlobal:
@@ -1248,19 +1270,44 @@ class TestIGlobal:
         finally:
             iglobal.endGlobal()
 
-    def test_a_connection_holding_both_a_token_and_a_webhook_url_is_refused_in_words(self):
-        """Red on the code that ran as a bot on such a connection, its webhook URL unread."""
-        server = _server(TEST_TOKEN, TEST_WEBHOOK)
-        with pytest.raises(ValueError, match='holds both a bot token and an incoming-webhook URL') as refused:
-            self._begin(server=server)
-        assert TEST_TOKEN not in str(refused.value) and TEST_WEBHOOK not in str(refused.value)
+    @pytest.mark.parametrize('mode', ['bot', 'webhook'])
+    def test_the_mode_decides_and_only_its_own_field_is_read(self, mode):
+        """The server hands a mode's own field alone; even beside the other's, the node reads only its mode's."""
+        server = StandInServer({'slack': {'credentialMode': mode, 'token': TEST_TOKEN, 'webhookUrl': TEST_WEBHOOK}})
+        iglobal = self._begin(server=server)
+        try:
+            if mode == 'bot':
+                assert iglobal._slack._webhook is None and iglobal._hook is None
+                assert iglobal._web.headers['authorization'] == f'Bearer {TEST_TOKEN}'
+            else:
+                assert iglobal._slack._webhook_url == TEST_WEBHOOK and iglobal._web is None
+                assert 'authorization' not in iglobal._hook.headers
+        finally:
+            iglobal.endGlobal()
 
-    @pytest.mark.parametrize('held', [(None, None), ('', ''), ('  ', '  ')])
-    def test_a_connection_holding_neither_is_refused_in_words(self, held):
+    @pytest.mark.parametrize('value', [None, '', '  '], ids=['absent', 'empty', 'blank'])
+    @pytest.mark.parametrize(
+        'mode, said',
+        [
+            ('bot', "Slack connection's bot token is empty"),
+            ('webhook', "Slack connection's incoming-webhook URL is empty"),
+        ],
+    )
+    def test_a_connection_whose_modes_field_is_blank_is_refused_in_words(self, mode, said, value):
         """Red on the code that built a bot client on an empty token."""
-        token, webhook = held
-        with pytest.raises(ValueError, match='holds neither a bot token nor an incoming-webhook URL'):
-            self._begin(server=_server(token, webhook))
+        server = _server(value, value, mode=mode)
+        with pytest.raises(ValueError, match=said):
+            self._begin(server=server)
+
+    @pytest.mark.parametrize('mode', [None, '', 'both', 'Bot'], ids=['absent', 'empty', 'unknown', 'case'])
+    def test_a_connection_stating_neither_mode_is_refused_in_words(self, mode):
+        """No fallback: a connection that states no mode is never read for whichever field it holds."""
+        fields = {'token': TEST_TOKEN, 'webhookUrl': TEST_WEBHOOK}
+        if mode is not None:
+            fields['credentialMode'] = mode
+        with pytest.raises(ValueError, match='states neither of its modes') as refused:
+            self._begin(server=StandInServer({'slack': fields}))
+        assert TEST_TOKEN not in str(refused.value) and TEST_WEBHOOK not in str(refused.value)
 
     def test_begin_global_bot_mode_fetches_the_token_once_and_builds_the_client_from_it(self):
         server = _server(TEST_TOKEN)

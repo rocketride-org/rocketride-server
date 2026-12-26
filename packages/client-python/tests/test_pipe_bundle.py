@@ -30,10 +30,14 @@ import os
 import zipfile
 
 import pytest
+from linear_time import assert_linear_time
 
 from rocketride._app_scaffold import PLACEHOLDER_ICON_SVG
 from rocketride._pipe_bundle import (
+    MAX_PIPE_BUNDLE_BYTES,
+    MAX_PIPE_BUNDLE_FILES,
     PIPE_ICON_SVG,
+    _decode_attribute,
     default_store_block,
     pack_pipe,
     pipe_store_files,
@@ -205,6 +209,44 @@ def test_store_files_resolve_against_the_readme_relative_to_the_pipe():
     )
     assert files == {'declared': ['docs/README.md', 'icon.svg'], 'referenced': ['images/a.png', 'docs/b.png']}
     assert pipe_store_files(None, None, None) == {'declared': [], 'referenced': []}
+
+
+def test_scan_readme_references_handles_oversized_and_zero_padded_character_references():
+    huge_dec = f'&#{"9" * 5000};'
+    huge_hex = f'&#x{"f" * 5000};'
+    assert _decode_attribute(f'{huge_dec}.png') == f'{huge_dec}.png'
+    assert _decode_attribute(f'{huge_hex}.png') == f'{huge_hex}.png'
+    assert _decode_attribute('&#00000065;&#x00000042;.png') == 'AB.png'
+    assert _decode_attribute('&#0000;.png') == '&#0000;.png'
+    assert scan_readme_references(f'<img src="a{huge_dec}.png"> <img src="&#00000065;.png">') == ['a&', 'A.png']
+
+
+def test_pipe_store_files_deduplicates_in_linear_time():
+    def build(count: int) -> str:
+        return ' '.join(f'![i](a{i}.png)' for i in range(count))
+
+    assert_linear_time(lambda md: pipe_store_files(None, md, 'docs/README.md'), build(2_500), build(10_000))
+
+
+def test_scan_readme_references_handles_unclosed_delimiters_in_linear_time():
+    assert scan_readme_references('<img alt="a > b" src="gt.png"> <img alt="a < b" src="lt.png">') == [
+        'gt.png',
+        'lt.png',
+    ]
+    assert scan_readme_references('[![badge](a.png)](https://example.com)') == ['a.png']
+
+    def build(count: int):
+        return (
+            '<img ' * count,
+            '<img ' * count + 'alt=">',
+            '<img ' * count + "alt='>",
+            '<img alt="x" ' * count,
+            '[' * count,
+            '[\n' * count,
+            '[](' * count,
+        )
+
+    assert_linear_time(lambda samples: [scan_readme_references(s) for s in samples], build(5_000), build(20_000))
 
 
 def test_pack_takes_the_pipe_declared_and_referenced_files_nothing_else_deterministically(tmp_path):
@@ -549,6 +591,140 @@ def test_pack_refuses_a_non_pipe_invalid_json_an_invalid_block_and_an_oversized_
         pack_pipe(os.path.join(folder, 'big.pipe'))
 
 
+def test_pack_enforces_bundle_file_count_and_unpacked_byte_caps(tmp_path):
+    # Entry-count cap: 1998 assets + README.md + .pipe = 2000 (allowed); 1999 assets = 2001 (refused)
+    assets_ok = [f'a/f{i:04d}.bin' for i in range(MAX_PIPE_BUNDLE_FILES - 2)]
+    files_ok = {
+        'ok.pipe': _pipe_json({'readme': 'README.md'}),
+        'README.md': '\n'.join(f'![f]({rel})' for rel in assets_ok),
+        **{rel: b'' for rel in assets_ok},
+    }
+    folder_ok = _folder(tmp_path, 'cap_files_ok', files_ok)
+    assert len(pack_pipe(os.path.join(folder_ok, 'ok.pipe')).files) == MAX_PIPE_BUNDLE_FILES
+
+    # Adding one more referenced asset pushes total entries to 2001
+    extra = 'a/extra.bin'
+    (tmp_path / 'pipelines' / 'cap_files_ok' / extra).write_bytes(b'')
+    readme_path = tmp_path / 'pipelines' / 'cap_files_ok' / 'README.md'
+    readme_path.write_text(readme_path.read_text(encoding='utf-8') + f'\n![f]({extra})', encoding='utf-8')
+    with pytest.raises(ValueError, match=f'too many files \\(> {MAX_PIPE_BUNDLE_FILES}\\)'):
+        pack_pipe(os.path.join(folder_ok, 'ok.pipe'))
+
+    # Unpacked-byte cap: 10 x 10 MiB assets + .pipe + README.md exceeds 100 MiB (104,857,600 bytes)
+    ten_mib = 10 * 1024 * 1024
+    big_dir = tmp_path / 'pipelines' / 'cap_bytes'
+    (big_dir / 'a').mkdir(parents=True)
+    pipe_bytes = _pipe_json({'readme': 'README.md'}).encode('utf-8')
+    (big_dir / 'big.pipe').write_bytes(pipe_bytes)
+    names = [f'a/z{i}.bin' for i in range(10)]
+    readme_bytes = '\n'.join(f'![f]({rel})' for rel in names).encode('utf-8')
+    (big_dir / 'README.md').write_bytes(readme_bytes)
+    for i, rel in enumerate(names):
+        p = big_dir / rel
+        with open(p, 'wb') as f:
+            if i < 9:
+                f.truncate(ten_mib)
+            else:
+                # Fit exact 100 MiB total first
+                exact_last = MAX_PIPE_BUNDLE_BYTES - len(pipe_bytes) - len(readme_bytes) - 9 * ten_mib
+                f.truncate(exact_last)
+    packed_exact = pack_pipe(str(big_dir / 'big.pipe'))
+    assert len(packed_exact.files) == 12
+
+    # One byte past the 100 MiB unpacked cap is refused locally
+    with open(big_dir / names[-1], 'ab') as f:
+        f.write(b'\x00')
+    with pytest.raises(ValueError, match=f'{MAX_PIPE_BUNDLE_BYTES}-byte unpacked limit'):
+        pack_pipe(str(big_dir / 'big.pipe'))
+
+
+@pytest.mark.parametrize(
+    'rel,kind',
+    [
+        ('.env', r'is a \.env file'),
+        ('.env.local', r'is a \.env file'),
+        ('.envrc', r'is a \.env file'),
+        ('sub/.env', r'is a \.env file'),
+        ('.dev.vars', 'is a credentials file'),
+    ],
+)
+def test_pack_refuses_readme_linked_env_and_credentials_files(tmp_path, rel, kind):
+    folder = _folder(
+        tmp_path,
+        'env',
+        {'env.pipe': _pipe_json({'readme': 'README.md'}), 'README.md': f'[cfg]({rel})', rel: 'SECRET=1'},
+    )
+    with pytest.raises(ValueError, match=kind):
+        pack_pipe(os.path.join(folder, 'env.pipe'))
+
+
+def test_pack_refuses_declared_and_symlinked_env_files_and_allows_example(tmp_path):
+    for key in ('readme', 'icon'):
+        folder = _folder(tmp_path, f'decl_{key}', {'p.pipe': _pipe_json({key: '.env'}), '.env': 'SECRET=1'})
+        with pytest.raises(ValueError, match=r'\.env is a \.env file'):
+            pack_pipe(os.path.join(folder, 'p.pipe'))
+
+    example = _folder(
+        tmp_path,
+        'example',
+        {'p.pipe': _pipe_json({'readme': 'README.md'}), 'README.md': '[tpl](.env.example)', '.env.example': 'KEY='},
+    )
+    assert '.env.example' in pack_pipe(os.path.join(example, 'p.pipe')).files
+
+    sym = _folder(
+        tmp_path,
+        'sym',
+        {'p.pipe': _pipe_json({'readme': 'README.md'}), 'README.md': '[n](notes.txt)', '.env': 'SECRET=1'},
+    )
+    try:
+        os.symlink(os.path.join(sym, '.env'), os.path.join(sym, 'notes.txt'))
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks are not available to this process')
+    with pytest.raises(ValueError, match=r'\.env is a \.env file'):
+        pack_pipe(os.path.join(sym, 'p.pipe'))
+
+
+def test_pack_refuses_token_bearing_npmrc_and_allows_token_free(tmp_path):
+    token = _folder(
+        tmp_path,
+        'npmrc_token',
+        {
+            'p.pipe': _pipe_json({'readme': 'README.md'}),
+            'README.md': '[rc](.npmrc)',
+            '.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+        },
+    )
+    with pytest.raises(ValueError, match=r'\.npmrc holds a registry credential'):
+        pack_pipe(os.path.join(token, 'p.pipe'))
+
+    clean = _folder(
+        tmp_path,
+        'npmrc_clean',
+        {
+            'p.pipe': _pipe_json({'readme': 'README.md'}),
+            'README.md': '[rc](.npmrc)',
+            '.npmrc': 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=${NPM_TOKEN}\n',
+        },
+    )
+    assert '.npmrc' in pack_pipe(os.path.join(clean, 'p.pipe')).files
+
+    sym = _folder(
+        tmp_path,
+        'npmrc_sym',
+        {
+            'p.pipe': _pipe_json({'readme': 'README.md'}),
+            'README.md': '[n](notes.txt)',
+            '.npmrc': '//registry.npmjs.org/:_authToken=npm_old\n',
+        },
+    )
+    try:
+        os.symlink(os.path.join(sym, '.npmrc'), os.path.join(sym, 'notes.txt'))
+    except (OSError, NotImplementedError):
+        pytest.skip('symlinks are not available to this process')
+    with pytest.raises(ValueError, match=r'\.npmrc holds a registry credential'):
+        pack_pipe(os.path.join(sym, 'p.pipe'))
+
+
 def test_scaffold_writes_the_pipe_with_the_default_block_a_readme_and_assets_and_no_icon(tmp_path):
     created = scaffold_pipe(str(tmp_path), 'ingest', name='Document ingest')
     assert created == {
@@ -641,3 +817,9 @@ def test_a_store_version_is_major_minor_patch_with_an_optional_tag(version):
 def test_any_other_store_version_is_refused(version):
     with pytest.raises(ValueError, match='store.version must be a version'):
         validate_store_block({'version': version})
+
+
+def test_pipe_store_files_preserves_opposite_quote_titles_and_escaped_brackets():
+    readme = '![x](chart.png "Bob\'s chart")\n![y](plot.png \'say "hi"\')\n![d][a\\[b]\n\n[a\\[b]: diagram.png\n'
+    found = pipe_store_files({'version': '1.0.0', 'readme': 'README.md'}, readme, 'README.md')
+    assert set(found['referenced']) == {'chart.png', 'plot.png', 'diagram.png'}

@@ -125,6 +125,28 @@ class _Config(dict):
             raise AttributeError(name) from e
 
 
+#: An MCP server connection over Streamable HTTP that asks for no secret, its fields as the node reads them
+STREAMABLE = {'credentialMode': 'streamableHttp', 'url': 'https://mcp.example.com/mcp'}
+
+
+def _connection_server(fields=None, *, refusal=None):
+    """
+    The node's ``self.server``: hands ``fields`` (STREAMABLE when None) as its connection, or raises ``refusal``.
+
+    The fields are the ones the node reads, by short name: the credential mode and that mode's own fields. ``asked``
+    lists the credential types asked for.
+    """
+    asked: list = []
+
+    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
+        asked.append(type)
+        if refusal is not None:
+            raise refusal
+        return SimpleNamespace(type=type, fields=dict(STREAMABLE if fields is None else fields))
+
+    return SimpleNamespace(credentials=credentials, asked=asked)
+
+
 def test_one_http_client_serves_every_session_and_endglobal_closes_it(monkeypatch):
     import importlib
 
@@ -137,8 +159,10 @@ def test_one_http_client_serves_every_session_and_endglobal_closes_it(monkeypatc
 
     # Start the caller: one client, reading nothing from the environment, its connections unlimited so an open
     # stream never makes a request wait; the startup catalog read is its first session
-    glb = type('IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None})()
-    glb.config = _Config(transport='streamable-http', endpoint='https://mcp.example.com/mcp', sessionKeepMinutes=0)
+    glb = type(
+        'IGlobalUnderTest', (iglobal.IGlobal,), {'config': None, 'process': None, 'server': _connection_server()}
+    )()
+    glb.config = _Config(sessionKeepMinutes=0)
     glb.beginGlobal()
     assert len(_Client.built) == 1
     http = _Client.built[0]
@@ -434,7 +458,7 @@ def test_the_nodes_own_headers_replace_configured_ones_whatever_their_case():
 
     iglobal = importlib.import_module('nodes.tool_mcp_client.IGlobal')
     configured = {'authorization': 'Bearer old', 'content-type': 'text/plain', 'user-agent': 'configured/1'}
-    headers = iglobal._headers(_Config(headers=configured), 'new')
+    headers = iglobal._headers(configured, 'new')
     with _servers(1) as (server,):
         _start_both_transports(server, headers)
 

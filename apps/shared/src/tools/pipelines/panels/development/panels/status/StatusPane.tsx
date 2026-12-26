@@ -269,10 +269,13 @@ const TILE_LABELS = ['Completions', 'Data processed', 'Tokens charged', 'Avg / c
  * completions, and idle gaps.
  */
 export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapter, position, onOpenTrace, onJumpToRun, componentNames }) => {
-	// Whether THIS run recorded traces: the chapter carries its trace level
-	// (null/'none' = tracing was OFF; absent = pre-stamp legacy chapter, so
-	// keep the generic wording rather than accusing the user).
-	const traceOff = chapter != null && 'traceLevel' in chapter && (chapter.traceLevel == null || chapter.traceLevel === 'none');
+	// Whether THIS run recorded traces: the chapter carries its trace level as
+	// the caller wrote it, and the server reads it in any case. On: an empty
+	// list means nothing recorded. Any other word, or null, = tracing was OFF;
+	// absent = pre-stamp legacy chapter, so keep the generic wording rather
+	// than accusing the user.
+	const traceOn = ['metadata', 'summary', 'full'].includes(String(chapter?.traceLevel).toLowerCase());
+	const traceOff = chapter != null && 'traceLevel' in chapter && !traceOn;
 	// --- Trailing-median deviation (run duration vs recent completed runs) ---
 	const deviation = useMemo(() => {
 		if (!chapter || !chapters) return null;
@@ -415,7 +418,7 @@ export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapt
 						Where the time went <span style={styles.sectionHint}>(this run)</span>
 					</div>
 					{componentRows.length === 0 ? (
-						<div style={styles.emptyHint}>{traceOff ? 'Pipeline tracing is not enabled for this run. Set the Trace level to record component stats.' : 'No component timing recorded. Component stats require pipeline tracing.'}</div>
+						<div style={styles.emptyHint}>{traceOff ? 'Pipeline tracing is not enabled for this run. Set the Trace level to record component stats.' : `No component timing recorded.${traceOn ? '' : ' Component stats require pipeline tracing.'}`}</div>
 					) : (
 						componentRows.map((row) => (
 							<div
@@ -437,7 +440,7 @@ export const StatusPane: React.FC<IStatusPaneProps> = ({ status, chapters, chapt
 						Slowest completions
 					</div>
 					{slowest.length === 0 ? (
-						<div style={styles.emptyHint}>{traceOff ? 'Pipeline tracing is not enabled for this run.' : `No completions recorded yet${componentRows.length === 0 ? ' (requires pipeline tracing)' : ''}.`}</div>
+						<div style={styles.emptyHint}>{traceOff ? 'Pipeline tracing is not enabled for this run.' : `No completions recorded yet${componentRows.length === 0 && !traceOn ? ' (requires pipeline tracing)' : ''}.`}</div>
 					) : (
 						slowest.map((doc) => {
 							const clickable = onOpenTrace && doc.beginSeq != null;

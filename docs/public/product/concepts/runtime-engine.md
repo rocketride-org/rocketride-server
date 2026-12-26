@@ -20,6 +20,12 @@ quick local iteration loop and a production workload. Most nodes are Python; the
 engine is C++ and hosts them, so you can read and change a node without
 touching the engine. See [Debug a pipeline](/guides/debugging).
 
+The engine's embedded Python runs in UTF-8 mode on every platform. On Windows,
+text files opened without `encoding=` (`open(path)`, `Path.read_text()`),
+text-mode subprocess pipes without `encoding=`, and standard streams use UTF-8
+rather than the ANSI code page (`cp1252` on most Western systems): pass
+`encoding='cp1252'` explicitly for legacy files or re-save them as UTF-8.
+
 ## What the engine does
 
 When a pipeline starts, the engine:

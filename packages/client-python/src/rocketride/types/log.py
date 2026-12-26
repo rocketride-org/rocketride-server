@@ -66,7 +66,8 @@ class LogChapter(TypedDict, total=False):
     endTime: Optional[float]
     # 'ok' | 'error' | 'cancelled'; None while the run is live.
     outcome: Optional[str]
-    # The run's trace level (None/'none' = tracing off; absent on chapters
+    # The trace level the run was started with, or a higher one that a request
+    # in it was recorded at (None/'none' = nothing traced; absent on chapters
     # recorded before the stamp existed).
     traceLevel: Optional[str]
 
@@ -147,6 +148,8 @@ class LogReadResult(TypedDict, total=False):
     nextSeq: int
     # Present when the request reached below the retention horizon.
     truncatedAtSeq: int
+    # Lines of the segment that could not be decoded and were skipped.
+    corruptLines: int
 
 
 class LogDeleteResult(TypedDict, total=False):

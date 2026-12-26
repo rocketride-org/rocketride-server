@@ -59,11 +59,14 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import os
 import re
 import secrets
 import threading
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
+
+from rocketride._json_numbers import dumps_json
 
 from .credential_scrub import MASK, held_spans, replace_spans
 
@@ -130,14 +133,39 @@ def client_text(text: str) -> str:
     return read_text(text, lambda _match: MASK)
 
 
+def _entries(container: Any):
+    return iter(container.items()) if isinstance(container, Mapping) else enumerate(container)
+
+
 def _walk(value: Any, change: Callable[[str], str]) -> Any:
     if isinstance(value, str):
         return change(value)
-    if isinstance(value, Mapping):
-        return {name: _walk(item, change) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_walk(item, change) for item in value]
-    return value
+    if not isinstance(value, (Mapping, list)):
+        return value
+    root: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    active: Set[int] = {id(value)}
+    stack: List[Tuple[Any, Any, Any]] = [(value, root, _entries(value))]
+    while stack:
+        src, dst, it = stack[-1]
+        try:
+            key, item = next(it)
+        except StopIteration:
+            stack.pop()
+            active.discard(id(src))
+            continue
+        if isinstance(item, str):
+            dst[key] = change(item)
+        elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in run_log_seal._walk')
+            child: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            dst[key] = child
+            active.add(item_id)
+            stack.append((item, child, _entries(item)))
+        else:
+            dst[key] = item
+    return root
 
 
 def is_sealed_record(record: Any) -> bool:
@@ -176,11 +204,18 @@ def client_chunk(text: str) -> str:
     Returns:
         The chunk to serve.
     """
-    if not any(marker in text for marker in ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)):
+    seal_markers = ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)
+    nonfinite_markers = ('NaN', 'Infinity')
+    has_overflow = _EXP_OVERFLOW_RE.search(text) is not None
+    if not any(marker in text for marker in (*seal_markers, *nonfinite_markers)) and not has_overflow:
         return text
     served: List[str] = []
     for line in text.splitlines(keepends=True):
-        if '"seal"' not in line or not any(marker in line for marker in ('\\ue000', '\\ue002', TOKEN_START, ESCAPE)):
+        maybe_sealed = '"seal"' in line and any(marker in line for marker in seal_markers)
+        maybe_nonfinite = any(marker in line for marker in nonfinite_markers) or (
+            has_overflow and _EXP_OVERFLOW_RE.search(line) is not None
+        )
+        if not maybe_sealed and not maybe_nonfinite:
             served.append(line)
             continue
         body = line.rstrip('\r\n')
@@ -190,11 +225,29 @@ def client_chunk(text: str) -> str:
         except ValueError:
             served.append(line)
             continue
-        if not is_sealed_record(record):
+        if is_sealed_record(record):
+            record = client_record(record)
+        elif not _has_nonfinite_float(record):
             served.append(line)
             continue
-        served.append(json.dumps(client_record(record), separators=(',', ':'), default=str) + ending)
+        served.append(dumps_json(record, separators=(',', ':'), default=str) + ending)
     return ''.join(served)
+
+
+_EXP_OVERFLOW_RE = re.compile(r'\d[eE]\+?0*(?:30[89]|3[1-9]\d|[4-9]\d{2}|\d{4,})')
+
+
+def _has_nonfinite_float(value: Any) -> bool:
+    stack = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, float) and not math.isfinite(cur):
+            return True
+        if isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return False
 
 
 def backstop(value: Any) -> Any:
@@ -217,18 +270,49 @@ def backstop(value: Any) -> Any:
     """
     if isinstance(value, str):
         return TOKEN.sub(MASK, value) if TOKEN_START in value else value
-    if isinstance(value, Mapping):
-        changed = None
-        for name, item in value.items():
-            new = backstop(item)
-            if new is not item:
-                changed = dict(value) if changed is None else changed
-                changed[name] = new
-        return value if changed is None else changed
-    if isinstance(value, list):
-        items = [backstop(item) for item in value]
-        return value if all(new is old for new, old in zip(items, value)) else items
-    return value
+    if not isinstance(value, (Mapping, list)):
+        return value
+
+    # Iterative post-order walk preserving copy-on-write identity:
+    # frame = [orig, entries_iter, copy_or_none, pending_key, pending_child]
+    active: Set[int] = {id(value)}
+    stack: List[List[Any]] = [[value, _entries(value), None, None, None]]
+    while True:
+        frame = stack[-1]
+        orig, it, copy_obj, _, _ = frame
+        try:
+            key, item = next(it)
+        except StopIteration:
+            result = orig if copy_obj is None else copy_obj
+            stack.pop()
+            active.discard(id(orig))
+            if not stack:
+                return result
+            parent = stack[-1]
+            p_orig, _, p_copy, p_key, p_child = parent
+            if result is not p_child:
+                if p_copy is None:
+                    p_copy = dict(p_orig) if isinstance(p_orig, Mapping) else list(p_orig)
+                    parent[2] = p_copy
+                p_copy[p_key] = result
+            continue
+
+        if isinstance(item, str):
+            if TOKEN_START in item:
+                new_item = TOKEN.sub(MASK, item)
+                if new_item is not item:
+                    if copy_obj is None:
+                        copy_obj = dict(orig) if isinstance(orig, Mapping) else list(orig)
+                        frame[2] = copy_obj
+                    copy_obj[key] = new_item
+        elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in run_log_seal.backstop')
+            active.add(item_id)
+            frame[3] = key
+            frame[4] = item
+            stack.append([item, _entries(item), None, None, None])
 
 
 # ==== Sealing and opening =====================================================
@@ -313,24 +397,57 @@ def seal_copies(value: Any, forms: Sequence[str], seal: Callable[[str], str]) ->
     Returns:
         The two copies; the same object for a copy where nothing changed.
     """
-    if isinstance(value, str):
-        spans = held_spans(value, forms) if forms and value else []
+    # The shortest held form: a text shorter than it cannot hold one, so it is never scanned
+    if forms:
+        min_len = getattr(forms, '_min_len', None)
+        if min_len is None:
+            min_len = min(len(form) for form in forms)
+    else:
+        min_len = 0
+
+    def _seal_str(text: str) -> Tuple[str, str]:
+        spans = held_spans(text, forms) if forms and text and len(text) >= min_len else []
         if not spans:
-            return value, escape(value)
-        return replace_spans(value, spans, lambda _held: MASK), replace_spans(value, spans, seal, escape)
-    if isinstance(value, Mapping):
-        client: Dict[Any, Any] = {}
-        stored: Dict[Any, Any] = {}
-        for name, item in value.items():
+            return text, escape(text)
+        return replace_spans(text, spans, lambda _held: MASK), replace_spans(text, spans, seal, escape)
+
+    if isinstance(value, str):
+        return _seal_str(value)
+    if not isinstance(value, (Mapping, list)):
+        return value, value
+
+    root_c: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    root_s: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    active: Set[int] = {id(value)}
+    stack: List[Tuple[Any, Any, Any, Any]] = [(value, root_c, root_s, _entries(value))]
+    while stack:
+        src, dst_c, dst_s, it = stack[-1]
+        try:
+            raw_key, item = next(it)
+        except StopIteration:
+            stack.pop()
+            active.discard(id(src))
+            continue
+        if isinstance(src, Mapping) and forms and isinstance(raw_key, str) and len(raw_key) >= max(min_len, 1):
             # A key holding a held value is masked in both copies: readers never unseal a key
-            spans = held_spans(name, forms) if forms and isinstance(name, str) and name else []
-            key = replace_spans(name, spans, lambda _held: MASK) if spans else name
-            client[key], stored[key] = seal_copies(item, forms, seal)
-        return client, stored
-    if isinstance(value, list):
-        pairs = [seal_copies(item, forms, seal) for item in value]
-        return [pair[0] for pair in pairs], [pair[1] for pair in pairs]
-    return value, value
+            spans = held_spans(raw_key, forms)
+            key = replace_spans(raw_key, spans, lambda _held: MASK) if spans else raw_key
+        else:
+            key = raw_key
+        if isinstance(item, str):
+            dst_c[key], dst_s[key] = _seal_str(item)
+        elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in run_log_seal.seal_copies')
+            child_c: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            child_s: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            dst_c[key], dst_s[key] = child_c, child_s
+            active.add(item_id)
+            stack.append((item, child_c, child_s, _entries(item)))
+        else:
+            dst_c[key] = dst_s[key] = item
+    return root_c, root_s
 
 
 def escape_record(record: Any) -> Any:

@@ -789,3 +789,33 @@ async def test_an_unknown_subcommand_is_refused_naming_the_others(consents, role
 def test_the_connection_serves_the_command_and_a_scoped_key_cannot_send_it():
     assert TaskConn.on_rrext_consent is ConsentCommands.on_rrext_consent
     assert 'rrext_consent' not in SCOPED_KEY_COMMANDS
+
+
+# =============================================================================
+# A KEYRING FAULT
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_a_keyring_file_fault_during_a_consent_command_names_no_server_path(consents, monkeypatch):
+    """The keyring's fault, which names its files by host path, goes to the server log; the caller gets no path."""
+    from ai.credentials.keyring import CredentialsFileError
+    from ai.modules.task.commands import cmd_consent
+    from ai.modules.task.commands.cmd_credentials import KEYRING_FAULT_TEXT
+
+    logged: List[str] = []
+    monkeypatch.setattr(cmd_consent, 'warning', logged.append)
+
+    async def unreadable(request, args):
+        raise CredentialsFileError('The keyring key file /srv/rocketride/credentials.key is missing')
+
+    conn = _conn(USER)
+    conn._consent_list = unreadable
+
+    refused = await _outcome(_call(conn, 'list'))
+
+    assert isinstance(refused, RuntimeError) and not isinstance(refused, CredentialsFileError)
+    assert str(refused) == KEYRING_FAULT_TEXT
+    assert 'credentials.key' not in str(refused) and '/srv' not in str(refused)
+    assert refused.__cause__ is None and refused.__suppress_context__
+    assert any('consent.list' in msg and '/srv/rocketride/credentials.key' in msg for msg in logged)
