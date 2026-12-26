@@ -12,7 +12,15 @@ import pytest
 from pydantic import ValidationError
 
 from rocketride.mixins.chat import ChatMixin
-from rocketride.schema import Answer, AssistantMessage, Question, QuestionHistory, ToolCallBlock, UserMessage
+from rocketride.schema import (
+    Answer,
+    AssistantMessage,
+    Question,
+    QuestionHistory,
+    TextItem,
+    ToolCallBlock,
+    UserMessage,
+)
 from rocketride.schema.doc import Doc
 
 FIXTURES = os.path.join(os.path.dirname(__file__), 'fixtures')
@@ -148,6 +156,18 @@ def test_a_tool_loop_built_with_add_message_and_add_tool_result():
         q.addToolResult('nope', 'x')
     with pytest.raises(ValueError, match='already has a result'):
         q.addToolResult('c1', 'rejected', isError=True)
+
+
+def test_tools_go_with_a_conversation_in_history_and_no_messages():
+    q = Question(tools=FIXTURE['question']['tools'])
+    q.addHistory(QuestionHistory(role='user', content=[TextItem(value='File an issue about the flaky test.')]))
+
+    q.checkTurn()
+    assert not q.isTurn()
+    back = Question.model_validate(json.loads(q.model_dump_json()))
+    assert back.tools == q.tools and back.history == q.history
+    with pytest.raises(ValidationError, match='tool names must be unique'):
+        Question(tools=[{'name': 'a'}, {'name': 'a'}])
 
 
 def test_add_message_refuses_a_question_already_using_history():

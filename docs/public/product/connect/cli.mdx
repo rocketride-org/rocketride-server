@@ -264,6 +264,11 @@ as `rocketride start`, prints `Error: ...` on stderr, then one line per node:
 `  <node>: <text>`. The CLI has no commands that manage connections; use Settings >
 Agent Connections or the SDKs' `client.credentials`.
 
+A command whose per-call parameters the server refuses (`TASK_PARAM_REJECTED`)
+prints `Error: params rejected on ...` on stderr, then one line per refused
+parameter, `  <name>: <reason>`, such as
+`  linkValidity: "linkValidity" must be one of [300, 900, 3600]`.
+
 ```bash
 # Validate a single pipeline
 rocketride validate ./rag.pipe

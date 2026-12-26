@@ -26,6 +26,7 @@ import argparse
 import logging
 import os
 from pathlib import Path
+from typing import Any, Dict, List
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -41,7 +42,9 @@ import mcp.types as types
 
 from rocketride import RocketRideClient
 
+from .answers import answer_blocks, answer_failure, linked_result, takes_links
 from .config import load_settings
+from .server import format_result_text
 from .tools import get_tools, execute_tool
 
 logger = logging.getLogger(__name__)
@@ -97,8 +100,15 @@ async def _list_pipelines() -> str:
         await client.disconnect()
 
 
-async def _run_pipeline(name: str, filepath: str) -> str:
-    """Run a RocketRide pipeline on a file inside MCP_ALLOWED_DIR."""
+async def _run_pipeline(name: str, filepath: str, links: bool = True) -> List[Dict[str, Any]]:
+    """
+    Run a RocketRide pipeline on a file inside MCP_ALLOWED_DIR and return the tool result's content blocks.
+
+    The blocks are what ran and its text output, then every answer's items in order, read through the
+    SDK's one reader (``answers.py``): media by link, never by bytes (``links`` False: no
+    ``resource_link`` blocks, for an app that predates them). An answer with an error raises, and the
+    call reports it as an error.
+    """
     try:
         allowed_dir = _get_allowed_dir()
     except ValueError as exc:
@@ -111,7 +121,15 @@ async def _run_pipeline(name: str, filepath: str) -> str:
         result = await execute_tool(client=client, name=name, filepath=filepath, allowed_root=allowed_dir)
         if isinstance(result, dict) and result.get('error'):
             raise RuntimeError(f'{result["error"]} (status {result.get("status", "unknown")})')
-        return str(result)
+        answered = linked_result(result.get('result') if isinstance(result, dict) else result)
+        failure = answer_failure(answered)
+        if failure:
+            raise RuntimeError(f'Pipeline {name} answered with an error: {failure}')
+        if isinstance(answered, dict):
+            shown = answered
+        else:
+            shown = {} if answered is None else {'text': str(answered)}
+        return [{'type': 'text', 'text': format_result_text(name, filepath, shown)}, *answer_blocks(answered, links)]
     finally:
         await client.disconnect()
 
@@ -155,9 +173,11 @@ def create_mcp_server() -> Server:
         arguments = dict(params.arguments or {})
         try:
             if params.name == 'list_pipelines':
-                text = await _list_pipelines()
+                content = [{'type': 'text', 'text': await _list_pipelines()}]
             elif params.name == 'run_pipeline':
-                text = await _run_pipeline(str(arguments.get('name', '')), str(arguments.get('filepath', '')))
+                content = await _run_pipeline(
+                    str(arguments.get('name', '')), str(arguments.get('filepath', '')), links=takes_links(ctx)
+                )
             else:
                 raise RuntimeError(f'Unknown tool: {params.name}')
         except Exception as exc:
@@ -165,7 +185,7 @@ def create_mcp_server() -> Server:
                 content=[types.TextContent(type='text', text=str(exc))],
                 is_error=True,
             )
-        return types.CallToolResult(content=[types.TextContent(type='text', text=text)])
+        return types.CallToolResult.model_validate({'content': content})
 
     return Server('rocketride-mcp', on_list_tools=on_list_tools, on_call_tool=on_call_tool)
 

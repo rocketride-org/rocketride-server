@@ -1277,7 +1277,7 @@ Config is flat — `{ "connection": "ElevenLabs", "model": "eleven_multilingual_
 `{ "lane": "audio", "from": "tts_1" }` with config `{ "laneName": "audio" }`.
 
 **Returning the artifact:** `response_audio` returns the audio inline — under the response
-key each entry is `{ "mime_type": ..., "audio": "<base64>" }`. For long audio, or when the
+key each entry is `{ "mimeType": ..., "audio": "<base64>" }`. For long audio, or when the
 caller wants a link instead of a payload, persist and return a reference instead:
 `... → tts_1 → filestore (emitUrl on) → response_json` — the response then carries
 `{ "path": ..., "url": ... }` per file: `url` is a signed download link (TTL `urlExpiresIn`,

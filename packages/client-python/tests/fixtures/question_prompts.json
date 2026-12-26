@@ -1,0 +1,41 @@
+{
+  "cases": [
+    {
+      "name": "every section",
+      "question": {
+        "role": "You are an analyst.",
+        "expectJson": true,
+        "instructions": [
+          { "subtitle": "Focus", "instructions": "Look at revenue.\n  - keep nesting" },
+          { "subtitle": "Style", "instructions": "  Be brief.\r\n    - no lists\r\n\r\n  End." }
+        ],
+        "examples": [{ "given": "Q1?", "result": "{\"Q1\": 1}" }],
+        "history": [{ "role": "user", "content": "hi" }],
+        "context": ["ctx one", "{'k': 'v'}"],
+        "documents": [{ "type": "Document", "page_content": "doc body" }],
+        "goals": ["Find trends"],
+        "questions": [{ "text": "What changed?" }]
+      },
+      "system": "You are an analyst.\r\n\r\n### System Instructions:\r\n    1) **JSON Response Format**:\r\n        - Respond **only** with a fenced, valid JSON structure.\r\n        - Properly escape all quotes within content strings.\r\n        - No additional text, comments, or explanations.\r\n        - Ensure your answer is strictly valid JSON format.\r\n        - Double check the JSON response to ensure it is valid.\r\n        - Enclose the json with ```json and ``` tags.\r\n\r\n    2) **Focus**:\r\n        Look at revenue.\r\n          - keep nesting\r\n\r\n    3) **Style**:\r\n        Be brief.\r\n          - no lists\r\n        End.\r\n\r\n### Examples:\r\n    Example 1\r\n        **Given**: Q1?\r\n        **Expected output**: ```json\r\n{\"Q1\": 1}\r\n```\r\n",
+      "repairSystem": "You are an analyst.\r\n\r\n### System Instructions:\r\n    1) **JSON Response Format**:\r\n        - Respond **only** with a fenced, valid JSON structure.\r\n        - Properly escape all quotes within content strings.\r\n        - No additional text, comments, or explanations.\r\n        - Ensure your answer is strictly valid JSON format.\r\n        - Double check the JSON response to ensure it is valid.\r\n        - Enclose the json with ```json and ``` tags.\r\n\r\n    2) **CRITICAL**:\r\n        - Your previous response returned invalid JSON.\r\n        - Examine your JSON and ensure it is complete and follows the JSON standards.\r\n\r\n    3) **Focus**:\r\n        Look at revenue.\r\n          - keep nesting\r\n\r\n    4) **Style**:\r\n        Be brief.\r\n          - no lists\r\n        End.\r\n\r\n### Examples:\r\n    Example 1\r\n        **Given**: Q1?\r\n        **Expected output**: ```json\r\n{\"Q1\": 1}\r\n```\r\n",
+      "material": "### Context:\r\n    1) ctx one\r\n\r\n    2) {'k': 'v'}\r\n\r\n\r\n### Documents:\r\n    Document 1) Content: doc body\r\n\r\n### Ultimate Goal:\r\n    1) Find trends\r\n"
+    },
+    {
+      "name": "no expectJson: no JSON format, and no repair to ask for",
+      "question": {
+        "instructions": [{ "subtitle": "Rule", "instructions": "Be brief." }],
+        "goals": ["Ship it"]
+      },
+      "system": "### System Instructions:\r\n    1) **Rule**:\r\n        Be brief.\r\n",
+      "repairSystem": "### System Instructions:\r\n    1) **Rule**:\r\n        Be brief.\r\n",
+      "material": "### Ultimate Goal:\r\n    1) Ship it\r\n"
+    },
+    {
+      "name": "nothing to render",
+      "question": { "questions": [{ "text": "Hello?" }] },
+      "system": "",
+      "repairSystem": "",
+      "material": ""
+    }
+  ]
+}

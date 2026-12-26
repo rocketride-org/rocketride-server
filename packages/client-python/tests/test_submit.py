@@ -28,6 +28,7 @@ import pytest
 
 from rocketride.core.constants import SUBMIT_INLINE_MAX
 from rocketride.mixins import execution
+from rocketride.mixins.data import DataMixin
 from rocketride.mixins.execution import ExecutionMixin
 
 # The token slot carries the control id (=control/<32 hex>); the address rides beside it.
@@ -40,8 +41,13 @@ STAMPS = {
 }
 
 
-class _Client(ExecutionMixin):
-    """ExecutionMixin over a recorded request path (``build_request``/``request``) and ``send``."""
+class _Client(ExecutionMixin, DataMixin):
+    """
+    ExecutionMixin over a recorded request path (``build_request``/``request``) and a recorded pipe send.
+
+    The data half is the real one: ``submit()`` sends its one request through the data half's
+    cancellable request (``_request_cancellable``), which reaches the recorded ``request`` here.
+    """
 
     TRACE_REQUEST = 0
     TRACE_SUCCESS = 1
@@ -79,7 +85,9 @@ class _Client(ExecutionMixin):
         self.sent_levels.append(None)
         return {'answers': ['streamed']}
 
-    async def _send_through_pipe(self, token, buffer, objinfo, mimetype, on_sse, params, pipeline_trace_level=None):
+    async def _send_through_pipe(
+        self, token, buffer, objinfo, mimetype, on_sse, params, pipeline_trace_level=None, signal=None
+    ):
         self.sent.append((token, buffer, on_sse))
         self.sent_params.append(params)
         self.sent_levels.append(pipeline_trace_level)

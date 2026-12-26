@@ -114,6 +114,8 @@ error context, plus `code` and `hint`:
 - `missing`, `reason` and `authUrl` describe a `TASK_AUTH_REQUIRED` refusal (a
   run whose nodes cannot run on the connections they name); see
   [Connection refusals](#connection-refusals).
+- `errors` describes a `TASK_PARAM_REJECTED` refusal (a call whose `params`
+  the pipeline does not take); see [Parameter refusals](#parameter-refusals).
 
 ```python
 except PipeException as e:
@@ -193,3 +195,41 @@ except CommandException as e:
     if e.authUrl:
         print('Set up connections at', e.authUrl)
 ```
+
+## Parameter refusals
+
+A call's `params` (`send`, `pipe`, `chat`, `submit`) name a pipeline's
+parameters by their public names, the names its `parameters` map gives them. A
+name the pipeline does not expose, or a value its setting does not take, is
+refused before anything runs, with `code` `TASK_PARAM_REJECTED`. The message
+names the refused parameters
+(`params rejected on '<address>' (<place>): linkValidity`); the exception also
+carries:
+
+- `errors`: a tuple with one `ParamRejection` (from `rocketride.core.exceptions`)
+  per refused parameter, so all of them can be fixed at once; empty for any other
+  failure.
+
+Each entry is `{name, reason}`:
+
+- `name`: the parameter, by the public name the call gave it. Empty when `params`
+  as a whole is refused (it is not a mapping).
+- `reason`: why, naming the parameter by that public name and never by the
+  setting inside the pipeline it targets: `"linkValidity" must be one of [300, 900, 3600]`,
+  `"returnBy" is set to a value that is not one of its options ['reference', 'value']`,
+  `not a parameter of this pipeline`. It names the choices, bounds or type the
+  parameter takes, never the value sent.
+
+```python
+from rocketride.core.exceptions import PipeException
+
+try:
+    await client.send(token, data, params={'linkValidity': 7200})
+except PipeException as e:
+    if e.code != 'TASK_PARAM_REJECTED':
+        raise
+    for entry in e.errors:
+        print(f'{entry["name"]}: {entry["reason"]}')
+```
+
+The `rocketride` command prints the same lines beneath its error.

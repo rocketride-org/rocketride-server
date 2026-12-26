@@ -1,0 +1,212 @@
+{
+	"items": [
+		{ "type": "text", "value": "Here is the chart." },
+		{ "type": "json", "value": { "total": 5, "rows": [1, 2] } },
+		{
+			"type": "image",
+			"value": {
+				"mimeType": "image/png",
+				"path": ".tmp/run-1/chart.png",
+				"url": "https://files.example.com/chart.png?sig=abc",
+				"urlExpires": "2026-12-24T18:00:00Z"
+			}
+		},
+		{ "type": "audio", "value": { "mimeType": "audio/mpeg", "data": "SUQzBAAAAAAA" } },
+		{ "type": "video", "value": { "mimeType": "video/mp4", "path": ".tmp/run-1/clip.mp4" } },
+		{ "type": "toolCall", "value": { "id": "call_1", "name": "tool_github_1.create_issue", "args": { "title": "Flaky test" } } },
+		{ "type": "toolCall", "value": { "id": "call_2", "name": "memory.peek", "args": "{\"key\": " } },
+		{ "type": "toolResult", "value": { "callId": "call_1", "content": "#42", "isError": false } },
+		{ "type": "toolResult", "value": { "callId": "call_2", "content": "bad arguments", "isError": true } },
+		{ "type": "reasoning", "value": { "text": "I should chart it.", "state": { "signature": "EqQBsig==" } } },
+		{ "type": "reasoning", "value": {} },
+		{ "type": "hologram", "value": { "frames": 3 } }
+	],
+	"answer": {
+		"answer": [
+			{ "type": "reasoning", "value": { "text": "Draw it first." } },
+			{ "type": "text", "value": "Here is " },
+			{ "type": "image", "value": { "mimeType": "image/png", "path": ".tmp/run-1/chart.png" } },
+			{ "type": "text", "value": "the chart." },
+			{ "type": "toolCall", "value": { "id": "call_3", "name": "memory.save", "args": { "key": "chart" } } },
+			{ "type": "hologram", "value": { "frames": 3 } }
+		],
+		"expectJson": false,
+		"tokens": { "input": 120, "output": 18, "model": "gemini-3-pro-image" },
+		"stopReason": "tool_use"
+	},
+	"errorAnswer": {
+		"answer": [],
+		"expectJson": false,
+		"tokens": null,
+		"error": { "code": "invalid_request", "message": "The connection does not allow the model gpt-x.", "reason": "not_allowed" }
+	},
+	"legacy": [
+		{
+			"name": "a string",
+			"entry": "plain text",
+			"items": [{ "type": "text", "value": "plain text" }],
+			"text": "plain text",
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "a JSON object",
+			"entry": { "total": 5 },
+			"items": [{ "type": "json", "value": { "total": 5 } }],
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "a JSON object with a message key",
+			"entry": { "message": "a JSON answer, not a turn" },
+			"items": [{ "type": "json", "value": { "message": "a JSON answer, not a turn" } }],
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "a JSON object with only an answer key",
+			"entry": { "answer": "42" },
+			"items": [{ "type": "json", "value": { "answer": "42" } }],
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "a JSON object with an answer key and others",
+			"entry": { "answer": [1, 2], "confidence": 0.9 },
+			"items": [{ "type": "json", "value": { "answer": [1, 2], "confidence": 0.9 } }],
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "a JSON list",
+			"entry": [1, 2, 3],
+			"items": [{ "type": "json", "value": [1, 2, 3] }],
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "the turn form",
+			"entry": {
+				"message": {
+					"role": "assistant",
+					"content": [
+						{ "type": "reasoning", "text": "File it.", "state": { "sig": "x" } },
+						{ "type": "text", "text": "Labelling #42." },
+						{ "type": "tool_call", "id": "toolu_03", "name": "tool_github_1.create_issue", "args": { "labels": ["bug"] } }
+					]
+				},
+				"stopReason": "tool_use",
+				"tokens": { "input": 120, "output": 18 }
+			},
+			"items": [
+				{ "type": "reasoning", "value": { "text": "File it.", "state": { "sig": "x" } } },
+				{ "type": "text", "value": "Labelling #42." },
+				{ "type": "toolCall", "value": { "id": "toolu_03", "name": "tool_github_1.create_issue", "args": { "labels": ["bug"] } } }
+			],
+			"text": "Labelling #42.",
+			"stopReason": "tool_use"
+		},
+		{
+			"name": "the turn form with string content",
+			"entry": { "message": { "role": "assistant", "content": "Done." }, "stopReason": "end_turn", "tokens": null },
+			"items": [{ "type": "text", "value": "Done." }],
+			"text": "Done.",
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "a turn error",
+			"entry": { "error": { "code": "provider_error", "message": "the model provider call failed (TimeoutError)", "reason": null }, "tokens": null },
+			"items": [],
+			"text": "",
+			"stopReason": null
+		},
+		{
+			"name": "an older text Answer dump",
+			"entry": { "answer": "hello", "expectJson": false, "tokens": null },
+			"items": [{ "type": "text", "value": "hello" }],
+			"text": "hello",
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "an older JSON Answer dump",
+			"entry": { "answer": { "k": 1 }, "expectJson": true, "tokens": null },
+			"items": [{ "type": "json", "value": { "k": 1 } }],
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "an older empty Answer dump",
+			"entry": { "answer": null, "expectJson": false, "tokens": null },
+			"items": [],
+			"text": "",
+			"stopReason": null
+		}
+	],
+	"invalid": [
+		{ "item": { "value": "no type" }, "rule": "type" },
+		{ "item": { "type": "text", "value": 5 }, "rule": "value must be a string|valid string" },
+		{ "item": { "type": "json", "value": "x" }, "rule": "object or a list|valid dictionary" },
+		{ "item": { "type": "image", "value": { "path": "a.png" } }, "rule": "mimeType" },
+		{ "item": { "type": "image", "value": { "mimeType": "image/png" } }, "rule": "a media item needs a path, a url, data or a file" },
+		{ "item": { "type": "image", "value": { "mimeType": "image/png", "file": "/etc/passwd" } }, "rule": "a media item needs a path, a url, data or a file" },
+		{ "item": { "type": "audio", "value": { "mimeType": "audio/wav", "path": 7 } }, "rule": "path" },
+		{ "item": { "type": "toolCall", "value": { "id": "", "name": "a", "args": {} } }, "rule": "non-empty|at least 1 character" },
+		{ "item": { "type": "toolCall", "value": { "id": "c", "name": "a", "args": [1] } }, "rule": "args" },
+		{ "item": { "type": "toolResult", "value": { "callId": "c" } }, "rule": "content" },
+		{ "item": { "type": "reasoning", "value": "x" }, "rule": "must be an object|valid dictionary" }
+	],
+	"structured": [
+		{ "item": { "type": "text", "value": "plain" }, "structured": false },
+		{ "item": { "type": "json", "value": { "k": 1 } }, "structured": false },
+		{ "item": { "type": "hologram", "value": { "frames": 3 } }, "structured": false },
+		{ "item": { "type": "image", "value": { "mimeType": "image/png", "path": "a.png" } }, "structured": true },
+		{ "item": { "type": "audio", "value": { "mimeType": "audio/mpeg", "data": "SUQz" } }, "structured": true },
+		{ "item": { "type": "video", "value": { "mimeType": "video/mp4", "url": "https://x/v.mp4" } }, "structured": true },
+		{ "item": { "type": "toolCall", "value": { "id": "c1", "name": "memory.peek", "args": {} } }, "structured": true },
+		{ "item": { "type": "toolResult", "value": { "callId": "c1", "content": "ok", "isError": false } }, "structured": true },
+		{ "item": { "type": "reasoning", "value": {} }, "structured": true }
+	],
+	"joinedText": [
+		{ "name": "no items", "items": [], "joined": [] },
+		{ "name": "one text item", "items": [{ "type": "text", "value": "Alone." }], "joined": [{ "type": "text", "value": "Alone." }] },
+		{
+			"name": "text runs split by other items",
+			"items": [
+				{ "type": "text", "value": "# Chart\n\n" },
+				{ "type": "text", "value": "Here it **is**" },
+				{ "type": "text", "value": "." },
+				{ "type": "image", "value": { "mimeType": "image/png", "path": ".tmp/run-1/chart.png" } },
+				{ "type": "text", "value": "Totals: " },
+				{ "type": "json", "value": { "total": 5 } },
+				{ "type": "text", "value": "Then " },
+				{ "type": "hologram", "value": { "frames": 3 } },
+				{ "type": "text", "value": "a " },
+				{ "type": "text", "value": "tool." },
+				{ "type": "toolCall", "value": { "id": "c1", "name": "memory.save", "args": {} } }
+			],
+			"joined": [
+				{ "type": "text", "value": "# Chart\n\nHere it **is**." },
+				{ "type": "image", "value": { "mimeType": "image/png", "path": ".tmp/run-1/chart.png" } },
+				{ "type": "text", "value": "Totals: " },
+				{ "type": "json", "value": { "total": 5 } },
+				{ "type": "text", "value": "Then " },
+				{ "type": "hologram", "value": { "frames": 3 } },
+				{ "type": "text", "value": "a tool." },
+				{ "type": "toolCall", "value": { "id": "c1", "name": "memory.save", "args": {} } }
+			]
+		}
+	],
+	"question": {
+		"questions": [{ "text": "Describe it." }],
+		"items": [
+			{ "type": "text", "value": "What is in this picture?" },
+			{ "type": "image", "value": { "mimeType": "image/png", "path": "photos/cat.png" } }
+		],
+		"history": [
+			{ "role": "user", "content": "Hello" },
+			{
+				"role": "assistant",
+				"content": [
+					{ "type": "text", "value": "Hi. " },
+					{ "type": "image", "value": { "mimeType": "image/png", "url": "https://files.example.com/wave.png?sig=def", "urlExpires": "2026-12-24T18:00:00Z" } },
+					{ "type": "text", "value": "Send a picture." },
+					{ "type": "toolCall", "value": { "id": "c1", "name": "camera.open", "args": {} } }
+				]
+			},
+			{ "role": "user", "content": [{ "type": "toolResult", "value": { "callId": "c1", "content": "opened", "isError": false } }] }
+		]
+	}
+}

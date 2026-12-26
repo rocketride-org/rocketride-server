@@ -403,6 +403,83 @@ def test_the_credential_refusal_crosses_a_process_boundary():
     assert getattr(left, 'reason', None) == 'publisher_left'
 
 
+#: Two refused parameters as the server names them: the public name, and why in words that never quote the value.
+REJECTIONS = [
+    {'name': 'linkValidity', 'reason': '"linkValidity" must be one of [300, 900, 3600]'},
+    {'name': 'zzbad', 'reason': 'not a parameter of this pipeline'},
+]
+
+
+def _param_refusal(**extra):
+    """A ``TASK_PARAM_REJECTED`` packet as the server sends it."""
+    return {
+        'success': False,
+        'message': "params rejected on 'acme.return_media.webhook_1' (your sent pipeline on @me): linkValidity, zzbad",
+        'code': 'TASK_PARAM_REJECTED',
+        'errors': REJECTIONS,
+        **extra,
+    }
+
+
+def test_a_parameter_refusal_carries_each_reason_by_public_name():
+    """``errors``: the name the TypeScript SDK reads, one entry per refused parameter, malformed ones left out."""
+    e = PipeException(_param_refusal())
+
+    assert getattr(e, 'errors', None) == tuple(REJECTIONS)
+    noisy = PipeException(_param_refusal(errors=[*REJECTIONS, {'name': 'x'}, {'name': 7, 'reason': 'r'}, 'y', None]))
+    assert getattr(noisy, 'errors', None) == tuple(REJECTIONS)
+
+
+def test_only_a_parameter_refusal_reads_its_errors():
+    """Another packet's ``errors`` (a validation's ``{id, message}``) is not a parameter refusal; none, or not a list, is empty."""
+    validation = {'message': 'invalid', 'code': 'NODE_NOT_ENTITLED', 'errors': [{'name': 'x', 'reason': 'y'}]}
+
+    assert getattr(DAPException(validation), 'errors', None) == ()
+    assert getattr(DAPException({'message': 'boom'}), 'errors', None) == ()
+    assert getattr(PipeException(_param_refusal(errors='linkValidity')), 'errors', None) == ()
+
+
+async def test_a_pipe_refused_for_its_params_tells_the_caller_why():
+    """The open's refusal reaches the caller with every reason, as ``client.pipe(...).open()`` raises it."""
+    from rocketride import RocketRideClient
+
+    client = RocketRideClient(uri='http://localhost:1', auth='key')
+
+    async def request(message, timeout=None):
+        return _param_refusal()
+
+    client.request = request
+    pipe = await client.pipe('tk', params={'linkValidity': 7200, 'zzbad': 1})
+    try:
+        await pipe.open()
+    except PipeException as e:
+        assert e.code == 'TASK_PARAM_REJECTED'
+        assert getattr(e, 'errors', None) == tuple(REJECTIONS)
+    else:
+        raise AssertionError('open() did not raise')
+
+
+async def test_the_cli_prints_each_refused_parameter_with_its_reason(capsys):
+    """Beneath the error, one line per refused parameter; a refusal of the params as a whole prints its reason alone."""
+    import argparse
+    import importlib
+
+    cli_common = importlib.import_module('rocketride.cli.utils.common')
+    refused = PipeException(_param_refusal(errors=[*REJECTIONS, {'name': '', 'reason': 'params is not a mapping'}]))
+
+    async def action(out):
+        raise refused
+
+    code = await cli_common.run_cli_command(argparse.Namespace(json=None, uri=None), action)
+    assert code == 1
+    assert capsys.readouterr().err.splitlines() == [
+        f'Error: {refused}',
+        '  linkValidity: "linkValidity" must be one of [300, 900, 3600]',
+        '  zzbad: not a parameter of this pipeline',
+        '  params is not a mapping',
+    ]
+
+
 def test_an_empty_or_null_message_keeps_the_default_text(monkeypatch):
     """DAPException and get_web_response fall back to their default text when the message is empty or null."""
     import sys

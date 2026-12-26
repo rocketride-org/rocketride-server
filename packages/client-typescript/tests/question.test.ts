@@ -111,6 +111,19 @@ describe('Question turn mode', () => {
 		expect(() => Question.fromDict({ ...FIXTURE.question, ...update })).toThrow(new RegExp(rule));
 	});
 
+	it('takes tools with the conversation in history and no messages', () => {
+		const question = new Question();
+		question.tools = FIXTURE.question.tools;
+		question.addHistory({ role: 'user', content: [{ type: 'text', value: 'File an issue about the flaky test.' }] });
+
+		question.checkTurn();
+		const back = Question.fromDict(JSON.parse(JSON.stringify(question.toDict())));
+		expect(back.tools).toEqual(FIXTURE.question.tools);
+		expect(back.history).toEqual(question.history);
+		expect(back.messages).toEqual([]);
+		expect(() => Question.fromDict({ tools: [{ name: 'a' }, { name: 'a' }] })).toThrow('tool names must be unique');
+	});
+
 	it('refuses a message on a question already using history, and leaves it as it was', () => {
 		const question = new Question();
 		question.addHistory({ role: 'user', content: 'old' });
