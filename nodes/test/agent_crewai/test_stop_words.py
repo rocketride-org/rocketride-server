@@ -329,6 +329,7 @@ def _load_llm_base(stop_var):
     sys.modules['ai'] = types.ModuleType('ai')
     sys.modules['ai.common'] = types.ModuleType('ai.common')
     chat = types.ModuleType('ai.common.chat')
+    chat.ChatBase = object
     chat.ChatCall = object
     chat.SettingMissing = type('SettingMissing', (Exception,), {})
     sys.modules['ai.common.chat'] = chat
@@ -346,6 +347,7 @@ def _load_llm_base(stop_var):
     schema.Question = object
     schema.Answer = object
     schema.AnswerError = object
+    schema.MediaItem = object
     schema.MediaValue = object
     sys.modules['ai.common.schema'] = schema
     nsmod = types.ModuleType('ai.common.llm_native_stream')
@@ -355,6 +357,7 @@ def _load_llm_base(stop_var):
     tools = types.ModuleType('ai.common.llm_tools')
     tools.ToolsUnsupported = Exception
     tools.InvalidRequest = ValueError
+    tools.MediaRequestTooLarge = ValueError
     tools.MediaTooLarge = ValueError
     tools.MediaUnreadable = ValueError
     tools.MEDIA_READER_VAR = contextvars.ContextVar('rr_test_media_reader', default=None)

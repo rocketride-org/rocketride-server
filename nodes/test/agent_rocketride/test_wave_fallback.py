@@ -211,7 +211,9 @@ def test_a_failed_retry_raises_its_error(wave):
 
 
 def test_a_planning_error_after_gathered_work_fails_the_run(wave, driver, monkeypatch):
-    """Results and notes were gathered, then planning failed: the run fails with the cause, nothing is synthesized."""
+    """Results and notes were gathered, then planning failed: the run fails with our sentence, nothing is synthesized."""
+    from ai.common.agent import AgentRunError
+
     replies = iter(
         [
             {
@@ -246,12 +248,16 @@ def test_a_planning_error_after_gathered_work_fails_the_run(wave, driver, monkey
         framework='wave',
         started_at='',
     )
-    answer, trace = driver._run(context=context, question=None)
+    with pytest.raises(AgentRunError) as raised:
+        driver._run(context=context, question=None)
 
+    assert str(raised.value) == 'Planning the next step failed. The agent run failed.'
+    assert isinstance(raised.value.__cause__, RuntimeError), 'the cause is chained, for a debugger'
+    trace = raised.value.trace
     assert trace['stop_reason'] == 'error'
-    assert trace['error'] == 'RuntimeError: Rate limit exceeded.'
-    assert answer == trace['error'], 'the reply is the cause, for a parent agent reading this run'
+    assert trace['error'] == 'RuntimeError: Rate limit exceeded.', 'the trace keeps the sanitized cause'
     assert trace['waves'][0]['results'] == [READ], 'what was gathered stays on the trace'
+    assert trace['scratch'] == 'src/App.css has 4 CSS rules.'
     assert driver.events[-1] == {'type': 'thinking', 'message': 'Planning failed.', 'stop_reason': 'error'}
 
 

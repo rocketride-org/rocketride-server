@@ -337,6 +337,8 @@ def test_a_run_that_fails_waits_for_its_timed_out_call_before_it_ends(wave, monk
     It ends once the call returns, and its memory is cleared after that, so the late
     write leaves nothing behind.
     """
+    from ai.common.util import ExplainedError
+
     release, failed, memory, out, synthesized = threading.Event(), threading.Event(), Memory(), {}, []
 
     def planning_fails():
@@ -353,8 +355,15 @@ def test_a_run_that_fails_waits_for_its_timed_out_call_before_it_ends(wave, monk
     driver.sendSSE = status
     driver._synthesize = lambda **kw: synthesized.append(kw) or 'synthesized'
 
+    def run() -> None:
+        """Run the driver; the failure it ends with is the outcome."""
+        try:
+            driver._run(context=context, question=None)
+        except ExplainedError as exc:
+            out['error'] = exc
+
     context = _context(wave, memory, tool_timeout=int(LIMIT))
-    thread = threading.Thread(target=lambda: out.update(result=driver._run(context=context, question=None)))
+    thread = threading.Thread(target=run)
     thread.start()
     try:
         assert failed.wait(WAIT), 'the run never reached its planning failure'
@@ -365,9 +374,7 @@ def test_a_run_that_fails_waits_for_its_timed_out_call_before_it_ends(wave, monk
         thread.join(timeout=WAIT)
 
     assert not thread.is_alive()
-    answer, trace = out['result']
-    assert trace['stop_reason'] == 'error'
-    assert answer == trace['error'] == 'RuntimeError: Rate limit exceeded.'
+    assert str(out['error']) == 'Planning the next step failed. The agent run failed.'
     assert synthesized == [], 'a failed plan is not answered from what was gathered'
     assert memory.data == {}, 'the late write was left in memory'
 

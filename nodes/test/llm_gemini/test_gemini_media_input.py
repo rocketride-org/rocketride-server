@@ -262,8 +262,9 @@ def _answer_of(chat: Any, question: Question, door: _TmpDoor):
     return answer
 
 
-def test_media_over_googles_request_total_is_refused_before_the_last_file_is_read():
-    # Google's limit is on the whole request: two videos each under the per-item limit, over it together
+def test_media_over_googles_request_total_is_refused_before_any_file_is_read():
+    # Google's limit is on the whole request: two videos each under the per-item limit, over it together.
+    # The files' sizes refuse it (LLMBase._check_media_sizes), so neither file is read
     size = gemini.INLINE_MAX_BYTES // 2 + 1
     chat = _chat(_response('never sent'), kinds=ALL_KINDS)
     door = _TmpDoor({'a/0.mp4': bytes(size), 'a/1.mp4': bytes(size)})
@@ -279,7 +280,7 @@ def test_media_over_googles_request_total_is_refused_before_the_last_file_is_rea
         f"the question's media comes to at least {2 * size} bytes; this model node sends at most "
         f'{gemini.INLINE_MAX_BYTES} bytes of media in one request: send fewer or smaller files',
     )
-    assert door.reads == ['a/0.mp4']
+    assert door.reads == []
     assert chat._client.models.requests == []
 
 

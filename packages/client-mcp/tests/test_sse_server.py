@@ -117,6 +117,38 @@ async def test_run_pipeline_gives_an_answers_items_in_order_with_media_by_link_a
     assert png[:40] not in result.model_dump_json()
 
 
+async def test_run_pipeline_gives_a_return_lane_media_as_a_link_with_no_bytes(
+    env_rocketride: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    png = base64.b64encode(b'\x89PNG' + b'\1' * 300).decode('ascii')
+    _answering(
+        monkeypatch, tmp_path, {'result_types': {'image': 'image'}, 'image': [{'mimeType': 'image/png', 'image': png}]}
+    )
+    stored: dict = {}
+
+    async def fs_upload(path: str, file: bytes) -> dict:
+        stored[path] = bytes(file)
+        return {'path': path, 'size': len(file)}
+
+    async def fs_get_url(path: str, expires_in: int = 3600, download_name: str | None = None) -> str:
+        return f'https://files.example/{path[5:]}?sig=1'
+
+    client = sse_server_mod._get_client()
+    client.fs_upload, client.fs_get_url = fs_upload, fs_get_url
+
+    server = sse_server_mod.create_mcp_server()
+    params = sse_server_mod.types.CallToolRequestParams(
+        name='run_pipeline', arguments={'name': 'pipe', 'filepath': 'doc.txt'}
+    )
+    result = await server._request_handlers['tools/call'].handler(None, params)
+
+    assert png[:40] not in result.model_dump_json()
+    (path,) = stored
+    assert stored[path] == base64.b64decode(png) and path.startswith('.tmp/')
+    assert result.is_error is False and [block.type for block in result.content] == ['text', 'resource_link']
+    assert result.content[1].uri == f'https://files.example/{path[5:]}?sig=1'
+
+
 async def test_run_pipeline_reads_an_old_string_answer(
     env_rocketride: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

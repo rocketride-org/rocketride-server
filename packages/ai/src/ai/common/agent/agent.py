@@ -21,15 +21,17 @@ from __future__ import annotations
 import json
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple, Union
 
 from rocketlib import debug, error, warning
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.schema import Answer, AnswerError, JsonItem, MediaItem, MediaValue, Question, TextItem, is_media_item
 from ai.common.schema import AudioItem, ImageItem, VideoItem
 from ai.common.llm_adapter import turn_usage
+from ai.common.llm_base import EXPLAINED_AS_ANSWER
 from ai.common.llm_tools import tmp_location
 
+from ai.common.util import ExplainedError
 from ai.common.utils import parse_bool, safe_str
 
 from ._internal.answer import ANSWER_FORMAT, has_media_tools, items_reply, json_reply, reply_items
@@ -65,8 +67,33 @@ _TOOLS_REFUSED = (
 _MEDIA_ITEMS = {'image': ImageItem, 'audio': AudioItem, 'video': VideoItem}
 
 
-class AgentAnswerError(ValueError):
-    """The run finished, but its final reply cannot be the answer asked for (a JSON question's reply is not JSON)."""
+class AgentAnswerError(ExplainedError):
+    """The run finished, but its final reply cannot be the answer asked for (a JSON question's reply is not JSON).
+
+    An ``ExplainedError`` (a ``provider_error``): its sentence is our own, and the Answer carries it as written.
+    """
+
+
+class AgentRunError(ExplainedError):
+    """A run that failed after it had gathered work: our own sentence for the caller, and the driver's trace.
+
+    A driver raises it instead of returning when its run fails (agent_rocketride when a planning call
+    failed). The Answer's error is its code and sentence, as for any ``ExplainedError``; the answer
+    payload's stack keeps ``trace`` as the run's framework output, as a run that returns has it: the
+    work gathered before the failure, and the cause in the driver's words for it (the driver sanitizes
+    a provider's text before it puts it there).
+
+    Args:
+        message: The sentence, safe to show the caller.
+        trace: The driver's trace, as its ``_run`` would have returned it.
+        code: As ``ExplainedError``.
+    """
+
+    def __init__(
+        self, message: str, trace: Any, code: Literal['invalid_request', 'provider_error'] = 'provider_error'
+    ) -> None:
+        super().__init__(message, code=code)
+        self.trace = trace
 
 
 class ToolCallRequiredError(RuntimeError):
@@ -224,29 +251,8 @@ class AgentBase(ABC):
 
         with turn_usage() as read_usage:
             try:
-                # Add this call's instructions to a copy: the lane hands this same
-                # Question to every listener, so the next agent must not see them
                 instructions = self.instructions_of(iInstance)
-                # The structured reply is asked for only when a media tool is wired: with
-                # none there is nothing to list but text. A JSON question is answered with its JSON value
-                structured = not expect_json and has_media_tools(host.tools)
                 question_media = _question_media(question)
-                attached = _attached_files(question_media)
-                if instructions or structured or attached:
-                    question = question.model_copy(
-                        update={
-                            'instructions': list(question.instructions or []),
-                            'context': list(question.context or []),
-                        }
-                    )
-                for inst in instructions:
-                    question.addInstruction('Additional Instruction', inst.strip())
-                if structured:
-                    question.addInstruction('Answer Format', ANSWER_FORMAT)
-                if attached:
-                    # The question's own files reach a tool by path; to the
-                    # model itself they go through attach_question_media
-                    question.addContext(attached)
 
                 # The task's id is deliberately not read here. It is the
                 # control's registry key, an internal handle. This payload is
@@ -269,6 +275,29 @@ class AgentBase(ABC):
                     binding=binding_of(iInstance),
                     question_media=QuestionMedia(question_media),
                 )
+
+                # The structured reply is asked for only when a media tool can reach the run (its own,
+                # or a delegate's the driver names): with none there is nothing to list but text. A JSON
+                # question is answered with its JSON value
+                structured = not expect_json and any(has_media_tools(tools) for tools in self.answer_tools(context))
+                attached = _attached_files(question_media)
+                # Add this call's instructions to a copy: the lane hands this same
+                # Question to every listener, so the next agent must not see them
+                if instructions or structured or attached:
+                    question = question.model_copy(
+                        update={
+                            'instructions': list(question.instructions or []),
+                            'context': list(question.context or []),
+                        }
+                    )
+                for inst in instructions:
+                    question.addInstruction('Additional Instruction', inst.strip())
+                if structured:
+                    question.addInstruction('Answer Format', ANSWER_FORMAT)
+                if attached:
+                    # The question's own files reach a tool by path; to the
+                    # model itself they go through attach_question_media
+                    question.addContext(attached)
 
                 # And execute
                 content, raw = self._run(
@@ -369,7 +398,9 @@ class AgentBase(ABC):
             except Exception as e:
                 error_type = type(e).__name__
                 error_message = str(e)
-                error(f'agent base _run failed run_id={run_id} type={error_type} message={error_message}')
+                # The provider's raw text can echo the key it refused: what is logged is sanitized
+                said = sanitize_provider_message(error_message)
+                error(f'agent base _run failed run_id={run_id} type={error_type} message={said}')
                 # A driver can raise before it sends any status (agent_rocketride checks its
                 # verify_tool first), so this exit must report its stop reason itself. A
                 # sub-agent does not: its failure is its parent's tool result.
@@ -397,11 +428,14 @@ class AgentBase(ABC):
                         'payload': {'type': error_type, 'message': error_message},
                     }
                 )
+                if isinstance(e, AgentRunError):
+                    # The work the run gathered before it failed, and the cause, as the driver traced them
+                    stack.append(
+                        {'kind': 'RocketRide.agent.raw.v1', 'name': 'framework.output', 'payload': _json_safe(e.trace)}
+                    )
                 answer_payload['stack'] = stack
-                # A failure is `error` on the Answer and no content. The text is
-                # sanitized: a provider's error can echo URLs and keys
-                said = sanitize_provider_message(error_message) if error_message else '(no message)'
-                answer = _error_answer('provider_error', f'{error_type}: {said}', expect_json)
+                # A failure is `error` on the Answer and no content: our own sentence, or the type alone
+                answer = Answer(expectJson=expect_json, error=_failure_error(e))
 
             if emit_answers_lane:
                 debug(
@@ -445,7 +479,11 @@ class AgentBase(ABC):
           dict may say why the run stopped in ``stop_reason``: ``done``; a
           step limit (``max_waves``, ``max_iterations``, ``max_steps``), which
           maps to ``max_tokens``; or ``error`` (with the cause in ``error``),
-          which makes the Answer a failure. A driver that fails raises.
+          which makes the Answer a failure.
+
+        A driver that fails raises. One that fails after it gathered work raises
+        ``AgentRunError`` with its trace: the Answer's error is its sentence, and
+        the payload keeps the trace as a returned run's is kept.
         """
         raise NotImplementedError
 
@@ -494,10 +532,10 @@ class AgentBase(ABC):
         """
         reason = raw.get('stop_reason') if isinstance(raw, dict) else None
         if reason == 'error':
-            # The driver ended the run on a failure and answered anyway (agent_rocketride
-            # when planning failed): the failure stands, its text stays in the payload
-            cause = safe_str(raw.get('error')).strip() or content.strip() or 'the agent run failed'
-            return _error_answer('provider_error', sanitize_provider_message(cause), expect_json), content
+            # The driver ended the run on a failure and answered anyway: the failure stands.
+            # Its text can be the provider's words, so it stays in the payload, never in
+            # error.message. A driver with a sentence of its own raises AgentRunError instead
+            return _error_answer('provider_error', 'the agent run failed', expect_json), content
 
         answer = Answer(expectJson=expect_json)
         answer.stopReason = _STOP_REASONS.get(reason, 'end_turn') if isinstance(reason, str) else 'end_turn'
@@ -622,6 +660,29 @@ class AgentBase(ABC):
         return payload
 
     # =========================================================================
+    # HOOK: THE TOOLS WHOSE FILES THE ANSWER CAN LIST
+    # =========================================================================
+    def answer_tools(self, context: AgentContext) -> Iterator[Any]:
+        """
+        HOOK: the tools channels whose files this run's answer can list.
+
+        ``run_agent`` asks the model for its final reply as the list of items, and
+        reads it so, when one of these channels has a media tool. The base yields
+        the run's own channel. A driver whose delegates have tools of their own,
+        sharing the run's files (``context.media``), yields theirs after it: the
+        CrewAI manager's crew members, a Deep Agent's sub-agents. The channels are
+        read in order and only until one has a media tool, so a driver describes
+        its delegates only when the run's own tools have none.
+
+        Args:
+            context: The run's context.
+
+        Yields:
+            Tools channels (each with a ``list`` of tool descriptors).
+        """
+        yield context.tools
+
+    # =========================================================================
     # HOOK: THE QUESTION'S OWN MEDIA TO THE AGENT'S MODEL
     # =========================================================================
     def attach_question_media(self, context: AgentContext, prompt: Question) -> Question:
@@ -711,7 +772,7 @@ class AgentBase(ABC):
         # Forward stop words to the provider API (via the node's ask handler) so the model
         # actually stops generating at e.g. "\nObservation:", and keep the post-hoc
         # truncation below as a defense-in-depth net against any marker drift.
-        result = context.llm.invoke(IInvokeLLM.Ask(question=q, stop=stop_words))
+        result = _asked(context.llm.invoke(IInvokeLLM.Ask(question=q, stop=stop_words, **{EXPLAINED_AS_ANSWER: True})))
         return truncate_at_stop_words(extract_text(result), stop_words)
 
     def call_llm_json(
@@ -754,7 +815,7 @@ class AgentBase(ABC):
             q.addQuestion(transcript)
         q = self.attach_question_media(context, q)
 
-        result = context.llm.invoke(IInvokeLLM.Ask(question=q))
+        result = _asked(context.llm.invoke(IInvokeLLM.Ask(question=q, **{EXPLAINED_AS_ANSWER: True})))
         return result.getJson()
 
     def call_tool(
@@ -869,6 +930,49 @@ def _attached_files(media: List[MediaItem]) -> str:
     if not lines:
         return ''
     return 'Files given with this question. A tool that takes a file takes its path:\n' + '\n'.join(lines)
+
+
+def _asked(result: Any) -> Any:
+    """
+    The model node's reply to an agent's model call, or the failure the node explained, raised on this side.
+
+    ``call_llm`` and ``call_llm_json`` ask the node to answer a failure it explains as the Answer's ``error``
+    (``EXPLAINED_AS_ANSWER``): raised in the node, it would reach this side of the engine's invoke as a plain
+    ``Exception`` with the message alone. It is raised here again as an ``ExplainedError`` with the node's
+    code and sentence, so a driver passes it through as written and the run never reads it as an empty reply.
+
+    Args:
+        result: What the invoke returned.
+
+    Returns:
+        ``result``, when it is not an Answer that failed.
+
+    Raises:
+        ExplainedError: The Answer holds an ``error``.
+    """
+    if isinstance(result, Answer) and result.error is not None:
+        code = result.error.code
+        raise ExplainedError(
+            result.error.message, code='invalid_request' if code == 'invalid_request' else 'provider_error'
+        )
+    return result
+
+
+def _failure_error(e: Exception) -> AnswerError:
+    """
+    The error of a run that raised, under the AnswerError contract: our own sentence, else the exception type alone.
+
+    A failure our own code explains (``ExplainedError``: the model node's sentence for a refused key or a rate
+    limit, a final reply that is not the JSON asked for) keeps its code and its sentence. Any other names only
+    its type: a provider's text can hold URLs, request ids, organization names or keys, and it stays in the
+    run log.
+
+    Args:
+        e: What the run raised.
+    """
+    if isinstance(e, ExplainedError):
+        return AnswerError(code=e.code, message=str(e))
+    return AnswerError(code='provider_error', message=f'the agent run failed ({type(e).__name__})')
 
 
 def _error_answer(code: str, message: str, expect_json: bool) -> Answer:

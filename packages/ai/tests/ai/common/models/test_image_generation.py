@@ -500,6 +500,38 @@ def test_facade_local_cancel_before_start_runs_nothing(monkeypatch):
     gen.disconnect()
 
 
+def test_facade_local_cancel_while_another_call_holds_the_model_leaves_the_wait(monkeypatch):
+    """Cancelled while another call generates on the same weights: this call leaves the wait; nothing runs."""
+    pipe = _FakePipeline()
+    gen = _local(monkeypatch, pipe)
+    asked = []
+    raised = []
+
+    def is_cancelled():
+        """Not cancelled at the check before the start; cancelled from then on, while the call waits."""
+        asked.append(True)
+        return len(asked) > 1
+
+    def call():
+        """The waiting call, on a thread of its own so a wait that never ends fails the test."""
+        try:
+            gen.generate('a fox', is_cancelled=is_cancelled)
+        except BaseException as e:
+            raised.append(e)
+
+    gen.lock.acquire()  # another call is generating
+    try:
+        waiter = threading.Thread(target=call, daemon=True)
+        waiter.start()
+        waiter.join(10)
+        assert not waiter.is_alive(), 'the cancelled call is still waiting for the model'
+    finally:
+        gen.lock.release()
+    assert len(raised) == 1 and isinstance(raised[0], ImageGenerationCancelled)
+    assert pipe.calls == []
+    gen.disconnect()
+
+
 # ---------------------------------------------------------------------------
 # The model's files: which are fetched, the download and its progress (a fake hub: no network)
 # ---------------------------------------------------------------------------
@@ -801,6 +833,35 @@ def test_a_cancel_after_the_download_loads_nothing(monkeypatch, tmp_path):
 
     with pytest.raises(ImageGenerationCancelled):
         ImageGenerator(is_cancelled=lambda: True)
+
+
+def test_a_cancel_during_the_local_load_releases_this_facades_hold_and_keeps_the_others(monkeypatch):
+    """Cancelled while the weights load: no generator comes back, its hold is let go, another facade's stays."""
+    pipe = _FakePipeline()
+    other = _local(monkeypatch, pipe)
+    flag = {'cancelled': False}
+    handles = []
+    real_acquire = imgmod.acquire
+
+    def acquire(*args, **kwargs):
+        """The real acquire; the handle is kept to see whether it was released."""
+        handles.append(real_acquire(*args, **kwargs))
+        return handles[-1]
+
+    monkeypatch.setattr(imgmod, 'acquire', acquire)
+
+    def on_load(progress):
+        """The cancel comes as the load onto the device begins, after the check before it."""
+        if progress.phase == LOAD_LOADING:
+            flag['cancelled'] = True
+
+    with pytest.raises(ImageGenerationCancelled):
+        ImageGenerator(on_load=on_load, is_cancelled=lambda: flag['cancelled'])
+
+    [handle] = handles
+    assert handle.model is None, "the cancelled facade's hold on the weights is released"
+    assert other.generate('a fox', width=512, height=512, steps=1)
+    other.disconnect()
 
 
 def test_under_a_model_server_the_load_is_reported_once_as_remote(monkeypatch):

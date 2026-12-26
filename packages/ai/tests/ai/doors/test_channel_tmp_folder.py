@@ -41,15 +41,33 @@ from pathlib import Path
 
 import pytest
 
+import ai.account
 from ai.account.models import AccountInfo, RequestContext
 from ai.account.store import Store
 from ai.account.store_providers.filesystem import FilesystemStore
+from ai.common.chat import ChatBase
+from ai.common.llm_base import LLMBase
+from ai.common.schema import ImageItem, MediaValue, Question, TextItem
 from ai.doors import channel as node_doors
+from ai.modules.task.task_control import DeploymentRef
 from rocketlib.doors import NodeFiles, setNodeChannel
 
 # ALICE: org-1, in Development and Ops; TEAM_PUB: org-1's Development publication, which she calls;
-# TEAM_RUN and ORG_RUN: a team deployment's and an org deployment's runs with no caller
-from .test_channel_state_files import ALICE, ESCAPES, ORG_RUN, TEAM_PUB, TEAM_RUN, _ask, _Engine, _write
+# TEAM_RUN and ORG_RUN: a team deployment's and an org deployment's runs with no caller; ALICE_RUN: her own
+# deployment's run with no caller; _SaasRule: the SaaS account's door decision, which never reads the folder
+from .test_channel_state_files import (
+    ALICE,
+    ALICE_RUN,
+    ESCAPES,
+    ORG_RUN,
+    TEAM_PUB,
+    TEAM_RUN,
+    _ask,
+    _control,
+    _Engine,
+    _SaasRule,
+    _write,
+)
 
 #: The folder argument of every request below.
 TMP = {'folder': '.tmp'}
@@ -298,4 +316,297 @@ async def test_a_nodes_tmp_door_writes_in_chunks_reads_and_links_through_the_rea
     assert url.startswith('https://rr.example/task/fetch?token=')
     assert _on_disk(files) == ['users/alice/files/.tmp/2026-12/clip.bin']
     assert await _client().read('.tmp/2026-12/clip.bin') == b'0123456789abcdef'
+    await node_doors.release_engine(engine)
+
+
+# ==== A team's or the org's .tmp: only as the caller's file API reaches it =======
+
+
+def _caller(user, team_perms=(), org_perms=()):
+    """A caller of org-1 in Development (their one team, so their default), with these permissions there and in the org."""
+    return AccountInfo(
+        userId=user,
+        organization={
+            'id': 'org-1',
+            'name': 'org-1',
+            'permissions': list(org_perms),
+            'teams': [{'id': 'team-dev', 'name': 'Development', 'permissions': list(team_perms)}],
+        },
+    )
+
+
+#: Carol: a member of Development and of org-1, with neither task.store in the team nor org.admin in the org.
+MEMBER = _caller('carol', team_perms=('task.data',))
+
+#: Erin: an org admin of org-1.
+ORG_ADMIN = _caller('erin', org_perms=('org.admin',))
+
+#: Alice: a member of Development who holds task.store there.
+STORER = _caller('alice', team_perms=('task.data', 'task.store'))
+
+#: Org-1's org publication, as a caller reaches it.
+ORG_PUB = _control(
+    rung='org', owner_kind='org', teamId='', deployment=DeploymentRef('org-1', '=org/org-1', 'acme.monitor')
+)
+
+#: The words that reach the org's .tmp, and the words that reach Development's.
+ORG_WORDS = ['@org']
+TEAM_WORDS = ['@Development', '@team', '=team/team-dev']
+
+#: The sentence a caller the file API refuses is refused with, by the scope's kind.
+ORG_REFUSED = "the org's .tmp is reached only as this caller's file API reaches it (with org.admin in the org)"
+TEAM_REFUSED = "the team's .tmp is reached only as this caller's file API reaches it (with task.store in the team)"
+
+
+@pytest.fixture
+def saas_rule(monkeypatch):
+    """The server's account is the SaaS door decision: Carol and Alice live members of Development, Erin an org admin."""
+    rule = _SaasRule({'carol': {'team-dev'}, 'alice': {'team-dev'}}, admins=['erin'])
+    monkeypatch.setattr(ai.account, 'account', rule)
+    return rule
+
+
+@pytest.fixture
+def uploads(files):
+    """What the file API's own callers stored: the org admin under @org/.tmp, a task.store member under @Development/.tmp."""
+
+    async def store():
+        await _client(user='erin', org_perms=('org.admin',)).write('@org/.tmp/in.png', b'org upload')
+        await _client(user='erin', org_perms=('org.admin',)).write('@org/.tmp/in.json', b'1')
+        await _client().write('@Development/.tmp/in.png', b'team upload')
+        await _client().write('@Development/.tmp/in.json', b'2')
+
+    return store
+
+
+def _reaching(word):
+    """Every operation of the door that reaches a file or a listing under `word`'s .tmp, as the node names it."""
+    return (
+        ('fs_list_dir', {'path': word}),
+        ('fs_stat', {'path': f'{word}/in.png'}),
+        ('fs_open', {'path': f'{word}/in.png', 'mode': 'r'}),
+        ('fs_get_json', {'path': f'{word}/in.json'}),
+        ('fs_geturl', {'path': f'{word}/in.png', 'expires_in': 60}),
+        ('fs_open', {'path': f'{word}/new.png', 'mode': 'w'}),
+        ('fs_put_json', {'path': f'{word}/new.json', 'value': 1}),
+        ('fs_create_json', {'path': f'{word}/new.json', 'value': 1}),
+        ('fs_mkdir', {'path': f'{word}/sub'}),
+        ('fs_rename', {'old_path': f'{word}/in.png', 'new_path': f'{word}/moved.png'}),
+        ('fs_delete', {'path': f'{word}/in.png'}),
+    )
+
+
+@pytest.mark.parametrize(
+    ('word', 'refused'), [(w, ORG_REFUSED) for w in ORG_WORDS] + [(w, TEAM_REFUSED) for w in TEAM_WORDS]
+)
+@pytest.mark.parametrize('pub', [TEAM_PUB, ORG_PUB], ids=['team-publication', 'org-publication'])
+async def test_a_caller_the_file_api_refuses_reaches_nothing_of_that_tmp_through_a_node(
+    files, saas_rule, uploads, word, refused, pub
+):
+    # Failing first: the door let Carol list, read, link, write and delete what the file API refuses her
+    await uploads()
+    before = _on_disk(files)
+    engine = _Engine({'c1': (pub, MEMBER)})
+    for command, arguments in _reaching(word):
+        with pytest.raises(RuntimeError) as denied:
+            await _ask(engine, command, correlationId='c1', **arguments, **TMP)
+        assert str(denied.value) == f'{command}: {word}: {refused}'
+    # The same through a door bound to the word (self.files.tmp.at(word))
+    with pytest.raises(RuntimeError) as denied:
+        await _ask(engine, 'fs_stat', correlationId='c1', scope=word, path='in.png', **TMP)
+    assert str(denied.value) == f'fs_stat: {word}: {refused}'
+    assert _on_disk(files) == before
+    await node_doors.release_engine(engine)
+
+
+async def test_the_file_api_refuses_the_same_caller_the_same_folders(files, uploads):
+    # The rule the door now applies, as the file API itself answers it for Carol
+    await uploads()
+    carol = _client(user='carol', team_perms=('task.data',))
+    for path in ('@org/.tmp/in.png', '@Development/.tmp/in.png', '=team/team-dev/.tmp/in.png'):
+        with pytest.raises(PermissionError):
+            await carol.read(path)
+
+
+@pytest.mark.parametrize(
+    ('caller', 'word', 'held'),
+    [(ORG_ADMIN, '@org', b'org upload')] + [(STORER, word, b'team upload') for word in TEAM_WORDS],
+    ids=['org-admin', 'task-store-by-name', 'task-store-default-team', 'task-store-by-id'],
+)
+async def test_a_caller_the_file_api_lets_reaches_that_tmp_through_a_node(
+    files, saas_rule, uploads, monkeypatch, caller, word, held
+):
+    import jwt
+
+    monkeypatch.setenv('RR_BASE_URL', 'https://rr.example')
+    monkeypatch.setenv('RR_SIGNING_KEY', 'test-signing-key-of-thirty-two-bytes')
+    await uploads()
+    engine = _Engine({'c1': (TEAM_PUB, caller)})
+    listed = (await _ask(engine, 'fs_list_dir', correlationId='c1', path=word, **TMP))[0]
+    assert sorted(entry['name'] for entry in listed['entries']) == ['in.json', 'in.png']
+    assert await _read(engine, 'c1', f'{word}/in.png', **TMP) == held
+    url = (await _ask(engine, 'fs_geturl', correlationId='c1', path=f'{word}/in.png', expires_in=60, **TMP))[0]['url']
+    claim = jwt.decode(url.split('token=', 1)[1], 'test-signing-key-of-thirty-two-bytes', algorithms=['HS256'])
+    space = 'orgs/org-1' if word == '@org' else 'teams/team-dev'
+    assert claim['path'].replace('\\', '/') == f'{space}/files/.tmp/in.png'
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize('pub', [TEAM_PUB, ORG_PUB], ids=['team-publication', 'org-publication'])
+async def test_a_published_pipelines_media_goes_back_to_its_caller_whatever_the_callers_permissions(
+    files, saas_rule, monkeypatch, pub
+):
+    # The media router (node.files.tmp) and the Return node (self.files.tmp) store through the unscoped .tmp door:
+    # for a call of a team's or the org's publication that is the caller's own .tmp, which asks for no permission
+    monkeypatch.setenv('RR_BASE_URL', 'https://rr.example')
+    monkeypatch.setenv('RR_SIGNING_KEY', 'test-signing-key-of-thirty-two-bytes')
+    engine = _Engine({'c1': (pub, MEMBER)})
+    loop = asyncio.get_running_loop()
+
+    def send(command, arguments, payload):
+        return asyncio.run_coroutine_threadsafe(_ask(engine, command, payload, **arguments), loop).result()
+
+    def node_work():
+        door = NodeFiles('c1').tmp
+        handle = door.open_write('2026-12/answer.png')
+        door.write_chunk(handle, b'generated')
+        door.close_write(handle)
+        return door.stat('2026-12/answer.png')['size'], door.get_url('2026-12/answer.png', expires_in=3600)
+
+    setNodeChannel(send)
+    try:
+        size, url = await asyncio.to_thread(node_work)
+    finally:
+        setNodeChannel(None)
+    assert size == len(b'generated') and url.startswith('https://rr.example/task/fetch?token=')
+    assert _on_disk(files) == ['users/carol/files/.tmp/2026-12/answer.png']
+    assert await _client(user='carol', team_perms=('task.data',)).read('.tmp/2026-12/answer.png') == b'generated'
+    # @me is the same folder
+    assert (await _ask(engine, 'fs_stat', correlationId='c1', path='@me/2026-12/answer.png', **TMP))[0]['size'] == 9
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize(
+    ('run', 'reached'),
+    [
+        (TEAM_RUN, ['orgs/org-1/files/.tmp/out.png', 'teams/team-dev/files/.tmp/out.png']),
+        (ORG_RUN, ['orgs/org-1/files/.tmp/out.png']),
+        (ALICE_RUN, ['orgs/org-1/files/.tmp/out.png', 'users/alice/files/.tmp/out.png']),
+    ],
+    ids=['team-deployment', 'org-deployment', 'persons-deployment'],
+)
+async def test_a_run_with_no_caller_keeps_its_rungs_reach(files, saas_rule, run, reached):
+    # No caller, no file API session to judge by: the rung's own .tmp and @org, as the account decides them
+    engine = _Engine({'': (run, None)})
+    await _write(engine, '', 'out.png', b'own', **TMP)
+    await _write(engine, '', '@org/out.png', b'org', **TMP)
+    assert await _read(engine, '', '@org/out.png', **TMP) == b'org'
+    assert _on_disk(files) == reached
+    await node_doors.release_engine(engine)
+
+
+# ==== A model node's media input, from a question ================================
+
+
+class _Chat(ChatBase):
+    """A driver whose model takes images; it answers 'Seen.' and keeps every request it was asked to send."""
+
+    def __init__(self):
+        """A driver of the test model, nothing sent yet."""
+        super().__init__('test', {'model': 'test-model'}, {})
+        self.sent = []
+
+    def reply_items(self, question, system, messages, on_chunk, on_reasoning_chunk):
+        """Keep the request and answer it."""
+        self.sent.append(messages)
+        return [TextItem(value='Seen.')], 'end_turn'
+
+
+class _Inner:
+    """The instance a node writes its answers to."""
+
+    def __init__(self):
+        """Nothing written yet."""
+        self.written = []
+
+    def writeAnswers(self, answer):
+        """Keep the answer."""
+        self.written.append(answer)
+
+    def sendSSE(self, *args, **kwargs):
+        """No status is kept."""
+
+
+async def _ask_model(engine, path):
+    """Ask a model node in binding c1 about the image at `path`; its .tmp is the real door. Returns the answer and chat."""
+    chat = _Chat()
+    attributes = {
+        'IGlobal': type('G', (), {'_chat': chat})(),
+        'settings': {'model': 'test-model', 'mediaInput': ['image']},
+        'files': NodeFiles('c1'),
+    }
+    cls = type('Node', (LLMBase,), attributes)
+    node = cls.__new__(cls)
+    node.instance = _Inner()
+    question = Question()
+    question.addQuestion('What is it?')
+    question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path=path)))
+    loop = asyncio.get_running_loop()
+
+    def send(command, arguments, payload):
+        return asyncio.run_coroutine_threadsafe(_ask(engine, command, payload, **arguments), loop).result()
+
+    setNodeChannel(send)
+    try:
+        await asyncio.to_thread(node.writeQuestions, question)
+    finally:
+        setNodeChannel(None)
+    (answer,) = node.instance.written
+    return answer, chat
+
+
+@pytest.mark.parametrize(
+    ('path', 'refused'),
+    [
+        ('@org/.tmp/in.png', ORG_REFUSED),
+        ('@Development/.tmp/in.png', TEAM_REFUSED),
+        ('@team/.tmp/in.png', TEAM_REFUSED),
+        ('=team/team-dev/.tmp/in.png', TEAM_REFUSED),
+    ],
+)
+async def test_a_question_naming_a_tmp_the_file_api_refuses_its_caller_is_answered_with_the_refusal(
+    files, saas_rule, uploads, path, refused
+):
+    # Failing first: the model node read the org's or the team's upload into Carol's question
+    await uploads()
+    engine = _Engine({'c1': (TEAM_PUB, MEMBER)})
+    answer, chat = await _ask_model(engine, path)
+    assert chat.sent == [] and answer.error is not None
+    assert answer.error.code == 'invalid_request'
+    assert f"the image item '{path}' cannot be read" in answer.error.message and refused in answer.error.message
+    await node_doors.release_engine(engine)
+
+
+async def test_a_question_naming_the_orgs_tmp_inside_the_callers_own_is_not_read(files, saas_rule, uploads):
+    # .tmp/@org/<name> names @org on the door: refused, never read into the question
+    await uploads()
+    engine = _Engine({'c1': (TEAM_PUB, MEMBER)})
+    answer, chat = await _ask_model(engine, '.tmp/@org/in.png')
+    assert chat.sent == [] and answer.error is not None
+    assert answer.error.code == 'invalid_request' and 'cannot be read' in answer.error.message
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize(
+    ('caller', 'path'),
+    [(ORG_ADMIN, '@org/.tmp/in.png'), (STORER, '@Development/.tmp/in.png'), (MEMBER, '.tmp/mine.png')],
+    ids=['org-admin', 'task-store', 'own'],
+)
+async def test_a_question_naming_a_tmp_the_file_api_lets_its_caller_is_read(files, saas_rule, uploads, caller, path):
+    await uploads()
+    await _client(user='carol', team_perms=('task.data',)).write('.tmp/mine.png', b'mine')
+    engine = _Engine({'c1': (TEAM_PUB, caller)})
+    answer, chat = await _ask_model(engine, path)
+    assert answer.error is None and answer.getText() == 'Seen.'
+    assert len(chat.sent) == 1
     await node_doors.release_engine(engine)

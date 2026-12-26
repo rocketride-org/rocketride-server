@@ -35,7 +35,7 @@ from rocketlib import APERR, AVI_ACTION, Ec
 from rocketlib.config import NodeInfo, resolveConfig
 from rocketlib.testing.credentials import StandInServer
 
-from ai.common.media import MediaCancelled, MediaJob, MediaUrl
+from ai.common.media import MediaCancelled
 
 from ..media_fakes import fake_node, question
 
@@ -226,13 +226,6 @@ def _node(monkeypatch, *, lanes=('answers',), params=None, allows='*', cancelled
     return fake_node(IInstance, lanes=lanes, cancelled=cancelled, settings=settings, IGlobal=glb)
 
 
-def _job(node: IInstance) -> MediaJob:
-    """A job of the node's own, on the call's settings, as ``mediaAnswer`` makes one before ``generate``."""
-    job = MediaJob(node, 'image')
-    job.settings = node.settings
-    return job
-
-
 def _streams(node: IInstance) -> List[bytes]:
     """Each stream written down the image lane, its WRITEs joined, in order."""
     out: List[bytes] = []
@@ -344,37 +337,46 @@ def test_several_images_come_back_in_the_apis_order(monkeypatch, api):
     assert images.requests[0]['n'] == 3
 
 
-def test_a_url_reply_is_handed_to_the_base_as_a_provider_link(monkeypatch, api):
-    link = 'https://images.openai.example/generated/abc.png'
-
+def test_a_url_in_the_reply_is_never_fetched(monkeypatch, api):
+    # Every model the node offers answers in base64; a link belongs to the retired models and is no image of ours
     def answer(images: ImagesApi, request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={'created': 1766577600, 'data': [{'url': link}]}, request=request)
+        body = {
+            'created': 1766577600,
+            'output_format': 'png',
+            'usage': USAGE,
+            'data': [{'url': 'http://169.254.169.254/latest/meta-data/'}],
+        }
+        return httpx.Response(200, json=body, request=request)
 
-    api(answer)
+    images = api(answer)
     node = _node(monkeypatch)
 
-    parts = list(node.generate(question(), _job(node)))
+    node.writeQuestions(question())
 
-    # The base streams the link itself (its download is the base's, tested there): the node hands it on
-    assert len(parts) == 1
-    assert isinstance(parts[0].source, MediaUrl) and parts[0].source.url == link
-    assert parts[0].mime_type is None and parts[0].kind is None
+    [reply] = node.instance.answers
+    assert reply.error.code == 'provider_error' and 'returned no image' in reply.error.message
+    assert reply.items() == [] and node.files.tmp.files == {} and node.files.tmp.opened == []
+    assert images.paths == ['/v1/images/generations'], 'only the API was asked'
 
 
-def test_base64_and_url_images_of_one_reply_keep_their_order(monkeypatch, api):
-    link = 'https://images.openai.example/generated/two.png'
-
+def test_a_url_beside_base64_images_is_left_out(monkeypatch, api):
     def answer(images: ImagesApi, request: httpx.Request) -> httpx.Response:
-        body = {'created': 1766577600, 'output_format': 'png', 'data': [{'b64_json': _b64(PNG_1)}, {'url': link}]}
+        body = {
+            'created': 1766577600,
+            'output_format': 'png',
+            'data': [{'b64_json': _b64(PNG_1)}, {'url': 'https://elsewhere.example/two.png'}],
+        }
         return httpx.Response(200, json=body, request=request)
 
     api(answer)
     node = _node(monkeypatch, params={'n': 2})
 
-    parts = list(node.generate(question(), _job(node)))
+    node.writeQuestions(question())
 
-    assert parts[0].source == PNG_1 and parts[0].mime_type == 'image/png' and parts[0].name == 'image-1.png'
-    assert isinstance(parts[1].source, MediaUrl) and parts[1].source.url == link and parts[1].name == 'image-2.png'
+    [reply] = node.instance.answers
+    assert reply.error is None
+    [item] = reply.items()
+    assert _stored(node, item) == PNG_1 and item.value.path.endswith('.png')
 
 
 def test_a_reply_with_no_image_fails_the_answer(monkeypatch, api):

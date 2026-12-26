@@ -4,12 +4,12 @@
 # =============================================================================
 
 """
-Gemini's image models left the Gemini LLM node for the Gemini Images node (``image_generate_gemini``).
+Gemini's image models left the Gemini LLM node.
 
-The two catalogs share no model, every model the Gemini LLM node listed before is still offered by one
-of them, and a pipeline whose Gemini LLM node still names an image model is refused at validation by
-the node's schema check. Both services are read from the engine (``getServiceDefinition``), so both
-nodes must be synced into it.
+The node's catalog lists none of them, and a pipeline whose Gemini LLM node still names an image model
+is refused at validation by the node's schema check. The service is read from the engine
+(``getServiceDefinition``), so the node must be synced into it. ``MOVED`` and ``catalog_models`` are
+also read by the Gemini media node's tests, which check where the models went.
 
 Run with::
 
@@ -28,7 +28,6 @@ from rocketlib import ConfigError, IJson, getServiceDefinition
 from nodes.llm_gemini.IValidator import IValidator
 
 LLM_NODE = 'rocketride.llm_gemini'
-IMAGE_NODE = 'rocketride.image_generate_gemini'
 
 #: The image models the Gemini LLM node listed until they moved, current and deprecated
 MOVED = [
@@ -43,7 +42,7 @@ MOVED = [
 ]
 
 
-def _models(provider: str) -> List[str]:
+def catalog_models(provider: str) -> List[str]:
     """The model ids a service's ``model`` selector lists, from the engine's definition."""
     definition = IJson.toDict(getServiceDefinition(provider))
     selector = next(p for p in definition['properties'] if isinstance(p, dict) and p.get('name') == 'model')
@@ -65,10 +64,8 @@ def _validator(stored: Dict[str, Any]) -> IValidator:
     return validator
 
 
-def test_the_image_models_are_the_image_nodes_and_no_longer_the_llm_nodes():
-    images, texts = _models(IMAGE_NODE), _models(LLM_NODE)
-    assert set(MOVED) <= set(images)
-    assert set(images) & set(texts) == set()
+def test_the_image_models_are_no_longer_the_llm_nodes():
+    assert set(MOVED) & set(catalog_models(LLM_NODE)) == set()
 
 
 @pytest.mark.parametrize('model', MOVED)

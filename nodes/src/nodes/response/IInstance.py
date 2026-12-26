@@ -25,14 +25,15 @@ from typing import Any, Dict, List, Optional
 import math
 import os
 import base64
+import hashlib
 
 from rocketlib import IInstanceBase, IJson, warning
 from rocketlib.doors import DoorError
 from rocketride.mixins.chat import tmp_file_name
 from ai.common.schema import Doc, Question, Answer
 from ai.common.avi.descriptor import description_from_payload, nested_source
-from ai.common.media import INLINE_MAX_BYTES, TMP_PREFIX
-from ai.common.media.router import link_expiry
+from ai.common.media import INLINE_MAX_BYTES, TMP_PREFIX, UNSTORED_MAX_BYTES
+from ai.common.media.router import link_expiry, stored_copy
 from rocketlib import AVI_ACTION, Entry
 
 from .IValidator import TOKENS_RESULT_KEY, configured_keys, reserved_key_error
@@ -169,10 +170,14 @@ class IInstance(IInstanceBase):
         self._media_descriptors = {}
         # Per-lane open writes to .tmp of the streams returned by reference: {handle, name}
         self._media_writes = {}
-        # Per-lane streams whose producer already stored them (see _stored_name): {name, size, received}
+        # Per-lane streams whose producer already stored them (see _stored_name, stored_copy):
+        # {name, size, received, copy, digest}
         self._media_stored = {}
         # Lanes whose by-value stream stays by value past the limit: the caller's .tmp refused the switch
         self._media_inline = set()
+        # What the object holds unstored over all such streams (at most UNSTORED_MAX_BYTES), and their result entries
+        self._unstored_total = 0
+        self._unstored_entries = []
         # This call's result keys (see beginInstance)
         self._lane_name = None
         self._lanes = {}
@@ -251,6 +256,8 @@ class IInstance(IInstanceBase):
         self._discard_media_writes()
         self._media_stored = {}
         self._media_inline = set()
+        self._unstored_total = 0
+        self._unstored_entries = []
         # The new object's own fields are not in the result yet
         self._described = False
 
@@ -456,8 +463,9 @@ class IInstance(IInstanceBase):
         metadata}`` (:meth:`_emit_media_reference`). A by-value stream that reaches
         ``INLINE_MAX_BYTES`` is switched to by reference at that chunk, so no more than
         the limit is ever held; when the caller's ``.tmp`` refuses the switch, it
-        stays by value, as it always was. By reference, a stream whose BEGIN says
-        its producer already stored it (:func:`_stored_name`) is neither written
+        stays by value up to ``UNSTORED_MAX_BYTES``, past which the object fails. By reference, a stream whose BEGIN says
+        its producer already stored it (:func:`_stored_name`), in a file the media
+        base of this run stored (``stored_copy``, by the run's binding), is neither written
         again nor held, only counted: that file is returned, or the object fails
         when it is not this stream (:meth:`_emit_stored_reference`).
 
@@ -481,16 +489,25 @@ class IInstance(IInstanceBase):
             # BEGIN carries the stream descriptor, not media bytes.
             self._media_buffers[lane] = bytearray()
             self._media_descriptors[lane] = description_from_payload(data)
-            # By reference, a stream its producer stored from the start is returned from that file
+            # By reference, a stream the media base of this run stored from the start is returned from that
+            # file; a path any other producer names is not trusted, and the stream gets a file of its own
             name = _stored_name(self._media_descriptors[lane]) if self._by_reference else None
-            if name is not None:
+            copy = stored_copy(self.caller.correlationId, name) if name is not None else None
+            if copy is not None:
                 size = self._media_descriptors[lane]['size']
-                self._media_stored[lane] = {'name': name, 'size': size, 'received': 0}
+                self._media_stored[lane] = {
+                    'name': name,
+                    'size': size,
+                    'received': 0,
+                    'copy': copy,
+                    'digest': hashlib.sha256(),
+                }
 
         elif action == AVI_ACTION.WRITE:
             if lane in self._media_stored:
-                # Counted for the check at END; nothing of it is held or written
+                # Counted and hashed for the check at END; nothing of it is held or written
                 self._media_stored[lane]['received'] += len(data)
+                self._media_stored[lane]['digest'].update(data)
             else:
                 self._take_media_chunk(lane, mimeType, data)
 
@@ -516,81 +533,125 @@ class IInstance(IInstanceBase):
         stream whose buffer and this chunk reach ``INLINE_MAX_BYTES`` opens its file here: the buffer is written
         first, then the chunk, and the buffer is released. When the caller's ``.tmp`` refuses that switch (a
         caller the files door cannot store for, such as one with no user identity), the stream stays by value
-        past the limit, base64 like any by-value stream, and a warning says so.
+        past the limit, base64 like any by-value stream, and a warning says so, up to ``UNSTORED_MAX_BYTES``:
+        a chunk past that releases what is held and fails the object.
 
         Args:
             lane (str): The media lane.
             mimeType (str): The media MIME type (names the file's extension).
             data (bytes): The chunk.
+
+        Raises:
+            RuntimeError: The stream stayed by value for want of a ``.tmp`` and passed ``UNSTORED_MAX_BYTES``.
         """
         # Step 1: a stream already going to its file keeps going there
-        if lane not in self._media_writes:
-            buffer = self._media_buffers[lane]
+        if lane in self._media_writes:
+            if data:
+                self._write_media_chunk(lane, data)
+            return
 
-            # Step 2: by value and still under the limit, or refused the switch: held
-            if not self._by_reference and (lane in self._media_inline or len(buffer) + len(data) < INLINE_MAX_BYTES):
-                buffer += data
-                return
+        # Step 2: refused the switch: held, up to the ceiling
+        if lane in self._media_inline:
+            self._hold_unstored(lane, data)
+            return
 
-            # Step 3: by reference (nothing was held), or past the limit: nothing in this chunk is held
-            if not data:
-                return
-            if self._by_reference:
-                self._open_media_write(lane, mimeType)
-            elif not self._switch_to_reference(lane, mimeType):
-                buffer += data
-                return
+        # Step 3: by value and still under the limit: held
+        buffer = self._media_buffers[lane]
+        if not self._by_reference and len(buffer) + len(data) < INLINE_MAX_BYTES:
+            buffer += data
+            return
 
-        if data:
+        # Step 4: by reference (nothing was held), or past the limit: nothing in this chunk is held
+        if not data:
+            return
+        if self._by_reference:
+            self._open_media_write(lane, mimeType)
             self._write_media_chunk(lane, data)
+        elif not self._switch_to_reference(lane, mimeType, data):
+            self._hold_unstored(lane, data)
 
-    def _switch_to_reference(self, lane: str, mimeType: str) -> bool:
-        """Move a by-value stream that reached the limit to its .tmp file: open it and write what is held.
+    def _hold_unstored(self, lane: str, data: bytes) -> None:
+        """Hold a chunk of a by-value stream the caller's ``.tmp`` refused to store, up to ``UNSTORED_MAX_BYTES``.
 
-        A refusal by the files door (``DoorError``) at either step leaves the stream by value for the rest
-        of it, with the held bytes untouched: a stream returned by value never fails for want of a
-        ``.tmp``. Any other failure (a cancel) is raised as it is.
+        The bound is the object's: what it holds unstored over all its streams (those already in its result
+        included), so several streams under it cannot add up past it.
+
+        Args:
+            lane (str): The media lane, in ``_media_inline``.
+            data (bytes): The chunk.
+
+        Raises:
+            RuntimeError: The object would pass ``UNSTORED_MAX_BYTES``: what it held unstored is released first,
+                the entries of its earlier such streams taken out of the result.
+        """
+        buffer = self._media_buffers[lane]
+        if self._unstored_total + len(data) > UNSTORED_MAX_BYTES:
+            self._media_buffers[lane] = bytearray()
+            for key, entry in self._unstored_entries:
+                self.instance.currentObject.response[key].remove(entry)
+            self._unstored_entries = []
+            self._unstored_total = 0
+            raise RuntimeError(
+                f'response: the {lane} stream passed {UNSTORED_MAX_BYTES} bytes and the caller has no .tmp to '
+                'store it in'
+            )
+        self._unstored_total += len(data)
+        buffer += data
+
+    def _switch_to_reference(self, lane: str, mimeType: str, data: bytes) -> bool:
+        """Move a by-value stream that reached the limit to its .tmp file, with the chunk that reached it.
+
+        The file is opened and its first bytes written inside the fallback: the held bytes, or this chunk when
+        nothing is held (a first chunk that alone reaches the limit). A refusal by the files door
+        (``DoorError``) at either step leaves the stream by value for the rest of it, with the held bytes
+        untouched: a stream returned by value never fails for want of a ``.tmp``. Once a first write landed, the
+        caller can store, so a later failure (the chunk after the held bytes, a cancel) is raised as it is.
 
         Args:
             lane (str): The media lane.
             mimeType (str): The stream's MIME type.
+            data (bytes): The chunk that reached the limit.
 
         Returns:
-            True when the stream now goes to its file (the held bytes written and released), False when it
-            stays by value.
+            True when the stream now goes to its file (the held bytes and this chunk written, the buffer
+            released), False when it stays by value (this chunk not written and not held).
         """
         buffer = self._media_buffers[lane]
         try:
             self._open_media_write(lane, mimeType)
-            if buffer:
-                self._write_media_chunk(lane, buffer)
+            self._write_media_chunk(lane, buffer if buffer else data)
         except DoorError as e:
             # Nothing is open: a refused open opened nothing, and a refused write was discarded by
             # _write_media_chunk
             self._media_inline.add(lane)
+            # What it held before the limit is held unstored from now on, and counts toward the object's bound
+            self._unstored_total += len(buffer)
             warning(
                 f'response: the {lane} stream reached {INLINE_MAX_BYTES} bytes and the caller has no .tmp to store it '
                 f'in ({e}); it is returned by value (base64) instead'
             )
             return False
         self._media_buffers[lane] = bytearray()
+        if buffer:
+            self._write_media_chunk(lane, data)
         return True
 
     def _emit_stored_reference(self, lane: str, mimeType: str) -> None:
         """Return the file a stream's producer stored, after checking it is this stream.
 
-        The file is this stream when every byte its description declared arrived and the file holds exactly
-        that many (``stat``: present, a file, that size). Nothing of the stream was held or written, so when
-        the check fails there is nothing else to return: the object fails, rather than return a file that is
-        not the stream.
+        The file is this stream when every byte its description declared arrived, the file holds exactly
+        that many (``stat``: present, a file, that size), and the stream's bytes are the ones the media base
+        stored in it (their SHA-256 is the one it recorded, ``stored_copy``). Nothing of the stream was held
+        or written, so when the check fails there is nothing else to return: the object fails, rather than
+        return a file that is not the stream.
 
         Args:
             lane (str): The media lane, whose stream was counted.
             mimeType (str): The media MIME type.
 
         Raises:
-            RuntimeError: The stored file is not this stream: the lengths differ, it is not there, or this run
-                cannot open it.
+            RuntimeError: The stored file is not this stream: the lengths differ, it is not there, this run
+                cannot open it, or its bytes are not the stream's.
         """
         # Step 1: the stream and the file agree on their length
         stored = self._media_stored.pop(lane)
@@ -608,6 +669,8 @@ class IInstance(IInstanceBase):
                     problem = 'it is not there'
                 elif info.get('size') != received:
                     problem = f'it holds {info.get("size")} bytes and the stream {received}'
+                elif stored['copy'].digest != stored['digest'].hexdigest():
+                    problem = 'its bytes are not the ones the media base stored'
         if problem is not None:
             raise RuntimeError(
                 f'response: the {lane} stream names the stored file {path}, which is not this stream: {problem}'
@@ -692,8 +755,8 @@ class IInstance(IInstanceBase):
         ``metadata`` exactly as :meth:`_emit_media` adds it. ``path`` is the caller's own path for the file
         (``.tmp/<id><ext>``), which lasts; ``url`` is a GET link valid for the configured time, and
         ``urlExpires`` when it stops working (UTC). A link the store cannot give (a local store with no base
-        URL) leaves both out, with a warning: the path alone still names the file, and anyone holding it
-        mints a link with ``fsGetUrl``.
+        URL) leaves both out, with a warning: the path alone still names the file and reads it, though that
+        store mints no link from it either.
 
         Args:
             lane (str): The media lane.
@@ -748,6 +811,9 @@ class IInstance(IInstanceBase):
         if detail:
             entry['metadata'] = detail
         self.instance.currentObject.response[key].append(entry)
+        if lane in self._media_inline:
+            # Its bytes stay held in the result: taken out again if the object passes its unstored bound
+            self._unstored_entries.append((key, entry))
 
     def writeAudio(self, aviAction: int, mimeType: str, data: bytes):
         self._write_media('audio', aviAction, mimeType, data)

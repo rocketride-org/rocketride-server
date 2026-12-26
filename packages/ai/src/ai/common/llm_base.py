@@ -14,19 +14,20 @@ rebuilding its IGlobal.
 """
 
 import inspect
-from typing import Callable, List, Optional
+from typing import Any, Callable, List, Optional, Tuple
 
 from rocketlib import IInstanceBase, IJson, debug, getServiceDefinition, invoke_function, warning
 from rocketlib.doors import DoorError
-from ai.common.chat import ChatCall, SettingMissing
+from ai.common.chat import ChatBase, ChatCall, SettingMissing
 from ai.common.egress_chat import sanitize_provider_message
-from ai.common.schema import Question, Answer, AnswerError, MediaValue
+from ai.common.schema import Question, Answer, AnswerError, MediaItem, MediaValue
 from ai.common.scopes import setting_words
 from ai.common.llm_native_stream import STOP_SEQUENCES_VAR
 from ai.common.llm_adapter import turn_usage
 from ai.common.llm_tools import (
     MEDIA_READER_VAR,
     InvalidRequest,
+    MediaRequestTooLarge,
     MediaTooLarge,
     MediaUnreadable,
     ToolsUnsupported,
@@ -35,6 +36,13 @@ from ai.common.llm_tools import (
     tmp_location,
 )
 from ai.common.util import ExplainedError
+
+
+#: The field of an ``IInvokeLLM.Ask`` (its extra fields are allowed) by which a caller asks ``ask`` to answer a
+#: failure our own code explains (``ExplainedError``) as the Answer's ``error``, its code and sentence, instead of
+#: raising it: what an invoke raises reaches the caller across the engine as a plain ``Exception`` with the message
+#: alone. Any other failure is raised as before. The agents' ``call_llm`` and ``call_llm_json`` set it.
+EXPLAINED_AS_ANSWER = 'explained_as_answer'
 
 
 def _missing_text(e: SettingMissing, node: str) -> str:
@@ -121,7 +129,7 @@ class LLMBase(IInstanceBase):
         # happen before any file is read or any provider called, and cost no tokens: media
         # the call's model does not take, and a question only native tool calling can send
         # (a turn, tools, a tool call or result in the history) to a driver without it.
-        check_media_input(question, call.media_input, call.model)
+        media = check_media_input(question, call.media_input, call.model)
         if needs_native_tools(question) and not getattr(chat, 'supports_tools', False):
             raise ToolsUnsupported(call.model or type(chat).__name__)
         # Publish the stop sequences on the per-call contextvar so ChatBase's model sinks
@@ -134,6 +142,7 @@ class LLMBase(IInstanceBase):
         try:
             # Every request the chat sends for this question reads this call's values
             with chat.calling(call):
+                self._check_media_sizes(media, chat)
                 # Legacy drivers override chat(self, question) without streaming callbacks.
                 try:
                     accepts_stream = 'on_chunk' in inspect.signature(chat.chat).parameters
@@ -150,6 +159,69 @@ class LLMBase(IInstanceBase):
         finally:
             MEDIA_READER_VAR.reset(reader_token)
             STOP_SEQUENCES_VAR.reset(token)
+
+    def _check_media_sizes(self, media: List[MediaItem], chat: ChatBase) -> None:
+        """
+        Refuse, from the files' sizes before any file is read, media over its item's limit or over the request's total.
+
+        Every item counts, so one file named again and again counts each time it is named,
+        and a user-side history entry's media counts as the question's own does (`media` is
+        what ``check_media_input`` gives). The reader checks the same limits again as it
+        reads (``MediaInput.block``), for a file that grows in between.
+
+        Args:
+            media: The media items the question sends its model, in order.
+            chat: The call's chat, whose driver names the limits.
+
+        Raises:
+            MediaUnreadable: A file that cannot be found or reached.
+            MediaTooLarge: A file over its kind's limit (``ChatBase.media_input_limit``).
+            MediaRequestTooLarge: Files over the request's total (``ChatBase.media_request_limit``).
+        """
+        # A question with no media asks its driver for no limit and reads nothing
+        if not media:
+            return
+        total = chat.media_request_limit()
+        sent = 0
+        for item in media:
+            size = self._media_file(item.value)[2]
+            limit = chat.media_input_limit(item.type)
+            if size > limit:
+                raise MediaTooLarge(item.type, item.value.path or '', size, limit)
+            sent += size
+            if sent > total:
+                raise MediaRequestTooLarge(sent, total)
+
+    def _media_file(self, value: MediaValue) -> Tuple[Any, str, int]:
+        """
+        Find the file of one media item in the caller's ``.tmp``: its door, its path there and its size.
+
+        Args:
+            value: The item's value; its ``path`` names the file.
+
+        Returns:
+            ``(door, rest, size)``: the files door of the path's scope, the path inside it, and the size in bytes.
+
+        Raises:
+            MediaUnreadable: Not a ``.tmp`` path, no such file (a file in ``.tmp`` is kept for a
+                limited time), or the files door refused it.
+        """
+        kind = value.mimeType.split('/', 1)[0]
+        path = value.path or ''
+        location = tmp_location(path)
+        if location is None:
+            raise MediaUnreadable(kind, path, "it is not a path in the caller's .tmp")
+        scope, rest = location
+        try:
+            door = self.files.tmp.at(scope) if scope else self.files.tmp
+            info = door.stat(rest)
+        except DoorError as e:
+            raise MediaUnreadable(kind, path, str(e)) from e
+        if not info.get('exists'):
+            raise MediaUnreadable(
+                kind, path, 'there is no such file (a file in .tmp is kept for a limited time): attach it again'
+            )
+        return door, rest, int(info.get('size') or 0)
 
     def _read_media(self, value: MediaValue, max_size: int) -> bytes:
         """
@@ -175,20 +247,7 @@ class LLMBase(IInstanceBase):
         """
         kind = value.mimeType.split('/', 1)[0]
         path = value.path or ''
-        location = tmp_location(path)
-        if location is None:
-            raise MediaUnreadable(kind, path, "it is not a path in the caller's .tmp")
-        scope, rest = location
-        try:
-            door = self.files.tmp.at(scope) if scope else self.files.tmp
-            info = door.stat(rest)
-        except DoorError as e:
-            raise MediaUnreadable(kind, path, str(e)) from e
-        if not info.get('exists'):
-            raise MediaUnreadable(
-                kind, path, 'there is no such file (a file in .tmp is kept for a limited time): attach it again'
-            )
-        size = int(info.get('size') or 0)
+        door, rest, size = self._media_file(value)
         if size > max_size:
             raise MediaTooLarge(kind, path, size, max_size)
         try:
@@ -298,7 +357,16 @@ class LLMBase(IInstanceBase):
         # drives this invoke, the agent's outer scope still sees the same calls for the
         # turn total; the outermost scope bounds and clears the collector.
         with turn_usage() as read_usage:
-            answer = self._question(param.question, stop=getattr(param, 'stop', None))
+            try:
+                answer = self._question(param.question, stop=getattr(param, 'stop', None))
+            except ExplainedError as e:
+                # An invoke raises back across the engine as a plain Exception with the message
+                # alone, losing the type and the code. A caller that asks for it (the agents'
+                # call_llm, EXPLAINED_AS_ANSWER) gets our sentence as data instead: the Answer's error
+                if not getattr(param, EXPLAINED_AS_ANSWER, False):
+                    raise
+                debug(f'ask: the call failed, answered with its error: {e}')
+                answer = Answer(error=AnswerError(code=e.code, message=str(e)))
             usage = read_usage()
             if usage:
                 answer.tokens = usage  # shown in the Trace "Tokens" grid on this invoke's row

@@ -30,8 +30,10 @@
  * malformed items both SDKs refuse.
  */
 
-import { readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
+import { Readable } from 'stream';
 import { describe, it, expect } from '@jest/globals';
 import { Answer, Question, answerItems, isKnownItem, isMediaItem, joinTextItems, parseItem, type Item } from '../src/client/schema/Question';
 
@@ -53,6 +55,7 @@ interface AnswerItemsFixture {
 	question: { items: Item[]; history: unknown[] } & Record<string, unknown>;
 	structured: Array<{ item: Item; structured: boolean }>;
 	joinedText: Array<{ name: string; items: Item[]; joined: Item[] }>;
+	stringFile: { rule: string; cases: Array<{ name: string; item: { type: string; value: Record<string, unknown> } }> };
 }
 
 const FIXTURES = join(__dirname, '../../client-python/tests/fixtures');
@@ -181,6 +184,36 @@ describe('building an Answer', () => {
 		kept.setAnswer('cut');
 		expect(kept.stopReason).toBe('max_tokens');
 	});
+
+	it('on a turn answer, setting or adding items makes the items its content', () => {
+		const turn = { message: { role: 'assistant', content: 'old' }, stopReason: 'end_turn' };
+
+		const replaced = Answer.fromEntry(turn);
+		replaced.setItems([{ type: 'text', value: 'new' }]);
+		expect(replaced.message).toBeUndefined();
+		expect(replaced.items()).toEqual([{ type: 'text', value: 'new' }]);
+		expect(replaced.getText()).toBe('new');
+
+		const answered = Answer.fromEntry(turn);
+		answered.setAnswer('new');
+		expect(answered.message).toBeUndefined();
+		expect(answered.getText()).toBe('new');
+
+		// The message's content first, as items, then the new one
+		const added = Answer.fromEntry(turn);
+		added.addItem({ type: 'text', value: 'more' });
+		expect(added.message).toBeUndefined();
+		expect(added.items()).toEqual([
+			{ type: 'text', value: 'old' },
+			{ type: 'text', value: 'more' },
+		]);
+
+		// A malformed item changes nothing
+		const kept = Answer.fromEntry(turn);
+		expect(() => kept.addItem({ type: 'image', value: { mimeType: 'image/png' } })).toThrow();
+		expect(kept.message).toBeDefined();
+		expect(kept.getText()).toBe('old');
+	});
 });
 
 describe('Question items and history items', () => {
@@ -289,6 +322,37 @@ describe('a local file, not uploaded yet', () => {
 			{ type: 'image', value: { mimeType: 'image/png' } },
 			{ type: 'image', value: { mimeType: 'image/png' } },
 		]);
+	});
+
+	/**
+	 * The fixture case's item as an object read from JSON (as an app that forwards someone else's
+	 * item has it), its value's `file` a local path as a string.
+	 */
+	function withStringFile(item: { type: string; value: Record<string, unknown> }, path: string): Item {
+		return JSON.parse(JSON.stringify({ ...item, value: { ...item.value, file: path } }));
+	}
+
+	it.each(FIXTURE.stringFile.cases)('refuses a string file wherever an item is added: $name', ({ item }) => {
+		// Failing first: an object's string file was kept, so chat() would read and upload that local path
+		const path = join(mkdtempSync(join(tmpdir(), 'rr-f7-')), 'secret.txt');
+		writeFileSync(path, 'not for upload');
+		const question = new Question();
+		const answer = new Answer();
+
+		expect(() => question.addItem(withStringFile(item, path))).toThrow(new RegExp(FIXTURE.stringFile.rule));
+		expect(() => answer.addItem(withStringFile(item, path))).toThrow(new RegExp(FIXTURE.stringFile.rule));
+		expect(() => answer.setItems([withStringFile(item, path)])).toThrow(new RegExp(FIXTURE.stringFile.rule));
+		expect(question.items).toEqual([]);
+		expect(answer.items()).toEqual([]);
+	});
+
+	it('is a Blob or File, bytes, or a stream of bytes', () => {
+		const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+		const sources = [new Blob([bytes]), new File([bytes], 'cat.png'), bytes, bytes.buffer, new Blob([bytes]).stream(), Readable.from([bytes])];
+		const question = new Question();
+		for (const file of sources) question.addItem({ type: 'image', value: { mimeType: 'image/png', file } });
+
+		expect(question.items.map((item) => isMediaItem(item) && item.value.file)).toEqual(sources);
 	});
 });
 

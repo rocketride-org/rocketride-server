@@ -190,6 +190,10 @@ class RequestProcessing:
         # of the request is among them, the request itself is refused
         self._refused: List[Exception] = []
 
+        # How many of this request's pipes opened: one that never opened ran
+        # nothing, whatever refused it
+        self._opened = 0
+
     async def _abort(self) -> None:
         """
         Abort the request because its caller has gone: cancel every pipe it holds open.
@@ -251,6 +255,7 @@ class RequestProcessing:
                 # Step 1: hold the pipe for the request, so an abort reaches it
                 held = pipe
                 self._pipes.add(pipe)
+                self._opened += 1
 
                 # Step 2: a caller who went away while this pipe was opening
                 # missed it in the abort: cancel it now and send nothing
@@ -784,7 +789,7 @@ class RequestProcessing:
                 self._client.debug_message(f'Could not remove {path}, stored for a question that never ran: {e}')
 
     async def _processQuestionForm(
-        self, request: Request, keyed: List[Tuple[str, Any]], question_key: str
+        self, request: Request, keyed: List[Tuple[str, Any]], question_index: int
     ) -> DataResult:
         """
         Run a form with one question part as ONE question: every other part is a file attached to it.
@@ -803,7 +808,8 @@ class RequestProcessing:
         Args:
             request: The request, its form read whole.
             keyed: Every part, ``(unique key, value)``, in the order sent.
-            question_key: The key of the one question part.
+            question_index: The place of the one question part in ``keyed``. Its place, not its key, tells it
+                apart: a part sent named ``image_0`` has the key the second of two parts named ``image`` gets.
 
         Returns:
             The result of the one object.
@@ -814,8 +820,7 @@ class RequestProcessing:
             BodyTooLarge: The question part, or a file, is too large.
         """
         dataResults = DataResult(objectsRequested=1)
-        parts = dict(keyed)
-        question_part = parts[question_key]
+        question_key, question_part = keyed[question_index]
 
         # Step 1: the question, parsed before anything is stored
         content = await self._question_part_bytes(question_key, question_part)
@@ -830,8 +835,8 @@ class RequestProcessing:
 
         # Step 2: every other part attaches, or the form is refused; in the order sent
         attachments = []
-        for unique_key, value in keyed:
-            if unique_key == question_key:
+        for place, (unique_key, value) in enumerate(keyed):
+            if place == question_index:
                 continue
             attachment = self._attachment_of(unique_key, value)
             if attachment is not None:
@@ -881,8 +886,9 @@ class RequestProcessing:
             await self._remove_attachments(stored)
             raise
 
-        # Step 7: an open the server refused ran nothing, so nothing it was given is kept
-        if self._refused:
+        # Step 7: a pipe that never opened ran nothing (an open the server refused, a per-call parameter
+        # it rejected), so nothing it was given is kept
+        if not self._opened:
             await self._remove_attachments(stored)
         self._processSingleResult(result, obj, dataResults, unique_key)
         return dataResults
@@ -947,7 +953,8 @@ class RequestProcessing:
             # A form with ONE part marked as a question and other parts is that question, its files attached to
             # it: one object, one run. More than one cannot say which the files belong to. A question
             # part alone has nothing to attach: it is its own object below, its bytes as sent, as before
-            question_keys = [unique_key for unique_key, value in keyed if self._is_question_part(value)]
+            question_places = [place for place, (_key, value) in enumerate(keyed) if self._is_question_part(value)]
+            question_keys = [keyed[place][0] for place in question_places]
             if len(question_keys) > 1:
                 raise TaskError(
                     TaskError.INVALID_ARGUMENT,
@@ -956,7 +963,7 @@ class RequestProcessing:
                     field=question_keys[1],
                 )
             if question_keys and len(keyed) > 1:
-                return await self._processQuestionForm(request, keyed, question_keys[0])
+                return await self._processQuestionForm(request, keyed, question_places[0])
 
             # No question part: every part is its own object, on its own pipe
             form_items = []

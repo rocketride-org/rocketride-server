@@ -359,9 +359,8 @@ def test_a_run_with_no_answer_ends_as_an_error(run, case):
     result = run(reply, tools=(GET_DEAL,))
 
     assert result.stop_reason == 'error'
-    assert result.content.startswith(
-        'LangChain agent invoke failed: ValueError: No valid tool call or final answer after 3 attempts.'
-    )
+    # Our own sentence, not wrapped: it is what the caller's error says (ExplainedError)
+    assert result.content.startswith('No valid tool call or final answer after 3 attempts.')
     assert said in result.content
     assert GAVE_UP not in result.content
     # A parent agent reads this text as a tool result: it carries no instructions written for the model.
