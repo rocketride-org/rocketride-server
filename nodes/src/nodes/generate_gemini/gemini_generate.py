@@ -40,8 +40,9 @@ One generator per kind (:data:`GENERATORS`), each yielding the parts ``MediaBase
   The link names a Google-hosted file, polled with ``files.get`` while it is ``PROCESSING`` and fetched
   with ``files.download`` once it is ``ACTIVE``; any other state ends the wait as a failure.
 
-The ``create`` call is one blocking request: Google documents no cancel for it (``interactions.cancel``
-is for background interactions only), so a caller's cancel takes effect when it returns.
+The ``create`` call is one blocking request, sent once and never retried (:func:`connect` turns the SDK's
+own retry of it off): Google documents no cancel for it (``interactions.cancel`` is for background
+interactions only), so a caller's cancel takes effect when it returns.
 """
 
 import base64
@@ -77,13 +78,22 @@ def connect(apikey: str) -> genai.Client:
     """
     A google-genai client for the Gemini Developer API, on the same options as the Gemini LLM node.
 
+    The ``interactions`` resource is given no retry policy, so each ``create`` is sent once: a create sent again
+    could generate, and bill, twice. That resource retries a 408, 409, 429 or 5xx three times unless told
+    otherwise, and the client's ``retry_options`` cannot turn it off (google-genai 2.34 maps ``attempts`` to the
+    number of retries, so 0 and 1 both send twice); its ``sdk_configuration.retry_config`` is the policy every
+    call of the resource takes, and None is none. The ``files`` calls are not on that resource: with no
+    ``retry_options`` the client sends each once, and ``run_job`` alone tries a state read or the download again.
+
     Args:
         apikey: The Gemini API key of the node's Google connection (API key mode).
 
     Returns:
         The client; its ``interactions`` and ``files`` send through its own HTTP client.
     """
-    return genai.Client(api_key=apikey, vertexai=False, http_options=http_options())
+    client = genai.Client(api_key=apikey, vertexai=False, http_options=http_options())
+    client.interactions.sdk_configuration.retry_config = None
+    return client
 
 
 def close(client: genai.Client) -> None:

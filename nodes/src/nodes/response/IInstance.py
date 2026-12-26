@@ -692,8 +692,8 @@ class IInstance(IInstanceBase):
         ``metadata`` exactly as :meth:`_emit_media` adds it. ``path`` is the caller's own path for the file
         (``.tmp/<id><ext>``), which lasts; ``url`` is a GET link valid for the configured time, and
         ``urlExpires`` when it stops working (UTC). A link the store cannot give (a local store with no base
-        URL) leaves both out, with a warning: the path alone still names the file, and anyone holding it
-        mints a link with ``fsGetUrl``.
+        URL) leaves both out, with a warning: the path alone still names the file and reads it, though that
+        store mints no link from it either.
 
         Args:
             lane (str): The media lane.

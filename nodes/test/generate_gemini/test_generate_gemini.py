@@ -41,6 +41,7 @@ from rocketlib.testing.credentials import StandInServer
 
 from ai.common.media import STATUS_EVENT, MediaCancelled
 
+import nodes.core.gemini_http as gemini_http
 import nodes.generate_gemini.gemini_generate as gemini_generate
 from nodes.generate_gemini.IGlobal import IGlobal
 from nodes.generate_gemini.IInstance import IInstance
@@ -87,12 +88,13 @@ def _reply(*content: Dict[str, Any], status: str = 'completed', **fields: Any) -
 
 
 class Interactions:
-    """``client.interactions``: answers each ``create`` with the next scripted reply, and keeps the requests."""
+    """``client.interactions``: answers each ``create`` with the next scripted reply, and keeps the requests; its ``sdk_configuration`` is the resource's, which the node sets."""
 
     def __init__(self) -> None:
         """No reply scripted yet."""
         self.replies: List[gi.Interaction] = []
         self.requests: List[Dict[str, Any]] = []
+        self.sdk_configuration = SimpleNamespace(retry_config=None)
 
     def create(self, **request: Any) -> gi.Interaction:
         """The next reply."""
@@ -663,6 +665,82 @@ def test_a_cancel_while_the_video_is_prepared_deletes_geminis_file(monkeypatch, 
         node.writeQuestions(question())
 
     assert files.deletes == ['files/abc123'], 'the file nobody will download is deleted on the cancel, once'
+
+
+# ---------------------------------------------------------------------------
+# What the real SDK sends: retries
+# ---------------------------------------------------------------------------
+
+
+def _real_sdk(monkeypatch, gemini) -> None:
+    """The node's client is google-genai's own, its HTTP client answered by ``gemini(request)``; nothing is sent."""
+    monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda *_: None))
+    options = dict(gemini_http.HTTP_OPTIONS)
+    options['client_args'] = {**options['client_args'], 'transport': httpx.MockTransport(gemini)}
+    monkeypatch.setattr(gemini_http, 'HTTP_OPTIONS', options)
+
+
+@pytest.mark.parametrize('failure', [503, 429, 'dropped'])
+def test_the_request_that_makes_the_media_is_sent_once_when_gemini_fails_it_or_the_connection_drops(
+    monkeypatch, failure
+):
+    sent: List[str] = []
+
+    def gemini(request: httpx.Request) -> httpx.Response:
+        """Fail the create: the status asked, or the connection dropped."""
+        sent.append(f'{request.method} {request.url.path}')
+        if failure == 'dropped':
+            raise httpx.ConnectError('connection dropped', request=request)
+        return httpx.Response(failure, json={'error': {'code': failure, 'message': 'try again later'}})
+
+    _real_sdk(monkeypatch, gemini)
+    glb = _global(monkeypatch, IMAGE)
+    node = _node(glb, lanes=('answers',))
+
+    node.writeQuestions(question())
+
+    # A create sent again could generate, and bill, twice: the SDK's own retry of a 429 or 5xx is off
+    assert sent == ['POST /v1beta/interactions'], 'the generation was submitted once'
+    assert glb.client.interactions.sdk_configuration.retry_config is None, 'the submit carries no retry policy'
+    [answer] = node.instance.answers
+    assert answer.error is not None and answer.items() == []
+
+
+def test_each_read_and_download_of_a_hosted_file_is_one_request_the_job_alone_tries_again(monkeypatch):
+    states = [{'state': 'PROCESSING'}, 503, {'state': 'ACTIVE'}]
+    downloads: List[Union[int, bytes]] = [503, MP4]
+    sent: List[str] = []
+
+    def gemini(request: httpx.Request) -> httpx.Response:
+        """Answer the create with the video's link, each state read and download with the next scripted answer."""
+        sent.append(f'{request.method} {request.url.path}')
+        if request.method == 'POST':
+            return httpx.Response(200, json=_video_reply().model_dump(mode='json', exclude_none=True))
+        scripted = downloads.pop(0) if request.url.path.endswith(':download') else states.pop(0)
+        if isinstance(scripted, int):
+            return httpx.Response(scripted, json={'error': {'code': scripted, 'message': 'try again later'}})
+        if isinstance(scripted, bytes):
+            return httpx.Response(200, content=scripted)
+        return httpx.Response(200, json={'name': 'files/abc123', **scripted})
+
+    _real_sdk(monkeypatch, gemini)
+    glb = _global(monkeypatch, VIDEO)
+    node = _node(glb, lanes=('answers', 'video'))
+
+    node.writeQuestions(question('a marble run', media_return='inline'))
+
+    # One HTTP request per read the job makes: the SDK does not retry under the job's own retry
+    assert sent == [
+        'POST /v1beta/interactions',
+        'GET /v1beta/files/abc123',
+        'GET /v1beta/files/abc123',
+        'GET /v1beta/files/abc123',
+        'GET /v1beta/files/abc123:download',
+        'GET /v1beta/files/abc123:download',
+    ]
+    [answer] = node.instance.answers
+    assert answer.error is None
+    assert node.instance.lane_bytes('video') == MP4
 
 
 # ---------------------------------------------------------------------------
