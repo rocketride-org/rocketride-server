@@ -25,6 +25,7 @@ import re
 
 from rocketlib import IInstanceBase, Entry, warning
 from ai.common.schema import Question, Answer, is_json_item, is_text_item, is_tool_result_item
+from ai.common.validation import sanitize_prompt
 from .guardrails_engine import GuardrailsEngine
 
 
@@ -84,6 +85,22 @@ def _item_input(items: list) -> list:
         elif is_tool_result_item(item):
             parts.append(item.value.content)
     return parts
+
+
+def _history_input(question: Question) -> list:
+    """Return the text of the history's last entry when it is the user's, as the model reads it.
+
+    The structured conversation puts the question into that same user message
+    (``conversation`` in ``ai.common.llm_tools``): a history that ends with the results
+    of the model's last calls is part of what this request asks, not an earlier turn.
+    Every role but ``assistant`` is the user's there. Earlier entries are history and
+    are not checked, as a turn's earlier messages are not.
+    """
+    entries = [entry for entry in question.history or [] if entry.content]
+    if not entries or entries[-1].role == 'assistant':
+        return []
+    content = entries[-1].content
+    return [content] if isinstance(content, str) else _item_input(content)
 
 
 def _turn_output(answer: Answer) -> str:
@@ -160,6 +177,8 @@ class IInstance(IInstanceBase):
 
         # Collect question text for evaluation: the turn's new input, not the whole history
         text_parts = _turn_input(question)
+        # A history that ends with the user is the same user message as the question
+        text_parts.extend(_history_input(question))
         if question.questions:
             text_parts.extend(q.text for q in question.questions)
         # The question's own items, read as the model reads them; its media is not checked
@@ -167,7 +186,9 @@ class IInstance(IInstanceBase):
         if question.context:
             text_parts.extend(question.context)
 
-        full_text = ' '.join(text_parts)
+        # The model's text has its control characters taken out before it is sent, so the
+        # check reads it the same way: a control character inside a word hides nothing
+        full_text = sanitize_prompt(' '.join(text_parts))
 
         if not full_text.strip():
             # Nothing to check, forward as-is
