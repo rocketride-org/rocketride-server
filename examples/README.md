@@ -149,7 +149,7 @@ chat -> RocketRide agent -> response
 
 ### rocketride-vector-explorer.pipe
 
-**Store browser with uploads** on one RocketRide vector collection, `explorer`, in your own cloud database.
+**Store browser with uploads** on one RocketRide vector collection, `explorer`, in your own database: your RocketRide cloud database, or a SQLite file on the server's disk when the server is self-hosted without a database broker.
 
 ```text
 Browse:  tools   -> rocketride_vector (tools on, writes allowed)
@@ -159,7 +159,7 @@ Upload:  dropper -> parse -> preprocessor -> embedding -> the same rocketride_ve
 - An app calls the store's functions with `client.tool` on node `rrvector_1`: `stats`, `list_documents`, `objdir` and `get` read; `upsert`, `delete`, `soft_delete` and `restore` write. With "Allow writes through tools" off, the four write functions are not offered and a call to one fails with `No handler found for tool`
 - **Where the data lives:** the store node's Database setting (`scope`) is `@me`, so each caller reads and writes the `explorer` table of their own RocketRide database, never another person's. On a team or organization deployment run with no caller there is no person, so `@me` is refused. The node's own default is `@org`, one database shared by the whole organization
 - **Who can read and change it:** `list_documents` and `get` together return every document in the collection, and writes are allowed, so whoever can call this pipeline as you can read, change and delete all of it
-- **Sharing and isolation:** any other pipeline or app you run that names the same collection in the same database shares it; give a pipeline its own collection name to keep its documents apart. To share the documents with others, set `scope` to `@team` or `@org` on purpose: the other members' pipelines can then read and change the same table. Changing the scope does not move documents
+- **Sharing and isolation:** any other pipeline or app you run that names the same collection in the same database shares it; give a pipeline its own collection name to keep its documents apart. To share the documents with others, set `scope` to `@org`, or to one team by name (`@Development`) or ID (`=team/<team id>`): the pipelines of its other members can then read and change the same table. `@team` is each caller's own default team, so it shares the documents only between people whose default team is the same. Changing the scope does not move documents
 - For the number of documents, read `document_count` from `stats`; `count` is table rows, one of them the store's own
 - Upload with `client.sendFiles` (TypeScript) or `client.send_files` (Python) to the `dropper_1` source. A document is known by the name sent, and a file sent again under the same name replaces the document, unless no text is found in it (an empty file, for example): nothing is written then and the old content stays
 - To keep folders, put them in the name. In TypeScript, name the `File` `docs/sub/notes.txt`. Python sends only the last part of a path, so two `notes.txt` from different folders replace each other; name it yourself: `('docs/sub/notes.txt', {'name': 'docs/sub/notes.txt'})`
