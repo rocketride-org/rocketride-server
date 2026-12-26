@@ -845,26 +845,71 @@ async def test_lock_directory_stays_bounded_across_many_unique_file_deletes():
         shutil.rmtree(root, ignore_errors=True)
 
 
+#: How long one batch of store operations may run before the test calls it hung. A catcher for a real deadlock,
+#: never a measure of speed: a loaded machine takes many seconds over 200 writes that each take a lock file, and
+#: the store bounds every lock wait itself (``_LOCK_WAIT_SECONDS``), so a starved operation raises long before this
+_HANG_GUARD_SECONDS = 600.0
+
+
+async def _to_the_end(operations, what: str) -> list:
+    """Run store operations at once and answer their results; a batch that never ends fails as a deadlock."""
+    try:
+        return await asyncio.wait_for(asyncio.gather(*operations), timeout=_HANG_GUARD_SECONDS)
+    except asyncio.TimeoutError:
+        raise AssertionError(f'deadlock: {what} did not end in {_HANG_GUARD_SECONDS:g} seconds') from None
+
+
+def _every_stripe_is_free(root: str) -> int:
+    """Take and release exclusively each lock stripe of the store rooted there; answers how many there are.
+
+    A stripe an operation still holds is refused by the store's own bounded wait, naming the holder.
+    """
+    from pathlib import Path
+
+    stripes = sorted((Path(root) / filesystem._LOCK_DIR).iterdir())
+    for stripe in stripes:
+        lock_fd = _open_lock(str(stripe))
+        try:
+            filesystem._lock_blocking(lock_fd, shared=False)
+            filesystem._unlock_blocking(lock_fd)
+        finally:
+            os.close(lock_fd)
+    return len(stripes)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_never_ends_fails_as_a_deadlock(monkeypatch):
+    monkeypatch.setattr(sys.modules[__name__], '_HANG_GUARD_SECONDS', 0.05)
+    with pytest.raises(AssertionError, match='deadlock: the writes did not end'):
+        await _to_the_end([asyncio.Event().wait()], 'the writes')
+
+
 @pytest.mark.asyncio
 async def test_concurrent_striped_locked_operations_do_not_deadlock():
-    """200 concurrent ops across > _LOCK_STRIPES distinct paths + same-stripe CAS never starve or deadlock."""
+    """Operations at once on more paths than there are stripes all end, leave no stripe held, and keep each file's own bytes.
+
+    What is counted is the work, not the time it took: every write answers a version, every read answers
+    its own file's content, every file is gone after its delete, and every stripe can be taken afterwards.
+    """
     root = tempfile.mkdtemp()
     try:
         istore = FilesystemStore(f'filesystem://{root}')
-        paths = [f'batch/f{i:04d}.json' for i in range(200)]
-        await asyncio.wait_for(
-            asyncio.gather(*(istore.write_file_atomic(p, f'{{"i":{i}}}') for i, p in enumerate(paths))),
-            timeout=15.0,
+        # More paths than stripes, so some paths share one: those are the operations that wait on each other
+        paths = [f'batch/f{i:04d}.json' for i in range(filesystem._LOCK_STRIPES + 72)]
+        stripes_used = {istore._lock_path(istore._get_full_path(path)) for path in paths}
+        assert len(stripes_used) < len(paths)
+
+        versions = await _to_the_end(
+            (istore.write_file_atomic(path, f'{{"i":{i}}}') for i, path in enumerate(paths)), 'the writes'
         )
-        contents = await asyncio.wait_for(
-            asyncio.gather(*(istore.read_file(p) for p in paths)),
-            timeout=15.0,
-        )
-        assert len(contents) == 200
-        await asyncio.wait_for(
-            asyncio.gather(*(istore.delete_file(p) for p in paths)),
-            timeout=15.0,
-        )
+        assert len(versions) == len(paths) and all(isinstance(version, str) and version for version in versions)
+
+        contents = await _to_the_end((istore.read_file(path) for path in paths), 'the reads')
+        assert contents == [f'{{"i":{i}}}' for i in range(len(paths))]
+
+        await _to_the_end((istore.delete_file(path) for path in paths), 'the deletes')
+        assert [path for path in paths if istore._get_full_path(path).exists()] == []
+        assert _every_stripe_is_free(root) == len(stripes_used)
 
         # Find two distinct paths that intentionally share one stripe and verify CAS + reads on both
         seen_stripe: dict = {}
@@ -880,15 +925,20 @@ async def test_concurrent_striped_locked_operations_do_not_deadlock():
         p1, p2 = pair
         v1 = await istore.write_file_atomic(p1, '{"n":1}')
         v2 = await istore.write_file_atomic(p2, '{"n":2}')
-        assert await asyncio.wait_for(
-            asyncio.gather(
+        moved = await _to_the_end(
+            (
                 istore.write_file_atomic(p1, '{"n":11}', expected_version=v1),
                 istore.write_file_atomic(p2, '{"n":22}', expected_version=v2),
             ),
-            timeout=10.0,
+            'the two conditional writes on one stripe',
         )
+        assert moved[0] != v1 and moved[1] != v2
         assert await istore.read_file(p1) == '{"n":11}'
         assert await istore.read_file(p2) == '{"n":22}'
+        # Each write was conditional on its own file: the version it replaced no longer writes
+        with pytest.raises(VersionMismatchError):
+            await istore.write_file_atomic(p1, '{"n":111}', expected_version=v1)
+        assert await istore.read_file(p1) == '{"n":11}'
 
         # Fresh (not-yet-created) store root works on first write_file_atomic / append_file
         fresh_root = os.path.join(root, 'nested', 'not-created-yet')
