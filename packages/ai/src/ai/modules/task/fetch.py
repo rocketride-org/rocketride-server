@@ -34,11 +34,16 @@ Features:
     - No manual streaming — FastAPI/Starlette handles everything
 """
 
-from mimetypes import guess_type
+from mimetypes import MimeTypes
 
 import jwt
 from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse
+
+#: The type a file name is served as: Python's built-in table alone. The module-level ``mimetypes``
+#: table is filled from the host (the Windows registry, the system's mime.types files), so a host could
+#: map any extension to a type served inline; this one gives the same answer on every host.
+_TYPES = MimeTypes()
 
 #: The types a fetched file may be served inline as, beside the image, audio and video ones (``_viewed_inline``):
 #: what the UI views in place. Any other type, every one a browser runs script in among them (HTML, SVG, any
@@ -170,7 +175,7 @@ async def handle_fetch(request: Request):
     # entire authorization (no cookies are read), so this is the presigned-URL
     # model — hosts outside the engine's origin (the VS Code extension's
     # dev-tool webviews) fetch file content with these URLs.
-    media_type = guess_type(download_name or abs_path.name)[0] or 'application/octet-stream'
+    media_type = _TYPES.guess_type(download_name or abs_path.name)[0] or 'application/octet-stream'
     inline = not download_name and _viewed_inline(media_type)
     return FileResponse(
         path=str(abs_path),

@@ -121,3 +121,18 @@ def test_a_link_minted_with_a_download_name_is_that_download_whatever_the_type(s
 def test_a_type_written_in_upper_case_or_with_a_parameter_is_judged_by_the_type_alone(media_type, inline):
     """A system type map can hold upper case; `image/svg+XML` is still a document a browser runs script in."""
     assert _viewed_inline(media_type) is inline
+
+
+def test_a_type_the_host_maps_an_extension_to_does_not_make_a_script_inline(store, monkeypatch):
+    """A host's own type table (the Windows registry, a mime.types file) is not asked: `.mjs` stays a download."""
+    import mimetypes
+
+    mimetypes.init()
+    for table in mimetypes._db.types_map:
+        monkeypatch.setitem(table, '.mjs', 'text/plain')
+    monkeypatch.setitem(mimetypes.types_map, '.mjs', 'text/plain')
+
+    response = _fetch(store, 'a.mjs')
+
+    assert response.headers.get('content-disposition') == 'attachment; filename="a.mjs"'
+    assert response.media_type == 'text/javascript'
