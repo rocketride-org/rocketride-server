@@ -514,9 +514,11 @@ marker, a marker on anything but a plain text field, and any other role.
 plain (not `"secret": true`) field of a connection's form is a _sending field_
 unless it says otherwise: the node reads every field beside the key, so any of
 them may decide where the key is sent (a URL, a host, a region, an account).
-An update that changes a sending field must carry the key again, so a
-connection's key goes only where it was entered for; one that does not is
-refused, and the form asks for the key. A field that decides nothing of that
+An update that changes a sending field of a connection that holds a key must
+carry the key again, so a connection's key goes only where it was entered for;
+one that does not is refused, and the form asks for the key. A connection that
+holds no key (a keyless Qdrant or Ollama server) has none to move, and its
+sending fields change freely. A field that decides nothing of that
 declares `"sending": false`, and changing it needs no key:
 
 ```jsonc

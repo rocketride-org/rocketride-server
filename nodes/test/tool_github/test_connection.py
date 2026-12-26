@@ -374,6 +374,10 @@ BAD_API_URL = (
         'http://evil.example\\.api.github.com',
         'http://ghe:0/api/v3',
         'http://x\x00y/api/v3',
+        # urlsplit drops a control character that leads the URL: refused on the text as written
+        '\x00https://ghe.example.com/api/v3',
+        '\x01http://ghe.example.com/api/v3',
+        'https://ghe.example.com/api/v3\x7f',
     ],
     ids=[
         'ftp',
@@ -396,6 +400,9 @@ BAD_API_URL = (
         'http-backslash',
         'http-port-zero',
         'http-nul',
+        'leading-nul',
+        'http-leading-control',
+        'trailing-del',
     ],
 )
 def test_an_api_url_that_is_not_a_plain_base_is_refused_before_anything_is_sent(node, github, api_url):

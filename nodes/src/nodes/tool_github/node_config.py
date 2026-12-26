@@ -200,7 +200,9 @@ def read_api_url(value) -> str:
         'https://api.github.com for GitHub.com, or https://<host>/api/v3 for GitHub Enterprise Server, '
         'with no login, query or fragment'
     )
-    if any(char.isspace() for char in url):
+    # On the text as given: urlsplit drops a control character or a space that leads the URL (and a tab or a line
+    # break anywhere), so what is checked below would not be what was written
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
         raise ValueError(wrong)
     try:
         parts = urlsplit(url)
