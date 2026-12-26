@@ -14,11 +14,12 @@ holding only what a tool result may carry (``linked_result``):
 
 An answer with an ``error`` is a failed call (``answered``). ``handlers._result`` cuts a result over
 its cap at an item boundary (``cut_items``) and adds a ``resource_link`` block for each media item
-that has a link (``media_links``).
+that has an http or https link (``media_links``).
 """
 
 import json
 import posixpath
+import re
 import urllib.parse
 from typing import Any, Dict, List, Optional
 
@@ -27,6 +28,17 @@ import mcp.types as types
 from ai.common.schema import Answer, is_json_item, is_media_item, is_text_item
 
 ANSWERS = 'answers'
+
+# The schemes a stored file's link has: a store's /task/fetch link or a presigned object URL.
+_LINK_SCHEMES = ('https', 'http')
+
+# What a link block's words may repeat of an item, each only in the form the store writes it: a client path in a
+# .tmp (the caller's, a scope word's or a team's), a MIME type, and an expiry in ISO 8601 UTC.
+_STORE_PATH = re.compile(
+    r'(?:@[A-Za-z0-9_-][A-Za-z0-9._-]*/|=team/[A-Za-z0-9_-][A-Za-z0-9._-]*/)?\.tmp(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+'
+)
+_MIME_TYPE = re.compile(r'[A-Za-z0-9][A-Za-z0-9.+_-]*/[A-Za-z0-9][A-Za-z0-9.+_-]*')
+_EXPIRY = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z')
 
 # The functions whose result is a pipeline's result, with its answers.
 ANSWERING = frozenset({'send', 'chat', 'submit'})
@@ -229,8 +241,28 @@ def cut_items(payload: Dict[str, Any], cap: int, more: str) -> Optional[Dict[str
 # ==== Media links ==================================================================================
 
 
+def _web_link(url: Any) -> bool:
+    """Whether ``url`` is a link a stored file can have: http or https, with a host."""
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in _LINK_SCHEMES and bool(parts.netloc)
+
+
+def _store_form(text: Any, form: re.Pattern) -> Optional[str]:
+    """``text`` when it is a string wholly in ``form``, else None: a link block's words never repeat anything else."""
+    return text if isinstance(text, str) and form.fullmatch(text) else None
+
+
 def media_links(payload: Any) -> List[types.ResourceLink]:
-    """A ``resource_link`` block for each media item in ``payload`` that has a ``url``, in order."""
+    """A ``resource_link`` block for each media item in ``payload`` whose ``url`` is a web link (``_web_link``), in order.
+
+    The block's name and description repeat the item's path, MIME type and expiry only in the forms the store writes
+    them, so an item a node or a tool made up cannot speak in this server's words.
+    """
     links: List[types.ResourceLink] = []
     for items in _item_lists(payload, []):
         for item in items:
@@ -238,15 +270,17 @@ def media_links(payload: Any) -> List[types.ResourceLink]:
             if item.get('type') not in ('image', 'audio', 'video') or not isinstance(value, dict):
                 continue
             url = value.get('url')
-            if not isinstance(url, str) or not url:
+            if not _web_link(url):
                 continue
-            path = value.get('path')
+            path = _store_form(value.get('path'), _STORE_PATH)
             name = posixpath.basename(path or '') or posixpath.basename(urllib.parse.urlsplit(url).path) or item['type']
-            about = f'{item["type"]} ({value.get("mimeType")})'
+            mime_type = _store_form(value.get('mimeType'), _MIME_TYPE)
+            about = f'{item["type"]} ({mime_type})' if mime_type else item['type']
             if path:
                 about += f', in your store at {path}'
-            if value.get('urlExpires'):
-                about += f'; the link expires {value["urlExpires"]}'
+            expires = _store_form(value.get('urlExpires'), _EXPIRY)
+            if expires:
+                about += f'; the link expires {expires}'
             links.append(
                 types.ResourceLink(name=name, uri=url, mime_type=value.get('mimeType'), description=about + '.')
             )

@@ -221,6 +221,32 @@ def test_the_16_mib_limit_is_the_default():
     assert question_media.INLINE_MAX_BYTES == 16 * 1024 * 1024
 
 
+def test_more_inline_items_than_the_limit_are_refused_before_any_is_decoded_or_stored():
+    """Each inline item becomes a file of its own, so one question carries at most 32; a history entry's count too."""
+    door = _Door()
+    tiny = _image('AA==')
+    history = [{'role': 'user', 'content': [tiny] * 3}]
+
+    with pytest.raises(QuestionRefused) as raised:
+        question_of(_question(items=[tiny] * 30, history=history), CALLER, door)
+
+    assert str(raised.value) == (
+        'a question may carry at most 32 inline media items, and this one carries 33: '
+        'store the files and send their paths'
+    )
+    assert raised.value.code == 'TASK_INVALID_ARGUMENT'
+    assert door.files == {} and door.deleted == []
+
+
+def test_as_many_inline_items_as_the_limit_are_stored():
+    """32 inline items, each its own file."""
+    door = _Door()
+
+    question_of(_question(items=[_image('AA==')] * 32), CALLER, door)
+
+    assert len(door.files) == 32
+
+
 def test_one_bad_item_stores_none_of_the_good_ones():
     """Every inline value is checked before anything is stored: a bad second item leaves no first file."""
     door = _Door()

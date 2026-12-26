@@ -7,9 +7,10 @@
 
 Some providers document a limit for the whole request (Google's inline data, about 20 MB) besides
 any per item: two files each under the item limit can be over it together. A driver declares the
-total (``ChatBase.media_request_limit``, none by default); it is checked where each item's own
-limit is, from the file's size before the file is read (``LLMBase`` stats each file first), and a
-question over it is answered ``invalid_request`` naming the total reached and the limit.
+total (``ChatBase.media_request_limit``, ``MEDIA_REQUEST_MAX_BYTES`` by default); it is checked
+from the files' sizes before any file is read (``LLMBase`` stats every file first, each time it
+is named), and a question over it is answered ``invalid_request`` naming the total reached and
+the limit.
 
 The question goes through ``LLMBase.writeQuestions`` as the engine sends it, its files served by
 a stand-in for the node's ``.tmp`` door; only the request to the provider (``reply_items``) is
@@ -20,7 +21,7 @@ from __future__ import annotations
 
 from ai.common.chat import ChatBase
 from ai.common.llm_base import LLMBase
-from ai.common.schema import ImageItem, MediaValue, Question, TextItem
+from ai.common.schema import ImageItem, MediaValue, Question, QuestionHistory, TextItem
 
 #: The model's limits in this test: one image, and a request's media in all.
 ITEM_LIMIT = 80
@@ -103,7 +104,7 @@ def test_images_within_the_request_total_are_sent():
     assert door.reads == ['a/0.png', 'a/1.png'] and len(chat.sent) == 1
 
 
-def test_images_each_within_their_limit_but_over_the_total_are_refused_before_the_last_is_read():
+def test_images_each_within_their_limit_but_over_the_total_are_refused_before_any_is_read():
     answer, chat, door = _ask([60, 60])
 
     assert (answer.error.code, answer.error.message) == (
@@ -111,7 +112,7 @@ def test_images_each_within_their_limit_but_over_the_total_are_refused_before_th
         "the question's media comes to at least 120 bytes; this model node sends at most 100 bytes of media in "
         'one request: send fewer or smaller files',
     )
-    assert door.reads == ['a/0.png'] and chat.sent == []
+    assert door.reads == [] and chat.sent == []
 
 
 def test_an_image_over_its_own_limit_is_named_by_that_limit():
@@ -119,4 +120,85 @@ def test_an_image_over_its_own_limit_is_named_by_that_limit():
 
     assert answer.error.code == 'invalid_request'
     assert 'is 81 bytes; this model node sends at most 80 bytes of image in one item' in answer.error.message
+    assert door.reads == [] and chat.sent == []
+
+
+def _node(chat, door):
+    """A model node over `chat` whose caller's ``.tmp`` is `door`."""
+    attributes = {
+        'IGlobal': type('G', (), {'_chat': chat})(),
+        'settings': {'model': 'test-model', 'mediaInput': ['image']},
+        'files': type('Files', (), {'tmp': door})(),
+    }
+    cls = type('Node', (LLMBase,), attributes)
+    node = cls.__new__(cls)
+    node.instance = _Inner()
+    return node
+
+
+def test_a_driver_naming_no_total_still_refuses_one_file_named_many_times_before_any_is_read(monkeypatch):
+    # Failing first: with no total by default, one stored file named again and again was read once per item
+    import ai.common.chat as chat_module
+
+    monkeypatch.setattr(chat_module, 'MEDIA_REQUEST_MAX_BYTES', REQUEST_LIMIT)
+    monkeypatch.setattr(_Chat, 'media_request_limit', ChatBase.media_request_limit)
+    chat = _Chat()
+    door = _TmpDoor({'a/big.png': bytes(60)})
+    node = _node(chat, door)
+    question = Question()
+    question.addQuestion('How many cats?')
+    for _ in range(50):
+        question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/a/big.png')))
+
+    node.writeQuestions(question)
+
+    (answer,) = node.instance.written
+    assert door.reads == [] and chat.sent == []
+    assert (answer.error.code, answer.error.message) == (
+        'invalid_request',
+        "the question's media comes to at least 120 bytes; this model node sends at most 100 bytes of media in "
+        'one request: send fewer or smaller files',
+    )
+
+
+def test_a_question_with_no_media_asks_for_no_limit_and_reads_nothing(monkeypatch):
+    asked = []
+    monkeypatch.setattr(_Chat, 'media_request_limit', lambda self: asked.append('total') or REQUEST_LIMIT)
+    monkeypatch.setattr(_Chat, 'media_input_limit', lambda self, kind: asked.append(kind) or ITEM_LIMIT)
+    chat = _Chat()
+    door = _TmpDoor({})
+    node = _node(chat, door)
+    question = Question()
+    question.addHistory(QuestionHistory(role='user', content='Hello'))
+    question.addQuestion('How many cats?')
+
+    node.writeQuestions(question)
+
+    # What the chat does with a text prompt is not this test's: only that no limit was asked and nothing read
+    assert asked == [] and door.reads == []
+
+
+def test_the_default_total_is_four_items_at_their_limit():
+    from ai.common.llm_tools import MEDIA_INPUT_MAX_BYTES
+
+    assert ChatBase.media_request_limit(_Chat()) == 4 * MEDIA_INPUT_MAX_BYTES == 64 * 1024 * 1024
+
+
+def test_a_history_entrys_media_counts_toward_the_total_before_any_file_is_read():
+    chat = _Chat()
+    door = _TmpDoor({'a/0.png': bytes(60), 'a/1.png': bytes(60)})
+    node = _node(chat, door)
+    question = Question()
+    question.addHistory(
+        QuestionHistory(role='user', content=[ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/a/0.png'))])
+    )
+    question.addHistory(QuestionHistory(role='assistant', content='One cat.'))
+    question.addQuestion('And now?')
+    question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/a/1.png')))
+
+    node.writeQuestions(question)
+
+    (answer,) = node.instance.written
+    assert answer.error.code == 'invalid_request'
+    assert "the question's media comes to at least 120 bytes" in answer.error.message
     assert door.reads == [] and chat.sent == []

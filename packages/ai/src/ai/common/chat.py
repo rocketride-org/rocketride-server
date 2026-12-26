@@ -50,6 +50,7 @@ from ai.common.media import MEDIA_KINDS
 from ai.common.llm_tools import (
     MEDIA_INPUT_MAX_BYTES,
     MEDIA_READER_VAR,
+    MEDIA_REQUEST_MAX_BYTES,
     ConversationMessage,
     InvalidTurn,
     MediaInput,
@@ -504,18 +505,18 @@ class ChatBase:
         """
         return MEDIA_INPUT_MAX_BYTES
 
-    def media_request_limit(self) -> Optional[int]:
+    def media_request_limit(self) -> int:
         """
         Return the most bytes of media one request may carry in all, as this driver's provider takes it inline.
 
-        None by default: the provider documents no total, and only each item's limit
-        (``media_input_limit``) applies. A driver whose provider limits the whole request
-        returns that total.
+        ``MEDIA_REQUEST_MAX_BYTES`` by default, so a question naming one file again and
+        again is refused from the files' sizes before any is read (``LLMBase``). A driver
+        whose provider limits the whole request to less returns that total.
 
         Returns:
-            The total in bytes of the files (before base64), or None.
+            The total in bytes of the files (before base64).
         """
-        return None
+        return MEDIA_REQUEST_MAX_BYTES
 
     def media_input(self) -> MediaInput:
         """

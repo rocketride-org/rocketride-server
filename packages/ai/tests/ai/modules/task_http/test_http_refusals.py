@@ -1465,6 +1465,54 @@ def test_a_gzip_form_that_unpacks_past_the_kept_bound_answers_413(send, monkeypa
     assert pipeline.objects == []
 
 
+def _arriving(body, read):
+    """``body`` as a sender streams it, in 64 KiB chunks, each counted in ``read`` as the server pulls it."""
+
+    async def chunks():
+        for start in range(0, len(body), 64 * 1024):
+            piece = body[start : start + 64 * 1024]
+            read.append(len(piece))
+            yield piece
+
+    return chunks()
+
+
+FORM_TOO_LARGE = (
+    'A form may be at most 4 MiB in all, its files included: send fewer or smaller files, '
+    "or send one large file alone as the request's body"
+)
+
+
+@pytest.mark.parametrize(
+    'question',
+    [[('question', 'application/rocketride-question', None, b'{"questions":[{"text":"hi"}]}')], []],
+    ids=['question form', 'plain form'],
+)
+def test_a_form_whose_parts_add_up_past_the_bound_answers_413_as_it_arrives(send, monkeypatch, question):
+    """The parser keeps a form whole before any part is used, so the whole form is bounded while it streams in."""
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', 4 * 1024 * 1024)
+    files = [(f'f{i}', 'image/png', f'{i}.png', b'\0' * (3 * 1024 * 1024)) for i in range(4)]
+    headers, body = _form(*question, *files)
+    pipeline, read = _Pipeline(), []
+
+    status, answer = send(pipeline, headers, _arriving(body, read))
+
+    assert (status, answer['status'], answer.get('error', {}).get('message')) == (413, 'Error', FORM_TOO_LARGE)
+    assert pipeline.objects == []
+    assert sum(read) < 6 * 1024 * 1024 < len(body)  # refused once past the bound; the rest was never read
+
+
+def test_a_plain_form_just_under_the_bound_is_read_whole(send, monkeypatch):
+    monkeypatch.setattr(body_mod, 'CONST_HTTP_KEPT_MAX_BYTES', 4 * 1024 * 1024)
+    headers, body = _form(*[(f'f{i}', 'text/plain', f'{i}.txt', b'a' * (1024 * 1024)) for i in range(3)])
+    assert len(body) < 4 * 1024 * 1024
+    pipeline = _Pipeline()
+
+    status, answer = send(pipeline, headers, _arriving(body, []))
+
+    assert (status, answer['status']) == (200, 'OK') and len(pipeline.objects) == 3
+
+
 def test_a_small_gzip_body_does_not_unpack_to_100_mib(send):
     """101,962 bytes that unpack to 100 MiB are stopped near 1 MiB, before a lane holds the whole value."""
     packer = zlib.compressobj(9, wbits=31)

@@ -55,6 +55,10 @@ from ai.common.schema import MediaValue, Question, is_media_item
 #: The code a refused question carries over DAP (``TaskError.INVALID_ARGUMENT``): the caller's to fix, not to retry.
 QUESTION_REFUSED_CODE = 'TASK_INVALID_ARGUMENT'
 
+#: The most inline media items one question may carry, its history's included: each becomes a file of its own in the
+#: caller's ``.tmp``.
+INLINE_MAX_ITEMS = 32
+
 
 class QuestionRefused(ValueError):
     """
@@ -231,8 +235,8 @@ def question_of(data: bytes, caller: Any, files: Optional[NodeFiles] = None) -> 
         The question, every media item's value a ``{mimeType, path}`` or whatever it was when it held no ``data``.
 
     Raises:
-        QuestionRefused: Inline media without a mimeType, not base64, empty or larger than 16 MiB; a caller with
-            no ``.tmp``; or a store that failed.
+        QuestionRefused: Inline media without a mimeType, not base64, empty or larger than 16 MiB; more than
+            ``INLINE_MAX_ITEMS`` inline items; a caller with no ``.tmp``; or a store that failed.
         ValueError: The question does not parse (the parser's own words).
     """
     # Step 1: the question, parsed
@@ -251,6 +255,11 @@ def question_of(data: bytes, caller: Any, files: Optional[NodeFiles] = None) -> 
             inline.append((where, item))
     if not inline:
         return question
+    if len(inline) > INLINE_MAX_ITEMS:
+        raise QuestionRefused(
+            f'a question may carry at most {INLINE_MAX_ITEMS} inline media items, and this one carries '
+            f'{len(inline)}: store the files and send their paths'
+        )
 
     # Step 3: every inline value decoded and checked before anything is stored, so a bad one leaves nothing behind
     contents = [_decoded(where, item.type, item.value.data) for where, item in inline]

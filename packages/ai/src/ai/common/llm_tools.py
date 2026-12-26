@@ -121,6 +121,11 @@ class InvalidTurn(InvalidRequest):
 #: limit for media sent inline (``ChatBase.media_input_limit``).
 MEDIA_INPUT_MAX_BYTES = 16 * 1024 * 1024
 
+#: The most bytes of media one request may carry in all when the provider documents no
+#: smaller total (``ChatBase.media_request_limit``): four items at their limit. Counted
+#: from the files' sizes before any is read, so one file named again and again is refused.
+MEDIA_REQUEST_MAX_BYTES = 4 * MEDIA_INPUT_MAX_BYTES
+
 #: Reads the file of one media item for the call being served: the item's value (its
 #: ``path`` in the caller's ``.tmp``) and the most bytes it may hold, giving the file's
 #: bytes; raises ``MediaUnreadable`` or ``MediaTooLarge``. ``LLMBase`` publishes one per

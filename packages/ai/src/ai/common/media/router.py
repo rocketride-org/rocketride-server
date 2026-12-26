@@ -47,6 +47,9 @@ from __future__ import annotations
 
 import base64
 import datetime
+import hashlib
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -84,6 +87,59 @@ class Routed:
     size: int
     stored: Optional[str]
     lane: bool
+
+
+@dataclass
+class StoredCopy:
+    """
+    A file the media base stores from the start of a stream it also sends down a lane, as a Return node checks it.
+
+    Attributes:
+        digest: The SHA-256 (hex) of the file's bytes once committed; None while it is being written.
+    """
+
+    digest: Optional[str] = None
+
+
+#: How many stored copies this process remembers (``stored_copy``). A Return node looks its stream's copy up at the
+#: stream's BEGIN, which follows the media base's own BEGIN at once; an older one forgotten is only stored again.
+STORED_COPIES_MAX = 1024
+
+_stored_copies: 'OrderedDict[str, StoredCopy]' = OrderedDict()
+_stored_copies_lock = threading.Lock()
+
+
+def storing(name: str) -> StoredCopy:
+    """
+    Record that the media base is storing a stream from its start under `name` in the caller's ``.tmp``.
+
+    Args:
+        name: The file's name inside ``.tmp`` (the lane's BEGIN names it as ``path``).
+
+    Returns:
+        The record, whose ``digest`` is set when the file is committed.
+    """
+    copy = StoredCopy()
+    with _stored_copies_lock:
+        _stored_copies[name] = copy
+        _stored_copies.move_to_end(name)
+        while len(_stored_copies) > STORED_COPIES_MAX:
+            _stored_copies.popitem(last=False)
+    return copy
+
+
+def stored_copy(name: str) -> Optional[StoredCopy]:
+    """
+    The copy the media base of this process stored, or is storing, under `name` in a caller's ``.tmp``.
+
+    Args:
+        name: The file's name inside ``.tmp``.
+
+    Returns:
+        Its record; None for a file the media base of this process did not store (any other file of the caller's).
+    """
+    with _stored_copies_lock:
+        return _stored_copies.get(name)
 
 
 def link_expiry(seconds: int) -> str:
@@ -329,11 +385,16 @@ def route(
             lane = _LaneSink(node, kind, mime) if to_lane else None
             if store_now:
                 file = _FileSink(tmp, name)
+            # A lane told of the stored copy can prove a stream is that copy: the copy is recorded, and its bytes hashed
+            copy = storing(name) if store_now and lane is not None else None
+            digest = hashlib.sha256() if copy is not None else None
             if lane is not None:
                 lane.begin(_description(node, part, kind, mime, size, job, TMP_PREFIX + name if store_now else None))
             for chunk in chunks:
                 job.check_cancel()
                 total += len(chunk)
+                if digest is not None:
+                    digest.update(chunk)
                 if file is not None:
                     file.write(chunk)
                 elif buffering:
@@ -354,6 +415,8 @@ def route(
                 raise ValueError(f'the {kind} source sent {total} bytes of the {size} it declared')
             if file is not None:
                 file.commit()
+            if copy is not None and digest is not None:
+                copy.digest = digest.hexdigest()
             if lane is not None:
                 lane.end()
     except BaseException:

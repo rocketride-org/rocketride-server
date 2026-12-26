@@ -18,6 +18,7 @@ Run with::
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import threading
@@ -25,7 +26,7 @@ import threading
 import pytest
 from rocketlib import AVI_ACTION
 
-from ai.common.media import CHUNK_BYTES, INLINE_MAX_BYTES, MediaCancelled, MediaPart, MediaUrl
+from ai.common.media import CHUNK_BYTES, INLINE_MAX_BYTES, MediaCancelled, MediaPart, MediaUrl, router
 from ai.common.schema import is_image_item
 
 from ._script_node import make_node
@@ -128,6 +129,19 @@ def test_file_and_lane_from_one_read_and_the_lane_names_the_stored_path():
     assert 'size' not in _begin(node)  # a stream of unknown length declares none
     [item] = node.instance.answers[0].items()
     assert item.value.path == f'.tmp/{path}'
+
+
+def test_a_stored_copy_the_lane_names_is_recorded_with_its_bytes_digest():
+    """A Return node trusts the lane's path only for a copy the media base recorded, and checks the stream against it."""
+    data = bytes(range(256)) * 3000
+    node = make_node(lambda q, job: iter([MediaPart('image/png', data)]), lanes=('answers', 'image'))
+
+    node.writeQuestions(question())
+
+    [path] = node.files.tmp.files
+    copy = router.stored_copy(path)
+    assert copy is not None and copy.digest == hashlib.sha256(data).hexdigest()
+    assert router.stored_copy('0' * 32 + '.png') is None
 
 
 def test_inline_over_the_limit_from_a_stream_starts_the_file_late_and_feeds_all_three_from_one_read():

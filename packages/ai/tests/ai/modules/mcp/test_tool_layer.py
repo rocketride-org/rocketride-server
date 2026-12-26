@@ -1425,6 +1425,35 @@ def test_an_app_older_than_resource_links_gets_the_link_in_the_json_alone():
     assert [block.type for block in new.content] == ['text', 'resource_link']
 
 
+def test_only_a_web_link_becomes_a_link_block_and_only_a_store_path_is_named_in_it():
+    """A url of another scheme gets no link block; a path not in the store's own form is never echoed."""
+    from ai.modules.mcp.answers import answered, media_links
+
+    payload = answered(
+        {
+            'answers': [
+                _items_answer(
+                    {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'javascript:alert(1)'}},
+                    {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'file:///C:/Users/me/secrets.txt'}},
+                    {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'http:no-host'}},
+                    {
+                        'type': 'image',
+                        'value': {'mimeType': 'image/png', 'url': 'https://files.example/x.png', 'path': '../../etc/x'},
+                    },
+                    {'type': 'image', 'value': IMAGE},
+                )
+            ]
+        }
+    )
+
+    links = media_links(payload)
+
+    assert [str(link.uri) for link in links] == ['https://files.example/x.png', IMAGE['url']]
+    assert links[0].name == 'x.png' and '../../etc/x' not in links[0].description
+    assert 'in your store' not in links[0].description
+    assert links[1].name == 'chart.png' and IMAGE['path'] in links[1].description
+
+
 def test_an_answer_list_of_plain_values_in_a_generic_result_is_not_read_as_items():
     """A tool's own result may hold an ``answers`` list whose ``answer`` is not items: it is no item list."""
     short = {'ok': True, 'answers': [{'answer': ['plain text']}]}
