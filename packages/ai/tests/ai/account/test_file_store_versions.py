@@ -858,6 +858,9 @@ async def _to_the_end(operations, what: str) -> list:
     operation takes a cancel only once its worker has ended (``run_to_end``), so a worker that is stuck
     would hold such a wait for ever and the deadlock would never be reported. An operation that fails
     ends the wait at once with its own error.
+
+    Reporting the deadlock does not end a worker thread that is stuck: Python joins its worker threads
+    as it exits, so the test run fails here by name and may still not end by itself.
     """
     tasks = [asyncio.ensure_future(operation) for operation in operations]
     done, pending = await asyncio.wait(tasks, timeout=_HANG_GUARD_SECONDS, return_when=asyncio.FIRST_EXCEPTION)
