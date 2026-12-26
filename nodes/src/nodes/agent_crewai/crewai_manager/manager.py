@@ -37,11 +37,12 @@ tool path), not via the `crewai` channel.
 from __future__ import annotations
 
 import json
-from typing import Any, Iterator, List, Tuple
+from typing import Any, Dict, Iterator, List, Tuple
 
 from rocketlib import debug, error, warning
 
 from ai.common.agent import AgentContext, binding_of
+from ai.common.agent._internal.answer import items_reply
 from ai.common.agent._internal.host import AgentHostServices
 from ai.common.agent.types import AgentRunResult
 from ai.common.schema import Question
@@ -133,13 +134,39 @@ def _finalize_answer(findings: List[str], final_text: str, result: Any) -> str:
     if final_text:
         return final_text
     if findings:
-        return '\n\n'.join(findings)
+        return _joined_findings(findings)
     raw = (
         safe_str(getattr(result, 'raw', None))
         or safe_str(getattr(getattr(result, 'result', None), 'raw', None))
         or safe_str(result)
     )
     return _strip_react_preamble(raw)
+
+
+def _joined_findings(findings: List[str]) -> str:
+    """The unsynthesized findings as one answer: joined as text, or, when a finding is a list of items, as one list.
+
+    Each finding is ``### <role>`` and its delegate's output. When the run asked for its
+    answer as a list of items (a crew member has a media tool, ``answer_tools``), a
+    delegate's output can be that list, and joined as text it would no longer be one: the
+    files it names would leave the answer. So when any finding is a list, the answer is one
+    list, in the findings' order: each role heading as a text item, then that delegate's
+    items, or its output as a text item. The headings are kept, as the text fallback keeps
+    them, so the reader still sees which crew member said what.
+
+    Args:
+        findings: The role-labeled delegate outputs, in task order.
+    """
+    parts = [finding.split('\n', 1) for finding in findings]
+    lists = [items_reply(body) for _role, body in parts]
+    if not any(lists):
+        return '\n\n'.join(findings)
+    entries: List[Dict[str, Any]] = []
+    for (role, body), items in zip(parts, lists):
+        gap = '\n\n' if entries else ''
+        entries.append({'type': 'text', 'text': f'{gap}{role}\n'})
+        entries.extend(items if items is not None else [{'type': 'text', 'text': body}])
+    return json.dumps(entries, ensure_ascii=False)
 
 
 _MGR_ROLE = 'Manager'
