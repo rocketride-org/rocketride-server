@@ -34,7 +34,7 @@ import mcp.types as types
 
 from rocketride import RocketRideClient
 
-from .answers import ANSWERS, answer_blocks, answer_failure, linked_result, takes_links
+from .answers import ANSWERS, Held, answer_blocks, answer_failure, linked_result, store_held, takes_links
 from .config import load_settings
 from .prompts import list_prompts, get_prompt
 from .resources import list_resources, read_resource
@@ -83,9 +83,10 @@ async def _handle_call(tool_name: str, arguments: Dict[str, Any], links: bool = 
     Run a pipeline tool and return its result in wire form: ``isError``, ``content``, ``structuredContent``.
 
     The pipeline's answers are read through the SDK's one reader (``answers.py``): the content is
-    what ran and its text output, then every answer's items in order, media by link and never by
-    bytes (``links`` False: no ``resource_link`` blocks, for an app that predates them). An answer
-    with an error makes the result an error.
+    what ran and its text output, then every answer's items in order and its Return lanes' links,
+    all media by link and never by bytes: media that came by value is stored in the caller's
+    ``.tmp`` first (``answers.store_held``). ``links`` False: no ``resource_link`` blocks, for an
+    app that predates them. An answer with an error makes the result an error.
     """
     if _client is None:
         raise RuntimeError('Client is not connected')
@@ -93,7 +94,9 @@ async def _handle_call(tool_name: str, arguments: Dict[str, Any], links: bool = 
     exec_resp = await execute_tool(client=_client, filepath=filepath, name=tool_name)
     status = exec_resp.get('status', 200)
     is_error = status >= 400
-    result_obj = linked_result(exec_resp.get('result')) if not is_error else None
+    held: Held = []
+    result_obj = linked_result(exec_resp.get('result'), held) if not is_error else None
+    await store_held(_client, held)
     failure = answer_failure(result_obj)
     content: List[Dict[str, Any]]
     if is_error:

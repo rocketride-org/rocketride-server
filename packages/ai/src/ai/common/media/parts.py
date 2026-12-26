@@ -33,7 +33,7 @@ bytes already in memory, an iterable of byte chunks, a binary file object, or a
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional, Tuple
 
 from rocketride.mixins.chat import MEDIA_ITEM_TYPES
 
@@ -42,6 +42,10 @@ MEDIA_KINDS = MEDIA_ITEM_TYPES
 
 #: An item is returned inline only when it is smaller than this many bytes; a larger one is stored, so the caller still gets it.
 INLINE_MAX_BYTES = 16 * 1024 * 1024
+
+#: The most of one stream a Return node holds by value when it reached ``INLINE_MAX_BYTES`` and the caller has no
+#: ``.tmp`` to store it in: past it the object fails, rather than hold a stream of any length in memory.
+UNSTORED_MAX_BYTES = 4 * INLINE_MAX_BYTES
 
 #: The link validity a media node asks for by default, in seconds: the server's cap.
 LINK_EXPIRES_IN = 3600
@@ -52,6 +56,12 @@ LINK_EXPIRES_MAX = 3600
 #: The most bytes one lane write carries, and one read of a stream or file object asks for: 1 MiB, the channel's chunk.
 CHUNK_BYTES = 1024 * 1024
 
+#: The most bytes one generated item may have, from any source: a larger one fails before or while it is read.
+MEDIA_MAX_BYTES = 1024 * 1024 * 1024
+
+#: The most redirects a :class:`MediaUrl` read follows, each to an https link on one of the provider's hosts.
+MEDIA_URL_MAX_REDIRECTS = 5
+
 #: The states a provider's job reports through :class:`JobState`.
 JOB_STATES = ('queued', 'working', 'done', 'failed', 'cancelled')
 
@@ -61,18 +71,34 @@ class MediaUrl:
     """
     A file the provider hosts, read once by an HTTP GET as it streams.
 
+    The link is read only over https and only from one of ``hosts``; a redirect is followed only to an https
+    link on one of them (at most ``MEDIA_URL_MAX_REDIRECTS``), and any other fails the part before it is sent.
+
     Attributes:
-        url: The provider's link to the file (``http`` or ``https``). Only a link the provider returned.
+        url: The provider's link to the file (``https``). Only a link the provider returned.
+        hosts: The provider's own hosts its files are served from (``files.provider.example``), exactly; a
+            link or a redirect to any other host is refused.
         headers: Headers the GET sends (a provider whose files need its key).
         client: The node's own ``httpx.Client`` to send the GET through (its base URL, its auth); None builds
             a plain client on the operator's outbound settings (``httpx_kwargs``), closed after the read.
-        timeout: Seconds one connect or one read may take. There is no limit on the whole download.
+        timeout: Seconds one connect or one read may take. There is no limit on the whole download's time;
+            its bytes stop at ``MEDIA_MAX_BYTES``.
     """
 
     url: str
+    hosts: Tuple[str, ...]
     headers: Optional[Mapping[str, str]] = None
     client: Any = None
     timeout: float = 60.0
+
+    def __post_init__(self) -> None:
+        """Refuse ``hosts`` given as one string: its characters would each be read as a host.
+
+        Raises:
+            TypeError: ``hosts`` is a string (``('files.provider.example')`` with no trailing comma).
+        """
+        if isinstance(self.hosts, str):
+            raise TypeError('hosts is the list of the provider hosts, not one string: write (host,)')
 
 
 @dataclass

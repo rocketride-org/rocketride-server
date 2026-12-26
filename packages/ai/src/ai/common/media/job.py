@@ -547,8 +547,9 @@ class MediaJob:
         - A ``status`` or ``result`` call that cannot reach the provider is tried again every 15 seconds and
           said in the events; after 3 minutes without reaching it the item fails with our own sentence (an
           ``ExplainedError``), which the answer carries as written. Reaching it once starts the count again.
-        - A cancel during the wait calls ``cancel(handle)`` (when given), the node's cancel hook, and raises
-          :class:`MediaCancelled`.
+        - A cancel during the submission or the wait calls ``cancel(handle)`` (when given), the node's cancel
+          hook, and raises :class:`MediaCancelled`. The whole call is one :meth:`working` block, so the status
+          worker sees the cancel while ``start``, ``status`` or ``result`` blocks.
 
         Args:
             start: Submits the job; returns its handle.
@@ -566,31 +567,33 @@ class MediaJob:
             ExplainedError: The provider could not be reached for 3 minutes (a ``provider_error``, in our own words).
             MediaCancelled: The caller cancelled.
         """
-        self.check_cancel()
-        self.status('queued')
-        handle = start()
-        remove = self.on_cancel(lambda: cancel(handle)) if cancel is not None else (lambda: None)
-        try:
-            while True:
-                state = self._reach(lambda: status(handle), message)
-                if isinstance(state, str):
-                    state = JobState(state)
-                if state.state not in JOB_STATES:
-                    raise ValueError(f'a job state is one of {", ".join(JOB_STATES)}, got {state.state!r}')
-                if state.state == 'done':
-                    break
-                if state.state == 'failed':
-                    raise MediaJobFailed(sanitize_provider_message(state.message) or 'the provider failed the job')
-                if state.state == 'cancelled':
-                    said = sanitize_provider_message(state.message)
-                    raise MediaJobFailed(
-                        f'the provider cancelled the job: {said}' if said else 'the provider cancelled the job'
-                    )
-                self._show_state(state, message)
-                self.wait(poll_interval)
-            return self._reach(lambda: result(handle), message)
-        finally:
-            remove()
+        # One working block from the submission to the result, so the status worker watches the cancel flag
+        # (and calls the node's hook) while start, status or result blocks, with no outer block from the node
+        with self.working(status='queued'):
+            handle = start()
+            # Registered before the block ends: a cancel the worker saw during start() cancels this job at once
+            remove = self.on_cancel(lambda: cancel(handle)) if cancel is not None else (lambda: None)
+            try:
+                while True:
+                    state = self._reach(lambda: status(handle), message)
+                    if isinstance(state, str):
+                        state = JobState(state)
+                    if state.state not in JOB_STATES:
+                        raise ValueError(f'a job state is one of {", ".join(JOB_STATES)}, got {state.state!r}')
+                    if state.state == 'done':
+                        break
+                    if state.state == 'failed':
+                        raise MediaJobFailed(sanitize_provider_message(state.message) or 'the provider failed the job')
+                    if state.state == 'cancelled':
+                        said = sanitize_provider_message(state.message)
+                        raise MediaJobFailed(
+                            f'the provider cancelled the job: {said}' if said else 'the provider cancelled the job'
+                        )
+                    self._show_state(state, message)
+                    self.wait(poll_interval)
+                return self._reach(lambda: result(handle), message)
+            finally:
+                remove()
 
     def _show_state(self, state: JobState, message: Optional[str]) -> None:
         """Carry a queued or working job's state into the events, saying a change of status at once."""

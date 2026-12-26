@@ -17,7 +17,7 @@ import contextlib
 import httpx
 import pytest
 
-from ai.common.chat import ChatCall
+from ai.common.chat import JSON_ATTEMPTS, ChatBase, ChatCall
 from ai.common.llm_base import LLMBase
 from ai.common.provider_errors import first_use_error
 from ai.common.schema import Question
@@ -140,6 +140,24 @@ def test_the_code_of_an_explained_error_is_the_answers():
         'Node: the Region names no profile: check the Region.',
     )
     assert (failed.error.code, failed.error.message) == ('provider_error', 'Node: the provider failed: try again.')
+
+
+def test_a_reply_that_never_reads_as_json_is_answered_with_our_sentence_and_none_of_it():
+    """The repair loop's last failure (``ChatBase._json_reply``) is our sentence; the reply it could not read is not in it."""
+    chat = ChatBase('test', {'model': 'test-model', 'modelOutputTokens': 4096}, {})
+    chat.chat_string = lambda _prompt, **_kwargs: 'Sure! Here is my plan for Acme Holdings.'
+    question = Question(expectJson=True)
+    question.addQuestion('Plan it.')
+    with pytest.raises(ValueError) as raised:
+        chat.chat(question)
+
+    answer = _answer(raised.value)
+
+    assert (answer.error.code, answer.error.message) == (
+        'provider_error',
+        f"the model's reply could not be read as JSON after {JSON_ATTEMPTS} attempts",
+    )
+    assert _shows_nothing_of_the_provider(answer.error.message) and 'Sure' not in answer.error.message
 
 
 @pytest.mark.parametrize('kind', [EmptyResponseError, ThinkTruncatedError])

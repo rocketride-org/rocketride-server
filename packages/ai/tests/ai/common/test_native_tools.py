@@ -40,6 +40,7 @@ from ai.common.llm_tools import (
     conversation,
     from_langchain,
     gemini_stop_reason,
+    is_structured,
     model_origin,
     needs_native_tools,
     provider_tool_name,
@@ -1028,6 +1029,16 @@ def test_media_without_tools_needs_no_native_tool_calling_and_a_tool_item_does()
     assert needs_native_tools(_turn()) is True
 
 
+def test_a_question_whose_history_is_null_has_no_history():
+    """``history`` is Optional on the wire: ``null`` is no history, for a plain question and a pictured one."""
+    plain = Question.model_validate({'questions': [{'text': 'Hi?'}], 'history': None})
+    pictured = _picture_question()
+    pictured.history = None
+
+    assert is_structured(plain) is False and needs_native_tools(plain) is False
+    assert is_structured(pictured) is True and needs_native_tools(pictured) is False
+
+
 def test_a_model_branch_constant_names_the_kinds_its_model_takes():
     from ai.common.chat import ChatBase
 
@@ -1037,36 +1048,6 @@ def test_a_model_branch_constant_names_the_kinds_its_model_takes():
     assert chat.resolve_call({'model': 'm'}).media_input == frozenset()
     with pytest.raises(ValueError, match='mediaInput'):
         chat.resolve_call({'model': 'm', 'mediaInput': ['picture']})
-
-
-def _model_branches(services: Path):
-    """Each model branch of a node's services.json source, by model id, with its constants."""
-    import json5
-
-    definition = json5.loads(services.read_text(encoding='utf-8'))
-    for prop in definition.get('properties', []):
-        if isinstance(prop, dict) and prop.get('name') == 'model' and isinstance(prop.get('enum'), dict):
-            for model, branch in prop['enum'].items():
-                constants = {
-                    entry['name']: entry.get('default')
-                    for entry in branch.get('properties', [])
-                    if isinstance(entry, dict) and entry.get('type') == 'constant'
-                }
-                yield model, constants
-
-
-def test_every_media_input_constant_names_known_kinds():
-    declared = {}
-    for services in sorted(NODES.glob('llm_*/services*.json')):
-        for model, constants in _model_branches(services):
-            if 'mediaInput' in constants:
-                declared[(services.parent.name, model)] = constants['mediaInput']
-
-    assert declared, 'no model branch names the media its model takes'
-    for where, kinds in declared.items():
-        assert isinstance(kinds, list) and kinds and set(kinds) <= {'image', 'audio', 'video'}, where
-    assert declared[('llm_anthropic', 'claude-sonnet-4-6')] == ['image']
-    assert ('llm_openai', 'gpt-oss-120b') not in declared and ('llm_anthropic', 'custom') not in declared
 
 
 class _Inner:

@@ -184,3 +184,29 @@ def test_a_call_that_never_answers_raises_the_nodes_own_sentence():
         chat.chat(_question())
 
     assert str(raised.value).startswith('Request timed out.'), str(raised.value)
+
+
+def test_a_stream_that_fails_after_its_first_text_raises_the_nodes_own_sentence_and_is_not_sent_again():
+    """Streamed, as the node's writeQuestions asks: text reached the caller, then the connection dropped.
+
+    The call raises the node's wording (map_exception), which writeQuestions makes the Answer's
+    error, and the request is not sent again non-streamed on top of the text already out.
+    """
+    from ai.common.util import ExplainedError
+
+    chat = _make_chat({'input_tokens': 1, 'output_tokens': 1})
+
+    def stream(prompt, **_kwargs):
+        yield _Result('The first words of the answer. ', None)
+        yield _Result('More', None)
+        raise TimeoutError('connection timed out')
+
+    chat._llm.stream = stream
+    chunks = []
+
+    with pytest.raises(ExplainedError) as raised:
+        chat.chat(_question(), on_chunk=chunks.append)
+
+    assert str(raised.value).startswith('Request timed out.'), str(raised.value)
+    assert ''.join(chunks).startswith('The first words')
+    assert chat._llm.calls == 0

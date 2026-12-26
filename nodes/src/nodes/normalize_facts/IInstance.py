@@ -104,9 +104,10 @@ class IInstance(IInstanceBase):
         and field of it kept; each later fact answer's other items (images,
         audio, video, tool calls), if it has any, go out as an answer of their
         own, with its fields. Non-fact items and answers are emitted verbatim,
-        in arrival order, after the facts. A flush may run more than once per
-        object: each one dedupes and emits only its own batch, and a second one
-        in a row has nothing queued and emits nothing.
+        in arrival order, after the facts; with no fact in the batch, the first
+        fact answer's other items keep its place among them. A flush may run
+        more than once per object: each one dedupes and emits only its own
+        batch, and a second one in a row has nothing queued and emits nothing.
         """
         # Take the batch and start the next one empty before emitting, so each
         # item goes out exactly once whatever a later flush does
@@ -120,6 +121,7 @@ class IInstance(IInstanceBase):
         extras = []
         saw_list = False
         host = None
+        host_at = 0
         for answer, data in pending:
             if isinstance(data, dict):
                 facts.append(data)
@@ -133,6 +135,8 @@ class IInstance(IInstanceBase):
             # The first fact answer carries the batch's facts; a later one keeps only its other items
             if host is None:
                 host = answer
+                # Its place among the extras, where its other items go when the batch holds no fact
+                host_at = len(extras)
             else:
                 rest = replace_answer_json(answer, None)
                 if rest.items():
@@ -146,10 +150,10 @@ class IInstance(IInstanceBase):
             payload = deduped[0] if len(deduped) == 1 and not saw_list and not extras else deduped
             self.instance.writeAnswers(replace_answer_json(host, payload))
         elif host is not None:
-            # A fact answer whose payload held no fact dict: its other items still go out
+            # A fact answer whose payload held no fact dict: its other items still go out, in arrival order
             rest = replace_answer_json(host, None)
             if rest.items():
-                self.instance.writeAnswers(rest)
+                extras.insert(host_at, rest)
 
         # Everything that is not a fact follows, verbatim and in arrival order
         for item in extras:

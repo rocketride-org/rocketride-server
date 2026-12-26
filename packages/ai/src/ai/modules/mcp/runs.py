@@ -41,7 +41,7 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from ai.common.close_body import object_failed
 
 from . import identity
-from .answers import answer_failure, failure_text, linked_result
+from .answers import Held, answer_failure, failure_text, linked_result, store_held
 from .errors import HardError, ToolError, normalize_error
 from .functions import encode, run_signals
 from .registry import RUN_KEEP_SECONDS, TaskRegistry
@@ -291,11 +291,13 @@ class Runs:
     ) -> Dict[str, Any]:
         """Send each input to the started run, save what the pipe answered to the store, and return it.
 
-        Each input's result holds its answers as items, media by link and never by bytes
-        (``answers.linked_result``), in the store as in the tool result. An input whose close
-        carries an error, or whose answer does, fails the run.
+        Each input's result holds its answers as items and all its media by link, never by bytes
+        (``answers.linked_result``; media that came by value is stored in the caller's ``.tmp`` first,
+        ``answers.store_held``), in the store as in the tool result. An input whose close carries an
+        error, or whose answer does, fails the run.
         """
         outputs: List[Dict[str, Any]] = []
+        held: Held = []
         result = {
             'pipe': run.target,
             'address': started.get('address'),
@@ -308,9 +310,11 @@ class Runs:
             if text is not None:
                 data = text.encode('utf-8')
                 answer = await send_once(sdk, run.token, data, None, 'text/plain', params)
-                outputs.append({'input': 'text', 'result': linked_result(answer)})
+                outputs.append({'input': 'text', 'result': linked_result(answer, held)})
             for path in files:
-                outputs.append({'input': path, 'result': linked_result(await _send_file(sdk, run.token, path, params))})
+                answer = await _send_file(sdk, run.token, path, params)
+                outputs.append({'input': path, 'result': linked_result(answer, held)})
+            await store_held(sdk, held)
             failed = next(
                 (out for out in outputs if object_failed(out['result']) or answer_failure(out['result'])), None
             )

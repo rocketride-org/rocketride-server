@@ -62,7 +62,12 @@ it (``ai.doors.authorize``), and audited there; the unscoped door and
   its ``.tmp`` folder for a request that names ``folder: ".tmp"``, and
   nowhere else. ``.tmp`` is the folder a client's own ``.tmp/...`` path
   names (``file_store.node_tmp_root``), so a node reads what its caller
-  uploaded and writes what the caller reads back. A path may begin with a
+  uploaded and writes what the caller reads back. A team's or the org's
+  ``.tmp`` is the folder the caller's ``@<team>/.tmp`` or ``@org/.tmp``
+  names, so a request with a caller reaches it only as that caller's file
+  API does (``file_store.resolve_scope``: ``task.store`` in the team,
+  ``org.admin`` in the org); a run with no caller keeps its rung's reach.
+  A path may begin with a
   scope word (``@team/x``) on the
   unscoped door; every other root, ``..`` and every escape is refused here
   and again by the file store. Handles belong to (engine, control, binding):
@@ -80,7 +85,10 @@ import json
 import secrets
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
-from ai.account.file_store import NODE_FOLDERS, NODE_STORAGE, TMP, normalize_path
+from ai.account.audience import parse_owner
+from ai.account.file_store import NODE_FOLDERS, NODE_STORAGE, TMP, normalize_path, resolve_scope
+from ai.account.models import RequestContext
+from ai.account.roots import KIND_ORG, KIND_USER
 from ai.account.state_store import StateError, encode_value, state_key, state_scope, state_store
 from ai.account.store import StorageError, Store
 from ai.constants import (
@@ -328,6 +336,45 @@ async def _authorize(
         noun = 'org' if kind == WORD_ORG else 'team'
         raise ChannelRefused(
             f'{command}: {word}: this binding may not reach that {noun} on {surface} ({refused.code})'
+        ) from None
+
+
+def _tmp_as_file_api(caller: 'AccountInfo', scope: DoorScope, word: str, command: str) -> None:
+    """
+    Refuse a team's or the org's ``.tmp`` to a caller whose own file API refuses it.
+
+    A team's and the org's ``.tmp`` are the folders the caller's own
+    ``@<team>/.tmp/...`` and ``@org/.tmp/...`` name (``file_store.node_tmp_root``),
+    so a node working for the caller reaches them only as the file API lets
+    the caller: the decision is that API's own (``file_store.resolve_scope``,
+    asked for the scope's ``=team/<tid>/.tmp`` or ``=org/<oid>/.tmp`` in the
+    caller's session), which allows a team's to a member holding ``task.store``
+    there and the org's to an ``org.admin``. The account's door rule
+    (``_authorize``) never sees the folder, so it cannot tell ``.tmp`` from
+    ``.node-storage``. The caller's own ``.tmp`` is theirs and asks nothing,
+    as their file API's own tree asks nothing.
+
+    Args:
+        caller: The binding's caller.
+        scope: The scope the request resolved to.
+        word: A scope word the request named, for the refusal.
+        command: The command, named in a refusal.
+
+    Raises:
+        ChannelRefused: The caller's file API refuses that folder.
+    """
+    owner = parse_owner(scope.owner)
+    if owner.kind == KIND_USER:
+        return
+    try:
+        resolve_scope(
+            RequestContext(account_info=caller), str(caller.userId or ''), normalize_path(f'{scope.owner}/{TMP}')
+        )
+    except PermissionError:
+        needs = 'org.admin in the org' if owner.kind == KIND_ORG else 'task.store in the team'
+        raise ChannelRefused(
+            f"{command}: {word}: the {owner.kind}'s {TMP} is reached only as this caller's file API reaches it "
+            f'(with {needs})'
         ) from None
 
 
@@ -624,7 +671,8 @@ async def _files(
 
     Raises:
         ChannelRefused: No owner, a folder, path or word the door refuses, two
-            scopes in one request, or a scope this binding does not have.
+            scopes in one request, a scope this binding does not have, or a
+            team's or the org's ``.tmp`` the caller's own file API refuses.
     """
     # Step 1: the binding, and the scope word the door is bound to: None and '' are the unscoped door, and any
     # other value that is not a word is refused here in the words the state commands answer it with, before a
@@ -673,6 +721,10 @@ async def _files(
     if paths:
         for word in resolved:
             await _authorize(task, arguments, control, caller, scope, word, command)
+        # A team's or the org's .tmp, for a request with a caller: only as that caller's file API reaches it. A run
+        # with no caller has no file API session to judge by and keeps its rung's reach
+        if folder == TMP and caller is not None:
+            _tmp_as_file_api(caller, scope, next(iter(resolved)), command)
 
     # Step 4: a binding that ended while the scope or the account was awaited: release_binding ran before this
     # request registered its connection, so nothing would close what it opens until the engine ends. Its owner is

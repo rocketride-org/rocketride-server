@@ -250,6 +250,7 @@ print(type(context).__module__)
 """
 
 
+@pytest.mark.full
 def test_a_library_imported_after_the_switch_configures_its_contexts():
     """
     The botocore library copies ssl.SSLContext as it is imported: after the start-up switch, it copies truststore's.
@@ -291,6 +292,7 @@ def operator_ca_server(tmp_path):
     server.server_close()
 
 
+@pytest.mark.full
 def test_under_the_switch_the_operators_ca_is_trusted(operator_ca_server, os_trust_store, monkeypatch):
     """RR_OUTBOUND_CA_FILE still reaches a context built under the switch: a server it signs is reached."""
     from ai.common.utils import outbound

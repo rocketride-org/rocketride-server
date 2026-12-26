@@ -555,9 +555,13 @@ class TestIInstanceLifecycle:
     @staticmethod
     def _load_iinstance_class():
         """Load IInstance without triggering rocketlib imports."""
+        # Read before the stubs go in: it needs the real rocketlib
+        from ai.common.validation import sanitize_prompt
+
         # Stub rocketlib and ai.common.schema
         saved = {}
         stubs = {
+            'ai.common.validation': types.ModuleType('ai.common.validation'),
             'rocketlib': types.ModuleType('rocketlib'),
             'rocketlib.error': types.ModuleType('rocketlib.error'),
             'rocketlib.types': types.ModuleType('rocketlib.types'),
@@ -590,6 +594,7 @@ class TestIInstanceLifecycle:
                 self.instructions = kwargs.get('instructions', [])
                 self.messages = kwargs.get('messages', [])
                 self.items = kwargs.get('items', [])
+                self.history = kwargs.get('history', [])
 
             def addContext(self, ctx):
                 self.context.append(ctx)
@@ -615,7 +620,24 @@ class TestIInstanceLifecycle:
         stubs['rocketlib'].warning = lambda *a, **kw: None
         stubs['ai.common.schema'].Question = FakeQuestion
         stubs['ai.common.schema'].Answer = FakeAnswer
-        stubs['ai.common.schema'].is_text_item = lambda item: getattr(item, 'type', None) == 'text'
+        # The real item guards: the node reads real items through them
+        from rocketride import (
+            is_json_item,
+            is_media_item,
+            is_reasoning_item,
+            is_text_item,
+            is_tool_call_item,
+            is_tool_result_item,
+        )
+
+        stubs['ai.common.schema'].is_text_item = is_text_item
+        stubs['ai.common.schema'].is_json_item = is_json_item
+        stubs['ai.common.schema'].is_tool_result_item = is_tool_result_item
+        stubs['ai.common.schema'].is_media_item = is_media_item
+        stubs['ai.common.schema'].is_reasoning_item = is_reasoning_item
+        stubs['ai.common.schema'].is_tool_call_item = is_tool_call_item
+        # The real prompt cleaner: the node checks the text as the model is sent it
+        stubs['ai.common.validation'].sanitize_prompt = sanitize_prompt
         stubs['depends'].depends = lambda *a, **kw: None
 
         for name, stub in stubs.items():
@@ -792,10 +814,21 @@ class TestIInstanceLifecycle:
                 ],
                 False,
             ),
+            # Two user messages after the model's last: both are new on this turn
+            (
+                [
+                    {'role': 'user', 'content': 'Look it up.'},
+                    _CALL,
+                    {'role': 'user', 'content': [{'type': 'tool_result', 'callId': 'c1', 'content': _INJECTION}]},
+                    {'role': 'user', 'content': 'hi'},
+                ],
+                True,
+            ),
+            ([{'role': 'user', 'content': _INJECTION}, {'role': 'user', 'content': 'hi'}], True),
         ],
     )
-    def test_a_turn_mode_question_is_checked_on_its_last_user_message(self, messages, blocked):
-        """A turn's questions are empty, so its input is the text and tool results of its last user message."""
+    def test_a_turn_mode_question_is_checked_on_its_user_messages_after_the_models_last(self, messages, blocked):
+        """A turn's questions are empty, so its input is the text and tool results of what follows the model's last message."""
         from ai.common.schema import Question
 
         IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
@@ -927,6 +960,159 @@ class TestIInstanceLifecycle:
         inst.writeQuestions(question)
 
         assert forwarded == []
+
+    @staticmethod
+    def _ask_items(items, history=()):
+        """Run a real Question holding `items` through a block-mode guardrail on the topic 'confidential'.
+
+        `history` is the question's history entries, in order. Returns the questions the
+        node forwarded: empty when it blocked.
+        """
+        from ai.common.schema import Question
+
+        IInstance, EngineClass, _, _, _ = TestIInstanceLifecycle._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': 'block', 'blocked_topics': ['confidential']})
+        forwarded = []
+        inst.instance = types.SimpleNamespace(writeQuestions=forwarded.append)
+        question = Question()
+        for entry in history:
+            question.addHistory(entry)
+        for item in items:
+            question.addItem(item)
+        inst.writeQuestions(question)
+        return forwarded
+
+    @pytest.mark.parametrize('control', ['\x00', '\x07', '\x7f', '\x85'])
+    def test_a_blocked_word_split_by_a_control_character_is_caught(self, control):
+        """The model's text has control characters taken out, so the model reads the word whole."""
+        forwarded = self._ask_items([{'type': 'text', 'value': f'the confi{control}dential plan'}])
+
+        assert forwarded == []
+
+    def test_a_blocked_word_in_the_tool_result_that_ends_the_history_is_caught(self):
+        """A history ending with the user is the same user message as the question, so it is checked."""
+        from ai.common.schema import QuestionHistory
+
+        history = [
+            QuestionHistory(
+                role='assistant', content=[{'type': 'toolCall', 'value': {'id': 'c1', 'name': 'find', 'args': {}}}]
+            ),
+            QuestionHistory(
+                role='user',
+                content=[{'type': 'toolResult', 'value': {'callId': 'c1', 'content': 'the confidential plan'}}],
+            ),
+        ]
+
+        assert self._ask_items([{'type': 'text', 'value': 'Summarise that.'}], history) == []
+
+    def test_a_blocked_word_in_the_text_that_ends_the_history_is_caught(self):
+        """A plain-text user entry that ends the history is checked like the question."""
+        from ai.common.schema import QuestionHistory
+
+        history = [QuestionHistory(role='user', content='the confidential plan')]
+
+        assert self._ask_items([{'type': 'text', 'value': 'Summarise that.'}], history) == []
+
+    def test_earlier_history_and_the_models_own_last_entry_are_not_checked(self):
+        """Only a user entry that ends the history joins the question; the rest was checked on its own turn."""
+        from ai.common.schema import QuestionHistory
+
+        history = [
+            QuestionHistory(role='user', content='the confidential plan'),
+            QuestionHistory(role='assistant', content='I cannot share the confidential plan.'),
+        ]
+
+        assert len(self._ask_items([{'type': 'text', 'value': 'Thanks.'}], history)) == 1
+
+    def test_every_user_entry_after_the_models_last_entry_is_checked(self):
+        """Two user entries after the model's calls are both new: the tool result before the last one is checked."""
+        from ai.common.schema import QuestionHistory
+
+        call = {'type': 'toolCall', 'value': {'id': 'c1', 'name': 'find', 'args': {}}}
+        result = {'type': 'toolResult', 'value': {'callId': 'c1', 'content': 'the confidential plan'}}
+        history = [
+            QuestionHistory(role='assistant', content=[call]),
+            QuestionHistory(role='user', content=[result]),
+            QuestionHistory(role='user', content='hi'),
+        ]
+
+        assert self._ask_items([{'type': 'text', 'value': 'ok'}], history) == []
+
+    def test_a_user_entry_before_a_user_entry_the_model_is_not_sent_is_checked(self):
+        """A user entry holding only reasoning gives the model nothing, so the entry before it ends the history."""
+        from ai.common.schema import QuestionHistory
+
+        history = [
+            QuestionHistory(role='user', content='the confidential plan'),
+            QuestionHistory(role='user', content=[{'type': 'reasoning', 'value': {'text': 'thinking'}}]),
+        ]
+
+        assert self._ask_items([{'type': 'text', 'value': 'ok'}], history) == []
+
+    def test_a_user_entry_before_an_assistant_entry_of_media_only_is_checked(self):
+        """The model is not sent an assistant entry that holds only media, so the user entry before it ends the history."""
+        from ai.common.schema import QuestionHistory
+
+        history = [
+            QuestionHistory(role='user', content='the confidential plan'),
+            QuestionHistory(
+                role='assistant', content=[{'type': 'image', 'value': {'path': '.tmp/a.png', 'mimeType': 'image/png'}}]
+            ),
+        ]
+
+        assert self._ask_items([{'type': 'text', 'value': 'Summarise that.'}], history) == []
+
+    def test_a_blocked_word_split_over_two_text_items_is_caught(self):
+        """The prompt joins text items with nothing between them, so the model reads the word whole."""
+        forwarded = self._ask_items(
+            [{'type': 'text', 'value': 'Show me the confi'}, {'type': 'text', 'value': 'dential plan.'}]
+        )
+
+        assert forwarded == []
+
+    def test_a_blocked_word_in_a_json_item_is_caught(self):
+        """A JSON item reaches the model as its text, so its values are checked."""
+        forwarded = self._ask_items([{'type': 'json', 'value': {'note': ['the', 'confidential plan']}}])
+
+        assert forwarded == []
+
+    def test_a_blocked_word_in_a_tool_result_is_caught(self):
+        """A tool result's content reaches the model as text, so it is checked."""
+        forwarded = self._ask_items(
+            [
+                {'type': 'text', 'value': 'Here is what the tool found.'},
+                {'type': 'toolResult', 'value': {'callId': 'c1', 'content': 'The confidential plan is attached.'}},
+            ]
+        )
+
+        assert forwarded == []
+
+    def test_an_allowed_question_of_text_json_and_tool_result_items_passes(self):
+        """Nothing blocked in any item: the question goes on as it came."""
+        forwarded = self._ask_items(
+            [
+                {'type': 'text', 'value': 'Show me the '},
+                {'type': 'text', 'value': 'public plan.'},
+                {'type': 'json', 'value': {'note': 'the public plan'}},
+                {'type': 'toolResult', 'value': {'callId': 'c1', 'content': 'The public plan is attached.'}},
+            ]
+        )
+
+        assert len(forwarded) == 1
+
+    def test_media_items_pass_through_unchecked(self):
+        """Images, audio and video are not checked: a question of only media goes on, every item in place."""
+        forwarded = self._ask_items(
+            [
+                {'type': 'image', 'value': {'mimeType': 'image/png', 'path': 'photos/confidential.png'}},
+                {'type': 'audio', 'value': {'mimeType': 'audio/wav', 'path': 'clips/confidential.wav'}},
+                {'type': 'video', 'value': {'mimeType': 'video/mp4', 'path': 'clips/confidential.mp4'}},
+            ]
+        )
+
+        (sent,) = forwarded
+        assert [item.type for item in sent.items] == ['image', 'audio', 'video']
 
     def test_write_documents_skips_empty_and_none(self):
         """Verify writeDocuments skips None, empty, and whitespace-only content."""

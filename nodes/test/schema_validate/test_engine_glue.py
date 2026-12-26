@@ -40,7 +40,7 @@ import pytest
 from rocketlib.config import ConfigError
 
 from rocketlib import IGlobalBase
-from ai.common.schema import Answer, ImageItem, JsonItem, MediaValue, TextItem
+from ai.common.schema import Answer, AnswerError, ImageItem, JsonItem, MediaValue, TextItem
 from nodes.schema_validate.IInstance import IInstance
 
 
@@ -165,6 +165,21 @@ def test_json_lane_non_json_text_passes_through():
     out = captured.answers[0]
     assert out.expectJson is True
     assert out.getText() == 'not json at all'
+
+
+def test_a_failed_answer_passes_through_with_its_error():
+    """A JSON call's answer with an error and no content carries no fact: it goes out as it came, its error kept."""
+    inst, captured = _build_instance()
+    inst.open(types.SimpleNamespace())
+    failed = Answer(expectJson=True, error=AnswerError(code='provider_error', message='the model failed'))
+
+    inst.writeAnswers(failed)
+    inst.flush()
+
+    (out,) = captured.answers
+    assert out.items() == []
+    assert out.error == AnswerError(code='provider_error', message='the model failed')
+    assert out.expectJson is True
 
 
 def _image(path):

@@ -37,7 +37,7 @@ tool path), not via the `crewai` channel.
 from __future__ import annotations
 
 import json
-from typing import Any, List, Tuple
+from typing import Any, Iterator, List, Tuple
 
 from rocketlib import debug, error, warning
 
@@ -188,55 +188,13 @@ class CrewManager(CrewBase):
           4. Kick off a hierarchical Crew and return the synthesised result.
         """
         from crewai import Agent, Crew, Process, Task
-        from rocketlib.types import IInvokeCrew
 
         pSelf = context.invoker
         prompt = safe_str(question.getPrompt())
         debug('agent_crewai_manager _run start run_id={} prompt_len={}'.format(context.run_id, len(prompt)))
 
-        # 1. Discover all connected sub-agents via per-node invoke (mirrors the tool
-        #    discovery pattern in AgentHostServices.Tools.__init__).
-        #    A no-nodeId invoke stops at the first successful handler, so we iterate
-        #    each crewai node individually with nodeId= to reach all of them.
-        crewai_node_ids = pSelf.instance.getControllerNodeIds('crewai')
-        debug(
-            'crewai_manager fan-out: getControllerNodeIds("crewai") returned {} ids: {!r}'.format(
-                len(crewai_node_ids or []), crewai_node_ids
-            )
-        )
-        if not crewai_node_ids:
-            raise RuntimeError('CrewAI Manager: no sub-agents connected on the crewai channel')
-
-        descriptors = []
-        for node_id in crewai_node_ids:
-            req = IInvokeCrew.Describe()
-            debug(
-                'crewai_manager invoking node_id={!r} with req.op={!r} initial req.agents type={} len={}'.format(
-                    node_id,
-                    req.op,
-                    type(req.agents).__name__,
-                    len(req.agents or []),
-                )
-            )
-            try:
-                pSelf.instance.invoke(req, component_id=node_id)
-                debug(
-                    'crewai_manager invoke returned for node_id={!r}: req.agents type={} len={}'.format(
-                        node_id,
-                        type(req.agents).__name__,
-                        len(req.agents or []),
-                    )
-                )
-            except Exception as e:
-                debug('crewai_manager invoke RAISED for node_id={!r}: {}: {}'.format(node_id, type(e).__name__, e))
-            for agent_desc in req.agents:
-                if agent_desc is not None:
-                    descriptors.append(agent_desc)
-
-        debug('crewai_manager fan-out complete: collected {} descriptors total'.format(len(descriptors)))
-
-        if not descriptors:
-            raise RuntimeError('CrewAI Manager: no sub-agents responded to the describe fan-out')
+        # 1. Discover all connected sub-agents
+        descriptors = self._describe_delegates(context)
 
         # 2. Build the manager's LLM (uses this node's own llm channel).
         manager_llm = self._build_crew_llm(context, _MGR_ROLE)
@@ -272,7 +230,8 @@ class CrewManager(CrewBase):
                 # events CrewAI's bus delivers after the kickoff returned
                 binding=binding_of(d.invoke),
                 # Share the manager's produced files, so a file a delegate's tool
-                # made can be listed in the manager's answer; and the question's media
+                # made can be listed in the manager's answer (answer_tools names
+                # the delegate's tools); and the question's media
                 media=context.media,
                 question_media=context.question_media,
             )
@@ -421,6 +380,72 @@ class CrewManager(CrewBase):
         )
 
         return _finalize_answer(findings, final_text, result), result
+
+    def answer_tools(self, context: AgentContext) -> Iterator[Any]:
+        """The manager's own tools, then each crew member's: a file a delegate's tool made is the run's.
+
+        Every delegate's sub-context shares the run's files (``context.media``),
+        so with a media tool on a crew member alone the manager's answer is still
+        the list of items, its files kept. The delegates are described only when
+        the manager's own tools have no media tool.
+        """
+        yield from super().answer_tools(context)
+        for d in self._describe_delegates(context):
+            yield AgentHostServices.Tools(d.invoke)
+
+    def _describe_delegates(self, context: AgentContext) -> List[Any]:
+        """Fan out ``describe`` to every node on the ``crewai`` channel and return their descriptors.
+
+        Mirrors the tool discovery pattern in ``AgentHostServices.Tools.__init__``.
+        A no-nodeId invoke stops at the first successful handler, so each crewai
+        node is invoked individually with nodeId= to reach all of them.
+
+        Raises:
+            RuntimeError: No sub-agent is connected on the channel, or none described itself.
+        """
+        from rocketlib.types import IInvokeCrew
+
+        pSelf = context.invoker
+        crewai_node_ids = pSelf.instance.getControllerNodeIds('crewai')
+        debug(
+            'crewai_manager fan-out: getControllerNodeIds("crewai") returned {} ids: {!r}'.format(
+                len(crewai_node_ids or []), crewai_node_ids
+            )
+        )
+        if not crewai_node_ids:
+            raise RuntimeError('CrewAI Manager: no sub-agents connected on the crewai channel')
+
+        descriptors = []
+        for node_id in crewai_node_ids:
+            req = IInvokeCrew.Describe()
+            debug(
+                'crewai_manager invoking node_id={!r} with req.op={!r} initial req.agents type={} len={}'.format(
+                    node_id,
+                    req.op,
+                    type(req.agents).__name__,
+                    len(req.agents or []),
+                )
+            )
+            try:
+                pSelf.instance.invoke(req, component_id=node_id)
+                debug(
+                    'crewai_manager invoke returned for node_id={!r}: req.agents type={} len={}'.format(
+                        node_id,
+                        type(req.agents).__name__,
+                        len(req.agents or []),
+                    )
+                )
+            except Exception as e:
+                debug('crewai_manager invoke RAISED for node_id={!r}: {}: {}'.format(node_id, type(e).__name__, e))
+            for agent_desc in req.agents:
+                if agent_desc is not None:
+                    descriptors.append(agent_desc)
+
+        debug('crewai_manager fan-out complete: collected {} descriptors total'.format(len(descriptors)))
+
+        if not descriptors:
+            raise RuntimeError('CrewAI Manager: no sub-agents responded to the describe fan-out')
+        return descriptors
 
     def _synthesize_delegate_findings(
         self,

@@ -2518,6 +2518,12 @@ class IEndpoint(IEndpointBase):
                     retry=attempt,
                 ),
             )
+            # A failed model call is recorded on this retry's copy, not returned as text
+            if meta.get('_pipelineError') == 'model_error':
+                debug(f'Discord: retry {attempt} for {message.id} failed on the model, not an answer')
+                if errors is not None:
+                    errors.append('model_error')
+                return ''
             answer = self._answer_text(answer)
             reply = sanitize_reply(answer, markers, self._handoff_alias()) if answer else ''
             # The raw answer and what sanitizing left of it: either may be the

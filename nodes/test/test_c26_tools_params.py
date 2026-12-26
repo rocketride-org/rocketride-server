@@ -43,10 +43,6 @@ from .framework.controls import assert_config_refuses, assert_params, control_co
 
 _RESPONSE = ['laneName']
 
-#: The Return Image, Audio and Video services' settings: the key, then how the stream is returned (by value or by
-#: reference) and, in the by-reference branch, how long its link opens the file. Each is the caller's, never an LLM's.
-_RESPONSE_MEDIA = ['laneName', 'returnBy', 'reference.linkValidity']
-
 #: The scan_cropper scan types, each with its own detection branch.
 _SCANS = ('album', 'detail', 'loose', 'textured')
 
@@ -267,9 +263,8 @@ SCHEMAS = {
     ),
     **{
         f'rocketride.response_{lane}': (_RESPONSE, _RESPONSE, {})
-        for lane in ('answers', 'documents', 'hash', 'json', 'questions', 'table', 'text')
+        for lane in ('answers', 'audio', 'documents', 'hash', 'image', 'json', 'questions', 'table', 'text', 'video')
     },
-    **{f'rocketride.response_{lane}': (_RESPONSE_MEDIA, _RESPONSE_MEDIA, {}) for lane in ('audio', 'image', 'video')},
 }
 
 
