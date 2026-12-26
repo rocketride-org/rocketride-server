@@ -23,6 +23,7 @@
 
 from rocketlib import Entry, IInstanceBase
 from ai.common.schema import Answer
+from ai.common.utils.answer_json import replace_answer_json
 
 from .normalize import build_mapping, dedupe_facts, normalize_payload
 
@@ -30,9 +31,9 @@ from .normalize import build_mapping, dedupe_facts, normalize_payload
 class IInstance(IInstanceBase):
     """Normalize fact answers by this call's rules; the control holds nothing (no IGlobal)."""
 
-    # Normalized payloads collected since the last flush, emitted by flush.
-    # Each entry is (kind, data): kind == 'json' for dict/list payloads,
-    # kind == 'text' for pass-through text. See writeAnswers/flush.
+    # Answers collected since the last flush, emitted by flush.
+    # Each entry is (answer, normalized): the node's copy of the answer, and its
+    # normalized dict/list payload, or None for an answer that passes through. See writeAnswers/flush.
     pending: list = None
 
     # This call's normalisation rules, built from its settings on first use
@@ -71,22 +72,24 @@ class IInstance(IInstanceBase):
         ownership of the ``answers`` lane via ``preventDefault`` and re-emits the
         whole batch itself in ``flush`` after de-duplicating. Fact dicts are
         enriched with a ``normalized`` block plus provenance; plain text and
-        non-fact JSON pass through unchanged. Records are never dropped except as
-        exact duplicates.
+        non-fact JSON pass through unchanged, every item and field kept.
+        Records are never dropped except as exact duplicates.
 
-        The payload is extracted here (not the ``Answer`` object) so nothing
-        depends on the engine reusing the object after this call returns.
+        A copy of the answer is kept here, so nothing depends on the engine
+        reusing the object after this call returns.
         """
+        # The node's own copy: the payload is read from it, so nothing is changed under the sender
+        answer = answer.model_copy(deep=True)
         try:
-            payload = answer.getJson() if answer is not None else None
+            payload = answer.getJson()
         except ValueError:
             payload = None
 
-        if isinstance(payload, (dict, list)):
-            self.pending.append(('json', normalize_payload(payload, self.normalization_rules())))
-        else:
-            # Plain text / scalar JSON carries no fact — pass through verbatim.
-            self.pending.append(('text', answer.getText() if answer is not None else ''))
+        normalized = (
+            normalize_payload(payload, self.normalization_rules()) if isinstance(payload, (dict, list)) else None
+        )
+        # Plain text / scalar JSON carries no fact — it passes through as it came
+        self.pending.append((answer, normalized))
 
         # Suppress the engine's default forward; we emit in flush().
         self.preventDefault()
@@ -96,46 +99,67 @@ class IInstance(IInstanceBase):
 
         Fact dicts are batch-deduplicated via ``dedupe_facts`` and re-emitted as
         one list answer — so N incoming dict answers can collapse into a single
-        list payload (a lone bare dict keeps its shape). Non-fact items are
-        emitted verbatim, in arrival order, after the facts. A flush may run more
-        than once per object: each one dedupes and emits only its own batch, and
-        a second one in a row has nothing queued and emits nothing.
+        list payload (a lone bare dict keeps its shape). The facts go out in the
+        first fact answer of the batch, its JSON replaced and every other item
+        and field of it kept; each later fact answer's other items (images,
+        audio, video, tool calls), if it has any, go out as an answer of their
+        own, with its fields. Non-fact items and answers are emitted verbatim,
+        in arrival order, after the facts. A flush may run more than once per
+        object: each one dedupes and emits only its own batch, and a second one
+        in a row has nothing queued and emits nothing.
         """
         # Take the batch and start the next one empty before emitting, so each
         # item goes out exactly once whatever a later flush does
         pending, self.pending = self.pending, []
 
         # Separate normalized fact dicts (deduped as a batch) from everything
-        # else (emitted verbatim, in order, after the facts).
+        # else (emitted verbatim, in order, after the facts): whole answers that
+        # carry no fact, a later fact answer's other items, and the non-fact
+        # values of a list payload.
         facts = []
         extras = []
         saw_list = False
-        for kind, data in pending:
-            if kind == 'json' and isinstance(data, dict):
+        host = None
+        for answer, data in pending:
+            if isinstance(data, dict):
                 facts.append(data)
-            elif kind == 'json' and isinstance(data, list):
+            elif isinstance(data, list):
                 saw_list = True
                 for item in data:
                     (facts if isinstance(item, dict) else extras).append(item)
             else:
-                extras.append(data)
+                extras.append(answer)
+                continue
+            # The first fact answer carries the batch's facts; a later one keeps only its other items
+            if host is None:
+                host = answer
+            else:
+                rest = replace_answer_json(answer, None)
+                if rest.items():
+                    extras.append(rest)
 
         # Drop exact duplicates across this batch's facts, keyed on the call's label field
         deduped = dedupe_facts(facts, self.normalization_rules().get('label_field') or 'label')
 
         if deduped:
             # Preserve a lone bare-dict payload's shape; otherwise emit one list.
-            if len(deduped) == 1 and not saw_list and not extras:
-                self._emit(deduped[0])
-            else:
-                self._emit(deduped)
+            payload = deduped[0] if len(deduped) == 1 and not saw_list and not extras else deduped
+            self.instance.writeAnswers(replace_answer_json(host, payload))
+        elif host is not None:
+            # A fact answer whose payload held no fact dict: its other items still go out
+            rest = replace_answer_json(host, None)
+            if rest.items():
+                self.instance.writeAnswers(rest)
 
         # Everything that is not a fact follows, verbatim and in arrival order
         for item in extras:
             self._emit(item)
 
     def _emit(self, data):
-        """Emit a single value on the answers lane with the right expectJson flag."""
+        """Emit an answer as it is, or a single value on the answers lane with the right expectJson flag."""
+        if isinstance(data, Answer):
+            self.instance.writeAnswers(data)
+            return
         if isinstance(data, (dict, list)):
             out = Answer(expectJson=True)
             out.setAnswer(data)

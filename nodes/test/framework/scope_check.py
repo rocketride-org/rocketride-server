@@ -103,10 +103,17 @@ class ScopedSetting:
 
 
 def _two_values(setting: str, choices: Tuple[str, ...]) -> Tuple[str, str]:
-    """Two values of a setting: its first two choices but Custom, or two names for a text setting."""
+    """
+    Two values of a setting, ``(allowed, other)``: its first two choices but Custom, or two names for a text setting.
+
+    A setting declared with ONE choice (but Custom) can name no other value: its schema refuses any before the
+    connection is asked. The value asked for is then that choice, on a connection that allows a name of its own.
+    """
     usable = [choice for choice in choices if choice != 'custom']
     if len(usable) >= 2:
         return usable[0], usable[1]
+    if len(usable) == 1:
+        return f'scope-check-{setting.lower()}', usable[0]
     return f'scope-check-{setting.lower()}', f'scope-check-other-{setting.lower()}'
 
 
@@ -361,7 +368,9 @@ def started(setting: ScopedSetting, allowed: str, config: Optional[Dict[str, Any
     (and one value for each other setting the service scopes).
 
     Call it inside :func:`_sdk_stood_in`. The node's stored config names the allowed value, so a check the node
-    makes at start passes; what it does with another value is the exercise's. A start that fails past the
+    makes at start passes; what it does with another value is the exercise's. A setting declared with one choice
+    stores that choice instead, the one value its schema takes (:func:`_two_values`): such a node must check the
+    setting per call, as a start that checked it would refuse. A start that fails past the
     connection (a database the node dials to read its schema, which is not there) leaves the IGlobal as far as
     it got: the exercise then reaches what it needs, or fails the case saying what is missing. A refusal at
     start is the case's failure: the connection allows the value the node names.
@@ -378,6 +387,8 @@ def started(setting: ScopedSetting, allowed: str, config: Optional[Dict[str, Any
     from rocketlib.testing.credentials import StandInServer
 
     values = {**dict(setting.others), setting.setting: allowed}
+    declared = [choice for choice in setting.choices if choice != 'custom']
+    stored = values if not declared or allowed in declared else {**values, setting.setting: declared[0]}
     server = StandInServer(
         {setting.kind: dict(setting.fields)},
         scopes={setting.kind: {name: [value] for name, value in values.items()}},
@@ -391,7 +402,7 @@ def started(setting: ScopedSetting, allowed: str, config: Optional[Dict[str, Any
         logicalType=setting.logical_type,
         physicalType='python',
         capabilities=0,
-        connConfig=dict(config if config is not None else values),
+        connConfig=dict(config if config is not None else stored),
     )
     glb.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}, logicalType='scope-check'))
     try:
@@ -492,6 +503,82 @@ def _use_start(glb: Any, setting: ScopedSetting, value: str) -> None:
                 pass
 
 
+def _media_class(glb: Any) -> Optional[type]:
+    """
+    The node's IInstance class when it is a media node (``ai.common.media.MediaBase``), or None.
+
+    A media node checks its scoped setting per call, on the instance, so its IInstance module is read from the
+    package the check loaded the IGlobal in (:func:`_iglobal_class`), beside the IGlobal's own module. An IGlobal
+    the check did not load is no media node's.
+    """
+    from ai.common.media import MediaBase
+
+    if getattr(type(glb), 'scope_check_node', None) is None:
+        return None
+    package = type(glb).__mro__[1].__module__.rpartition('.')[0]
+    instance_class = getattr(importlib.import_module(f'{package}.IInstance'), 'IInstance', None)
+    return instance_class if isinstance(instance_class, type) and issubclass(instance_class, MediaBase) else None
+
+
+class _PastTheCheck(Exception):
+    """The node's connection allowed the call's value: the media exercise stops the call there."""
+
+
+def _stopping_past_the_check(connection: Any, setting: str) -> Any:
+    """
+    The node's connection, but a ``require`` of ``setting`` that the connection allows stops the call.
+
+    The real check runs first, so a value the connection does not allow is refused as before. A value it allows
+    raises :class:`_PastTheCheck`, so the call ends before the node opens its provider: a case never builds a
+    provider client for the call, nor sends a request with the stand-in key.
+    """
+
+    class _StopsPastTheCheck(type(connection)):
+        """The connection as served, with its check followed by the stop."""
+
+        __slots__ = ()
+
+        def require(self, name: str, value: Any) -> None:
+            """Refuse ``value`` as the connection does; stop the call when it is ``setting``'s and allowed."""
+            super().require(name, value)
+            if name == setting:
+                raise _PastTheCheck(value)
+
+    return _StopsPastTheCheck(connection)
+
+
+def _use_media(glb: Any, setting: ScopedSetting, value: str) -> None:
+    """
+    A call naming ``value``, as MediaBase answers every question: ``mediaAnswer`` on the call's settings.
+
+    The call's settings are the engine's for a call that passes ``value`` as its param: the control's config with
+    the param over it, as an instance's ``settings`` are. The node's own instance, begun as the engine begins it,
+    runs on the media base's stand-ins (``nodes/test/media_fakes.py``), its jobs on a clock only they move.
+    Lane-only (``toAnswers=False``), so a failure is raised, not written into an answer. A media node checks the
+    call's value on its connection (``IGlobal.connection.require``) before it opens its provider, and the call
+    stops once that check passes (:func:`_stopping_past_the_check`), so no case reaches the provider.
+
+    Raises:
+        AssertionError: The node's IGlobal holds no connection the call can be checked on.
+    """
+    from rocketlib.credentials import Credential
+
+    from ..media_fakes import FakeClock, fake_node, question
+
+    connection = getattr(glb, 'connection', None)
+    assert isinstance(connection, Credential), f'{setting.id}: a media node checks each call on IGlobal.connection'
+    settings = glb.config.overlay({setting.setting: value})
+    node = fake_node(_media_class(glb), lanes=(), clock=FakeClock(), settings=settings, IGlobal=glb)
+    glb.connection = _stopping_past_the_check(connection, setting.setting)
+    try:
+        node.beginInstance()
+        node.mediaAnswer(question('scope check'), toAnswers=False, toLanes=False)
+    except _PastTheCheck:
+        return
+    finally:
+        glb.connection = connection
+
+
 def _is_store(glb: Any) -> bool:
     from ai.common.store import StoreGlobalBase
 
@@ -517,6 +604,8 @@ EXERCISES: List[Tuple[str, Callable[[Any], bool], Callable[[Any, ScopedSetting, 
     ('rerank', lambda glb: hasattr(glb.__dict__.get('_reranker'), 'rerank'), _use_rerank),
     ('bucket', lambda glb: callable(getattr(glb, 'may_read', None)), _use_bucket),
     ('allowed', lambda glb: callable(getattr(glb, 'require_allowed', None)), _use_allowed),
+    # Last: the only exercise that reads the node's IInstance module, so no node another one serves imports it
+    ('media', lambda glb: _media_class(glb) is not None, _use_media),
 ]
 
 

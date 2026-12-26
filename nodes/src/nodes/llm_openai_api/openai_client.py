@@ -40,6 +40,7 @@ import httpx
 from pydantic import PrivateAttr
 from rocketlib import warning
 from ai.common.chat import KEYLESS_API_KEY, ChatBase, ChatCall, SettingMissing, UNBOUND_MODEL
+from ai.common.util import ExplainedError
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from langchain_openai import ChatOpenAI as _LangChainChatOpenAI
 from openai import (
@@ -369,16 +370,19 @@ class Chat(ChatBase):
 
     def map_exception(self, error):
         """
-        Convert unfriendly openai exceptions to friendlier ones.
+        Word a failed openai call as one of this node's own sentences (``ExplainedError``), never the provider's text.
+
+        A timeout, a rate limit and a connection error are told apart before any other API error, which all are
+        (a timeout is a connection error too, so it is first).
         """
         if isinstance(error, AuthenticationError):
-            return ValueError('Invalid API key.')
+            return ExplainedError('Invalid API key.')
         if isinstance(error, APITimeoutError):
-            return ValueError('Request to the API timed out.')
-        if isinstance(error, APIError):
-            return ValueError('An error occurred with the API.')
+            return ExplainedError('Request to the API timed out.')
         if isinstance(error, RateLimitError):
-            return ValueError('Rate limit exceeded. Please try again later.')
+            return ExplainedError('Rate limit exceeded. Please try again later.')
         if isinstance(error, APIConnectionError):
-            return ValueError('Failed to connect to the API.')
+            return ExplainedError('Failed to connect to the API.')
+        if isinstance(error, APIError):
+            return ExplainedError('An error occurred with the API.')
         return super().map_exception(error)

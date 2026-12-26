@@ -23,13 +23,15 @@
 
 from rocketlib import warning, Entry, IInstanceBase
 from ai.common.schema import Answer
+from ai.common.utils.answer_json import replace_answer_json
 
 from .convert import convert_payload
 
 
 class IInstance(IInstanceBase):
-    # Converted payloads collected since the last flush, emitted by flush.
-    # Each entry is (expectJson: bool, payload) — see writeAnswers/flush.
+    # Answers collected since the last flush, emitted by flush.
+    # Each entry is (answer, converted): the node's copy of the answer, and its
+    # converted JSON, or None for an answer that passes through — see writeAnswers/flush.
     pending: list = None
 
     def open(self, object: Entry):
@@ -78,25 +80,30 @@ class IInstance(IInstanceBase):
         (plain text, non-fact JSON, non-matching currencies) is forwarded
         unchanged. Records are never dropped.
 
-        Only JSON-lane answers (``isJson()`` — i.e. ``expectJson``) are treated
-        as facts. A plain-text answer whose text merely looks like JSON is left
-        on the text lane verbatim, preserving its ``expectJson=False`` flag.
+        Only JSON-lane answers (``isJson()`` — ``expectJson``, or a JSON item)
+        are treated as facts. A plain-text answer whose text merely looks like
+        JSON is left verbatim, preserving its ``expectJson=False`` flag.
 
-        The payload is extracted here (not the ``Answer`` object) so nothing
-        depends on the engine reusing the object after this call returns.
+        Every answer is re-emitted whole: a converted one has its JSON replaced
+        (``replace_answer_json``), every other item (images, audio, video, tool calls)
+        left in place and in order, and its ``stopReason``, ``error`` and
+        ``tokens`` kept; any other passes through unchanged.
+
+        A copy of the answer is kept here, so nothing depends on the engine
+        reusing the object after this call returns.
         """
+        # The node's own copy: the payload is read from it, so nothing is changed under the sender
+        answer = answer.model_copy(deep=True)
         payload = None
-        if answer is not None and answer.isJson():
+        if answer.isJson():
             try:
                 payload = answer.getJson()
             except ValueError:
                 payload = None
 
-        if isinstance(payload, (dict, list)):
-            self.pending.append((True, convert_payload(payload, self._conversion())))
-        else:
-            # Plain text / scalar JSON carries no currency — pass through verbatim.
-            self.pending.append((False, answer.getText() if answer is not None else ''))
+        converted = convert_payload(payload, self._conversion()) if isinstance(payload, (dict, list)) else None
+        # Plain text / scalar JSON carries no currency — it passes through as it came
+        self.pending.append((answer, converted))
 
         # Suppress the engine's default forward; we emit in flush().
         self.preventDefault()
@@ -111,11 +118,9 @@ class IInstance(IInstanceBase):
         # answer goes out exactly once whatever a later flush does
         pending, self.pending = self.pending, []
 
-        # Re-emit each answer on the lane it arrived on: JSON stays JSON, text stays text
-        for expect_json, data in pending:
-            out = Answer(expectJson=expect_json)
-            out.setAnswer(data)
-            self.instance.writeAnswers(out)
+        # Re-emit each answer whole: a converted one with its new JSON, every other as it came
+        for answer, converted in pending:
+            self.instance.writeAnswers(answer if converted is None else replace_answer_json(answer, converted))
 
     def close(self):
         self.pending = None

@@ -27,41 +27,35 @@ Gemini binding for the ChatLLM.
 The node's IGlobal fetches its ``google`` connection (API key mode) when the
 pipeline starts and hands the Gemini API key to this chat, which talks to the
 Gemini API with google-genai.
+
+A question as text goes through ``_chat``; a question with media (images, audio,
+video, read once from the caller's ``.tmp`` by the shared code) goes through
+``reply_items``, which sends the conversation as google-genai ``Content`` with each
+medium as inline bytes (``Part.from_bytes``).
 """
 
-from typing import Any, Dict
-from ai.common.chat import ChatBase
+import base64
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from ai.common.chat import ChatBase, note_finish
 from ai.common.utils import close_async_client
 from ai.common.llm_adapter import debug_usage_failure, report_llm_tokens
+from ai.common.llm_tools import ConversationMessage, MediaBlock, gemini_stop_reason
+from ai.common.schema import Item, Question, StopReason, TextBlock, TextItem
+from ai.common.util import ExplainedError
+from ai.common.validation import sanitize_prompt
+from nodes.core.gemini_http import http_options
 
 from google import genai
+from google.genai.types import Content, Part
 
-#: The Gemini API, named so the engine's environment (GOOGLE_GEMINI_BASE_URL) cannot send the key elsewhere.
-#: The client arguments here are added to the ones :func:`_http_options` builds from the outbound setting
-#: (a test adds its transport here); a node never reads a proxy, CA bundle or .netrc from the environment
-HTTP_OPTIONS = {
-    'base_url': 'https://generativelanguage.googleapis.com/',
-    'client_args': {},
-    'async_client_args': {},
-}
-
-
-def _http_options() -> dict:
-    """
-    The SDK's options for one client: the API by name, and both its clients' trust and proxy from the outbound setting.
-
-    The sync client is an httpx one: ``trust_env`` off and ``verify`` True, as before, with the operator's
-    CA as a context beside certifi's roots and the proxy when the install names them. The async path is the
-    SDK's aiohttp session when aiohttp is installed, else an httpx one: ``ssl`` is the CA context aiohttp
-    verifies with (certifi's roots, as before, with the operator's CA beside them; without one the SDK builds
-    it from SSL_CERT_FILE / SSL_CERT_DIR), and ``proxy`` the operator's proxy URL, a string both take.
-    """
-    # deferred: an engine-path import (a test may stand in for ai while the node loads)
-    from ai.common.utils.outbound import aiohttp_kwargs, httpx_kwargs
-
-    sync = {**httpx_kwargs(verify=True), **HTTP_OPTIONS['client_args']}
-    asynchronous = {**httpx_kwargs(verify=True), **aiohttp_kwargs(), **HTTP_OPTIONS['async_client_args']}
-    return {**HTTP_OPTIONS, 'client_args': sync, 'async_client_args': asynchronous}
+#: The most bytes of media, all of a request's media together, the node sends inline. Google limits a request
+#: with inline data to 20 MB in all, and states no limit of one medium: "Inline image data limits your total
+#: request size (text prompts, system instructions, and inline bytes) to 20MB"
+#: (aistudio.google.com/docs/image-understanding), "Maximum request size is 20 MB total (including prompts and
+#: all files)" (aistudio.google.com/docs/audio); base64 makes the bytes a third larger, and Google's own CLI caps
+#: inline inputs "at ~14 MB combined raw data per request (20 MB body with base64)"
+#: (aistudio.google.com/docs/file-input-methods), which is the figure used here.
+INLINE_MAX_BYTES = 14_000_000
 
 
 def _report_gemini_usage(response: Any, model: str, provider: str = 'gemini') -> None:
@@ -92,12 +86,74 @@ def _report_gemini_usage(response: Any, model: str, provider: str = 'gemini') ->
     report_llm_tokens(fresh_input, output, model=model, provider=provider, cache_read_tokens=cache_read)
 
 
-class GeminiNoTextError(Exception):
+class GeminiNoTextError(ExplainedError):
     """A response that carried no text: blocked, out of budget, or non-text only.
 
     Terminal, not transient. The API has answered — asking again sends the same
     prompt for the same verdict, and every retry is billed.
+
+    An ``ExplainedError`` (a ``provider_error``): its sentence is the caller's
+    ``error.message``, built only from the finish and block reasons, the API's
+    own fixed names (``SAFETY``, ``MAX_TOKENS``, ...), never from free text.
     """
+
+
+def _finish_name(response: Any) -> Optional[str]:
+    """The first candidate's finish reason as the API names it (``STOP``, ``MAX_TOKENS``, ...); None for none."""
+    candidates = getattr(response, 'candidates', None) or []
+    raw = getattr(candidates[0], 'finish_reason', None) if candidates else None
+    return str(getattr(raw, 'value', raw)) if raw else None
+
+
+def _reply_text(response: Any) -> str:
+    """
+    The text of a ``generate_content`` response.
+
+    ``.text`` is None (not '') when the candidate carried no text parts: safety-blocked,
+    the token budget spent before any visible text (a thinking model can burn it all
+    mid-thought), or non-text parts only. The API's own reasons are named rather than
+    letting the None surface downstream as a token-counting crash that says nothing.
+
+    Raises:
+        GeminiNoTextError: The response carried no text.
+    """
+    text = response.text
+    if text is None:
+        candidates = getattr(response, 'candidates', None) or []
+        finish = _finish_name(response) if candidates else 'no candidates'
+        feedback = getattr(response, 'prompt_feedback', None)
+        block = getattr(feedback, 'block_reason', None) if feedback else None
+        detail = f'finish_reason={finish}'
+        if block:
+            detail += f', block_reason={getattr(block, "value", block)}'
+        raise GeminiNoTextError(f'Gemini returned a response with no text ({detail})')
+    return text
+
+
+def _gemini_content(message: ConversationMessage) -> Content:
+    """
+    Encode one message of the structured conversation as the ``Content`` google-genai sends.
+
+    The model's messages are role ``model``, every other one ``user``. Text is a text part;
+    a medium (an image, audio clip or video the shared code read for this request) is its
+    bytes inline, with its MIME type (``Part.from_bytes``); only a user message holds one.
+
+    Args:
+        message: A user or assistant message (``conversation``).
+
+    Returns:
+        The message's ``Content``.
+    """
+    role = 'model' if message.role == 'assistant' else 'user'
+    if isinstance(message.content, str):
+        return Content(role=role, parts=[Part.from_text(text=sanitize_prompt(message.content))])
+    parts: List[Part] = []
+    for block in message.content:
+        if isinstance(block, TextBlock):
+            parts.append(Part.from_text(text=sanitize_prompt(block.text)))
+        elif isinstance(block, MediaBlock):
+            parts.append(Part.from_bytes(data=base64.b64decode(block.data), mime_type=block.mimeType))
+    return Content(role=role, parts=parts)
 
 
 class Chat(ChatBase):
@@ -126,7 +182,7 @@ class Chat(ChatBase):
         """
         super().__init__(provider, connConfig, bag)
 
-        self._client = genai.Client(api_key=apikey, vertexai=False, http_options=_http_options())
+        self._client = genai.Client(api_key=apikey, vertexai=False, http_options=http_options())
 
     def close(self) -> None:
         """Close the google-genai client the chat opened: its sync HTTP client, then its async one."""
@@ -197,22 +253,68 @@ class Chat(ChatBase):
         # will be asking about when they look at the bill.
         _report_gemini_usage(response, model, self.usage_provider)
 
-        # `.text` is None (not '') when the candidate carried no text parts:
-        # safety-blocked, the token budget spent before any visible text (a
-        # thinking model can burn it all mid-thought), or non-text parts only.
-        # Name the API's own reasons rather than letting the None surface
-        # downstream as a token-counting crash that says nothing.
-        text = response.text
-        if text is None:
-            candidates = getattr(response, 'candidates', None) or []
-            finish = getattr(candidates[0], 'finish_reason', None) if candidates else 'no candidates'
-            feedback = getattr(response, 'prompt_feedback', None)
-            block = getattr(feedback, 'block_reason', None) if feedback else None
-            detail = f'finish_reason={finish}'
-            if block:
-                detail += f', block_reason={block}'
-            raise GeminiNoTextError(f'Gemini returned a response with no text ({detail})')
-        return text
+        # The answer's stop reason is the provider's (ChatBase.chat reads it)
+        note_finish(_finish_name(response))
+        return _reply_text(response)
+
+    def media_request_limit(self) -> int:
+        """
+        Return the most bytes of media one request may carry: what fits Google's 20 MB request once base64-encoded.
+
+        Google's limit is on the whole request, for images, audio and video alike; it
+        states none of one medium, so each item keeps the shared limit
+        (``media_input_limit``) and this total is the one that binds.
+
+        Returns:
+            ``INLINE_MAX_BYTES``.
+        """
+        return INLINE_MAX_BYTES
+
+    def reply_items(
+        self,
+        question: Question,
+        system: str,
+        messages: List[ConversationMessage],
+        on_chunk: Optional[Callable[[str], None]],
+        on_reasoning_chunk: Optional[Callable[[str], None]],
+    ) -> Tuple[List[Item], StopReason]:
+        """
+        Send a structured conversation (a question with media) to Gemini and return the reply's text as items.
+
+        Gemini is called through google-genai, so the conversation is encoded here
+        (``_gemini_content``) in place of the shared LangChain codec: the system prompt as
+        ``system_instruction``, each message as a ``Content``, each medium as inline bytes.
+        The node has no native tool calling, so a conversation that reaches here holds no
+        tool calls or results (``LLMBase`` refuses those first). Not streamed, as the text
+        path is not; the shared retry loop retries it and words its failure, as ``_chat``.
+
+        Args:
+            question: The question; Gemini is sent none of its tools (the node has no native tool calling).
+            system: The system prompt to send.
+            messages: Its conversation (``conversation``), media already read.
+            on_chunk: Unused: the reply is not streamed.
+            on_reasoning_chunk: Unused: a thinking model's thoughts are not the answer.
+
+        Returns:
+            One text item (none for an empty reply), and the reply's stop reason.
+
+        Raises:
+            GeminiNoTextError: The reply carried no text.
+        """
+        call = self.call
+        config: Dict[str, Any] = {'max_output_tokens': call.output_tokens}
+        if system.strip():
+            config['system_instruction'] = sanitize_prompt(system)
+        contents = [_gemini_content(message) for message in messages]
+
+        response = self._with_retries(
+            lambda: self._client.models.generate_content(model=call.model, contents=contents, config=config)
+        )
+        _report_gemini_usage(response, call.model, self.usage_provider)
+
+        text = _reply_text(response)
+        items: List[Item] = [TextItem(value=text)] if text else []
+        return items, gemini_stop_reason(response)
 
     def is_retryable_error(self, error: Exception) -> bool:
         """

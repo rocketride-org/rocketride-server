@@ -24,7 +24,7 @@
 import re
 
 from rocketlib import IInstanceBase, Entry, warning
-from ai.common.schema import Question, Answer
+from ai.common.schema import Question, Answer, is_text_item
 from .guardrails_engine import GuardrailsEngine
 
 
@@ -144,6 +144,8 @@ class IInstance(IInstanceBase):
         text_parts = _turn_input(question)
         if question.questions:
             text_parts.extend(q.text for q in question.questions)
+        # The question's own text items are asked as its questions are; its media is not checked
+        text_parts.extend(item.value for item in question.items if is_text_item(item))
         if question.context:
             text_parts.extend(question.context)
 
@@ -187,9 +189,11 @@ class IInstance(IInstanceBase):
     def writeAnswers(self, answer: Answer):
         """Run output guardrails on the answer before forwarding.
 
-        Runs output-mode evaluation on the answer text, with any collected
-        source documents as context, and tool-call evaluation on the
-        arguments of a turn's tool calls, then applies the configured policy.
+        Runs output-mode evaluation on the answer text (its text items, or its
+        JSON when it has none), with any collected source documents as
+        context, and tool-call evaluation on the arguments of its tool calls,
+        then applies the configured policy. Images, audio and video are not
+        checked: an answer that passes goes on whole, every item in its place.
 
         Args:
             answer: The incoming Answer object.

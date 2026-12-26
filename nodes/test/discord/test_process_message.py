@@ -772,6 +772,50 @@ class TestMetadataAndEvents:
         with mock.patch.object(module, 'getObject', return_value=entry):
             assert endpoint._run_text_pipeline('hello', 44, 55, {}) == 'ok'  # no rocketlib.engine: still ingests
 
+    def test_an_answer_of_items_posts_its_text_only(self):
+        """The response node writes the full Answer: its text items are the reply; an image between them is not."""
+        module = sys.modules['_discord_node.IEndpoint']
+        endpoint, _pipe = self._pipeline_endpoint()
+        entry = mock.Mock()
+        entry.response.toDict.return_value = {
+            'answers': [
+                {
+                    'answer': [
+                        {'type': 'text', 'value': 'Here is '},
+                        {'type': 'image', 'value': {'mimeType': 'image/png', 'path': '.tmp/run-1/chart.png'}},
+                        {'type': 'text', 'value': 'the chart.'},
+                    ],
+                    'expectJson': False,
+                    'tokens': None,
+                    'stopReason': 'end_turn',
+                }
+            ]
+        }
+        meta = {}
+        with mock.patch.object(module, 'getObject', return_value=entry):
+            assert endpoint._run_text_pipeline('hello', 44, 55, meta) == 'Here is the chart.'
+        assert '_pipelineError' not in meta
+
+    def test_a_failed_model_call_posts_nothing_and_is_a_model_error(self):
+        """An LLM node's failure is the answer's error: no text is returned, and the failure is recorded by its code."""
+        module = sys.modules['_discord_node.IEndpoint']
+        endpoint, _pipe = self._pipeline_endpoint()
+        entry = mock.Mock()
+        entry.response.toDict.return_value = {
+            'answers': [
+                {
+                    'answer': [],
+                    'expectJson': False,
+                    'tokens': None,
+                    'error': {'code': 'provider_error', 'message': 'the model provider call failed (RateLimitError)'},
+                }
+            ]
+        }
+        meta = {}
+        with mock.patch.object(module, 'getObject', return_value=entry):
+            assert endpoint._run_text_pipeline('hello', 44, 55, meta) == ''
+        assert meta['_pipelineError'] == 'model_error'
+
     def test_message_metadata_contract(self):
         endpoint = IEndpoint.__new__(IEndpoint)
         endpoint._include_member_metadata = True
@@ -1738,8 +1782,6 @@ class TestErrorReplies:
         [
             ERROR,
             "Error code: 401 - {'error': 'invalid key'}",
-            '**LLM error** — X: y',
-            'LLM error: y',
             # Pre-review of #2547: provider errors wrapped by an agent.
             "Deep agent invoke failed: RateLimitError: Error code: 429 - {'error': {'message': 'org-xyz quota'}}",
             "LangChain agent invoke failed: APIStatusError: Error code: 401 - {'error': 'bad key'}",
@@ -1752,7 +1794,7 @@ class TestErrorReplies:
         """Review of #2547: a raw provider error can carry account details.
 
         The check ran only inside ``sanitizeReplies``, which is off by default,
-        so with default settings the engine's ``**LLM error**`` text was posted.
+        so with default settings an error-shaped answer text was posted.
         """
         endpoint = self._endpoint([answer], sanitize=False, retries=0)
 

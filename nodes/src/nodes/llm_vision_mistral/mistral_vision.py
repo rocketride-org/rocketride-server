@@ -34,8 +34,10 @@ from depends import depends  # type: ignore
 from typing import Any, Dict, Tuple
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.llm_tools import stop_reason
 from rocketlib import warning
 from ai.common.egress_chat import sanitize_provider_message
+from ai.common.util import ExplainedError
 from ai.common.utils import close_async_client, no_cookies
 
 # Load requirements
@@ -195,7 +197,13 @@ class Chat(ChatBase):
         return len(self._tokenizer().encode(value))
 
     def _format_user_error(self, error_msg: str) -> str:
-        """Convert API error messages to user-friendly format."""
+        """
+        Word a failed call as one of this node's own sentences, chosen by the words of the provider's error.
+
+        The provider's text only chooses the sentence and is never part of it: it can hold request
+        ids, organization names or an echo of the key, and it is in the run log (``chat`` writes it
+        there, sanitized). A sentence names at most the call's model.
+        """
         error_lower = error_msg.lower()
         if any(phrase in error_lower for phrase in ['unauthorized', 'invalid api key', 'authentication']):
             return "Authentication failed. Please check the Mistral AI API key of the node's Mistral connection."
@@ -217,8 +225,8 @@ class Chat(ChatBase):
             return f'Vision request timed out. The {self.call.model} model may need more time - please try again.'
         if any(phrase in error_lower for phrase in ['connection', 'network', 'unreachable']):
             return 'Network connection issue. Please check your internet connection.'
-        # Any other answer: the provider's own text, as the shared sanitizer leaves it (no host, address or key)
-        return f'Mistral Vision API error: {sanitize_provider_message(error_msg)}'
+        # Any other answer
+        return 'Mistral Vision API error: the run log holds its message.'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -323,9 +331,11 @@ class Chat(ChatBase):
                 if effort:
                     api_params['reasoning_effort'] = effort
                 chat_response = self._client.chat.complete(**api_params)
-                # Create and return the answer
+                # Create and return the answer: one item, stopped for the reason the reply gives
+                choice = chat_response.choices[0]
                 answer = Answer(expectJson=question.expectJson)
-                answer.setAnswer(self._answer_text(chat_response.choices[0].message.content))
+                answer.stopReason = stop_reason(getattr(choice, 'finish_reason', None), False)
+                answer.setAnswer(self._answer_text(choice.message.content))
                 return answer
             except Exception as e:
                 last_error = e
@@ -337,6 +347,11 @@ class Chat(ChatBase):
                 else:
                     break
 
-        # All retries failed or non-retryable error
-        user_friendly_error = self._format_user_error(str(last_error))
-        raise Exception(user_friendly_error)
+        # All retries failed or non-retryable error. The provider's words go to the run log alone,
+        # sanitized: the caller is answered the node's sentence
+        warning(
+            f'Mistral Vision: the call failed ({type(last_error).__name__}): '
+            f'{sanitize_provider_message(str(last_error))}'
+        )
+        # Not chained: the sentence is the whole error, and no traceback shows the SDK's raw one
+        raise ExplainedError(self._format_user_error(str(last_error))) from None

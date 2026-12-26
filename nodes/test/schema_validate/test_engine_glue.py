@@ -34,60 +34,24 @@ capturing stand-in. Covered:
     flush that may run more than once, and close releasing an unflushed batch
 """
 
-import json
 import types
 
 import pytest
 from rocketlib.config import ConfigError
 
 from rocketlib import IGlobalBase
+from ai.common.schema import Answer, ImageItem, JsonItem, MediaValue, TextItem
 from nodes.schema_validate.IInstance import IInstance
 
 
-class FakeAnswer:
-    """Fake Answer matching the ai.common.schema.Answer surface the node uses.
-
-    ``isJson()`` returns ``expectJson``; ``getJson()`` parses the stored value
-    (raising ValueError on non-JSON text, like the real one); ``getText()``
-    stringifies it.
-    """
-
-    def __init__(self, expectJson=False):
-        self.expectJson = expectJson
-        self._answer = None
-
-    def isJson(self):
-        return self.expectJson
-
-    def setAnswer(self, value):
-        self._answer = value
-
-    def getJson(self):
-        if self._answer is None:
-            return None
-        if isinstance(self._answer, (dict, list)):
-            return self._answer
-        try:
-            return json.loads(self._answer)
-        except (json.JSONDecodeError, TypeError):
-            raise ValueError('Answer is not in JSON format.')
-
-    def getText(self):
-        if self._answer is None:
-            return ''
-        if isinstance(self._answer, (dict, list)):
-            return json.dumps(self._answer)
-        return str(self._answer)
-
-
 def _text_answer(text):
-    a = FakeAnswer(expectJson=False)
+    a = Answer(expectJson=False)
     a.setAnswer(text)
     return a
 
 
 def _json_answer(value):
-    a = FakeAnswer(expectJson=True)
+    a = Answer(expectJson=True)
     a.setAnswer(value)
     return a
 
@@ -188,19 +152,68 @@ def test_json_fact_is_validated_and_kept_json():
     assert any(f['code'] == 'category_metric_mismatch' for f in payload['validation']['flags'])
 
 
-def test_json_lane_non_json_text_falls_back_to_text():
-    # expectJson=True but the stored value is not JSON -> getJson() raises
-    # ValueError, and the node re-emits it as text rather than crashing.
+def test_json_lane_non_json_text_passes_through():
+    # expectJson=True but the text is not JSON -> getJson() raises ValueError,
+    # and the node re-emits the answer as it came rather than crashing.
     inst, captured = _build_instance()
     inst.open(types.SimpleNamespace())
-    a = FakeAnswer(expectJson=True)
-    a.setAnswer('not json at all')
+    a = Answer(expectJson=True)
+    a.setItems([TextItem(value='not json at all')])
     inst.writeAnswers(a)
     inst.flush()
     inst.close()
     out = captured.answers[0]
-    assert out.expectJson is False
+    assert out.expectJson is True
     assert out.getText() == 'not json at all'
+
+
+def _image(path):
+    """One image item, stored by path."""
+    return ImageItem(value=MediaValue(mimeType='image/png', path=path))
+
+
+def test_a_text_answer_with_media_arrives_whole_and_in_order():
+    """Text, an image, text: not a fact, so it goes out as it came, every item in place, its fields kept."""
+    inst, captured = _build_instance()
+    inst.open(types.SimpleNamespace())
+    answer = Answer()
+    answer.stopReason = 'max_tokens'
+    answer.tokens = {'input': 9, 'output': 4}
+    answer.setItems([TextItem(value='Here is '), _image('.tmp/r/a.png'), TextItem(value='the chart.')])
+
+    inst.writeAnswers(answer)
+    inst.flush()
+
+    (out,) = captured.answers
+    assert [item.model_dump() for item in out.items()] == [item.model_dump() for item in answer.items()]
+    assert (out.stopReason, out.tokens, out.error) == ('max_tokens', {'input': 9, 'output': 4}, None)
+
+
+def test_a_validated_fact_keeps_its_media_and_fields_in_place():
+    """A JSON item between two images is validated in place; the images, the stop reason and the tokens stay."""
+    inst, captured = _build_instance()
+    inst.open(types.SimpleNamespace())
+    answer = Answer()
+    answer.stopReason = 'end_turn'
+    answer.tokens = {'input': 3, 'output': 2}
+    answer.setItems(
+        [
+            _image('.tmp/r/before.png'),
+            JsonItem(value={'metric': 'Cost of goods sold', 'category': 'revenue'}),
+            _image('.tmp/r/after.png'),
+        ]
+    )
+
+    inst.writeAnswers(answer)
+    inst.flush()
+
+    (out,) = captured.answers
+    assert [item.type for item in out.items()] == ['image', 'json', 'image']
+    assert [out.items()[0].value.path, out.items()[2].value.path] == ['.tmp/r/before.png', '.tmp/r/after.png']
+    assert out.getJson()['validation']['op'] == 'schema_validate'
+    assert (out.stopReason, out.tokens) == ('end_turn', {'input': 3, 'output': 2})
+    # The sender's answer is not changed under it
+    assert 'validation' not in answer.getJson()
 
 
 def test_prevent_default_and_emit_exactly_once():
@@ -215,8 +228,8 @@ def test_prevent_default_and_emit_exactly_once():
     inst.close()
     # Each received answer emitted exactly once, order preserved.
     assert len(captured.answers) == 2
-    assert captured.answers[0].expectJson is True
-    assert captured.answers[1].expectJson is False
+    assert captured.answers[0].isJson() is True
+    assert captured.answers[1].isJson() is False
     assert captured.answers[1].getText() == 'hello'
 
 

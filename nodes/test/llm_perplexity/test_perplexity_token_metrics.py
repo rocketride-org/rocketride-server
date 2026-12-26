@@ -5,13 +5,14 @@
 
 """Token metering for the Perplexity driver.
 
-``llm_perplexity`` overrides ``ChatBase.chat`` — the seam above ``_chat`` — and calls
-``self._llm.invoke`` directly, so it reaches neither ``chat_string`` nor
-``LangChainAdapter``, the capture point that meters every other provider. The usage
-read lives in the override, and these tests pin it.
+``llm_perplexity`` takes the shared path: ``ChatBase.chat`` builds the answer, and its
+``_chat`` sends the prompt through ``LangChainAdapter.collect``, the capture point that
+meters every provider. The node's own retry rule (``is_retryable_error``) and wording
+(``map_exception``) are used by the shared retry loop. These tests pin the metering
+on that path.
 
 The node is built with ``__new__`` so the tests never touch the engine ``Config`` /
-``ChatOpenAI`` plumbing: only the ``chat`` seam is under test.
+``ChatOpenAI`` plumbing: only the chat path is under test.
 
 Run with::
 
@@ -59,12 +60,6 @@ def setup_function(_):
     metrics._reset()
 
 
-@pytest.fixture(autouse=True)
-def _no_backoff_sleep(monkeypatch):
-    """The retry path sleeps seconds between attempts; the metering is what is under test."""
-    monkeypatch.setattr(_node.time, 'sleep', lambda _s: None)
-
-
 def _counters():
     return metrics._take_snapshot()['counters']
 
@@ -75,11 +70,13 @@ class _Result:
         self.usage_metadata = usage
 
 
-class _FakeQuestion:
-    expectJson = False
+def _question() -> Any:
+    """A text question, as the shared chat path reads one."""
+    from ai.common.schema import Question
 
-    def getPrompt(self) -> str:
-        return 'q'
+    question = Question()
+    question.addQuestion('q')
+    return question
 
 
 def _make_chat(usage: Optional[dict], *, fail_times: int = 0) -> Any:
@@ -94,10 +91,10 @@ def _make_chat(usage: Optional[dict], *, fail_times: int = 0) -> Any:
         def bind(self, **_call):
             return self
 
-        def invoke(self, prompt):
+        def invoke(self, prompt, **_kwargs):
             self.calls += 1
             if self.calls <= fail_times:
-                # _shouldRetry matches on the message, not the type.
+                # is_retryable_error (the node's _shouldRetry) matches on the message, not the type.
                 raise TimeoutError('connection timed out')
             return _Result('answer', usage)
 
@@ -105,13 +102,15 @@ def _make_chat(usage: Optional[dict], *, fail_times: int = 0) -> Any:
     chat._llm = _LLM()
     # Built without __init__: its one call, as a node whose model is config has
     chat._control_call = chat.resolve_call({'model': _MODEL, 'modelTotalTokens': 100000})
+    # The shared retry loop waits seconds between attempts; the metering is what is under test
+    chat.retry_wait = lambda _seconds: None
     return chat
 
 
 def test_chat_reports_the_usage_the_adapter_would_have():
     chat = _make_chat({'input_tokens': 240, 'output_tokens': 60})
 
-    answer = chat.chat(_FakeQuestion())
+    answer = chat.chat(_question())
 
     assert answer.getText() == 'answer'
     c = _counters()
@@ -124,7 +123,7 @@ def test_cached_input_is_split_off_the_fresh_input():
     usage = {'input_tokens': 500, 'output_tokens': 20, 'input_token_details': {'cache_read': 400}}
     chat = _make_chat(usage)
 
-    chat.chat(_FakeQuestion())
+    chat.chat(_question())
 
     c = _counters()
     assert c['llm_input_tokens'] == 100
@@ -135,7 +134,7 @@ def test_only_the_attempt_that_answered_is_metered():
     """A retried turn must not bill the attempts that raised before returning usage."""
     chat = _make_chat({'input_tokens': 10, 'output_tokens': 5}, fail_times=1)
 
-    chat.chat(_FakeQuestion())
+    chat.chat(_question())
 
     assert chat._llm.calls == 2
     assert _counters()['llm_input_tokens'] == 10
@@ -144,7 +143,7 @@ def test_only_the_attempt_that_answered_is_metered():
 def test_no_usage_metadata_is_a_no_op():
     chat = _make_chat(None)
 
-    assert chat.chat(_FakeQuestion()).getText() == 'answer'
+    assert chat.chat(_question()).getText() == 'answer'
     assert _counters() == {}
 
 
@@ -152,7 +151,7 @@ def test_a_turn_that_never_answers_meters_nothing():
     chat = _make_chat({'input_tokens': 10, 'output_tokens': 5}, fail_times=99)
 
     with pytest.raises(Exception):
-        chat.chat(_FakeQuestion())
+        chat.chat(_question())
 
     assert _counters() == {}
 
@@ -163,5 +162,25 @@ def test_a_corrupt_usage_count_never_costs_the_answer():
     """
     chat = _make_chat({'input_tokens': 'n/a', 'output_tokens': 5})
 
-    assert chat.chat(_FakeQuestion()).getText() == 'answer'
+    assert chat.chat(_question()).getText() == 'answer'
     assert _counters() == {}
+
+
+def test_the_answer_is_built_by_the_shared_path_as_items():
+    """The shared chat() builds the node's Answer: one text item with a stop reason."""
+    chat = _make_chat({'input_tokens': 1, 'output_tokens': 1})
+
+    answer = chat.chat(_question())
+
+    assert [(item.type, item.value) for item in answer.items()] == [('text', 'answer')]
+    assert answer.stopReason is not None and answer.error is None
+
+
+def test_a_call_that_never_answers_raises_the_nodes_own_sentence():
+    """The shared retry loop raises the node's wording (map_exception), not the provider's raw error."""
+    chat = _make_chat({'input_tokens': 1, 'output_tokens': 1}, fail_times=99)
+
+    with pytest.raises(Exception) as raised:
+        chat.chat(_question())
+
+    assert str(raised.value).startswith('Request timed out.'), str(raised.value)

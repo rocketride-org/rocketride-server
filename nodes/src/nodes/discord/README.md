@@ -196,9 +196,8 @@ With `sanitizeReplies` enabled, an answer wrapped in a `{"type": "final", "conte
 
 ### Error answers
 
-Whatever `sanitizeReplies` says, the node never relays an engine or provider failure as an answer: a raw provider exception can carry account details, key fragments, or internal URLs. A reply is always treated as an error when it:
+Whatever `sanitizeReplies` says, the node never relays an engine or provider failure as an answer: a raw provider exception can carry account details, key fragments, or internal URLs. A failed model call, an LLM node's or an agent's, arrives as the answer's `error`, with no text: nothing is posted, and with `emitNoReply` on the `no_reply` event's reason is `model_error`. Only the answer's text is posted; images, audio and video in it are not. A reply's text is always treated as an error when it:
 
-- opens with the engine's `**LLM error** — <ExceptionName>:` or the agent's `LLM error:` (so `LLM error — this means...` and `LLM error-handling` are posted);
 - is only the sentence `An error occurred with the <provider> API.` (`the API`, `the OpenAI API`, `the Baidu Qianfan API`; optionally after an exception name such as `ValueError:`), so an answer that opens with it and goes on to explain it is posted;
 - opens with a provider error an agent wrapped in its own text: `Deep agent <stage> failed: <ExceptionName>:`, `LangChain agent <stage> failed: <ExceptionName>:`, `Unable to produce final answer: ...`, or AWS's `An error occurred (<Code>) when calling the <Operation> operation:`;
 - opens with a `chat.py:NN` / `agent.py:NN` engine frame, or a Python traceback (`Traceback (most recent call last):` with a `File "...` line under it);

@@ -56,9 +56,11 @@ class IInstance(IInstanceBase):
         Collect a question for merging; the raw question is not passed downstream.
 
         Carried forward, whoever put it on the question: its questions, its
-        conversation (history, or turn-mode messages and tools), its context,
+        items (its own content: text with an image, audio or video), its
+        conversation (history, whose entries hold text or items, or turn-mode
+        messages and tools), its context,
         documents, instructions, examples and goals, and its role, expectJson,
-        filter and type. A prompt fed by another prompt (a chain, or a join of
+        filter, type and mediaReturn. A prompt fed by another prompt (a chain, or a join of
         two branches) therefore refines what came before it. Items keep their
         arrival order and the instructions come before this node's own, which
         flush adds last.
@@ -68,8 +70,8 @@ class IInstance(IInstanceBase):
         input. Within one question nothing is dropped: what it holds twice is
         carried twice. A turn has one conversation, so the history, or the
         messages and tools, come from the first question that has them; a
-        question has one role, expectJson, filter and type, so each is the
-        first value received (see _keep_first_values).
+        question has one role, expectJson, filter, type and mediaReturn, so each
+        is the first value received (see _keep_first_values).
 
         Args:
             question: The incoming question.
@@ -81,6 +83,11 @@ class IInstance(IInstanceBase):
         # The questions it asks, in arrival order
         for q in question.questions:
             self.question.addQuestion(q.text)
+
+        # Its own content as items (text with an image, audio or video), in its
+        # order, as its questions are: each one is part of what it asks
+        for item in question.items or []:
+            self.question.addItem(item)
 
         # What was held before this question arrived: an item of this question
         # equal to one of those is held once; the question's own items all pass
@@ -110,7 +117,7 @@ class IInstance(IInstanceBase):
             if goal not in held_goals:
                 self.question.addGoal(goal)
 
-        # Its role, expectJson, filter and type, where none was received before
+        # Its role, expectJson, filter, type and mediaReturn, where none was received before
         self._keep_first_values(question)
 
         # Chat clients send the conversation so far as the question's history, and
@@ -127,11 +134,13 @@ class IInstance(IInstanceBase):
         return self.preventDefault()
 
     #: The fields a question holds one value of, carried from a received question.
-    _SINGLE_VALUED = ('role', 'expectJson', 'filter', 'type')
+    #: ``mediaReturn`` is the caller's choice for generated media (download or
+    #: inline): a media node after the prompt reads it from the merged question.
+    _SINGLE_VALUED = ('role', 'expectJson', 'filter', 'type', 'mediaReturn')
 
     def _keep_first_values(self, question: Question):
         """
-        Take the received question's role, expectJson, filter and type where none is held yet.
+        Take the received question's role, expectJson, filter, type and mediaReturn where none is held yet.
 
         A question holds one value of each, so where two questions meet the
         first value received wins, as the history and turn messages do. A field
@@ -212,7 +221,7 @@ class IInstance(IInstanceBase):
         """
         return any(
             getattr(self.question, lane, None)
-            for lane in ('context', 'questions', 'documents', 'messages', 'instructions')
+            for lane in ('context', 'questions', 'items', 'documents', 'messages', 'instructions')
         )
 
     def _shape(self) -> str:
@@ -223,7 +232,7 @@ class IInstance(IInstanceBase):
         """
         counts = ', '.join(
             f'{len(getattr(self.question, part, None) or [])} {part}'
-            for part in ('instructions', 'questions', 'context', 'documents', 'history', 'messages', 'tools')
+            for part in ('instructions', 'questions', 'context', 'documents', 'history', 'messages', 'tools', 'items')
         )
         return f'{counts}; prompt {len(self.question.getPrompt())} chars'
 

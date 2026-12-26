@@ -286,6 +286,8 @@ class RocketRideDriver(AgentBase):
 
         Each iteration:
           1. Calls plan_wave() which builds the full prompt and fires one LLM call.
+             A planning call that fails ends the run as a failure, whatever was
+             gathered: the trace's error is the sanitized cause.
           2. Extracts scratch (persistent working notes) from the LLM response.
           3. Surfaces the LLM's thought to the UI via SSE.
           4. If done=true with no calls, resolves {{memory.ref:...}} template refs
@@ -346,21 +348,12 @@ class RocketRideDriver(AgentBase):
                 error(f'rocketride wave plan failed run_id={run_id}: {type(exc).__name__}')
                 trace['stop_reason'] = 'error'
                 trace['error'] = f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}'
-                # A retry that failed after an unusable reply carries that reply's notes.
-                current_scratch = safe_str(getattr(exc, 'wave_scratch', '')) or current_scratch
-                if not waves and not current_scratch:
-                    # Nothing was gathered, so there is nothing to save; the cause
-                    # (a bad key, a rate limit, an unreadable reply) is the useful part.
-                    self.sendSSE(context, 'thinking', message='Planning failed.', stop_reason='error')
-                    return f'LLM error: {sanitize_provider_message(str(exc), keep_end=True)}', trace
-                # Work was gathered: answer from it instead of discarding it.
-                self.sendSSE(
-                    context,
-                    'thinking',
-                    message='Planning failed; answering from what was gathered...',
-                    stop_reason='error',
-                )
-                return self._synthesize(question=question, waves=waves, context=context, scratch=current_scratch), trace
+                # A failed plan ends the run as a failure, whatever was gathered before it:
+                # the base answers with the cause (a bad key, a rate limit, an unreadable
+                # reply) as the Answer's error. The reply is the same sanitized cause, for
+                # a parent agent that reads this run as its tool result.
+                self.sendSSE(context, 'thinking', message='Planning failed.', stop_reason='error')
+                return trace['error'], trace
 
             # Update scratch from the LLM response.  Fall back to the previous
             # scratch if the LLM returned an empty string — we never want to
@@ -579,9 +572,17 @@ class RocketRideDriver(AgentBase):
                 debug(f'rocketride wave remove key={key!r} failed: {type(exc).__name__}')
 
     def _final_answer(self, result: Dict[str, Any], context: AgentContext) -> str:
-        """Return the answer of a done=true plan, with its memory refs filled in."""
+        """Return the answer of a done=true plan, with its memory refs filled in.
+
+        An answer the model wrote as JSON (the list of items the base asks for when a
+        media tool is wired, or a JSON question's value) is returned as JSON text, its
+        refs filled in inside each text item, so the base reads it as written.
+        """
         self.sendSSE(context, 'thinking', message='Generating final answer...', stop_reason='done')
-        answer = safe_str(result.get('answer', ''))
+        answer = result.get('answer', '')
+        if isinstance(answer, (dict, list)):
+            return json.dumps(self._resolve_in_items(answer, context), ensure_ascii=False)
+        answer = safe_str(answer)
 
         # Resolve {{memory.ref:key:format:path}} references in the answer.
         # The LLM may reference bulk data (large tables, arrays) via these
@@ -590,6 +591,19 @@ class RocketRideDriver(AgentBase):
         # extraction and formatter, and substitutes the result into the answer
         # string — all without the LLM ever having seen the raw data.
         return resolve_answer_refs(answer, agent_base=self, context=context)
+
+    def _resolve_in_items(self, answer: Any, context: AgentContext) -> Any:
+        """The answer with memory refs filled in inside each text item of a list; any other JSON as it is."""
+        if not isinstance(answer, list):
+            return answer
+        out = []
+        for entry in answer:
+            if isinstance(entry, dict) and entry.get('type') == 'text':
+                key = 'text' if isinstance(entry.get('text'), str) else 'value'
+                if isinstance(entry.get(key), str):
+                    entry = {**entry, key: resolve_answer_refs(entry[key], agent_base=self, context=context)}
+            out.append(entry)
+        return out
 
     # ------------------------------------------------------------------
     # Final synthesis (fallback when max waves exhausted)

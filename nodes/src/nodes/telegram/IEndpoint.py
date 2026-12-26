@@ -39,6 +39,7 @@ depends(requirements)
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
 
+from ai.common.schema import Answer
 from ai.common.utils.outbound import aiohttp_kwargs
 
 from rocketlib import (
@@ -51,6 +52,32 @@ from rocketlib import (
     getObject,
     AVI_ACTION,
 )
+
+
+def _first_answer_text(results: Dict[str, Any]) -> str:
+    """The text of a pipeline's first answer, read as an Answer in whatever form the response node wrote it.
+
+    A failed model call is the answer's ``error``, never its text: nothing of
+    it is sent to the chat (the failure is logged by its code alone). Images,
+    audio and video in the answer are not text and are not sent.
+
+    Args:
+        results: The pipeline's response (``entry.response.toDict()``).
+
+    Returns:
+        The answer's text; '' when there is no answer or it failed.
+
+    Raises:
+        ValueError: The answers entry is not an answer in any form.
+    """
+    answers = results.get('answers', [])
+    if not answers:
+        return ''
+    answer = Answer.fromEntry(answers[0])
+    if answer.error is not None:
+        debug(f'Telegram: the pipeline answered with an error ({answer.error.code})')
+        return ''
+    return answer.getText()
 
 
 def _failure(e: BaseException) -> str:
@@ -574,10 +601,9 @@ class IEndpoint(IEndpointBase):
             pipe.open(entry)
             pipe.writeText(text)
             pipe.close()
-            results = entry.response.toDict()
-            answers = results.get('answers', [])
+            answer = _first_answer_text(entry.response.toDict())
             monitorCompleted(len(text.encode('utf-8')))
-            return answers[0] if answers else ''
+            return answer
         except Exception as e:
             monitorFailed(len(text.encode('utf-8')))
             debug(f'Telegram: text pipeline error: {type(e).__name__}')
@@ -707,10 +733,9 @@ class IEndpoint(IEndpointBase):
                 pipe.writeTagEndObject()
 
             pipe.close()
-            results = entry.response.toDict()
-            answers = results.get('answers', [])
+            answer = _first_answer_text(entry.response.toDict())
             monitorCompleted(len(file_data))
-            return answers[0] if answers else ''
+            return answer
 
         except Exception as e:
             monitorFailed(len(file_data))

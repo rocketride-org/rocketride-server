@@ -271,6 +271,10 @@ class CrewManager(CrewBase):
                 # The sub-agent's binding, captured inside this call, for its
                 # events CrewAI's bus delivers after the kickoff returned
                 binding=binding_of(d.invoke),
+                # Share the manager's produced files, so a file a delegate's tool
+                # made can be listed in the manager's answer; and the question's media
+                media=context.media,
+                question_media=context.question_media,
             )
 
             sub_tool_descs = sub_context.tools.list

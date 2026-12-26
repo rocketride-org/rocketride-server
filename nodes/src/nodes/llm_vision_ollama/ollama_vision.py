@@ -30,6 +30,9 @@ from langchain_openai import ChatOpenAI
 from openai import DefaultAsyncHttpxClient, DefaultHttpxClient
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.llm_tools import raw_stop_reason, stop_reason
+from ai.common.util import ExplainedError
 from ai.common.utils import close_async_client, openai_ignores_the_environment, refuse_login
 from ai.common.utils.outbound import httpx_kwargs
 from rocketlib import warning
@@ -142,12 +145,18 @@ class Chat(ChatBase):
         close_async_client(self._http_async_client)
 
     def _format_user_error(self, error_msg: str) -> str:
-        """Convert API error messages to user-friendly format."""
+        """
+        Word a failed call as one of this node's own sentences, chosen by the words of the server's error.
+
+        The server's text only chooses the sentence and is never part of it, and it is in the run log
+        (``chat`` writes it there, sanitized). A sentence names at most the call's model and the
+        connection's field; never its address, which a caller using a shared connection may not see.
+        """
         error_lower = error_msg.lower()
         if any(
             p in error_lower for p in ['connection refused', 'connection error', 'failed to connect', 'cannot connect']
         ):
-            return f'Cannot connect to Ollama server. Is Ollama running? (tried: {self._serverbase})'
+            return "Cannot connect to the Ollama server: check that Ollama is running, and the LLM URL of the node's Ollama connection."
         if any(p in error_lower for p in ['model not found', 'no such model', '404']):
             return f"Model '{self.call.model}' is not loaded in Ollama. Run: ollama pull {self.call.model}"
         if any(p in error_lower for p in ['rate limit', 'too many requests', '429']):
@@ -160,7 +169,7 @@ class Chat(ChatBase):
             return (
                 'Image processing error. Please check that your image is in a supported format (JPEG, PNG, GIF, WEBP).'
             )
-        return f'Ollama Vision error: {error_msg}'
+        return 'Ollama Vision error: the run log holds its message.'
 
     def chat(self, question: Question) -> Answer:
         """Send a vision request to Ollama and get the response.
@@ -238,7 +247,9 @@ class Chat(ChatBase):
                     raise exc[0]
 
                 response = result[0]
+                # One item, stopped for the reason the LangChain message carries
                 answer = Answer(expectJson=question.expectJson)
+                answer.stopReason = stop_reason(raw_stop_reason(response), False)
                 answer.setAnswer(response.content)
                 return answer
             except Exception as e:
@@ -249,4 +260,10 @@ class Chat(ChatBase):
                     continue
                 break
 
-        raise Exception(self._format_user_error(str(last_error)))
+        # The server's words go to the run log alone, sanitized: the caller is answered the node's sentence
+        warning(
+            f'Ollama Vision: the call failed ({type(last_error).__name__}): '
+            f'{sanitize_provider_message(str(last_error))}'
+        )
+        # Not chained: the sentence is the whole error, and no traceback shows the client's raw one
+        raise ExplainedError(self._format_user_error(str(last_error))) from None

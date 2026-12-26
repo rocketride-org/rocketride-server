@@ -300,8 +300,10 @@ def _load_llm_base(stop_var):
         k: sys.modules.get(k)
         for k in (
             'rocketlib',
+            'rocketlib.doors',
             'ai',
             'ai.common',
+            'ai.common.util',
             'ai.common.chat',
             'ai.common.egress_chat',
             'ai.common.schema',
@@ -318,7 +320,12 @@ def _load_llm_base(stop_var):
     rl.getServiceDefinition = lambda provider: None
     rl.invoke_function = lambda f: f
     rl.warning = lambda *a, **k: None
+    rl.debug = lambda *a, **k: None
     sys.modules['rocketlib'] = rl
+    # The files door's failure, which llm_base turns into an unreadable media item: no file is read here
+    doors = types.ModuleType('rocketlib.doors')
+    doors.DoorError = type('DoorError', (Exception,), {})
+    sys.modules['rocketlib.doors'] = doors
     sys.modules['ai'] = types.ModuleType('ai')
     sys.modules['ai.common'] = types.ModuleType('ai.common')
     chat = types.ModuleType('ai.common.chat')
@@ -339,15 +346,25 @@ def _load_llm_base(stop_var):
     schema.Question = object
     schema.Answer = object
     schema.AnswerError = object
+    schema.MediaValue = object
     sys.modules['ai.common.schema'] = schema
     nsmod = types.ModuleType('ai.common.llm_native_stream')
     nsmod.STOP_SEQUENCES_VAR = stop_var  # share the SAME contextvar the test asserts on
     sys.modules['ai.common.llm_native_stream'] = nsmod
+    # The question here is plain text: it carries no media and needs no native tool calling
     tools = types.ModuleType('ai.common.llm_tools')
     tools.ToolsUnsupported = Exception
-    tools.InvalidTurn = ValueError
-    tools.is_turn = lambda question: False
+    tools.InvalidRequest = ValueError
+    tools.MediaTooLarge = ValueError
+    tools.MediaUnreadable = ValueError
+    tools.MEDIA_READER_VAR = contextvars.ContextVar('rr_test_media_reader', default=None)
+    tools.check_media_input = lambda question, kinds, model: []
+    tools.needs_native_tools = lambda question: False
+    tools.tmp_location = lambda path: None
     sys.modules['ai.common.llm_tools'] = tools
+    util = types.ModuleType('ai.common.util')
+    util.ExplainedError = type('ExplainedError', (Exception,), {})
+    sys.modules['ai.common.util'] = util
     try:
         spec = importlib.util.spec_from_file_location('rr_real_llm_base', _LLM_BASE_PATH)
         mod = importlib.util.module_from_spec(spec)
@@ -365,7 +382,10 @@ class _CallingChat:
     """The per-call surface LLMBase drives: a call resolved from the settings, served around chat()."""
 
     def resolve_call(self, settings):
-        return settings
+        # The real record: _question reads the call's model and the media kinds it takes
+        from ai.common.chat import ChatCall
+
+        return ChatCall(settings=settings, model='test-model', total_tokens=1, output_tokens=1, reasoning=False)
 
     @contextlib.contextmanager
     def calling(self, call):

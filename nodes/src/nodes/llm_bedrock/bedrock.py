@@ -28,6 +28,7 @@ Bedrock binding for the ChatLLM.
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Dict, Optional
 from ai.common.chat import ChatBase
+from ai.common.util import ExplainedError
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, apply_prompt_cache_breakpoint
 from botocore.config import Config
 from langchain_aws import ChatBedrock, ChatBedrockConverse
@@ -81,6 +82,13 @@ _CLIENT_CONFIG = Config(auth_scheme_preference='sigv4', ignore_configured_endpoi
 #: in this node's tests, which set it on the module they load to reach a local stand-in for Bedrock. Nothing
 #: the node reads (no setting, no environment variable) can change it.
 _ENDPOINT_URL: Optional[str] = None
+
+#: The most bytes of one media item sent inline, by kind, before base64. An image, for every model: the
+#: Converse API's message content takes images whose "size, height, and width must be no more than 3.75 MB,
+#: 8000 px, and 8000 px" (Bedrock API reference, Message), the same as Claude's "5 MB (base64-encoded) on
+#: Amazon Bedrock" (platform.claude.com/docs/en/build-with-claude/vision). A video: "a base64-encoded string
+#: as long as the encoded file is less than 25MB" (Bedrock API reference, VideoSource)
+MEDIA_INPUT_LIMITS = {'image': 3_750_000, 'video': 18_750_000}
 
 #: The cross-region inference-profile prefixes Bedrock names a model with. A model id that already
 #: carries one, or an ARN, is called as given; any other id gets the region's prefix.
@@ -161,7 +169,8 @@ def _profile_prefix(model: str, region: str, profiles: Any) -> str:
         The prefix, with its dot (``jp.``).
 
     Raises:
-        ValueError: ``NO_PROFILE_FOR_REGION``, for a model that lists no profile of the region's geographies.
+        ExplainedError: ``NO_PROFILE_FOR_REGION`` (``invalid_request``: refused before anything is sent), for a
+            model that lists no profile of the region's geographies.
     """
     if not profiles:
         return 'eu.' if region[:2] == 'eu' else 'apac.' if region[:2] == 'ap' else 'us.'
@@ -170,7 +179,10 @@ def _profile_prefix(model: str, region: str, profiles: Any) -> str:
             return f'{geography}.'
     names = ', '.join(f'{name}.' for name in profiles)
     example = f'{"global" if "global" in profiles else profiles[0]}.{model}'
-    raise ValueError(NO_PROFILE_FOR_REGION.format(model=model, region=region, profiles=names, example=example))
+    raise ExplainedError(
+        NO_PROFILE_FOR_REGION.format(model=model, region=region, profiles=names, example=example),
+        code='invalid_request',
+    )
 
 
 def _arn_provider(model_id: str, settings: Any) -> Optional[str]:
@@ -189,19 +201,19 @@ def _arn_provider(model_id: str, settings: Any) -> Optional[str]:
         The provider for an ARN; None for any other id.
 
     Raises:
-        ValueError: ``NO_PROVIDER_FOR_ARN``, for an ARN whose call names no provider, or one the client cannot
-            read (not in ``MODEL_PROVIDERS``); ``IMPORTED_GPT_OSS``, for an imported model whose provider is
-            OpenAI.
+        ExplainedError: ``invalid_request``, refused before anything is sent: ``NO_PROVIDER_FOR_ARN``, for an ARN
+            whose call names no provider, or one the client cannot read (not in ``MODEL_PROVIDERS``);
+            ``IMPORTED_GPT_OSS``, for an imported model whose provider is OpenAI.
     """
     if not model_id.startswith('arn:'):
         return None
     provider = settings.get('modelProvider') if hasattr(settings, 'get') else None
     if not isinstance(provider, str) or provider.strip().lower() not in MODEL_PROVIDERS:
-        raise ValueError(NO_PROVIDER_FOR_ARN)
+        raise ExplainedError(NO_PROVIDER_FOR_ARN, code='invalid_request')
     provider = provider.strip().lower()
     # An imported OpenAI model is a GPT-OSS, whose chat-completions body neither API here words
     if provider == 'openai' and _IMPORTED_MODEL in model_id:
-        raise ValueError(IMPORTED_GPT_OSS)
+        raise ExplainedError(IMPORTED_GPT_OSS, code='invalid_request')
     return provider
 
 
@@ -662,19 +674,31 @@ class Chat(ChatBase):
             error: What the model call raised.
 
         Returns:
-            A ValueError with the sentence, caused by ``error``; the base's mapping of ``error`` when it is
-            none of the kinds named here.
+            An ``ExplainedError`` with the sentence, caused by ``error``; the base's mapping of ``error`` when it
+            is none of the kinds named here.
         """
         sentence = _first_use_sentence(error)
         if sentence is None:
             return super().map_exception(error)
-        mapped = ValueError(sentence)
+        mapped = ExplainedError(sentence)
         mapped.__cause__ = error
         return mapped
 
     def call_kwargs(self) -> Dict[str, Any]:
         """Return nothing to bind: the cached object already carries the call's model and output window."""
         return {}
+
+    def media_input_limit(self, kind: str) -> int:
+        """
+        Return the most bytes one media item of `kind` may hold, as Bedrock takes it inline (``MEDIA_INPUT_LIMITS``).
+
+        Args:
+            kind: ``image``, ``audio`` or ``video``.
+
+        Returns:
+            Bedrock's limit for an image or a video; the shared default for any other kind.
+        """
+        return MEDIA_INPUT_LIMITS.get(kind) or super().media_input_limit(kind)
 
     def getTokens(self, value: str) -> int:
         """Count tokens with the four-characters-a-token estimate, the same for every model."""

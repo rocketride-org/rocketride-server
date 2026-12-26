@@ -15,8 +15,8 @@ lane (see issue: missing isJson() gate).
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
-import json
 import os
 import sys
 import types
@@ -25,49 +25,23 @@ import pytest
 import rocketlib
 from rocketlib.config import NodeInfo, resolveConfig
 
+# The real schema and the node's JSON helper, imported before any stub goes in
+_schema = importlib.import_module('ai.common.schema')
+_answer_json = importlib.import_module('ai.common.utils.answer_json')
+Answer = _schema.Answer
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _NODE_DIR = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'currency_convert_explicit')
 
 
-class FakeAnswer:
-    """Fake Answer matching the ai.common.schema.Answer surface the node uses."""
-
-    def __init__(self, expectJson=False):
-        self.expectJson = expectJson
-        self._answer = None
-
-    def isJson(self):
-        return self.expectJson
-
-    def setAnswer(self, value):
-        self._answer = value
-
-    def getJson(self):
-        if self._answer is None:
-            return None
-        if isinstance(self._answer, (dict, list)):
-            return self._answer
-        try:
-            return json.loads(self._answer)
-        except (json.JSONDecodeError, TypeError):
-            raise ValueError('Answer is not in JSON format.')
-
-    def getText(self):
-        if self._answer is None:
-            return ''
-        if isinstance(self._answer, (dict, list)):
-            return json.dumps(self._answer)
-        return str(self._answer)
-
-
 def _text_answer(text):
-    a = FakeAnswer(expectJson=False)
+    a = Answer(expectJson=False)
     a.setAnswer(text)
     return a
 
 
 def _json_answer(value):
-    a = FakeAnswer(expectJson=True)
+    a = Answer(expectJson=True)
     a.setAnswer(value)
     return a
 
@@ -76,8 +50,9 @@ def _load_classes():
     """Load the node's IInstance class from source in isolation.
 
     ``rocketlib`` is the engine's real one, so the instance reads its settings through
-    the real resolver. ``ai.common.schema`` is stubbed with ``FakeAnswer`` (the
-    answer surface the test drives), ``convert``/``IInstance`` are
+    the real resolver. ``ai`` and ``ai.common`` are stubbed; ``ai.common.schema``
+    and ``ai.common.utils.answer_json`` are the real ones (the answers the test
+    drives are real Answers, lists of items), ``convert``/``IInstance`` are
     loaded from the node dir via ``importlib``, and the original ``sys.modules``
     entries are restored in a ``finally`` block so no stub leaks into other test
     modules.
@@ -87,9 +62,9 @@ def _load_classes():
     stubs = {
         'ai': types.ModuleType('ai'),
         'ai.common': types.ModuleType('ai.common'),
-        'ai.common.schema': types.ModuleType('ai.common.schema'),
+        'ai.common.schema': _schema,
+        'ai.common.utils.answer_json': _answer_json,
     }
-    stubs['ai.common.schema'].Answer = FakeAnswer
 
     for name, stub in stubs.items():
         saved[name] = sys.modules.get(name)
@@ -236,3 +211,86 @@ def test_flush_leaves_the_batch_ready_for_more_input():
     inst.writeAnswers(_text_answer('one'))
     inst.flush()
     assert inst.pending == []
+
+
+def _image(path):
+    """One image item, stored by path."""
+    return _schema.ImageItem(value=_schema.MediaValue(mimeType='image/png', path=path))
+
+
+def test_a_text_answer_with_media_arrives_whole_and_in_order():
+    """Text, an image, text: not a fact, so it goes out as it came, every item in place, its fields kept."""
+    inst, captured = _build_instance(_CFG)
+    inst.open(types.SimpleNamespace())
+    answer = Answer()
+    answer.stopReason = 'max_tokens'
+    answer.tokens = {'input': 9, 'output': 4}
+    answer.setItems([_schema.TextItem(value='Here is '), _image('.tmp/r/a.png'), _schema.TextItem(value='the chart.')])
+
+    inst.writeAnswers(answer)
+    inst.flush()
+
+    (out,) = captured.answers
+    assert [item.model_dump() for item in out.items()] == [item.model_dump() for item in answer.items()]
+    assert (out.stopReason, out.tokens, out.error) == ('max_tokens', {'input': 9, 'output': 4}, None)
+
+
+def test_a_converted_fact_keeps_its_media_and_fields_in_place():
+    """A JSON item between two images is converted in place; the images, the stop reason and the tokens stay."""
+    inst, captured = _build_instance(_CFG)
+    inst.open(types.SimpleNamespace())
+    answer = Answer()
+    answer.stopReason = 'end_turn'
+    answer.tokens = {'input': 3, 'output': 2}
+    answer.setItems(
+        [
+            _image('.tmp/r/before.png'),
+            _schema.JsonItem(value={'amount': 10, 'currency': 'EUR'}),
+            _image('.tmp/r/after.png'),
+        ]
+    )
+
+    inst.writeAnswers(answer)
+    inst.flush()
+
+    (out,) = captured.answers
+    assert [item.type for item in out.items()] == ['image', 'json', 'image']
+    assert [out.items()[0].value.path, out.items()[2].value.path] == ['.tmp/r/before.png', '.tmp/r/after.png']
+    assert 'converted' in out.getJson()
+    assert (out.stopReason, out.tokens) == ('end_turn', {'input': 3, 'output': 2})
+    # The sender's answer is not changed under it
+    assert 'converted' not in answer.getJson()
+
+
+def test_json_text_split_around_an_image_becomes_one_json_item_where_the_text_began():
+    """An expectJson answer whose JSON text is split by an image: the text items become one converted JSON item."""
+    inst, captured = _build_instance(_CFG)
+    inst.open(types.SimpleNamespace())
+    answer = Answer(expectJson=True)
+    answer.setItems(
+        [
+            _schema.TextItem(value='{"amount": 10, '),
+            _image('.tmp/r/a.png'),
+            _schema.TextItem(value='"currency": "EUR"}'),
+        ]
+    )
+
+    inst.writeAnswers(answer)
+    inst.flush()
+
+    (out,) = captured.answers
+    assert [item.type for item in out.items()] == ['json', 'image']
+    assert 'converted' in out.getJson()
+
+
+def test_a_failed_answer_passes_through_with_its_error():
+    """An answer with an error and no content is not a fact: it goes out unchanged, its error kept."""
+    inst, captured = _build_instance(_CFG)
+    inst.open(types.SimpleNamespace())
+    failed = Answer(error=_schema.AnswerError(code='provider_error', message='the model failed'))
+
+    inst.writeAnswers(failed)
+    inst.flush()
+
+    (out,) = captured.answers
+    assert out.items() == [] and out.error.message == 'the model failed'

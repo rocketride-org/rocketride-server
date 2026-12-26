@@ -132,7 +132,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"deepseek-v4-pro": {
@@ -149,7 +150,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"deepseek-v4-flash": {
