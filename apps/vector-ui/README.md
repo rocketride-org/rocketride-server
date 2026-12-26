@@ -180,9 +180,9 @@ The app offers it only on a node that has the tool. It finds out by calling
 `purge` with an empty list, which changes nothing, when the tab opens and on
 **Refresh**. A store that does not support it, or an older server, has no such
 tool: the tab then says so and shows no button. If that call fails for another
-reason, there is no button until a **Refresh** finds out. The app never uses the
-node's `delete` tool instead, because that one removes documents whether or not
-they are in the trash.
+reason, the tab says that it could not find out, and **Refresh** asks again. The
+app never uses the node's `delete` tool instead, because that one removes
+documents whether or not they are in the trash.
 
 - **What the server guarantees**: `purge` deletes only chunks that are in the
   trash at that moment, of exactly the IDs it is given (spaces included). A
@@ -191,7 +191,8 @@ they are in the trash.
 - **What the app relies on**: it sends only IDs that the trash listed, and tells
   what happened from that answer. The documents the store kept are named as not
   removed; the rest are counted as removed. The answer does not tell a document
-  that was removed just now from one that somebody else had removed before.
+  that was removed just now from one that somebody else had removed before. An
+  answer that does not name the kept documents is shown as a failure.
 
 If the node refuses, the tab shows why and keeps the selection. If the call does
 not get through, the store may have carried it out all the same: the tab says so,

@@ -98,13 +98,25 @@ describe('whether removing for good is offered', () => {
 		});
 	}
 
-	it('says nothing of the store while that is not known, and Refresh asks again', async () => {
+	it('that was not found out is said, and Refresh asks again', async () => {
 		world.purge = () => { throw new Error('connection lost'); };
 		await openTrash();
 		assert.equal(removeButton(), undefined);
+		assert.match(page(), /Could not find out whether this node can remove documents for good: press Refresh to ask again\./);
 		assert.doesNotMatch(page(), /cannot be removed for good/);
 		world.purge = purge;
 		await press('Refresh');
+		assert.ok(removeButton());
+		assert.doesNotMatch(page(), /Could not find out/);
+	});
+
+	it('says nothing before the node has answered', async () => {
+		let answer = (): void => undefined;
+		world.purge = (call) => new Promise((resolve) => { answer = () => resolve(purge(call)); });
+		await openTrash();
+		assert.equal(removeButton(), undefined);
+		assert.doesNotMatch(page(), /Could not find out|cannot be removed for good/);
+		await act(() => answer());
 		assert.ok(removeButton());
 	});
 
@@ -122,6 +134,9 @@ describe('whether removing for good is offered', () => {
 		await tick(0);
 		assert.match(reason(removeButton()!), /takes no writes.*Allow writes through tools/);
 		assert.doesNotMatch(page(), /cannot be removed for good/);
+		world.purge = () => { throw new Error('connection lost'); };
+		await press('Refresh');
+		assert.doesNotMatch(page(), /Could not find out/, 'the button says enough');
 		await click(removeButton()!);
 		assert.equal(dialog(), undefined);
 	});
@@ -242,10 +257,25 @@ describe('removing for good', () => {
 
 	it('a call that did not come back is not said to have done nothing', async () => {
 		await ask(0);
-		world.purge = () => { throw new Error('connection lost'); };
-		await confirm(1);
-		assert.deepEqual(alerts(), ['connection lost The documents may be gone all the same: press Refresh to see.']);
-		assert.equal(box(0).checked, true);
+		for (const why of ['connection lost', 'The connection was lost.']) {
+			world.purge = () => { throw new Error(why); };
+			await confirm(1);
+			assert.deepEqual(alerts(), [`${why.replace(/\.$/, '')}. The documents may be gone all the same: press Refresh to see.`]);
+			assert.equal(box(0).checked, true);
+			await press('Remove for good');
+		}
+	});
+
+	it('an answer that does not say what the store kept is not taken for all removed', async () => {
+		await ask(0);
+		for (const kept of [undefined, null, 'b']) {
+			world.purge = () => ({ success: true, kept });
+			await confirm(1);
+			assert.deepEqual(alerts(), ['The store did not say which documents it kept. The documents may be gone all the same: press Refresh to see.']);
+			assert.doesNotMatch(page(), /removed for good\./);
+			assert.equal(box(0).checked, true);
+			await press('Remove for good');
+		}
 	});
 
 	it('is one call at a time, with the ticks held', async () => {
@@ -275,6 +305,33 @@ describe('removing for good', () => {
 			await act(() => land());
 			assert.deepEqual([callsOf('list_documents').length, getAnnouncement().text, alerts()], [read, said, []]);
 			assert.doesNotMatch(text(), /removed for good\./);
+			await show(DOCS);
+		}
+	});
+
+	it('an outcome from another server is not shown, and the buttons work again', async () => {
+		const outcomes = [(call: ToolCall) => purge(call), () => ({ success: false, error: 'the store is busy' }), () => { throw new Error('connection lost'); }];
+		for (const answer of outcomes) {
+			docs = ['b', 'd'];
+			trash = new Set(docs);
+			await ask(0);
+			let land = (): void => undefined;
+			world.purge = (call) => (call.input.object_ids as string[]).length === 0 ? purge(call) : new Promise((resolve, reject) => {
+				land = () => { try { resolve(answer(call)); } catch (err) { reject(err as Error); } };
+			});
+			await confirm(1);
+			// The same connection, on another client: the page stays mounted.
+			const other = (globalThis as { __shellTestClient?: { tool: unknown } }).__shellTestClient!;
+			connect({ ...other });
+			await show({ ...DOCS });
+			const [read, said] = [callsOf('list_documents').length, getAnnouncement().text];
+			await act(() => land());
+			assert.deepEqual([callsOf('list_documents').length, getAnnouncement().text, alerts()], [read, said, []]);
+			assert.doesNotMatch(page(), /removed for good\./);
+			await tick(0);
+			assert.equal(reason(removeButton()!), '');
+			await show({ ...DOCS, storeNodeId: 'rrvector_2' });
+			connect();
 			await show(DOCS);
 		}
 	});
