@@ -518,9 +518,7 @@ An update that changes a sending field of a connection that holds a key must
 carry the key again, so a connection's key goes only where it was entered for;
 one that does not is refused, and the form asks for the key. A connection that
 holds no key (a keyless Qdrant or Ollama server) has none to move, and its
-sending fields change freely while it is enabled. A disabled connection's
-secret is not opened, so the server cannot tell that it holds no key: a change
-to a sending field is refused until the connection is enabled again. A field that decides nothing of that
+sending fields change freely. A field that decides nothing of that
 declares `"sending": false`, and changing it needs no key:
 
 ```jsonc
@@ -539,6 +537,11 @@ declares `"sending": false`, and changing it needs no key:
   asks for the key again.
 - A field of another credential mode than the connection's, its default
   included, is no place its key goes and is not compared.
+- All of this is for an enabled connection. The server opens no secret of a
+  connection that is not active, so it cannot tell what key it holds: an update
+  of its fields alone is refused whatever field it changes, a `"sending":
+  false` one included, until the connection is enabled. An update that carries
+  the key (`secretFields`, with `destination`) is taken as on an enabled one.
 
 ## `credentialMode`: a connection that signs in more than one way
 

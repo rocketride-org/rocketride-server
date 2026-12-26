@@ -216,7 +216,8 @@ def read_api_url(value) -> str:
         raise ValueError(wrong)
     if parts.query or parts.fragment or url.endswith(('?', '#')):
         raise ValueError(wrong)
-    path = parts.path.rstrip('/')
+    # One trailing slash names the same path; a second one is an empty segment, refused below
+    path = parts.path[:-1] if parts.path.endswith('/') else parts.path
     if any(segment in ('', '.', '..') or '%' in segment for segment in path.split('/')[1:]):
         raise ValueError(wrong)
     # The shared rule builds the result: the host urlsplit reads is not always the host requests sends the token

@@ -378,6 +378,9 @@ BAD_API_URL = (
         '\x00https://ghe.example.com/api/v3',
         '\x01http://ghe.example.com/api/v3',
         'https://ghe.example.com/api/v3\x7f',
+        # One trailing slash names the same path; two leave an empty segment
+        'https://ghe.example.com/api/v3//',
+        'http://ghe.example.com/api//',
     ],
     ids=[
         'ftp',
@@ -403,6 +406,8 @@ BAD_API_URL = (
         'leading-nul',
         'http-leading-control',
         'trailing-del',
+        'two-trailing-slashes',
+        'http-two-trailing-slashes',
     ],
 )
 def test_an_api_url_that_is_not_a_plain_base_is_refused_before_anything_is_sent(node, github, api_url):

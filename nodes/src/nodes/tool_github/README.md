@@ -567,7 +567,11 @@ URL. The check is the shared connection-URL rule the MCP, HTTP request and Git n
 A plain `http` URL is taken too, in the same form (`http://<host>:<port>/api/v3`), for a test
 server or a GitHub Enterprise Server reached without TLS. Over `http` the token, or the
 installation token an App mints, travels unencrypted, and so does everything the tools send
-and read: anyone on the network path can read and reuse it. Use `http` only on a network you
+and read: anyone on the network path can read and reuse it. In the GitHub App mode the node also sends
+the App's own short-lived JWT (valid for under ten minutes) to find the installation and mint
+its token. That JWT names the App, not one installation, so while it is valid a reader of it
+can ask GitHub for a token of any installation of the App, not only the one the connection
+names. The private key never leaves the server. Use `http` only on a network you
 trust, and never for GitHub.com. No other scheme is taken.
 
 The API URL is where requests start, not a promise that request data stays on that host.
