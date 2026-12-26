@@ -13,9 +13,9 @@
  * source: the app's tabs are the first's state, and a button that says why it
  * is disabled is the last's doing. The grid is a stand-in: the real one draws nothing
  * without a browser. The connected client is the one a test installs on
- * globalThis.__shellTestClient, as in the shared stand-ins, and the signed-in person
- * the one on globalThis.__shellTestAuthUser; a test sends the shell's events with
- * ConnectionManager's own emit. Loaded via
+ * globalThis.__shellTestClient, as in the shared stand-ins, the signed-in person
+ * the one on globalThis.__shellTestAuthUser; a test sends the shell's events
+ * with ConnectionManager's own emit. Loaded via
  * `--require`, before tsx resolves the test files.
  */
 

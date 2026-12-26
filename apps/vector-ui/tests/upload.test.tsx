@@ -7,10 +7,9 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ConnectionManager } from 'shell';
 import { elementsUnder, propsOf } from '../../../packages/shell/src/util/testDom';
 import type { FakeElement } from '../../../packages/shell/src/util/testDom';
-import { DOCS, act, buttons, callsOf, described, elements, mountEach, openDocuments, press, reason, show, source, text, world } from './mount';
+import { DOCS, act, buttons, callsOf, described, elements, mountEach, openDocuments, press, reason, shellEvent, show, signIn, source, text, world } from './mount';
 import type { SentFile } from './mount';
 
 const ZONE = 'Drop files here, or click to choose them';
@@ -342,7 +341,6 @@ describe('uploading', () => {
 
 	// The shell keeps one client for all sessions, so only its events tell.
 	const ANN = { userId: 'ann', organization: { id: 'acme' } };
-	const send = (event: string, payload: unknown): Promise<void> => act(() => (ConnectionManager.getInstance() as unknown as { emit: (event: string, payload: unknown) => void }).emit(event, payload));
 	for (const [what, event, payload, stops, at = ANN] of [
 		['another person signs in', 'shell:login', { user: { ...ANN, userId: 'bob' } }, true],
 		['the organization changes', 'shell:accountUpdate', { ...ANN, organization: { id: 'other' } }, true],
@@ -352,20 +350,16 @@ describe('uploading', () => {
 		['the shell first says who it is', 'shell:accountUpdate', ANN, false, null],
 	] as const) {
 		it(`${stops ? 'stops' : 'goes on'} when ${what}`, async () => {
-			(globalThis as { __shellTestAuthUser?: unknown }).__shellTestAuthUser = at ?? undefined;
-			try {
-				await open(source('dropper_1'));
-				holdStep('write');
-				await drop('1.txt', '2.txt', '3.txt', '4.txt', '5.txt', '6.txt');
-				await press('Upload 6 files');
-				await drop('next.txt');
-				await send(event, payload);
-				assert.deepEqual(world.sent.map(({ steps }) => steps.includes('cancel')), Array(5).fill(stops));
-				assert.equal(said()['next.txt'], stops ? undefined : 'Not sent yet', 'what was chosen and not sent');
-				assert.equal(Object.keys(said()).length, stops ? 6 : 7, 'what was sent stays listed');
-			} finally {
-				delete (globalThis as { __shellTestAuthUser?: unknown }).__shellTestAuthUser;
-			}
+			signIn(at ?? undefined);
+			await open(source('dropper_1'));
+			holdStep('write');
+			await drop('1.txt', '2.txt', '3.txt', '4.txt', '5.txt', '6.txt');
+			await press('Upload 6 files');
+			await drop('next.txt');
+			await shellEvent(event, payload);
+			assert.deepEqual(world.sent.map(({ steps }) => steps.includes('cancel')), Array(5).fill(stops));
+			assert.equal(said()['next.txt'], stops ? undefined : 'Not sent yet', 'what was chosen and not sent');
+			assert.equal(Object.keys(said()).length, stops ? 6 : 7, 'what was sent stays listed');
 		});
 	}
 

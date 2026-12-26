@@ -11,13 +11,13 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { ConnectionManager, useShellConnection, useShellEvent } from 'shell';
-import type { AuthUser } from 'shell';
+import { useShellConnection } from 'shell';
 import { announce } from 'shared/explorer';
 import { FILE_CONCURRENCY, runLimited, sendFile } from 'shared/explorer/pipe/send';
 import type { ExplorerClient } from 'shared/explorer';
 import { failureSentence, isRefusal, readChunkCount, readFeeds } from '../connect';
 import type { FeedingSource, SavedVectorConnection } from '../connect';
+import { useSessionChange } from './useSessionChange';
 
 /** Where a file is: chosen, on its way, or settled. One that is `sent` went through the pipeline, which does not say that a store holds it. */
 export type UploadState = 'chosen' | 'waiting' | 'sending' | 'working' | 'sent' | 'failed' | 'cancelled';
@@ -83,9 +83,6 @@ function chunksOf({ total, truncated }: { total: number; truncated: boolean }): 
 	return truncated ? `at least ${chunks}` : chunks;
 }
 
-/** Whose session it is: an address can lead elsewhere for another person or organization. */
-const identityOf = (user: AuthUser | undefined): string => (user ? `${user.userId} ${user.organization?.id ?? ''}` : '');
-
 /**
  * Says what the store holds under the name of a file that went through. A
  * pipeline can take a file and store nothing of it, such as a picture without
@@ -137,21 +134,11 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 	// Nothing goes on for a connection that was closed.
 	useEffect(() => () => cancel(), []);
 
-	// Nor for somebody else. The shell keeps its client through a sign-in, so the client does not tell.
-	const who = useRef<string | null>(null);
-	who.current ??= identityOf(ConnectionManager.getInstance().getAccountInfo());
-	const nowIs = (user: AuthUser | undefined): void => {
-		const next = identityOf(user);
-		if (who.current && next !== who.current) {
-			cancel();
-			// What the one before chose is not the next one's to send.
-			setFiles((all) => all.filter((one) => one.state !== 'chosen'));
-		}
-		who.current = next;
-	};
-	useShellEvent('shell:login', ({ user }) => nowIs(user));
-	useShellEvent('shell:accountUpdate', (user) => nowIs(user));
-	useShellEvent('shell:logout', () => nowIs(undefined));
+	// Nor for somebody else, and what the one before chose is not the next one's to send.
+	useSessionChange(() => {
+		cancel();
+		setFiles((all) => all.filter((one) => one.state !== 'chosen'));
+	});
 
 	const patch = (id: number, change: Partial<Upload>): void => setFiles((all) => all.map((one) => (one.id === id ? { ...one, ...change } : one)));
 

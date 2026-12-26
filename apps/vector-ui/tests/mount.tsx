@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import React from 'react';
 import type { Root } from 'react-dom/client';
+import { ConnectionManager } from 'shell';
 import { elementsUnder, installFakeDom, propsOf } from '../../../packages/shell/src/util/testDom';
 import type { FakeElement, FakePage } from '../../../packages/shell/src/util/testDom';
 import ConnectionView from '../src/components/ConnectionView';
@@ -169,6 +170,9 @@ export const key = (element: FakeElement, name: string): Promise<void> => act(()
 
 export const show = (conn: typeof DOCS, shown = true): Promise<void> => act(() => root.render(<ConnectionView conn={conn} shown={shown} />));
 
+/** Takes the document away; the next `show` mounts it afresh. */
+export const unmount = (): Promise<void> => act(() => root.render(null));
+
 /** Opens a connection on its Documents page. */
 export async function openDocuments(conn = DOCS): Promise<void> {
 	await show(conn);
@@ -187,6 +191,15 @@ export function hold(tool: string): Array<{ land: (value: unknown) => void; fail
 
 /** Puts a client in place, or takes it away. */
 export const connect = (client: unknown = CLIENT): void => { (globalThis as { __shellTestClient?: unknown }).__shellTestClient = client; };
+
+/** What the shell stand-in reads of the session. */
+const session = globalThis as { __shellTestAuthUser?: unknown };
+
+/** Says who is signed in, for what mounts next. */
+export const signIn = (user: unknown): void => { session.__shellTestAuthUser = user; };
+
+/** Sends one of the shell's events, as its connection manager does. */
+export const shellEvent = (event: string, payload: unknown): Promise<void> => act(() => (ConnectionManager.getInstance() as unknown as { emit: (event: string, payload: unknown) => void }).emit(event, payload));
 
 /** Mounts afresh around every test of the file that calls it. */
 export function mountEach(): void {
@@ -210,6 +223,7 @@ export function mountEach(): void {
 	afterEach(async () => {
 		await act(() => root.unmount());
 		delete (globalThis as { __shellTestClient?: unknown }).__shellTestClient;
+		delete session.__shellTestAuthUser;
 		world.page.uninstall();
 	});
 }
