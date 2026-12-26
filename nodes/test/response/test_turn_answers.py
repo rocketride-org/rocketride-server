@@ -144,6 +144,22 @@ def test_a_count_too_large_to_be_one_does_not_fail_the_answer():
     result['answers'] = response['answers']
 
 
+def test_a_whole_number_too_large_in_a_json_item_does_not_fail_the_answer():
+    """A JSON item may hold any whole number; one the result object cannot hold is left out, and the rest is kept."""
+    node = _response_node()
+    answer = Answer()
+    answer.addItem({'type': 'json', 'value': {'big': 10**400, 'kept': 7, 'rows': [1, 10**400]}})
+
+    node.writeAnswers(answer)
+
+    [entry] = node.instance.currentObject.response['answers']
+    [item] = entry['answer']
+    assert item['value'] == {'big': None, 'kept': 7, 'rows': [1, None]}
+    # And the engine's result object takes the entry
+    result = rocketlib.IJson()
+    result['answers'] = [entry]
+
+
 def test_the_sum_of_many_large_counts_stays_within_what_the_result_holds():
     """Each count may be as large as a count can be; their sum is held at that bound."""
     node = _response_node()

@@ -431,9 +431,9 @@ class IInstance(IInstanceBase):
             return
 
         # Every other answer is its whole dump, in plain JSON values only (inline media is base64 text), so
-        # the engine's conversion of the result takes it; a count the result cannot hold does not fail it
-        entry = answer.model_dump(mode='json')
-        entry['tokens'] = _json_safe(entry.get('tokens'))
+        # the engine's conversion of the result takes it; a whole number the result cannot hold, a count or
+        # one in a JSON item, does not fail it
+        entry = _json_safe(answer.model_dump(mode='json'))
         self.instance.currentObject.response[key].append(entry)
         self._add_tokens(answer.tokens)
 
