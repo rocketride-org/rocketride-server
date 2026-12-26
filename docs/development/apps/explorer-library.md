@@ -10,9 +10,11 @@ ops are its own (`apps/sql-ui/src/connect/savedDatabases.ts`, `sqlBridge.ts`,
 `ops/`): its records name a keyring connection, records in an older shape are
 kept apart, and a refused open carries what the frame acts on, none of which
 the shared store, bridge and ops below model. Those three serve explorers
-whose records are plain. Everything is a factory: an app passes its own names and creates **one
-instance per realm at module scope**, so the in-shell sidebar and frame share
-it. Apps import from the barrel, `shared/explorer`.
+whose records are plain. The stateful layers are factories: an app passes its
+own names and creates **one instance per realm at module scope**, so the
+in-shell sidebar and frame share it. The announcer is the exception, one per
+realm that nobody creates, and the live region and statement strip are plain
+components. Apps import from the barrel, `shared/explorer`.
 
 ## Endpoint and session
 
