@@ -56,10 +56,10 @@ export function useWriteAccess(conn: SavedVectorConnection): { access: WriteAcce
  * Whether a connection's node can remove trashed documents for good.
  *
  * @param conn - The saved connection.
- * @returns Whether it can, null until the node answers, and the way to ask again.
+ * @returns Whether it can, null when that was not found out, undefined until the node answers, and the way to ask again.
  */
-export function usePurgeOffer(conn: SavedVectorConnection): { offered: boolean | null; askOffer: () => void } {
-	const [offered, askOffer] = useAnswer<boolean | null>(conn, readPurgeOffer, null);
+export function usePurgeOffer(conn: SavedVectorConnection): { offered: boolean | null | undefined; askOffer: () => void } {
+	const [offered, askOffer] = useAnswer<boolean | null | undefined>(conn, readPurgeOffer, undefined);
 	return { offered, askOffer };
 }
 
