@@ -420,6 +420,35 @@ def test_an_api_url_that_is_not_a_plain_base_is_refused_before_anything_is_sent(
     assert github.calls == []
 
 
+@pytest.mark.parametrize(
+    'api_url',
+    [
+        'http://api.github.com',
+        'http://API.github.com.',
+        'http://github.com/api/v3',
+        'http://uploads.github.com',
+        'http://api.acme.ghe.com',
+        'HTTP://ghe.com:80',
+    ],
+    ids=['api-github-com', 'case-and-trailing-dot', 'github-com', 'subdomain', 'ghe-com-tenant', 'ghe-com'],
+)
+def test_http_is_refused_for_githubs_own_hosts_before_anything_is_sent(node, github, api_url):
+    """Red while http was taken for any host: http://api.github.com started, and each call sent the token in the clear.
+
+    GitHub's own hosts answer http with a redirect to https, so every read would work and nobody would notice
+    the missing letter. They always have https; a test server and a GitHub Enterprise Server keep http.
+    """
+    from tool_github import node_config
+
+    glb = node(ON_CONNECTION, StandInServer({'github': connection(apiUrl=api_url, pat=CONNECTION_PAT)}))
+    error = _start(glb)
+    assert isinstance(error, ValueError)
+    assert str(error) == node_config.HTTP_TO_GITHUB
+    assert CONNECTION_PAT not in str(error) and 'http://' not in str(error)
+    assert glb.session is None
+    assert github.calls == []
+
+
 @pytest.mark.parametrize('api_url', [None, '', '   '], ids=['absent', 'empty', 'blank'])
 def test_a_connection_without_an_api_url_is_refused(node, github, api_url):
     fields = {'credentialMode': 'pat', 'pat': CONNECTION_PAT}
@@ -446,6 +475,8 @@ def test_a_connection_without_an_api_url_is_refused(node, github, api_url):
         ('http://ghe.example.com/api/v3', 'http://ghe.example.com/api/v3', 'http://ghe.example.com/api/graphql'),
         ('HTTP://GHE.example.com:80/api/v3/', 'http://ghe.example.com/api/v3', 'http://ghe.example.com/api/graphql'),
         ('http://127.0.0.1:8080', 'http://127.0.0.1:8080', 'http://127.0.0.1:8080/graphql'),
+        # A host that only ends in the letters of GitHub's is not GitHub's own
+        ('http://mygithub.com/api/v3', 'http://mygithub.com/api/v3', 'http://mygithub.com/api/graphql'),
         # The whitespace around a value is trimmed, as every connection field is saved: only what is inside counts
         ('\thttp://ghe.example.com/api/v3\n', 'http://ghe.example.com/api/v3', 'http://ghe.example.com/api/graphql'),
     ],
@@ -456,6 +487,7 @@ def test_a_connection_without_an_api_url_is_refused(node, github, api_url):
         'http-enterprise-server',
         'http-own-port',
         'http-test-server',
+        'http-not-githubs-host',
         'whitespace-around',
     ],
 )

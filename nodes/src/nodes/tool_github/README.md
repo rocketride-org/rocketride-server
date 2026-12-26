@@ -572,21 +572,29 @@ the App's own short-lived JWT (valid for under ten minutes) to find the installa
 its token. That JWT names the App, not one installation, so while it is valid a reader of it
 can ask GitHub for a token of any installation of the App, not only the one the connection
 names. The private key never leaves the server. Use `http` only on a network you
-trust, and never for GitHub.com. No other scheme is taken.
+trust. For GitHub.com and GHE.com (`github.com`, `ghe.com` and their subdomains) `http` is
+refused at start: those hosts always have `https`, and over `http` they answer with a
+redirect to it, so every call would work while first sending the token unencrypted. No
+other scheme is taken.
 
-The API URL is where requests start, not a promise that request data stays on that host.
-The node follows a redirect the server answers with, and the rule is per request, not per
-connection. A request sent over `https` is redirected only to an `https` URL: a redirect to
-any other scheme is refused before it is followed, so nothing is sent there, and the call
-fails as a transport failure whose message never repeats the URL. A request sent over `http`
-is redirected as the server says. So a chain that starts on an `http` connection and is
-redirected to `https` stays on `https` from there: a later redirect back to `http` is refused.
-On a redirect to another host, or to another port, the HTTP client (`requests`) drops the
-`Authorization` header, so the credential stays with the API URL's host; no cookie travels
-with a redirect either. A `307` or `308` redirect, though, resends the method and the body
-as they are, so a write's body (a file's content, GraphQL variables) can still reach another
-host when the configured server redirects there. Point the API URL only at a server you
-trust with that data.
+The API URL is where requests start. The node follows a redirect the server answers with,
+under one of two rules, by the scheme of the request that was answered:
+
+- A request sent over `https` is redirected only to an `https` URL. A redirect to any other
+  scheme is refused before it is followed. On a redirect to another host, or to another port,
+  the HTTP client (`requests`) drops the `Authorization` header, so the credential stays with
+  the API URL's host; no cookie travels with a redirect either. A `307` or `308` redirect,
+  though, resends the method and the body as they are, so a write's body (a file's content,
+  GraphQL variables) can still reach another `https` host when the configured server redirects
+  there. Point the API URL only at a server you trust with that data.
+- A request sent over `http` is redirected only to the server that answered it: the same
+  scheme, host and port. A redirect to another host, to another port or to `https` is refused
+  before it is followed. An `http` answer can be changed by anyone on the network path, so it
+  may not choose another server for the node to call from inside the engine's network. A
+  server that redirects `http` to `https` is given its `https` URL as the connection's API URL.
+
+A refused redirect sends nothing to its target, and the call fails as a transport failure
+whose message never repeats the URL.
 
 A GitHub connection states its **credential mode** (`credentialMode`), one of two:
 

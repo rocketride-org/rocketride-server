@@ -28,8 +28,8 @@ GitHub tool node - reading the resolved node config and the GitHub connection.
 
 The schema validates the node's scalars (types, ranges, the tool allowlist's
 names); this module keeps the checks it cannot express: ``defaultRepo`` is
-``owner/repo``, the connection's API URL is an https base URL with no login,
-query or fragment, and the connection's credential mode is one credential: a
+``owner/repo``, the connection's API URL is an https base URL (or an http one,
+for a server that is not GitHub's own) with no login, query or fragment, and the connection's credential mode is one credential: a
 personal access token, or a GitHub App whose PEM key decodes to an RSA key and
 whose installation id is numeric. ``IGlobal.beginGlobal`` and
 ``IValidator.validateConfig`` share the option readers so they can never
@@ -101,6 +101,17 @@ def _check_filled(what: str, value: str) -> None:
 # ==== The connection =========================================================
 
 
+#: The ends of GitHub's own host names, GitHub.com and GHE.com (GitHub Enterprise Cloud with data residency): they
+#: always have https, so http is never taken for them (``read_api_url``)
+_GITHUB_OWN_HOSTS = ('.github.com', '.ghe.com')
+
+#: The refusal of an http API URL that names one of GitHub's own hosts
+HTTP_TO_GITHUB = (
+    "tool_github: the GitHub connection's API URL must be https for GitHub.com and GHE.com; "
+    'http is taken only for a test server or a GitHub Enterprise Server of your own'
+)
+
+
 def read_connection(fields: Mapping) -> dict:
     """
     Read the GitHub connection's fields as the GitHub it reaches and the one credential the node uses.
@@ -170,7 +181,9 @@ def read_api_url(value) -> str:
     ``/api/v3``, and nothing else. An ``http`` URL is taken as the other
     connection types take one (a test server, or a GitHub Enterprise Server
     reached without TLS): the token then travels unencrypted, which is the
-    connection's owner's choice, stated in the field's description.
+    connection's owner's choice, stated in the field's description. It is
+    never taken for GitHub's own hosts (``github.com``, ``ghe.com`` and their
+    subdomains), which always have https.
 
     Args:
         value: The connection's ``apiUrl`` field.
@@ -185,9 +198,10 @@ def read_api_url(value) -> str:
         ValueError: The URL is empty, holds ``<REDACTED>``, or, once the
             whitespace around it is trimmed, a space, line break, backslash
             or control character, is neither https nor http,
-            names no host or port 0, carries a login, a query or a fragment, or
-            has a ``.``, ``..`` or empty path segment. The message never repeats
-            the URL: one written with a login in it would show it.
+            names no host or port 0, carries a login, a query or a fragment,
+            has a ``.``, ``..`` or empty path segment, or is http and names one
+            of GitHub's own hosts. The message never repeats the URL: one
+            written with a login in it would show it.
     """
     url = _text(value)
     _check_filled('API URL', url)
@@ -223,9 +237,14 @@ def read_api_url(value) -> str:
     # The shared rule builds the result: the host urlsplit reads is not always the host requests sends the token
     # to (a backslash, port 0 or a control character), and it refuses each of those
     try:
-        return ConnectionOrigin.of(f'{scheme}://{parts.netloc}{path}').url
+        origin = ConnectionOrigin.of(f'{scheme}://{parts.netloc}{path}')
     except ConnectionOriginError:
         raise ValueError(wrong) from None
+    # GitHub's own hosts answer http with a redirect to https: every call would work, and each would first send
+    # the token unencrypted. One missing letter is enough, so it is refused here
+    if origin.scheme == 'http' and f'.{origin.host}'.endswith(_GITHUB_OWN_HOSTS):
+        raise ValueError(HTTP_TO_GITHUB)
+    return origin.url
 
 
 def _read_app(app_id, private_key, installation_id) -> dict:
