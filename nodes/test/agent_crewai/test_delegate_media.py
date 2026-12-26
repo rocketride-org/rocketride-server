@@ -112,3 +112,67 @@ def test_with_a_media_tool_of_its_own_the_manager_does_not_describe_its_crew_to_
 
     assert Run(payload, [], invoker).media_paths == [made(1)]
     assert invoker.instance.described == ['painter']
+
+
+def _two_painters_unsynthesized(manager_class: Any, synthesis: Any) -> Any:
+    """
+    The real manager whose two crew members each draw once and answer with their list; then its synthesis.
+
+    The crew's kickoff is stood in for: each crew member draws through its own context and its task's output
+    is its list of items. The manager then runs its real synthesis (``_synthesize_delegate_findings``, its model
+    being ``synthesis``) and its real fallback (``_finalize_answer``).
+    """
+    from types import SimpleNamespace
+
+    module = sys.modules[manager_class.__module__]
+
+    class _Crew(manager_class):
+        def _run(self, *, context: Any, question: Any) -> Any:
+            outputs, tasks = [], []
+            for n, d in enumerate(self._describe_delegates(context), start=1):
+                draw_on_delegate(self, context, d.invoke)
+                listed = [text(f'Picture {n}:'), image(made(n))]
+                outputs.append(SimpleNamespace(raw=json.dumps(listed)))
+                tasks.append(SimpleNamespace(agent=SimpleNamespace(role=d.role)))
+            findings, final = self._synthesize_delegate_findings(
+                context=context, tasks_out=outputs, sub_tasks=tasks, manager_backstory='', manager_goal=''
+            )
+            return module._finalize_answer(findings, final, None), None
+
+    driver = _Crew.__new__(_Crew)
+    driver.call_llm = synthesis
+    return driver
+
+
+def _two_painters_invoker() -> Invoker:
+    """A manager with no media tool and two crew members wired to one image node."""
+    from rocketlib.types import IInvokeCrew
+
+    shared = Delegate().tools
+    painters = {'painter_a': Delegate(shared), 'painter_b': Delegate(shared)}
+
+    def describe(node_id: str, delegate: Delegate) -> Any:
+        return IInvokeCrew.DescribeResponse(role=node_id, task_description='', node_id=node_id, invoke=delegate)
+
+    invoker = Invoker(tools=NoTools())
+    invoker.instance = DelegatingLane('crewai', painters, describe)
+    return invoker
+
+
+def _synthesis_raises(*_args: Any, **_kwargs: Any) -> str:
+    """The manager's synthesis call failing, as a provider hiccup does."""
+    raise RuntimeError('provider hiccup')
+
+
+@pytest.mark.parametrize('synthesis', [_synthesis_raises, lambda *a, **kw: ''], ids=['raises', 'empty'])
+def test_with_no_synthesis_the_crew_members_items_are_the_answer_in_order(manager_class, synthesis):
+    """Synthesis failed or said nothing: each crew member's list, under its role, is the answer, its files kept."""
+    invoker = _two_painters_invoker()
+
+    payload = _two_painters_unsynthesized(manager_class, synthesis).run_agent(invoker, _question())
+
+    run = Run(payload, [], invoker)
+    assert run.answer.error is None
+    assert run.media_paths == [made(1), made(2)]
+    assert run.types == ['text', 'text', 'image', 'text', 'text', 'image']
+    assert run.answer.getText() == '### painter_a\nPicture 1:\n\n### painter_b\nPicture 2:'
