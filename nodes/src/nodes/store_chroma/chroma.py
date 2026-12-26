@@ -33,7 +33,6 @@ from ai.common.schema import Doc, DocFilter, DocMetadata, QuestionText
 from ai.common.store import DocumentStoreBase
 import uuid
 import numpy as np
-import sys
 import re
 
 
@@ -553,7 +552,6 @@ class Store(DocumentStoreBase):
                 documents.clear()
 
         sum_size = 0
-        cur_size = 0
 
         for chunk in chunks:
             embedding = chunk.embedding
@@ -563,20 +561,17 @@ class Store(DocumentStoreBase):
                 raise Exception('No embedding in document')
 
             metadata = {k: v for k, v in chunk.metadata.toDict().items() if v is not None}
+            cur_size = self.estimatePayloadBytes(chunk.page_content, metadata, embedding)
+
+            if ids and (len(ids) >= 500 or sum_size + cur_size > self.payload_limit):
+                flush()
+                sum_size = 0
 
             ids.append(str(uuid.uuid4()))
             embeddings.append(embedding)
             metadatas.append(metadata)
             documents.append(chunk.page_content)
-
-            tmp_struct = {'content': chunk.page_content, 'meta': metadata, 'vector': embedding}
-            cur_size = sys.getsizeof(tmp_struct)
             sum_size += cur_size
-
-            if len(ids) >= 500 or (sum_size + cur_size > self.payload_limit):
-                flush()
-                cur_size = 0
-                sum_size = 0
 
         flush()
 

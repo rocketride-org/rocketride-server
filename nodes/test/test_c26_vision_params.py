@@ -124,7 +124,8 @@ def test_the_schema_flags_exactly_the_per_call_knobs(logical_type):
 def test_the_control_config_refuses_every_param(logical_type):
     _require(logical_type)
     stored = DETECT_OPEN_VOCAB if logical_type == 'rocketride.detect' else {}
-    # Ollama needs no key, and the OpenAI, Gemini and Mistral nodes' keys are their connections' (Agent Connections)
+    # Ollama needs no key, its server is its connection's, and the OpenAI, Gemini and Mistral nodes' keys are their
+    # connections' (Agent Connections)
     if logical_type.startswith('rocketride.image_vision_') and logical_type not in (
         'rocketride.image_vision_ollama',
         'rocketride.image_vision_openai',
@@ -570,10 +571,13 @@ THREADED_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_ollama
 #: The drivers whose IGlobal passes the key of the node's connection
 KEY_DRIVERS = {'llm_vision_openai', 'llm_vision_gemini', 'llm_vision_mistral'}
 
+#: The drivers whose IGlobal passes the server address of the node's connection
+SERVER_DRIVERS = {'llm_vision_ollama': {'serverbase': 'http://localhost:11434/v1'}}
+
 
 def _driver_chat(driver: types.ModuleType, node: str, config):
     """The driver's chat over the control's config, as its IGlobal builds it."""
-    connection = {'apikey': 'k1'} if node in KEY_DRIVERS else {}
+    connection = {'apikey': 'k1'} if node in KEY_DRIVERS else dict(SERVER_DRIVERS.get(node, {}))
     if node in THREADED_DRIVERS:
         return driver.Chat('test', config, {}, process=ProcessApi(), **connection)
     return driver.Chat('test', config, {}, **connection)

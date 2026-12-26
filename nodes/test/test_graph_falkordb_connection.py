@@ -28,7 +28,7 @@ FalkorDB on its FalkorDB connection: the node always runs on the address and log
 
 The node asks the server for its ``falkordb`` connection when the control starts, holds it on the IGlobal instance,
 and opens its client with the connection's values only: its host and port (with username, password and TLS), or its
-URL. The node has no code path for a host, port, username, password, TLS switch or URL of its own. The node is loaded
+URL, as the connection's credential mode (``server`` or ``url``) says. The node has no code path for a host, port, username, password, TLS switch or URL of its own. The node is loaded
 as test_graph_falkordb loads it; its client is a recording stand-in, so nothing reaches a network.
 """
 
@@ -48,10 +48,17 @@ SERVICES = Path(__file__).resolve().parents[1] / 'src' / 'nodes' / 'graph_falkor
 #: The password every connection in these tests holds: no error may name it
 SECRET = 'conn-secret-placeholder'
 
-#: A connection that holds a host and port
-HOST_CONNECTION = {'host': 'db.example.com', 'port': 6380, 'username': 'default', 'password': SECRET, 'tls': True}
+#: A connection in the host-and-port mode, as the node is handed it: its mode, that mode's fields and the password
+HOST_CONNECTION = {
+    'credentialMode': 'server',
+    'host': 'db.example.com',
+    'port': 6380,
+    'username': 'default',
+    'password': SECRET,
+    'tls': True,
+}
 
-#: A connection that holds a URL carrying its login
+#: A URL carrying its login, for a connection in the URL mode
 URL = f'falkors://default:{SECRET}@db.example.com:6380'
 
 #: The node's resolved config: its own settings hold no address and no login
@@ -127,28 +134,39 @@ def test_the_service_always_takes_a_falkordb_connection():
     services = _services()
     block = services['credentials']
     assert block['type'] == 'falkordb' and block['label'] == 'FalkorDB' and block['description']
-    assert 'when' not in block
-    assert block['oneOf'] == [['host', 'port'], ['url']]
-    assert block['properties'] == [
-        'graph_falkordb_connection.host',
-        'graph_falkordb_connection.port',
-        'graph_falkordb_connection.username',
-        'graph_falkordb_connection.password',
-        'graph_falkordb_connection.tls',
-        'graph_falkordb_connection.url',
-    ]
+    assert 'when' not in block and 'oneOf' not in block and 'credentialModes' not in block
+    # The connection states its mode in its one selector; the password goes with either mode
+    assert block['properties'] == ['graph_falkordb_connection.credentialMode', 'graph_falkordb_connection.password']
     definitions = services['propertyDefinitions']
+    selector = definitions['graph_falkordb_connection.credentialMode']
+    assert selector['name'] == 'credentialMode' and selector['default'] == 'server'
+    assert {mode: branch['properties'] for mode, branch in selector['enum'].items()} == {
+        'server': [
+            'graph_falkordb_connection.host',
+            'graph_falkordb_connection.port',
+            'graph_falkordb_connection.username',
+            'graph_falkordb_connection.tls',
+        ],
+        'url': ['graph_falkordb_connection.url'],
+    }
+    fields = [
+        'graph_falkordb_connection.password',
+        *(name for b in selector['enum'].values() for name in b['properties']),
+    ]
     for name in ('password', 'url'):
         assert definitions[f'graph_falkordb_connection.{name}']['secret'] is True, name
-    # A field of a oneOf group is never required, and the password keeps its whitespace
-    assert not any(definitions[name].get('required') for name in block['properties'])
+    # What a oneOf group asked for is required in its mode; the password, username and TLS never are
+    assert sorted(name for name in fields if definitions[name].get('required')) == [
+        'graph_falkordb_connection.host',
+        'graph_falkordb_connection.port',
+        'graph_falkordb_connection.url',
+    ]
+    # The password keeps its whitespace
     assert definitions['graph_falkordb_connection.password']['trim'] is False
     # The address and the login are the connection's only: the node declares none of its own, and no secret
     for own in ('host', 'port', 'username', 'password', 'tls', 'url'):
         assert f'graph_falkordb.{own}' not in definitions, own
-    own_secrets = [
-        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
-    ]
+    own_secrets = [name for name, field in definitions.items() if field.get('secret') and name not in fields]
     assert own_secrets == []
     # No setting reads the environment
     assert [name for name, definition in definitions.items() if 'env' in definition] == []
@@ -203,7 +221,7 @@ def test_the_node_has_no_code_path_for_an_address_or_login_of_its_own(opened, st
 
 
 def test_a_connection_with_a_url_is_opened_from_its_url(opened):
-    served = StandInServer({'falkordb': {'url': f'  {URL}  '}})
+    served = StandInServer({'falkordb': {'credentialMode': 'url', 'url': f'  {URL}  '}})
     node = _node(ON_CONNECTION, served)
     node.beginGlobal()
     assert served.fetches == ['falkordb']
@@ -212,7 +230,9 @@ def test_a_connection_with_a_url_is_opened_from_its_url(opened):
 
 
 def test_a_connections_password_replaces_the_one_its_url_carries(opened):
-    served = StandInServer({'falkordb': {'url': 'falkor://default:stale@db.example.com:6380', 'password': SECRET}})
+    served = StandInServer(
+        {'falkordb': {'credentialMode': 'url', 'url': 'falkor://default:stale@db.example.com:6380', 'password': SECRET}}
+    )
     node = _node(ON_CONNECTION, served)
     node.beginGlobal()
     assert opened == [('url', 'falkor://default@db.example.com:6380', {'password': SECRET})]
@@ -265,17 +285,47 @@ def test_a_start_that_fails_after_the_client_opened_closes_it_and_lets_the_login
 @pytest.mark.parametrize(
     ('fields', 'words'),
     [
-        ({'username': 'default', 'password': SECRET}, 'neither a host nor a URL'),
-        ({**HOST_CONNECTION, 'url': URL}, 'both a host and a URL'),
+        ({'host': 'db.example.com', 'port': 6380, 'password': SECRET}, 'states no connection mode the node knows'),
+        ({'credentialMode': 'cluster', 'url': URL}, 'states no connection mode the node knows'),
+        ({'credentialMode': 'server', 'username': 'default'}, 'connects with a host and port but holds no host'),
+        ({'credentialMode': 'url', 'password': SECRET}, 'connects with a URL but holds none'),
     ],
-    ids=['neither', 'both'],
+    ids=['no-mode', 'unknown-mode', 'server-without-host', 'url-without-url'],
 )
-def test_a_connection_holding_neither_or_both_addresses_is_refused(opened, fields, words):
+def test_a_connection_without_a_known_mode_or_its_modes_address_is_refused(opened, fields, words):
+    """Red on the code that took a host or a URL by which field held a value, with no mode read."""
     served = StandInServer({'falkordb': fields})
     node = _node(ON_CONNECTION, served)
     with pytest.raises(ValueError, match=words):
         node.beginGlobal()
     assert opened == [] and node.client is None
+
+
+@pytest.mark.parametrize(
+    ('fields', 'expected'),
+    [
+        (
+            {**HOST_CONNECTION, 'url': 'falkor://other.example.com:6390'},
+            (
+                'kwargs',
+                {'host': 'db.example.com', 'port': 6380, 'username': 'default', 'password': SECRET, 'ssl': True},
+            ),
+        ),
+        ({'credentialMode': 'url', 'url': URL, 'host': 'other.example.com', 'port': 6390}, ('url', URL, {})),
+    ],
+    ids=['server', 'url'],
+)
+def test_the_mode_decides_how_the_node_connects(opened, fields, expected):
+    """Red on the code that refused a connection holding both a host and a URL: the mode says which is read.
+
+    The server hands the node its connection's mode's fields only; a stand-in that hands it another
+    mode's field as well shows the node reads the mode, never which fields hold a value.
+    """
+    node = _node(ON_CONNECTION, StandInServer({'falkordb': fields}))
+    node.beginGlobal()
+    assert opened == [expected]
+    assert 'other.example.com' not in repr(opened)
+    node.endGlobal()
 
 
 @pytest.mark.parametrize(
@@ -297,12 +347,12 @@ def test_a_login_in_the_connections_host_is_refused_at_start(opened, host):
 @pytest.mark.parametrize(
     'fields',
     [
-        {'username': 'default', 'password': SECRET},
-        {**HOST_CONNECTION, 'url': URL},
-        {'url': f'http://default:{SECRET}@db.example.com:6380'},
-        {'url': f'unknown://db.example.com:6380?password={SECRET}'},
+        {'credentialMode': 'server', 'username': 'default', 'password': SECRET},
+        {'credentialMode': 'cluster', 'url': URL, 'password': SECRET},
+        {'credentialMode': 'url', 'url': f'http://default:{SECRET}@db.example.com:6380'},
+        {'credentialMode': 'url', 'url': f'unknown://db.example.com:6380?password={SECRET}'},
     ],
-    ids=['neither', 'both', 'http-scheme', 'unknown-scheme'],
+    ids=['no-host', 'unknown-mode', 'http-scheme', 'unknown-scheme'],
 )
 def test_no_error_names_a_secret_value(opened, fields):
     served = StandInServer({'falkordb': fields})

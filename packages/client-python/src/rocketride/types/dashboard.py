@@ -36,7 +36,8 @@ Usage:
         print(f"Connection {conn['id']}: {conn['messagesIn']} msgs in")
 """
 
-from typing import Any, Dict, List, Literal, Optional, TypedDict, Union
+from typing import Any, Dict, List, Literal, Optional, Union
+from typing_extensions import TypedDict
 
 
 class DASHBOARD_OVERVIEW(TypedDict):
@@ -78,6 +79,7 @@ class DASHBOARD_TASK(TypedDict, total=False):
     """Details for a single managed task."""
 
     id: str  # Human-readable task identifier (token_hash[:8].source)
+    controlId: str  # Unique control handle (=control/<32 hex>) distinguishing controls at the same address
     name: str  # Display name ({task_name|task_id}.{component_name|source})
     projectId: str  # Project identifier
     source: str  # Source component identifier
@@ -98,6 +100,7 @@ class DASHBOARD_TASK(TypedDict, total=False):
     completedCount: int  # Items completed so far
     rateCount: int  # Current processing rate (items/sec)
     rateSize: int  # Current processing rate (bytes/sec)
+    awaitingRequestAfterRestart: bool  # True while a moved control awaits its next request after restart()
 
 
 class DASHBOARD_RESPONSE(TypedDict):

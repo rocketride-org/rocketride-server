@@ -615,6 +615,9 @@ importers:
       elkjs:
         specifier: ~0.9.3
         version: 0.9.3
+      fflate:
+        specifier: '>=0.4.9 <0.5'
+        version: 0.4.9
       fuzzysort:
         specifier: ~3.1.0
         version: 3.1.0

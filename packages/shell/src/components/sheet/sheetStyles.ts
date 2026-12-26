@@ -61,7 +61,7 @@ const CSS = [
 	`.${C.sheet} .${C.actions}>*+*{margin-top:8px}`,
 	`.${C.btn}{display:flex;align-items:center;justify-content:center;width:100%;height:40px;margin:0;padding:0 12px;box-sizing:border-box;border:1px solid var(--rr-border-hover);border-radius:8px;background:var(--rr-bg-card);color:var(--rr-text-primary);font-family:inherit;font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;outline:none;transition:background-color .15s,transform .1s,opacity .15s}`,
 	`.${C.btn}>svg{flex:none;margin-right:8px}`,
-	`.${C.btn}:hover{background:var(--rr-bg-panel)}`,
+	`.${C.btn}:hover{background:linear-gradient(var(--rr-bg-toolbar-hover),var(--rr-bg-toolbar-hover)) var(--rr-bg-card)}`,
 	`.${C.btn}:active{-webkit-transform:scale(.97);transform:scale(.97)}`,
 	`.${C.btn}.${C.ink}{border-color:var(--rr-text-primary);background:var(--rr-text-primary);color:var(--rr-bg-default)}`,
 	`.${C.btn}.${C.ink}:hover{opacity:.88}`,

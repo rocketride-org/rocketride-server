@@ -1,0 +1,18 @@
+{
+  "title": "Hugging Face model",
+  "version": "1.0.0",
+  "protocol": "DEV.hf_model://",
+  "path": "nodes.DEV__hf_model",
+  "prefix": "hf_model",
+  "node": "python",
+  "register": "filter",
+  "classType": ["text"],
+  "capabilities": ["gpu"],
+  "description": ["Runs a Hugging Face model."],
+  "tile": [],
+  "lanes": { "text": ["text"], "image": ["text"], "audio": ["text"] },
+  "properties": [
+    { "name": "task", "type": "string", "title": "Task", "default": "image-classification" },
+    { "name": "model", "type": "string", "title": "Model id", "default": "google/vit-base-patch16-224" }
+  ]
+}

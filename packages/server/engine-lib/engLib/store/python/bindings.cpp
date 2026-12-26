@@ -1459,8 +1459,9 @@ PYBIND11_EMBEDDED_MODULE(engLib, engLib) {
     ///		registered node's form of it, merged, and the forms the
     ///		caller's custom services declare, which only this call
     ///		sees. Each is {type, label, description, properties (the
-    ///		connection's top-level fields, expanded), oneOf when the
-    ///		type has it}. The engine is the one parser of the forms: the
+    ///		connection's fields, expanded: its top-level ones and, under
+    ///		its "credentialMode" selector, each credential mode's)}. The
+    ///		engine is the one parser of the forms: the
     ///		server reads them here.
     ///------------------------------------------------------------
     engLib.PYBIND_FUNCTION(

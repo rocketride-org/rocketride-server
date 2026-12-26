@@ -50,6 +50,10 @@ bool dumpsEnabled() noexcept {
 
 size_t g_nextSlot = 1;
 std::map<size_t, FatalityHandler> g_fatalityHandlers;
+std::atomic<bool> g_fatalityFinished{false};
+std::atomic<CrashOutputDrainCallback> g_crashOutputDrain{nullptr};
+static_assert(std::atomic<CrashOutputDrainCallback>::is_always_lock_free,
+              "g_crashOutputDrain must be lock-free");
 
 bool &bugCheck() noexcept {
     static bool check = plat::IsDebug ? true : false;
@@ -59,6 +63,16 @@ bool &bugCheck() noexcept {
 bool &fatalityExecuting() noexcept {
     static bool flag = false;
     return flag;
+}
+
+std::atomic<bool> &fatalityFinished() noexcept { return g_fatalityFinished; }
+
+void setCrashOutputDrainCallback(CrashOutputDrainCallback callback) noexcept {
+    g_crashOutputDrain.store(callback, std::memory_order_release);
+}
+
+void drainOutputForCrash() noexcept {
+    if (auto cb = g_crashOutputDrain.load(std::memory_order_acquire)) cb();
 }
 
 size_t registerFatalityHandler(FatalityHandler &&handler) noexcept {

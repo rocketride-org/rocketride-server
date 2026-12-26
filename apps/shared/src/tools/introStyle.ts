@@ -32,27 +32,27 @@
 // Browser floor: Chrome 81 / Safari 13 (no :has, aspect-ratio, color-mix).
 // =============================================================================
 
-// Literal palette (pending the owner): these pages render in a sandboxed srcdoc iframe (and a VS Code
-// webview) where the --rr-* tokens do not reach; theming them needs the tokens injected into the srcdoc.
+// The theme's tokens do not reach a sandboxed srcdoc iframe by themselves: the web viewer (rocket-ui's
+// HtmlPageProvider) writes the ones used here into the page. Without them, as in VS Code, the fallbacks draw.
 /** The intro pages' shared CSS (the contents of a <style> element). */
 export const INTRO_STYLE = `
   :root {
     /* brand */
-    --sand: #f0efe9;
-    --sand-light: #f6f5f1;
-    --sand-dark: #e8e7e1;
-    --well: #dfded8;
-    --ink: #0a0a0a;
-    --ink-2: #5c5b57;
-    --ink-3: #999894;
-    --line: #deddd7;
-    --line-2: #cecdc8;
-    --cyan: #00a3d9;
-    --cyan-ink: #075d7a;
+    --sand: var(--rr-bg-default, #ffffff);
+    --sand-light: var(--rr-bg-card, #fafaf9);
+    --sand-dark: var(--rr-bg-paper, #f1f1ef);
+    --well: var(--rr-bg-surface-alt, #e6e6e4);
+    --ink: var(--rr-text-primary, #0a0a0a);
+    --ink-2: var(--rr-text-secondary, #5c5b57);
+    --ink-3: var(--rr-text-disabled, #999894);
+    --line: var(--rr-border, #e0e0de);
+    --line-2: var(--rr-border-hover, #cececc);
+    --cyan: var(--rr-accent, #00a3d9);
+    --cyan-ink: var(--rr-text-link, #075d7a);
     --night: #0f1923;
     --night-ink: #e7ecf1;
-    --good: #1d7a46;
-    --bad: #b3261e;
+    --good: var(--rr-color-success, #1d7a46);
+    --bad: var(--rr-color-error, #b3261e);
 
     /* type */
     --f-sans: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
@@ -90,42 +90,39 @@ export const INTRO_STYLE = `
   .wrap > p, .wrap > ul, .wrap > ol { max-width: 720px; }
 
   /* ============================================================ */
-  /* HERO — a headline on the page's own sand, no painted band     */
+  /* HERO — the page's art in a rounded band, then the headline    */
+  /* on the page's own sand                                        */
   /* ============================================================ */
 
   header.hero {
     background: var(--sand);
     color: var(--ink);
-    padding: 88px 32px 8px;
+    padding: 16px 16px 8px;
+  }
+  /* The band grows with the pane up to 1600 x 340. The scene inside is cropped to fill it. */
+  header.hero .art {
+    max-width: 1600px;
+    margin: 0 auto;
+    height: max(190px, min(26vw, 340px));
+    border-radius: var(--r-surface);
+    overflow: hidden;
+    background: #b3d5cf;
+  }
+  header.hero .art svg {
+    display: block;
+    width: 100%;
+    height: 100%;
   }
   header.hero .inner {
+    box-sizing: content-box;
     max-width: 816px;
     margin: 0 auto;
-  }
-  header.hero .kicker {
-    display: inline-block;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1.4;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--ink-2);
-    margin-bottom: 20px;
-  }
-  header.hero .kicker::before {
-    content: "";
-    display: inline-block;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--cyan);
-    margin-right: 10px;
-    vertical-align: 2px;
+    padding: 44px 16px 0;
   }
   header.hero h1 {
-    margin: 0 0 24px;
+    margin: 0 0 16px;
     font-family: var(--f-display);
-    font-size: 52px;
+    font-size: 48px;
     line-height: 1.05;
     font-weight: 600;
     letter-spacing: -0.032em;
@@ -135,7 +132,7 @@ export const INTRO_STYLE = `
     margin: 0;
     max-width: 640px;
     font-size: 19px;
-    line-height: 1.6;
+    line-height: 1.55;
     color: var(--ink-2);
   }
 
@@ -208,7 +205,7 @@ export const INTRO_STYLE = `
 
   .card {
     background: var(--sand-dark);
-    border: 0;
+    border: 1px solid var(--line);
     border-radius: var(--r-card);
     padding: 20px 24px 22px;
     margin: 20px 0;
@@ -303,6 +300,7 @@ export const INTRO_STYLE = `
 
   .flow {
     display: inline-flex;
+    row-gap: 12px;
     align-items: stretch;
     flex-wrap: wrap;
     justify-content: center;
@@ -469,7 +467,7 @@ export const INTRO_STYLE = `
   }
   .rung {
     background: var(--sand-dark);
-    border: 0;
+    border: 1px solid var(--line);
     border-radius: var(--r-card);
     padding: 16px 18px 18px;
   }
@@ -592,8 +590,10 @@ export const INTRO_STYLE = `
 
   @media (max-width: 640px) {
     .wrap { padding: 0 20px 80px; }
-    header.hero { padding: 56px 20px 8px; }
-    header.hero h1 { font-size: 38px; }
+    header.hero { padding: 12px 12px 8px; }
+    header.hero .art { border-radius: var(--r-card); }
+    header.hero .inner { padding: 32px 8px 0; }
+    header.hero h1 { font-size: 36px; }
     header.hero p.lede { font-size: 17px; }
     h2 { font-size: 24px; margin-top: 56px; padding-top: 24px; }
   }

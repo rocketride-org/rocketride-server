@@ -2,6 +2,7 @@
 	"title": "File Store",
 	"version": "1.0.0",
 	"protocol": "rocketride.filestore://",
+	"permission": "write",
 	"classType": ["store"],
 	"capabilities": [],
 	"register": "filter",
@@ -10,7 +11,7 @@
 	"prefix": "fs",
 	"icon": "file-system.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_filesystem",
-	"description": ["File Store pipeline sink. Persists incoming lane data (documents, text, tables, and streamed image/audio/video) to the node storage folder (.node-storage) of the RocketRide file store (the same store exposed via the client SDK's fs_* methods).", "All writes land in the .node-storage folder of the caller's own files (for a run with no caller, of the rung it was started from), resolved by the server; nothing outside that folder is reachable.", "For each persisted file a JSON reference {path, url?} is emitted on the json lane; the signed url is included when 'Emit download URL' is enabled."],
+	"description": ["File Store pipeline sink. Persists incoming lane data (documents, text, tables, and streamed image/audio/video) to the node storage folder (.node-storage) of the RocketRide file store (the same store exposed via the client SDK's fs_* methods).", "All writes land in the .node-storage folder of the caller's own files (for a run with no caller, of the rung it was started from), resolved by the server; nothing outside that folder is reachable.", "For each persisted file a JSON reference {path, url?} is emitted on the json lane: path is where the caller's own fs_* calls read the file as-is (.node-storage/output/report.md); the signed url is included when 'Emit download URL' is enabled."],
 	"lanes": {
 		"documents": ["json"],
 		"text": ["json"],
@@ -23,7 +24,7 @@
 		"filesystem.targetDir": {
 			"type": "string",
 			"title": "Target directory",
-			"description": "Base directory (relative to the .node-storage folder) that lane-written files are placed under.",
+			"description": "Base directory (relative to the .node-storage folder) that lane-written files are placed under. To write to a team's folder, begin it with @<team name>/ or =team/<team id>/, not @team/: the path reported for @team/ is one the caller's fs_* calls refuse.",
 			"default": "output/"
 		},
 		"filesystem.onConflict": {
