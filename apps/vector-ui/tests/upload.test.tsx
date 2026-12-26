@@ -21,11 +21,13 @@ const ONE = { documents: [{ object_id: 'o1', parent: 'old.txt', chunk_count: 1 }
 /** The place to drop files on, if there is one. */
 const zone = (): FakeElement | undefined => elements().find((e) => e.getAttribute('aria-label') === ZONE);
 
-/** Drops files of these names. */
-const drop = (...names: string[]): Promise<void> => act(() => {
-	const files = names.map((name) => new File(['some text'], name));
+/** Drops files. */
+const dropFiles = (...files: File[]): Promise<void> => act(() => {
 	propsOf(zone()!).onDrop!({ preventDefault: () => undefined, dataTransfer: { files } });
 });
+
+/** Drops files of these names. */
+const drop = (...names: string[]): Promise<void> => dropFiles(...names.map((name) => new File(['some text'], name)));
 
 /** What is said of each file, by its name. */
 const said = (): Record<string, string> => {
@@ -73,6 +75,19 @@ describe('who offers an upload', () => {
 		await openDocuments();
 		assert.equal(zone(), undefined);
 		assert.match(reason(buttons('Upload files')[0]!), /Allow writes through tools/);
+	});
+
+	it('an empty store says to upload above only where that can be done', async () => {
+		const none = () => ({ success: true, documents: [], total: 0, offset: 0, has_more: false });
+		world.interfaces = () => described(source('dropper_1'));
+		world.write = () => ({ success: false, error: 'soft_delete requires a non-empty "object_ids" array' });
+		world.answer = none;
+		await openDocuments();
+		assert.match(text(), /Upload files above\./);
+		world.write = () => { throw new Error('No handler found for tool "soft_delete" on node "rrvector_1"'); };
+		await press('Refresh');
+		assert.doesNotMatch(text(), /Upload files above/);
+		assert.match(text(), /Send files to the source of this pipeline that feeds the store/);
 	});
 
 	it('Refresh asks again', async () => {
@@ -157,6 +172,17 @@ describe('uploading', () => {
 		assert.match(said()['a.txt']!, /working on it/);
 		await act(() => closed.get('a.txt')!({ objectId: 'a' }));
 		assert.match(said()['a.txt']!, /The store holds 3 chunks/);
+	});
+
+	it('counts one chunk as one, and says where the node stopped counting', async () => {
+		await open(source('dropper_1'));
+		const answer = world.answer;
+		for (const [total, truncated, holds] of [[1, false, '1 chunk'], [0, false, '0 chunks'], [10000, true, 'at least 10,000 chunks']] as const) {
+			world.answer = (call) => (call.tool === 'get' ? { success: true, chunks: [], total, truncated } : answer(call));
+			await drop('a.txt');
+			await press('Upload 1 file');
+			assert.deepEqual(said(), { 'a.txt': `The pipeline is done with it. The store holds ${holds} under this name.` });
+		}
 	});
 
 	it('a file that fails says why, and the others go through', async () => {
@@ -269,7 +295,7 @@ describe('uploading', () => {
 		const letGo = holdStep('close');
 		await press('Upload 2 files');
 		await drop('a.txt', 'c.txt');
-		assert.match(text(), /being uploaded now: a\.txt/);
+		assert.match(text(), /being uploaded now: a\.txt\. Choose it again/);
 		assert.deepEqual(Object.keys(said()), ['a.txt', 'b.txt', 'c.txt']);
 		assert.match(reason(buttons('Upload 1 file')[0]!), /Uploading/);
 		await act(() => { for (const go of letGo.values()) go({ objectId: 'x' }); });

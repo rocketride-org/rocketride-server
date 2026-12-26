@@ -209,12 +209,12 @@ export function readChunks(client: ExplorerClient, conn: SavedVectorConnection, 
  * @param client - The realm's client.
  * @param conn - The saved connection.
  * @param objectId - The document's id.
- * @returns The count, in words where the node stopped counting.
+ * @returns The count, and whether the node stopped counting there.
  * @throws As {@link readChunks}.
  */
-export async function readChunkCount(client: ExplorerClient, conn: SavedVectorConnection, objectId: string): Promise<string> {
+export async function readChunkCount(client: ExplorerClient, conn: SavedVectorConnection, objectId: string): Promise<Pick<ChunkPage, 'total' | 'truncated'>> {
 	const { total, truncated } = await ask<ChunkPage>(client, conn, 'get', { object_id: objectId, offset: 0, limit: 1 });
-	return `${truncated ? 'at least ' : ''}${total.toLocaleString()}`;
+	return { total, truncated };
 }
 
 /**

@@ -105,16 +105,14 @@ const DocumentsPage: React.FC<{ conn: SavedVectorConnection; turn: number; onCha
 		if (next !== page.offset) go(next);
 	};
 
+	let howToFill = 'Send files to the source of this pipeline that feeds the store, such as its dropper, then press Refresh.';
+	if (feeds && 'sources' in feeds && feeds.sources.length > 0 && access !== 'read-only') howToFill = 'Upload files above.';
+
 	let content: React.ReactNode = null;
 	if (page === null) content = saidOf(page);
 	else if (page?.total === 0 && page.documents.length === 0) {
-		content = path !== undefined ? <EmptyState icon={<VectorIcon />} title="No documents" description={`Nothing is stored under exactly "${path}" now.`} /> : (
-			<EmptyState
-				icon={<VectorIcon />}
-				title="No documents"
-				description={feeds && 'sources' in feeds && feeds.sources.length > 0 && access !== 'read-only' ? 'Upload files above.' : 'Send files to the source of this pipeline that feeds the store, such as its dropper, then press Refresh.'}
-			/>
-		);
+		const description = path !== undefined ? `Nothing is stored under exactly "${path}" now.` : howToFill;
+		content = <EmptyState icon={<VectorIcon />} title="No documents" description={description} />;
 	} else if (page) {
 		content = (
 			<>

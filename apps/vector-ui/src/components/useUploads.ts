@@ -16,7 +16,7 @@ import type { AuthUser } from 'shell';
 import { announce } from 'shared/explorer';
 import { FILE_CONCURRENCY, runLimited, sendFile } from 'shared/explorer/pipe/send';
 import type { ExplorerClient } from 'shared/explorer';
-import { isRefusal, readChunkCount, readFeeds } from '../connect';
+import { failureSentence, isRefusal, readChunkCount, readFeeds } from '../connect';
 import type { FeedingSource, SavedVectorConnection } from '../connect';
 
 /** Where a file is: chosen, on its way, or settled. One that is `sent` went through the pipeline, which does not say that a store holds it. */
@@ -77,6 +77,12 @@ function errorOf({ error }: Record<string, unknown>): string | undefined {
 	return typeof error === 'string' ? error : 'The pipeline failed on it.';
 }
 
+/** A number of chunks in words. */
+function chunksOf({ total, truncated }: { total: number; truncated: boolean }): string {
+	const chunks = `${total.toLocaleString()} ${total === 1 ? 'chunk' : 'chunks'}`;
+	return truncated ? `at least ${chunks}` : chunks;
+}
+
 /** Whose session it is: an address can lead elsewhere for another person or organization. */
 const identityOf = (user: AuthUser | undefined): string => (user ? `${user.userId} ${user.organization?.id ?? ''}` : '');
 
@@ -95,7 +101,7 @@ async function lookUp(client: ExplorerClient, conn: SavedVectorConnection, objec
 	if (typeof objectId !== 'string' || !objectId) return { note: 'The pipeline is done with it. The server did not say which document it is.' };
 	try {
 		const count = await readChunkCount(client, conn, objectId);
-		return { note: `The pipeline is done with it. The store holds ${count} ${count === '1' ? 'chunk' : 'chunks'} under this name.` };
+		return { note: `The pipeline is done with it. The store holds ${chunksOf(count)} under this name.` };
 	} catch (err) {
 		const found = isRefusal(err) ? 'Its document was not found in the store yet' : 'Whether the store holds it could not be read';
 		return { note: `The pipeline is done with it. ${found}: ${saidBy(err)}`, unseen: objectId };
@@ -151,7 +157,13 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 
 	const choose = (chosen: Iterable<File>): void => {
 		const byName = new Map([...chosen].map((file) => [file.name, file]));
-		const busy = files.filter((one) => isOnItsWay(one) && byName.delete(one.file.name)).map((one) => one.file.name);
+		const busy: string[] = [];
+		for (const one of files) {
+			const { name } = one.file;
+			if (!isOnItsWay(one) || !byName.has(name)) continue;
+			busy.push(name);
+			byName.delete(name);
+		}
 		setProblem(busy.length > 0 ? `Not added, because it is being uploaded now: ${busy.join(', ')}. Choose it again afterwards.` : '');
 		const added = [...byName.values()].map((file): Upload => ({ id: ++lastId.current, file, state: 'chosen', percent: 0, note: '' }));
 		setFiles((all) => [...all.filter((one) => !byName.has(one.file.name)), ...added]);
@@ -174,8 +186,17 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 	const send = async (to: ExplorerClient, address: string, { id, file }: Upload, signal: AbortSignal): Promise<Upload['state'] | 'untouched'> => {
 		let opened = false;
 		let shown = 0;
+		/** Says that the file did not go through, and why. */
+		const fail = (why: string): 'untouched' | 'cancelled' | 'failed' => {
+			if (signal.aborted) patch(id, { state: 'cancelled', note: opened ? `Cancelled. ${IN_PART}` : UNSENT });
+			else patch(id, { state: 'failed', note: opened ? `${failureSentence(why)} ${IN_PART}` : why });
+			if (!opened) return 'untouched';
+			return signal.aborted ? 'cancelled' : 'failed';
+		};
+
+		let result: Record<string, unknown>;
 		try {
-			const result = await sendFile(to, address, file, undefined, {
+			result = await sendFile(to, address, file, undefined, {
 				onOpened: () => {
 					opened = true;
 					patch(id, { state: 'sending' });
@@ -187,17 +208,14 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 					patch(id, { percent, state: sent >= file.size ? 'working' : 'sending' });
 				},
 			}, signal);
-			// A pipeline that fails on a file ends the request like any other, with the error in its result.
-			const failure = errorOf(result);
-			if (failure) throw new Error(failure);
-			patch(id, { state: 'sent', ...(await lookUp(to, conn, result.objectId)) });
-			return 'sent';
 		} catch (err) {
-			if (signal.aborted) patch(id, { state: 'cancelled', note: opened ? `Cancelled. ${IN_PART}` : UNSENT });
-			else patch(id, { state: 'failed', note: opened ? `${saidBy(err)}${/[.!?]$/.test(saidBy(err)) ? '' : '.'} ${IN_PART}` : saidBy(err) });
-			if (!opened) return 'untouched';
-			return signal.aborted ? 'cancelled' : 'failed';
+			return fail(saidBy(err));
 		}
+		// A pipeline that fails on a file ends the request like any other, with the error in its result.
+		const failure = errorOf(result);
+		if (failure) return fail(failure);
+		patch(id, { state: 'sent', ...(await lookUp(to, conn, result.objectId)) });
+		return 'sent';
 	};
 
 	const start = async (source: FeedingSource): Promise<void> => {

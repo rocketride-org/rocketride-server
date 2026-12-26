@@ -43,6 +43,12 @@ function listOf(names: string[]): string {
 	return names.length > NAMED ? `${names.slice(0, NAMED).join(', ')} and ${names.length - NAMED} more` : names.join(', ');
 }
 
+/** What sending the chosen files can do to documents that are stored already. */
+function replacingNote(source: FeedingSource | undefined): string {
+	const stores = source ? source.stores.join(' and ') : 'every store its source feeds';
+	return `Each file goes under its name as shown here to ${stores}. If a store has a document of that name, in the trash too, the file takes its place, and an upload that is cancelled or fails part-way may leave that document incomplete.`;
+}
+
 /** What the panel shows. */
 export interface UploadPanelProps {
 	/** The sources that feed the store, or why they are not known; null until that was read. */
@@ -70,7 +76,9 @@ const UploadPanel: React.FC<UploadPanelProps> = ({ feeds, access, uploads, known
 	const chosen = files.filter((one) => one.state === 'chosen');
 	const waiting = chosen.length;
 	const replaced = chosen.map((one) => one.file.name).filter((name) => known.has(name));
-	const whyNot = running ? 'Uploading…' : source ? undefined : 'Choose the source to send them through.';
+	let whyNot: string | undefined;
+	if (running) whyNot = 'Uploading…';
+	else if (!source) whyNot = 'Choose the source to send them through.';
 
 	/** Does something that takes the pressed button away, and keeps the focus here. */
 	const leaving = (act: () => void): void => {
@@ -116,7 +124,7 @@ const UploadPanel: React.FC<UploadPanelProps> = ({ feeds, access, uploads, known
 				<>
 					{waiting > 0 && (
 						<div>
-							{`Each file goes under its name as shown here to ${source ? source.stores.join(' and ') : 'every store its source feeds'}. If a store has a document of that name, in the trash too, the file takes its place, and an upload that is cancelled or fails part-way may leave that document incomplete.`}
+							{replacingNote(source)}
 							{replaced.length > 0 && <strong>{` Already in this store: ${listOf(replaced)}.`}</strong>}
 						</div>
 					)}
