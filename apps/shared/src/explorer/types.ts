@@ -50,5 +50,5 @@ export interface ExplorerEndpoint {
 // CLIENT
 // =============================================================================
 
-/** The slice of the SDK client an explorer calls: tool borrows and a pipe's interfaces. */
-export type ExplorerClient = Pick<RocketRideClient, 'tool' | 'interfaces'>;
+/** The slice of the SDK client an explorer calls: tool borrows, a pipe's interfaces and data pipes. */
+export type ExplorerClient = Pick<RocketRideClient, 'tool' | 'interfaces' | 'pipe'>;
