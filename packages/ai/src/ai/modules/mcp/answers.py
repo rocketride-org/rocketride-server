@@ -134,13 +134,18 @@ def answered(result: Any) -> Dict[str, Any]:
 
 
 def _item_lists(node: Any, found: List[List[Dict[str, Any]]]) -> List[List[Dict[str, Any]]]:
-    """Every answer's item list in ``node``, in document order (``linked_result``'s form)."""
+    """Every answer's item list in ``node``, in document order (``linked_result``'s form).
+
+    A list holding anything but dicts is a tool's own value, not items, and is not collected. The
+    list itself is collected, never a filtered copy: ``_copied`` finds it again by its ``id``.
+    """
     if isinstance(node, dict):
         entries = node.get(ANSWERS)
         if isinstance(entries, list):
             for entry in entries:
-                if isinstance(entry, dict) and isinstance(entry.get('answer'), list):
-                    found.append(entry['answer'])
+                items = entry.get('answer') if isinstance(entry, dict) else None
+                if isinstance(items, list) and all(isinstance(item, dict) for item in items):
+                    found.append(items)
         for key, value in node.items():
             if key != ANSWERS:
                 _item_lists(value, found)

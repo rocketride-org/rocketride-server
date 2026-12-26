@@ -262,8 +262,9 @@ def question_of(data: bytes, caller: Any, files: Optional[NodeFiles] = None) -> 
         for (where, item), content in zip(inline, contents):
             mime_type = item.value.mimeType
             name = tmp_file_name(mime_type)
-            door.write(name, content)
+            # Named before the write: a commit that fails may still have stored the file, so it is removed too
             stored.append(name)
+            door.write(name, content)
             item.value = MediaValue(mimeType=mime_type, path=f'{FILES_TMP}/{name}')
     except DoorError as e:
         _remove(door, stored)

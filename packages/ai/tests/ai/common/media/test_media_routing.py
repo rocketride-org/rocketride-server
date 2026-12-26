@@ -20,10 +20,12 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
 
+import pytest
 from rocketlib import AVI_ACTION
 
-from ai.common.media import CHUNK_BYTES, INLINE_MAX_BYTES, MediaPart, MediaUrl
+from ai.common.media import CHUNK_BYTES, INLINE_MAX_BYTES, MediaCancelled, MediaPart, MediaUrl
 from ai.common.schema import is_image_item
 
 from ._script_node import make_node
@@ -240,6 +242,49 @@ def test_provider_url_is_streamed_once_with_its_content_type_and_length():
     assert _begin(node, 'video')['size'] == len(body)
     [item] = node.instance.answers[0].items()
     assert item.type == 'video' and item.value.mimeType == 'video/mp4'
+
+
+def test_a_cancel_while_the_url_is_opening_reaches_the_hook_and_stores_nothing():
+    """The provider holds back the response headers: the status worker watches the cancel during the open too."""
+    flag = {'cancelled': False}
+    stopped = threading.Event()
+    waited = []
+    response = _Response(bytes(100), {'content-type': 'image/png'})
+
+    class _SlowClient(_Client):
+        def send(self, request, stream=False, follow_redirects=False):
+            """The caller cancels while the headers are awaited; only the node's hook ends the wait."""
+            flag['cancelled'] = True
+            waited.append(stopped.wait(5.0))
+            return super().send(request, stream=stream, follow_redirects=follow_redirects)
+
+    url = MediaUrl('https://x.example/a.png', client=_SlowClient(response))
+    node = make_node(
+        lambda q, job: iter([MediaPart(None, url)]), cancelled=lambda: flag['cancelled'], on_cancel=stopped.set
+    )
+
+    with pytest.raises(MediaCancelled):
+        node.writeQuestions(question())
+
+    assert waited == [True], 'the cancel hook should have been called while the URL opened'
+    assert node.files.tmp.files == {} and node.instance.answers == []
+    assert len(node.cancel_calls) == 1 and response.closed >= 1
+
+
+def test_an_encoded_response_is_not_held_to_its_encoded_length():
+    """``content-length`` counts the gzip body; ``iter_bytes`` yields it decoded, so the decoded size is unknown."""
+    body = bytes(15_000)
+    response = _Response(body, {'content-length': '80', 'content-encoding': 'gzip', 'content-type': 'image/png'})
+    url = MediaUrl('https://x.example/a.png', client=_Client(response))
+    node = make_node(lambda q, job: iter([MediaPart(None, url)]), lanes=('answers', 'image'))
+
+    node.writeQuestions(question())
+
+    [answer] = node.instance.answers
+    assert answer.error is None
+    [path] = node.files.tmp.files
+    assert node.files.tmp.files[path] == body
+    assert 'size' not in _begin(node)
 
 
 def test_provider_url_shorter_than_its_length_fails_and_leaves_no_file():

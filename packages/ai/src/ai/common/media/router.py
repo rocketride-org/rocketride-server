@@ -135,15 +135,26 @@ def _chunks_of(source: Any) -> Iterator[bytes]:
             yield bytes(chunk)
 
 
-def _open(part: MediaPart) -> Tuple[Iterator[bytes], Optional[int], str, Callable[[], None]]:
+#: What ``_open`` returns: the chunks, the size, the mime type, the close, and the unregistering of that close as
+#: the job's cancel.
+_Opened = Tuple[Iterator[bytes], Optional[int], str, Callable[[], None], Callable[[], None]]
+
+
+def _nothing() -> None:
+    """The close, and its unregistering, of a source that holds nothing open."""
+
+
+def _open(part: MediaPart, job: MediaJob) -> _Opened:
     """
     Open a part's source for its one read.
 
     Args:
         part: The part.
+        job: The question's job: a URL's close is registered as its cancel before the request goes out.
 
     Returns:
-        The chunks, the total size when the source says it (or the part does), the mime type, and a close.
+        The chunks, the total size when the source says it (or the part does), the mime type, a close, and a
+        function that unregisters the close from the job's cancel.
 
     Raises:
         ValueError: The part names no mime type and its source cannot supply one.
@@ -153,17 +164,18 @@ def _open(part: MediaPart) -> Tuple[Iterator[bytes], Optional[int], str, Callabl
         if not part.mime_type:
             raise ValueError('a media part needs its mime type')
         size = len(memoryview(source).cast('B')) if isinstance(source, (bytes, bytearray, memoryview)) else part.size
-        return _chunks_of(source), size, part.mime_type, lambda: None
-    return _open_url(part, source)
+        return _chunks_of(source), size, part.mime_type, _nothing, _nothing
+    return _open_url(part, source, job)
 
 
-def _open_url(part: MediaPart, source: MediaUrl) -> Tuple[Iterator[bytes], Optional[int], str, Callable[[], None]]:
+def _open_url(part: MediaPart, source: MediaUrl, job: MediaJob) -> _Opened:
     """
     Start the GET of a provider-hosted file, streamed: nothing is read until the chunks are drawn.
 
     The node's own client is used when it gave one; otherwise a client on the operator's outbound
-    settings (``httpx_kwargs``, no cookies) is built and closed with the response. The close returned
-    is what ``route`` registers as the job's cancel: closing the response ends a read that is blocked.
+    settings (``httpx_kwargs``, no cookies) is built and closed with the response. The close is the
+    job's cancel from before the request is sent: while the headers are awaited it closes a client of
+    this read's own, and once the response is open it closes the response, ending a read that is blocked.
     """
     import httpx
 
@@ -185,22 +197,32 @@ def _open_url(part: MediaPart, source: MediaUrl) -> Tuple[Iterator[bytes], Optio
             if own:
                 client.close()
 
+    # The job's cancel before the request goes out: a cancel while the provider holds back the headers stops it
+    remove_abort = job.on_cancel(close)
     try:
         request = client.build_request(
             'GET', source.url, headers=dict(source.headers or {}), timeout=httpx.Timeout(source.timeout)
         )
         response = client.send(request, stream=True, follow_redirects=True)
+        # A cancel the worker saw while the headers came closed no response: close it now
+        job.check_cancel()
         response.raise_for_status()
     except BaseException:
+        remove_abort()
         close()
         raise
+    # content-length counts the body as sent; iter_bytes decodes a content-encoding (gzip), so an encoded
+    # body's length is not the size read: that is unknown unless the node gave it
     length = response.headers.get('content-length')
-    size = int(length) if length and length.isdigit() else part.size
+    encoding = response.headers.get('content-encoding', '').strip().lower()
+    identity = encoding in ('', 'identity')
+    size = int(length) if identity and length and length.isdigit() else part.size
     mime = part.mime_type or response.headers.get('content-type', '').split(';', 1)[0].strip()
     if not mime:
+        remove_abort()
         close()
         raise ValueError('the provider sent the media file with no content type, and the node named none')
-    return response.iter_bytes(CHUNK_BYTES), size, mime, close
+    return response.iter_bytes(CHUNK_BYTES), size, mime, close, remove_abort
 
 
 class _LaneSink:
@@ -288,21 +310,23 @@ def route(
         MediaCancelled: The caller cancelled; the open write was discarded.
         ValueError: The source delivered nothing, or a different number of bytes than it declared.
     """
-    chunks, size, mime, close = _open(part)
-    remove_abort = job.on_cancel(close)
+    close: Callable[[], None] = _nothing
+    remove_abort: Callable[[], None] = _nothing
     file: Optional[_FileSink] = None
     lane: Optional[_LaneSink] = None
     held: List[bytes] = []
     held_size = 0
     total = 0
     try:
-        # Inside the try, so a failure here still closes the source that is open
-        store_now = to_answer and (not inline or (size is not None and size >= inline_max))
-        buffering = to_answer and not store_now
-        name = tmp_file_name(mime, part.name or '') if to_answer else None
-        tmp = door if door is not None else (node.files.tmp if to_answer else None)
-        lane = _LaneSink(node, kind, mime) if to_lane else None
+        # The source is opened inside the block: the status worker watches the cancel while a provider
+        # holds back a URL's headers, and the URL's close is the job's cancel from before its request goes out
         with job.working(status='downloading' if isinstance(part.source, MediaUrl) else 'storing'):
+            chunks, size, mime, close, remove_abort = _open(part, job)
+            store_now = to_answer and (not inline or (size is not None and size >= inline_max))
+            buffering = to_answer and not store_now
+            name = tmp_file_name(mime, part.name or '') if to_answer else None
+            tmp = door if door is not None else (node.files.tmp if to_answer else None)
+            lane = _LaneSink(node, kind, mime) if to_lane else None
             if store_now:
                 file = _FileSink(tmp, name)
             if lane is not None:

@@ -36,7 +36,6 @@ import base64
 import binascii
 import codecs
 import collections.abc
-import contextlib
 import dataclasses
 import inspect
 import io
@@ -246,6 +245,12 @@ def _sdk_method(name: str) -> Callable:
     return target
 
 
+#: Seconds a cancelled call waits for its request's answer after setting its signal. The engine stops a
+#: request at the next node, so a node blocked in a provider call answers late or never: past this the
+#: cancel goes on and the SDK's call is stopped.
+CANCEL_WAIT_SECONDS = 10.0
+
+
 def _bound(sdk: Any, name: str) -> Callable:
     target = sdk
     for part in name.split('.'):
@@ -260,7 +265,9 @@ async def _signalled(start: Callable[[asyncio.Event], Awaitable[Any]]) -> Any:
     a cancelled await alone stops waiting and leaves the request running in the engine. So when the
     MCP call is cancelled (the app cancels it, or ``CALL_SECONDS`` runs out), the signal is set and
     the request's own answer awaited before the cancel goes on, as the pipe runner waits for a pipe's
-    cancel and close (``runs._send``).
+    cancel and close (``runs._send``). The engine stops the request at its next node, so a node blocked
+    in a provider call may not answer: the wait lasts ``CANCEL_WAIT_SECONDS`` at most, then the SDK's
+    call is stopped (its cancel frame has gone) and the cancel goes on.
     """
     signal = asyncio.Event()
     pending = asyncio.ensure_future(start(signal))
@@ -269,8 +276,11 @@ async def _signalled(start: Callable[[asyncio.Event], Awaitable[Any]]) -> Any:
     except asyncio.CancelledError:
         signal.set()
         # The answer is TASK_CANCELLED, or the result when the cancel came too late; the cancel goes on either way
-        with contextlib.suppress(Exception):
-            await pending
+        done, _ = await asyncio.wait({pending}, timeout=CANCEL_WAIT_SECONDS)
+        if not done:
+            pending.cancel()
+        # Its outcome is retrieved, whenever it ends, so nothing is left unobserved
+        pending.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
         raise
 
 

@@ -318,6 +318,20 @@ def test_a_tool_whose_output_declares_a_mime_type_is_a_media_tool():
     assert has_media_tools(object()) is False
 
 
+def test_an_agent_wired_as_a_tool_is_a_media_tool():
+    """A sub-agent's answer can hold the files its own tools made: a parent asks for the list, and keeps them."""
+    from ai.common.agent.types import AGENT_TOOL_INPUT_SCHEMA, AGENT_TOOL_OUTPUT_SCHEMA
+
+    agent_tool = {
+        'name': 'painter_1.run_agent',
+        'description': 'Run the painter agent.',
+        'inputSchema': AGENT_TOOL_INPUT_SCHEMA,
+        'outputSchema': AGENT_TOOL_OUTPUT_SCHEMA,
+    }
+
+    assert has_media_tools(_Tools((PLAIN_TOOL, agent_tool))) is True
+
+
 def _record_question(seen: List[Question]) -> RunImpl:
     def run(_driver: AgentBase, _context: AgentContext, question: Any) -> Tuple[str, Any]:
         seen.append(question)
@@ -460,6 +474,15 @@ def test_the_list_is_read_in_a_fence_after_reasoning_and_with_doubled_braces(rep
     assert items_reply(reply) == [{'type': 'text', 'text': 'fenced'}]
 
 
+def test_reasoning_tags_inside_a_json_string_are_the_replys_own():
+    """Only a reasoning block before the reply is removed; the same tags inside a JSON string are its value."""
+    assert json_reply('{"markup": "<think>keep</think>"}') == {'markup': '<think>keep</think>'}
+    assert json_reply('<think>plan</think>\n{"markup": "<think>keep</think>"}') == {'markup': '<think>keep</think>'}
+    assert items_reply('[{"type": "text", "text": "a <think>b</think> c"}]') == [
+        {'type': 'text', 'text': 'a <think>b</think> c'}
+    ]
+
+
 def test_a_text_or_json_entry_with_nothing_usable_is_dropped():
     items, dropped = reply_items(
         [
@@ -585,13 +608,14 @@ def test_a_run_whose_trace_says_error_is_a_failure_with_no_content():
     payload = _driver(lambda d, c, q: ('Best effort answer.', trace)).run_agent(ii, _question())
 
     answer = ii.instance.written[0]
-    assert answer.error.code == 'provider_error' and 'rate limited' in answer.error.message
+    # The driver's text may be the provider's words: it stays in the payload, never in error.message
+    assert answer.error.code == 'provider_error' and answer.error.message == 'the agent run failed'
     assert answer.items() == [] and answer.stopReason is None
     # A parent agent still reads what the run produced
     assert payload['content'] == 'Best effort answer.'
 
 
-def test_a_run_that_raises_is_a_failure_with_no_content():
+def test_a_run_that_raises_is_a_failure_named_by_its_type_alone():
     def boom(_d, _c, _q):
         raise RuntimeError('provider said no')
 
@@ -600,8 +624,23 @@ def test_a_run_that_raises_is_a_failure_with_no_content():
 
     answer = ii.instance.written[0]
     assert answer.error.code == 'provider_error'
-    assert answer.error.message == 'RuntimeError: provider said no'
+    assert answer.error.message == 'the agent run failed (RuntimeError)'
     assert answer.items() == []
+
+
+def test_a_failure_our_code_explains_keeps_its_code_and_its_sentence():
+    from ai.common.util import ExplainedError
+
+    said = "The model node refused the key. Set it in the node's settings."
+
+    def refused(_d, _c, _q):
+        raise ExplainedError(said, code='invalid_request')
+
+    ii = _IInstance(_Tools())
+    _driver(refused).run_agent(ii, _question())
+
+    error = ii.instance.written[0].error
+    assert (error.code, error.message) == ('invalid_request', said)
 
 
 def test_the_tool_call_guard_is_a_failure_with_no_content():

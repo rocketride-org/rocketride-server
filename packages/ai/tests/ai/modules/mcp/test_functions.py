@@ -275,6 +275,40 @@ async def test_a_cancelled_call_sets_the_sdk_signal_and_waits_for_the_requests_a
     assert sdk.signal is not None and sdk.signal.is_set() and sdk.answered
 
 
+class BlockedSdk:
+    """An SDK client whose request never answers, its cancel signal set or not: a node blocked in a provider call."""
+
+    def __init__(self):
+        self.signal = None
+        self.sent = asyncio.Event()
+        self.stopped = False
+
+    async def send(self, token, data, objinfo=None, mimetype=None, on_sse=None, params=None, signal=None):
+        self.signal = signal
+        self.sent.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.stopped = True
+            raise
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_call_whose_request_never_answers_ends_after_the_cancel_wait(monkeypatch):
+    """The signal is set and the answer awaited for ``CANCEL_WAIT_SECONDS`` only; then the SDK's call is stopped."""
+    monkeypatch.setattr(functions, 'CANCEL_WAIT_SECONDS', 0.05)
+    sdk = BlockedSdk()
+
+    task = asyncio.ensure_future(call('send', sdk, {'token': '=control/a', 'data': 'slow'}))
+    await sdk.sent.wait()
+    task.cancel()
+
+    # Bounded here only so a regression fails instead of hanging the suite
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(asyncio.shield(task), 10)
+    assert sdk.signal.is_set() and sdk.stopped
+
+
 @pytest.mark.asyncio
 async def test_a_call_that_is_not_cancelled_leaves_its_signal_unset():
     sdk = SignalSdk()

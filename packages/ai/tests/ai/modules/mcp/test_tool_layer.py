@@ -1425,6 +1425,20 @@ def test_an_app_older_than_resource_links_gets_the_link_in_the_json_alone():
     assert [block.type for block in new.content] == ['text', 'resource_link']
 
 
+def test_an_answer_list_of_plain_values_in_a_generic_result_is_not_read_as_items():
+    """A tool's own result may hold an ``answers`` list whose ``answer`` is not items: it is no item list."""
+    short = {'ok': True, 'answers': [{'answer': ['plain text']}]}
+    long = {'ok': True, 'answers': [{'answer': ['plain text', 'x' * (RESULT_CHARS + 1)]}]}
+
+    returned, cut = _result(Outcome(short)), _result(Outcome(long))
+
+    assert [block.type for block in returned.content] == ['text'] and not returned.is_error
+    assert returned.structured_content == short
+    # Too long, it is cut as text, as any other result is
+    assert [block.type for block in cut.content] == ['text'] and not cut.is_error
+    assert cut.structured_content['truncated'] is True and 'text' in cut.structured_content
+
+
 def test_a_long_answer_is_cut_at_an_item_boundary_and_a_long_text_item_at_a_character():
     from ai.modules.mcp.answers import answered
 

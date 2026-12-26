@@ -89,7 +89,9 @@ def needs_native_tools(question: Any) -> bool:
         return False
     if question.tools:
         return True
-    lists = [question.items, *(entry.content for entry in question.history if not isinstance(entry.content, str))]
+    # `history` is Optional: None is no history
+    history = question.history or []
+    lists = [question.items, *(entry.content for entry in history if not isinstance(entry.content, str))]
     return any(isinstance(item, (ToolCallItem, ToolResultItem)) for items in lists for item in items)
 
 

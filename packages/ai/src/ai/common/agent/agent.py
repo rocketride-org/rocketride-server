@@ -30,6 +30,7 @@ from ai.common.schema import AudioItem, ImageItem, VideoItem
 from ai.common.llm_adapter import turn_usage
 from ai.common.llm_tools import tmp_location
 
+from ai.common.util import ExplainedError
 from ai.common.utils import parse_bool, safe_str
 
 from ._internal.answer import ANSWER_FORMAT, has_media_tools, items_reply, json_reply, reply_items
@@ -65,8 +66,11 @@ _TOOLS_REFUSED = (
 _MEDIA_ITEMS = {'image': ImageItem, 'audio': AudioItem, 'video': VideoItem}
 
 
-class AgentAnswerError(ValueError):
-    """The run finished, but its final reply cannot be the answer asked for (a JSON question's reply is not JSON)."""
+class AgentAnswerError(ExplainedError):
+    """The run finished, but its final reply cannot be the answer asked for (a JSON question's reply is not JSON).
+
+    An ``ExplainedError`` (a ``provider_error``): its sentence is our own, and the Answer carries it as written.
+    """
 
 
 class ToolCallRequiredError(RuntimeError):
@@ -369,7 +373,9 @@ class AgentBase(ABC):
             except Exception as e:
                 error_type = type(e).__name__
                 error_message = str(e)
-                error(f'agent base _run failed run_id={run_id} type={error_type} message={error_message}')
+                # The provider's raw text can echo the key it refused: what is logged is sanitized
+                said = sanitize_provider_message(error_message)
+                error(f'agent base _run failed run_id={run_id} type={error_type} message={said}')
                 # A driver can raise before it sends any status (agent_rocketride checks its
                 # verify_tool first), so this exit must report its stop reason itself. A
                 # sub-agent does not: its failure is its parent's tool result.
@@ -398,10 +404,8 @@ class AgentBase(ABC):
                     }
                 )
                 answer_payload['stack'] = stack
-                # A failure is `error` on the Answer and no content. The text is
-                # sanitized: a provider's error can echo URLs and keys
-                said = sanitize_provider_message(error_message) if error_message else '(no message)'
-                answer = _error_answer('provider_error', f'{error_type}: {said}', expect_json)
+                # A failure is `error` on the Answer and no content: our own sentence, or the type alone
+                answer = Answer(expectJson=expect_json, error=_failure_error(e))
 
             if emit_answers_lane:
                 debug(
@@ -495,9 +499,9 @@ class AgentBase(ABC):
         reason = raw.get('stop_reason') if isinstance(raw, dict) else None
         if reason == 'error':
             # The driver ended the run on a failure and answered anyway (agent_rocketride
-            # when planning failed): the failure stands, its text stays in the payload
-            cause = safe_str(raw.get('error')).strip() or content.strip() or 'the agent run failed'
-            return _error_answer('provider_error', sanitize_provider_message(cause), expect_json), content
+            # when planning failed): the failure stands. Its text can be the provider's
+            # words, so it stays in the payload and the run log, never in error.message
+            return _error_answer('provider_error', 'the agent run failed', expect_json), content
 
         answer = Answer(expectJson=expect_json)
         answer.stopReason = _STOP_REASONS.get(reason, 'end_turn') if isinstance(reason, str) else 'end_turn'
@@ -869,6 +873,23 @@ def _attached_files(media: List[MediaItem]) -> str:
     if not lines:
         return ''
     return 'Files given with this question. A tool that takes a file takes its path:\n' + '\n'.join(lines)
+
+
+def _failure_error(e: Exception) -> AnswerError:
+    """
+    The error of a run that raised, under the AnswerError contract: our own sentence, else the exception type alone.
+
+    A failure our own code explains (``ExplainedError``: the model node's sentence for a refused key or a rate
+    limit, a final reply that is not the JSON asked for) keeps its code and its sentence. Any other names only
+    its type: a provider's text can hold URLs, request ids, organization names or keys, and it stays in the
+    run log.
+
+    Args:
+        e: What the run raised.
+    """
+    if isinstance(e, ExplainedError):
+        return AnswerError(code=e.code, message=str(e))
+    return AnswerError(code='provider_error', message=f'the agent run failed ({type(e).__name__})')
 
 
 def _error_answer(code: str, message: str, expect_json: bool) -> Answer:

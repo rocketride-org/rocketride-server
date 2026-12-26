@@ -144,9 +144,23 @@ AGENT_TOOL_OUTPUT_SCHEMA: Dict[str, Any] = {
             'required': ['framework', 'agent_id', 'run_id', 'started_at', 'ended_at'],
         },
         'stack': {'type': 'array', 'items': {'type': 'object'}, 'description': 'Run trace stack'},
+        # The item value declares mimeType: an agent's answer can hold the files its own tools made, so a
+        # parent agent counts it a media tool (has_media_tools), asks for the list and keeps those files
         'items': {
             'type': 'array',
-            'items': {'type': 'object'},
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'type': {'type': 'string', 'description': 'text, json, image, audio or video'},
+                    'value': {
+                        'description': "The item's value: a text, a JSON value, or a file",
+                        'properties': {
+                            'mimeType': {'type': 'string', 'description': "A file's MIME type"},
+                            'path': {'type': 'string', 'description': "A file's path in the caller's .tmp"},
+                        },
+                    },
+                },
+            },
             'description': "The answer's items, present only when it holds files (each file by its path)",
         },
     },

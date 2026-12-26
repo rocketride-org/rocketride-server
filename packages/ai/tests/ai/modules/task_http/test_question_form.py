@@ -560,6 +560,46 @@ async def test_an_open_the_server_refuses_leaves_no_files():
     assert client.fs_open.await_count == 1 and client.files == {} and client.fs_delete.await_count == 1
 
 
+@pytest.mark.asyncio
+async def test_an_open_refused_for_any_reason_leaves_no_files():
+    """A refused per-call parameter is not an open-refused code, and still nothing ran: the files are removed."""
+
+    class Rejected(RuntimeError):
+        code = 'TASK_PARAM_REJECTED'
+
+    client = _client()
+    client.pipe = AsyncMock(side_effect=Rejected("params rejected on 'acme.vision.chat': zzbad"))
+    proc = RequestProcessing(client, 'acme.vision.chat')
+    request = _Request(fields=[('q', _question_part()), ('a', _upload(b'a', 'a.png', 'image/png'))])
+
+    results = await asyncio.wait_for(proc._processMultipart(request), 5)
+
+    assert results.objects['q']['status'] != 'OK'
+    assert client.fs_open.await_count == 1 and client.files == {} and client.fs_delete.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_question_part_named_like_a_generated_key_is_still_the_question():
+    """Two parts named ``image`` get the keys image_0 and image_1; a question part named image_0 is told apart by its place."""
+    pipe = _Pipe()
+    client = _client([pipe])
+    proc = RequestProcessing(client, 'acme.vision.chat')
+    request = _Request(
+        fields=[
+            ('image', _upload(b'first picture', 'one.png', 'image/png')),
+            ('image', _upload(b'second picture', 'two.png', 'image/png')),
+            ('image_0', _question_part()),
+        ]
+    )
+
+    results = await asyncio.wait_for(proc._processMultipart(request), 5)
+
+    assert results.objectsRequested == 1 and results.objects['image_0']['status'] == 'OK'
+    sent = _sent_question(pipe)
+    assert [item['type'] for item in sent['items']] == ['image', 'image']
+    assert sorted(client.files.values()) == [b'first picture', b'second picture']
+
+
 # ---------------------------------------------------------------------------
 # Raw bodies: unchanged
 # ---------------------------------------------------------------------------

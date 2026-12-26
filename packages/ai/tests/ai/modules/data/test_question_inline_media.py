@@ -61,22 +61,27 @@ PNG_B64 = base64.b64encode(PNG).decode('ascii')
 class _Door:
     """The caller's ``.tmp`` door: records each file written and deleted; may refuse the n-th write."""
 
-    def __init__(self, fail_on: int = 0):
+    def __init__(self, fail_on: int = 0, stored_first: bool = False):
         """
         Start with nothing stored.
 
         Args:
             fail_on: The 1-based write that the server refuses; 0 for none.
+            stored_first: The refused write's commit stored the file before it failed, as the
+                storage contract allows (``close_write`` raising after the content landed).
         """
         self.files = {}
         self.deleted = []
         self._writes = 0
         self._fail_on = fail_on
+        self._stored_first = stored_first
 
     def write(self, path, data):
         """Store a file whole, or refuse it as the server would."""
         self._writes += 1
         if self._writes == self._fail_on:
+            if self._stored_first:
+                self.files[path] = bytes(data)
             raise DoorError('fs_open: the store is full')
         self.files[path] = bytes(data)
 
@@ -233,7 +238,18 @@ def test_a_store_that_fails_partway_removes_what_it_had_stored():
     with pytest.raises(QuestionRefused, match=r"items\[1\].*could not be stored in the caller's .tmp"):
         question_of(_question(items=[_image(), _image()]), CALLER, door)
 
-    assert door.files == {} and len(door.deleted) == 1
+    # Both names are removed: the refused write's too, whose commit may have stored it
+    assert door.files == {} and len(door.deleted) == 2
+
+
+def test_a_write_whose_commit_stored_the_file_and_then_failed_leaves_nothing():
+    """The storage contract lets a failed commit keep the new content: that file is removed with the others."""
+    door = _Door(fail_on=2, stored_first=True)
+
+    with pytest.raises(QuestionRefused, match=r"items\[1\].*could not be stored in the caller's .tmp"):
+        question_of(_question(items=[_image(), _image()]), CALLER, door)
+
+    assert door.files == {}
 
 
 @pytest.mark.parametrize('caller', [None, {'correlationId': 'corr-1', 'userId': ''}, {'userId': 'user-1'}])

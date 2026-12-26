@@ -831,7 +831,8 @@ class ImageGenerator:
 
         Raises:
             ValueError: The model is not one of ``IMAGE_MODELS``.
-            ImageGenerationCancelled: is_cancelled returned True before the model was loaded (locally).
+            ImageGenerationCancelled: is_cancelled returned True before the model was loaded, or as its load
+                ended (locally); this facade's hold on the weights is released first.
             Exception: The model server refused the load, or the local download or load failed.
         """
         self.model_name = _check_model(model_name)
@@ -866,6 +867,10 @@ class ImageGenerator:
             self._shared = acquire(ImageGeneratorLoader, model_name, device=local, owner=self)
             self._bundle, self._metadata = self._shared.model, self._shared.metadata
             self.lock = self._shared.lock
+            # Cancelled while the weights loaded: this facade lets its hold go (another facade's stays)
+            if is_cancelled is not None and is_cancelled():
+                self.disconnect()
+                raise ImageGenerationCancelled('Loading the image model was cancelled while it loaded')
 
     @property
     def reports_steps(self) -> bool:
@@ -1017,17 +1022,25 @@ class ImageGenerator:
         t_post = 0.0
         t0 = time.perf_counter()
         try:
-            # The model's lock first, so a call never holds room on the device while it waits for the model
-            with self.lock, device_budget(self._bundle['device']).reserve(ImageGeneratorLoader.inference_cost_mb(pre)):
-                t_wait = (time.perf_counter() - t0) * 1000
-                t0 = time.perf_counter()
-                try:
-                    raw = ImageGeneratorLoader.inference(
-                        self._bundle, pre, self._metadata, **params, on_step=on_step, is_cancelled=is_cancelled
-                    )
-                finally:
-                    # A cancelled run used the GPU until it stopped: that time is booked too
-                    t_gpu = (time.perf_counter() - t0) * 1000
+            # The model's lock first, so a call never holds room on the device while it waits for the model.
+            # Waited for in pieces: a call cancelled while another generates on these weights leaves at once,
+            # and the call that holds the lock runs on
+            while not self.lock.acquire(timeout=CANCEL_POLL_S):
+                if is_cancelled is not None and is_cancelled():
+                    raise ImageGenerationCancelled('Image generation was cancelled while it waited for the model')
+            try:
+                with device_budget(self._bundle['device']).reserve(ImageGeneratorLoader.inference_cost_mb(pre)):
+                    t_wait = (time.perf_counter() - t0) * 1000
+                    t0 = time.perf_counter()
+                    try:
+                        raw = ImageGeneratorLoader.inference(
+                            self._bundle, pre, self._metadata, **params, on_step=on_step, is_cancelled=is_cancelled
+                        )
+                    finally:
+                        # A cancelled run used the GPU until it stopped: that time is booked too
+                        t_gpu = (time.perf_counter() - t0) * 1000
+            finally:
+                self.lock.release()
             t0 = time.perf_counter()
             rows = ImageGeneratorLoader.postprocess(self._bundle, raw, 1, ['image_base64'])
             t_post = (time.perf_counter() - t0) * 1000

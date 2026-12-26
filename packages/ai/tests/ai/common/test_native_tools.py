@@ -40,6 +40,7 @@ from ai.common.llm_tools import (
     conversation,
     from_langchain,
     gemini_stop_reason,
+    is_structured,
     model_origin,
     needs_native_tools,
     provider_tool_name,
@@ -1026,6 +1027,16 @@ def test_media_without_tools_needs_no_native_tool_calling_and_a_tool_item_does()
     assert needs_native_tools(called) is True
     assert needs_native_tools(_items_question()) is True
     assert needs_native_tools(_turn()) is True
+
+
+def test_a_question_whose_history_is_null_has_no_history():
+    """``history`` is Optional on the wire: ``null`` is no history, for a plain question and a pictured one."""
+    plain = Question.model_validate({'questions': [{'text': 'Hi?'}], 'history': None})
+    pictured = _picture_question()
+    pictured.history = None
+
+    assert is_structured(plain) is False and needs_native_tools(plain) is False
+    assert is_structured(pictured) is True and needs_native_tools(pictured) is False
 
 
 def test_a_model_branch_constant_names_the_kinds_its_model_takes():
