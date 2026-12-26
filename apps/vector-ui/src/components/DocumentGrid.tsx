@@ -21,7 +21,7 @@ const styles = {
 };
 
 /** A cell whose tooltip is its whole value, for one the column cuts off. An element, because the grid draws a string as HTML. */
-const whole = (cell: GridCellComponent): HTMLElement => {
+export const whole = (cell: GridCellComponent): HTMLElement => {
 	const value = String(cell.getValue() ?? '');
 	const el = document.createElement('span');
 	el.textContent = value;

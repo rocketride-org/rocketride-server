@@ -155,7 +155,7 @@ describe('moving to the trash', () => {
 		assert.deepEqual(sent(), [['a', ' b ']]);
 		assert.ok(!world.calls.some((c) => c.tool === 'delete' || (c.tool === 'purge' && (c.input.object_ids as string[]).length > 0)));
 		assert.match(role('tabpanel')[1]!.textContent, /1–5 of 5.*2 documents moved to the trash\. You can restore from the Trash tab\./);
-		assert.match(role('tabpanel')[2]!.textContent, /1–2 of 2/);
+		assert.match(role('tabpanel').at(-1)!.textContent, /1–2 of 2/);
 		assert.equal(callsOf('list_documents').length, read + 2);
 		assert.equal(getAnnouncement().text, '2 documents moved to the trash.');
 		assert.equal(bar(), '');

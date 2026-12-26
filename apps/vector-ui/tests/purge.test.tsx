@@ -41,7 +41,7 @@ const purge = ({ input }: ToolCall) => {
 };
 /** The ids of each call that names a document; the question whether it is offered names none. */
 const sent = (): unknown[] => callsOf('purge').map((c) => c.input.object_ids as string[]).filter((ids) => ids.length > 0);
-const page = (): string => role('tabpanel')[2]!.textContent;
+const page = (): string => role('tabpanel').at(-1)!.textContent;
 const alerts = (): string[] => role('alert').map((e) => e.textContent);
 const statuses = (): string[] => role('status').map((e) => e.textContent);
 const removeButton = (): FakeElement | undefined => buttons('Remove for good')[0];
