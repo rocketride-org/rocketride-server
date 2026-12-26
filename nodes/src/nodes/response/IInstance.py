@@ -26,9 +26,13 @@ import math
 import os
 import base64
 
-from rocketlib import IInstanceBase, IJson
+from rocketlib import IInstanceBase, IJson, warning
+from rocketlib.doors import DoorError
+from rocketride.mixins.chat import tmp_file_name
 from ai.common.schema import Doc, Question, Answer
 from ai.common.avi.descriptor import description_from_payload, nested_source
+from ai.common.media import INLINE_MAX_BYTES, TMP_PREFIX
+from ai.common.media.router import link_expiry
 from rocketlib import AVI_ACTION, Entry
 
 from .IValidator import TOKENS_RESULT_KEY, configured_keys, reserved_key_error
@@ -36,6 +40,87 @@ from .IValidator import TOKENS_RESULT_KEY, configured_keys, reserved_key_error
 # The four disjoint billing counts report_llm_tokens writes (llm_adapter.py); `model`, `calls` and
 # `breakdown` are left out, so one answer and several sum to the same shape.
 _BILLING_COUNTS = ('input', 'output', 'cache_read', 'cache_creation')
+
+# How long a by-reference link lives, in seconds, when the call's settings name no validity: the default of the
+# Return Image, Audio and Video services' `linkValidity` (they offer 5 minutes, 15 minutes and 1 hour; an hour
+# is the server's cap).
+_LINK_DEFAULT = 300
+
+
+def _link_seconds(value: Any) -> int:
+    """The link validity a setting names, in seconds; none named is the default.
+
+    The settings view holds ``linkValidity`` only where it is reachable: a Return Image, Audio or Video
+    service returning by reference. There the view has already refused every value but the offered choices
+    (``resolveConfig`` a saved one, ``ConfigView.overlay`` a call's), so no other value reaches this node. By
+    value, and on a service that declares no validity, the setting is absent, and a stream switched to by
+    reference at ``INLINE_MAX_BYTES`` takes the default.
+
+    Args:
+        value: ``settings.get('linkValidity')``: one of the offered choices, or None.
+
+    Returns:
+        The seconds, as an int (a saved choice may be written as a whole float, which the view accepts).
+    """
+    return _LINK_DEFAULT if value is None else int(value)
+
+
+def _stored_name(description: Any) -> Optional[str]:
+    """The file a stream's producer stored it in, when its BEGIN description says so in a form this node trusts.
+
+    The media base (``ai.common.media``) names the stored copy in the lane's BEGIN as top-level ``path``,
+    beside ``origin: "generated"`` and the stream's ``size``. A node that changes a stream describes its
+    own output (``forward_enriched_image`` and the nodes built like it) with the input's description
+    nested under ``source``, so a changed stream carries no top-level ``path``. All three are required:
+    without a declared size the stream cannot be checked against the file at its END.
+
+    Args:
+        description: The stream's BEGIN description, as parsed.
+
+    Returns:
+        The path inside the caller's ``.tmp`` (``<id>.<ext>``), or None: no path, not one of the
+        caller's own ``.tmp`` (a scope word, ``..``, a backslash, an empty segment), not generated, or no
+        size.
+    """
+    if not isinstance(description, dict) or description.get('origin') != 'generated':
+        return None
+    size = description.get('size')
+    if isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+        return None
+    path = description.get('path')
+    if not isinstance(path, str) or not path.startswith(TMP_PREFIX):
+        return None
+    name = path[len(TMP_PREFIX) :]
+    if not name or '\\' in name or name[0] in '@=' or any(part in ('', '.', '..') for part in name.split('/')):
+        return None
+    return name
+
+
+def _json_safe(value: Any) -> Any:
+    """A value with every whole number the result object cannot hold replaced by None.
+
+    The result object takes a whole number up to the range of a double and raises past it, so a count such
+    as ``10**400`` in an answer's own ``tokens`` would fail the write of that answer.
+
+    Args:
+        value: A value from an answer's dump.
+
+    Returns:
+        The same value, with such numbers (at any depth in dicts and lists) as None.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        try:
+            float(value)
+        except OverflowError:
+            return None
+        return value
+    if isinstance(value, dict):
+        return {k: _json_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_json_safe(v) for v in value]
+    return value
 
 
 # The largest whole number the result object takes: the engine stores one as a 32-bit int
@@ -82,9 +167,18 @@ class IInstance(IInstanceBase):
         # Per-lane buffers + descriptors; per-instance, not class-level mutables (shared).
         self._media_buffers = {}
         self._media_descriptors = {}
+        # Per-lane open writes to .tmp of the streams returned by reference: {handle, name}
+        self._media_writes = {}
+        # Per-lane streams whose producer already stored them (see _stored_name): {name, size, received}
+        self._media_stored = {}
+        # Lanes whose by-value stream stays by value past the limit: the caller's .tmp refused the switch
+        self._media_inline = set()
         # This call's result keys (see beginInstance)
         self._lane_name = None
         self._lanes = {}
+        # How a media stream is returned (see beginInstance): by value unless the call's settings say otherwise
+        self._by_reference = False
+        self._link_seconds = _LINK_DEFAULT
         # Whether the current object's own fields (its hash, metadata, name, path)
         # are in the result: its first flush writes them, a later one does not
         self._described = False
@@ -94,7 +188,10 @@ class IInstance(IInstanceBase):
         Read this call's result keys from its settings; refuse a reserved one.
 
         ``laneName`` is a per-call parameter; the generic service's ``lanes``
-        mapping is the control's. Both are read here, once per binding.
+        mapping is the control's. Both are read here, once per binding, with
+        how the Return Image, Audio and Video services return a stream
+        (``returnBy``, and ``linkValidity`` for by reference); the services
+        that declare neither return by value.
 
         Raises:
             ValueError: A key the result object already uses.
@@ -104,6 +201,8 @@ class IInstance(IInstanceBase):
         if message:
             raise ValueError(message)
         self._lane_name, self._lanes = configured_keys(settings)
+        self._by_reference = settings.get('returnBy') == 'reference'
+        self._link_seconds = _link_seconds(settings.get('linkValidity'))
 
     def _getkey(self, type: str):
         # Allow the key to be overriden by
@@ -148,8 +247,28 @@ class IInstance(IInstanceBase):
         # Per-lane media buffers + descriptors; each lane's BEGIN (re)initializes its entry.
         self._media_buffers = {}
         self._media_descriptors = {}
+        # A write the previous object left open (close discards it already) is never committed
+        self._discard_media_writes()
+        self._media_stored = {}
+        self._media_inline = set()
         # The new object's own fields are not in the result yet
         self._described = False
+
+    def close(self):
+        """
+        Discard every stream still being written to .tmp: it never ended, so it is never committed.
+
+        Runs for every object after the flush pass, completed, failed or
+        cancelled alike. A stream that received every byte it declared has
+        already been ended by the base's settle (which runs before this body
+        and commits it through the END handler); what is left open here is
+        a stream cut off, a failed object's or a cancelled request's, and
+        its partly written file is dropped, as a by-value stream's buffer is.
+        A stream its producer stored and that never ended is forgotten: this
+        node wrote nothing for it.
+        """
+        self._discard_media_writes()
+        self._media_stored = {}
 
     def flush(self):
         """
@@ -268,6 +387,25 @@ class IInstance(IInstanceBase):
         self.instance.currentObject.response[key].append(questions.model_dump())
 
     def writeAnswers(self, answer: Answer):
+        """
+        Append one answer to the result, under the answers key: the whole Answer, in its items form.
+
+        Every answer is written as its dump, ``{answer: [items], expectJson,
+        tokens, stopReason?, error?}``, which ``Answer.fromEntry`` reads back
+        (the items form). Several answers on one object are several
+        entries under the one key, in the order they arrived, and the token
+        counts of each are also summed under the result's ``tokens`` key.
+
+        The one exception is an answer of the ``messages`` turn path, the one
+        that carries ``message``: it is written as the turn entry,
+        ``{message, stopReason?, error?, tokens?}``, and its counts stay inside
+        it. A failed answer carries no ``message`` on either path, so a turn's
+        failure is written in the items form like any other failure; it reads
+        back to the same Answer.
+
+        Args:
+            answer: The answer to write.
+        """
         # Get the key to write to
         key = self._getkey('answers')
 
@@ -275,27 +413,26 @@ class IInstance(IInstanceBase):
         if key not in self.instance.currentObject.response:
             self.instance.currentObject.response[key] = []
 
-        # A turn is written as one object under the same key, as a JSON answer already is;
-        # Answer.fromResult reads it back.
-        if answer.message is not None or answer.error is not None:
+        # A turn answer is written as the turn entry under the same key; Answer.fromEntry reads it back.
+        if answer.message is not None:
             turn = answer.model_dump(include={'message', 'stopReason', 'error', 'tokens'})
             self.instance.currentObject.response[key].append({k: v for k, v in turn.items() if v is not None})
             return
 
-        # A text or JSON answer stays a plain entry: a chat front end keeps only strings. Its tokens go beside it.
-        if answer.isJson():
-            self.instance.currentObject.response[key].append(answer.getJson())
-        else:
-            self.instance.currentObject.response[key].append(answer.getText())
+        # Every other answer is its whole dump, in plain JSON values only (inline media is base64 text), so
+        # the engine's conversion of the result takes it; a count the result cannot hold does not fail it
+        entry = answer.model_dump(mode='json')
+        entry['tokens'] = _json_safe(entry.get('tokens'))
+        self.instance.currentObject.response[key].append(entry)
         self._add_tokens(answer.tokens)
 
     def _add_tokens(self, tokens: Optional[Dict[str, Any]]) -> None:
-        """Add one text or JSON answer's token counts to the result's TOKENS_RESULT_KEY.
+        """Add one answer's token counts (an answer not of the turn path) to the result's TOKENS_RESULT_KEY.
 
         Summed, since one result object can hold several answers. Nothing is written when the
         answer has no counts (a cached or short-circuited answer, an LLM that reports none), so a
-        reader that finds no key knows the counts are missing, not zero. The `**LLM error**` answer
-        carries what the failed call billed (llm_base.py), and that is added too.
+        reader that finds no key knows the counts are missing, not zero. A failed call's answer
+        carries what the call billed (llm_base.py), and that is added too.
 
         Args:
             tokens: ``Answer.tokens``: ``{input, output, cache_read, cache_creation, model, ...}`` or None.
@@ -309,11 +446,20 @@ class IInstance(IInstanceBase):
     def _write_media(self, lane: str, action: int, mimeType: str, data: bytes):
         """Shared handler for the image/audio/video stream lanes.
 
-        All three multimedia lanes behave identically: accumulate the stream across
-        BEGIN/WRITE/END and emit a single entry ``{mime_type, <lane>, metadata}`` where
-        ``<lane>`` is the base64 payload (key ``'image'``/``'audio'``/``'video'``) and
-        ``metadata`` is the stream descriptor parsed from that stream's own BEGIN payload
-        (present only when one arrived).
+        All three multimedia lanes behave identically. By value (the default):
+        accumulate the stream across BEGIN/WRITE/END and emit a single entry
+        ``{mimeType, <lane>, metadata}`` where ``<lane>`` is the base64 payload
+        (key ``'image'``/``'audio'``/``'video'``) and ``metadata`` is the stream
+        descriptor parsed from that stream's own BEGIN payload (present only when
+        one arrived). By reference: each chunk is written to the caller's ``.tmp``
+        as it arrives, and the END emits ``{mimeType, path, url, urlExpires,
+        metadata}`` (:meth:`_emit_media_reference`). A by-value stream that reaches
+        ``INLINE_MAX_BYTES`` is switched to by reference at that chunk, so no more than
+        the limit is ever held; when the caller's ``.tmp`` refuses the switch, it
+        stays by value, as it always was. By reference, a stream whose BEGIN says
+        its producer already stored it (:func:`_stored_name`) is neither written
+        again nor held, only counted: that file is returned, or the object fails
+        when it is not this stream (:meth:`_emit_stored_reference`).
 
         State is per lane, which separates image from audio from video. Several streams on
         one lane within a single object — a producer fanning one scan out into several
@@ -327,19 +473,255 @@ class IInstance(IInstanceBase):
             data (bytes): The BEGIN descriptor payload, or a WRITE data chunk.
         """
         if action == AVI_ACTION.BEGIN:
+            # A stream on this lane still being written was cut off (the base settles a complete one
+            # before this BEGIN): its file is dropped, as its buffer would be
+            self._discard_media_write(lane)
+            self._media_stored.pop(lane, None)
+            self._media_inline.discard(lane)
             # BEGIN carries the stream descriptor, not media bytes.
             self._media_buffers[lane] = bytearray()
             self._media_descriptors[lane] = description_from_payload(data)
+            # By reference, a stream its producer stored from the start is returned from that file
+            name = _stored_name(self._media_descriptors[lane]) if self._by_reference else None
+            if name is not None:
+                size = self._media_descriptors[lane]['size']
+                self._media_stored[lane] = {'name': name, 'size': size, 'received': 0}
 
         elif action == AVI_ACTION.WRITE:
-            self._media_buffers[lane] += data
+            if lane in self._media_stored:
+                # Counted for the check at END; nothing of it is held or written
+                self._media_stored[lane]['received'] += len(data)
+            else:
+                self._take_media_chunk(lane, mimeType, data)
 
         elif action == AVI_ACTION.END:
+            # A stream its producer stored: that file, after checking it is this stream
+            if lane in self._media_stored:
+                self._emit_stored_reference(lane, mimeType)
+                return
+            # A stream written to .tmp is committed and returned by reference
+            if lane in self._media_writes:
+                self._emit_media_reference(lane, mimeType)
+                return
             # An empty stream has nothing to return, and the file sink creates no file for
             # one either, so it produces no entry rather than a blank one.
             if not self._media_buffers.get(lane):
                 return
             self._emit_media(lane, mimeType)
+
+    def _take_media_chunk(self, lane: str, mimeType: str, data: bytes) -> None:
+        """Keep one chunk of a stream: in its buffer while it is returned by value, else in its .tmp file.
+
+        The file is opened at the first chunk that goes to it, so an empty stream makes no file. A by-value
+        stream whose buffer and this chunk reach ``INLINE_MAX_BYTES`` opens its file here: the buffer is written
+        first, then the chunk, and the buffer is released. When the caller's ``.tmp`` refuses that switch (a
+        caller the files door cannot store for, such as one with no user identity), the stream stays by value
+        past the limit, base64 like any by-value stream, and a warning says so.
+
+        Args:
+            lane (str): The media lane.
+            mimeType (str): The media MIME type (names the file's extension).
+            data (bytes): The chunk.
+        """
+        # Step 1: a stream already going to its file keeps going there
+        if lane not in self._media_writes:
+            buffer = self._media_buffers[lane]
+
+            # Step 2: by value and still under the limit, or refused the switch: held
+            if not self._by_reference and (lane in self._media_inline or len(buffer) + len(data) < INLINE_MAX_BYTES):
+                buffer += data
+                return
+
+            # Step 3: by reference (nothing was held), or past the limit: nothing in this chunk is held
+            if not data:
+                return
+            if self._by_reference:
+                self._open_media_write(lane, mimeType)
+            elif not self._switch_to_reference(lane, mimeType):
+                buffer += data
+                return
+
+        if data:
+            self._write_media_chunk(lane, data)
+
+    def _switch_to_reference(self, lane: str, mimeType: str) -> bool:
+        """Move a by-value stream that reached the limit to its .tmp file: open it and write what is held.
+
+        A refusal by the files door (``DoorError``) at either step leaves the stream by value for the rest
+        of it, with the held bytes untouched: a stream returned by value never fails for want of a
+        ``.tmp``. Any other failure (a cancel) is raised as it is.
+
+        Args:
+            lane (str): The media lane.
+            mimeType (str): The stream's MIME type.
+
+        Returns:
+            True when the stream now goes to its file (the held bytes written and released), False when it
+            stays by value.
+        """
+        buffer = self._media_buffers[lane]
+        try:
+            self._open_media_write(lane, mimeType)
+            if buffer:
+                self._write_media_chunk(lane, buffer)
+        except DoorError as e:
+            # Nothing is open: a refused open opened nothing, and a refused write was discarded by
+            # _write_media_chunk
+            self._media_inline.add(lane)
+            warning(
+                f'response: the {lane} stream reached {INLINE_MAX_BYTES} bytes and the caller has no .tmp to store it '
+                f'in ({e}); it is returned by value (base64) instead'
+            )
+            return False
+        self._media_buffers[lane] = bytearray()
+        return True
+
+    def _emit_stored_reference(self, lane: str, mimeType: str) -> None:
+        """Return the file a stream's producer stored, after checking it is this stream.
+
+        The file is this stream when every byte its description declared arrived and the file holds exactly
+        that many (``stat``: present, a file, that size). Nothing of the stream was held or written, so when
+        the check fails there is nothing else to return: the object fails, rather than return a file that is
+        not the stream.
+
+        Args:
+            lane (str): The media lane, whose stream was counted.
+            mimeType (str): The media MIME type.
+
+        Raises:
+            RuntimeError: The stored file is not this stream: the lengths differ, it is not there, or this run
+                cannot open it.
+        """
+        # Step 1: the stream and the file agree on their length
+        stored = self._media_stored.pop(lane)
+        received, path = stored['received'], TMP_PREFIX + stored['name']
+        problem = None
+        if received != stored['size']:
+            problem = f'{received} bytes arrived of the {stored["size"]} its description declared'
+        else:
+            try:
+                info = self.files.tmp.stat(stored['name'])
+            except DoorError as e:
+                info, problem = None, f'it cannot be opened from this run ({e})'
+            if info is not None:
+                if not info.get('exists') or info.get('type') not in ('file', 'both'):
+                    problem = 'it is not there'
+                elif info.get('size') != received:
+                    problem = f'it holds {info.get("size")} bytes and the stream {received}'
+        if problem is not None:
+            raise RuntimeError(
+                f'response: the {lane} stream names the stored file {path}, which is not this stream: {problem}'
+            )
+
+        # Step 2: it is this stream: that file, with a link of this node's validity, and no second copy
+        self._append_reference(lane, mimeType, stored['name'])
+
+    def _open_media_write(self, lane: str, mimeType: str) -> None:
+        """Open the .tmp file one stream is written to, under a name no other stream has.
+
+        The name is ``<random id><ext>`` directly inside ``.tmp``, so files never collide.
+
+        Args:
+            lane (str): The media lane.
+            mimeType (str): The stream's MIME type.
+        """
+        name = tmp_file_name(mimeType)
+        handle = self.files.tmp.open_write(name)
+        self._media_writes[lane] = {'handle': handle, 'name': name}
+
+    def _write_media_chunk(self, lane: str, data: bytes) -> None:
+        """Append bytes to a stream's .tmp file; a write that fails drops the file and raises.
+
+        A write refused partway (the request cancelled, the channel lost) leaves nothing behind: what was
+        written is discarded, never committed, and the failure is raised as it was.
+
+        Args:
+            lane (str): The media lane, whose write is open.
+            data (bytes): The bytes (the door splits them into its own frames).
+        """
+        try:
+            self.files.tmp.write_chunk(self._media_writes[lane]['handle'], data)
+        except BaseException:
+            self._discard_media_write(lane)
+            raise
+
+    def _discard_media_write(self, lane: str) -> None:
+        """Drop a stream's open .tmp write without committing it; best-effort, nothing when none is open.
+
+        A discard that cannot reach the server is done by the binding's end, which discards an open
+        write too.
+
+        Args:
+            lane (str): The media lane.
+        """
+        write = self._media_writes.pop(lane, None)
+        if write is None:
+            return
+        try:
+            self.files.tmp.discard_write(write['handle'])
+        except Exception as e:
+            warning(f'response: could not discard the unfinished {lane} stream {write["name"]}: {e}')
+
+    def _discard_media_writes(self) -> None:
+        """Drop every stream's open .tmp write (see :meth:`_discard_media_write`)."""
+        for lane in list(self._media_writes):
+            self._discard_media_write(lane)
+
+    def _emit_media_reference(self, lane: str, mimeType: str) -> None:
+        """Commit one stream's .tmp file and append it to the response by reference (:meth:`_append_reference`).
+
+        Args:
+            lane (str): The media lane, whose write is open.
+            mimeType (str): The media MIME type.
+        """
+        # Commit the file; a commit that fails is dropped as well, and the commit's failure is raised
+        write = self._media_writes[lane]
+        try:
+            self.files.tmp.close_write(write['handle'])
+        except BaseException:
+            self._discard_media_write(lane)
+            raise
+        del self._media_writes[lane]
+        self._media_buffers[lane] = bytearray()
+        self._append_reference(lane, mimeType, write['name'])
+
+    def _append_reference(self, lane: str, mimeType: str, name: str) -> None:
+        """Append a stored stream to the response by reference.
+
+        The entry is the item model's media value form, ``{mimeType, path, url, urlExpires}``, plus
+        ``metadata`` exactly as :meth:`_emit_media` adds it. ``path`` is the caller's own path for the file
+        (``.tmp/<id><ext>``), which lasts; ``url`` is a GET link valid for the configured time, and
+        ``urlExpires`` when it stops working (UTC). A link the store cannot give (a local store with no base
+        URL) leaves both out, with a warning: the path alone still names the file, and anyone holding it
+        mints a link with ``fsGetUrl``.
+
+        Args:
+            lane (str): The media lane.
+            mimeType (str): The media MIME type.
+            name (str): The file's path inside the caller's ``.tmp``.
+        """
+        # Step 1: the path, and a link that expires no earlier than it says (the time is taken before asking)
+        door = self.files.tmp
+        entry = {'mimeType': mimeType, 'path': TMP_PREFIX + name}
+        expires = link_expiry(self._link_seconds)
+        try:
+            url = door.get_url(name, expires_in=self._link_seconds)
+        except DoorError as e:
+            url = ''
+            warning(f'response: no link for {entry["path"]}, returned by its path only: {e}')
+        if url:
+            entry['url'] = url
+            entry['urlExpires'] = expires
+
+        # Step 2: the producer's description, as by value
+        detail = nested_source(self._media_descriptors.get(lane))
+        if detail:
+            entry['metadata'] = detail
+
+        key = self._getkey(lane)
+        if key not in self.instance.currentObject.response:
+            self.instance.currentObject.response[key] = []
+        self.instance.currentObject.response[key].append(entry)
 
     def _emit_media(self, lane: str, mimeType: str) -> None:
         """Append one completed stream to the response, labelled with its own descriptor.
@@ -361,7 +743,7 @@ class IInstance(IInstanceBase):
         # description. Nothing is filtered on the way out: no producer puts the object's
         # identity in a stream's description, and a filter here would be another fixed key
         # list - the guarantee lives on what producers send (test_embedded_media_join)
-        entry = {'mime_type': mimeType, lane: payload}
+        entry = {'mimeType': mimeType, lane: payload}
         detail = nested_source(self._media_descriptors.get(lane))
         if detail:
             entry['metadata'] = detail

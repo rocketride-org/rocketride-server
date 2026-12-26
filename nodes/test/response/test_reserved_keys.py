@@ -153,9 +153,15 @@ def test_a_custom_key_still_collects_every_lane():
     inst.writeText('hello')
     inst.flush()
 
-    # Every lane under the one key, in the order written
+    # Every lane under the one key, in the order written; the answer as the whole Answer in its items form
     response = inst.instance.currentObject.response
-    assert response['out'] == ['| a |', '42', {'k': 1}, 'hello\n\n']
+    written_answer = {
+        'answer': [{'type': 'text', 'value': '42'}],
+        'expectJson': False,
+        'tokens': None,
+        'stopReason': 'end_turn',
+    }
+    assert response['out'] == ['| a |', written_answer, {'k': 1}, 'hello\n\n']
     assert response['result_types'] == {'out': 'text'}
 
 
