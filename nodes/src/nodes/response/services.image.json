@@ -88,11 +88,38 @@
 			"tool": false,
 			"default": "image",
 			"maxLength": 32
+		},
+		// How the image is returned. By value is the default; a stream of 16 MiB or more
+		// is returned by reference whatever this says, when the caller has a .tmp to store it in
+		"returnBy": {
+			"type": "string",
+			"title": "Return the image",
+			"description": "By value puts the image's bytes in the result as base64. By reference stores it in the caller's .tmp folder as it arrives and returns its path and a link. An image of 16 MiB or more is always returned by reference.",
+			"param": true,
+			"tool": false,
+			"default": "value",
+			"enum": {
+				"value": { "title": "By value (base64 in the result)" },
+				"reference": { "title": "By reference (a stored file and a link)", "properties": ["linkValidity"] }
+			}
+		},
+		"linkValidity": {
+			"type": "integer",
+			"title": "Link valid for",
+			"description": "How long the returned link opens the file. The file stays after the link expires; its path mints a new link.",
+			"param": true,
+			"tool": false,
+			"default": 300,
+			"enum": [
+				[300, "5 minutes"],
+				[900, "15 minutes"],
+				[3600, "1 hour"]
+			]
 		}
 	},
 	//
 	// Required:
 	//		Defines the fields shown in the node's config panel, in order
 	//
-	"properties": ["laneName"]
+	"properties": ["laneName", "returnBy"]
 }

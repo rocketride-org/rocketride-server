@@ -1,0 +1,11 @@
+# Plugin Gemini media core: the Interactions API (client.interactions), which Google's image, speech and video
+# pages call, is in google-genai 2.x; Google's speech page names 2.25.0 or later. Below 3: the same pin as
+# llm_gemini, whose client options this node builds on
+google-genai>=2.25.0,<3
+
+# Google deps
+google-api-core
+google-auth
+googleapis-common-protos
+proto-plus
+protobuf
