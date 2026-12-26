@@ -174,6 +174,17 @@ describe('uploading', () => {
 		assert.match(said()['a.txt']!, /The store holds 3 chunks/);
 	});
 
+	it('an empty file has nothing to send, so the pipeline works on it at once', async () => {
+		await open(source('dropper_1'));
+		const closed = holdStep('close');
+		await dropFiles(new File([], 'empty.txt'));
+		await press('Upload 1 file');
+		assert.deepEqual(world.sent[0]!.steps, ['open', 'close']);
+		assert.deepEqual(said(), { 'empty.txt': 'Sent. The pipeline is working on it…' });
+		await act(() => closed.get('empty.txt')!({ objectId: 'a' }));
+		assert.deepEqual(said(), { 'empty.txt': DONE });
+	});
+
 	it('counts one chunk as one, and says where the node stopped counting', async () => {
 		await open(source('dropper_1'));
 		const answer = world.answer;

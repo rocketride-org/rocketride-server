@@ -199,7 +199,8 @@ export function useUploads(conn: SavedVectorConnection, onChanged: () => void): 
 			result = await sendFile(to, address, file, undefined, {
 				onOpened: () => {
 					opened = true;
-					patch(id, { state: 'sending' });
+					// Of an empty file nothing is written, so no progress follows.
+					patch(id, { state: file.size > 0 ? 'sending' : 'working' });
 				},
 				onProgress: (sent) => {
 					const percent = Math.floor((sent / file.size) * 100);
