@@ -264,11 +264,12 @@ async def _signalled(start: Callable[[asyncio.Event], Awaitable[Any]]) -> Any:
     The SDK stops a one-frame request (``send``, ``chat``, ``submit``) only through its ``signal``:
     a cancelled await alone stops waiting and leaves the request running in the engine. So when the
     MCP call is cancelled (the app cancels it, or ``CALL_SECONDS`` runs out), the signal is set and
-    the request's own answer awaited before the cancel goes on, as the pipe runner waits for a pipe's
-    cancel and close (``runs._send``). The engine stops the request at its next node, so a node blocked
-    in a provider call may not answer: the wait lasts ``CANCEL_WAIT_SECONDS`` at most, then the SDK's
-    call is stopped (its cancel frame has gone) and the cancel goes on. A second cancel during the
-    wait ends it early, and the SDK's call is stopped the same way.
+    the SDK call's end awaited before the cancel goes on, as the pipe runner waits for a pipe's
+    cancel and close (``runs._send``). The SDK call ends when the server answers its cancel, or with
+    the request's own result when the cancel came too late. A server that does not answer the cancel
+    is not waited for longer than ``CANCEL_WAIT_SECONDS``: then the SDK's call is stopped (its cancel
+    frame has gone) and the cancel goes on. A second cancel during the wait ends it early, and the
+    SDK's call is stopped the same way.
     """
     signal = asyncio.Event()
     pending = asyncio.ensure_future(start(signal))
