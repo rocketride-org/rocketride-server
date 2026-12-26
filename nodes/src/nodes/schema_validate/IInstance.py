@@ -25,6 +25,7 @@ from typing import Any, Dict
 
 from rocketlib import Entry, IInstanceBase
 from ai.common.schema import Answer
+from ai.common.utils.answer_json import replace_answer_json
 
 from .validate import validate_payload
 
@@ -32,8 +33,9 @@ from .validate import validate_payload
 class IInstance(IInstanceBase):
     """Validate fact answers by this call's rules; the control holds nothing (no IGlobal)."""
 
-    # Validated payloads collected since the last flush, emitted by flush.
-    # Each entry is (expectJson: bool, payload) — see writeAnswers/flush.
+    # Answers collected since the last flush, emitted by flush.
+    # Each entry is (answer, validated): the node's copy of the answer, and its
+    # validated JSON, or None for an answer that passes through — see writeAnswers/flush.
     pending: list = None
 
     # This call's validation rules, built from its settings in beginInstance
@@ -87,28 +89,32 @@ class IInstance(IInstanceBase):
         entry; everything else (plain text, non-fact JSON) is forwarded
         unchanged. Records are never dropped.
 
-        Only JSON-lane answers (``isJson()`` — i.e. ``expectJson``) are treated
-        as facts. A plain-text answer whose text merely looks like JSON is left
-        on the text lane verbatim, preserving its ``expectJson=False`` flag. A
+        Only JSON-lane answers (``isJson()`` — ``expectJson``, or a JSON item)
+        are treated as facts. A plain-text answer whose text merely looks like
+        JSON is left verbatim, preserving its ``expectJson=False`` flag. A
         JSON-lane answer whose value is a bare scalar (not a dict/list) carries
-        no fact to validate and is re-emitted as text (``expectJson=False``) —
-        its content is unchanged but its lane flag flips.
+        no fact to validate and passes through as it came.
 
-        The payload is extracted here (not the ``Answer`` object) so nothing
-        depends on the engine reusing the object after this call returns.
+        Every answer is re-emitted whole: a validated one has its JSON replaced
+        (``replace_answer_json``), every other item (images, audio, video, tool calls)
+        left in place and in order, and its ``stopReason``, ``error`` and
+        ``tokens`` kept; any other passes through unchanged.
+
+        A copy of the answer is kept here, so nothing depends on the engine
+        reusing the object after this call returns.
         """
+        # The node's own copy: the payload is read from it, so nothing is changed under the sender
+        answer = answer.model_copy(deep=True)
         payload = None
-        if answer is not None and answer.isJson():
+        if answer.isJson():
             try:
                 payload = answer.getJson()
             except ValueError:
                 payload = None
 
-        if isinstance(payload, (dict, list)):
-            self.pending.append((True, validate_payload(payload, self.validation)))
-        else:
-            # Plain text, empty, or non-fact JSON scalar — pass through verbatim.
-            self.pending.append((False, answer.getText() if answer is not None else ''))
+        validated = validate_payload(payload, self.validation) if isinstance(payload, (dict, list)) else None
+        # Plain text, empty, or non-fact JSON scalar — it passes through as it came
+        self.pending.append((answer, validated))
 
         # Suppress the engine's default forward; we emit in flush().
         self.preventDefault()
@@ -123,11 +129,9 @@ class IInstance(IInstanceBase):
         # answer goes out exactly once whatever a later flush does
         pending, self.pending = self.pending, []
 
-        # Re-emit each answer on the lane it arrived on: JSON stays JSON, text stays text
-        for expect_json, data in pending:
-            out = Answer(expectJson=expect_json)
-            out.setAnswer(data)
-            self.instance.writeAnswers(out)
+        # Re-emit each answer whole: a validated one with its new JSON, every other as it came
+        for answer, validated in pending:
+            self.instance.writeAnswers(answer if validated is None else replace_answer_json(answer, validated))
 
     def close(self):
         self.pending = None

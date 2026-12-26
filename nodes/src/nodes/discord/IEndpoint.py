@@ -55,6 +55,7 @@ import discord
 from discord.ext import commands
 
 from ai.common.egress_chat import sanitize_provider_message
+from ai.common.schema import Answer
 from ai.common.utils import parse_bool
 
 from .capture import CaptureWriter, capture_row, is_valid_source_label
@@ -1276,6 +1277,35 @@ class IEndpoint(IEndpointBase):
         """
         text = answer if isinstance(answer, str) else str(answer or '')
         return text if text.strip() else ''
+
+    @staticmethod
+    def _pipeline_answer(results: Dict[str, Any], meta: Dict[str, Any]) -> str:
+        """The text of the pipeline's first answer, read as an Answer in whatever form the response node wrote it.
+
+        A failed model call is the answer's ``error``, never its text: nothing
+        of it is returned to be posted, and the failure is recorded on the
+        object's metadata as ``_pipelineError`` (``model_error``), with no part
+        of the provider's message. Images, audio and video in the answer are
+        not text and are not posted.
+
+        Args:
+            results (Dict[str, Any]): The pipeline's response (``entry.response.toDict()``).
+            meta (Dict[str, Any]): The object's metadata contract.
+
+        Returns:
+            str: The answer's text; '' when there is no answer or it failed.
+
+        Raises:
+            ValueError: The answers entry is not an answer in any form.
+        """
+        answers = results.get('answers', [])
+        if not answers:
+            return ''
+        answer = Answer.fromEntry(answers[0])
+        if answer.error is not None:
+            meta['_pipelineError'] = 'model_error'
+            return ''
+        return answer.getText()
 
     def _message_metadata(self, message: discord.Message) -> Dict[str, Any]:
         """Build the stable downstream metadata contract for one message."""
@@ -2956,10 +2986,9 @@ class IEndpoint(IEndpointBase):
             self._send_sse(pipe, 'message', obj_meta, payload)
             pipe.writeText(text)
             pipe.close()
-            results = entry.response.toDict()
-            answers = results.get('answers', [])
+            answer = self._pipeline_answer(entry.response.toDict(), meta)
             monitorCompleted(len(text.encode('utf-8')))
-            return answers[0] if answers else ''
+            return answer
         except Exception as e:
             monitorFailed(len(text.encode('utf-8')))
             debug(f'Discord: text pipeline error: {e}')
@@ -3066,10 +3095,9 @@ class IEndpoint(IEndpointBase):
                 pipe.writeTagEndStream()
                 pipe.writeTagEndObject()
             pipe.close()
-            results = entry.response.toDict()
-            answers = results.get('answers', [])
+            answer = self._pipeline_answer(entry.response.toDict(), meta)
             monitorCompleted(len(file_data))
-            return answers[0] if answers else ''
+            return answer
         except Exception as e:
             monitorFailed(len(file_data))
             debug(f'Discord: binary pipeline error ({mime_type}): {e}')

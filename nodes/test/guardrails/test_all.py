@@ -589,6 +589,7 @@ class TestIInstanceLifecycle:
                 self.context = kwargs.get('context', [])
                 self.instructions = kwargs.get('instructions', [])
                 self.messages = kwargs.get('messages', [])
+                self.items = kwargs.get('items', [])
 
             def addContext(self, ctx):
                 self.context.append(ctx)
@@ -614,6 +615,7 @@ class TestIInstanceLifecycle:
         stubs['rocketlib'].warning = lambda *a, **kw: None
         stubs['ai.common.schema'].Question = FakeQuestion
         stubs['ai.common.schema'].Answer = FakeAnswer
+        stubs['ai.common.schema'].is_text_item = lambda item: getattr(item, 'type', None) == 'text'
         stubs['depends'].depends = lambda *a, **kw: None
 
         for name, stub in stubs.items():
@@ -842,6 +844,89 @@ class TestIInstanceLifecycle:
         inst.writeAnswers(Answer(message=AssistantMessage(content=[call]), stopReason='tool_use'))
 
         assert len(forwarded) == (0 if blocked else 1)
+
+    @staticmethod
+    def _items_answer(first='Here is the chart.', second='It shows the quarter.'):
+        """A real Answer of text, an image, text and a tool call, with its stop reason and tokens set."""
+        from ai.common.schema import Answer, ImageItem, MediaValue, TextItem, ToolCallItem, ToolCallValue
+
+        answer = Answer()
+        answer.stopReason = 'tool_use'
+        answer.tokens = {'input': 12, 'output': 7}
+        answer.setItems(
+            [
+                TextItem(value=first),
+                ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/run-1/chart.png')),
+                TextItem(value=second),
+                ToolCallItem(value=ToolCallValue(id='c1', name='search', args={'query': 'weather in Paris'})),
+            ]
+        )
+        return answer
+
+    def test_an_answer_with_text_and_media_items_passes_whole_and_in_order(self):
+        """Text items are checked, the image is not: the passing answer goes on as it arrived, every item in place."""
+        IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': 'block', 'enable_pii_detection': True, 'enable_content_safety': True})
+        inst.source_documents = []
+        forwarded = []
+        inst.instance = types.SimpleNamespace(writeAnswers=forwarded.append)
+        answer = self._items_answer()
+
+        inst.writeAnswers(answer)
+
+        (sent,) = forwarded
+        assert sent is answer
+        assert [item.type for item in sent.items()] == ['text', 'image', 'text', 'toolCall']
+        assert sent.items()[1].value.path == '.tmp/run-1/chart.png'
+        assert (sent.stopReason, sent.tokens, sent.error) == ('tool_use', {'input': 12, 'output': 7}, None)
+
+    def test_pii_in_a_text_item_after_an_image_blocks_the_answer(self):
+        """Every text item is checked, wherever it stands among the media."""
+        IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': 'block', 'enable_pii_detection': True})
+        inst.source_documents = []
+        forwarded = []
+        inst.instance = types.SimpleNamespace(writeAnswers=forwarded.append)
+
+        inst.writeAnswers(self._items_answer(second='Write to john.doe@example.com for the data.'))
+
+        assert forwarded == []
+
+    def test_a_media_only_answer_passes_unchecked(self):
+        """An answer that is only an image has no text to check: it goes on as it arrived."""
+        from ai.common.schema import Answer, ImageItem, MediaValue
+
+        IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': 'block', 'enable_pii_detection': True})
+        inst.source_documents = []
+        forwarded = []
+        inst.instance = types.SimpleNamespace(writeAnswers=forwarded.append)
+        answer = Answer()
+        answer.setItems([ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/run-1/a.png'))])
+
+        inst.writeAnswers(answer)
+
+        assert forwarded == [answer]
+
+    def test_a_text_item_of_the_question_is_checked_as_its_questions_are(self):
+        """A question whose words ride in its items is checked on them; its image is not."""
+        from ai.common.schema import ImageItem, MediaValue, Question, TextItem
+
+        IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': 'block', 'enable_prompt_injection': True})
+        forwarded = []
+        inst.instance = types.SimpleNamespace(writeQuestions=forwarded.append)
+        question = Question()
+        question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path='photos/cat.png')))
+        question.addItem(TextItem(value=self._INJECTION))
+
+        inst.writeQuestions(question)
+
+        assert forwarded == []
 
     def test_write_documents_skips_empty_and_none(self):
         """Verify writeDocuments skips None, empty, and whitespace-only content."""

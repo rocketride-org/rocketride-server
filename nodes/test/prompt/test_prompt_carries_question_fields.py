@@ -296,7 +296,8 @@ def test_the_model_after_the_prompt_answers_in_json_and_sees_role_example_and_go
     answer = chat.chat(merged)
 
     assert answer.expectJson is True, 'the model after the prompt was not asked for JSON'
-    assert answer.answer == {'covered': True}
+    assert answer.getJson() == {'covered': True}
+    assert [item.type for item in answer.items()] == ['json']
     (prompt,) = prompts
     for text in (
         'You are the first claims adjuster.',
@@ -411,3 +412,33 @@ def test_a_question_with_none_of_the_six_leaves_the_defaults(prompt_node):
     (merged,) = captured.questions
     defaults = Question()
     assert {field: getattr(merged, field) for field in FIELDS} == {field: getattr(defaults, field) for field in FIELDS}
+
+
+# ---------------------------------------------------------------------------
+# mediaReturn: the caller's choice for generated media
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('choice', ['download', 'inline'])
+def test_media_return_is_carried_through_one_prompt_node(prompt_node, choice):
+    """A question's mediaReturn leaves the prompt as sent, so a media node after it honours the caller's choice."""
+    node, captured = prompt_node(['Draw it.'])
+
+    node.open(None)
+    _write(node, 'questions', _sent({'mediaReturn': choice}))
+    node.flush()
+
+    (merged,) = captured.questions
+    assert merged.mediaReturn == choice
+    assert merged.model_dump()['mediaReturn'] == choice
+
+
+def test_at_a_join_the_first_media_return_received_wins_and_an_unset_one_holds_nothing(prompt_node):
+    """Branch A's mediaReturn wins over branch B's; a branch that left it unset does not hold it against a later one."""
+    differing = _diamond(prompt_node, _sent({'mediaReturn': 'inline'}), _sent({'mediaReturn': 'download'}))
+    after_unset = _diamond(prompt_node, _sent({}), _sent({'mediaReturn': 'inline'}))
+    neither = _diamond(prompt_node, _sent({}), _sent({}, 'and the second?'))
+
+    assert differing.mediaReturn == 'inline'
+    assert after_unset.mediaReturn == 'inline'
+    assert neither.mediaReturn is None and 'mediaReturn' not in neither.model_dump()

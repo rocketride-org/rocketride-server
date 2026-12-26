@@ -22,7 +22,7 @@ Text that is empty or whitespace-only is forwarded without checks.
 | `answers`   | `answers`   | Output checks run after the LLM responds                             |
 | `documents` | `documents` | Forwarded unchanged; content is collected as ground-truth context for the hallucination check |
 
-Question text is assembled from both the question objects and any attached context before evaluation. Collected document content resets per pipeline object.
+Question text is assembled from the question objects, the question's text items and any attached context before evaluation. An answer's text is its text items joined (or its JSON when it has no text), and the arguments of its tool calls are checked as well. Images, audio and video in a question or an answer are not checked: they pass through unchecked, and an answer that is forwarded keeps every item in its place and order. Collected document content resets per pipeline object.
 
 ## Profiles
 

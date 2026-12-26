@@ -31,11 +31,12 @@ MiniMax API.
 
 import re
 from typing import Any, Dict
-from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.chat import ChatBase, UNBOUND_MODEL, note_finish
 from ai.common.provider_errors import first_use_error
 from rocketlib import warning
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from ai.common.llm_adapter import report_usage_metadata
+from ai.common.llm_tools import raw_stop_reason
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
 from openai import DefaultAsyncHttpxClient
@@ -140,8 +141,8 @@ class Chat(ChatBase):
         The sentence is ``ai.common.provider_errors.first_use_error``'s: a
         refused key, a model that does not exist, an unreachable / timed-out /
         TLS-refused API, a rate limit, or any other answer named by its HTTP
-        status; every answer but a 401 adds the provider's own message,
-        sanitized; never a host, URL or key. It is asked for only after the
+        status; none carries the provider's words (they are in the run log),
+        nor a host, URL or key. It is asked for only after the
         base's retries are spent. An error that is not an answer from the API
         keeps the base's handling.
 
@@ -149,7 +150,7 @@ class Chat(ChatBase):
             error: The exception the call raised.
 
         Returns:
-            A ``ValueError`` with the sentence, caused by ``error``; else what
+            An ``ExplainedError`` with the sentence; else what
             ``ChatBase.map_exception`` returns.
         """
         return first_use_error(error, 'MiniMax', 'MiniMax') or super().map_exception(error)
@@ -170,6 +171,9 @@ class Chat(ChatBase):
         """
         Invoke the LLM and strip any <think>...</think> reasoning block from the response.
 
+        The provider's finish reason is kept for the shared ``chat()``, which makes it
+        the answer's ``stopReason`` (``max_tokens`` for a cut-off reply).
+
         Args:
             prompt: The complete prompt.
 
@@ -181,4 +185,5 @@ class Chat(ChatBase):
         # This override bypasses LangChainAdapter.collect(), the capture point that
         # meters every other non-streaming call, so report from here or the call is not counted.
         report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
+        note_finish(raw_stop_reason(results))
         return _THINK_BLOCK_RE.sub('', results.content)

@@ -8,7 +8,7 @@
 google-genai takes its address from ``GOOGLE_GEMINI_BASE_URL`` when it is
 given none, and its own HTTP clients read the environment's proxy and CA
 bundle (``SSL_CERT_FILE`` / ``SSL_CERT_DIR``, for its websocket and aiohttp
-contexts too). The node gives the SDK its options (``HTTP_OPTIONS``): the
+contexts too). The node gives the SDK the Gemini nodes' options (``nodes.core.gemini_http``): the
 Gemini API by name, clients that trust no environment, and a CA context of
 its own. These tests build the chat through the node's own IGlobal with the
 real SDK, its HTTP transport replaced by a mock, and check where a request
@@ -26,12 +26,12 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from nodes.core import gemini_http
 from rocketlib.testing.credentials import StandInServer
 
 pytest.importorskip('google.genai')
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_gemini'
-MODULE = 'gemini'
 LOGICAL_TYPE = 'rocketride.llm_gemini'
 CHAT = '_chat'
 
@@ -65,11 +65,10 @@ def node(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, package, importlib.util.module_from_spec(spec))
     spec.loader.exec_module(sys.modules[package])
-    module = importlib.import_module(f'{package}.{MODULE}')
-    # The node's own options, with the mock transport added to the client the SDK builds from them
-    options = dict(module.HTTP_OPTIONS)
+    # The Gemini nodes' options, with the mock transport added to the client the SDK builds from them
+    options = dict(gemini_http.HTTP_OPTIONS)
     options['client_args'] = {**options['client_args'], 'transport': httpx.MockTransport(answer)}
-    monkeypatch.setattr(module, 'HTTP_OPTIONS', options)
+    monkeypatch.setattr(gemini_http, 'HTTP_OPTIONS', options)
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
     cls.server = StandInServer(
         {'google': {'credentialMode': 'apiKey', 'apikey': KEY}}, scopes={'google': {'model': '*'}}

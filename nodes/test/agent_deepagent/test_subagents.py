@@ -46,6 +46,8 @@ from typing import Any, Callable, List
 
 import pytest
 
+from ai.common.agent import QuestionMedia
+
 from .._real_langchain import DEEPAGENT_SYMBOLS, load_adapter
 
 _NODES_SRC = Path(__file__).resolve().parents[2] / 'src'
@@ -122,6 +124,9 @@ def _orchestrator(answers: Callable[[Any, str], None], node_ids: List[str]) -> S
         framework='deepagent',
         started_at='',
         invoked_tools=[],
+        # The run's produced files and question media, which each sub-context shares
+        media=None,
+        question_media=QuestionMedia(),
     )
 
 

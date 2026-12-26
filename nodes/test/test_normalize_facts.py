@@ -457,23 +457,10 @@ def test_dedupe_end_to_end_distinct_line_items_survive():
 # direct module reference, then restore sys.modules exactly.
 
 
-class _FakeAnswer:
-    """Minimal stand-in for ai.common.schema.Answer as IInstance uses it."""
-
-    def __init__(self, expectJson=False):
-        self.expectJson = expectJson
-        self._data = None
-
-    def setAnswer(self, data):
-        self._data = data
-
-    def getJson(self):
-        if isinstance(self._data, (dict, list)):
-            return self._data
-        raise ValueError('answer payload is not JSON')
-
-    def getText(self):
-        return self._data if isinstance(self._data, str) else str(self._data)
+#: The real schema, imported before the stubs go in: the answers the tests drive are real Answers (lists of items)
+_schema = importlib.import_module('ai.common.schema')
+#: The node's JSON helper, real for the same reason
+_answer_json = importlib.import_module('ai.common.utils.answer_json')
 
 
 def _build_instance_stubs():
@@ -485,8 +472,7 @@ def _build_instance_stubs():
     rocketlib_stub.debug = lambda *a, **kw: None
     ai_stub = types.ModuleType('ai')
     ai_common = types.ModuleType('ai.common')
-    ai_schema = types.ModuleType('ai.common.schema')
-    ai_schema.Answer = _FakeAnswer
+    ai_schema = _schema
     ai_config = types.ModuleType('ai.common.config')
     ai_config.Config = types.SimpleNamespace(getNodeConfig=lambda *a, **kw: {})
     depends_stub = types.ModuleType('depends')
@@ -496,6 +482,7 @@ def _build_instance_stubs():
         'ai': ai_stub,
         'ai.common': ai_common,
         'ai.common.schema': ai_schema,
+        'ai.common.utils.answer_json': _answer_json,
         'ai.common.config': ai_config,
         'depends': depends_stub,
     }
@@ -549,9 +536,14 @@ def _make_instance():
 
 
 def _answer(payload):
-    a = _FakeAnswer(expectJson=isinstance(payload, (dict, list)))
+    a = _schema.Answer(expectJson=isinstance(payload, (dict, list)))
     a.setAnswer(payload)
     return a
+
+
+def _image(path):
+    """One image item, stored by path."""
+    return _schema.ImageItem(value=_schema.MediaValue(mimeType='image/png', path=path))
 
 
 def test_instance_single_fact_keeps_dict_shape():
@@ -646,3 +638,75 @@ def test_instance_close_drops_what_no_flush_emitted():
     inst.close()
     assert inst.pending is None
     assert emitted == []
+
+
+def test_instance_text_answer_with_media_arrives_whole_and_in_order():
+    """Text, an image, text: no fact, so it goes out as it came, every item in place, its fields kept."""
+    inst, emitted, _ = _make_instance()
+    answer = _schema.Answer()
+    answer.stopReason = 'max_tokens'
+    answer.tokens = {'input': 9, 'output': 4}
+    answer.setItems([_schema.TextItem(value='Here is '), _image('.tmp/r/a.png'), _schema.TextItem(value='the chart.')])
+
+    inst.writeAnswers(answer)
+    inst.flush()
+
+    (out,) = emitted
+    assert [item.model_dump() for item in out.items()] == [item.model_dump() for item in answer.items()]
+    assert (out.stopReason, out.tokens, out.error) == ('max_tokens', {'input': 9, 'output': 4}, None)
+
+
+def test_instance_a_normalized_fact_keeps_its_media_and_fields_in_place():
+    """A fact's JSON item between two images is normalized in place; the images, stop reason and tokens stay."""
+    inst, emitted, _ = _make_instance()
+    answer = _schema.Answer()
+    answer.stopReason = 'end_turn'
+    answer.tokens = {'input': 3, 'output': 2}
+    answer.setItems(
+        [
+            _image('.tmp/r/before.png'),
+            _schema.JsonItem(value={'label': 'Revenue', 'value': '100'}),
+            _image('.tmp/r/after.png'),
+        ]
+    )
+
+    inst.writeAnswers(answer)
+    inst.flush()
+
+    (out,) = emitted
+    assert [item.type for item in out.items()] == ['image', 'json', 'image']
+    assert [out.items()[0].value.path, out.items()[2].value.path] == ['.tmp/r/before.png', '.tmp/r/after.png']
+    assert out.getJson()['normalized']['value_normalized'] == 100
+    assert (out.stopReason, out.tokens) == ('end_turn', {'input': 3, 'output': 2})
+    # The sender's answer is not changed under it
+    assert 'normalized' not in answer.getJson()
+
+
+def test_instance_a_later_fact_answers_media_goes_out_after_the_merged_facts():
+    """Two fact answers merge into the first; the second's image is not lost: it follows, with that answer's fields."""
+    inst, emitted, _ = _make_instance()
+    second = _schema.Answer()
+    second.tokens = {'input': 5, 'output': 1}
+    second.setItems([_schema.JsonItem(value={'label': 'Inventory', 'value': '7'}), _image('.tmp/r/inventory.png')])
+
+    inst.writeAnswers(_answer({'label': 'Revenue', 'value': '100'}))
+    inst.writeAnswers(second)
+    inst.flush()
+
+    merged, rest = emitted
+    assert [fact['label'] for fact in merged.getJson()] == ['Revenue', 'Inventory']
+    assert [item.type for item in rest.items()] == ['image']
+    assert rest.items()[0].value.path == '.tmp/r/inventory.png'
+    assert rest.tokens == {'input': 5, 'output': 1}
+
+
+def test_instance_a_failed_answer_passes_through_with_its_error():
+    """An answer with an error and no content carries no fact: it goes out unchanged, its error kept."""
+    inst, emitted, _ = _make_instance()
+    failed = _schema.Answer(error=_schema.AnswerError(code='provider_error', message='the model failed'))
+
+    inst.writeAnswers(failed)
+    inst.flush()
+
+    (out,) = emitted
+    assert out.items() == [] and out.error.message == 'the model failed'

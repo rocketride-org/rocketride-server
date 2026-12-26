@@ -197,35 +197,50 @@ def test_a_finished_answer_reports_done(driver):
     assert driver.events[-1]['stop_reason'] == 'done'
 
 
-def test_a_failed_retry_keeps_the_first_replys_notes(wave):
-    """The retry raised, so plan returns nothing; the notes travel with the error instead."""
+def test_a_failed_retry_raises_its_error(wave):
+    """The retry of an unusable reply raised: plan raises that error, and the driver ends the run on it."""
     context = SimpleNamespace(tools=SimpleNamespace(list=[]))
     model = _Replies(UNUSABLE, RuntimeError('Rate limit exceeded.'))
 
-    with pytest.raises(RuntimeError) as failed:
+    with pytest.raises(RuntimeError, match='Rate limit exceeded.'):
         wave.planner.plan(
             agent_base=model, context=context, question=wave.planner.Question(), waves=[], current_scratch=''
         )
 
-    assert failed.value.wave_scratch == 'src/App.css has 4 CSS rules.'
+    assert model.replies == [], 'the planner asks exactly once more'
 
 
-def test_a_planning_error_with_notes_still_gets_an_answer(wave, driver, monkeypatch):
-    """With no results yet, those notes are all the run has, so the driver answers from them."""
-    failure = RuntimeError('Rate limit exceeded.')
-    failure.wave_scratch = 'src/App.css has 4 CSS rules.'
+def test_a_planning_error_after_gathered_work_fails_the_run(wave, driver, monkeypatch):
+    """Results and notes were gathered, then planning failed: the run fails with the cause, nothing is synthesized."""
+    replies = iter(
+        [
+            {
+                'done': False,
+                'scratch': 'src/App.css has 4 CSS rules.',
+                'tool_calls': [{'tool': 'workspace.read', 'args': {}}],
+            },
+            RuntimeError('Rate limit exceeded.'),
+        ]
+    )
 
     def plan_wave(**kw):
-        raise failure
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def synthesize(**kw):
+        raise AssertionError('a failed plan must not be answered from what was gathered')
 
     monkeypatch.setattr(wave.rocketride_agent, 'plan_wave', plan_wave)
-    driver._synthesize = lambda **kw: f'answered from: {kw["scratch"]}'
+    monkeypatch.setattr(wave.rocketride_agent, 'execute_wave', lambda calls, **kw: [dict(READ)])
+    driver._synthesize = synthesize
 
     context = wave.rocketride_agent.AgentContext(
         invoker=SimpleNamespace(settings={'max_waves': 3}),
         llm=None,
         tools=None,
-        memory=None,
+        memory=FakeMemory(),
         run_id='run-1',
         pipe_id=0,
         framework='wave',
@@ -233,9 +248,11 @@ def test_a_planning_error_with_notes_still_gets_an_answer(wave, driver, monkeypa
     )
     answer, trace = driver._run(context=context, question=None)
 
-    assert answer == 'answered from: src/App.css has 4 CSS rules.'
     assert trace['stop_reason'] == 'error'
     assert trace['error'] == 'RuntimeError: Rate limit exceeded.'
+    assert answer == trace['error'], 'the reply is the cause, for a parent agent reading this run'
+    assert trace['waves'][0]['results'] == [READ], 'what was gathered stays on the trace'
+    assert driver.events[-1] == {'type': 'thinking', 'message': 'Planning failed.', 'stop_reason': 'error'}
 
 
 def test_a_reply_cannot_remove_the_result_its_own_call_gets(wave, driver, monkeypatch):

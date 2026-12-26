@@ -29,6 +29,7 @@ import time
 import uuid
 
 import pytest
+from rocketride.schema import Answer
 
 from .test_streams import NODE, media as media_fixture
 
@@ -112,7 +113,10 @@ async def test_streamed_operations_through_engine(client, media, record_property
             result = await asyncio.wait_for(pipe.close(), 180)
             record_property(request['mode'] + '_seconds', time.perf_counter() - started)
             assert len(result.get('answers', [])) == 1, result
-            answer = result['answers'][0]
+            # The response node writes the full Answer: its one JSON item is the report
+            entry = Answer.fromEntry(result['answers'][0])
+            assert entry.error is None, entry.error
+            answer = entry.getJson()
             assert not answer.get('error'), answer
             if request['mode'] == 'probe':
                 assert answer['width'] == 320 and answer['height'] == 180

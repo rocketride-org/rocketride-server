@@ -125,6 +125,15 @@ class _StubAnswer:
         self.answer = text
 
 
+def _llm_reply(text):
+    """The connected LLM's reply as an LLM node gives it: a real text Answer holding ``text``."""
+    from ai.common.schema import Answer
+
+    reply = Answer()
+    reply.setAnswer(text)
+    return reply
+
+
 class _StubInstanceBase:
     """Stand-in for IInstanceBase: the call's ``settings`` and the node's ``state``, as a test sets them."""
 
@@ -195,7 +204,11 @@ def _build_import_stubs() -> dict:
     ai_config.Config = SimpleNamespace(getNodeConfig=lambda *_a, **_k: {})
     ai_schema = types.ModuleType('ai.common.schema')
     ai_schema.Question = _StubQuestion
-    ai_schema.Answer = _StubAnswer
+    # The real Answer the node builds, so a test reads it as a caller does (its text, or its error);
+    # imported before the stub packages go in, as the sanitizer below is
+    real_schema = importlib.import_module('ai.common.schema')
+    ai_schema.Answer = real_schema.Answer
+    ai_schema.AnswerError = real_schema.AnswerError
     # The real sanitizer, not a stand-in: the client's error text is asserted as it sanitizes it.
     # Imported before the stub packages go in, so it comes from the real ``ai.common``.
     ai_egress_chat = importlib.import_module('ai.common.egress_chat')
@@ -1412,7 +1425,7 @@ def _llm_instance(glb, answers):
         reply = answers.pop(0) if answers else 'SELECT 1'
         if isinstance(reply, BaseException):
             raise reply
-        return SimpleNamespace(answer=reply)
+        return _llm_reply(reply)
 
     inst = _instance(glb)
     inst.instance = SimpleNamespace(invoke=_invoke, getControllerNodeIds=lambda _kind: ['llm_1'])
@@ -1538,9 +1551,7 @@ def test_missing_llm_answer_raises():
     g = _loaded_global()
     g.client = SimpleNamespace(information_schema=lambda **_kw: {'tables': []})
     inst = _instance(g)
-    inst.instance = SimpleNamespace(
-        invoke=lambda _ask: SimpleNamespace(answer=''), getControllerNodeIds=lambda _kind: ['llm_1']
-    )
+    inst.instance = SimpleNamespace(invoke=lambda _ask: _llm_reply(''), getControllerNodeIds=lambda _kind: ['llm_1'])
     with pytest.raises(RuntimeError, match='did not return a query'):
         inst.get_sql({'question': 'x'})
 
@@ -1902,7 +1913,7 @@ class _FakeLaneInstance:
         self.texts = []
         self.tables = []
         self.answers = []
-        self.invoke = invoke or (lambda _ask: SimpleNamespace(answer='SELECT 1'))
+        self.invoke = invoke or (lambda _ask: _llm_reply('SELECT 1'))
 
     def getListeners(self):
         return self._lanes
@@ -1961,8 +1972,11 @@ def test_questions_lane_emits_structured_error_on_failure():
     inst.writeQuestions(SimpleNamespace(questions=[SimpleNamespace(text='q')]))
 
     assert inst.instance.answers, 'a failure must still reach the answers lane'
-    payload = json.loads(inst.instance.answers[0].answer)
-    assert 'error' in payload, 'errors must be structurally distinguishable from prose'
+    (failed,) = inst.instance.answers
+    # Structurally distinguishable from prose: the answer's error, and no content
+    assert failed.error is not None and failed.error.code == 'provider_error'
+    assert failed.items() == [] and failed.getText() == ''
+    assert failed.error.message == inst.instance.texts[0]
 
 
 def test_question_without_llm_names_the_cause_and_the_raw_sql_path():
@@ -1991,7 +2005,7 @@ def test_questions_lane_without_llm_reports_the_cause():
     inst.writeQuestions(SimpleNamespace(questions=[SimpleNamespace(text='q')]))
 
     assert inst.instance.texts[0].startswith('No LLM is connected to this Hotdata node')
-    assert json.loads(inst.instance.answers[0].answer)['error'] == inst.instance.texts[0]
+    assert inst.instance.answers[0].error.message == inst.instance.texts[0]
 
 
 @pytest.mark.parametrize('lanes', [['table'], []])

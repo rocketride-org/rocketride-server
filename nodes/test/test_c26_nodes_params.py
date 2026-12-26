@@ -38,14 +38,13 @@ checked in ``test_c26_tools_params.py``. No test reaches a provider.
 from __future__ import annotations
 
 import importlib
-import json
 import sys
 import threading
 import time
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from ai.common.schema import Question
+from ai.common.schema import Answer, Question
 from rocketlib.testing.credentials import StandInServer
 
 from .framework.controls import bind_call, control_config, resolved_config
@@ -76,20 +75,19 @@ def _call(node: str, glb, params=None):
     return bind_call(importlib.import_module(f'{node}.IInstance').IInstance(), glb, params)
 
 
-class _JsonAnswer:
-    """Stand-in for an incoming JSON ``Answer``: what the answer-lane nodes read of it."""
+def _json_answer(payload) -> Answer:
+    """
+    An incoming JSON answer, of the real type: the answer-lane nodes copy and rebuild it, keeping its other items.
 
-    def __init__(self, payload):
-        self._payload = payload
+    Args:
+        payload: The answer's JSON value.
 
-    def isJson(self):  # noqa: N802 (engine method name)
-        return True
-
-    def getJson(self):  # noqa: N802 (engine method name)
-        return self._payload
-
-    def getText(self):  # noqa: N802 (engine method name)
-        return json.dumps(self._payload)
+    Returns:
+        An ``Answer`` made to be JSON (``expectJson``), holding ``payload`` as its one JSON item.
+    """
+    answer = Answer(expectJson=True)
+    answer.setAnswer(payload)
+    return answer
 
 
 def _no_prevent():
@@ -114,7 +112,7 @@ def test_authoritative_overlay_checks_each_call_against_its_own_company(monkeypa
     for params in ({}, {'cik': '789019'}, {}):
         instance = _call(node, glb, params)
         instance.preventDefault = _no_prevent
-        instance.writeAnswers(_JsonAnswer(fact))
+        instance.writeAnswers(_json_answer(fact))
 
     (first, first_cache), (second, second_cache), (third, third_cache) = asked
     assert (first, second, third) == ('0000320193', '0000789019', '0000320193')
@@ -136,7 +134,7 @@ def test_normalize_facts_applies_each_calls_rules():
         instance.instance = SimpleNamespace(writeAnswers=emitted.append)
         instance.preventDefault = lambda: None
         instance.open(None)
-        instance.writeAnswers(_JsonAnswer(dict(fact)))
+        instance.writeAnswers(_json_answer(dict(fact)))
         instance.flush()
 
     first, second = (answer.getJson()['normalized'] for answer in emitted)
@@ -158,7 +156,7 @@ def test_schema_validate_checks_each_call_by_its_own_rules():
         instance.instance = SimpleNamespace(writeAnswers=emitted.append)
         instance.preventDefault = lambda: None
         instance.open(None)
-        instance.writeAnswers(_JsonAnswer(dict(fact)))
+        instance.writeAnswers(_json_answer(dict(fact)))
         instance.flush()
         flagged.append({flag['code'] for flag in emitted[0].getJson()['validation']['flags']})
 

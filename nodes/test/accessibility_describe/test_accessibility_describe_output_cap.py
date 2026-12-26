@@ -26,6 +26,7 @@ import httpx
 import pytest
 
 from ai.common.schema import Question
+from nodes.core import gemini_http
 from rocketlib.testing.credentials import StandInServer
 
 pytest.importorskip('google.genai')
@@ -55,10 +56,9 @@ def _sent(monkeypatch, model):
     )
     monkeypatch.setitem(sys.modules, package, importlib.util.module_from_spec(spec))
     spec.loader.exec_module(sys.modules[package])
-    module = importlib.import_module(f'{package}.accessibility_vision')
-    options = dict(module.HTTP_OPTIONS)
+    options = dict(gemini_http.HTTP_OPTIONS)
     options['client_args'] = {**options['client_args'], 'transport': httpx.MockTransport(answer)}
-    monkeypatch.setattr(module, 'HTTP_OPTIONS', options)
+    monkeypatch.setattr(gemini_http, 'HTTP_OPTIONS', options)
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
     cls.server = StandInServer(
         {'google': {'credentialMode': 'apiKey', 'apikey': KEY}}, scopes={'google': {'model': '*'}}

@@ -510,6 +510,10 @@ class DeepAgentDriver(AgentBase):
                         # Share the parent's tool tally so a host tool a sub-agent
                         # invokes counts toward the parent run's require_tool_call guard.
                         invoked_tools=context.invoked_tools,
+                        # And its produced files, so a file a sub-agent's tool made can
+                        # be listed in the parent's answer; and the question's own media
+                        media=context.media,
+                        question_media=context.question_media,
                     )
 
                     sub_llm = _build_deepagent_llm(self, sub_context)
@@ -864,7 +868,12 @@ def _parse_tool_call_envelope(raw: str) -> Any:
 
     msg_type = obj.get('type')
     if msg_type == 'final':
-        return AIMessage(content=safe_str(obj.get('content', '')))
+        content = obj.get('content', '')
+        # Content written as JSON (the list of items the base asks for) goes back as JSON
+        # text, not as a Python repr, so the base reads it as the model wrote it
+        if isinstance(content, (dict, list)):
+            return AIMessage(content=json.dumps(content, ensure_ascii=False))
+        return AIMessage(content=safe_str(content))
 
     if msg_type == 'tool_call':
         name = safe_str(obj.get('name', '')).strip()

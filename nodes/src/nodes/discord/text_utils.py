@@ -111,14 +111,7 @@ _ERROR_SIGNATURES = (
     # optionally labelled by an exception name (``RateLimitError:``), never by
     # an arbitrary word (``Note:``).
     re.compile(r'^\s*(?:\w*(?:Error|Exception)\s*:\s*)?Error code:\s*\d{3}\s*-\s*[{\[<]', re.IGNORECASE),
-    # The engine's LLM layer reports a provider failure as the answer itself:
-    # ``**LLM error** — ValueError: An error occurred with the API.`` or, for a
-    # refusal, a plain sentence (``**LLM error** — Local LLM has no model.``)
-    # (llm_base.py), and the RocketRide agent as ``LLM error: <exception>``.
-    # Only llm_base writes the bold form, so anything after its dash is a failure.
-    re.compile(r'^\s*\*\*LLM error\*\*\s*[—–-]\s*\S'),
-    re.compile(r'^\s*(?:\*\*)?LLM error(?:\*\*)?:'),
-    # ...and the sentence a provider's mapped exception carries (``the API``,
+    # The sentence a provider's mapped exception carries (``the API``,
     # ``the OpenAI API``, ``the Baidu Qianfan API``), only as the whole answer:
     # an answer that opens with it and goes on to explain it is posted.
     re.compile(r'^\s*(?:\w+Error:\s*)?an error occurred with the[\w ]{0,41}? api\.?\s*$', re.IGNORECASE),

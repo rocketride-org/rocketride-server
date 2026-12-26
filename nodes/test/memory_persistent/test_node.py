@@ -1091,6 +1091,40 @@ class TestIInstanceLifecycle:
         # (the deep copy was modified, not the original)
         assert 'memory_context' not in question.metadata
 
+    def test_an_answer_of_text_and_media_items_arrives_whole_and_in_order(self, state):
+        """A real Answer of text, an image and text: its text is stored, and the copy forwarded keeps every item and field."""
+        from ai.common.schema import Answer, ImageItem, MediaValue, TextItem
+
+        store = PersistentMemoryStore(StateBackend(state))
+        store.create_session('test-sess')
+        inst = self._make_instance(store=store)
+        question = MagicMock()
+        question.metadata = {'session_id': 'test-sess'}
+        inst.writeQuestions(question)
+
+        answer = Answer()
+        answer.stopReason = 'max_tokens'
+        answer.tokens = {'input': 30, 'output': 9}
+        answer.setItems(
+            [
+                TextItem(value='Here is '),
+                ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/run-1/chart.png')),
+                TextItem(value='the chart.'),
+            ]
+        )
+
+        inst.writeAnswers(answer)
+
+        assert store.get('test-sess', 'last_answer')['value'] == 'Here is the chart.'
+        forwarded = inst.instance.writeAnswers.call_args[0][0]
+        assert [item.model_dump() for item in forwarded.items()] == [item.model_dump() for item in answer.items()]
+        assert [item.type for item in forwarded.items()] == ['text', 'image', 'text']
+        assert (forwarded.stopReason, forwarded.tokens, forwarded.error) == (
+            'max_tokens',
+            {'input': 30, 'output': 9},
+            None,
+        )
+
 
 # =============================================================================
 # 15. IGlobal Resource Cleanup

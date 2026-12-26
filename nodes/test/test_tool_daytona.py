@@ -52,11 +52,16 @@ import pytest
 # modules that are not already present, import the module under test, then
 # REMOVE the stubs we added so they never leak into the shared pytest session
 # (see test_tool_tavily.py for the full rationale).
+#
+# depends is different: the node tests always hold the real module (it is
+# pinned in _sys_modules_watch.py), and IGlobal.py calls depends() as it loads,
+# which would install the daytona SDK. Its requirements do not resolve with the
+# engine's packages, so that install would also give this process a folder of
+# its own, first on sys.path, for every later test. While the node loads,
+# depends() does nothing and nodes/src is on sys.path; both are undone after.
 # ---------------------------------------------------------------------------
 
 _NODES_SRC = Path(__file__).resolve().parents[1] / 'src'
-if str(_NODES_SRC) not in sys.path:
-    sys.path.insert(0, str(_NODES_SRC))
 _NODE_DIR = _NODES_SRC / 'nodes' / 'tool_daytona'
 _LINT_SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'lint-node-code.py'
 
@@ -80,9 +85,6 @@ def _build_import_stubs():
     rocketlib.warning = lambda *a, **kw: None
     rocketlib.OPEN_MODE = MagicMock()
 
-    depends = MagicMock()
-    depends.depends = lambda *a, **kw: None
-
     ai_common_utils = MagicMock()
     ai_common_utils.normalize_tool_input = lambda args, **kw: args if isinstance(args, dict) else {}
 
@@ -95,7 +97,6 @@ def _build_import_stubs():
 
     return {
         'rocketlib': rocketlib,
-        'depends': depends,
         'ai': MagicMock(),
         'ai.common': MagicMock(),
         'ai.common.utils': ai_common_utils,
@@ -114,8 +115,11 @@ for _name, _stub in _build_import_stubs().items():
         sys.modules[_name] = _stub
         _added_stubs.append(_name)
 
-mod = importlib.import_module('nodes.tool_daytona.IInstance')
-glb_mod = importlib.import_module('nodes.tool_daytona.IGlobal')
+with pytest.MonkeyPatch.context() as _loading:
+    _loading.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda _requirements: None))
+    _loading.syspath_prepend(str(_NODES_SRC))
+    mod = importlib.import_module('nodes.tool_daytona.IInstance')
+    glb_mod = importlib.import_module('nodes.tool_daytona.IGlobal')
 
 for _name in _added_stubs:
     sys.modules.pop(_name, None)

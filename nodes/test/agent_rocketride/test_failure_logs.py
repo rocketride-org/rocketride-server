@@ -95,12 +95,12 @@ def test_a_failed_planning_call_logs_the_type_and_answers_with_sanitized_text(wa
 
     assert 'rocketride wave plan failed run_id=run-1: RuntimeError' in logged
     assert [line for line in logged if _leaks(line)] == []
-    assert answer.startswith('LLM error: ')
+    # The reply is the sanitized cause the base puts in the Answer's error, not answer text
+    assert answer == trace['error']
+    assert answer.startswith('RuntimeError: ')
     assert 'was refused' in answer, 'the sanitized text keeps the words that say what happened'
     assert _leaks(answer) == []
     assert trace['stop_reason'] == 'error'
-    assert trace['error'].startswith('RuntimeError: ')
-    assert _leaks(trace['error']) == []
 
 
 def test_a_failed_fallback_answer_reports_sanitized_text(wave, driver, logged):

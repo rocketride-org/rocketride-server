@@ -272,6 +272,7 @@ class _Run:
     def __init__(self, payload: Dict[str, Any], prompts: List[str], instance: _IInstance) -> None:
         self.payload = payload
         self.prompts = prompts
+        self.answers = list(instance.instance.written)
         self.written = [answer.getText() for answer in instance.instance.written]
         self.sse = instance.instance.sse
         self.invocations = instance._agent_host.tools.invocations
@@ -283,6 +284,16 @@ class _Run:
     @property
     def stop_reason(self) -> Any:
         return self.payload['meta'].get('stop_reason')
+
+
+def _assert_failed_answer(result: _Run) -> None:
+    """The one Answer written is a failure: `error` naming why, no items and no stop reason."""
+    assert len(result.answers) == 1
+    answer = result.answers[0]
+    assert answer.error is not None and answer.error.code == 'provider_error'
+    assert 'No valid tool call or final answer after 3 attempts.' in answer.error.message
+    assert answer.items() == []
+    assert answer.stopReason is None
 
 
 @pytest.fixture(scope='module')
@@ -358,7 +369,8 @@ def test_a_run_with_no_answer_ends_as_an_error(run, case):
     assert 'Send ' not in result.content
     # Nor does it quote the reply: this text is logged and returned to the caller.
     assert 'It broke here' not in result.content
-    assert result.written == [result.content]
+    # The caller's Answer is a failure: `error` set and no content
+    _assert_failed_answer(result)
     assert result.payload['stack'][0]['kind'] == 'RocketRide.agent.error.v1'
     # The last event is the stop status. The run's id may ride on it (#3360) and is not this test's subject.
     kind, status = result.sse[-1]
@@ -409,7 +421,7 @@ def test_code_shaped_pending_work_with_a_claim_fails_without_running_a_tool(run,
     result = run(raw, tools=(GET_DEAL,))
     assert result.stop_reason == 'error'
     assert 'No valid tool call or final answer after 3 attempts.' in result.content
-    assert result.written == [result.content]
+    _assert_failed_answer(result)
     assert len(result.prompts) == 3
     assert result.invocations == []
 
