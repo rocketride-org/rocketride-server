@@ -683,6 +683,28 @@ describe.each(['node ws', 'browser WebSocket'] as const)('TransportWebSocket lif
 			expect(received).toEqual([failed(5, 'early')]);
 		});
 
+		test('a number the scan limit cuts through names no request', async () => {
+			// The scan reads the first 1 Mi characters: here they end between the digits of 42
+			const head = '{"type":"response","padding":"';
+			const field = '","request_seq":';
+			const padding = 'x'.repeat(1024 * 1024 - head.length - field.length - 1);
+			await deliver(`${head}${padding}${field}42,"body":NaN}`);
+			expect(received).toEqual([]);
+		});
+
+		test('a response cut short inside its request_seq names no request', async () => {
+			await deliver('{"type":"response","command":"cut","request_seq":4');
+			expect(received).toEqual([]);
+		});
+
+		test.each([
+			['a member after a missing comma', '{"type":"response","command":"first","request_seq":4 "other":5,"body":NaN}', [4]],
+			['a value after a nested one', '{"type":"response","command":"first","request_seq":{"x":NaN} 5}', []],
+		])('%s never becomes the request_seq', async (_case, frame, requests) => {
+			await deliver(frame);
+			expect(received).toEqual(requests.map((request_seq) => failed(request_seq, 'first')));
+		});
+
 		test('a response cut short fails its request too', async () => {
 			await deliver('{"type":"response","request_seq":4,"command":"cut","body":{"text":"unfinished \\');
 			expect(received).toEqual([failed(4, 'cut')]);

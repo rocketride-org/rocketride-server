@@ -83,10 +83,14 @@ function failedResponseFor(text: string): DAPMessage | undefined {
 	let key: string | undefined;
 	let awaitingValue = false;
 	let tokens = 0;
-	for (const [token] of text.slice(0, HEADER_SCAN_CHARS).matchAll(JSON_TOKEN)) {
-		if (++tokens > HEADER_SCAN_TOKENS) break;
+	const head = text.slice(0, HEADER_SCAN_CHARS);
+	for (const { 0: token, index } of head.matchAll(JSON_TOKEN)) {
+		// A token at the very end may be cut short: 4 of a 42 would name another request
+		if (++tokens > HEADER_SCAN_TOKENS || index + token.length === head.length) break;
 		if (token === '{' || token === '[') {
 			depth += 1;
+			key = undefined;
+			awaitingValue = false;
 		} else if (token === '}' || token === ']') {
 			depth -= 1;
 			// The outermost object closed: what follows is not this message
@@ -94,8 +98,9 @@ function failedResponseFor(text: string): DAPMessage | undefined {
 		} else if (depth !== 1) {
 			continue;
 		} else if (token === ':') {
-			awaitingValue = true;
+			awaitingValue = key !== undefined;
 		} else if (token === ',') {
+			key = undefined;
 			awaitingValue = false;
 		} else {
 			let scalar: unknown;
@@ -104,8 +109,14 @@ function failedResponseFor(text: string): DAPMessage | undefined {
 			} catch {
 				// The token that is not JSON names nothing and is no value
 			}
-			if (!awaitingValue) key = typeof scalar === 'string' ? scalar : undefined;
-			else if (key !== undefined) header[key] = scalar;
+			if (awaitingValue && key !== undefined) {
+				// One value per name: whatever follows it without a comma is not this member's
+				header[key] = scalar;
+				key = undefined;
+				awaitingValue = false;
+			} else {
+				key = typeof scalar === 'string' ? scalar : undefined;
+			}
 		}
 	}
 
