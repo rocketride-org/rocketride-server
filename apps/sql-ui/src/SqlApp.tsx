@@ -41,11 +41,10 @@ import type { ConnectionPaneRequest, Documents } from 'shell';
 import type { ConsentQuestion } from 'rocketride';
 import { EmptyState } from 'shell';
 import { commonStyles } from 'shell';
-import { closeDocumentByUri, databaseEditorDocKey, databaseEditorIdFromUri, createDocs, destroyDocs, endpointKeyFromAnyUri, endpointKeyFromUri, getDocs, isDatabaseEditorUri, isDesignUri, isDiagramUri, isQueryUri, isTableDataUri, parseDatabaseEditorDocKey } from './docs';
+import { activeSqlEndpointKey, closeDocumentByUri, databaseEditorDocKey, databaseEditorIdFromUri, createDocs, destroyDocs, endpointKeyFromAnyUri, endpointKeyFromUri, getDocs, isDatabaseEditorUri, isDesignUri, isDiagramUri, isQueryUri, isTableDataUri, routeSqlDocKey } from './docs';
 import type { QueryDocPayload } from './docs';
 import { setActiveDatabase } from './navigation';
 import { directNodeId, loadSavedDatabases, openRefusalOf, resetSavedDatabases, endpointForOpenTool, isDirectEndpointKey, setDirectAppId, useOutdatedDatabases, useSavedDatabases, useSavedDatabasesStatus, watchLevelChange } from './connect';
-import { parseToolDocKey } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import type { OpenRefusal, SavedDatabase } from './connect';
 import { createSqlOpsClient } from './ops';
 import { attachSqlDocumentHost, localSidebarBridge, sendDatabaseSave } from './sqlBridge';
@@ -422,26 +421,25 @@ export const SqlDevTool: React.FC<DevToolProps> = ({ channel, docKey, documents 
 	// Explore button opens `<address>/<nodeId>` (address-shaped, which a
 	// saved database's UUID never is); every other docKey is a saved
 	// database id.
-	const editorKey = docKey ? parseDatabaseEditorDocKey(docKey) : null;
-	const nodeKey = docKey && !editorKey ? parseToolDocKey(docKey) : null;
+	const route = routeSqlDocKey(docKey);
 	let body: React.ReactNode;
-	if (docKey && editorKey) {
+	if (route.kind === 'editor') {
 		body = (
 			<DatabaseEditorBody
-				databaseId={editorKey.databaseId}
-				onCloseSelf={() => documents?.close(docKey)}
+				databaseId={route.connId}
+				onCloseSelf={() => documents?.close(route.docKey)}
 				onOpenSaved={(saved) => documents?.open(saved.id, saved.name)}
 				// Isolated document: the save commits in the CONTROLLER realm
 				// (the owner) as a channel event.
 				commit={(db) => sendDatabaseSave({ channel }, db)}
 			/>
 		);
-	} else if (docKey && nodeKey?.nodeId) {
-		body = <SqlNodeDocument address={nodeKey.address} nodeId={nodeKey.nodeId} />;
-	} else if (docKey) {
+	} else if (route.kind === 'node') {
+		body = <SqlNodeDocument address={route.address} nodeId={route.nodeId} />;
+	} else if (route.kind === 'connection') {
 		body = (
 			<SqlDatabaseDocument
-				databaseId={docKey}
+				databaseId={route.connId}
 				onPickAnother={(db) => documents?.open(databaseEditorDocKey(db.id), `Edit ${db.name}`)}
 				// Isolated document: the save commits in the CONTROLLER realm (the owner)
 				commit={(db) => sendDatabaseSave({ channel }, db)}
@@ -471,10 +469,7 @@ const SqlAppReady: React.FC<{ docs: Documents }> = ({ docs }) => {
 	// active group's active editor, for ANY database-scoped document —
 	// query/table/design/diagram tabs must keep the tree bound too.
 	useEffect(() => {
-		const group = state.groups[state.activeGroupId];
-		const editorId = group?.editorIds[group.activeEditorIndex];
-		const editor = editorId ? state.editors[editorId] : undefined;
-		setActiveDatabase(editor ? endpointKeyFromAnyUri(editor.documentUri) : null);
+		setActiveDatabase(activeSqlEndpointKey(state));
 	}, [state]);
 
 	// Direct-mode lifecycle: when the LAST open document of a direct

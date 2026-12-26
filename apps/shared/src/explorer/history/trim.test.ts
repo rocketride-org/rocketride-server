@@ -23,17 +23,35 @@
 // =============================================================================
 // HISTORY TRIM — unit tests for every bound the history store enforces
 // =============================================================================
+//
+// Entries carry their text in `sql`, as SQL Explorer's do.
+// =============================================================================
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { HistoryEntry } from '../src/history/types';
+import type { HistoryEntryBase } from './types';
+import type { HistoryLimits } from './trim';
 import {
 	DEFAULT_HISTORY_LIMITS,
 	MAX_HISTORY_BAG_CHARS,
 	bagSize,
 	trimBag,
-	trimHistory,
-} from '../src/history/trim';
+	trimHistory as trimEntries,
+} from './trim';
+
+/** An entry with its text in `sql`. */
+type HistoryEntry = HistoryEntryBase & { sql: string };
+
+/**
+ * Trim entries whose text is in `sql`.
+ *
+ * @param entries - The connection's entries, newest first.
+ * @param limits - The bounds to apply.
+ * @returns The bounded entries.
+ */
+function trimHistory(entries: HistoryEntry[], limits?: HistoryLimits): HistoryEntry[] {
+	return trimEntries(entries, 'sql', limits);
+}
 
 // =============================================================================
 // HELPERS
@@ -80,16 +98,16 @@ function series(count: number, over: Partial<HistoryEntry> = {}): HistoryEntry[]
 
 describe('trimHistory — statement and error text', () => {
 	it('cuts a statement over the bound and marks it truncated', () => {
-		const long = 'x'.repeat(DEFAULT_HISTORY_LIMITS.maxSqlChars + 500);
+		const long = 'x'.repeat(DEFAULT_HISTORY_LIMITS.maxTextChars + 500);
 		const [kept] = trimHistory([entry({ sql: long })]);
-		assert.equal(kept?.sql.length, DEFAULT_HISTORY_LIMITS.maxSqlChars);
+		assert.equal(kept?.sql.length, DEFAULT_HISTORY_LIMITS.maxTextChars);
 		assert.equal(kept?.truncated, true);
 	});
 
 	it('leaves a statement at exactly the bound alone', () => {
-		const exact = 'x'.repeat(DEFAULT_HISTORY_LIMITS.maxSqlChars);
+		const exact = 'x'.repeat(DEFAULT_HISTORY_LIMITS.maxTextChars);
 		const [kept] = trimHistory([entry({ sql: exact })]);
-		assert.equal(kept?.sql.length, DEFAULT_HISTORY_LIMITS.maxSqlChars);
+		assert.equal(kept?.sql.length, DEFAULT_HISTORY_LIMITS.maxTextChars);
 		assert.equal(kept?.truncated, undefined);
 	});
 
@@ -100,9 +118,9 @@ describe('trimHistory — statement and error text', () => {
 	});
 
 	it('does not mutate the entries it was given', () => {
-		const original = entry({ sql: 'y'.repeat(DEFAULT_HISTORY_LIMITS.maxSqlChars + 1) });
+		const original = entry({ sql: 'y'.repeat(DEFAULT_HISTORY_LIMITS.maxTextChars + 1) });
 		trimHistory([original]);
-		assert.equal(original.sql.length, DEFAULT_HISTORY_LIMITS.maxSqlChars + 1);
+		assert.equal(original.sql.length, DEFAULT_HISTORY_LIMITS.maxTextChars + 1);
 		assert.equal(original.truncated, undefined);
 	});
 });
@@ -170,14 +188,14 @@ describe('trimHistory — consecutive repeats', () => {
 		// Deduplication used to run on the TRUNCATED text, so two different
 		// statements sharing a long prefix became one entry and one of them
 		// was lost from history entirely.
-		const prefix = 'SELECT '.padEnd(DEFAULT_HISTORY_LIMITS.maxSqlChars, 'a');
+		const prefix = 'SELECT '.padEnd(DEFAULT_HISTORY_LIMITS.maxTextChars, 'a');
 		const kept = trimHistory([
 			entry({ id: 'new', at: 20, sql: `${prefix} FROM invoices` }),
 			entry({ id: 'old', at: 10, sql: `${prefix} FROM orders` }),
 		]);
 		assert.deepEqual(kept.map((e) => e.id), ['new', 'old']);
 		// Both are still bounded for storage.
-		assert.deepEqual(kept.map((e) => e.sql.length), [DEFAULT_HISTORY_LIMITS.maxSqlChars, DEFAULT_HISTORY_LIMITS.maxSqlChars]);
+		assert.deepEqual(kept.map((e) => e.sql.length), [DEFAULT_HISTORY_LIMITS.maxTextChars, DEFAULT_HISTORY_LIMITS.maxTextChars]);
 		assert.deepEqual(kept.map((e) => e.truncated), [true, true]);
 	});
 
@@ -188,7 +206,7 @@ describe('trimHistory — consecutive repeats', () => {
 		// different statements apart — and collapsing them would delete one
 		// real entry on every open. Feeding the OUTPUT of the previous test
 		// back in is exactly that situation.
-		const prefix = 'SELECT '.padEnd(DEFAULT_HISTORY_LIMITS.maxSqlChars, 'a');
+		const prefix = 'SELECT '.padEnd(DEFAULT_HISTORY_LIMITS.maxTextChars, 'a');
 		const stored = trimHistory([
 			entry({ id: 'new', at: 20, sql: `${prefix} FROM invoices` }),
 			entry({ id: 'old', at: 10, sql: `${prefix} FROM orders` }),
@@ -204,7 +222,7 @@ describe('trimHistory — consecutive repeats', () => {
 		// two statements are the same, so re-running a huge statement adds a
 		// row instead of merging into one that may not match. One extra row
 		// is the acceptable cost of never destroying a distinct statement.
-		const long = 'x'.repeat(DEFAULT_HISTORY_LIMITS.maxSqlChars + 40);
+		const long = 'x'.repeat(DEFAULT_HISTORY_LIMITS.maxTextChars + 40);
 		const kept = trimHistory([
 			entry({ id: 'new', at: 20, sql: long }),
 			entry({ id: 'old', at: 10, sql: long, truncated: true }),

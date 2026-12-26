@@ -32,6 +32,9 @@
 
 import { Documents } from 'shell';
 import { NOOP_VFS } from 'shell';
+import { activeEndpointKey, editorDocKey, parseEditorDocKey, routeDocKey } from 'shared/explorer';
+import type { ActiveEditorState, ExplorerDocRoute } from 'shared/explorer';
+import { parseToolDocKey } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import type { SqlEndpoint } from './connect';
 
 /** The app's Documents instance. Set by SqlApp on mount. */
@@ -132,10 +135,10 @@ export function endpointKeyFromUri(uri: string): string | null {
 /**
  * Extract the endpoint key from ANY SQL Explorer document URI, so the sidebar
  * schema tree stays bound while a query/table/design/diagram tab is active.
- * The key itself contains a colon (`address:nodeId`), so the suffixed
- * schemes strip exactly ONE trailing `:segment` instead of splitting on ':'.
+ * database:/diagram: carry the key verbatim; query:/table:/design: append
+ * one `:segment` (seq, table, or draft name), and exactly that one is cut.
  *
- * That split is only sound because every suffix is colon-free: query and
+ * That rule is only sound because every suffix is colon-free: query and
  * design-draft suffixes are generated counters, and table names are
  * percent-encoded by {@link tableDataUri} / {@link designUri}
  * (encodeURIComponent escapes ':' as '%3A').
@@ -269,14 +272,10 @@ export function databaseEditorIdFromUri(uri: string): string | null {
 
 /**
  * The HOST-document key for the database editor (VS Code mounts each tool
- * document as its own editor panel; saved-database ids are the other keys).
- *
- * @param databaseId - The database being edited, or null for a new one.
- * @returns The docKey to pass to DevToolProps.documents.open.
+ * document as its own editor panel; saved-database ids are the other keys):
+ * the shared `edit:` docKey family.
  */
-export function databaseEditorDocKey(databaseId: string | null): string {
-	return `edit:${databaseId ?? '*new*'}`;
-}
+export const databaseEditorDocKey = editorDocKey;
 
 /**
  * Parse a host docKey as a database-editor key.
@@ -286,9 +285,33 @@ export function databaseEditorDocKey(databaseId: string | null): string {
  *          names a database workbench instead.
  */
 export function parseDatabaseEditorDocKey(docKey: string): { databaseId: string | null } | null {
-	if (!docKey.startsWith('edit:')) return null;
-	const rest = docKey.slice('edit:'.length);
-	return { databaseId: rest === '*new*' ? null : rest };
+	const editor = parseEditorDocKey(docKey);
+	return editor ? { databaseId: editor.connId } : null;
+}
+
+/**
+ * Route a dev-tool frame's docKey: the database editor rides its own
+ * docKey family ('edit:…'); a node's Explore button opens
+ * `<address>/<nodeId>` (address-shaped, which a saved database's UUID
+ * never is); every other docKey is a saved database id (the route's
+ * `connection` kind); no docKey is the landing state.
+ *
+ * @param docKey - The frame's host document key, if any.
+ * @returns The route.
+ */
+export function routeSqlDocKey(docKey: string | undefined): ExplorerDocRoute {
+	return routeDocKey(docKey, { parseEditor: parseEditorDocKey, parseNode: parseToolDocKey });
+}
+
+/**
+ * The endpoint key of the active editor of the app's Documents, for any
+ * database-scoped document (see {@link endpointKeyFromAnyUri}).
+ *
+ * @param state - The Documents store state.
+ * @returns The key, or null.
+ */
+export function activeSqlEndpointKey(state: ActiveEditorState): string | null {
+	return activeEndpointKey(state, endpointKeyFromAnyUri);
 }
 
 /**
