@@ -3170,9 +3170,9 @@ export class RocketRideClient extends DAPClient {
 	 * @param team - The retired option (any value throws)
 	 * @param params - Per-call parameter values by public name
 	 * @param pipelineTraceLevel - The trace level the open binds the pipe at; undefined is the control's own
-	 * @param signal - Cancels the pipe's request when it aborts: `cancel()` once, while the pipe is open (a signal that aborts during the open cancels as soon as it has answered); a refused cancel is logged and the pipe's own answers stand
+	 * @param signal - Cancels the pipe's request when it aborts: `cancel()` once, while the pipe is open, and a refused cancel is logged and the pipe's own answers stand. A signal that aborts during the open writes no data: as soon as the open has answered, the call rejects at once, and the cancel and then the close that releases the pipe go on their own
 	 * @returns The close body
-	 * @throws PipeException when the server refuses the open, a write or the close; code `TASK_CANCELLED` when `signal` had already aborted (nothing is sent) or its cancel landed
+	 * @throws PipeException when the server refuses the open, a write or the close; code `TASK_CANCELLED` when `signal` had already aborted (nothing is sent), aborted during the open (nothing is written) or its cancel landed
 	 */
 	private async _sendThroughPipe(token: string, buffer: Uint8Array, objinfo: Record<string, unknown>, mimetype: string | undefined, onSSE: ((type: string, data: Record<string, unknown>) => Promise<void>) | undefined, team: string | undefined, params: Record<string, unknown> | undefined, pipelineTraceLevel?: PipelineTraceLevel, signal?: AbortSignal): Promise<PIPELINE_RESULT | undefined> {
 		// A signal that has already aborted: nothing is sent
@@ -3185,7 +3185,8 @@ export class RocketRideClient extends DAPClient {
 
 		// The signal cancels the pipe's request once, and only while the pipe is open: before the
 		// open has answered there is no pipe to name, so the check after the open sends it then.
-		// The cancel's own answer never reaches the caller: the write or the close says how it ended
+		// The cancel's own answer never reaches the caller, nor is waited for: the write or the
+		// close says how it ended
 		let cancelling: Promise<void> | undefined;
 		const cancelPipe = (): Promise<void> | undefined => {
 			if (cancelling === undefined && pipe.isOpened) {
@@ -3199,18 +3200,16 @@ export class RocketRideClient extends DAPClient {
 
 		try {
 			await pipe.open();
-			// Aborted while the open was out: cancelled before any data goes, so the write fails at once
-			if (signal?.aborted) {
-				await cancelPipe();
+			if (!signal?.aborted) {
+				// A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
+				// gets the payload as a stream of frames; any other, one write of the whole payload
+				if (this._streams && buffer.length > STREAM_CHUNK) {
+					await pipe.writeStreamed(buffer);
+				} else {
+					await pipe.write(buffer);
+				}
+				return await pipe.close();
 			}
-			// A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
-			// gets the payload as a stream of frames; any other, one write of the whole payload
-			if (this._streams && buffer.length > STREAM_CHUNK) {
-				await pipe.writeStreamed(buffer);
-			} else {
-				await pipe.write(buffer);
-			}
-			return await pipe.close();
 		} catch (error) {
 			// Clean up pipe on any error
 			if (pipe.isOpened) {
@@ -3225,6 +3224,16 @@ export class RocketRideClient extends DAPClient {
 			// On every path: a signal reused by the caller's next call holds nothing of this one
 			signal?.removeEventListener('abort', cancelPipe);
 		}
+
+		// Aborted while the open was out: no data goes, and the call ends now. The cancel, and once it
+		// has answered the close that releases the pipe (a cancelled pipe's close finishes nothing),
+		// run on their own: a cancel has no deadline of its own, so the caller waits for neither answer
+		void (cancelPipe() ?? Promise.resolve())
+			.then(() => pipe.close())
+			.catch(() => {
+				// Ignore cleanup errors: the call has already ended TASK_CANCELLED
+			});
+		throw cancelledException();
 	}
 
 	/**
@@ -3304,6 +3313,9 @@ export class RocketRideClient extends DAPClient {
 			void this._cancelProcess(token, seq);
 		};
 		signal?.addEventListener('abort', onAbort);
+		// Aborted while the request was being sent (an onProtocolMessage callback runs before the
+		// socket send, and the listener was not in place yet): the cancel goes now, after the request
+		if (signal?.aborted) onAbort();
 		try {
 			return await pending;
 		} finally {

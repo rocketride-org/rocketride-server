@@ -306,6 +306,37 @@ def test_signal_set_by_the_on_trace_callback_of_the_request_itself_sends_nothing
     assert client.sent == []
 
 
+def test_signal_set_while_the_request_is_being_sent_cancels_it_after_the_send():
+    state = {}
+    signal = asyncio.Event()
+
+    async def answer(message):
+        if 'process' not in state:
+            state['process'] = asyncio.get_running_loop().create_future()
+        if _sub(message) == 'process':
+            # Set during the send itself, as an on_protocol_message callback may, before the frame is written
+            signal.set()
+            return await state['process']
+        if _sub(message) == 'cancel':
+            state['process'].set_result(CANCELLED)
+            return {'success': True, 'body': {'cancelled': True}}
+        return {'success': True, 'body': {}}
+
+    client = _client(answer)
+
+    async def main():
+        call = asyncio.ensure_future(client.submit(token=TOKEN, data='hello', signal=signal))
+        await _flush()
+        # The request went, and its cancel after it, naming it
+        assert [_sub(message) for message in client.sent] == ['process', 'cancel']
+        assert _frames(client, 'cancel')[0]['arguments']['requestSeq'] == _frames(client, 'process')[0]['seq']
+        with pytest.raises(PipeException) as err:
+            await call
+        return err.value.code
+
+    assert _run(main()) == 'TASK_CANCELLED'
+
+
 # ---- a call by name, pipeline or app (rrext_submit) ---------------------------------------
 
 
@@ -489,13 +520,15 @@ def test_signal_set_during_an_upload_starts_no_further_upload_and_sends_nothing(
 # ---- the pipe path ------------------------------------------------------------------------
 
 
-def _pipe_server(open_gate=None):
+def _pipe_server(open_gate=None, cancel_gate=None):
     """
     A server without one-frame requests: the write stays out until the pipe's cancel arrives, and
     then fails ``TASK_CANCELLED``; the close answers as a cancelled pipe's does.
 
     Args:
         open_gate: A zero-argument callable giving an awaitable the open waits on, or None.
+        cancel_gate: A zero-argument callable giving an awaitable the cancel's answer waits on (the
+            cancel lands at once), or None.
     """
     state = {'cancelled': False}
 
@@ -516,6 +549,8 @@ def _pipe_server(open_gate=None):
             state['cancelled'] = True
             if not state['write'].done():
                 state['write'].set_result(CANCELLED)
+            if cancel_gate is not None:
+                await cancel_gate()
             return {'success': True, 'body': {'pipeId': 7, 'cancelled': True}}
         if subcommand == 'close':
             return CANCELLED if state['cancelled'] else {'success': True, 'body': {'answers': ['done']}}
@@ -544,16 +579,21 @@ def test_pipe_path_set_during_the_write_cancels_the_pipe_once_and_ends_task_canc
     assert 'requestSeq' not in cancel
 
 
-def test_pipe_path_set_while_the_open_is_out_cancels_as_soon_as_the_open_answers():
+def test_pipe_path_set_while_the_open_is_out_writes_nothing_and_ends_without_waiting_for_the_cancel():
     gate = {}
 
     def open_gate():
-        return gate['future']
+        return gate['open']
 
-    client = _client(_pipe_server(open_gate), features=())
+    def cancel_gate():
+        return gate['cancel']
+
+    client = _client(_pipe_server(open_gate, cancel_gate), features=())
 
     async def main():
-        gate['future'] = asyncio.get_running_loop().create_future()
+        loop = asyncio.get_running_loop()
+        gate['open'] = loop.create_future()
+        gate['cancel'] = loop.create_future()
         signal = asyncio.Event()
         call = asyncio.ensure_future(client.submit(token=TOKEN, data='hello', signal=signal))
         await _flush()
@@ -561,13 +601,20 @@ def test_pipe_path_set_while_the_open_is_out_cancels_as_soon_as_the_open_answers
         await _flush()
         # No pipe to name yet: nothing but the open has gone
         assert [_sub(message) for message in client.sent] == ['open']
-        gate['future'].set_result(None)
+        gate['open'].set_result(None)
+        await _flush()
+        # The cancel has gone and its answer is held: the call has ended all the same, and no data went
+        assert call.done()
+        assert [_sub(message) for message in client.sent] == ['open', 'cancel']
         with pytest.raises(PipeException) as err:
-            await call
+            call.result()
+        # The close that releases the pipe goes once the cancel has answered
+        gate['cancel'].set_result(None)
+        await _flush()
         return err.value
 
     assert _run(main()).code == 'TASK_CANCELLED'
-    assert [_sub(message) for message in client.sent] == ['open', 'cancel', 'write', 'close']
+    assert [_sub(message) for message in client.sent] == ['open', 'cancel', 'close']
 
 
 # ---- the watch on the signal ends with the call -------------------------------------------

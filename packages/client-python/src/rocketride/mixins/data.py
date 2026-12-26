@@ -531,9 +531,15 @@ class DataMixin(DAPClient):
             except Exception:
                 pass  # The pipe may already have ended; the stream's own error is what the caller gets
 
-        async def _close_interrupted(self) -> None:
-            """Cancel and close the pipe after a cancelled send; cleanup errors change nothing."""
-            pending, self._pending_cancel = self._pending_cancel, None
+        async def _close_interrupted(self, cancelling: Optional[asyncio.Future] = None) -> None:
+            """
+            Cancel and close the pipe after a send that stopped; cleanup errors change nothing.
+
+            Args:
+                cancelling: A cancel of the pipe already sent, waited for instead of sending another.
+            """
+            pending = cancelling if cancelling is not None else self._pending_cancel
+            self._pending_cancel = None
             if pending is not None:
                 await asyncio.gather(pending, return_exceptions=True)
             else:
@@ -937,15 +943,18 @@ class DataMixin(DAPClient):
             params: Per-call parameter values by public name.
             pipeline_trace_level: The trace level the open binds the pipe at; None is the control's own.
             signal: Cancels the pipe's request when it is set: ``cancel()`` once, while the pipe
-                is open (set during the open, it cancels as soon as the open has answered); a
-                refused cancel is logged and the pipe's own answers stand.
+                is open, and a refused cancel is logged and the pipe's own answers stand. Set
+                during the open, no data is written: as soon as the open has answered, the call
+                raises at once, and the cancel and then the close that releases the pipe go on
+                their own.
 
         Returns:
             The close body.
 
         Raises:
             PipeException: The server refused the open, a write or the close; code
-                ``TASK_CANCELLED`` when ``signal`` was already set (nothing is sent) or its cancel landed.
+                ``TASK_CANCELLED`` when ``signal`` was already set (nothing is sent), was set
+                during the open (nothing is written) or its cancel landed.
         """
         # A signal already set: nothing is sent
         if signal is not None and signal.is_set():
@@ -963,7 +972,8 @@ class DataMixin(DAPClient):
 
         # The signal cancels the pipe's request once, and only while the pipe is open: before the
         # open has answered there is no pipe to name, so the check after the open sends it then.
-        # The cancel's own answer never reaches the caller: the write or the close says how it ended
+        # The cancel's own answer never reaches the caller, nor is waited for: the write or the
+        # close says how it ended
         cancelling: Optional[asyncio.Future] = None
 
         async def cancel_quietly() -> None:
@@ -985,19 +995,15 @@ class DataMixin(DAPClient):
 
         try:
             await pipe.open()
-            # Set while the open was out: cancelled before any data goes, so the write fails at once
-            if signal is not None and signal.is_set():
-                pending = cancel_pipe()
-                if pending is not None:
-                    await pending
-            # A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
-            # gets the payload as a stream of frames; any other, one
-            # write of the whole payload, as before
-            if self._streams() and len(buffer) > constants.STREAM_CHUNK:
-                await pipe.write_streamed(buffer)
-            else:
-                await pipe.write(buffer)
-            return await pipe.close()
+            if signal is None or not signal.is_set():
+                # A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
+                # gets the payload as a stream of frames; any other, one
+                # write of the whole payload, as before
+                if self._streams() and len(buffer) > constants.STREAM_CHUNK:
+                    await pipe.write_streamed(buffer)
+                else:
+                    await pipe.write(buffer)
+                return await pipe.close()
 
         except asyncio.CancelledError:
             # The caller's task is ending and cannot wait here: cancel and close on their own
@@ -1017,6 +1023,13 @@ class DataMixin(DAPClient):
             # On every path: an event reused by the caller's next call is watched by nothing of this one
             if watcher is not None:
                 watcher.cancel()
+
+        # Set while the open was out: no data goes, and the call ends now. The cancel, and once it has
+        # answered the close that releases the pipe (a cancelled pipe's close finishes nothing), run on
+        # their own: a cancel has no deadline of its own, so the caller waits for neither answer
+        task = asyncio.ensure_future(pipe._close_interrupted(cancel_pipe()))
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        raise cancelled_error()
 
     def _streams(self) -> bool:
         """

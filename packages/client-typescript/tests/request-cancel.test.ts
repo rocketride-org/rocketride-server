@@ -204,6 +204,33 @@ describe('a signal cancels the one-frame request in flight', () => {
 		await flush();
 		expect(logged.some((line) => line.includes('too late'))).toBe(true);
 	});
+
+	it('aborted while the request is being sent: the cancel goes after it', async () => {
+		const controller = new AbortController();
+		const process = deferred<Packet>();
+		const { client, sent } = scripted(async (request) => {
+			const subcommand = args(request).subcommand;
+			if (subcommand === 'process') {
+				// Aborted during the send itself, as an onProtocolMessage callback may, before the frame is written
+				controller.abort();
+				return process.promise;
+			}
+			if (subcommand === 'cancel') {
+				process.resolve(CANCELLED);
+				return { success: true, body: { cancelled: true } };
+			}
+			return { success: true, body: {} };
+		});
+
+		const call = client.submit({ token: TOKEN, data: 'hello', signal: controller.signal });
+		call.catch(() => undefined);
+		await flush();
+
+		// The request went, and its cancel after it, naming it
+		expect(sent.map((request) => args(request).subcommand)).toEqual(['process', 'cancel']);
+		expect(args(frames(sent, 'cancel')[0]).requestSeq).toBe(frames(sent, 'process')[0].seq);
+		await expect(call).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+	});
 });
 
 describe('a signal aborted before the call', () => {
@@ -374,8 +401,9 @@ describe('the pipe path is cancelled through the pipe', () => {
 	 * and then fails `TASK_CANCELLED`; the close answers as a cancelled pipe's does.
 	 *
 	 * @param openGate - When given, the open stays out until it settles
+	 * @param cancelGate - When given, the cancel's answer stays out until it settles (the cancel lands at once)
 	 */
-	function pipeServer(openGate?: Promise<void>): { client: RocketRideClient; sent: Packet[] } {
+	function pipeServer(openGate?: Promise<void>, cancelGate?: Promise<void>): { client: RocketRideClient; sent: Packet[] } {
 		const write = deferred<Packet>();
 		let cancelled = false;
 		return scripted(async (request) => {
@@ -392,6 +420,7 @@ describe('the pipe path is cancelled through the pipe', () => {
 			if (subcommand === 'cancel') {
 				cancelled = true;
 				write.resolve(CANCELLED);
+				if (cancelGate) await cancelGate;
 				return { success: true, body: { pipeId: 7, cancelled: true } };
 			}
 			if (subcommand === 'close') return cancelled ? CANCELLED : { success: true, body: { answers: ['done'] } };
@@ -415,20 +444,37 @@ describe('the pipe path is cancelled through the pipe', () => {
 		expect(cancel.requestSeq).toBeUndefined();
 	});
 
-	it('aborted while the open is out: the cancel goes as soon as the open answers, before the write', async () => {
+	it('aborted while the open is out: nothing is written, and the call ends without waiting for the cancel', async () => {
 		const gate = deferred<void>();
-		const { client, sent } = pipeServer(gate.promise);
+		const cancelGate = deferred<void>();
+		const { client, sent } = pipeServer(gate.promise, cancelGate.promise);
 		const controller = new AbortController();
 
 		const call = client.submit({ token: TOKEN, data: 'hello', signal: controller.signal });
+		let settled = false;
+		const outcome = call.then(
+			() => 'resolved',
+			(error: unknown) => error
+		);
+		void outcome.then(() => {
+			settled = true;
+		});
 		await flush();
 		controller.abort();
 		// No pipe to name yet: nothing but the open has gone
 		expect(sent.map((request) => args(request).subcommand)).toEqual(['open']);
 		gate.resolve();
+		await flush();
 
-		await expect(call).rejects.toMatchObject({ code: 'TASK_CANCELLED' });
-		expect(sent.map((request) => args(request).subcommand)).toEqual(['open', 'cancel', 'write', 'close']);
+		// The cancel has gone and its answer is held: the call has ended all the same, and no data went
+		expect(settled).toBe(true);
+		expect(await outcome).toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(sent.map((request) => args(request).subcommand)).toEqual(['open', 'cancel']);
+
+		// The close that releases the pipe goes once the cancel has answered
+		cancelGate.resolve();
+		await flush();
+		expect(sent.map((request) => args(request).subcommand)).toEqual(['open', 'cancel', 'close']);
 	});
 });
 
