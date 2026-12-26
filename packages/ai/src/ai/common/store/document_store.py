@@ -1532,7 +1532,8 @@ class VectorStoreToolMixin:
                     'description': (
                         'Optional start of the parent path; only documents whose parent begins with exactly this '
                         'text are listed (case-sensitive, no wildcards). To list a folder, end it with the separator: '
-                        '"docs/sub/", as "docs/sub" also matches "docs/subway/x" and "docs/sub.txt".'
+                        '"docs/sub/", as "docs/sub" also matches "docs/subway/x" and "docs/sub.txt". That leaves out a '
+                        'document whose parent is "docs/sub" itself: list it with parent, in a separate call.'
                     ),
                 },
                 'deleted': {

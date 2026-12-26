@@ -82,7 +82,8 @@ The contract:
   with `LIKE` or a pattern must escape it (`store_postgres` compares
   `substr`). An empty prefix filters nothing. It knows no folders: `docs/sub`
   also matches `docs/subway/x` and `docs/sub.txt`, so a caller listing a folder
-  ends the prefix with the separator (`docs/sub/`).
+  ends the prefix with the separator (`docs/sub/`), which leaves out a document
+  whose parent is `docs/sub` itself: that one takes a call with `parent`.
 - The tool passes `after` and `path_prefix` only when its caller gave them (an
   empty string counts as not given), so a driver written before them still
   serves callers that page by `offset`. A driver that cannot apply one raises an
