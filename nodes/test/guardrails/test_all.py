@@ -621,11 +621,21 @@ class TestIInstanceLifecycle:
         stubs['ai.common.schema'].Question = FakeQuestion
         stubs['ai.common.schema'].Answer = FakeAnswer
         # The real item guards: the node reads real items through them
-        from rocketride import is_json_item, is_text_item, is_tool_result_item
+        from rocketride import (
+            is_json_item,
+            is_media_item,
+            is_reasoning_item,
+            is_text_item,
+            is_tool_call_item,
+            is_tool_result_item,
+        )
 
         stubs['ai.common.schema'].is_text_item = is_text_item
         stubs['ai.common.schema'].is_json_item = is_json_item
         stubs['ai.common.schema'].is_tool_result_item = is_tool_result_item
+        stubs['ai.common.schema'].is_media_item = is_media_item
+        stubs['ai.common.schema'].is_reasoning_item = is_reasoning_item
+        stubs['ai.common.schema'].is_tool_call_item = is_tool_call_item
         # The real prompt cleaner: the node checks the text as the model is sent it
         stubs['ai.common.validation'].sanitize_prompt = sanitize_prompt
         stubs['depends'].depends = lambda *a, **kw: None
@@ -804,10 +814,21 @@ class TestIInstanceLifecycle:
                 ],
                 False,
             ),
+            # Two user messages after the model's last: both are new on this turn
+            (
+                [
+                    {'role': 'user', 'content': 'Look it up.'},
+                    _CALL,
+                    {'role': 'user', 'content': [{'type': 'tool_result', 'callId': 'c1', 'content': _INJECTION}]},
+                    {'role': 'user', 'content': 'hi'},
+                ],
+                True,
+            ),
+            ([{'role': 'user', 'content': _INJECTION}, {'role': 'user', 'content': 'hi'}], True),
         ],
     )
-    def test_a_turn_mode_question_is_checked_on_its_last_user_message(self, messages, blocked):
-        """A turn's questions are empty, so its input is the text and tool results of its last user message."""
+    def test_a_turn_mode_question_is_checked_on_its_user_messages_after_the_models_last(self, messages, blocked):
+        """A turn's questions are empty, so its input is the text and tool results of what follows the model's last message."""
         from ai.common.schema import Question
 
         IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
@@ -1003,6 +1024,44 @@ class TestIInstanceLifecycle:
         ]
 
         assert len(self._ask_items([{'type': 'text', 'value': 'Thanks.'}], history)) == 1
+
+    def test_every_user_entry_after_the_models_last_entry_is_checked(self):
+        """Two user entries after the model's calls are both new: the tool result before the last one is checked."""
+        from ai.common.schema import QuestionHistory
+
+        call = {'type': 'toolCall', 'value': {'id': 'c1', 'name': 'find', 'args': {}}}
+        result = {'type': 'toolResult', 'value': {'callId': 'c1', 'content': 'the confidential plan'}}
+        history = [
+            QuestionHistory(role='assistant', content=[call]),
+            QuestionHistory(role='user', content=[result]),
+            QuestionHistory(role='user', content='hi'),
+        ]
+
+        assert self._ask_items([{'type': 'text', 'value': 'ok'}], history) == []
+
+    def test_a_user_entry_before_a_user_entry_the_model_is_not_sent_is_checked(self):
+        """A user entry holding only reasoning gives the model nothing, so the entry before it ends the history."""
+        from ai.common.schema import QuestionHistory
+
+        history = [
+            QuestionHistory(role='user', content='the confidential plan'),
+            QuestionHistory(role='user', content=[{'type': 'reasoning', 'value': {'text': 'thinking'}}]),
+        ]
+
+        assert self._ask_items([{'type': 'text', 'value': 'ok'}], history) == []
+
+    def test_a_user_entry_before_an_assistant_entry_of_media_only_is_checked(self):
+        """The model is not sent an assistant entry that holds only media, so the user entry before it ends the history."""
+        from ai.common.schema import QuestionHistory
+
+        history = [
+            QuestionHistory(role='user', content='the confidential plan'),
+            QuestionHistory(
+                role='assistant', content=[{'type': 'image', 'value': {'path': '.tmp/a.png', 'mimeType': 'image/png'}}]
+            ),
+        ]
+
+        assert self._ask_items([{'type': 'text', 'value': 'Summarise that.'}], history) == []
 
     def test_a_blocked_word_split_over_two_text_items_is_caught(self):
         """The prompt joins text items with nothing between them, so the model reads the word whole."""

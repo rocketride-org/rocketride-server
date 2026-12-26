@@ -29,7 +29,7 @@ import asyncio
 import json
 import re
 import uuid
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from rocketlib import ToolDescriptor
 
@@ -451,7 +451,7 @@ class DeepAgentDriver(AgentBase):
 
         Discovers sub-agents via ``getControllerNodeIds('deepagent')``, invokes
         each one individually with a fresh ``IInvokeDeepagent.Describe`` so
-        every responder appends its descriptor, and builds a ``SubAgent`` dict
+        every responder appends its descriptor (``_describe_subagents``), and builds a ``SubAgent`` dict
         for each descriptor — wiring per-subagent LLM/tools to the sub-agent's
         own engine channels via ``AgentHostServices(d.invoke)``.
 
@@ -471,38 +471,16 @@ class DeepAgentDriver(AgentBase):
                 delegate. The message names the sub-agent's node id. ``run_agent``
                 ends the run failed, as it does for any ``_run`` failure.
         """
-        from rocketlib.types import IInvokeDeepagent
         from ai.common.agent._internal.host import AgentHostServices
 
-        pSelf = context.invoker
-        try:
-            deepagent_node_ids = pSelf.instance.getControllerNodeIds('deepagent')
-        except Exception:
-            return []
-
-        if not deepagent_node_ids:
+        described = self._describe_subagents(context)
+        if not described:
             return []
 
         from deepagents.middleware.subagents import SubAgent as _SubAgent
 
         subagents: List[Any] = []
-        for node_id in deepagent_node_ids:
-            # Ask this one sub-agent to describe itself; a raise is kept to explain a missing description
-            req = IInvokeDeepagent.Describe()
-            failure = ''
-            try:
-                pSelf.instance.invoke(req, component_id=node_id)
-            except Exception as e:
-                failure = f'{type(e).__name__}: {safe_str(e)}'
-
-            # A sub-agent wired to this agent that gave no description fails the run: an orchestrator
-            # without it would answer as though it had every delegate it was given
-            descriptors = [d for d in req.agents if d is not None]
-            if not descriptors:
-                raise RuntimeError(
-                    f'Deep agent sub-agent {node_id} failed to load: {failure or "it returned no description"}'
-                )
-
+        for node_id, descriptors in described:
             for d in descriptors:
                 try:
                     sub_host = AgentHostServices(d.invoke)
@@ -547,6 +525,63 @@ class DeepAgentDriver(AgentBase):
                     ) from e
 
         return subagents
+
+    def answer_tools(self, context: AgentContext) -> Iterator[Any]:
+        """The orchestrator's own tools, then each sub-agent's: a file a sub-agent's tool made is the run's.
+
+        Every sub-agent's context shares the run's files (``context.media``), so
+        with a media tool on a sub-agent alone the orchestrator's answer is still
+        the list of items, its files kept. The sub-agents are described only when
+        the orchestrator's own tools have no media tool.
+        """
+        from ai.common.agent._internal.host import AgentHostServices
+
+        yield from super().answer_tools(context)
+        for _node_id, descriptors in self._describe_subagents(context):
+            for d in descriptors:
+                yield AgentHostServices.Tools(d.invoke)
+
+    def _describe_subagents(self, context: AgentContext) -> List[Tuple[str, List[Any]]]:
+        """Fan out ``describe`` to every node on the ``deepagent`` channel, one node at a time.
+
+        Args:
+            context: The orchestrator's ``AgentContext``.
+
+        Returns:
+            Each sub-agent node's id with the descriptors it answered, in channel
+            order; empty when the channel reaches no node.
+
+        Raises:
+            RuntimeError: A sub-agent wired to the channel did not describe itself.
+                The message names its node id.
+        """
+        from rocketlib.types import IInvokeDeepagent
+
+        pSelf = context.invoker
+        try:
+            deepagent_node_ids = pSelf.instance.getControllerNodeIds('deepagent')
+        except Exception:
+            return []
+
+        described: List[Tuple[str, List[Any]]] = []
+        for node_id in deepagent_node_ids or []:
+            # Ask this one sub-agent to describe itself; a raise is kept to explain a missing description
+            req = IInvokeDeepagent.Describe()
+            failure = ''
+            try:
+                pSelf.instance.invoke(req, component_id=node_id)
+            except Exception as e:
+                failure = f'{type(e).__name__}: {safe_str(e)}'
+
+            # A sub-agent wired to this agent that gave no description fails the run: an orchestrator
+            # without it would answer as though it had every delegate it was given
+            descriptors = [d for d in req.agents if d is not None]
+            if not descriptors:
+                raise RuntimeError(
+                    f'Deep agent sub-agent {node_id} failed to load: {failure or "it returned no description"}'
+                )
+            described.append((node_id, descriptors))
+        return described
 
 
 # ────────────────────────────────────────────────────────────────────────────────

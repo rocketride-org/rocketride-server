@@ -230,6 +230,106 @@ class Invoker:
         self.files = TmpFiles()
 
 
+class NoTools:
+    """A host tools channel with no tool: the run's own channel has nothing to list."""
+
+    def __init__(self) -> None:
+        self.list: List[Dict[str, Any]] = []
+
+
+class ToolNodeLane(Lane):
+    """
+    A delegate's ``iInstance.instance``: one tool node, ``images_1``, answering the host's query and invoke.
+
+    It answers as a media node does: the query with its one tool, named without the node's prefix (the host
+    namespaces it), and an invoke with the fake image generator's answer.
+    """
+
+    def __init__(self, tools: MediaTools) -> None:
+        super().__init__()
+        self.tools = tools
+
+    def getControllerNodeIds(self, channel: str) -> List[str]:
+        """The image node on the ``tool`` channel; nothing on any other."""
+        return ['images_1'] if channel == 'tool' else []
+
+    def invoke(self, param: Any, component_id: str) -> None:
+        """Answer the host's tool query or tool call."""
+        from rocketlib.types import IInvokeTool
+
+        if isinstance(param, IInvokeTool.Query):
+            param.tools.append({**MEDIA_DESCRIPTOR, 'name': MEDIA_TOOL.split('.', 1)[1]})
+        elif isinstance(param, IInvokeTool.Invoke):
+            param.output = self.tools.invoke(f'{component_id}.{param.tool_name}', param.input)
+
+
+class Delegate:
+    """A delegate's node instance (a CrewAI crew member, a Deep Agent sub-agent) whose one tool makes images."""
+
+    def __init__(self) -> None:
+        self.tools = MediaTools()
+        self.instance = ToolNodeLane(self.tools)
+        self.settings = Settings()
+
+
+class DelegatingLane(Lane):
+    """
+    The ``iInstance.instance`` of an agent with delegates on ``channel``: each answers the describe fan-out.
+
+    Args:
+        channel: The invoke channel the delegates are wired on (``crewai``, ``deepagent``).
+        delegates: Each delegate's node id and instance.
+        describe: The describe answer of one delegate, from its node id and instance.
+    """
+
+    def __init__(self, channel: str, delegates: Dict[str, Delegate], describe: Any) -> None:
+        super().__init__()
+        self.channel = channel
+        self.delegates = delegates
+        self.describe = describe
+        self.described: List[str] = []
+
+    def getControllerNodeIds(self, channel: str) -> List[str]:
+        """The delegates' node ids on their channel; nothing on any other."""
+        return list(self.delegates) if channel == self.channel else []
+
+    def invoke(self, param: Any, component_id: str) -> None:
+        """Answer the describe fan-out for one delegate, and record that it was described."""
+        self.described.append(component_id)
+        param.agents.append(self.describe(component_id, self.delegates[component_id]))
+
+
+def draw_on_delegate(driver: Any, context: Any, delegate: Any) -> None:
+    """
+    Call the media tool on a delegate, as the CrewAI manager's crew member or a Deep Agent's sub-agent does.
+
+    The delegate's context is built as those drivers build one: its own tools channel, the run's tally and
+    the run's files shared, so the file its tool makes is the run's.
+
+    Args:
+        driver: The agent driver running.
+        context: The run's context.
+        delegate: The delegate's node instance.
+    """
+    from ai.common.agent import AgentContext
+    from ai.common.agent._internal.host import AgentHostServices
+
+    sub_context = AgentContext(
+        invoker=delegate,
+        llm=None,
+        tools=AgentHostServices.Tools(delegate),
+        memory=None,
+        run_id=context.run_id,
+        pipe_id=context.pipe_id,
+        framework=context.framework,
+        started_at=context.started_at,
+        invoked_tools=context.invoked_tools,
+        media=context.media,
+        question_media=context.question_media,
+    )
+    driver.call_tool(sub_context, MEDIA_TOOL, {'prompt': 'a tiger'})
+
+
 class Run:
     """One finished agent run: what the caller got, what the model was sent, what the tool did."""
 

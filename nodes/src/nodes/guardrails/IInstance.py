@@ -24,24 +24,39 @@
 import re
 
 from rocketlib import IInstanceBase, Entry, warning
-from ai.common.schema import Question, Answer, is_json_item, is_text_item, is_tool_result_item
+from ai.common.schema import (
+    Question,
+    Answer,
+    is_json_item,
+    is_media_item,
+    is_reasoning_item,
+    is_text_item,
+    is_tool_call_item,
+    is_tool_result_item,
+)
 from ai.common.validation import sanitize_prompt
 from .guardrails_engine import GuardrailsEngine
 
 
 def _turn_input(question: Question) -> list:
-    """Return the text a turn-mode Question adds: its last user message's text and tool results.
+    """Return the text a turn-mode Question adds: the text and tool results of its user messages after the model's last.
 
-    The rest of `messages` is history, which the legacy path does not check either: the
-    input-length and topic rules would trip on a long conversation, and each earlier user
-    message was the last one on the turn that sent it.
+    Usually that is one message; a turn that sends the results of the model's calls and
+    then more from the user sends two, and both are new. The rest of `messages` is
+    history, which the legacy path does not check either: the input-length and topic
+    rules would trip on a long conversation, and each earlier user message was new on
+    the turn that sent it.
     """
-    if not question.messages:
-        return []
-    content = question.messages[-1].content
-    if isinstance(content, str):
-        return [content]
-    return [block.text if block.type == 'text' else block.content for block in content]
+    parts = []
+    for message in reversed(question.messages or []):
+        if message.role == 'assistant':
+            break
+        content = message.content
+        if isinstance(content, str):
+            parts[:0] = [content]
+        else:
+            parts[:0] = [block.text if block.type == 'text' else block.content for block in content]
+    return parts
 
 
 # A JSON escape for a character that is not text: a control character (the named ones
@@ -87,20 +102,41 @@ def _item_input(items: list) -> list:
     return parts
 
 
-def _history_input(question: Question) -> list:
-    """Return the text of the history's last entry when it is the user's, as the model reads it.
+def _is_sent(entry) -> bool:
+    """Say whether the structured conversation sends something of a history entry.
 
-    The structured conversation puts the question into that same user message
-    (``conversation`` in ``ai.common.llm_tools``): a history that ends with the results
-    of the model's last calls is part of what this request asks, not an earlier turn.
-    Every role but ``assistant`` is the user's there. Earlier entries are history and
-    are not checked, as a turn's earlier messages are not.
+    The rule of ``history_message`` and ``_entry_blocks`` in ``ai.common.llm_tools``: text
+    and JSON are sent from either side, tool calls and reasoning only from the model's
+    entry, tool results and media only from the user's. An entry that gives nothing is
+    left out of the conversation.
     """
-    entries = [entry for entry in question.history or [] if entry.content]
-    if not entries or entries[-1].role == 'assistant':
-        return []
-    content = entries[-1].content
-    return [content] if isinstance(content, str) else _item_input(content)
+    if isinstance(entry.content, str):
+        return bool(entry.content)
+    own = (is_tool_call_item, is_reasoning_item) if entry.role == 'assistant' else (is_media_item, is_tool_result_item)
+    return any(
+        is_text_item(item) or is_json_item(item) or any(is_own(item) for is_own in own) for item in entry.content
+    )
+
+
+def _history_input(question: Question) -> list:
+    """Return the text of every user entry the history holds after the model's last entry, as the model reads it.
+
+    The structured conversation puts the question into the last user message
+    (``conversation`` in ``ai.common.llm_tools``): what the history holds after the
+    model's last entry (the results of its last calls, and anything the user added) is
+    part of what this request asks, not an earlier turn. Every role but ``assistant`` is
+    the user's there. An entry the conversation does not send (``_is_sent``) is passed
+    over, so the model's last entry is the last one it is sent. What comes before that
+    entry is history and is not checked, as a turn's earlier messages are not.
+    """
+    parts = []
+    for entry in reversed(question.history or []):
+        if not _is_sent(entry):
+            continue
+        if entry.role == 'assistant':
+            break
+        parts[:0] = [entry.content] if isinstance(entry.content, str) else _item_input(entry.content)
+    return parts
 
 
 def _turn_output(answer: Answer) -> str:
