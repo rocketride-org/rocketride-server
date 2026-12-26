@@ -75,15 +75,15 @@ const settle = (): Promise<void> =>
  * @param page - The fake page.
  * @param createRoot - react-dom's createRoot.
  * @param view - The MediaView to draw.
- * @returns The box and an unmount.
+ * @returns The box, a redraw of the same root with another view, and an unmount.
  */
-async function mountView(page: FakePage, createRoot: CreateRoot, view: React.ReactElement): Promise<{ box: FakeElement; unmount: () => Promise<void> }> {
+async function mountView(page: FakePage, createRoot: CreateRoot, view: React.ReactElement): Promise<{ box: FakeElement; redraw: (next: React.ReactElement) => Promise<void>; unmount: () => Promise<void> }> {
 	const box = page.document.body.appendChild(page.document.createElement('div'));
 	// the test document's element is what react-dom renders into here: the one boundary where it stands for a DOM element
 	const root = createRoot(box as unknown as HTMLElement);
 	await React.act(async () => root.render(view));
 	await settle();
-	return { box, unmount: () => React.act(async () => root.unmount()) };
+	return { box, redraw: (next) => React.act(async () => root.render(next)), unmount: () => React.act(async () => root.unmount()) };
 }
 
 describe('MediaView links to stored files, per account', () => {
@@ -202,6 +202,29 @@ describe('MediaView falls back from a link that fails', () => {
 		assert.equal(image()?.getAttribute('src'), 'data:image/png;base64,iVBOR', 'the inline bytes are drawn');
 		await fail();
 		assert.equal(image(), undefined, 'nothing is left to draw');
+		await unmount();
+	});
+
+	it('gives each value it is handed its own tries: a link that failed earlier is tried again once another value was shown in between, and a redraw of the same value with a new object keeps its failure', async () => {
+		const view = (url: string) => <MediaView item={{ type: 'image', value: { mimeType: 'image/png', url } }} />;
+		const { box, redraw, unmount } = await mountView(page, createRoot, view('https://s/a.png'));
+		const image = () => elementsUnder(box).find((el) => el.tagName === 'IMG');
+		const fail = async (): Promise<void> => {
+			const el = image();
+			assert.ok(el, 'an image is drawn');
+			await React.act(async () => void propsOf(el).onError?.());
+		};
+		// step: offline, A fails, then B (the slot reused for another tab's answer) fails too
+		await fail();
+		assert.equal(image(), undefined, "A's link failed");
+		await redraw(view('https://s/a.png'));
+		assert.equal(image(), undefined, 'the same value drawn again from a new object is still the failure: no retry on every redraw');
+		await redraw(view('https://s/b.png'));
+		assert.equal(image()?.getAttribute('src'), 'https://s/b.png', 'B gets its own try');
+		await fail();
+		// step: back online, back to A: it is tried again
+		await redraw(view('https://s/a.png'));
+		assert.equal(image()?.getAttribute('src'), 'https://s/a.png', 'A is tried again');
 		await unmount();
 	});
 });

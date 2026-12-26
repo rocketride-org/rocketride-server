@@ -569,6 +569,26 @@ test("a new ask of the same kind (the card's Choose a model pressed again) shows
 	});
 });
 
+test("a new ask that came while a key was being saved leaves a refused key's failure and the key in view, so the person can fix it", async () => {
+	const ask = { kind: 'audio' as const, question: 'Rocket needs an audio model to say this. Choose one, or leave Audio off.' };
+	let refuse: (err: unknown) => void = () => undefined;
+	saveAnswer = () => new Promise<void>((_resolve, reject) => (refuse = reject));
+	await withPanel({ ask }, async ({ root, draw }) => {
+		await choose(root, GEMINI_SPEECH.service);
+		await typeKey(root, 'speech-key-1');
+		await press(find(root, 'BUTTON', 'Connect'));
+		// step: the card's Choose a model pressed again while the save waits
+		await draw({ ask: { ...ask } });
+		await act(() => refuse(Object.assign(new Error('Refused'), { dapResult: {} })));
+		await act(() => new Promise((resolve) => setImmediate(resolve)));
+		assert.equal(statusLine(root).getAttribute('role'), 'alert', 'the failure is still said');
+		assert.equal(find(root, 'INPUT')?.value, 'speech-key-1', 'the key is still there to fix');
+		assert.equal(find(root, 'BUTTON', 'Audio')?.getAttribute('aria-pressed'), 'true');
+		await draw();
+		assert.equal(statusLine(root).getAttribute('role'), 'alert', 'the ask that waited is spent: a later redraw clears nothing');
+	});
+});
+
 test("a media model chosen in the menu is written as the person's setting and says so; a node that takes no connection says it needs none", () => {
 	const store = testMediaSettings();
 	return withPanel({ mediaStore: store }, async ({ root, picked }) => {

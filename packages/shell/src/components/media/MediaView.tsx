@@ -154,6 +154,18 @@ export function mediaSourceOf(value: MediaValue, now: number = Date.now(), faile
 	return inline ? { kind: 'failed' } : { kind: 'expired' };
 }
 
+/**
+ * Whether two media values draw from the same sources (link, bytes, stored file). Compared by content, not by
+ * object: a redraw may hand the same value as a new object (an answer read out again), which is not a new value.
+ *
+ * @param a - One value.
+ * @param b - The other.
+ * @returns True when every source is the same.
+ */
+function sameSources(a: MediaValue, b: MediaValue): boolean {
+	return a === b || (a.url === b.url && a.data === b.data && a.path === b.path && a.mimeType === b.mimeType);
+}
+
 // =============================================================================
 // LINK CACHE
 // =============================================================================
@@ -333,14 +345,17 @@ const StoredMedia: React.FC<{ type: MediaItem['type']; path: string; label: stri
 export function MediaView({ item, name, tile, resolveUrl }: IMediaViewProps): React.ReactElement {
 	const noun = NOUNS[item.type];
 	const label = name ?? `This ${noun}`;
-	// The sources that failed, not a flag: when this slot is reused for another item, its sources get their own try.
-	const [failed, setFailed] = useState<readonly string[]>([]);
+	const value = item.value;
+	// The sources that failed, kept for the value they failed for: when this slot is reused for another value, that
+	// value's sources get their own tries, and so does this one when it is handed back later.
+	const [failed, setFailed] = useState<{ of: MediaValue; srcs: readonly string[] }>({ of: value, srcs: [] });
+	const tried = sameSources(failed.of, value) ? failed.srcs : [];
 	// step: a source that no longer loads gives way to the next: the inline bytes, then the stored file behind it
-	const plan = mediaSourceOf(item.value, Date.now(), failed);
+	const plan = mediaSourceOf(value, Date.now(), tried);
 
 	if (plan.kind === 'resolve') return <StoredMedia type={item.type} path={plan.path} label={label} noun={noun} tile={tile} resolveUrl={resolveUrl} />;
 	if (plan.kind === 'expired') return <Placeholder tile={tile} text={`The link to ${name ?? `this ${noun}`} has expired.`} />;
 	if (plan.kind === 'failed') return <Placeholder tile={tile} text={`${label} could not be shown.`} />;
 	const { src } = plan;
-	return <MediaElement type={item.type} src={src} label={label} tile={tile} onError={() => setFailed((was) => [...was, src])} />;
+	return <MediaElement type={item.type} src={src} label={label} tile={tile} onError={() => setFailed((was) => ({ of: value, srcs: [...(sameSources(was.of, value) ? was.srcs : []), src] }))} />;
 }

@@ -56,7 +56,8 @@ export type PreviewCover = 'held' | 'building' | 'failed';
  * so the builder says what the build is doing instead. Once a build is shown, later builds and their
  * failures are told by the bar and the console, over the app that runs. A preview given no session
  * (`signsIn`: Inherit Auth off and no sign-in of its own) shows its own sign-in before it can load any
- * build, so nothing but the held panel covers it, and a failed build is told in the bar.
+ * build, so nothing but the held panel covers it, and a failed build is told in the bar (in Coder, which has
+ * no bar, in a banner above the preview: failureShownBy).
  */
 export function previewCover(o: { signsIn: boolean; awaitingApproval: boolean; showsBuild: boolean; watch: WatchStatus['state'] }): PreviewCover | null {
 	if (o.awaitingApproval) return 'held';
@@ -68,11 +69,15 @@ export function previewCover(o: { signsIn: boolean; awaitingApproval: boolean; s
  * Where Builder's stage tells a failed build, once: the preview's own cover when no build of the app is shown
  * there and the first-build cover is not over it (previewCover `failed`, the larger place, in context); the
  * bar's banner otherwise (a build that fails while the app runs, or under the first-build cover, whose
- * failed view gives no reason). Null when nothing failed.
+ * failed view gives no reason). Coder draws no bar (`bar` false): there a failed first build under the preview's
+ * own sign-in, which no cover hides, is told in a banner above the preview (`banner`), and a failure under the
+ * running app or the held panel is left to Coder's own toolbar and the console (null). Null when nothing failed.
  */
-export function failureShownBy(o: { signsIn: boolean; awaitingApproval: boolean; showsBuild: boolean; watch: WatchStatus['state']; firstBuildCover: boolean }): 'preview' | 'bar' | null {
+export function failureShownBy(o: { signsIn: boolean; awaitingApproval: boolean; showsBuild: boolean; watch: WatchStatus['state']; firstBuildCover: boolean; bar: boolean }): 'preview' | 'bar' | 'banner' | null {
 	if (o.watch !== 'error') return null;
-	return !o.firstBuildCover && previewCover(o) === 'failed' ? 'preview' : 'bar';
+	if (!o.firstBuildCover && previewCover(o) === 'failed') return 'preview';
+	if (o.bar) return 'bar';
+	return o.signsIn && !o.showsBuild && !o.awaitingApproval ? 'banner' : null;
 }
 
 export interface BuildStep {

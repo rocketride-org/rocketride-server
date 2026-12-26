@@ -463,6 +463,9 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 	const [busy, setBusy] = useState(false);
 	const root = useRef<HTMLDivElement>(null);
 	const [askShown, setAskShown] = useState(ask);
+	// The ask drawn last, read when a key save ends: the ask that waited on a refused save is spent then (connect)
+	const askNow = useRef(ask);
+	askNow.current = ask;
 
 	const providerList = typeof providers === 'string' ? null : providers;
 	const mediaList = typeof media === 'string' ? null : media;
@@ -484,7 +487,8 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 		setError(null);
 	};
 	// step: a new ask (the card's Choose a model pressed again, of the same kind too) shows its kind's pill; the same ask
-	// drawn again keeps the pill the person chose, and a key being saved keeps its pill until the save ends
+	// drawn again keeps the pill the person chose, and a key being saved keeps its pill until the save ends (a refused
+	// save spends the ask that waited, connect)
 	if (ask !== askShown && !busy) {
 		setAskShown(ask);
 		if (ask) {
@@ -554,6 +558,9 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 		setBusy(false);
 		if (failed !== null) {
 			setError({ slot: at, text: failed });
+			// step: an ask that came meanwhile is spent without moving the pill or clearing the field: the failure and the
+			// key stay in view, to fix the key and press Connect again
+			setAskShown(askNow.current);
 			// step: the focus moves only if it is nowhere or still in the panel, never from where the person went
 			// meanwhile: back to the key field to fix it (pressing Enter there kept it: the field is read-only
 			// while busy, not disabled)

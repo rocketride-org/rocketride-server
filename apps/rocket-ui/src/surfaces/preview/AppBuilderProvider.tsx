@@ -50,7 +50,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { appSlugOf, devContainerNameOf, registryIdOf } from 'rocketride';
 import type { CSSProperties } from 'react';
 import { keepKeyboard, type KeyboardKeeper } from './releaseFocus';
-import { useShellConnection, ConnectionManager, scopedPrefs, Button, EmptyState } from 'shell';
+import { useShellConnection, ConnectionManager, scopedPrefs, Banner, Button, EmptyState } from 'shell';
 import { AppBuilderScreen } from 'shared/tools/appdev/views';
 import type { AppSummary, WatchStatus } from 'shared/tools/appdev';
 import { pickStoredApp, readAppPackage, scanApps } from './session/appStore';
@@ -128,6 +128,8 @@ const styles: Record<string, CSSProperties> = {
 		padding: 16,
 		background: 'var(--rr-bg-default)',
 	},
+	// Above the preview, never over it: a failed build told beside the preview's own sign-in (failureShownBy `banner`).
+	failure: { flexShrink: 0, maxHeight: 120, overflowY: 'auto', padding: 8, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
 };
 
 // =============================================================================
@@ -148,6 +150,8 @@ const styles: Record<string, CSSProperties> = {
  * @param props.waiting - What the build is doing while no build of the app is in the preview (previewCover:
  *   building, or failed with its reason), shown over the preview shell, which has nothing of the app to show
  *   until one is; null otherwise.
+ * @param props.failure - Why the build failed, told in a banner above the preview while nothing covers it and no bar
+ *   tells it (Coder, under the preview's own sign-in: failureShownBy `banner`); null otherwise.
  * @param props.keepsKeyboard - Builder's stage, where a chat is beside the app: the app has the keyboard only while the person is in it.
  */
 const PreviewSurface: React.FC<{
@@ -156,8 +160,9 @@ const PreviewSurface: React.FC<{
 	onIframe: (el: HTMLIFrameElement | null) => void;
 	held: { onReload: () => void; byChat: boolean } | null;
 	waiting: { title: string; description?: string } | null;
+	failure: { reason?: string } | null;
 	keepsKeyboard: boolean;
-}> = ({ liveUrl, reloadSeq, onIframe, held, waiting, keepsKeyboard }) => {
+}> = ({ liveUrl, reloadSeq, onIframe, held, waiting, failure, keepsKeyboard }) => {
 	const [loaded, setLoaded] = useState(false);
 	// step: a reload starts hidden again
 	useEffect(() => {
@@ -179,6 +184,11 @@ const PreviewSurface: React.FC<{
 	}, [keepsKeyboard]);
 	return (
 		<div ref={rootRef} style={styles.previewRoot}>
+			{failure && (
+				<div style={styles.failure}>
+					<Banner variant="error">{BUILD_FAILED} {failure.reason}</Banner>
+				</div>
+			)}
 			<div style={styles.iframeWrap}>
 				<iframe
 					key={reloadSeq}
@@ -239,12 +249,17 @@ const AppBuilderProvider: React.FC<{
 
 	// ── Resolve the working copy ─────────────────────────────────────────
 	const [stored, setStored] = useState<StoredApp | null | undefined>(undefined);
+	// Completed scans, counted: a scan that finds no copy again (null twice) changes nothing in `stored`, and the
+	// removal check below must still run after it
+	const [scans, setScans] = useState(0);
 	useEffect(() => {
 		if (!client || !isConnected) return;
 		let cancelled = false;
 		void scanApps().then((apps) => {
+			if (cancelled) return;
 			// step: an open by folder shows that folder only, and only while its manifest still has the id
-			if (!cancelled) setStored(pickStoredApp(apps, appId, folder));
+			setStored(pickStoredApp(apps, appId, folder));
+			setScans((n) => n + 1);
 		});
 		return () => {
 			cancelled = true;
@@ -298,7 +313,9 @@ const AppBuilderProvider: React.FC<{
 	// ── A document whose folder is gone keeps no approval ────────────────
 	// The document names its folder; once no working copy answers to it (the folder renamed or removed, or its
 	// manifest id changed), the approval kept with it is dropped, so it can never cover another folder's files. A scan
-	// also leaves out a folder it could not read, so the drop waits for the folder itself to confirm it (workingCopyGone).
+	// also leaves out a folder it could not read, so the drop waits for the folder itself to confirm it (workingCopyGone),
+	// asked again after every completed scan that finds no copy (`scans`), so a check that could not tell once (the store
+	// unreachable) is repeated once a reconnect's scan can ask.
 	useEffect(() => {
 		const docs = getDocs();
 		if (stored !== null || folder === undefined || !docs) return undefined;
@@ -309,7 +326,7 @@ const AppBuilderProvider: React.FC<{
 		return () => {
 			cancelled = true;
 		};
-	}, [stored, appId, folder]);
+	}, [stored, scans, appId, folder]);
 
 	// ── Preview state ────────────────────────────────────────────────────
 	const [reloadSeq, setReloadSeq] = useState(0);
@@ -560,6 +577,8 @@ const AppBuilderProvider: React.FC<{
 	// a preview given no session (previewSessionToken: no sign-in of its own, Inherit Auth off) shows its own sign-in
 	const signsIn = !previewToken && !inheritAuth;
 	const cover = previewCover({ signsIn, awaitingApproval, showsBuild, watch: watch.state });
+	// a failed build is told in one place: the cover, the stage's bar, or (Coder, under the preview's own sign-in) a banner
+	const failureAt = failureShownBy({ signsIn, awaitingApproval, showsBuild, watch: watch.state, firstBuildCover: firstBuild.view !== null, bar: stageOn });
 
 	return (
 		<div style={styles.root}>
@@ -570,7 +589,7 @@ const AppBuilderProvider: React.FC<{
 					frame={frame}
 					firstBuild={firstBuild.view !== null}
 					unbuilt={unbuilt}
-					tellsFailure={failureShownBy({ signsIn, awaitingApproval, showsBuild, watch: watch.state, firstBuildCover: firstBuild.view !== null }) === 'bar'}
+					tellsFailure={failureAt === 'bar'}
 					onFrame={setFrame}
 					publishing={publishing}
 					onPublishing={setPublishing}
@@ -601,6 +620,7 @@ const AppBuilderProvider: React.FC<{
 								}}
 								held={cover === 'held' ? { onReload: reloadPreview, byChat: session?.agentOpened === true } : null}
 								waiting={cover === 'building' ? { title: buildingTitle(app.name) } : cover === 'failed' ? { title: BUILD_FAILED, description: watch.reason } : null}
+								failure={failureAt === 'banner' ? { reason: watch.reason } : null}
 							/>
 						}
 					/>
