@@ -80,11 +80,18 @@ def test_the_chat_takes_a_connections_aws_key_holding_dollar_brace_as_written(mo
 
 @pytest.mark.parametrize('token', ['session-example', None, ''])
 def test_both_clients_sign_with_the_connections_session_token_and_nothing_else(monkeypatch, _stub_sdks, token):
-    """Temporary credentials (AWS STS) carry a session token; a long-term key has none, and then none is sent."""
+    """Temporary credentials (AWS STS) carry a session token; a long-term key has none, and then none is sent.
+
+    ``_create_client`` builds its own boto3 session directly, not through langchain-aws's
+    ``create_aws_client`` (it takes no ``verify``, the only way to give a boto3 client the
+    operator's CA - ``botocore_kwargs``), so what each real client signed with is read off
+    the built client itself, not off a call to that helper.
+    """
     module = _load('_llm_bedrock_session_token_chat', 'bedrock.py')
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
+    chat = None
     with contextlib.suppress(TypeError):
-        module.Chat(_LOGICAL_TYPE, _view(), {}, 'AKIDEXAMPLE', 'secret-example', token, region='us-east-1')
-    sent = [call.kwargs.get('aws_session_token') for call in _stub_sdks.utils.create_aws_client.call_args_list]
-    shown = [value.get_secret_value() if value is not None else None for value in sent]
-    assert shown == [token or None] * 2
+        chat = module.Chat(_LOGICAL_TYPE, _view(), {}, 'AKIDEXAMPLE', 'secret-example', token, region='us-east-1')
+    clients = [chat._client, chat._bedrock_client] if chat is not None else []
+    sent = [client._request_signer._credentials.token for client in clients]
+    assert sent == [token or None] * 2

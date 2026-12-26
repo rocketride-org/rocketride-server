@@ -37,6 +37,7 @@ from ai.common.utils.outbound import (
     PROXY_CERTIFICATE_UNTRUSTED,
     aiohttp_kwargs,
     OutboundSettingError,
+    botocore_kwargs,
     ca_problem,
     chain_untrusted,
     pinned_refusal,
@@ -46,6 +47,7 @@ from ai.common.utils.outbound import (
     connection_roots_pem,
     httpx_kwargs,
     outbound_session,
+    pinecone_kwargs,
     read_settings,
     requests_kwargs,
     roots_pem,
@@ -193,6 +195,57 @@ def test_set_the_proxy_and_roots_ride_every_client(ca):
         'http': 'http://ops:pw@proxy.corp.example:3128',
     }
     assert pem.strip() in Path(session['verify']).read_text(encoding='ascii')
+
+
+def test_botocore_kwargs_is_unchanged_when_unset():
+    assert botocore_kwargs() == {}
+
+
+def test_botocore_kwargs_carries_the_proxy_on_a_config_and_nothing_for_verify_when_no_ca_is_set():
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw'))
+    kwargs = botocore_kwargs()
+    assert kwargs['config'].proxies == {
+        'http': 'http://ops:pw@proxy.corp.example:3128',
+        'https': 'http://ops:pw@proxy.corp.example:3128',
+    }
+    # No https proxy and no operator CA: botocore's own default roots apply, nothing to check in
+    assert kwargs['config'].proxies_config is None
+    assert 'verify' not in kwargs
+
+
+def test_botocore_kwargs_an_https_proxy_with_the_operators_ca_gets_a_proxy_ca_bundle_and_verify(ca):
+    _cert, _key, pem = ca
+    set_current(Outbound(proxy='https://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
+    kwargs = botocore_kwargs()
+    assert kwargs['config'].proxies == {
+        'http': 'https://ops:pw@proxy.corp.example:3128',
+        'https': 'https://ops:pw@proxy.corp.example:3128',
+    }
+    assert pem.strip() in Path(kwargs['config'].proxies_config['proxy_ca_bundle']).read_text(encoding='ascii')
+    # The server's own roots: a bundle path, the same shape requests_kwargs gives requests
+    assert pem.strip() in Path(kwargs['verify']).read_text(encoding='ascii')
+
+
+def test_botocore_kwargs_an_http_proxy_gets_no_proxy_ca_bundle_even_with_the_operators_ca(ca):
+    # proxies_config's proxy_ca_bundle checks the PROXY's own certificate, which only applies to an
+    # https proxy; an http proxy has none to check, so it is left out even when the operator names a CA
+    _cert, _key, pem = ca
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', ca_pem=pem))
+    kwargs = botocore_kwargs()
+    assert kwargs['config'].proxies_config is None
+    assert pem.strip() in Path(kwargs['verify']).read_text(encoding='ascii')
+
+
+def test_pinecone_kwargs_is_unchanged_when_unset():
+    assert pinecone_kwargs() == {}
+
+
+def test_pinecone_kwargs_takes_the_proxy_as_one_url_and_the_roots_as_a_bundle_path(ca):
+    _cert, _key, pem = ca
+    set_current(Outbound(proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw', ca_pem=pem))
+    kwargs = pinecone_kwargs()
+    assert kwargs['proxy_url'] == 'http://ops:pw@proxy.corp.example:3128'
+    assert pem.strip() in Path(kwargs['ssl_ca_certs']).read_text(encoding='ascii')
 
 
 def test_a_session_another_library_built_reads_no_environment_and_is_left_as_it_was_when_unset():

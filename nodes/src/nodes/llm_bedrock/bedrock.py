@@ -29,9 +29,9 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Dict, Optional
 from ai.common.chat import ChatBase
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, apply_prompt_cache_breakpoint
+from ai.common.utils.outbound import botocore_kwargs
 from botocore.config import Config
 from langchain_aws import ChatBedrock, ChatBedrockConverse
-from langchain_aws.utils import create_aws_client
 from packaging.version import InvalidVersion, Version
 from pydantic import SecretStr
 
@@ -76,6 +76,13 @@ _INVOKE_MODEL_PROVIDER = 'anthropic'
 #: the environment over them, and the endpoint is AWS's own for the region, never one
 #: an AWS_ENDPOINT_URL* variable or the shared config file names.
 _CLIENT_CONFIG = Config(auth_scheme_preference='sigv4', ignore_configured_endpoint_urls=True)
+
+
+def _client_config() -> Config:
+    """``_CLIENT_CONFIG``, with the operator's proxy merged in when one is set (``botocore_kwargs``)."""
+    proxy_config = botocore_kwargs().get('config')
+    return _CLIENT_CONFIG.merge(proxy_config) if proxy_config is not None else _CLIENT_CONFIG
+
 
 #: The Bedrock runtime endpoint the model objects call: None, AWS's own for the region, everywhere but
 #: in this node's tests, which set it on the module they load to reach a local stand-in for Bedrock. Nothing
@@ -575,7 +582,7 @@ class Chat(ChatBase):
             'aws_access_key_id': self._access_key,
             'aws_secret_access_key': self._secret_key,
             'aws_session_token': self._session_token,
-            'config': _CLIENT_CONFIG,
+            'config': _client_config(),
             **(temperature or {}),
             'max_tokens': output_tokens,
             'custom_get_token_ids': self._estimate_token_ids,
@@ -632,19 +639,28 @@ class Chat(ChatBase):
     def _create_client(self, service: str) -> Any:
         """Return one boto3 client of the connection's keys and Region for ``service``.
 
-        Built as langchain-aws builds its own (``create_aws_client``), with the connection's keys and its session
-        token (none for a long-term key), no API key (so no bearer token), the node's client settings (SigV4, no
-        configured endpoint) and the node's endpoint (AWS's own for the region).
+        A plain boto3 session client, not langchain-aws's ``create_aws_client``: this call always has a
+        long-term key or a session token and no Bedrock API key, the one path where that helper would just
+        build ``boto3.Session(...).client(...)`` itself, and it takes no ``verify``, the only way a boto3
+        client is told to trust the operator's certificates (``botocore_kwargs``). Everything else matches:
+        the connection's keys and its session token (none for a long-term key), the node's client settings
+        (SigV4, no configured endpoint, the operator's proxy) and its endpoint (AWS's own for the region).
         """
-        return create_aws_client(
+        import boto3
+
+        session_kwargs: Dict[str, Any] = {
+            'aws_access_key_id': self._access_key,
+            'aws_secret_access_key': self._secret_key,
+        }
+        if self._session_token:
+            session_kwargs['aws_session_token'] = self._session_token
+        session = boto3.Session(**session_kwargs)
+        return session.client(
             service,
             region_name=self.region,
-            aws_access_key_id=SecretStr(self._access_key),
-            aws_secret_access_key=SecretStr(self._secret_key),
-            aws_session_token=SecretStr(self._session_token) if self._session_token else None,
             endpoint_url=_ENDPOINT_URL,
-            config=_CLIENT_CONFIG,
-            api_key=None,
+            config=_client_config(),
+            **{k: v for k, v in botocore_kwargs().items() if k == 'verify'},
         )
 
     def close(self) -> None:
