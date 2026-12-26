@@ -27,7 +27,7 @@ import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from './model';
 import type { AgentInfo, AgentSource, AnswerBodyData, AnswerFile, RefusalBodyData, ResultBody, UploadBodyData, UploadFile } from './model';
 import { consentActionOf, resendAfterConsent, resendAfterPaneSave } from './refusal';
 import type { ConsentResend } from './refusal';
-import { plainTextOf } from './results';
+import { plainTextOf, storedRows } from './results';
 import { FILE_CONCURRENCY, failureOf, runLimited, sendFile, sendTyped } from './send';
 import type { HistoryTurn } from './send';
 import { mediaNoun, mediaWords, takesFile } from './sources';
@@ -268,7 +268,8 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 		if (!session) return;
 		if (session.title === UNTITLED || !session.title) session.title = firstTitle;
 		try {
-			await session.save(rowsRef.current, { catalog: false });
+			// step: the saved copy keeps media by its path or link, never its inline bytes
+			await session.save(storedRows(rowsRef.current), { catalog: false });
 			setSavedId(session.sessionId);
 			latest.current.onSaved(session.meta(), alive.current);
 		} catch (err) {

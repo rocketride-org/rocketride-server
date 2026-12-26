@@ -13,10 +13,11 @@ interface AnswerData {
 	answers: AnswerFields;
 }
 
+/** True for `{answers: <an answer in any form the SDK reader reads>}`: an Answer's dump, a string, a JSON value. */
 export function isAnswer(data: unknown): data is AnswerData {
 	if (!data || typeof data !== 'object') return false;
 	const d = data as Record<string, unknown>;
-	if (!d.answers || typeof d.answers !== 'object') return false;
+	if (d.answers === undefined || d.answers === null) return false;
 	return true;
 }
 

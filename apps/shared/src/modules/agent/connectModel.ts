@@ -4,18 +4,20 @@
 // =============================================================================
 
 // =============================================================================
-// CONNECT A MODEL — the providers in a start screen's order, and what a failed key says
+// CONNECT A MODEL — the providers in a start screen's order, what a key alone connects, and what a failed key says
 // =============================================================================
 
 /**
- * What a start screen needs to connect a model provider without a trip to Settings, beside the shell's
- * keyFieldOf and addKeyConnection: the providers in the order it offers them, and what the person reads
- * when a key could not be saved. A provider's pipeline names its connection by the type's standard name
+ * What the model panel needs to connect a model provider or a media node without a trip to Settings, beside
+ * the shell's keyFieldOf and addKeyConnection: the providers in the order it offers them, which ones a key
+ * alone connects, and what the person reads when a key could not be saved. A provider's pipeline names its connection by the type's standard name
  * (with the title of the one credential mode its node takes, for a type with modes: `Google API key`),
  * so a key saved as the person's own connection under that name is all a provider needs.
  */
 
-import type { Provider, ProviderId } from './model';
+import { keyFieldOf } from 'shell';
+import type { IConnectionType } from 'shell';
+import type { MediaNode, Provider, ProviderId } from './model';
 import { messageOf } from './toolkits/common';
 
 // =============================================================================
@@ -33,6 +35,26 @@ export function providerMenu<P extends Provider>(providers: readonly P[]): { fea
 	const featured = FEATURED_PROVIDERS.flatMap((id) => providers.filter((provider) => provider.id === id));
 	const more = providers.filter((provider) => !FEATURED_PROVIDERS.includes(provider.id)).sort((a, b) => Number(a.models.kind === 'typed') - Number(b.models.kind === 'typed') || a.title.localeCompare(b.title));
 	return { featured, more };
+}
+
+// =============================================================================
+// WHAT A KEY ALONE CONNECTS
+// =============================================================================
+
+/**
+ * The connection type a key alone connects a provider or a media node with: the node lists its models (so a
+ * default model is there to start on) and its type takes only a key (the shell's keyFieldOf, which also needs
+ * the type's standard name, the name the node's pipeline gives its connection), in the one credential mode
+ * its node takes for a type with modes.
+ *
+ * @param node - The chat provider or media node.
+ * @param types - The connection types, as `useConnections()` gives them.
+ * @returns The type; undefined when the node takes no connection, or its connection needs more than a key.
+ */
+export function keyTypeOf(node: Pick<MediaNode, 'credentialType' | 'credentialModes' | 'models'>, types: readonly IConnectionType[]): IConnectionType | undefined {
+	if (node.models.kind !== 'listed' || node.credentialType === undefined) return undefined;
+	const type = types.find((candidate) => candidate.type === node.credentialType);
+	return type && keyFieldOf(type, node.credentialModes) !== null ? type : undefined;
 }
 
 // =============================================================================

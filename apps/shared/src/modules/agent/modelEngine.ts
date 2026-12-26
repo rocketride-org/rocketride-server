@@ -21,7 +21,7 @@
 // SOFTWARE.
 
 // =============================================================================
-// MODEL ENGINE — a model call on the provider's published pipeline, one submit() per send
+// MODEL ENGINE — a model call on the provider's published pipeline, one chat() per send
 // =============================================================================
 
 /**
@@ -32,16 +32,18 @@
  * the node holds none. Its config names its connection by the type's standard name (`"connection":
  * "Anthropic"`; for a node that takes one credential mode of a type with modes, the standard name with that
  * mode's title, `"Google API key"`, the shell's `connectionNameFor`), and the server finds that name as the
- * caller's own connection, else their home team's, else their organization's.
+ * caller's own connection, else their home team's, else their organization's. The media nodes are read the
+ * same way, by the same read, and each has a pipeline of the same shape (`rocketride.rocket-agent-<node>`),
+ * which the generate tools call (THE MEDIA).
  */
 
 import { Answer, Question } from 'rocketride';
-import type { AnswerError, CredentialRecord, CredentialTypeInfo, MissingCredential, PIPELINE_RESULT, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
+import type { AnswerError, ChatOptions, CredentialRecord, CredentialTypeInfo, MissingCredential, PIPELINE_RESULT, RocketRideClient, ServiceDefinition, ServiceProperty, ServiceSummary, SUBMIT_RESULT } from 'rocketride';
 import { connectionNameFor } from 'shell';
 
 import { isAuthRequiredRefusal, isConsentReason, missingNodesOf, refusalDialogOf } from '../../tools/pipelines/authRequired';
 import { usedConnection, whoseOf } from './connections';
-import { listsModel, ModelFailure, modelAmong, modelSetting, type ChatModel, type KeyTrouble, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type OfferConnection, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
+import { listsModel, MEDIA_KINDS, MEDIA_NOUNS, mediaAmong, mediaReady, ModelFailure, modelAmong, modelSetting, offersModel, type ChatModel, type KeyTrouble, type MediaChoice, type MediaKind, type MediaNode, type MediaOffer, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type OfferConnection, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
 import { messageOf, NOT_CONNECTED_MESSAGE, type ClientGetter } from './toolkits/common';
 import { readTokens, type Tokens } from './usage';
 
@@ -65,9 +67,25 @@ function providerCredentialOf(name: string, summary: ServiceSummary): string | u
 	return chats && typeof credentialType === 'string' && credentialType !== '' ? credentialType : undefined;
 }
 
-/** The names of the providers' nodes among the engine's service summaries: the nodes whose full definitions are read. */
-function providerNodesOf(services: Readonly<Record<string, ServiceSummary>>): string[] {
-	return Object.entries(services).flatMap(([name, summary]) => (providerCredentialOf(name, summary) ? [name] : []));
+/** The names of RocketRide's own nodes start so: it publishes a pipeline for those only. */
+const OWN_PREFIX = 'rocketride.';
+
+/**
+ * The kind a media node generates, read from its summary in the services list: one of RocketRide's own
+ * nodes whose questions lane gives answers and the lane of a media kind it is classed for (the media
+ * nodes' base, `MEDIA_KIND`). A vision node takes an image in and gives text, so it is none; nor is a chat node.
+ *
+ * @returns The kind, or undefined when the node is no media node.
+ */
+function mediaKindOf(name: string, summary: ServiceSummary): MediaKind | undefined {
+	const out = summary.lanes?.questions ?? [];
+	if (!name.startsWith(OWN_PREFIX) || !out.includes('answers')) return undefined;
+	return MEDIA_KINDS.find((kind) => out.includes(kind) && summary.classType?.includes(kind));
+}
+
+/** The names of the nodes among the engine's service summaries whose full definitions are read: the providers' and the media nodes'. */
+function definedNodesOf(services: Readonly<Record<string, ServiceSummary>>): string[] {
+	return Object.entries(services).flatMap(([name, summary]) => (providerCredentialOf(name, summary) || mediaKindOf(name, summary) ? [name] : []));
 }
 
 /**
@@ -94,11 +112,47 @@ function providerOf(name: string, summary: ServiceSummary, definition: ServiceDe
 	const credentialType = providerCredentialOf(name, summary);
 	if (!credentialType) return undefined;
 	const id = name.slice(SERVICE_PREFIX.length);
-	const field = definition.properties?.find((property) => property.name === 'model');
-	const models = modelsOf(field);
-	// The modes its node takes, as its definition (else its summary) carries them
+	const models = modelsOf(modelField(definition));
+	const modes = credentialModesOf(summary, definition);
+	return models && { id, service: name, title: summary.title || name, credentialType, ...(modes ? { credentialModes: modes } : {}), models };
+}
+
+/** A node's `model` field, in its full definition. */
+function modelField(definition: ServiceDefinition): ServiceProperty | undefined {
+	return definition.properties?.find((property) => property.name === 'model');
+}
+
+/**
+ * The credential modes a node takes (its credentials block's `credentialModes`), as its definition, else its
+ * summary, carries them; undefined when it lists none, so it takes every mode of its type.
+ */
+function credentialModesOf(summary: ServiceSummary, definition: ServiceDefinition): readonly string[] | undefined {
 	const modes = definition.credentials?.credentialModes ?? summary.credentials?.credentialModes;
-	return models && { id, service: name, title: summary.title || name, credentialType, ...(modes && modes.length > 0 ? { credentialModes: modes } : {}), models };
+	return modes && modes.length > 0 ? modes : undefined;
+}
+
+/**
+ * The media nodes, by title: each media node of the services list (`summaries`, mediaKindOf) whose full
+ * definition was read (`definitions`), with the models its `model` property offers, read as a provider's
+ * are (modelsOf). A node whose definition is missing, or whose field offers nothing, is left out. So a chat
+ * node's models never reach the media menu, nor a media node's the model menu: each list is its nodes' own.
+ *
+ * @param summaries - The services list, as `getServices()` serves it.
+ * @param definitions - The full definitions of the media nodes, by name, as `getService(name)` serves each.
+ */
+export function mediaNodesOf(summaries: Readonly<Record<string, ServiceSummary>>, definitions: Readonly<Record<string, ServiceDefinition>>): MediaNode[] {
+	return Object.entries(summaries)
+		.flatMap(([service, summary]): MediaNode[] => {
+			const kind = mediaKindOf(service, summary);
+			const definition = Object.hasOwn(definitions, service) ? definitions[service] : undefined;
+			if (!kind || !definition) return [];
+			const models = modelsOf(modelField(definition));
+			if (!models) return [];
+			const credentialType = summary.credentials?.type;
+			const modes = credentialModesOf(summary, definition);
+			return [{ service, kind, title: summary.title || service, models, ...(typeof credentialType === 'string' && credentialType !== '' ? { credentialType, ...(modes ? { credentialModes: modes } : {}) } : {}) }];
+		})
+		.sort((a, b) => a.title.localeCompare(b.title));
 }
 
 /** The model selector's branch for an id the node does not list (tools/sync_models patcher.py CUSTOM_BRANCH): no model of its own. */
@@ -137,12 +191,16 @@ function modelsOf(field: ServiceProperty | undefined): ProviderModels | undefine
 /** Each client's providers: read once, as the canvas reads its node list, since the engine's nodes do not change under a page. */
 const providerReads = new WeakMap<RocketRideClient, Promise<ProviderRead>>();
 
-/** One read of the engine's providers, the connection types, and the providers left out of it because their node could not be read. */
+/** One read of the engine's providers and media nodes, the connection types, and those left out of it because their node could not be read. */
 interface ProviderRead {
 	readonly providers: readonly Provider[];
 	readonly unread: readonly ProviderId[];
 	/** The connection types, as `credentials.types()` serves them: each with its label and standard name. */
 	readonly types: readonly CredentialTypeInfo[];
+	/** The media nodes, by title (mediaNodesOf). */
+	readonly media: readonly MediaNode[];
+	/** The media nodes `media` lacks because their node could not be read, by service: the engine has them. */
+	readonly mediaUnread: readonly string[];
 }
 
 /** The connection a provider's pipeline names: its type and name. */
@@ -162,22 +220,24 @@ async function readDefinition(c: RocketRideClient, name: string): Promise<[strin
 }
 
 /**
- * The engine's providers: one read of the services list, then each provider's node's full definition,
- * read singly and in parallel, beside the connection types. A node whose definition cannot be read is
- * left out, and its provider is named in `unread`.
+ * The engine's providers and media nodes: one read of the services list, then each such node's full
+ * definition, read singly and in parallel, beside the connection types. A node whose definition cannot
+ * be read is left out, and named in `unread` (a provider) or `mediaUnread` (a media node).
  */
 async function readProviderList(c: RocketRideClient): Promise<ProviderRead> {
 	const [{ services }, types] = await Promise.all([c.getServices(), c.credentials.types()]);
-	const names = providerNodesOf(services);
+	const names = definedNodesOf(services);
 	const read = await Promise.all(names.map((name) => readDefinition(c, name)));
-	const definitions = read.filter((entry): entry is [string, ServiceDefinition] => entry !== undefined);
-	const unread = names.filter((_, index) => read[index] === undefined).map((name) => name.slice(SERVICE_PREFIX.length));
-	return { providers: providersOf(services, Object.fromEntries(definitions)), unread, types };
+	const definitions = Object.fromEntries(read.filter((entry): entry is [string, ServiceDefinition] => entry !== undefined));
+	const missed = names.filter((_, index) => read[index] === undefined);
+	const unread = missed.filter((name) => providerCredentialOf(name, services[name])).map((name) => name.slice(SERVICE_PREFIX.length));
+	const mediaUnread = missed.filter((name) => mediaKindOf(name, services[name]));
+	return { providers: providersOf(services, definitions), unread, types, media: mediaNodesOf(services, definitions), mediaUnread };
 }
 
 /**
- * The engine's providers, read once per client. A failed read is tried again on the next call, and so
- * is a read that left a provider out because its node's definition could not be read.
+ * The engine's providers and media nodes, read once per client. A failed read is tried again on the next
+ * call, and so is a read that left a node out because its definition could not be read.
  */
 function readProviderRead(c: RocketRideClient): Promise<ProviderRead> {
 	let read = providerReads.get(c);
@@ -187,20 +247,20 @@ function readProviderRead(c: RocketRideClient): Promise<ProviderRead> {
 		const forget = () => providerReads.delete(c);
 		// A caller that fails before it awaits this read (its other reads throw first) must not
 		// leave the read's own failure unhandled; a caller that does await it still gets it
-		read.then(({ unread }) => unread.length === 0 || forget(), forget);
+		read.then(({ unread, mediaUnread }) => (unread.length === 0 && mediaUnread.length === 0) || forget(), forget);
 	}
 	return read;
 }
 
 
 /**
- * The name a provider's pipeline gives its connection, and the name a key added for it is given: its type's
- * standard name, with the title of the one credential mode its node takes for a type with modes (`Google API
- * key`), as the shell's `connectionNameFor` derives it for both; undefined when the type has none.
+ * The name a node's pipeline gives its connection of a type, and the name a key added for it is given: the
+ * type's standard name, with the title of the one credential mode the node takes for a type with modes
+ * (`Google API key`), as the shell's `connectionNameFor` derives it for both; undefined when the type has none.
  */
-function connectionNameOf(provider: Provider, types: readonly CredentialTypeInfo[]): string | undefined {
-	const type = types.find((candidate) => candidate.type === provider.credentialType);
-	return (type && connectionNameFor(type, provider.credentialModes)) ?? undefined;
+function connectionNameOf(credentialType: string, credentialModes: readonly string[] | undefined, types: readonly CredentialTypeInfo[]): string | undefined {
+	const type = types.find((candidate) => candidate.type === credentialType);
+	return (type && connectionNameFor(type, credentialModes)) ?? undefined;
 }
 
 /** The type's display name, or its id when the types do not list it. */
@@ -221,35 +281,71 @@ function notReadyText(row: CredentialRecord): string {
 	return row.problem ? ` (${row.problem})` : '';
 }
 
+/** The connection a node's pipeline names, as a menu shows it: the name, what it finds for the person, the menu's line, and the type's label. */
+interface NamedConnection {
+	readonly connectionName: string;
+	readonly connection: OfferConnection | null;
+	readonly connectionText: string;
+	readonly typeLabel: string;
+}
+
+/**
+ * The connection of a type that a node's pipeline names (connectionNameOf), and what that name finds for the
+ * person among the rows `credentials.list()` gave, in a credential mode the node takes. Undefined for a type
+ * with no standard name: the pipeline names none. The model menu and the media menu both match a connection
+ * to a node here.
+ */
+function namedConnectionOf(credentialType: string, credentialModes: readonly string[] | undefined, types: readonly CredentialTypeInfo[], rows: readonly CredentialRecord[]): NamedConnection | undefined {
+	const connectionName = connectionNameOf(credentialType, credentialModes, types);
+	if (!connectionName) return undefined;
+	// A connection of the name in a credential mode the node does not take is not its connection
+	const row = usedConnection(rows, credentialType, connectionName, credentialModes);
+	const typeLabel = labelOf(credentialType, types);
+	const connectionText = row ? `${row.name} · ${whoseOf(row.scope)}${notReadyText(row)}` : `No ${typeLabel} connection`;
+	return { connectionName, connection: offerConnectionOf(row), connectionText, typeLabel };
+}
+
 /**
  * A provider as the menu shows it: the connection its pipeline's name finds for the person, from the rows
  * `credentials.list()` gave. Undefined for a provider whose type has no standard name: its pipeline names none.
  */
 function offerOf(provider: Provider, types: readonly CredentialTypeInfo[], rows: readonly CredentialRecord[]): ProviderOffer | undefined {
-	const connectionName = connectionNameOf(provider, types);
-	if (!connectionName) return undefined;
-	// A connection of the name in a credential mode the provider's node does not take is not its connection
-	const row = usedConnection(rows, provider.credentialType, connectionName, provider.credentialModes);
-	const typeLabel = labelOf(provider.credentialType, types);
-	const connectionText = row ? `${row.name} · ${whoseOf(row.scope)}${notReadyText(row)}` : `No ${typeLabel} connection`;
-	return { ...provider, connectionName, connection: offerConnectionOf(row), connectionText, typeLabel };
+	const named = namedConnectionOf(provider.credentialType, provider.credentialModes, types, rows);
+	return named && { ...provider, ...named };
 }
 
-/** The providers as the menu shows them, and those a turn may ask: whose connection can serve it. */
+/** The media menu's line for a node that takes no connection. */
+const NO_CONNECTION_TEXT = 'No connection needed: the engine runs the model';
+
+/**
+ * A media node as the media menu shows it: as a provider is shown when it runs on a connection, else saying
+ * that it takes none. Undefined for a node whose type has no standard name: its pipeline names none.
+ */
+function mediaOfferOf(node: MediaNode, types: readonly CredentialTypeInfo[], rows: readonly CredentialRecord[]): MediaOffer | undefined {
+	if (node.credentialType === undefined) return { ...node, connection: null, connectionText: NO_CONNECTION_TEXT };
+	const named = namedConnectionOf(node.credentialType, node.credentialModes, types, rows);
+	return named && { ...node, connectionName: named.connectionName, connection: named.connection, connectionText: named.connectionText };
+}
+
+/** The providers as the menu shows them, and those a turn may ask: whose connection can serve it; and the media nodes as the media menu shows them. */
 interface Reach {
 	readonly all: readonly Provider[];
 	readonly offers: readonly ProviderOffer[];
 	readonly reachable: readonly ProviderOffer[];
 	/** The providers `all` lacks because their node could not be read: the engine has them. */
 	readonly unread: readonly ProviderId[];
+	/** Every media node, by title, with the connection its pipeline's name finds for the person. */
+	readonly media: readonly MediaOffer[];
+	/** The media nodes left out of `media` because their node could not be read, by service. */
+	readonly mediaUnread: readonly string[];
 }
 
-/** One read of the engine's providers and the person's connections, or null when either cannot be read. The connections are read fresh, so one added since counts. */
+/** One read of the engine's providers and media nodes and the person's connections, or null when either cannot be read. The connections are read fresh, so one added since counts. */
 async function readReach(c: RocketRideClient): Promise<Reach | null> {
 	try {
-		const [{ providers: all, unread, types }, rows] = await Promise.all([readProviderRead(c), c.credentials.list()]);
+		const [{ providers: all, unread, types, media, mediaUnread }, rows] = await Promise.all([readProviderRead(c), c.credentials.list()]);
 		const offers = all.flatMap((provider) => offerOf(provider, types, rows) ?? []);
-		return { all, offers, reachable: offers.filter((offer) => offer.connection?.ready), unread };
+		return { all, offers, reachable: offers.filter((offer) => offer.connection?.ready), unread, media: media.flatMap((node) => mediaOfferOf(node, types, rows) ?? []), mediaUnread };
 	} catch (err) {
 		console.log(`[agent] could not read the providers or connections: ${messageOf(err)}`);
 		return null;
@@ -306,9 +402,6 @@ function nodeIdOf(provider: ProviderId): string {
 	return `llm_${provider}_1`;
 }
 
-/** What chat() sends a Question as; the webhook routes it to the questions lane. */
-const QUESTION_MIMETYPE = 'application/rocketride-question';
-
 /** The control each provider's pipeline last answered from, by address, so a fresh send can end it first. Page lifetime. */
 const lastControl = new Map<string, string>();
 
@@ -323,13 +416,10 @@ const textOnly = new Set<string>();
 // THE FAILURES
 // =============================================================================
 
-/** The start of the answer the pipeline writes when the provider call failed (packages/ai/src/ai/common/llm_base.py:95). */
-const LLM_ERROR_PREFIX = '**LLM error** — ';
-
 /**
  * A provider's refusal of the key (the list in packages/ai/src/ai/common/chat.py:348, a malformed
  * key's wording, and the sentence a node gives a refused key, `<node>: <service> refused the key: …`,
- * packages/ai/src/ai/common/provider_errors.py, for a 401 or a 403). Only an answer's text means this: a
+ * packages/ai/src/ai/common/provider_errors.py, for a 401 or a 403). Only an error answer's message means this: a
  * thrown 401 may be the user's RocketRide session. Only the agent's own model pipelines are read here, so
  * a tool node's refusal never reaches this.
  */
@@ -339,7 +429,7 @@ const PROVIDER_REFUSAL = /\b40[13]\b|authentication|unauthori[sz]ed|forbidden|re
 const PROVIDER_BUSY = /\b429\b|\b5\d\d\b|overloaded|rate[ _-]?limit|timeout|timed out/i;
 
 /**
- * The codes of a refused submit() that one fresh send gets past: the control's engine was stopped, or never
+ * The codes of a refused chat() that one fresh send gets past: the control's engine was stopped, or never
  * confirmed running, or the control itself was ended (the server ends a run whose connection was deleted,
  * disabled or signed out), so the fresh send starts another, which looks the connection's name up again
  * (packages/ai/src/ai/modules/task/types.py).
@@ -352,23 +442,25 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  *
  *   what happened                                retryable  billed  key
  *   no client (the send)                         no         no      -
- *   submit() threw TASK_AUTH_REQUIRED, consent   no         no      -
- *   submit() threw TASK_AUTH_REQUIRED            no         no      missing
- *   submit() threw an ENGINE_GONE_CODES code     yes        no      -
- *   submit() threw a code with `mayHaveRun`      yes        yes     -
- *   submit() threw any other server code         no         no      -
- *   submit() threw with no code                  yes        yes     -
- *   a refusal in the answer                      yes        no      rejected
- *   the provider is busy or down                 no         yes     -
- *   any other **LLM error**                      yes        yes     -
+ *   chat() threw TASK_AUTH_REQUIRED, consent     no         no      -
+ *   chat() threw TASK_AUTH_REQUIRED              no         no      missing
+ *   chat() threw an ENGINE_GONE_CODES code       yes        no      -
+ *   chat() threw a code with `mayHaveRun`        yes        yes     -
+ *   chat() threw any other server code           no         no      -
+ *   chat() threw with no code                    yes        yes     -
+ *   an error answer refusing the key             yes        no      rejected
+ *   an error answer: the provider busy or down   no         yes     -
+ *   any other error answer                       yes        yes     -
  *   an empty answer (readAnswer)                 no         yes     -
  *   a turn the engine refused (invalid_request)  no         no      -
- *   a turn the provider failed (provider_error)  as any other answer's text: it names the exception type
+ *
+ * An error answer is the Answer's `error`, read by its message: a provider's failure (provider_error)
+ * names the exception type there.
  *
  * A server code (OUT_OF_CREDITS, for one) is a refusal before the request reached the provider, so
  * nothing was billed and the server's own message says why. One that carries `mayHaveRun` is no
  * refusal: the engine ended, or the run was taken away, while the request ran, and the provider may
- * have charged for it. A thrown submit() with no code counts
+ * have charged for it. A thrown chat() with no code counts
  * as billed because it hides whether the start or the request failed, and keeping the meter's
  * reservation is the safe side. Retrying a refusal is what makes a fixed key
  * work: the fresh send ends the control that refused, and the next one reads the connection again, so
@@ -376,7 +468,7 @@ const ENGINE_GONE_CODES: ReadonlySet<string> = new Set(['TASK_ENGINE_UNAVAILABLE
  * reason: a key error this list fails to recognise costs one new control and cannot strand the user
  * behind a stale connection.
  */
-function failureOf(provider: Provider, named: Named, cause: { thrown: unknown } | { answer: string }): ModelFailure {
+function failureOf(provider: Provider, named: Named, cause: { thrown: unknown } | { error: string }): ModelFailure {
 	const { title } = provider;
 	if ('thrown' in cause) {
 		// step: uses that wait for their owner's answer are no connection to add or fix, so no key card
@@ -391,11 +483,11 @@ function failureOf(provider: Provider, named: Named, cause: { thrown: unknown } 
 		if (typeof code === 'string') return new ModelFailure(messageOf(cause.thrown), { retryable: ENGINE_GONE_CODES.has(code), billed: false });
 		return new ModelFailure(`The model pipeline stopped responding: ${messageOf(cause.thrown)}`, { retryable: true, billed: true });
 	}
-	if (PROVIDER_REFUSAL.test(cause.answer)) {
+	if (PROVIDER_REFUSAL.test(cause.error)) {
 		const text = `${title} refused the key in the ${named.name} connection`;
 		return new ModelFailure(`${text}.`, { retryable: true, billed: false, key: { state: 'rejected', provider: title, service: provider.service, type: named.type, name: named.name, text, found: true } });
 	}
-	return new ModelFailure(`The model provider failed: ${cause.answer}`, { retryable: !PROVIDER_BUSY.test(cause.answer), billed: true });
+	return new ModelFailure(`The model provider failed: ${cause.error}`, { retryable: !PROVIDER_BUSY.test(cause.error), billed: true });
 }
 
 /**
@@ -428,7 +520,7 @@ function refusedKey(provider: Provider, named: Named, thrown: unknown): KeyTroub
 /** A failed turn's error, read as the session's policy needs it; `tokens` is what the provider billed before it failed. */
 function failureOfError(error: AnswerError, provider: Provider, named: Named, tokens: Tokens | undefined): ModelFailure {
 	// step: invalid_request means our own turn broke a rule, so asking again repeats it
-	const failure = error.code === 'invalid_request' ? new ModelFailure(`The engine refused the agent's turn: ${error.message}`, { retryable: false, billed: false }) : failureOf(provider, named, { answer: error.message });
+	const failure = error.code === 'invalid_request' ? new ModelFailure(`The engine refused the agent's turn: ${error.message}`, { retryable: false, billed: false }) : failureOf(provider, named, { error: error.message });
 	return billedWith(failure, tokens);
 }
 
@@ -439,11 +531,11 @@ function billedWith(failure: ModelFailure, tokens: Tokens | undefined): ModelFai
 
 /**
  * Reads what a pipeline answered into what the session acts on, or throws the failure it stands
- * for. A turn answers with the model's message, or an error; a node without native tool calling
- * refuses before any provider call. A text answer to a turn comes from an engine that predates
- * turn mode, so that model is asked in text too. The counts are the turn answer's own, or for a
- * text answer the result's `tokens` key, where the response node sums them; every billed failure
- * read here carries them, the `**LLM error**` answer and an empty one included.
+ * for. The last answer is read by the SDK's one reader, whatever form the engine wrote it in, as
+ * items. A failure is the Answer's `error`, never its text. A turn answers with its items (text, tool
+ * calls, reasoning); a node without native tool calling refuses before any provider call. The counts
+ * are the answer's own, or the result's `tokens` key, where the response node sums them; every billed
+ * failure read here carries them, an error answer and an empty one included.
  */
 function readAnswer(result: PIPELINE_RESULT, asked: ModelRequest['kind'], provider: Provider, named: Named): ModelResponse {
 	const entries: unknown = result.answers;
@@ -452,10 +544,9 @@ function readAnswer(result: PIPELINE_RESULT, asked: ModelRequest['kind'], provid
 	const tokens = readTokens(answer.tokens ?? result.tokens);
 	if (answer.error?.code === 'tools_unsupported') return { kind: 'unsupported' };
 	if (answer.error) throw failureOfError(answer.error, provider, named, tokens);
-	if (asked === 'turn' && answer.message) return { kind: 'turn', message: answer.message, stop: answer.stopReason ?? 'end_turn', ...(tokens ? { tokens } : {}) };
+	// step: an empty turn reply goes to the conversation, which sends it back once as unusable
+	if (asked === 'turn') return { kind: 'turn', items: answer.items(), stop: answer.stopReason ?? 'end_turn', ...(tokens ? { tokens } : {}) };
 	const text = answer.getText();
-	if (text.startsWith(LLM_ERROR_PREFIX)) throw billedWith(failureOf(provider, named, { answer: text.slice(LLM_ERROR_PREFIX.length) }), tokens);
-	if (asked === 'turn') return { kind: 'unsupported' };
 	if (text.trim() === '') throw billedWith(new ModelFailure('The model returned no answer.', { retryable: false, billed: true }), tokens);
 	return { kind: 'text', text, ...(tokens ? { tokens } : {}) };
 }
@@ -465,14 +556,16 @@ function readAnswer(result: PIPELINE_RESULT, asked: ModelRequest['kind'], provid
 // =============================================================================
 
 /**
- * Builds the client's Question. A turn sets cachePrefix, which the engine's turn-mode cache reads
- * too (chat.py), and checks the turn rules here, so a broken turn never reaches a pipe.
+ * Builds the client's Question. A turn carries the conversation in `history`, each entry's items as
+ * the conversation holds them, with the tools beside it; it sets cachePrefix, which the engine's
+ * prompt cache reads too (chat.py), and checks the client's rules here, so a broken turn never
+ * reaches a pipe.
  */
 function toRocketRideQuestion(request: ModelRequest): Question {
 	if (request.kind === 'turn') {
 		const question = new Question({ cachePrefix: true, role: request.system.role });
 		for (const { title, text } of request.system.instructions) question.addInstruction(title, text);
-		question.messages = [...request.messages];
+		for (const entry of request.history) question.addHistory({ role: entry.role, content: typeof entry.content === 'string' ? entry.content : [...entry.content] });
 		question.tools = [...request.tools];
 		question.checkTurn();
 		return question;
@@ -489,8 +582,9 @@ function toRocketRideQuestion(request: ModelRequest): Question {
 
 /**
  * Opens a model for one turn. Sync, no I/O: nothing is sent until the first send, and each send is
- * one submit() naming the provider's published pipeline, which starts the caller's own control of it
- * or reuses the running one; the server resolves the caller's connection for it.
+ * one chat() naming the provider's published pipeline with the model as a per-call parameter, which
+ * starts the caller's own control of it or reuses the running one; the server resolves the caller's
+ * connection for it.
  */
 export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatModel {
 	const address = addressOf(choice.provider);
@@ -509,7 +603,7 @@ export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatMo
 			}
 			const { provider, named } = await providerFor(c, choice.provider);
 			// step: a connection added or changed since the control started does not reach it, so a fresh send ends the
-			// caller's own control of the pipeline first and the submit below starts another, which reads the
+			// caller's own control of the pipeline first and the chat below starts another, which reads the
 			// connection again; a request this person has open on it in another chat ends with it
 			const last = o?.fresh ? lastControl.get(address) : undefined;
 			if (last) {
@@ -517,18 +611,18 @@ export function openChatModel(choice: ModelChoice, client: ClientGetter): ChatMo
 				try {
 					await c.terminate(last);
 				} catch {
-					// step: its ttl may have ended it already; the submit below starts one either way
+					// step: its ttl may have ended it already; the chat below starts one either way
 				}
 			}
-			let result: SUBMIT_RESULT;
+			let result: PIPELINE_RESULT & SUBMIT_RESULT;
 			try {
-				result = await c.submit({ name: address, params: { model: choice.model }, data: JSON.stringify(question.toDict()), mimetype: QUESTION_MIMETYPE });
+				result = await c.chat({ name: address, question, params: { model: choice.model } });
 			} catch (error) {
 				throw failureOf(provider, named, { thrown: error });
 			}
+			// step: by name the close body carries the submit stamps beside the answers, the control's token among them
 			lastControl.set(address, result.token);
-			// step: submit() returns the close body chat() did, with its stamps beside it; its type declares only the stamps
-			const response = readAnswer(result as unknown as PIPELINE_RESULT, request.kind, provider, named);
+			const response = readAnswer(result, request.kind, provider, named);
 			if (response.kind === 'unsupported' && !textOnly.has(choiceKey)) {
 				textOnly.add(choiceKey);
 				console.log(`[agent] ${choice.model} has no native tool calling; asking in text`);
@@ -547,7 +641,7 @@ async function providerFor(c: RocketRideClient, id: ProviderId): Promise<{ provi
 		throw new ModelFailure(`The agent could not read the engine's models: ${messageOf(error)}`, { retryable: true, billed: false });
 	}
 	const provider = read.providers.find((p) => p.id === id);
-	if (provider) return { provider, named: { type: provider.credentialType, name: connectionNameOf(provider, read.types) ?? provider.title } };
+	if (provider) return { provider, named: { type: provider.credentialType, name: connectionNameOf(provider.credentialType, provider.credentialModes, read.types) ?? provider.title } };
 	// A provider left out because its node could not be read is not a provider the engine lacks: the next read may have it
 	if (read.unread.includes(id)) throw new ModelFailure(`The agent could not read the engine's ${id} models.`, { retryable: true, billed: false });
 	throw new ModelFailure(`This engine has no ${id} models. Pick another model.`, { retryable: false, billed: false });
@@ -570,11 +664,24 @@ export async function readModelOffers(client: ClientGetter): Promise<ProviderOff
 	return reach ? [...reach.offers] : null;
 }
 
+/**
+ * Everything the media menu shows: each media node, by title, with the connection its pipeline's name finds
+ * for the person, read fresh every call by the same read as the model menu.
+ *
+ * @returns One offer per media node whose pipeline can name its connection; null when the nodes or the connections cannot be read.
+ */
+export async function readMediaOffers(client: ClientGetter): Promise<MediaOffer[] | null> {
+	const c = client();
+	if (!c) return null;
+	const reach = await readReach(c);
+	return reach ? [...reach.media] : null;
+}
+
 // =============================================================================
 // THE START SCREEN
 // =============================================================================
 
-/** What a start screen needs before a first turn: the providers a turn asks among, and which of them can answer now. */
+/** What a start screen needs before a first turn: the providers a turn asks among, which of them can answer now, and the media nodes. */
 export interface ModelSetup {
 	/**
 	 * Every provider the model menu shows, by title, each with the connection its pipeline's name (the type's
@@ -585,6 +692,8 @@ export interface ModelSetup {
 	readonly ready: readonly ProviderOffer[];
 	/** The providers `providers` lacks because their node could not be read: a turn on one of them keeps it (turnModel). */
 	readonly unread: readonly ProviderId[];
+	/** Every media node the media menu shows, by title, as readMediaOffers reads them: the start screen's panel picks among them. */
+	readonly media: readonly MediaOffer[];
 }
 
 /**
@@ -601,5 +710,105 @@ export async function readModelSetup(client: ClientGetter): Promise<ModelSetup |
 	if (!reach) return null;
 	// step: a provider whose node could not be read may be the one that can serve: nothing can be told yet
 	if (reach.reachable.length === 0 && reach.unread.length > 0) return null;
-	return { providers: reach.offers, ready: reach.reachable, unread: reach.unread };
+	return { providers: reach.offers, ready: reach.reachable, unread: reach.unread, media: reach.media };
+}
+
+// =============================================================================
+// THE MEDIA — one chat() to a media node's published pipeline per generation
+// =============================================================================
+
+/**
+ * The address a generation names: the media node's published pipeline, `rocketride.rocket-agent-<node>`
+ * (`rocket-agent-image_generate_gemini` for `rocketride.image_generate_gemini`), and its source. Its node
+ * names its connection as a provider's node does (connectionNameOf); one that takes none names none.
+ */
+function mediaAddressOf(service: string): string {
+	return `${PUBLISHER}.rocket-agent-${service.slice(OWN_PREFIX.length)}.${SOURCE}`;
+}
+
+/** What one generation runs on: the media node as the media menu shows it, and the model. */
+export interface MediaTarget {
+	readonly offer: MediaOffer;
+	readonly model: string;
+}
+
+/**
+ * The node and model one generation of a kind runs on, read fresh, so a connection added since counts: the
+ * person's setting (mediaAmong), or, with `model` named, a node of the kind that offers it, the setting's node
+ * first, else one that can serve now, else any. Whether its connection can serve now is the caller's to check.
+ *
+ * @param client - The connected client.
+ * @param kind - The kind to generate.
+ * @param wanted - The person's setting for the kind, if any.
+ * @param model - The model the call names; '' for the setting's.
+ * @returns The node and model; null when the person has no usable choice for the kind (none set, or the node or
+ *   model set is gone), so they are to be asked.
+ * @throws The refusal the model reads: no node of the kind in the engine, a model no node of it offers, or a read that failed.
+ */
+export async function mediaFor(client: ClientGetter, kind: MediaKind, wanted: MediaChoice | undefined, model: string): Promise<MediaTarget | null> {
+	const c = client();
+	if (!c) throw new Error(NOT_CONNECTED_MESSAGE);
+	const reach = await readReach(c);
+	if (!reach) throw new Error(`The agent could not read the engine's media nodes or the user's connections, so it cannot generate ${MEDIA_NOUNS[kind]} now. Try again.`);
+	const ofKind = reach.media.filter((offer) => offer.kind === kind);
+	// step: asking the person to choose is no help when the engine has no node of the kind
+	if (ofKind.length === 0) throw new Error(noMediaText(kind, ofKind, model, reach.mediaUnread.length > 0));
+	const chosen = mediaAmong(ofKind, kind, wanted);
+	if (!chosen) return null;
+	const pick = model ? namedModel(ofKind, chosen, model) : chosen;
+	const offer = pick && ofKind.find((candidate) => candidate.service === pick.service);
+	if (pick && offer) return { offer, model: pick.model };
+	throw new Error(noMediaText(kind, ofKind, model, false));
+}
+
+/**
+ * The node a call that names its model runs on, among the nodes of its kind that offer the model, and
+ * then those that take any name: the pick's node first, then one that can serve now, then the first.
+ */
+function namedModel(offers: readonly MediaOffer[], wanted: MediaChoice | undefined, model: string): MediaChoice | undefined {
+	const taking = [...offers.filter((offer) => offersModel(offer, model)), ...offers.filter((offer) => offer.models.kind === 'typed')];
+	const node = taking.find((offer) => offer.service === wanted?.service) ?? taking.find(mediaReady) ?? taking[0];
+	return node && { service: node.service, model };
+}
+
+/** Why no node of a kind can run a generation, in words the model acts on: none in the engine (or not all read), or none offering the model named. */
+function noMediaText(kind: MediaKind, offers: readonly MediaOffer[], model: string, unread: boolean): string {
+	const noun = MEDIA_NOUNS[kind];
+	if (offers.length === 0 && unread) return `The agent could not read all of the engine's media nodes, so it cannot generate ${noun} now. Try again.`;
+	if (offers.length === 0) return `This engine has no node that generates ${noun}, so none can be made here. Tell the user; do not call this tool again for it.`;
+	const models = offers.flatMap((offer) => (offer.models.kind === 'listed' ? offer.models.offers.map((listed) => listed.model) : []));
+	return `No ${kind} node offers the model ${model}. Its models are: ${models.join(', ')}. Call this tool again with one of them, or without model to use the user's pick.`;
+}
+
+/**
+ * Generates media: one chat() naming the node's published pipeline, with the model as a per-call
+ * parameter, as a turn names its provider's. The question asks for a stored file (`download`), so the
+ * answer carries each item's path and link, never its bytes. The node's status events reach `onSSE`, and
+ * `signal` cancels the call, the node's generation with it.
+ *
+ * @param client - The connected client.
+ * @param target - The node and model (mediaFor).
+ * @param description - What to generate, in words.
+ * @param o.onSSE - Hears the node's events while it generates.
+ * @param o.signal - The run's stop.
+ * @returns The node's answer.
+ * @throws The failure the model reads: the call was refused or failed, nothing answered, or the node answered with an error.
+ */
+export async function sendMedia(client: ClientGetter, target: MediaTarget, description: string, o: { onSSE: NonNullable<ChatOptions['onSSE']>; signal: AbortSignal }): Promise<Answer> {
+	const c = client();
+	if (!c) throw new Error(NOT_CONNECTED_MESSAGE);
+	const { offer, model } = target;
+	const question = new Question({ mediaReturn: 'download' });
+	question.addQuestion(description);
+	let result: PIPELINE_RESULT;
+	try {
+		result = await c.chat({ name: mediaAddressOf(offer.service), question, params: { model }, onSSE: o.onSSE, signal: o.signal });
+	} catch (error) {
+		throw new Error(`${offer.title} did not run: ${messageOf(error)}.`);
+	}
+	const entries: unknown = result.answers;
+	if (!Array.isArray(entries) || entries.length === 0) throw new Error(`${offer.title} returned no answer.`);
+	const answer = Answer.fromResult(result);
+	if (answer.error) throw new Error(`${offer.title} failed: ${answer.error.message}`);
+	return answer;
 }

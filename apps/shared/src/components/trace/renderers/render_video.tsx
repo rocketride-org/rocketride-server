@@ -27,7 +27,7 @@ const ACTION_NAMES: Record<number, string> = {
 export function isVideo(data: unknown): data is VideoData {
 	if (!data || typeof data !== 'object') return false;
 	const d = data as Record<string, unknown>;
-	// Final-result media entry: {mime_type, video|path, metadata?}
+	// Final-result media entry: {mimeType, video|path, ...} (by value or by reference)
 	if (isMediaResult(data, 'video')) return true;
 	// Stream format
 	return typeof d.action === 'number';

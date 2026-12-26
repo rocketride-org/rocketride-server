@@ -704,6 +704,11 @@ import * as stockIcons from './components/BoxIcon';
 // Theme vocabulary: the token map type.
 export type { ThemeTokens } from './themes/tokens';
 
+// The one media control: an image, audio clip or video item, by its link, its
+// inline bytes or its stored file (a fresh link minted through the client).
+import { MediaView } from './components/media/MediaView';
+export type { IMediaViewProps } from './components/media/MediaView';
+
 
 // =============================================================================
 // SHELL API SURFACE
@@ -1035,6 +1040,8 @@ export const shellApi = {
 	// and the name its connection is added and looked up under (the standard name, with the one mode's title)
 	get inCredentialModes() { return inCredentialModes; },
 	get connectionNameFor() { return connectionNameFor; },
+	// The one media control: an image, audio clip or video item
+	get MediaView() { return MediaView; },
 } as const;
 
 // =============================================================================
@@ -1116,6 +1123,8 @@ export {
 	// A node's connection of a type with credential modes: whether a connection is in a mode the node takes,
 	// and the name its connection is added and looked up under
 	inCredentialModes, connectionNameFor,
+	// The one media control: an image, audio clip or video item
+	MediaView,
 };
 
 /**

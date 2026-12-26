@@ -61,7 +61,7 @@ import { AppUseToolkit, USE_APP_TOOL } from './appUse';
 import { AskUserToolkit } from './askUser';
 import { SampleToolkit, deleteSamples } from './sample';
 import { isJsonObject, redactText, type ChoiceFn, type JsonObject } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, FILE_URL_SECONDS, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
 import { FindModelToolkit } from './findModel';
 import { InventoryToolkit } from './inventory';
 import { validateNote, validateSaved } from './pipelineValidate';
@@ -678,6 +678,15 @@ test('rocketride_client returns a large result whole, as JSON, and cuts only a r
 	assert.deepEqual(JSON.parse(large), tasks(2_000), 'nothing is cut, so a path peek can still parse it');
 	const runaway = await clientTool(scriptedClient({ getTasks: tasks(20_000) }).client).execute({ method: 'getTasks' });
 	assert.match(runaway, /\n\[TRUNCATED: showing first 1000000 of \d+ chars — ask for less, such as one item or a smaller page\]$/);
+});
+
+test('rocketride_client leaves the inline bytes of a media item in an answer out of its result, and keeps everything else the answer says', async () => {
+	const bytes = 'iVBORw0KGgo'.repeat(40);
+	const answer = { answer: [{ type: 'text', value: 'Here.' }, { type: 'image', value: { mimeType: 'image/png', data: bytes } }, { type: 'audio', value: { mimeType: 'audio/wav', path: '.tmp/2026-12/a.wav' } }], expectJson: false, tokens: null, stopReason: 'end_turn' };
+	const shown = await clientTool(scriptedClient({ send: { answers: [answer] } }).client).execute({ method: 'send', params: [controlId('5e0d0001'), 'Make it.'] });
+	assert.ok(!shown.includes(bytes), 'no bytes in the result');
+	assert.match(shown, /440 characters of base64 left out/);
+	assert.ok(shown.includes('image/png') && shown.includes('.tmp/2026-12/a.wav') && shown.includes('Here.'), 'the rest of the answer is as it came');
 });
 
 test("a run refused until the user allows its connections asks them through the conversation and is started once more when they allow it; cancelled, the model reads that nothing ran, and a second refusal is not asked again", async () => {
@@ -1299,7 +1308,7 @@ test('leak test: no canary reaches a question, a thinking chunk, an approval car
 	const store = fakeStore();
 	const agentSession = AgentSession.newSession();
 	const prompt = `Please build the chat pipeline and use my key: ${canaries.prompt}`;
-	await assert.rejects(agentSession.execute(prompt, undefined, { history: [], signal: new AbortController().signal, takeQueued: () => [], ask: () => ({ answer: Promise.resolve('stopped'), approve: () => undefined }) }), /looks like it contains a key/);
+	await assert.rejects(agentSession.execute(prompt, undefined, { history: [], signal: new AbortController().signal, takeQueued: () => [], ask: () => ({ answer: Promise.resolve('stopped'), approve: () => undefined }), showResult: () => undefined }), /looks like it contains a key/);
 	const rows: ChatMessage[] = [...history, { id: 3, sender: 'user', text: 'Describe and tidy the leak pipeline.', timestamp: '' }, { id: 89, sender: 'user', text: midRun, timestamp: '' }, ...chunks.map((c, i): ChatMessage => (c.type === 'thinking' ? { id: 4 + i, sender: 'status', sseType: 'thinking', text: c.text, timestamp: '' } : { id: 4 + i, sender: 'bot', text: c.text, timestamp: '' })), ...cardRows, { id: 90, sender: 'user', text: prompt, timestamp: '' }, { id: 91, sender: 'bot', text: 'That message looks like it contains a key (OpenAI-style).', isError: true, timestamp: '' }];
 	await agentSession.save(rows);
 
@@ -2940,7 +2949,7 @@ test('connections: list, types, context, get and test run free; create, update a
 		'credentials.setDefault': {},
 		'credentials.allow': {},
 	};
-	const everyGrant: Grant[] = ['schedules', 'deploymentToggles', 'appUse', 'fileDeletes', 'appDeploys', 'runStops', 'runRestarts', 'profilingStarts', 'profilingStops', 'templateSaves', 'templateDeletes', 'logSaves', 'sqlQueries'];
+	const everyGrant: Grant[] = ['schedules', 'deploymentToggles', 'appUse', 'fileDeletes', 'appDeploys', 'runStops', 'runRestarts', 'profilingStarts', 'profilingStops', 'templateSaves', 'templateDeletes', 'logSaves', 'sqlQueries', 'mediaGenerations'];
 
 	// step: the reads and the test run with no card
 	for (const [method, params] of [['credentials.list', []], ['credentials.types', []], ['credentials.context', []], ['credentials.get', ['c-sales']], ['credentials.test', ['c-sales']]] as const) {
@@ -2995,7 +3004,7 @@ test('consent: list runs free; answer, request, revoke and refuse always ask the
 		'consent.revoke': undefined,
 		'consent.refuse': undefined,
 	};
-	const everyGrant: Grant[] = ['schedules', 'deploymentToggles', 'appUse', 'fileDeletes', 'appDeploys', 'runStops', 'runRestarts', 'profilingStarts', 'profilingStops', 'templateSaves', 'templateDeletes', 'logSaves', 'sqlQueries'];
+	const everyGrant: Grant[] = ['schedules', 'deploymentToggles', 'appUse', 'fileDeletes', 'appDeploys', 'runStops', 'runRestarts', 'profilingStarts', 'profilingStops', 'templateSaves', 'templateDeletes', 'logSaves', 'sqlQueries', 'mediaGenerations'];
 
 	// step: the list reads and changes nothing, so it runs with no card
 	const { client: reader, calls: read } = scriptedClient(answers);
@@ -3238,7 +3247,7 @@ test("a builder show_view opens asks the folder's boot approval before a build f
 	assert.deepEqual(builds, ['first', 'after the edit']);
 	assert.deepEqual(cards, [DAYBOOK_BOOT.title], 'only the build after the edit asked');
 	assert.ok(kept.confirm, 'the host got the approval to keep');
-	await assert.rejects(kept.confirm(), /^Error: The turn that opened this App Builder has ended, .* Use Reload preview in this builder to run the current files of its folder\.$/, "the way back is the builder's own Reload preview, which keeps its folder, not an id-only reopen from the Apps list");
+	await assert.rejects(kept.confirm(), /^Error: The turn that opened this App Builder has ended, .* Use Approve and run \(or Run changes\) in this builder to run the current files of its folder\.$/, "the way back is the builder's own Approve and run, which keeps its folder, not an id-only reopen from the Apps list");
 });
 
 test("a ':' is refused in every path the agent passes, so '.env::$DATA' never reaches the store or the client; the .env refusals keep their own wording", async () => {
@@ -3269,6 +3278,66 @@ test("a ':' is refused in every path the agent passes, so '.env::$DATA' never re
 	assert.deepEqual(sent, [], 'nothing reached the client');
 	// step: a plain .env file is still refused as one
 	await assert.rejects(run(ws, 'read_file', { path: '.env' }), { name: 'RefusedError', message: 'read_file refused: Credentials live in Agent Connections; the agent does not read or write .env files.' });
+});
+
+test('file_url gives the link the host signs for the path a tool returned, valid for the time it says; a .env file and a refused path get none; a host that signs no links offers no such tool', async () => {
+	const ws = new MemoryWorkspace({ ...DAYBOOK, '.env': 'TOKEN=1\n' });
+	const asked: Array<[path: string, seconds: number]> = [];
+	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path, seconds) => {
+		asked.push([path, seconds]);
+		return `https://files.example/${path}?sig=1`;
+	});
+	const tool = toolOf(tools, 'file_url');
+
+	// step: the path generate_media returns goes to the host as it is, and the answer says how long the link works
+	assert.deepEqual(JSON.parse(await tool.execute({ path: '.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png' })), { url: 'https://files.example/.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png?sig=1', validForSeconds: FILE_URL_SECONDS });
+	assert.deepEqual(asked, [['.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png', FILE_URL_SECONDS]]);
+
+	// step: no link to a .env file, nor for a path the store refuses; the host is not asked
+	await assert.rejects(tool.execute({ path: '.env' }), { name: 'RefusedError', message: 'file_url refused: Credentials live in Agent Connections; the agent does not read or write .env files.' });
+	await assert.rejects(tool.execute({ path: '.tmp/a.png:hidden' }), { message: "Path contains characters the store refuses: '.tmp/a.png:hidden'" });
+	assert.equal(asked.length, 1, 'the host signed nothing for a refused path');
+
+	// step: without a host that signs links the tool is not offered
+	assert.equal(
+		new FilesystemTools(ws).tools().some((offered) => offered.name === 'file_url'),
+		false
+	);
+});
+
+test('file_url is rated as a read: its act is on the approval list as free, so it asks no card and turns on no grant; and a path a read refuses is refused here the same way, before the host is asked', async () => {
+	const ws = new MemoryWorkspace({ ...DAYBOOK, '.env': 'TOKEN=1\n' });
+	const signed: string[] = [];
+	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path) => {
+		signed.push(path);
+		return `https://files.example/${path}`;
+	});
+
+	// step: the step carries an act, on the path, and the list rates it free: a name the list lacks asks with a plain card
+	const step = await toolOf(tools, 'file_url').tool.prepare({ path: '.tmp/a.png' });
+	assert.deepEqual(step.act, { name: 'file_url', params: ['.tmp/a.png'] });
+	const asked = fakeAsk([]);
+	const settings = fakeSettings('ask');
+	const rated = toolOf(tools, 'file_url', approvalsFor(null, asked.ask, settings));
+	assert.deepEqual(JSON.parse(await rated.execute({ path: '.tmp/a.png' })), { url: 'https://files.example/.tmp/a.png', validForSeconds: FILE_URL_SECONDS });
+	assert.deepEqual({ cards: asked.cards.length, granted: settings.granted }, { cards: 0, granted: [] }, 'a read asks nothing and grants nothing');
+	assert.deepEqual(signed, ['.tmp/a.png']);
+
+	// step: every path read_file refuses, file_url refuses with the same error under its own name, and the host signs nothing
+	const refusedBy = async (tool: string, path: string): Promise<{ name: string; message: string }> => {
+		try {
+			await toolOf(tools, tool, approvalsFor(null, asked.ask, settings)).execute({ path });
+		} catch (err) {
+			assert.ok(err instanceof Error, `${tool} ${path} threw no error`);
+			return { name: err.name, message: err.message.replace(`${tool} refused`, 'refused') };
+		}
+		return assert.fail(`${tool} ${path} was not refused`);
+	};
+	for (const path of ['.env', 'apps/daybook-ui/.env', '.env::$DATA', '.tmp/a.png:hidden', '../outside.png', 'C:/outside.png', '']) {
+		assert.deepEqual(await refusedBy('file_url', path), await refusedBy('read_file', path), path);
+	}
+	assert.deepEqual(signed, ['.tmp/a.png'], 'the host signed nothing for a refused path');
+	assert.equal(asked.cards.length, 0, 'and a refused path asks nothing');
 });
 
 test('a change that names a path by an alias a store may take for another path is refused: a name ending in a dot or a space, or an existing folder in other letter case; the exact spelling goes through', async () => {

@@ -35,6 +35,44 @@ export function firstBuildView(o: { starter: boolean; running: boolean; asking: 
 	return o.watch === 'held' ? 'held' : o.watch === 'error' ? 'failed' : 'working';
 }
 
+/** What the builder says while an app's build is on its way (the first-build cover's `working`, the preview's `building`). */
+export function buildingTitle(name: string): string {
+	return `Building ${name}`;
+}
+
+/** What the builder says when an app's build failed; the build's reason follows it. */
+export const BUILD_FAILED = 'The app did not build.';
+
+/**
+ * - held: the files wait for an approval, with nothing of the app shown (the held panel)
+ * - building: no build of the app is in the preview yet, and one is on its way
+ * - failed: no build of the app is in the preview, and the build failed
+ */
+export type PreviewCover = 'held' | 'building' | 'failed';
+
+/**
+ * What covers a builder's preview; null shows the preview. Until a build of the app has loaded into the
+ * preview document, the preview shell has nothing of the app to show (it would say the app is not found),
+ * so the builder says what the build is doing instead. Once a build is shown, later builds and their
+ * failures are told by the bar and the console, over the app that runs.
+ */
+export function previewCover(o: { awaitingApproval: boolean; showsBuild: boolean; watch: WatchStatus['state'] }): PreviewCover | null {
+	if (o.awaitingApproval) return 'held';
+	if (o.showsBuild) return null;
+	return o.watch === 'error' ? 'failed' : 'building';
+}
+
+/**
+ * Where Builder's stage tells a failed build, once: the preview's own cover when no build of the app is shown
+ * there and the first-build cover is not over it (previewCover `failed`, the larger place, in context); the
+ * bar's banner otherwise (a build that fails while the app runs, or under the first-build cover, whose
+ * failed view gives no reason). Null when nothing failed.
+ */
+export function failureShownBy(o: { awaitingApproval: boolean; showsBuild: boolean; watch: WatchStatus['state']; firstBuildCover: boolean }): 'preview' | 'bar' | null {
+	if (o.watch !== 'error') return null;
+	return !o.firstBuildCover && previewCover(o) === 'failed' ? 'preview' : 'bar';
+}
+
 export interface BuildStep {
 	/** The chat row's id. */
 	id: number;

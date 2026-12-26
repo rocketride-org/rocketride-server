@@ -30,7 +30,7 @@
  * has no runtime imports; the client's turn types come in as types only.
  */
 
-import type { AssistantMessage, Message, StopReason, Tool } from 'rocketride';
+import type { Item, QuestionHistory, StopReason, Tool } from 'rocketride';
 
 import type { Tokens } from './usage';
 import type { QuestionSpec } from './wave/plan';
@@ -140,8 +140,12 @@ export type ModelRequest =
 			readonly kind: 'turn';
 			/** The system prompt, as Question.role and one addInstruction per section. */
 			readonly system: { readonly role: string; readonly instructions: ReadonlyArray<{ title: string; text: string }> };
-			/** Ends with a user message, as the client's turn rules require. */
-			readonly messages: readonly Message[];
+			/**
+			 * The conversation as the Question's history, ending with the user's entry: earlier turns as text,
+			 * each reply as the items the engine returned, and the entry after it holding the tool results as
+			 * `toolResult` items.
+			 */
+			readonly history: readonly QuestionHistory[];
 			readonly tools: readonly Tool[];
 	  }
 	| { readonly kind: 'text'; readonly spec: QuestionSpec };
@@ -151,8 +155,12 @@ export type ModelRequest =
  * so the send policy reads one error type.
  */
 export type ModelResponse =
-	/** A native turn: the message to send back as it is, why it stopped, and the provider's tokens when the engine gave them. */
-	| { readonly kind: 'turn'; readonly message: AssistantMessage; readonly stop: StopReason; readonly tokens?: Tokens }
+	/**
+	 * A native turn: the Answer's items in the model's order (text, tool calls, reasoning with its opaque
+	 * state, and any type this version does not know), to send back exactly as they are, why it stopped,
+	 * and the provider's tokens when the engine gave them.
+	 */
+	| { readonly kind: 'turn'; readonly items: readonly Item[]; readonly stop: StopReason; readonly tokens?: Tokens }
 	/** A text question's answer, and the provider's tokens when the engine gave them (an engine before the response node's `tokens` key gives none). */
 	| { readonly kind: 'text'; readonly text: string; readonly tokens?: Tokens }
 	/** The node has no native tool calling (`tools_unsupported`). The engine decides that before any provider call, so it is never billed. */
@@ -214,13 +222,13 @@ export interface Provider {
 	readonly models: ProviderModels;
 }
 
-/** Whether the provider offers the model for a new choice: one its node lists and does not mark deprecated. */
-export function offersModel(provider: Provider, model: string): boolean {
+/** Whether the provider (or media node) offers the model for a new choice: one its node lists and does not mark deprecated. */
+export function offersModel(provider: Pick<Provider, 'models'>, model: string): boolean {
 	return provider.models.kind === 'listed' && provider.models.offers.some((offer) => offer.model === model);
 }
 
-/** Whether the provider's node lists the model, marked deprecated or not, as telemetry needs: a typed name is the user's own text. */
-export function listsModel(provider: Provider, model: string): boolean {
+/** Whether the provider's (or media node's) node lists the model, marked deprecated or not, as telemetry needs: a typed name is the user's own text. */
+export function listsModel(provider: Pick<Provider, 'models'>, model: string): boolean {
 	return offersModel(provider, model) || (provider.models.kind === 'listed' && provider.models.retired.some((offer) => offer.model === model));
 }
 
@@ -275,4 +283,108 @@ export interface ProviderOffer extends Provider {
 	readonly connectionText: string;
 	/** Its connection type's display name ("Mistral AI"), or the type's id when the types do not list it. */
 	readonly typeLabel: string;
+}
+
+// =============================================================================
+// THE MEDIA NODES
+// =============================================================================
+
+/** What a media node generates: its lane, and the type of the items its answer holds. */
+export type MediaKind = 'image' | 'audio' | 'video';
+
+/** Every media kind, in the order the media menu shows them. */
+export const MEDIA_KINDS: readonly MediaKind[] = ['image', 'audio', 'video'];
+
+/** One item of each kind, as a sentence names it ("an image"). */
+export const MEDIA_NOUNS: Readonly<Record<MediaKind, string>> = { image: 'an image', audio: 'an audio clip', video: 'a video' };
+
+/**
+ * A node that generates one kind of media, as the engine describes it: its questions lane gives answers
+ * and the lane of its kind. Its own `model` field lists its models, as a provider's chat node lists its.
+ */
+export interface MediaNode {
+	/** Its service (`rocketride.image_generate_gemini`); its published pipeline is named after it. */
+	readonly service: string;
+	readonly kind: MediaKind;
+	/** As the user knows it ("Gemini Images"): its node's title. */
+	readonly title: string;
+	/** The credential type of the connection it runs on; absent for a node that takes none (a model the engine runs itself). */
+	readonly credentialType?: string;
+	/** The credential modes of that type its node takes (its credentials block's `credentialModes`, Gemini Speech's `apiKey`); absent: every one. */
+	readonly credentialModes?: readonly string[];
+	readonly models: ProviderModels;
+}
+
+/** Which node and model one kind of media is generated with: the person's setting for the kind. */
+export interface MediaChoice {
+	/** The media node's service. */
+	readonly service: string;
+	/** The model as its node's `model` field names it. */
+	readonly model: string;
+}
+
+/**
+ * The person's media settings, by kind, the same in every chat: the node and model they chose for it. A kind
+ * with none is off (the panel's Disabled): nothing is generated until they choose one, and the agent asks.
+ */
+export type MediaSettings = Readonly<Partial<Record<MediaKind, MediaChoice>>>;
+
+/** Each media kind as a sentence names all of it (the leave-off button, the agent's ask). */
+export const MEDIA_TITLES: Readonly<Record<MediaKind, string>> = { image: 'Images', audio: 'Audio', video: 'Video' };
+
+/** A model of each media kind, as a sentence names one (the agent's ask, the reply once one is chosen). */
+export const MEDIA_MODEL_NOUNS: Readonly<Record<MediaKind, string>> = { image: 'an image model', audio: 'an audio model', video: 'a video model' };
+
+/**
+ * A kind's setting as it is stored: `<service>/<model>` (a service holds no slash, so the first one splits them).
+ *
+ * @param setting - The node and model.
+ * @returns Its stored text.
+ */
+export function mediaSettingText(setting: MediaChoice): string {
+	return `${setting.service}/${setting.model}`;
+}
+
+/**
+ * Reads a kind's stored setting (mediaSettingText). Anything else, the empty default included, is no setting:
+ * the kind is off; whether the engine still has that node and model is mediaAmong's to tell.
+ *
+ * @param raw - The stored value.
+ * @returns The setting, or undefined for none.
+ */
+export function parseMediaSetting(raw: unknown): MediaChoice | undefined {
+	if (typeof raw !== 'string') return undefined;
+	const at = raw.indexOf('/');
+	return at > 0 && at < raw.length - 1 ? { service: raw.slice(0, at), model: raw.slice(at + 1) } : undefined;
+}
+
+/** What the media menu shows of a node. */
+export interface MediaOffer extends MediaNode {
+	/** The name its pipeline gives its connection: the type's standard name, with the title of the one credential mode its node takes (`Google API key`); absent for a node that takes none. */
+	readonly connectionName?: string;
+	/** The connection that name finds for the user; null when none is available to them, or the node takes none. */
+	readonly connection: OfferConnection | null;
+	/** The menu's line for it: a provider's line (ProviderOffer.connectionText), or that it takes no connection. */
+	readonly connectionText: string;
+}
+
+/** Whether a call can run on a media node now: it takes no connection, or the one its pipeline's name finds can serve. */
+export function mediaReady(offer: MediaOffer): boolean {
+	return offer.credentialType === undefined || offer.connection?.ready === true;
+}
+
+/**
+ * The node and model a kind of media is generated with: the person's setting while a node of that kind shows and
+ * lists its model, marked deprecated or not, whether or not its connection can serve now (the agent then asks
+ * the person to fix it, and never moves to another node). Nothing is picked for the person: a kind with no
+ * setting, or one whose node or model the engine no longer has, is off until they choose.
+ *
+ * @param offers - The media nodes the user sees, by title.
+ * @param kind - The kind to generate.
+ * @param wanted - The person's setting for the kind, if any.
+ * @returns The node and model, or undefined when the kind is off.
+ */
+export function mediaAmong(offers: readonly MediaOffer[], kind: MediaKind, wanted: MediaChoice | undefined): MediaChoice | undefined {
+	if (!wanted) return undefined;
+	return offers.some((offer) => offer.kind === kind && offer.service === wanted.service && (offer.models.kind === 'typed' || listsModel(offer, wanted.model))) ? wanted : undefined;
 }

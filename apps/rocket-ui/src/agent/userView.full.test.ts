@@ -77,7 +77,7 @@ test("a builder restored from a by-folder key with no hold in memory (a page rel
 	assert.deepEqual([restored.session.agentOpened, restored.session.adoptsExternalChanges], [true, false]);
 	await restored.inner.queueBuild();
 	assert.deepEqual(restored.statuses[restored.statuses.length - 1], { state: 'held', reason: HELD_MESSAGE });
-	assert.equal(HELD_MESSAGE, 'Rocket changed this app. Reload preview to run it.');
+	assert.equal(HELD_MESSAGE, "Rocket's changes are waiting for your approval.");
 	assert.equal(restored.session.awaitingApproval, true, 'the preview area offers Reload preview');
 	assert.deepEqual(restored.linked, [], 'nothing was linked');
 

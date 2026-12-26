@@ -19,9 +19,11 @@
  * inline as its title, body and footer, since an open dialog draws them;
  * Banner as a status or alert div carrying its variant; StatusDot as a span
  * carrying its variant; AnchoredPopup in place while open and nothing while
- * closed; PopupRow as its content; InputField as a native input; Disclosure
- * as its summary line, and what is under it while open; ToggleGroup
- * as its pressed-state buttons; useLatest as the shell's latest-value ref;
+ * closed; PopupRow as its content, choosable when it has a handler;
+ * InputField as a native input; Disclosure as its summary line, and what is
+ * under it while open; ToggleGroup as its named group of pressed-state buttons,
+ * each with its hover text and choosing its option; SelectMenu as its trigger
+ * and its rows, each choosable; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
  * region; MiniContainer, MiniCard, Section and LabelValue as their text;
@@ -30,7 +32,10 @@
  * Explorer as its rows' paths, or its config's empty words with no row),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
- * serves and no copy can drift) and its README image rule the same way,
+ * serves and no copy can drift), its README image rule, its value formatters
+ * (formatBytes and the rest of util/format) and the other pure modules in
+ * SHELL_PURE the same way, serves the shell's REAL media control (MediaView,
+ * see SHELL_REAL_CONTROLS) so the trace's media tests read what the control draws,
  * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
  * the same way (the form, its OAuth environment, the model, the validator
  * and the rest of its barrel members this package imports,
@@ -125,8 +130,9 @@ const stub = {
 	// The anchored popup, drawn in place while open (the real one portals); closed draws nothing.
 	AnchoredPopup: ({ open, children }) =>
 		open ? React.createElement('div', { 'data-popup': 'open' }, children) : null,
-	// A popup menu row: its content.
-	PopupRow: ({ children }) => React.createElement('div', null, children),
+	// A popup menu row: its content, a button when it can be chosen, as the real row is.
+	PopupRow: ({ onClick, children }) =>
+		React.createElement('div', { role: onClick ? 'button' : undefined, onClick }, children),
 	// The shell's input is a styled native input: every prop passes through.
 	InputField: (props) => React.createElement('input', props),
 	// The open-and-close line: its summary as a button saying whether it is open, what is under it only while open.
@@ -137,15 +143,49 @@ const stub = {
 			React.createElement('button', { type: 'button', 'aria-expanded': open }, summary),
 			open ? children : null
 		),
-	// The segmented control: one pressed-state button per option.
-	ToggleGroup: ({ options, value, disabled }) =>
+	// The segmented control: its named group of pressed-state buttons, each with its hover text, which chooses
+	// its option (single) or flips it (multi).
+	ToggleGroup: ({ options, multi, value, values, onChange, onToggle, disabled, 'aria-label': label }) =>
 		React.createElement(
 			'div',
-			{ role: 'group' },
+			{ role: 'group', 'aria-label': label },
 			options.map((option) =>
 				React.createElement(
 					'button',
-					{ key: option.id, type: 'button', 'aria-pressed': option.id === value, disabled },
+					{
+						key: option.id,
+						type: 'button',
+						title: option.title,
+						'aria-pressed': multi ? values.includes(option.id) : option.id === value,
+						disabled,
+						onClick: () => (multi ? onToggle(option.id) : onChange(option.id)),
+					},
+					option.label,
+				),
+			),
+		),
+	// The select menu: its trigger (its accessible name, its value or placeholder, off while disabled), then
+	// each row as an option carrying its id, its group, whether it is chosen and whether it can be, which a
+	// press chooses (the real list opens from the trigger; here its rows are always drawn).
+	SelectMenu: ({ value, placeholder, options, onSelect, disabled, 'aria-label': label }) =>
+		React.createElement(
+			'div',
+			{ 'data-select-menu': '', 'aria-label': label },
+			React.createElement('button', { type: 'button', 'aria-label': label, disabled }, value || placeholder),
+			options.map((option) =>
+				React.createElement(
+					'div',
+					{
+						key: option.id,
+						role: 'option',
+						'data-id': option.id,
+						'data-group': option.group,
+						'aria-selected': !!option.selected,
+						'aria-disabled': option.disabled || undefined,
+						onClick: () => {
+							if (!disabled && !option.disabled) onSelect(option.id);
+						},
+					},
 					option.label,
 				),
 			),
@@ -318,6 +358,20 @@ const SHELL_PURE = {
 		'inCredentialModes',
 	],
 	'modules/agent-connections/connectionForm.ts': ['connectionNameFor'],
+	'util/format.ts': ['formatBytes', 'formatDate', 'formatDuration'],
+};
+
+/**
+ * Shell controls served real, like the node-config form: source (relative to
+ * packages/shell/src), then the members the barrel names. Each one's modules
+ * import the shell relatively, so the control draws as the shell draws it. The
+ * media control reads the connection only for a stored file's link; under node
+ * the real connection is never up, so such an item draws the control's own
+ * not-connected placeholder (the shell's own MediaView suite draws it under
+ * node the same way, its connection modules included).
+ */
+const SHELL_REAL_CONTROLS = {
+	'components/media/MediaView.tsx': ['MediaView'],
 };
 
 /**
@@ -348,8 +402,8 @@ for (const [source, members] of Object.entries(NODE_CONFIG_NAMED)) {
 	for (const member of members) serveNodeConfig(member, source, member);
 }
 
-// step: the pure shell modules, member by member, loaded on first use (tsx compiles them)
-for (const [source, members] of Object.entries(SHELL_PURE)) {
+// step: the pure shell modules and the real controls, member by member, loaded on first use (tsx compiles them)
+for (const [source, members] of [...Object.entries(SHELL_PURE), ...Object.entries(SHELL_REAL_CONTROLS)]) {
 	for (const member of members) {
 		Object.defineProperty(stub, member, {
 			enumerable: true,

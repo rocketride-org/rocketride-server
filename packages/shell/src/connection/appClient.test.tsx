@@ -30,6 +30,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { RocketRideClient } from 'rocketride';
+import type { PIPELINE_RESULT, SUBMIT_RESULT, SubmitOptions } from 'rocketride';
 import { AppClientScope, appClientView, stampableAppId, useAppClient, withAppScope } from './appClient';
 
 // =============================================================================
@@ -37,7 +38,6 @@ import { AppClientScope, appClientView, stampableAppId, useAppClient, withAppSco
 // =============================================================================
 
 type UseOptions = Parameters<RocketRideClient['use']>[0];
-type SubmitOptions = Parameters<RocketRideClient['submit']>[0];
 type RestartOptions = Parameters<RocketRideClient['restart']>[0];
 
 /** A client that records the options its run calls receive, and never connects. */
@@ -50,9 +50,11 @@ class RecordingClient extends RocketRideClient {
 		return { token: 'control' };
 	}
 
-	override async submit(options: SubmitOptions = {}): ReturnType<RocketRideClient['submit']> {
+	override submit(options: SubmitOptions & { token: string }): Promise<PIPELINE_RESULT | undefined>;
+	override submit(options?: SubmitOptions & { token?: undefined }): Promise<SUBMIT_RESULT>;
+	override async submit(options: SubmitOptions = {}): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined> {
 		this.calls.push({ method: 'submit', options });
-		return { token: 'control' } as Awaited<ReturnType<RocketRideClient['submit']>>;
+		return { token: 'control', resolved: '@me', engineKey: 'engine', converged: 'started', ignored: [] };
 	}
 
 	override async restart(options: RestartOptions): Promise<void> {

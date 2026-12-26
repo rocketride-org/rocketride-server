@@ -8,6 +8,7 @@
  */
 
 import type { ReactNode } from 'react';
+import type { Item } from 'rocketride';
 import type { TurnController } from './turns/turnController';
 
 // =============================================================================
@@ -48,6 +49,12 @@ export interface ChatMessage {
 	body?: ChatMessageBody;
 	/** On the row that carries a turn's result: how long the turn spent working, in ms (time waiting on the user excluded). */
 	elapsedMs?: number;
+	/**
+	 * On a bot row: the answer's items, in the model's order, when the answer holds more than
+	 * text (JSON, an image, audio, video). The bubble draws them in place of `text`, which keeps
+	 * the answer's plain text. A host `body` wins over them.
+	 */
+	items?: Item[];
 }
 
 /** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
@@ -114,8 +121,8 @@ export interface IChatViewProps {
 	emptySlot?: ReactNode;
 	/** Optional node rendered before the input field (reserved for future attachments). */
 	leadingInputSlot?: ReactNode;
-	/** The host's controls along the bottom edge of the composer's box (see ChatInputFieldProps.controlsRow). */
-	controlsRow?: { start?: ReactNode; end?: ReactNode };
+	/** The host's controls along the bottom edge of the composer's box, and its tray inside the box above them (see ChatInputFieldProps.controlsRow). */
+	controlsRow?: { start?: ReactNode; end?: ReactNode; tray?: ReactNode };
 	/** Turn controls from `useChatMessages().turn`: Stop (and Esc) while a turn runs, and Edit and Remove on queued messages. Without it the view is v0's. */
 	turn?: ChatTurnView;
 	/** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
@@ -211,7 +218,7 @@ export interface ChatAskView {
 /**
  * The running turn, as an injected `request` sees it. Once the turn settles
  * (its answer or error, or Stop's grace running out) it is inert: the status
- * sink drops rows and `takeQueued` returns [].
+ * sink and `showResult` drop rows and `takeQueued` returns [].
  */
 export interface ChatTurn {
 	/** The rows before this turn's opening user row: the conversation the turn answers in. */
@@ -232,6 +239,18 @@ export interface ChatTurn {
 	 * stopping or settled, it shows nothing and answers 'stopped' at once.
 	 */
 	ask(card: ChatAskCard): ChatAsking;
+	/**
+	 * Puts one finished result in the thread now, while the turn works: the
+	 * same bot row a returned result becomes (its text, key, items and error
+	 * flag), after the turn's rows so far and before any queued row. The row
+	 * is the thread's from then on, so a Stop keeps it, above the stop row.
+	 * The controller writes the returned results as rows of their own, so a
+	 * result shown here is left out of what the request returns. On a turn
+	 * that has settled it shows nothing.
+	 *
+	 * @param result - The result, as the request would have returned it.
+	 */
+	showResult(result: TextResult): void;
 }
 
 /** Where a chat's one turn slot stands. */
@@ -262,6 +281,10 @@ export interface ChatTurnView {
 export interface TextResult {
 	text: string;
 	key: string;
+	/** The answer's items, when it holds more than text: the row draws them (see {@link ChatMessage.items}). */
+	items?: Item[];
+	/** True when this result is a failed answer: `text` is its error, drawn as an error row. */
+	isError?: boolean;
 }
 
 // =============================================================================

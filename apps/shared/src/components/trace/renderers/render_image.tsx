@@ -28,7 +28,7 @@ type ImageData = ImageStreamData | ImageMetaData | MediaResultData;
 export function isImage(data: unknown): data is ImageData {
 	if (!data || typeof data !== 'object') return false;
 	const d = data as Record<string, unknown>;
-	// Final-result media entry: {mime_type, image|path, metadata?}
+	// Final-result media entry: {mimeType, image|path, ...} (by value or by reference)
 	if (isMediaResult(data, 'image')) return true;
 	if (typeof d.action === 'number') return true;
 	if (typeof d.format === 'string' || typeof d.width === 'number') return true;

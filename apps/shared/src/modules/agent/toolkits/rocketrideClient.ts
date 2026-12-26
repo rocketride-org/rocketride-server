@@ -32,7 +32,8 @@
  * - `{ "filepath": ... }` for `use`, `submit`, `restart`, `validate` and `deploy.add` is read from the run's workspace
  *   view, unsaved edits included, and passed as `pipeline`.
  * - Results go through `toolText`, except `getService(s)` (static schemas, not redacted) and the run
- *   token of a `use`, `submit` or `deploy.run` result, which stays readable.
+ *   token of a `use`, `submit` or `deploy.run` result, which stays readable. A media item an answer
+ *   holds inline keeps everything but its bytes (withoutMediaBytes).
  * - A call the server refuses only because its uses wait for their owners' answers asks the user
  *   through the conversation's consent dialog (`allow`), and is made once more when they allowed it.
  */
@@ -43,6 +44,7 @@ import { isEnvFile } from '../../vfs/envFiles';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { consentQuestionOf, refusalDialogOf } from '../../../tools/pipelines/authRequired';
 import { DEVELOPER_REQUIRED_GUIDANCE, isDeveloperRequiredRefusal } from '../../../tools/pipelines/developerRequired';
+import { MEDIA_KINDS } from '../model';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
 import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, workspacePath, type ClientGetter, type JsonObject } from './common';
@@ -289,11 +291,35 @@ function resultText(method: string, result: unknown, hide: (text: string) => str
 	if (method === 'getServices') return clip(JSON.stringify(catalogOf(result), null, 1), CATALOG_HINT);
 	if (method === 'getService') return clip(JSON.stringify(result, null, 1), SERVICE_HINT);
 
-	if (RUN_TOKEN_METHODS.has(method) && isJsonObject(result) && typeof result.token === 'string') {
-		const { token, ...rest } = result;
+	const shown = withoutMediaBytes(result);
+	if (RUN_TOKEN_METHODS.has(method) && isJsonObject(shown) && typeof shown.token === 'string') {
+		const { token, ...rest } = shown;
 		return clip(hide(JSON.stringify({ token, ...redactSecrets(rest, hide) }, null, 1)), RESULT_HINT);
 	}
-	return toolText(result, RESULT_HINT, hide);
+	return toolText(shown, RESULT_HINT, hide);
+}
+
+/** What stands in a tool result for an answer's inline media bytes. */
+function bytesLeftOut(chars: number): string {
+	return `[${chars} characters of base64 left out: ask without mediaReturn "inline" to get the item as a stored file's path]`;
+}
+
+/**
+ * A run's result with the inline bytes of every media item in its answers left out: an image, audio or
+ * video item the node returned inline (`data`, base64) keeps its type and anything else it holds, so the
+ * model learns what came back without the bytes reaching a tool result. Anything else is returned as it is.
+ */
+function withoutMediaBytes(result: unknown): unknown {
+	if (!isJsonObject(result) || !Array.isArray(result.answers)) return result;
+	const answers = result.answers.map((entry: unknown) => {
+		if (!isJsonObject(entry) || !Array.isArray(entry.answer)) return entry;
+		const items = entry.answer.map((item: unknown) => {
+			if (!isJsonObject(item) || !MEDIA_KINDS.some((kind) => kind === item.type) || !isJsonObject(item.value) || typeof item.value.data !== 'string') return item;
+			return { ...item, value: { ...item.value, data: bytesLeftOut(item.value.data.length) } };
+		});
+		return { ...entry, answer: items };
+	});
+	return { ...result, answers };
 }
 
 // =============================================================================

@@ -11,6 +11,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Item } from 'rocketride';
 import type { ChatStatusSink, ChatTurn, TextResult } from '../types';
 import { TurnController, type ChatRequest } from './turnController';
 
@@ -150,6 +151,80 @@ test('a card open at Stop answers stopped, a click after it does nothing, and a 
 	await tick();
 	assert.equal(await call.turn.ask({ title: 'late' }).answer, 'stopped');
 	assert.equal(chat.snapshot().asks.length, 0);
+});
+
+/** A generated image, as a stored file: what a result row a turn shows while it works carries. */
+const IMAGE: Item[] = [{ type: 'image', value: { mimeType: 'image/png', path: '.tmp/fox.png' } }];
+
+/** That image's result, as a request shows it. */
+const SHOWN: TextResult = { text: 'Generated: .tmp/fox.png', key: 'media', items: IMAGE };
+
+test('a result the turn shows while it works lands at once, in order and with its items, and a Stop keeps it above the stop row', async () => {
+	const { chat, calls } = scripted();
+	chat.send('a');
+	calls[0].onStatus('thinking', 'generating');
+	chat.send('b');
+	calls[0].turn.showResult(SHOWN);
+	calls[0].onStatus('thinking', 'next step');
+	assert.deepEqual(
+		thread(chat),
+		[
+			['user', 'a', false],
+			['status', 'generating', false],
+			['bot', SHOWN.text, false],
+			['status', 'next step', false],
+			['user', 'b', true],
+		],
+		'at once, after the rows so far and before the queued row'
+	);
+	const row = chat.snapshot().messages[2];
+	assert.deepEqual({ resultKey: row.resultKey, items: row.items }, { resultKey: 'media', items: IMAGE }, 'the row a returned result would be');
+	chat.stop();
+	calls[0].answer('ignored');
+	await tick();
+	const rows = chat.snapshot().messages;
+	assert.deepEqual(
+		rows.map((m) => [m.sender, m.resultKey ?? '']),
+		[
+			['user', ''],
+			['status', ''],
+			['bot', 'media'],
+			['status', ''],
+			['bot', ''],
+		],
+		'the shown row stays, above the stop row'
+	);
+	assert.ok(rows.at(-1)?.text.startsWith('Stopped by you'));
+});
+
+test('a result shown before a Stop stays when the request outlasts the grace, and a closed turn shows nothing more', async () => {
+	const { chat, calls } = scripted({ stopGraceMs: 0 });
+	chat.send('a');
+	calls[0].turn.showResult(SHOWN);
+	chat.stop();
+	await new Promise((resolve) => setTimeout(resolve, 5));
+	assert.equal(chat.snapshot().phase, 'idle', 'the grace closed the turn without the request');
+	assert.deepEqual(
+		chat.snapshot().messages.map((m) => m.items ?? null),
+		[null, IMAGE, null],
+		'the opening row, the shown row, the stop row'
+	);
+	calls[0].turn.showResult({ text: 'late', key: 'media', items: IMAGE });
+	assert.ok(!chat.snapshot().messages.some((m) => m.text === 'late'), 'a settled turn shows nothing');
+});
+
+test('a result shown while the turn works is not written again when the turn answers: the returned rows follow it', async () => {
+	const { chat, calls } = scripted();
+	chat.send('a');
+	calls[0].turn.showResult(SHOWN);
+	calls[0].answer('Here it is.');
+	await tick();
+	assert.deepEqual(thread(chat), [
+		['user', 'a', false],
+		['bot', SHOWN.text, false],
+		['bot', 'Here it is.', false],
+	]);
+	assert.equal(chat.snapshot().messages.filter((m) => m.items).length, 1, 'the item shows once');
 });
 
 test('the snapshot carries when the running turn began, and drops it once idle', async () => {

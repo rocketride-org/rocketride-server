@@ -6,20 +6,22 @@
 /**
  * Builder mode's start screen: the empty view of an Agent conversation tab (AgentHost.startScreen). The box
  * sends the conversation's first message in place; a starting point fills the box; a card opens like a browser's
- * new tab page (openFromStart). Until the model the first turn will ask can answer, a connect chip and tray
- * (ConnectModelCard) take the picker's place, and Start opens the tray; the text stays in the box. Readiness
+ * new tab page (openFromStart). One chip in the box's model slot opens a tray in the box drawing the shared model
+ * panel (ConnectModelCard). Until the model the first turn will ask can answer, the chip says the step left and
+ * Start opens the tray, the text staying in the box; once it can, the chip names the model, plain, and the tray
+ * still opens from it to change the model or set the media models. Readiness
  * is read again when the person's connections change (the shell's connections store, which also reloads
  * when the window gets the focus), and when the window, the page or this screen gets the focus back. Coder
  * mode keeps the stock welcome.
  */
 
-import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Plus } from 'lucide-react';
 import { Button, commonStyles, getClient, useConnections } from 'shell';
 import type { Documents } from 'shell';
 import { AgentSession } from 'shared/modules/agent/agent';
-import type { AgentStartScreen, AgentStartViewProps } from 'shared/modules/agent/host';
+import { findAgentHost, type AgentStartScreen, type AgentStartViewProps } from 'shared/modules/agent/host';
 import { useAgentSessionState } from 'shared/modules/agent/agentStatus';
 import { readModelSetup, type ModelSetup } from 'shared/modules/agent/modelEngine';
 import { AppsIcon } from 'shared/components/icons/AppsIcon';
@@ -33,9 +35,9 @@ import { ROCKET_MODE_KEY, rocketModeOf } from '../mode/rocketMode';
 import { scanApps, type StoredApp } from '../preview/session/appStore';
 import { setStartState } from '../tour/tourStops';
 import { isStageOn, showsTarget } from '../mode/stagePlace';
-import { ConnectChip, ConnectTray, chipText, focusFirstIn, mayMoveFocus } from './ConnectModelCard';
-import { StartModelMenu } from './StartModelMenu';
-import { askedReady, keyFieldsOf, readinessOf, type SetupRead, type TurnModel } from './readiness';
+import { focusFirstIn, mayMoveFocus } from 'shared/tools/agent/ModelPanel';
+import { ConnectChip, ConnectTray, chipText } from './ConnectModelCard';
+import { askedReady, readinessOf, type SetupRead, type TurnModel } from './readiness';
 
 // =============================================================================
 // STARTING POINTS
@@ -449,13 +451,12 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	// step: the person's connections and the connection types, from the shell's one store: a change (a key
 	// added, a connection fixed, disabled or deleted elsewhere, the store's reload on focus) reads the models
 	// again, after ready too, so a connection that stops serving brings the chip back
-	const { connections, types, status: connectionsStatus, refresh: refreshConnections } = useConnections();
+	const { connections, status: connectionsStatus, refresh: refreshConnections } = useConnections();
 	useEffect(() => {
 		if (!connecting.current) reread(false);
 	}, [connections, reread]);
-	// step: each provider a key alone connects, from the types the store holds; until they are read nothing is checked
-	const keyFields = useMemo(() => (typeof read === 'object' && connectionsStatus === 'ready' ? keyFieldsOf(read.providers, types) : null), [read, connectionsStatus, types]);
-	const setupRead: 'reading' | 'failed' | SetupRead = typeof read !== 'object' ? read : connectionsStatus === 'loading' ? 'reading' : { setup: read, keyFields };
+	// step: the tray's panel tells from the connection types which providers a key alone connects; until they are read nothing is checked
+	const setupRead: 'reading' | 'failed' | SetupRead = typeof read !== 'object' ? read : connectionsStatus === 'loading' ? 'reading' : { setup: read, typesRead: connectionsStatus === 'ready' };
 	const readiness = readinessOf(setupRead, turnModel.current);
 	const ready = readiness.kind === 'ready';
 	const trayRef = useRef<HTMLElement>(null);
@@ -508,10 +509,13 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		focusFirstIn(trayRef.current);
 	});
 
-	// the tray stays through a failed check, so a Retry finds it as it was
+	// the tray closes as the model becomes able to answer, and opens again from the chip while it can; it stays
+	// through a failed check, so a Retry finds it as it was
 	useEffect(() => {
 		if (ready) setTrayOpen(false);
 	}, [ready]);
+	// the setup the chip and the tray are drawn over: the card's while a model is to connect, the last read once one can answer
+	const slotSetup = readiness.kind === 'connect' ? readiness.setup : ready && typeof read === 'object' ? read : null;
 
 	const focusBox = useRef(false);
 	// the chip showed since the model was last ready: a read of its own that makes it ready is announced too
@@ -521,8 +525,16 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	lastRead.current = setupRead;
 	const onConnected = (provider: string): void => {
 		setAnnounce(connected(provider));
-		focusBox.current = true;
 		reread(true);
+		// step: a pick in a tray opened while the model could already answer (to change it): the tray closes and the box
+		// takes the focus at once, as the chat's model popup does; before that, the ready effect below does both once the
+		// read says the model can answer
+		if (ready) {
+			if (!sent.current && mayMoveFocus(trayRef.current)) boxRef.current?.focus();
+			setTrayOpen(false);
+			return;
+		}
+		focusBox.current = true;
 	};
 	// the chip shows again: the status line empties, so the next connect is read even if it says the same
 	useEffect(() => {
@@ -626,13 +638,13 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 							}
 						}}
 					/>
-					{readiness.kind === 'connect' && trayOpen && <ConnectTray ref={trayRef} id={trayId} setup={readiness.setup} keyFields={readiness.keyFields} preselect={readiness.provider} model={model} disabled={disabled} narrow={narrow} onConnected={onConnected} onBusy={onBusy} onClose={closeTray} />}
+					{slotSetup && trayOpen && <ConnectTray ref={trayRef} id={trayId} setup={slotSetup} model={model} mediaStore={findAgentHost()?.media} disabled={disabled} narrow={narrow} onConnected={onConnected} onMediaPicked={() => reread(true)} onBusy={onBusy} onClose={closeTray} />}
 					<div style={styles.boxRow}>
 						<span id={hintId} style={styles.hint}>
 							Enter to start · Shift+Enter for a new line
 						</span>
 						<span style={styles.boxEnd}>
-							{readiness.kind === 'connect' ? <ConnectChip ref={chipRef} text={chipText(readiness.setup, connectBusy, readiness.provider)} open={trayOpen} trayId={trayId} busy={connectBusy} disabled={disabled} onToggle={toggleTray} /> : ready && typeof read === 'object' && <StartModelMenu setup={read} model={model} disabled={disabled} onPicked={() => boxRef.current?.focus()} />}
+							{slotSetup && <ConnectChip ref={chipRef} text={chipText(slotSetup, connectBusy, turnModel.current(slotSetup))} open={trayOpen} trayId={trayId} ready={ready} busy={connectBusy} disabled={disabled} onToggle={toggleTray} />}
 							<span style={styles.startButton}>
 								<Button variant="primary" disabled={!canSend} onClick={submit}>
 									Start building

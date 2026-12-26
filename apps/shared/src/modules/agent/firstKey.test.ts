@@ -81,7 +81,7 @@ const sessionPath = (sessionId: string): string => `.agents/first-key.test/${ses
 
 /**
  * A client with the engine's provider nodes, the person's connections as `rows` gives them, and a model
- * that answers every text question with `answer`. Each submit is counted in `submits`, and every write is kept.
+ * that answers every text question with `answer`. Each model send is counted in `submits`, and every write is kept.
  */
 function client(rows: () => Array<Record<string, unknown>>, answer = JSON.stringify({ thought: 'done', done: true, answer: 'Answered.' })): { submits: string[]; written: Map<string, unknown> } {
 	const submits: string[] = [];
@@ -99,10 +99,11 @@ function client(rows: () => Array<Record<string, unknown>>, answer = JSON.string
 		getServices: async () => ({ services: Object.fromEntries(Object.entries(SERVICES).map(([name, definition]) => [name, { ...definition, properties: undefined }])) }),
 		getService: async (name: string) => SERVICES[name],
 		credentials: { types: async () => TYPES, list: async () => rows() },
-		submit: async (o: { data: string }) => {
-			submits.push(o.data);
-			// a native turn is refused before any provider call, so the text question follows
-			if ('messages' in JSON.parse(o.data)) return { token: 'tk', answers: [{ error: { code: 'tools_unsupported', message: 'none' } }] };
+		chat: async (o: { question: { toDict(): Record<string, unknown> } }) => {
+			const sent = o.question.toDict();
+			submits.push(JSON.stringify(sent));
+			// a native turn (it names tools) is refused before any provider call, so the text question follows
+			if ('tools' in sent) return { token: 'tk', answers: [{ error: { code: 'tools_unsupported', message: 'none' } }] };
 			return { token: 'tk', answers: [answer] };
 		},
 	};
@@ -188,7 +189,7 @@ test('a connection card the key was added from carries on by itself with Continu
 	let refused = 0;
 	client(() => [mine('anthropic', 'Anthropic')]);
 	const base = (globalThis as { __shellTestClient?: Record<string, unknown> }).__shellTestClient!;
-	base.submit = async () => {
+	base.chat = async () => {
 		refused++;
 		throw Object.assign(new Error('refused'), { code: 'TASK_AUTH_REQUIRED', missing: [{ node: 'llm_anthropic_1', type: 'anthropic', label: 'Anthropic', name: 'Anthropic', reason: 'connection_disabled', text: 'Anthropic (yours) is disabled' }] });
 	};

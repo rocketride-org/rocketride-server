@@ -31,14 +31,15 @@
  * record holds file content, so it goes to `options.undo`, never the result.
  * The model comes in through `options.chatModel` and browser-only parts (Monaco
  * markers) through `deps`, so tests run without a browser. One `Approvals` per run
- * rates every tool act; the model's own calls never pass through it.
+ * rates every tool act; the model's own calls never pass through it. An item
+ * a generate tool makes goes to `options.showMedia`, as its stored path, never its bytes.
  */
 
 import type { ChatAskCard, ChatAsking, ChatMessage } from 'shell';
-import type { ConsentQuestion } from 'rocketride';
+import type { ConsentQuestion, MediaItem } from 'rocketride';
 
 import { findAgentHost, type AgentHost, type UserView } from './host';
-import type { ChatModel, KeyTrouble } from './model';
+import type { ChatModel, KeyTrouble, MediaKind, MediaSettings } from './model';
 import { CORE_PROMPT } from './prompts';
 import { APP_CHECK_TOOL, AppCheckToolkit, monacoMarkerSource, reportPassed, typesNote } from './toolkits/appCheck';
 import type { CheckReport, MarkerSource } from './toolkits/appCheck';
@@ -46,10 +47,11 @@ import { Approvals, DECLINED } from './toolkits/approval';
 import { AppToolkit, DEPLOY_APP_TIMEOUT_MS } from './toolkits/appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './toolkits/appUse';
 import { AskUserToolkit } from './toolkits/askUser';
-import { type ChoiceFn, type ClientGetter, isJsonObject, redactDeep, redactText, shellChoice, textArg, unwrap } from './toolkits/common';
+import { type ChoiceFn, type ClientGetter, isJsonObject, redactDeep, redactText, requireClient, shellChoice, textArg, unwrap } from './toolkits/common';
 import { FilesystemTools, normalizePath, type FileTracker } from './toolkits/filesystem';
 import { FindModelToolkit } from './toolkits/findModel';
 import { findApp, InventoryToolkit, readApps } from './toolkits/inventory';
+import { GENERATE_MEDIA_TIMEOUT_MS, GENERATE_MEDIA_TOOL, MediaToolkit } from './toolkits/media';
 import { NodeToolkit } from './toolkits/nodeTools';
 import { validateNote, validateSaved, type SaveValidation } from './toolkits/pipelineValidate';
 import { byToken, fileOf, NOT_ALLOWED, RocketRideClientToolkit, RUN_METHODS, RunLedger, sentTo } from './toolkits/rocketrideClient';
@@ -84,7 +86,7 @@ const CUT_ERROR = /(?:^\{|[[,]\s*\{)\s*"error"\s*:(?!\s*(?:null|false|""))|[[,]\
 const NOT_CHECKED = 'Not checked: the run stopped before a check passed after the last change.';
 
 /** Why an App Builder show_view opened builds nothing new once the turn that opened it has ended: no chat to ask its boot approval in. */
-const SHOWN_BUILDER_ENDED = "The turn that opened this App Builder has ended, so it runs no newer code of the app. Use Reload preview in this builder to run the current files of its folder.";
+const SHOWN_BUILDER_ENDED = "The turn that opened this App Builder has ended, so it runs no newer code of the app. Use Approve and run (or Run changes) in this builder to run the current files of its folder.";
 
 /** A path inside an app: the app's folder under `apps/`, then at least one more segment. */
 const APP_PATH = /^apps\/([^/]+)\/./;
@@ -136,6 +138,15 @@ export interface AgentRunOptions {
 	undo?: (record: UndoRecord) => void;
 	/** Where the turn's model requests and tool calls are reported, already bound to the turn (default: nothing). */
 	report?: TurnReport;
+	/**
+	 * The person's media settings as the turn started: each kind's node and model; a kind with none is off, and its
+	 * generate tool asks the person to choose one (default: none).
+	 */
+	media?: MediaSettings;
+	/** The media kinds the person left off in answer to this turn's message: their generate tools refuse, and never ask again (default: none). */
+	mediaLeftOff?: readonly MediaKind[];
+	/** Shows an item a generate tool made in the chat, with the row's plain text (default: shown nowhere; the tool result still names its file). */
+	showMedia?: (item: MediaItem, text: string) => void;
 }
 
 /** What one run needs from its host. The optional parts have browser defaults; tests always pass them. */
@@ -810,7 +821,8 @@ export async function runAgent(request: string, callback: (type: string, content
 	if (options.signal.aborted) runEnded.abort();
 	const askUnsaved: ChoiceFn = (title, message) => userTime.during(choose(title, message, runEnded.signal));
 	// step: the store's own listing, so a folder move or delete sees a .env file inside the build trees the view does not list
-	const files = new FilesystemTools(vfs, afterSave, editor ? { choose: askUnsaved, editor } : undefined, host.listStored?.bind(host));
+	// the link is the host's own client's: the checked client refuses every fs method, which would skip the file tools
+	const files = new FilesystemTools(vfs, afterSave, editor ? { choose: askUnsaved, editor } : undefined, host.listStored?.bind(host), (path, seconds) => requireClient(client).fsGetUrl(path, seconds));
 	// step: a toolkit cuts a long text before the loop sees it, and a cut value no longer matches,
 	// so each one, and the save hook above, hides the values the file tools hid before it cuts
 	const hide = (text: string): string => files.secrets.hideKnown(text);
@@ -844,6 +856,10 @@ export async function runAgent(request: string, callback: (type: string, content
 		appUse,
 		new FindModelToolkit(),
 		new NodeToolkit(approvals.client, vfs, { created: (path) => files.tracker.created(path), page: (path) => files.page(path), onScaffold: () => files.undo.unavailable('this turn created a node') }),
+		// a generation runs on the host's own client, as the model's calls do: its act is rated before it runs, and the stop cancels it.
+		// Its status lines and the items it shows hold text the loop never saw, so they pass through shown too. A kind
+		// the person has not set up ends the turn with its request held as ask_user holds one, so the chat asks for a model
+		new MediaToolkit(client, { signal: options.signal, settings: options.media ?? {}, leftOff: options.mediaLeftOff ?? [], ask: (request) => askUser.hold(request), progress: (text) => callback('thinking', shown(text)), shown: (item, text) => options.showMedia?.(item, shown(text)) }),
 		...(showView ? [new ShowViewToolkit(vfs, showFor(showView))] : []),
 		// step: only where the host can open the upload page
 		...(host.openUpload ? [new SampleToolkit(approvals.client, client, options.conversationId ?? '', (request) => askUser.hold(request), (token) => !!ledger.owned(byToken(token)), hide)] : []),
@@ -916,7 +932,7 @@ export async function runAgent(request: string, callback: (type: string, content
 			tools: composed.tools,
 			finish: checks,
 			emit: (type, text) => callback(type, text),
-			timeoutMs: (tool) => (tool === 'deploy_app' ? DEPLOY_APP_TIMEOUT_MS : TOOL_TIMEOUT_MS),
+			timeoutMs: (tool) => (tool === 'deploy_app' ? DEPLOY_APP_TIMEOUT_MS : tool === GENERATE_MEDIA_TOOL ? GENERATE_MEDIA_TIMEOUT_MS : TOOL_TIMEOUT_MS),
 			signal: options.signal,
 			takeQueued: options.takeQueued,
 			approve: (act, run) =>

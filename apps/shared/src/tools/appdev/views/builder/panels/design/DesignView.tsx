@@ -512,7 +512,7 @@ const styles: Record<string, React.CSSProperties> = {
 	devBadgeErr: {
 		color: 'var(--rr-color-error)',
 	},
-	// Waiting for the user's Reload preview: no failure, so the neutral text colour
+	// Waiting for the user's approval: no failure, so the neutral text colour
 	devBadgeHeld: {
 		color: 'var(--rr-text-secondary)',
 	},
@@ -963,7 +963,7 @@ export const DesignView: React.FC<IDesignViewProps> = ({ host, previewPane, prev
 										</span>
 									) : null}
 									<span style={watch.state === 'error' ? styles.devBadgeErr : watch.state === 'held' ? styles.devBadgeHeld : styles.devBadgeOk}>
-										watch: {watch.state === 'held' ? 'waiting for reload' : watch.state}
+										watch: {watch.state === 'held' ? 'waiting for your approval' : watch.state}
 										{watch.durationMs != null ? ` · ${(watch.durationMs / 1000).toFixed(1)}s` : ''}
 									</span>
 								</>

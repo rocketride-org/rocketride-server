@@ -21,7 +21,8 @@ import { getWorkspaceVfs } from '../workspace/vfs/workspace';
 import { sessionBeside } from '../mode/stagePlace';
 import { useStageHasChat } from '../mode/builderStage';
 import { chatAbout } from '../start/chatAbout';
-import { buildSteps, firstBuildView, STARTER_MARK } from './firstBuild';
+import { buildingTitle, buildSteps, firstBuildView, STARTER_MARK } from './firstBuild';
+import { HELD_MESSAGE } from './session/devSession';
 import type { BuildStep, FirstBuildView } from './firstBuild';
 
 // =============================================================================
@@ -230,9 +231,9 @@ const styles = {
 // =============================================================================
 
 const COPY: Record<FirstBuildView, { title: (name: string) => string; text?: string; mascot: AgentMascotState }> = {
-	working: { title: (name) => `Building ${name}`, mascot: 'thinking' },
+	working: { title: buildingTitle, mascot: 'thinking' },
 	'needs-you': { title: () => 'Waiting for your OK', text: 'Answer in the chat and the agent carries on.', mascot: 'needs-you' },
-	held: { title: (name) => `${name} is ready to run`, mascot: 'ready' },
+	held: { title: (name) => `${name} is ready to run`, text: HELD_MESSAGE, mascot: 'ready' },
 	failed: { title: (name) => `${name} didn't start`, text: 'Ask the agent to fix it in the chat.', mascot: 'stuck' },
 	stopped: { title: () => 'Nothing to show yet', text: 'The agent stopped before the first version. Tell it to carry on in the chat.', mascot: 'idle' },
 	empty: { title: (name) => `${name} is empty`, text: 'Tell the agent what to build.', mascot: 'ready' },
@@ -304,7 +305,7 @@ export const FirstBuildCover: React.FC<FirstBuildCoverProps> = ({ build, name })
 			</div>
 			<div style={styles.words} role="status">
 				<span style={styles.title}>{leaving ? `${name} is ready` : copy.title(name)}</span>
-				{copy.text && !leaving && <span style={styles.text}>{alone ? 'Start a chat and tell the agent what to build.' : copy.text}</span>}
+				{copy.text && !leaving && <span style={styles.text}>{alone && view !== 'held' ? 'Start a chat and tell the agent what to build.' : copy.text}</span>}
 			</div>
 			{view === 'working' && (
 				<ol style={styles.steps}>
@@ -334,7 +335,7 @@ export const FirstBuildCover: React.FC<FirstBuildCoverProps> = ({ build, name })
 				{working && build.startedAt !== undefined && <Clock since={build.startedAt} />}
 				{view === 'held' && !leaving && (
 					<Button variant="primary" small onClick={build.run}>
-						Run it
+						Approve and run
 					</Button>
 				)}
 				{alone && (

@@ -105,8 +105,8 @@ export function isExactVersion(version: unknown): version is string {
 // LOCK MAP
 // =============================================================================
 
-/** The lock file's VFS path (inside the app folder — user truth). */
-const LOCK_FILE = 'rr-lock.json';
+/** The lock file's path inside the app folder (user truth). */
+export const LOCK_FILE = 'rr-lock.json';
 
 /**
  * Reads the app's lock map ({} when absent) — through the workspace view,

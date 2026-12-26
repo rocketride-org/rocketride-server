@@ -42,7 +42,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 import type { ConsentListing } from 'rocketride';
 
-import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
+import { SettingsNav } from '../components/settings/SettingsNav';
 import { buildSettingsNav } from '../components/workspace/settingsNav';
 import { getRegisteredSettingsSections } from '../components/workspace/settingsSections';
 import { AgentConnections } from '../modules/agent-connections/AgentConnections';
@@ -155,6 +155,6 @@ test('a Settings link to the landing section opens Agent Connections on the sett
 	const tree = page.render();
 
 	// The nav marks Agent Connections, and its page is the one drawn
-	assert.equal((find(tree, (element) => element.type === SidebarMenu)?.props as { activeId: string }).activeId, CONNECTIONS_LANDING_SECTION);
+	assert.equal((find(tree, (element) => element.type === SettingsNav)?.props as { activeId: string }).activeId, CONNECTIONS_LANDING_SECTION);
 	assert.ok(find(tree, (element) => element.type === AgentConnections), 'the Agent Connections page is not drawn');
 });

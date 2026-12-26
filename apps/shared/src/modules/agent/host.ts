@@ -31,11 +31,11 @@
  * fake host built from the in-memory workspace.
  */
 
-import type { ComponentType, ReactNode } from 'react';
+import type { ComponentType } from 'react';
 import type { AgentWatchPlace, AppErrorRow, ConsoleRow, WatchStatus } from '../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../vfs/vfsTypes';
 import { GRANTS, type Grant } from './grants';
-import type { ModelChoice, Provider, ProviderId, ProviderOffer } from './model';
+import type { MediaChoice, MediaKind, MediaSettings, ModelChoice, Provider, ProviderId } from './model';
 import type { AgentReport } from './turn';
 
 // =============================================================================
@@ -355,6 +355,12 @@ export interface AgentHost {
 	 */
 	lastModel?: { read(): ModelChoice | undefined; write(choice: ModelChoice): void };
 	/**
+	 * The person's media settings, the same in every chat and on the start screen: each kind's node and model,
+	 * or the kind turned off. A turn reads them as it starts. Hosts without settings leave it out, and every kind
+	 * takes mediaAmong's start.
+	 */
+	media?: MediaSettingsStore;
+	/**
 	 * Opens a workspace file in its editor, for a file link on a turn's card.
 	 * Hosts without editors leave it out, and the link does nothing.
 	 *
@@ -392,8 +398,21 @@ export interface AgentStartViewProps {
 	readonly draft?: { get(): string; set(text: string): void };
 	/** Sends the first message of this conversation; the thread then replaces the start screen. */
 	onSend(text: string): void;
-	/** The conversation's model, so the start screen can connect a provider and show the picker. */
+	/** The conversation's model, so the start screen can connect a provider and change the model. */
 	readonly model: AgentStartModel;
+}
+
+/** The person's media settings as a host keeps them (AgentHost.media). */
+export interface MediaSettingsStore {
+	/** The settings as they stand: the same object until one changes, so a view can read it directly. */
+	read(): MediaSettings;
+	/** Calls `listener` whenever read() may have changed; returns the unsubscribe. */
+	subscribe(listener: () => void): () => void;
+	/**
+	 * Sets one kind's node and model for the person, or clears it (undefined: the kind is off, which is the
+	 * default, so nothing is stored); every chat and the start screen follow, and a running turn keeps its own.
+	 */
+	write(kind: MediaKind, setting: MediaChoice | undefined): void;
 }
 
 /** The conversation's model, as its start screen connects and shows it. */
@@ -412,23 +431,13 @@ export interface AgentStartModel {
 	pick(providers: readonly Provider[], ready: readonly Provider[], unread: readonly ProviderId[]): ModelChoice | undefined;
 	/** Sets the conversation's model for its next turn; it is also the last pick, which a new conversation starts from. */
 	set(choice: ModelChoice): void;
-	/** The conversation's model picker, as the composer shows it. */
-	readonly picker: ReactNode;
 	/**
 	 * Opens the connection screen over the conversation for a connection of the type and the name: the one the
 	 * name finds for the person, or a new one of that type with that name offered; on the choices of `service`
-	 * (the provider's chat node). A new connection saved there starts the conversation on that provider.
+	 * (the provider's chat node, or a media node). A new connection saved there for a chat node starts the
+	 * conversation on that provider.
 	 */
 	openConnection(type: string, name: string, service: string): void;
-	/**
-	 * Adds the person's own connection of the provider's type from its key alone, under the type's standard
-	 * name, then starts the conversation on the provider's default model.
-	 *
-	 * @param provider - A provider whose type takes only a key (the shell's keyFieldOf), and that has no connection of its name yet.
-	 * @param key - The key, as pasted.
-	 * @throws The server's refusal, or why it was not sent; the message never holds the key.
-	 */
-	addKey(provider: ProviderOffer, key: string): Promise<void>;
 }
 
 /** A host's start screen for an empty conversation (AgentHost.startScreen). */

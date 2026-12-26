@@ -16,6 +16,7 @@ import { Banner, Button, commonStyles } from 'shell';
 import type { IAppBuilderHost, WatchStatus } from 'shared/tools/appdev';
 import { ExpandButton, StageTabs, useStageHasChat } from '../mode/builderStage';
 import { chatAbout } from '../start/chatAbout';
+import { BUILD_FAILED } from './firstBuild';
 
 /** The two frames Builder offers. */
 export type PreviewFrame = 'fill' | 'phone';
@@ -39,7 +40,7 @@ const styles: Record<string, CSSProperties> = {
 };
 
 /** What the bar says while a build runs; nothing once the app is up. */
-const STATUS_TEXT: Partial<Record<WatchStatus['state'], string>> = { installing: 'Installing…', building: 'Building…', held: 'Waiting for your OK' };
+const STATUS_TEXT: Partial<Record<WatchStatus['state'], string>> = { installing: 'Installing…', building: 'Building…', held: 'Waiting for your approval' };
 
 export interface BuilderPreviewBarProps {
 	host: IAppBuilderHost;
@@ -50,6 +51,8 @@ export interface BuilderPreviewBarProps {
 	firstBuild: boolean;
 	/** The files hold changes the app on screen does not run yet. */
 	unbuilt: boolean;
+	/** The bar's banner tells a failed build (failureShownBy); false while the preview's own cover tells it. */
+	tellsFailure: boolean;
 	/** The publish screen is over the app. */
 	publishing: boolean;
 	onPublishing: (open: boolean) => void;
@@ -57,7 +60,7 @@ export interface BuilderPreviewBarProps {
 	onClose: () => void;
 }
 
-export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, name, frame, onFrame, firstBuild, unbuilt, publishing, onPublishing, onClose }) => {
+export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, name, frame, onFrame, firstBuild, unbuilt, tellsFailure, publishing, onPublishing, onClose }) => {
 	const [watch, setWatch] = useState<WatchStatus | null>(null);
 	useEffect(() => host.subscribeWatch?.(setWatch), [host]);
 	const hasChat = useStageHasChat();
@@ -87,7 +90,7 @@ export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, name
 						</Button>
 						{/* a reload also approves the changes that wait, so while some do, the one button says so */}
 						{host.reloadPreview && pending && (
-							<Button variant="secondary" small title="Run the agent's latest changes in the app" onClick={() => host.reloadPreview?.()}>
+							<Button variant="secondary" small title="Approve Rocket's latest changes and run them in the app" onClick={() => host.reloadPreview?.()}>
 								Run changes
 							</Button>
 						)}
@@ -113,9 +116,9 @@ export const BuilderPreviewBar: React.FC<BuilderPreviewBarProps> = ({ host, name
 					<X size={14} />
 				</Button>
 			</div>
-			{watch?.state === 'error' && !publishing && (
+			{watch?.state === 'error' && tellsFailure && !publishing && (
 				<div style={styles.error}>
-					<Banner variant="error">The app did not build. {watch.reason}</Banner>
+					<Banner variant="error">{BUILD_FAILED} {watch.reason}</Banner>
 				</div>
 			)}
 		</>
