@@ -105,6 +105,10 @@ _MIME_TYPE = re.compile(r'[A-Za-z0-9][A-Za-z0-9.+_-]*/[A-Za-z0-9][A-Za-z0-9.+_-]
 _EXPIRY = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z')
 # A link block's name, when it is the url's last segment: in the form of one segment of a store path.
 _NAME = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]*')
+# The longest MIME type (RFC 6838: a type and a subtype of up to 127 characters each) and store path a media value
+# keeps. The server MCP (ai.modules.mcp.answers) names the same two, with the same values.
+MIME_TYPE_MAX = 255
+PATH_MAX = 1024
 
 _UNREADABLE = 'This answer entry is not in a form this server can read.'
 
@@ -170,18 +174,23 @@ def _linked_media(media: Dict[str, Any], held: Optional[Held]) -> Dict[str, Any]
     """
     Return a media value (an item's, a lane entry's) with no bytes: its ``mimeType``, its ``path``, and its ``url`` when a web link.
 
-    A ``url`` that is not a web link (``_web_link``) is left out, ``urlExpires`` with it. A value with no path
-    and no web link that holds bytes, as ``data`` or as a base64 ``data:`` url, is described by its
-    ``mimeType`` and ``size`` with ``inline: true``, and held for ``store_held`` to store and link.
+    ``mimeType``, ``path`` and ``urlExpires`` are kept only in the forms the store writes them (``_MIME_TYPE`` within
+    ``MIME_TYPE_MAX``, ``_STORE_PATH`` within ``PATH_MAX``, ``_EXPIRY``), and left out otherwise. A ``url`` that is
+    not a web link (``_web_link``) is left out, ``urlExpires`` with it. A value with no path and no web link that
+    holds bytes, as ``data`` or as a base64 ``data:`` url, is described by its ``mimeType`` and ``size`` with
+    ``inline: true``, and held for ``store_held`` to store and link.
     """
-    value: Dict[str, Any] = {'mimeType': media.get('mimeType')}
-    if isinstance(media.get('path'), str):
-        value['path'] = media['path']
+    value: Dict[str, Any] = {}
+    for key, form, limit in (('mimeType', _MIME_TYPE, MIME_TYPE_MAX), ('path', _STORE_PATH, PATH_MAX)):
+        kept = _store_form(media.get(key), form, limit)
+        if kept:
+            value[key] = kept
     url = media.get('url')
     if _web_link(url):
         value['url'] = url
-        if media.get('urlExpires') is not None:
-            value['urlExpires'] = media['urlExpires']
+        expires = _store_form(media.get('urlExpires'), _EXPIRY)
+        if expires:
+            value['urlExpires'] = expires
     if 'path' in value or 'url' in value:
         return value
     data = media.get('data')
@@ -214,7 +223,7 @@ def _described(metadata: Any) -> Optional[Dict[str, Any]]:
     return shown if len(json.dumps(shown, default=str)) <= METADATA_CHARS else None
 
 
-async def store_held(client: Any, held: Held) -> None:
+async def store_held(client: Any, held: Held) -> List[str]:
     """
     Store each media in ``held`` in the caller's ``.tmp`` and put its path and link in its value, in place.
 
@@ -227,7 +236,11 @@ async def store_held(client: Any, held: Held) -> None:
     Args:
         client: The connected ``RocketRideClient``.
         held: What ``linked_result`` held.
+
+    Returns:
+        The path of each file stored, in order.
     """
+    paths: List[str] = []
     files, total = 0, 0
     for value, data in held:
         size = _decoded_size(data)
@@ -244,7 +257,8 @@ async def store_held(client: Any, held: Held) -> None:
             logger.warning('rocketride-mcp: media by value not stored in .tmp: %s', type(exc).__name__)
             value['unlinked'] = _UNLINKED
             continue
-        stored: Dict[str, Any] = {'mimeType': mime_type, 'path': path}
+        paths.append(path)
+        stored: Dict[str, Any] = {'path': path} if mime_type is None else {'mimeType': mime_type, 'path': path}
         # The time is taken before asking, so the link expires no earlier than it says
         moment = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=LINK_EXPIRES_IN)
         try:
@@ -259,6 +273,7 @@ async def store_held(client: Any, held: Held) -> None:
             stored['metadata'] = value['metadata']
         value.clear()
         value.update(stored)
+    return paths
 
 
 def linked_answer(entry: Any, held: Optional[Held] = None) -> Dict[str, Any]:
@@ -319,15 +334,18 @@ def takes_links(ctx: Any) -> bool:
     return getattr(ctx, 'protocol_version', None) not in _BEFORE_LINKS
 
 
-def answer_blocks(result: Any, links: bool = True) -> List[Dict[str, Any]]:
+def answer_blocks(result: Any, links: bool = True, lanes_shown: bool = True) -> List[Dict[str, Any]]:
     """
     Return the content blocks for the answers in a ``linked_result``, every item in order, then its lanes' links.
 
     Args:
         result: A ``linked_result``.
         links: False for an app that predates ``resource_link`` blocks: a media item is then
-            described as text, its link included, and a Return lane's entry is in the result's
-            JSON alone.
+            described as text, its link included.
+        lanes_shown: Whether the tool result carries the Return lanes' entries elsewhere: in the
+            first block's JSON, or in ``structuredContent``. False (a text output on a path with no
+            ``structuredContent``): each lane entry that gets no ``resource_link`` block (``links``
+            False, no web link, its store refused) is described as text, as a media item is.
 
     Returns:
         Wire-form MCP content blocks: ``{"type": "text", ...}`` and ``{"type": "resource_link", ...}``.
@@ -338,11 +356,14 @@ def answer_blocks(result: Any, links: bool = True) -> List[Dict[str, Any]]:
     for answer in result.get(ANSWERS) or []:
         for item in (answer.get('answer') if isinstance(answer, dict) else None) or []:
             blocks.append(_block(item, links))
-    # A Return lane's entry is in the first block's JSON already: it adds only its link
-    for key, kind in _lanes(result) if links else []:
+    for key, kind in _lanes(result):
         for entry in result[key]:
-            if isinstance(entry, dict) and _web_link(entry.get('url')):
+            if not isinstance(entry, dict):
+                continue
+            if links and _web_link(entry.get('url')):
                 blocks.append(_link_block(kind, entry))
+            elif not lanes_shown:
+                blocks.append({'type': 'text', 'text': json.dumps({'type': kind, 'value': entry}, ensure_ascii=False)})
     return blocks
 
 
@@ -400,6 +421,12 @@ def _web_link(url: Any) -> bool:
     return parts.scheme.lower() in _LINK_SCHEMES and bool(host) and '@' not in parts.netloc and '%' not in host
 
 
-def _store_form(text: Any, form: re.Pattern) -> Optional[str]:
-    """Return ``text`` when it is a string wholly in ``form``, else None: a link block's words repeat nothing else."""
-    return text if isinstance(text, str) and form.fullmatch(text) else None
+def _store_form(text: Any, form: re.Pattern, limit: Optional[int] = None) -> Optional[str]:
+    """
+    Return ``text`` when it is a string wholly in ``form`` (and of at most ``limit`` characters), else None.
+
+    A link block's words, and a media value's ``mimeType``, ``path`` and ``urlExpires``, repeat nothing else.
+    """
+    if not isinstance(text, str) or (limit is not None and len(text) > limit):
+        return None
+    return text if form.fullmatch(text) else None
