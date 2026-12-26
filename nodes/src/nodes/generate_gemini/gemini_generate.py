@@ -65,6 +65,13 @@ MODEL_PREFIX = 'models/'
 #: Seconds between two reads of a Google-hosted file's state while Google prepares it (Google's example waits 5).
 FILE_POLL_INTERVAL = 5.0
 
+#: The config of every call on a Google-hosted file (``files.get``, ``files.download``, ``files.delete``): a 60 s
+#: request timeout. The SDK builds its client with no timeout, so one stalled request would block forever and a
+#: cancel would never be seen. httpx applies it to each connect, read and write, so a download that keeps
+#: receiving is not cut off; a read that times out is tried again by ``run_job`` within the job's window. The
+#: ``interactions.create`` call has none of ours: it is the generation itself.
+FILE_CALL_CONFIG: Dict[str, Any] = {'http_options': {'timeout': 60_000}}
+
 
 def connect(apikey: str) -> genai.Client:
     """
@@ -221,13 +228,13 @@ def _hosted(client: genai.Client, job: MediaJob, kind: str, uri: str) -> bytes:
     def download(_name: str) -> bytes:
         """Fetch the ready file, saying so in the status events."""
         with job.working(f'Downloading the {kind}', status='downloading'):
-            return _asked(lambda: client.files.download(file=uri))
+            return _asked(lambda: client.files.download(file=uri, config=FILE_CALL_CONFIG))
 
     return job.run_job(
         start=lambda: name,
-        status=lambda handle: _file_state(_asked(lambda: client.files.get(name=handle)), kind),
+        status=lambda handle: _file_state(_asked(lambda: client.files.get(name=handle, config=FILE_CALL_CONFIG)), kind),
         result=download,
-        cancel=lambda handle: client.files.delete(name=handle),
+        cancel=lambda handle: client.files.delete(name=handle, config=FILE_CALL_CONFIG),
         message=f'Gemini is preparing the {kind}',
         poll_interval=FILE_POLL_INTERVAL,
     )

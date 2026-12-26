@@ -30,6 +30,7 @@ import wave
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Union
 
+import httpx
 import pytest
 
 from google.genai import errors as genai_errors
@@ -100,32 +101,36 @@ class Interactions:
 
 
 class HostedFiles:
-    """``client.files``: each ``get`` answers the next scripted ``File`` (or raises the scripted SDK error); ``download`` answers ``data``; ``delete`` is kept."""
+    """``client.files``: each ``get`` answers the next scripted ``File`` (or raises the scripted error); ``download`` answers ``data``; ``delete`` is kept; every call's ``config`` is kept."""
 
     def __init__(self) -> None:
         """No file scripted yet."""
-        self.states: List[Union[gtypes.File, genai_errors.APIError]] = []
+        self.states: List[Union[gtypes.File, Exception]] = []
         self.gets: List[str] = []
         self.downloads: List[str] = []
         self.deletes: List[str] = []
+        self.configs: Dict[str, List[Optional[Dict[str, Any]]]] = {'get': [], 'download': [], 'delete': []}
         self.data = b''
 
-    def get(self, *, name: str) -> gtypes.File:
-        """The file's next state, or the next scripted error raised as the SDK raises an HTTP error status."""
+    def get(self, *, name: str, config: Optional[Dict[str, Any]] = None) -> gtypes.File:
+        """The file's next state, or the next scripted error raised as the SDK or its HTTP client raises it."""
         self.gets.append(name)
+        self.configs['get'].append(config)
         state = self.states.pop(0)
-        if isinstance(state, genai_errors.APIError):
+        if isinstance(state, Exception):
             raise state
         return state
 
-    def download(self, *, file: str) -> bytes:
+    def download(self, *, file: str, config: Optional[Dict[str, Any]] = None) -> bytes:
         """The file's bytes."""
         self.downloads.append(file)
+        self.configs['download'].append(config)
         return self.data
 
-    def delete(self, *, name: str) -> gtypes.DeleteFileResponse:
+    def delete(self, *, name: str, config: Optional[Dict[str, Any]] = None) -> gtypes.DeleteFileResponse:
         """Delete the file, as Gemini answers it."""
         self.deletes.append(name)
+        self.configs['delete'].append(config)
         return gtypes.DeleteFileResponse()
 
 
@@ -569,6 +574,54 @@ def test_a_file_state_read_gemini_answers_503_or_429_is_tried_again_and_the_vide
     assert answer.error is None
     assert node.instance.lane_bytes('video') == MP4
     assert any(event['message'].startswith('Cannot reach the provider') for event in _events(node))
+
+
+#: What every call on a Google-hosted file carries: a 60 s request timeout, the SDK's client having none
+FILE_CALL_CONFIG = {'http_options': {'timeout': 60_000}}
+
+
+def test_every_read_and_the_download_of_a_hosted_file_carry_a_request_timeout(monkeypatch, fake_sdk):
+    glb = _global(monkeypatch, VIDEO)
+    glb.client.interactions.replies.append(_video_reply())
+    glb.client.files.states = [_file('PROCESSING'), _file('ACTIVE')]
+    glb.client.files.data = MP4
+    node = _node(glb, lanes=('answers', 'video'))
+
+    node.writeQuestions(question('a marble run', media_return='inline'))
+
+    assert glb.client.files.configs['get'] == [FILE_CALL_CONFIG] * 2
+    assert glb.client.files.configs['download'] == [FILE_CALL_CONFIG]
+    # The request that makes the video is the job's own wait: no timeout of ours
+    [request] = glb.client.interactions.requests
+    assert 'config' not in request
+
+
+def test_the_delete_of_a_hosted_file_on_a_cancel_carries_a_request_timeout(monkeypatch, fake_sdk):
+    glb = _global(monkeypatch, VIDEO)
+    glb.client.interactions.replies.append(_video_reply())
+    glb.client.files.states = [_file('PROCESSING'), _file('ACTIVE')]
+    files = glb.client.files
+    node = _node(glb, lanes=('answers', 'video'), cancelled=lambda: bool(files.gets))
+
+    with pytest.raises(MediaCancelled):
+        node.writeQuestions(question())
+
+    assert files.configs['delete'] == [FILE_CALL_CONFIG]
+
+
+def test_a_file_state_read_that_times_out_is_tried_again_and_the_video_comes(monkeypatch, fake_sdk):
+    glb = _global(monkeypatch, VIDEO)
+    glb.client.interactions.replies.append(_video_reply())
+    glb.client.files.states = [_file('PROCESSING'), httpx.ReadTimeout('timed out'), _file('ACTIVE')]
+    glb.client.files.data = MP4
+    node = _node(glb, lanes=('answers', 'video'))
+
+    node.writeQuestions(question('a marble run', media_return='inline'))
+
+    assert glb.client.files.gets == ['files/abc123'] * 3, 'the read that timed out was tried again'
+    [answer] = node.instance.answers
+    assert answer.error is None
+    assert node.instance.lane_bytes('video') == MP4
 
 
 def test_a_file_state_read_gemini_refuses_with_a_400_fails_the_video_at_once(monkeypatch, fake_sdk):
