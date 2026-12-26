@@ -436,7 +436,7 @@ export const ListingPage: React.FC<IListingPageProps> = (props) => {
 								<PublisherAvatar name={publisher.name} developerId={publisher.developerId} size={40} />
 								<div className="rr-dk-pp-mk-top">
 									<span className="rr-dk-pp-mk-name">{publisher.name}</span>
-									{publisher.developerId && <span className="rr-dk-pp-mk-id">Developer id {publisher.developerId}</span>}
+									{publisher.developerId && publisher.developerId !== publisher.name && <span className="rr-dk-pp-mk-id">Developer id {publisher.developerId}</span>}
 								</div>
 							</div>
 							{about && (about.support || about.report) && (

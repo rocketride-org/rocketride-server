@@ -25,7 +25,7 @@
 GoHighLevel tool node - global (shared) state.
 
 Holds the control's session on the node's GoHighLevel connection and the location id
-the connection's token is scoped to (a field of the node's). The read-only flag, the
+the connection's token is scoped to (a field of the connection's). The read-only flag, the
 published tool groups (message sending among them) and the raw-request switch are the
 node's configuration too, read here once, so a call cannot widen what the token may do.
 """
@@ -51,6 +51,7 @@ class IGlobal(IGlobalBase):
     #: GoHighLevel's API, under which every path is addressed.
     base_url: str = ''
 
+    #: The sub-account every tool addresses: the location id of the node's connection.
     location_id: str = ''
 
     #: Whether every call is refused writes and sees no write tool (the node's setting)
@@ -63,16 +64,16 @@ class IGlobal(IGlobalBase):
     allow_raw_request: bool = False
 
     def beginGlobal(self) -> None:
-        """Read the location id and the tool surface, then build the control's session on the node's connection.
+        """Read the tool surface, then the location id and token of the node's connection, and build the control's session.
 
-        The schema requires the location id (the token is opaque, so the location cannot
-        be derived from it, and without a location id GoHighLevel answers 403 with a
-        message that blames the token). The write gate, the tool groups and the
+        The location id is the connection's, as its token is (the token is opaque, so the
+        location cannot be derived from it, and without a location id GoHighLevel answers
+        403 with a message that blames the token). The write gate, the tool groups and the
         raw-request switch are the node's settings, not a call's, so no call can widen them.
 
         Raises:
-            Exception: If the location id is blank after stripping, or the tool groups
-                are not a list of groups this node implements.
+            Exception: If the connection's location id is blank after stripping, or the tool
+                groups are not a list of groups this node implements.
         """
         from depends import load_depends
 
@@ -85,13 +86,13 @@ class IGlobal(IGlobalBase):
         self.read_only, self.allow_raw_request = self._call_switches(config)
         self.tool_groups = self._tool_groups(config.get('toolGroups'))
 
-        self.location_id = str(config.locationId or '').strip()
-        if not self.location_id:
-            raise Exception(
-                "tool_gohighlevel: locationId is required (the sub-account the connection's token is scoped to)"
-            )
-
         creds = self.server.credentials('gohighlevel')
+        location_id = str(creds.fields.get('locationId') or '').strip()
+        if not location_id:
+            raise Exception(
+                "tool_gohighlevel: the connection has no location id (the sub-account the connection's token is scoped to)"
+            )
+        self.location_id = location_id
         self.base_url = GOHIGHLEVEL_API
         # deferred: an engine-path import; the session this caller shares keeps no cookies, inside
         # a redirect chain as well as across its calls

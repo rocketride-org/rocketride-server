@@ -2,6 +2,7 @@
 	"title": "Background Removal",
 	"version": "1.0.0",
 	"protocol": "rocketride.background_removal://",
+	"permission": "read",
 	"classType": ["image"],
 	"capabilities": ["gpu", "experimental"],
 	"register": "filter",

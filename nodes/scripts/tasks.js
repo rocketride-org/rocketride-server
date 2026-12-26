@@ -713,6 +713,9 @@ function makeRunPytestAction(options = {}) {
 				extraArgs.push('-m', markers);
 			}
 			extraArgs.push(...pytestPatternArgs(options));
+			// --nodes: the tests of those nodes, and every test of no node (conftest.py's --only-nodes)
+			const onlyNodes = nodeSelectionArgs(options.nodes);
+			extraArgs.push(...onlyNodes);
 
 			if (mode === 'warmup') {
 				extraArgs.push(`--warmup-models=${options.warmup === 'plan' ? 'plan' : 'download'}`);
@@ -726,7 +729,9 @@ function makeRunPytestAction(options = {}) {
 				// number or 'auto' when it is, each held to MAX_TEST_WORKERS
 				// (scripts/lib/test-workers.js: a number capped, 'auto' through
 				// --maxprocesses unless one is given); 'off'/'0' disables xdist.
-				const parallelVal = cappedWorkers(options.pytestParallel ?? 'auto').trim().toLowerCase();
+				const parallelVal = cappedWorkers(options.pytestParallel ?? 'auto')
+					.trim()
+					.toLowerCase();
 				if (parallelVal && parallelVal !== 'off' && parallelVal !== '0') {
 					extraArgs.push(...capXdistArgs(['-n', parallelVal], extraArgs));
 					// Honor @pytest.mark.xdist_group (set in conftest._params): heavy
@@ -756,7 +761,7 @@ function makeRunPytestAction(options = {}) {
 			// A selection of the caller's own names tests that may all be in one pass (the full files, the
 			// tests marked full, or the rest): a pass that holds none of them is let through, and the last
 			// pass, nodes:test's own, fails only when no pass ran a test (runPartition)
-			const selects = !!(pytestTokens.length || options.pytestPattern || options.markers);
+			const selects = !!(pytestTokens.length || options.pytestPattern || options.markers || onlyNodes.length);
 			// container:test's run keeps a record of its own: it runs only the tests that reach the
 			// server, so a test nodes:test ran in the same invocation is no test of its selection
 			const key = options.tasks_only ? '_nodeTaskTestsRan' : '_nodeTestsRan';
@@ -858,6 +863,54 @@ const STATIC_CHECKS = [
 	'test_lint_node_forms.py',
 ];
 
+// nodes:test --nodes (a module option, below): what a node folder's name may be, and the folders of
+// src/nodes that are no node: the shared code, and the words the option takes for no list. The tests
+// read the same (nodes/test/framework/scope.py), and so does CI's pick (scripts/ci/select-tests.mjs)
+const NODE_NAME_RE = /^[a-z0-9][a-z0-9_]*$/;
+const NOT_NODES = new Set(['core', 'all', 'none']);
+
+/** The node folders of this tree's src/nodes, which nodes:test --nodes may name. */
+function testableNodeNames() {
+	return new Set(
+		fs
+			.readdirSync(path.join(PACKAGE_DIR, 'src', 'nodes'), { withFileTypes: true })
+			.filter((entry) => entry.isDirectory() && NODE_NAME_RE.test(entry.name) && !NOT_NODES.has(entry.name))
+			.map((entry) => entry.name)
+	);
+}
+
+/**
+ * The pytest arguments for nodes:test --nodes: none for every node (no value, or `all`),
+ * `--only-nodes=<names>` for the tests of those nodes, `--only-nodes=none` for the tests of no node.
+ * The tests that belong to no node, and the static checks, run either way (conftest.py).
+ *
+ * @param {string|undefined} value  The option's value: node folder names, comma separated, or all or none.
+ * @param {Set<string>} [known]     The node folders (testableNodeNames).
+ * @returns {string[]} The arguments.
+ * @throws {Error} On a value that names no node folder.
+ */
+function nodeSelectionArgs(value, known) {
+	if (value === undefined || value === null) return [];
+	const names = [
+		...new Set(
+			String(value)
+				.split(',')
+				.map((name) => name.trim())
+				.filter(Boolean)
+		),
+	].sort();
+	if (names.length === 1 && names[0] === 'all') return [];
+	if (names.length === 1 && names[0] === 'none') return ['--only-nodes=none'];
+	const usage = 'give node folder names, comma separated, or all or none';
+	if (!names.length) throw new Error(`--nodes=${value}: no node named (${usage})`);
+	const folders = known ?? testableNodeNames();
+	const unknown = names.filter((name) => !folders.has(name));
+	if (unknown.length) {
+		throw new Error(`--nodes=${value}: no node folder ${unknown.join(', ')} in nodes/src/nodes (${usage})`);
+	}
+	return [`--only-nodes=${names.join(',')}`];
+}
+
 // What a node test run selects when the caller names no markers: nodes:test's tests
 const DEFAULT_MARKERS = 'not skip_node and not full';
 
@@ -956,6 +1009,8 @@ function makeTestAction(options = {}) {
 	if (options.warmup && !['plan', 'off'].includes(options.warmup)) {
 		throw new Error(`--warmup=${options.warmup}: expected 'plan' or 'off'`);
 	}
+	// A --nodes that names no node is refused before anything is built
+	nodeSelectionArgs(options.nodes);
 	// A tasks-only run is its own step: it is not the run nodes:test made earlier in the same invocation
 	const plainName = options.tasks_only ? 'nodes:run-pytest-tasks' : 'nodes:run-pytest';
 	const runName = options.test_full ? 'nodes:run-pytest-full' : plainName;
@@ -1013,8 +1068,8 @@ function makeTestAction(options = {}) {
  * models), the tests marked `full` in the ordinary node test files and in the static checks (the
  * real-time-dependent ones, which nodes:test leaves out), and the doors' tests of the ai package
  * (ai:run-pytest-doors), which the door nodes depend on. The doors' tests are left out when the caller selects
- * tests (--pytest, --pytest-pattern, --markers): the selection names node tests. The pass over the marked tests
- * is left out when the caller names markers: nodes:test then runs the caller's selection. A report-only run
+ * tests (--pytest, --pytest-pattern, --markers, --nodes): the selection names node tests. The pass over the marked
+ * tests is left out when the caller names markers: nodes:test then runs the caller's selection. A report-only run
  * (--list-skipped, --warmup=plan) covers the full and the ordinary node tests in one listing, as before.
  *
  * @param {object} [options]  Builder options, as nodes:test takes them.
@@ -1024,7 +1079,12 @@ function makeFullTestAction(options = {}) {
 	if (options.listSkipped || options.warmup === 'plan') {
 		return makeTestAction({ ...options, test_full: true });
 	}
-	const selects = !!(options.pytest || options.pytestPattern || options.markers);
+	const selects = !!(
+		options.pytest ||
+		options.pytestPattern ||
+		options.markers ||
+		nodeSelectionArgs(options.nodes).length
+	);
 	return {
 		description: 'Testing nodes, the long-running tests first',
 		steps: [
@@ -1690,6 +1750,16 @@ const nodesModule = {
 	name: 'nodes',
 	description: 'Pipeline Nodes',
 
+	// Flags of this module's commands (scripts/lib/module-options.js); CI gives --nodes the nodes a pull
+	// request changes (scripts/ci/select-tests.mjs)
+	options: [
+		{
+			name: 'nodes',
+			value: '<node,...|all|none>',
+			description: 'Node tests of these nodes only (none: of no node); tests of no node and the checks run too',
+		},
+	],
+
 	actions: [
 		// Internal actions
 		{ name: 'nodes:sync', action: makeSyncNodesAction },
@@ -1845,4 +1915,5 @@ module.exports.fullTestTargets = fullTestTargets;
 module.exports.makeFullTestAction = makeFullTestAction;
 module.exports.makeTestAction = makeTestAction;
 module.exports.makeRunPytestAction = makeRunPytestAction;
+module.exports.nodeSelectionArgs = nodeSelectionArgs;
 module.exports.makeContainerRuntimeTestAction = makeContainerRuntimeTestAction;

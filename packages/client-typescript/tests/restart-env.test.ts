@@ -38,7 +38,7 @@ import { RocketRideClient } from '../src/client/client';
 import { TASK_STATE } from '../src/client/types/task';
 import type { TASK_STATUS } from '../src/client/types/task';
 import type { TaskEvent } from '../src/client/types/events';
-import { describe, it, expect } from '@jest/globals';
+import { afterEach, describe, it, expect, jest } from '@jest/globals';
 
 const CONTROL_ID = '=control/00000000000000000000000000000000';
 const PIPELINE = { schema: 2, project_id: 'docBrain', source: 'webhook_1', components: [] };
@@ -68,6 +68,10 @@ function recordingClient(): { client: RocketRideClient; sent: Sent[] } {
 	return { client, sent };
 }
 
+afterEach(() => {
+	jest.restoreAllMocks();
+});
+
 describe('no start or restart sends environment values', () => {
 	it('sends no env on use(), a spec or name submit(), or a restart', async () => {
 		const { client, sent } = recordingClient();
@@ -94,6 +98,30 @@ describe('no start or restart sends environment values', () => {
 		for (const request of sent) expect(request.arguments).not.toHaveProperty('env');
 	});
 
+	it('says on stderr that use() ignores an env, names nothing of it, and lists it in the result', async () => {
+		const { client } = recordingClient();
+		const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
+		const printed = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+		const result = await client.use({ pipeline: PIPELINE, env: { ROCKETRIDE_MODEL: 'large' } });
+
+		expect(warned).toHaveBeenCalledTimes(1);
+		expect(String(warned.mock.calls[0][0])).toMatch(/ignored/);
+		expect(String(warned.mock.calls[0][0])).not.toMatch(/ROCKETRIDE_MODEL|large/);
+		expect(printed).not.toHaveBeenCalled();
+		expect(result.ignored).toEqual(['env']);
+	});
+
+	it.each([{}, { env: undefined }, { env: {} }])('says nothing without one (%j)', async (options) => {
+		const { client } = recordingClient();
+		const warned = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+		const result = await client.use({ pipeline: PIPELINE, ...options });
+
+		expect(warned).not.toHaveBeenCalled();
+		expect(result).not.toHaveProperty('ignored');
+	});
+
 	it('resolves a restart to nothing: the control keeps its id', async () => {
 		const { client } = recordingClient();
 
@@ -114,6 +142,30 @@ describe('a control a restart moved off its engine', () => {
 
 		expect(status.awaitingRequestAfterRestart).toBe(true);
 		expect(status.state).toBe(TASK_STATE.CANCELLED);
+	});
+
+	it('types address, controlId, engine, and engineState on TASK_STATUS', async () => {
+		const client = new RocketRideClient({ env: {} });
+		const body = {
+			name: 'webhook_1',
+			project_id: 'docBrain',
+			source: 'webhook_1',
+			state: TASK_STATE.CANCELLED,
+			completed: true,
+			status: 'Stopped',
+			address: 'acme.docBrain.webhook_1',
+			controlId: CONTROL_ID,
+			engine: { availability: 'stopped' as const },
+			engineState: 'stopped' as const,
+		};
+		(client as unknown as Record<string, unknown>).request = async () => ({ success: true, body });
+
+		const status: TASK_STATUS = await client.getTaskStatus(CONTROL_ID);
+
+		expect(status.address).toBe('acme.docBrain.webhook_1');
+		expect(status.controlId).toBe(CONTROL_ID);
+		expect(status.engine?.availability).toBe('stopped');
+		expect(status.engineState).toBe('stopped');
 	});
 
 	it('types the end the task channel sends with its reason', () => {

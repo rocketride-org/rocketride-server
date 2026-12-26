@@ -158,13 +158,15 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     # The prefix names the kind; the registry row's kind picks the serving
     # dir (an app's dist/, a pipe's store/). Everything serves from the
     # file store, versioned and immutable.
+    # HEAD answers like GET, one route per method as for the SEO files below.
     for prefix in ('apps', 'pipelines'):
-        server.add_route(
-            path=f'/{prefix}/{{file_path:path}}',
-            routeHandler=artifact_static,
-            methods=['GET'],
-            public=True,
-        )
+        for method in ('GET', 'HEAD'):
+            server.add_route(
+                path=f'/{prefix}/{{file_path:path}}',
+                routeHandler=artifact_static,
+                methods=[method],
+                public=True,
+            )
 
     # ── SEO files ───────────────────────────────────────────────────────
     # Root-level crawler files. These must be server routes (not static

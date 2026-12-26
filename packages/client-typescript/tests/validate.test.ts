@@ -164,6 +164,15 @@ describe('loadPipelineFile', () => {
 		fs.writeFileSync(file, `{"pipeline": {"components": [{"id": "llm_1", "config": {"temperature": ${literal}}}]}}`);
 		expect(() => common.loadPipelineConfig(file)).toThrow(new RegExp(`Invalid JSON format in .*\\.pipe: the (number|integer) ${literal} in the file `));
 	});
+
+	it('refuses invalid UTF-8 bytes in both loadPipelineFile and loadPipelineConfig', () => {
+		const file = path.join(tmpDir, 'cp1252.pipe');
+		fs.writeFileSync(file, Buffer.concat([Buffer.from('{"schema":2,"name":"caf', 'ascii'), Buffer.from([0xe9]), Buffer.from('"}', 'ascii')]));
+		const result = loadPipelineFile(file);
+		expect(result.config).toBeUndefined();
+		expect(result.error).toContain(`Invalid JSON in ${file}: `);
+		expect(() => common.loadPipelineConfig(file)).toThrow(`Invalid JSON format in ${file}: `);
+	});
 });
 
 // ── validateExitCode ─────────────────────────────────────────────────────────

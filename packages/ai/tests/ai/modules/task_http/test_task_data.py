@@ -545,6 +545,25 @@ def test_a_refused_pipe_keeps_its_code_in_the_http_envelope(code):
     assert results.objectsCompleted == 0
 
 
+@pytest.mark.parametrize(
+    ('sent', 'told'),
+    [({'mayHaveRun': True}, {'mayHaveRun': True}), ({}, {}), ({'mayHaveRun': False}, {}), ({'mayHaveRun': 'yes'}, {})],
+)
+def test_a_cut_request_says_at_the_http_door_that_it_may_have_run(sent, told):
+    """The field the WebSocket carries is in the envelope too, and only when the server said so."""
+    from rocketride.core.exceptions import PipeException
+
+    proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
+    results = DataResult()
+    cut = PipeException({'success': False, 'message': 'The engine stopped', 'code': 'TASK_STOPPED', **sent})
+
+    proc._processSingleResult(cut, SimpleNamespace(objectId='oid'), results, 'body')
+
+    error = results.objects['body']['error']
+    assert error['code'] == 'TASK_STOPPED'
+    assert {name: value for name, value in error.items() if name == 'mayHaveRun'} == told
+
+
 def test_an_uncoded_failure_carries_no_code():
     """A failure without a code is reported as before."""
     proc = RequestProcessing(_make_client(), 'acme.docBrain.parsePDF')
@@ -1681,3 +1700,268 @@ def test_the_dap_path_still_refuses_a_string_for_an_integer(knobs):
     per_node, errors = _admitted(knobs, {'count': '5'})
     assert per_node == {}
     assert errors == [{'name': 'count', 'reason': '"count" expects integer, got str'}]
+
+
+@pytest.mark.asyncio
+async def test_send_stream_sizes_a_chunked_or_negative_length_body_by_its_bytes(monkeypatch):
+    """A body with no usable Content-Length (absent or negative) opens with its real size, never Entry's 0."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    monkeypatch.setattr(
+        task_data_mod,
+        'getObject',
+        lambda filename=None: SimpleNamespace(objectId='oid', size=0, storeSize=0, toDict=lambda: {'objectId': 'oid'}),
+    )
+
+    pipe = _FakePipe(result={'data': b'ok'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.media.webhook_1')
+
+    req_chunked = _Request([b'abc', b'de'], content_type='image/png')
+    req_chunked.headers['Transfer-Encoding'] = 'chunked'
+    _, _, obj = await asyncio.wait_for(proc._send_stream(req_chunked), 5)
+    assert client.pipe.await_args.args[1]['size'] == 5
+    assert obj.size == 5
+    assert obj.storeSize == 5
+
+    req_negative = _Request([b'abc'], content_type='image/png')
+    req_negative.headers['Content-Length'] = '-1'
+    _, _, obj = await asyncio.wait_for(proc._send_stream(req_negative), 5)
+    assert client.pipe.await_args.args[1]['size'] == 3
+    assert obj.size == 3
+
+    # Explicit Content-Length (including 0) is still forwarded
+    req_zero = _Request([], content_type='image/png')
+    req_zero.headers['Content-Length'] = '0'
+    await asyncio.wait_for(proc._send_stream(req_zero), 5)
+    assert client.pipe.await_args.args[1]['size'] == 0
+
+
+@pytest.mark.asyncio
+async def test_send_file_omits_size_when_upload_size_is_none(monkeypatch):
+    """Multipart uploads with unknown UploadFile.size omit size instead of passing None."""
+    _stub_objects(monkeypatch)
+    pipe = _FakePipe(result={'data': b'a'})
+    client = _make_client()
+    client.pipe = AsyncMock(return_value=_SdkPipeCM(pipe))
+    proc = RequestProcessing(client, 'acme.media.webhook_1')
+    upload = UploadFile(io.BytesIO(b'abc'), filename='dot.png', size=None)
+
+    await asyncio.wait_for(proc._send_file(upload, 'f'), 5)
+    assert 'size' not in client.pipe.await_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_oss_authenticate_headless_skips_registry_scans(monkeypatch):
+    """R02-C07-01-b1: headless HTTP auth validates credentials without assembling apps or desktop tiles."""
+    from ai.account.oss import Account
+
+    monkeypatch.setenv('RR_APIKEY', 'rr_secret')
+    acct = Account.__new__(Account)
+    acct._assemble_apps = AsyncMock(side_effect=AssertionError('must not scan apps'))
+    acct.desktop_pipe_tiles = AsyncMock(side_effect=AssertionError('must not scan desktop tiles'))
+
+    info = await acct.authenticate_headless('rr_secret')
+    assert info.userId == 'local'
+    assert info.apps == []
+    acct._assemble_apps.assert_not_awaited()
+    acct.desktop_pipe_tiles.assert_not_awaited()
+    assert await acct.authenticate_headless('wrong') == (401, 'Invalid API key')
+
+
+@pytest.mark.asyncio
+async def test_loopback_auth_handoff_is_single_use_and_rejects_forged_tokens(monkeypatch):
+    """R02-C07-01-b1: WebServer loopback handoff avoids double auth, cannot be replayed, and rejects forged prefixes."""
+    from ai.web.server import WebServer
+
+    server = WebServer.__new__(WebServer)
+    server._authenticators = []
+    server._loopback_tokens = {}
+    server.account = SimpleNamespace(authenticate=AsyncMock(side_effect=AssertionError('must not re-authenticate')))
+
+    info = SimpleNamespace(userId='u1', auth='rr_real_key', endpoints=['acme.bot.*'])
+    token = server.mint_loopback_auth(info)
+    assert token.startswith(WebServer._LOOPBACK_AUTH_PREFIX)
+
+    # First consumption returns the exact AccountInfo without re-authenticating
+    assert await server.authenticate_credential(token) is info
+    # Replay is rejected with 401
+    assert await server.authenticate_credential(token) == (401, 'Invalid authorization provided')
+    # Forged loopback-prefixed token is rejected with 401 (never falls through to keyless OSS)
+    assert await server.authenticate_credential(f'{WebServer._LOOPBACK_AUTH_PREFIX}forged') == (
+        401,
+        'Invalid authorization provided',
+    )
+    # Revoked token cannot be consumed
+    token2 = server.mint_loopback_auth(info)
+    server.revoke_loopback_auth(token2)
+    assert await server.authenticate_credential(token2) == (401, 'Invalid authorization provided')
+    # Expired token cannot be consumed
+    token3 = server.mint_loopback_auth(info)
+    server._loopback_tokens[token3] = (info, 0.0)
+    assert await server.authenticate_credential(token3) == (401, 'Invalid authorization provided')
+
+    # task_Data mints a loopback token for a WebServer and revokes it in finally if connect() fails
+    from ai.modules.task_http import task_data as task_data_mod
+
+    seen_auths = []
+
+    def fake_client_cls(uri, auth):
+        seen_auths.append(auth)
+        c = MagicMock()
+        c.connect = AsyncMock(side_effect=RuntimeError('boom'))
+        c.disconnect = AsyncMock()
+        return c
+
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', fake_client_cls)
+    server.get_port = MagicMock(return_value=9999)
+    req = MagicMock()
+    req.app.state.server = server
+    req.state.account = info
+    req.path_params = {'address': 'acme.bot'}
+    req.query_params = QueryParams('')
+    req.headers = {'Content-Type': 'text/plain'}
+    await task_Data(req, authorization='Bearer rr_real_key')
+    assert len(seen_auths) == 1 and seen_auths[0].startswith(WebServer._LOOPBACK_AUTH_PREFIX)
+    assert seen_auths[0] not in server._loopback_tokens
+
+
+@pytest.mark.asyncio
+async def test_concurrent_task_data_burst_stays_below_unauthed_cap(monkeypatch):
+    """A burst of HTTP-door calls queues connect/disconnect handshakes below the per-IP unauthenticated cap."""
+    from ai.constants import CONST_MAX_UNAUTHED_CONNS_PER_IP
+    from ai.modules.task_http import task_data as task_data_mod
+
+    in_flight = 0
+    peak = 0
+
+    async def _hold_slot() -> None:
+        nonlocal in_flight, peak
+        if in_flight >= CONST_MAX_UNAUTHED_CONNS_PER_IP:
+            raise ConnectionError('server rejected WebSocket connection: HTTP 403')
+        in_flight += 1
+        peak = max(peak, in_flight)
+        try:
+            for _ in range(3):
+                await asyncio.sleep(0)
+        finally:
+            in_flight -= 1
+
+    def _make_client(**_kwargs):
+        client = MagicMock()
+        client.connect = AsyncMock(side_effect=_hold_slot)
+        client.disconnect = AsyncMock(side_effect=_hold_slot)
+        return client
+
+    class _OkProc(RequestProcessing):
+        async def process(self, request):
+            return task_data_mod.response({'objectsCompleted': 1, 'objectsRequested': 1})
+
+    monkeypatch.setattr(task_data_mod, 'RocketRideClient', _make_client)
+    monkeypatch.setattr(task_data_mod, 'RequestProcessing', _OkProc)
+
+    def _req():
+        req = MagicMock()
+        req.app.state.server.get_port = MagicMock(return_value=9999)
+        req.state.account = SimpleNamespace(auth='ak_x', endpoints=None)
+        req.path_params = {'address': 'acme.docBrain.parsePDF'}
+        req.query_params = QueryParams('')
+        req.headers = {'Content-Type': 'text/plain'}
+        return req
+
+    total = CONST_MAX_UNAUTHED_CONNS_PER_IP + 5
+    results = await asyncio.gather(*(task_Data(_req(), authorization='Bearer ak_x') for _ in range(total)))
+
+    assert all('OK' in (r.body.decode() if hasattr(r, 'body') else str(r)) for r in results)
+    from ai.common.handshake_gate import MAX_CONCURRENT_HANDSHAKES
+
+    assert peak <= MAX_CONCURRENT_HANDSHAKES < CONST_MAX_UNAUTHED_CONNS_PER_IP
+
+
+@pytest.mark.asyncio
+async def test_handshake_gate_is_shared_with_mcp():
+    """HTTP-door and MCP share the exact same per-loop handshake semaphore."""
+    from ai.modules.mcp import engine as mcp_engine
+    from ai.modules.task_http import task_data as task_data_mod
+
+    assert task_data_mod.handshake_gate() is mcp_engine.handshake_gate()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('exc_cls', [ConnectionError, asyncio.CancelledError])
+async def test_connected_client_disconnects_inside_gate_on_connect_error(monkeypatch, exc_cls):
+    """Failed or cancelled connect() disconnects once before releasing the gate slot."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    gate = asyncio.Semaphore(1)
+    monkeypatch.setattr(task_data_mod, 'handshake_gate', lambda: gate)
+    events: list[str] = []
+    client = MagicMock()
+
+    async def _connect():
+        events.append('connect')
+        raise exc_cls('boom')
+
+    async def _disconnect():
+        assert gate.locked()
+        events.append('disconnect')
+
+    client.connect = AsyncMock(side_effect=_connect)
+    client.disconnect = AsyncMock(side_effect=_disconnect)
+
+    async def _run():
+        async with task_data_mod._connected_client(client):
+            events.append('body')
+
+    with pytest.raises(exc_cls):
+        await _run()
+
+    assert events == ['connect', 'disconnect']
+    assert not gate.locked()
+
+
+@pytest.mark.asyncio
+async def test_connected_client_cancel_while_waiting_on_gate(monkeypatch):
+    """Cancelling before connect's gate skips disconnect; cancelling on exit still closes without over-releasing."""
+    from ai.modules.task_http import task_data as task_data_mod
+
+    gate = asyncio.Semaphore(1)
+    monkeypatch.setattr(task_data_mod, 'handshake_gate', lambda: gate)
+
+    # 1. Cancelled while waiting to enter connect's gate -> no connect/disconnect.
+    c1 = MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
+    async with gate:
+
+        async def _enter():
+            async with task_data_mod._connected_client(c1):
+                pass
+
+        t1 = asyncio.create_task(_enter())
+        await asyncio.sleep(0)
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+    c1.connect.assert_not_awaited()
+    c1.disconnect.assert_not_awaited()
+
+    # 2. Cancelled while waiting to enter disconnect's gate -> still closes, gate stays locked.
+    c2 = MagicMock(connect=AsyncMock(), disconnect=AsyncMock())
+    entered = asyncio.Event()
+    release_body = asyncio.Event()
+
+    async def _use():
+        async with task_data_mod._connected_client(c2):
+            entered.set()
+            await release_body.wait()
+
+    t2 = asyncio.create_task(_use())
+    await entered.wait()
+    async with gate:
+        release_body.set()
+        await asyncio.sleep(0)
+        t2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t2
+        assert gate.locked()
+    c2.disconnect.assert_awaited_once()

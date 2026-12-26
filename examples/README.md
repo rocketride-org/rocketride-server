@@ -37,7 +37,7 @@ chat -> agent (Gemini)     ->
 - All answers are collected into a single response for comparison
 - Uses RocketRide, CrewAI, and LangChain agent frameworks
 
-**Required connections:** the three LLM nodes hold no key and name `OpenAI`, `Anthropic` and `Google Gemini`: have a connection of each type by that name in Settings > Agent Connections.
+**Required connections:** the three LLM nodes hold no key and name `OpenAI`, `Anthropic` and `Google API key` (a Google connection in its API key mode): have a connection of each type by that name in Settings > Agent Connections.
 
 ---
 
@@ -125,7 +125,7 @@ chat -> LlamaIndex agent -> response
 
 ### rocketride-vector-agent.pipe
 
-**Knowledge-base agent** on RocketRide Cloud: an agent answers questions about the documents in the team's managed vector store through the store's read tools.
+**Knowledge-base agent** on RocketRide Cloud: an agent answers questions about the documents in the organization's managed vector store (`@org` by default) through the store's read tools.
 
 ```text
 chat -> RocketRide agent -> response
@@ -137,10 +137,10 @@ chat -> RocketRide agent -> response
 ```
 
 - The store node's "Expose as tools" setting is on, which is what offers its functions to the agent; it is off by default on the managed store
-- With tools exposed, `list_documents` and `get` can enumerate and read the whole `knowledge_base` collection through the pipeline, so give the pipeline's chat key only to callers who may read every document in it; otherwise leave the setting off
+- With tools exposed, `list_documents` and `get` can enumerate and read the whole organization-wide (`@org`) `knowledge_base` collection through the pipeline, so give the pipeline's chat key only to callers who may read every document in it (or set the store node's `scope` to `@team` or `@me` to narrow it); otherwise leave the setting off
 - The agent lists the stored documents (`list_documents`, one entry per document with its parent path and chunk count; `objdir` is the older map of parent paths to one object id each), reads one back (`get`, which reports an unknown or trashed object id as a failure), reports the store's statistics (`stats`, with the row count and the number of active documents) and searches by meaning (`search`; the template wires the `embedding_transformer` miniLM profile as the node's Embedding setting so the tool can embed the query)
 - `upsert`, `delete`, `soft_delete` and `restore` are offered to the agent only when the store node's "Allow writes through tools" setting is on; it is off in this template, so asked to delete, the agent reports that it has no delete tool
-- The store is the team's RocketRide cloud database, so the template runs on RocketRide Cloud or on a self-hosted engine with a database broker; on a local engine use `store_postgres` with your own PostgreSQL instead
+- The store uses the organization's RocketRide cloud database (`@org`, the node's default scope; set `scope` to `@team` or `@me` for a team or personal database), so the template runs on RocketRide Cloud or on a self-hosted engine with a database broker; on a local engine use `store_postgres` with your own PostgreSQL instead
 - Seed the store first through a pipeline that writes to the node's `documents` lane using the same embedding model as the queries: the template's `miniLM` profile uses `sentence-transformers/multi-qa-MiniLM-L6-cos-v1`. For an existing store, change the template's embedding profile to match the model that produced its stored vectors, then ask the agent about what is there
 
 **Required connection:** the LLM node holds no key and names `Anthropic`: have an Anthropic connection by that name in Settings > Agent Connections.
@@ -180,7 +180,7 @@ chat -> Guild.ai -> response
 - Each run starts a billed Guild session. On timeout the step raises but does **not** cancel the session on Guild's side (it keeps running and billing), so re-running the pipeline starts a new one — raise the node's session timeout rather than re-running a slow session
 - See the [tool_guild README](../nodes/src/nodes/tool_guild/README.md) for creating a Guild trigger API key
 
-**Configure:** replace the written `owner`, `workspace` and `agent` values (`your-guild-owner`, `your-workspace`, `your-agent`) with your Guild owner, workspace and agent. The node holds no key: it names a Guild connection, `"connection": "Guild"`; add one by that name, holding the trigger API key, in Settings > Agent Connections.
+**Configure:** replace the written `agent` value (`your-agent`) with your Guild agent. The node holds no key and no workspace: it names a Guild connection, `"connection": "Guild"`; add one by that name, holding your Guild workspace owner, workspace and trigger API key, in Settings > Agent Connections.
 
 ### guild-delegate-agent.pipe
 
@@ -198,7 +198,7 @@ chat -> agent (RocketRide Wave) -> response
 - Guild's runtime injects credentials, so the delegated agent acts without the pipeline ever holding the raw keys
 - Each `run_agent` call starts a billed, non-idempotent Guild session; the instructions tell the agent to call it once and not retry blindly
 
-**Configure:** replace the Guild node's written `owner`, `workspace` and `agent` values with your own. The LLM node names `Anthropic` and the Guild node names `Guild`: in Settings > Agent Connections, have an Anthropic connection and a Guild connection (holding the trigger API key) by those names.
+**Configure:** replace the Guild node's written `agent` value with your own. The LLM node names `Anthropic` and the Guild node names `Guild`: in Settings > Agent Connections, have an Anthropic connection and a Guild connection (holding your Guild workspace owner, workspace and trigger API key) by those names.
 
 ### tool-pipe-nested.pipe and tool-pipe-diamond.pipe
 

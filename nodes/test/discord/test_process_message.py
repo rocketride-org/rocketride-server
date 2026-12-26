@@ -3231,13 +3231,38 @@ class TestNoReplyReasonLength:
     def test_a_runaway_exception_message_is_clipped(self):
         module = sys.modules['_discord_node.IEndpoint']
         endpoint = self._endpoint()
-        endpoint._run_with_optional_typing = mock.AsyncMock(side_effect=RuntimeError('x' * 5000))
+        long_reason = 'error ' * 1000
+        endpoint._run_with_optional_typing = mock.AsyncMock(side_effect=RuntimeError(long_reason))
 
         asyncio.run(endpoint._process_message(_make_message(content='question')))
 
         payload = endpoint._emit_event_pipeline.call_args.args[2]
         assert len(payload['reason']) == module.MAX_NO_REPLY_REASON_CHARS
-        assert payload['reason'] == 'x' * module.MAX_NO_REPLY_REASON_CHARS
+        assert payload['reason'] == long_reason[: module.MAX_NO_REPLY_REASON_CHARS]
+
+    def test_a_reason_with_token_and_url_is_sanitized(self):
+        token = 'MTEy' + '.' + 'Gq' + '.' + 'qav1-secret-xyz987'
+        endpoint = self._endpoint()
+        endpoint._bot_token = token
+        raw = f'download failed for Bot {token} at https://discord.com/api/v10/{token}/messages'
+        endpoint._run_with_optional_typing = mock.AsyncMock(side_effect=RuntimeError(raw))
+
+        asyncio.run(endpoint._process_message(_make_message(content='question')))
+
+        reason = endpoint._emit_event_pipeline.call_args.args[2]['reason']
+        assert token not in reason
+        assert 'qav1-secret' not in reason
+        assert 'discord.com' not in reason
+        assert 'Bot <redacted>' in reason
+        assert '<url>' in reason
+
+    @pytest.mark.parametrize('empty_reason', ['', None])
+    def test_falsy_reason_is_preserved(self, empty_reason):
+        endpoint = self._endpoint()
+
+        asyncio.run(endpoint._emit_no_reply_event({'messageId': '1'}, empty_reason))
+
+        assert endpoint._emit_event_pipeline.call_args.args[2] == {'reason': empty_reason}
 
     def test_a_short_reason_is_untouched(self):
         endpoint = self._endpoint()
@@ -3883,8 +3908,93 @@ class TestLifecycle:
         asyncio.run(endpoint._bot_runner())
 
         assert endpoint._fatal_error is not None
-        assert 'login failed' in endpoint._fatal_error
+        assert endpoint._fatal_error == 'Discord Bot: login failed (invalid token)'
         assert endpoint._shutdown_event.is_set()
+
+    @pytest.mark.parametrize('exc_type', [discord.HTTPException, RuntimeError])
+    def test_gateway_error_sanitizes_token_url_newlines_and_length(self, exc_type):
+        token = '.'.join(['MTEyMzQ1Njc4' + 'OTAxMjM0NTY3OA', 'GqA1bc', 'qa-r14-secret-0123456789xyz'])
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = token
+        raw = f'403 Forbidden (error code: 0): Forbidden for Bot {token}\nsee https://discord.com/x\n' + 'detail ' * 80
+        endpoint._bot.start = mock.AsyncMock(side_effect=exc_type(raw))
+
+        with (
+            mock.patch.object(_ENDPOINT_MODULE, 'monitorStatus') as status,
+            mock.patch.object(_ENDPOINT_MODULE, 'debug') as log,
+        ):
+            asyncio.run(endpoint._bot_runner())
+
+        assert endpoint._fatal_error is not None
+        assert endpoint._fatal_error.startswith('Discord Bot: gateway error - ')
+        assert '\n' not in endpoint._fatal_error
+        assert len(endpoint._fatal_error) <= 300
+        assert token not in endpoint._fatal_error
+        assert 'qa-r14-secret' not in endpoint._fatal_error
+        assert 'discord.com' not in endpoint._fatal_error
+        assert 'Bot <redacted>' in endpoint._fatal_error
+        assert '<url>' in endpoint._fatal_error
+
+        status.assert_called_once_with(endpoint._fatal_error)
+        assert log.called
+        for call in log.call_args_list:
+            logged = ' '.join(str(arg) for arg in call.args)
+            assert token not in logged
+            assert 'qa-r14-secret' not in logged
+            assert 'discord.com' not in logged
+            assert '\n' not in logged
+
+    def test_fail_scrubs_active_short_synthetic_bot_token(self):
+        short_token = 'MTEy' + '.' + 'Gq' + '.' + 'qav1-secret-xyz987'
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = short_token
+
+        with mock.patch.object(_ENDPOINT_MODULE, 'monitorStatus') as status:
+            endpoint._fail(f'Discord Bot: gateway error - Forbidden for {short_token}')
+
+        assert short_token not in endpoint._fatal_error
+        assert 'qav1-secret' not in endpoint._fatal_error
+        status.assert_called_once_with(endpoint._fatal_error)
+
+    def test_sanitize_error_scrubs_active_token_before_provider_sanitization(self):
+        tok = 'short-secret-1234'
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = tok
+
+        assert endpoint._sanitize_error(f'Forbidden for Bot {tok}') == 'Forbidden for Bot <redacted>'
+        assert endpoint._sanitize_error(f'GET https://discord.com/api/{tok}/messages') == 'GET <url>'
+
+        for reps in (71, 73):
+            clipped = endpoint._sanitize_error('err ' * reps + tok)
+            assert 'short-secret' not in clipped
+            assert tok not in clipped
+            assert len(clipped) <= 300
+
+        # Percent-encoded token decoded by unquote is still caught by the post-pass.
+        encoded_tok = 'tok-part:secret-9'
+        endpoint._connection_token = encoded_tok
+        assert endpoint._sanitize_error('bad tok-part%3Asecret-9') == 'bad <redacted>'
+
+    def test_thread_starter_sanitizes_active_token_on_fetch_error(self):
+        tok = 'short-secret-9999'
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = tok
+        starter = types.SimpleNamespace(reference=None)
+        thread = types.SimpleNamespace(
+            id=42,
+            parent=types.SimpleNamespace(
+                fetch_message=mock.AsyncMock(side_effect=RuntimeError(f'denied for {tok} at https://discord.com/x'))
+            ),
+        )
+
+        with mock.patch.object(_ENDPOINT_MODULE, 'debug') as log:
+            result = asyncio.run(endpoint._thread_starter(starter, thread))
+
+        assert result is None
+        logged = ' '.join(str(arg) for arg in log.call_args.args)
+        assert tok not in logged
+        assert 'discord.com' not in logged
+        assert '<redacted>' in logged
 
     def test_privileged_intents_failure_records_fatal(self):
         endpoint = self._runner_endpoint()

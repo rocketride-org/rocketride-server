@@ -95,6 +95,11 @@ Error TestMain() noexcept {
     // plain fork() would hit.
 #if ROCKETRIDE_PLAT_UNX
     if (auto mode = plat::env("RR_CRASH_CHILD")) {
+        // The parent gives each run its own dump directory: the default, the
+        // system temp dir, is shared with every other process on the machine
+        // that writes or cleans up crash dumps.
+        if (auto dumpDir = plat::env("RR_CRASH_DUMP_DIR"))
+            dev::crashDumpLocation(_cast<file::Path>(dumpDir));
         plat::minidumpRegister();
 
         auto crash = [] {

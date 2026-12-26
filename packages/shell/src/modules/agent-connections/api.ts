@@ -297,9 +297,12 @@ export type ConnectionPaneRequest = (
 	/**
 	 * Add one of a type; `name` is offered instead of the type's standard name;
 	 * `level` is whom it is provided for, honoured only when the person may
-	 * create at that level (else it is their own).
+	 * create at that level (else it is their own); `credentialModes`, the modes
+	 * of the type the node it is started from takes (its credentials block's),
+	 * are the only ones its `credentialMode` offers, the one preselected when
+	 * there is one. Absent: every mode.
 	 */
-	| { mode: 'add'; type: string; name?: string; level?: LevelRef }
+	| { mode: 'add'; type: string; name?: string; level?: LevelRef; credentialModes?: string[] }
 	/** View (read-only) or edit a connection. */
 	| { mode: 'view' | 'edit'; connectionId: string }
 	/** A new one of the person's own, of the same type and name: it overrides the one given. */

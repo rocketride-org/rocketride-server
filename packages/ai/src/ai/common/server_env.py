@@ -73,6 +73,12 @@ MEDIA_FFMPEG_TIMEOUT_SETTING = 'RR_MEDIA_FFMPEG_TIMEOUT'
 #: The standalone server's API key: the one credential an OSS server accepts.
 API_KEY_SETTING = 'RR_APIKEY'
 
+#: Refusal when an OSS server has only the client's ROCKETRIDE_APIKEY set and no RR_APIKEY.
+CLIENT_KEY_ONLY_MESSAGE = (
+    'This server reads its API key from RR_APIKEY. ROCKETRIDE_APIKEY is the key a client '
+    'sends; set RR_APIKEY to the key this server requires (or unset both for an open local server).'
+)
+
 #: The server's secrets for which an empty value in the environment is never the setting: each is a key, token
 #: or secret the server reads for itself (the secrets of task_engine's ``CONST_SUBPROCESS_ENV_NEVER``), and a
 #: blank one can only be a shell, container spec or service unit that left it empty, so it must not hide the

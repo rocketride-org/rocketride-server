@@ -107,7 +107,7 @@ export const ModelKeyCard: React.FC<IModelKeyCardProps> = ({ title, offers, serv
 	const current = providers.find((offer) => offer.id === picked) ?? startingProvider(providers, service);
 	const type = current && types.find((candidate) => candidate.type === current.credentialType);
 	// step: the key alone only for a type that is nothing but its key, and only while the person has no connection of its name
-	const keyOnly = current !== undefined && current.connection === null && type !== undefined && keyFieldOf(type) !== null;
+	const keyOnly = current !== undefined && current.connection === null && type !== undefined && keyFieldOf(type, current.credentialModes) !== null;
 	const label = current?.typeLabel ?? '';
 
 	const pick = (id: string): void => {
@@ -120,7 +120,7 @@ export const ModelKeyCard: React.FC<IModelKeyCardProps> = ({ title, offers, serv
 		setBusy(true);
 		setError(null);
 		try {
-			await addKeyConnection(type, key);
+			await addKeyConnection(type, key, current.credentialModes);
 			setKey('');
 			onAdded(current);
 		} catch (caught) {
