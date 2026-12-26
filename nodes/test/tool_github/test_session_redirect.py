@@ -122,6 +122,10 @@ def _session_answering(https_answers):
         'http://elsewhere.example/upload?sig=redirect-secret',
         # requests requotes a Location before it follows it, which makes this scheme http: read the same way
         '%68ttp://elsewhere.example/upload?sig=redirect-secret',
+        # requests drops a control character or a space that leads a Location before it reads the scheme, so these
+        # are http URLs to it; requoted first they would read as a path on the same https server
+        '\x01http://elsewhere.example/upload?sig=redirect-secret',
+        ' http://elsewhere.example/upload?sig=redirect-secret',
     ],
 )
 @pytest.mark.parametrize('own_session', [False, True])
@@ -196,8 +200,28 @@ def _http_session(answers):
         # https elsewhere, and https on the same host: an http connection stays on the server it names
         'https://elsewhere.example/upload',
         'https://ghe.example.com/api/v3/moved',
+        # A control character or a space in the Location: requests drops a leading one (and a tab or a line break
+        # anywhere) before it reads the host, so each of these names another server to it, while requoted first
+        # it reads as a path on the connection's own. A URL holds none of them, so the redirect is refused
+        '\x01http://internal.example:8080/admin?token=redirect-secret',
+        '\x00http://internal.example:8080/admin?token=redirect-secret',
+        '\x1fhttp://internal.example:8080/admin?token=redirect-secret',
+        ' http://internal.example:8080/admin?token=redirect-secret',
+        'ht\ttp://internal.example:8080/admin?token=redirect-secret',
+        '/\t/internal.example:8080/admin?token=redirect-secret',
     ],
-    ids=['another-host', 'another-port', 'https-elsewhere', 'https-same-host'],
+    ids=[
+        'another-host',
+        'another-port',
+        'https-elsewhere',
+        'https-same-host',
+        'leading-control-01',
+        'leading-nul',
+        'leading-control-1f',
+        'leading-space',
+        'tab-in-the-scheme',
+        'tab-between-the-slashes',
+    ],
 )
 @pytest.mark.parametrize(
     ('method', 'path', 'body'),

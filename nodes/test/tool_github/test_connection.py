@@ -429,8 +429,26 @@ def test_an_api_url_that_is_not_a_plain_base_is_refused_before_anything_is_sent(
         'http://uploads.github.com',
         'http://api.acme.ghe.com',
         'HTTP://ghe.com:80',
+        # The three full stops IDNA maps to a dot: each ends the host with a dot only once it is encoded
+        'http://api.github.com。',
+        'http://api.github.com．',
+        'http://uploads.github.com｡',
+        'http://api.acme.ghe.com。',
+        'http://api。github。com',
     ],
-    ids=['api-github-com', 'case-and-trailing-dot', 'github-com', 'subdomain', 'ghe-com-tenant', 'ghe-com'],
+    ids=[
+        'api-github-com',
+        'case-and-trailing-dot',
+        'github-com',
+        'subdomain',
+        'ghe-com-tenant',
+        'ghe-com',
+        'ideographic-full-stop',
+        'fullwidth-full-stop',
+        'halfwidth-full-stop-on-a-subdomain',
+        'ghe-com-tenant-ideographic-full-stop',
+        'ideographic-full-stops-between-the-labels',
+    ],
 )
 def test_http_is_refused_for_githubs_own_hosts_before_anything_is_sent(node, github, api_url):
     """Red while http was taken for any host: http://api.github.com started, and each call sent the token in the clear.

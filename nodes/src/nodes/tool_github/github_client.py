@@ -328,8 +328,10 @@ def _refuse_insecure_redirect(response: requests.Response, *args, **kwargs) -> r
     ``requests`` runs a request's response hooks on every response, a redirect's included, before it
     resolves that redirect, so raising here sends nothing to the redirect's target. A 307 or 308 would
     resend the method and the body (a file's content, GraphQL variables) as they are; ``requests`` drops
-    the Authorization header on that hop, but not the body. The ``Location`` is read as ``requests``
-    reads it: requoted first (``requote_uri``, which turns ``%68ttp://`` into ``http://``), then, when
+    the Authorization header on that hop, but not the body. A ``Location`` that holds a space or a control
+    character is refused outright: ``requests`` drops some of them before it reads the host, so the server
+    it would follow is not the one such a ``Location`` reads as here. Any other is read as ``requests``
+    reads it: requoted (``requote_uri``, which turns ``%68ttp://`` into ``http://``), then, when
     relative or scheme-relative, joined to the request's own URL. Two rules, by the scheme of the request
     that was answered:
 
@@ -340,11 +342,23 @@ def _refuse_insecure_redirect(response: requests.Response, *args, **kwargs) -> r
       inside the engine's network, with the request's body, and have that server's answer returned.
 
     Raises:
-        RedirectRefused: The redirect leaves https, or leaves the http server that answered; the response
-            is closed, and nothing is sent.
+        RedirectRefused: The redirect's address holds a space or a control character, leaves https, or
+            leaves the http server that answered; the response is closed, and nothing is sent.
     """
     if response.is_redirect:
-        target = urljoin(response.url, requote_uri(response.headers.get('Location') or ''))
+        location = response.headers.get('Location') or ''
+        # requests reads the scheme and host of the Location as written, before it requotes it, and that read
+        # drops a control character or a space that leads it and a tab or a line break anywhere: to requests
+        # '\x01http://other/' names another server, while requoted first it is the path '%01http://other/' on
+        # this one. A URL holds none of these characters, so such a Location is not read at all. ASCII only: the
+        # header is read as Latin-1, where a byte of a UTF-8 path can look like a space (0x85, 0xA0)
+        if any(ord(char) <= 32 or ord(char) == 127 for char in location):
+            response.close()
+            raise RedirectRefused(
+                'GitHub answered with a redirect whose address holds a space or a control character; it was not '
+                'followed, and nothing was sent there'
+            )
+        target = urljoin(response.url, requote_uri(location))
         # Scheme, and host with its port, each in one normal form
         here, there = (tuple(urlsplit(_normal_url(url))[:2]) for url in (response.url, target))
         if here[0] == 'https' and there[0] != 'https':
