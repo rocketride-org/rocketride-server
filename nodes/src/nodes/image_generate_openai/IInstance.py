@@ -57,7 +57,7 @@ class IInstance(MediaBase):
             job: This call's job; its ``settings`` are the call's.
 
         Yields:
-            One ``MediaPart`` per image: the bytes, or the link the API returned.
+            One ``MediaPart`` per image the API returned in base64: its bytes.
 
         Raises:
             CredentialRefused: The node's connection does not allow the model (code ``not_allowed``).

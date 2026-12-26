@@ -31,7 +31,7 @@ Gemini and hands over the parts in the model's order.
 
 from typing import Any, Iterable
 
-from ai.common.media import MediaBase, MediaJob
+from ai.common.media import MediaBase, MediaJob, MediaRefused, description_of
 from ai.common.schema import Question
 
 from .IGlobal import IGlobal
@@ -59,9 +59,16 @@ class IInstance(MediaBase):
 
         Raises:
             CredentialRefused: The node's connection does not allow the model (code ``not_allowed``).
+            MediaRefused: The description is longer than ``MAX_PROMPT_CHARS``.
         """
+        # The SDK's module, imported once beginGlobal has installed it
+        from .gemini_generate import MAX_PROMPT_CHARS
+
         model = job.settings.model
         job.model = model
         # The model is one the node's connection allows, or nothing is sent
         self.IGlobal.connection.require('model', model)
+        prompt = description_of(question)
+        if len(prompt) > MAX_PROMPT_CHARS:
+            raise MediaRefused(f'The description is at most {MAX_PROMPT_CHARS} characters, got {len(prompt)}')
         return self.IGlobal.generator(self.IGlobal.client, question, job)

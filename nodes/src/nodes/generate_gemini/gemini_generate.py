@@ -38,23 +38,35 @@ One generator per kind (:data:`GENERATORS`), each yielding the parts ``MediaBase
   little-endian PCM)", so the bytes are a playable file as they come.
 - Video: ``delivery: 'uri'``, which Google gives "to retrieve generated videos that are larger than 4MB".
   The link names a Google-hosted file, polled with ``files.get`` while it is ``PROCESSING`` and fetched
-  with ``files.download`` once it is ``ACTIVE``; any other state ends the wait as a failure.
+  with ``files.download`` (by the same name, on the Gemini API) once it is ``ACTIVE``; any other state ends
+  the wait as a failure.
 
-The ``create`` call is one blocking request, sent once and never retried (:func:`connect` turns the SDK's
-own retry of it off): Google documents no cancel for it (``interactions.cancel`` is for background
-interactions only), so a caller's cancel takes effect when it returns.
+The ``create`` call is one blocking request, sent once, never retried (:func:`connect` turns the SDK's
+own retry of it off) and never continued (:func:`_create`): Google documents no cancel for it
+(``interactions.cancel`` is for background interactions only), so a caller's cancel takes effect when it
+returns. The node needs google-genai 2.34 or later (``requirements.txt``): the resource's
+``sdk_configuration`` and ``automatic_continuation`` are that version's.
 """
 
 import base64
-from typing import Any, Callable, Dict, Iterator
+from typing import Any, Callable, Dict, Iterator, get_args
 
 import filetype
 from google import genai
 from google.genai import errors as genai_errors
+from google.genai import interactions as genai_interactions
+from google.genai import types as genai_types
 from rocketlib import warning
 
 from ai.common.egress_chat import sanitize_provider_message
-from ai.common.media import MEDIA_KINDS, JobState, MediaJob, MediaPart, ProviderUnreachable, description_of
+from ai.common.media import (
+    MEDIA_KINDS,
+    JobState,
+    MediaJob,
+    MediaPart,
+    ProviderUnreachable,
+    description_of,
+)
 from ai.common.schema import Question
 from ai.common.util import ExplainedError
 from ai.common.utils import close_async_client
@@ -62,6 +74,19 @@ from nodes.core.gemini_http import http_options
 
 #: The prefix the node's catalog keeps on a model id and the Interactions API does not take.
 MODEL_PREFIX = 'models/'
+
+#: The longest description sent to Gemini, in characters, for every kind: a bound of ours, refused before Gemini is
+#: called, so a caller cannot spend the connection's key on a text of any length (the number OpenAI's Images API
+#: takes; Google's own per-model input limits still apply under it).
+MAX_PROMPT_CHARS = 32000
+
+#: The interaction statuses google-genai names (``InteractionStatus``'s words, beside which it carries any other
+#: string Gemini sends): our sentence names a status only when it is one of these, never Gemini's own word.
+KNOWN_STATUSES = frozenset(get_args(get_args(genai_interactions.InteractionStatus)[0]))
+
+#: The hosted-file states google-genai names (``FileState``, which carries any other value Gemini sends under its
+#: own word): our sentence names a state only when it is one of these.
+KNOWN_FILE_STATES = frozenset(genai_types.FileState.__members__)
 
 #: Seconds between two reads of a Google-hosted file's state while Google prepares it (Google's example waits 5).
 FILE_POLL_INTERVAL = 5.0
@@ -165,6 +190,8 @@ def _file_state(hosted: Any, kind: str) -> JobState:
 
     google-genai's ``FileState`` names four states: ``STATE_UNSPECIFIED``, ``PROCESSING``, ``ACTIVE`` and
     ``FAILED``. Every state but ``PROCESSING`` ends the wait, so a state Gemini adds later cannot hold it open.
+    Our sentence names a state only when it is one of those (:data:`KNOWN_FILE_STATES`): any other is Gemini's
+    own word, which the answer does not repeat.
 
     Args:
         hosted: The ``File`` that ``files.get`` returned.
@@ -184,7 +211,8 @@ def _file_state(hosted: Any, kind: str) -> JobState:
     if state == 'FAILED':
         said = hosted.error.message if hosted.error is not None else ''
         raise _reported_failure(f'Gemini failed to prepare the {kind} file (state FAILED)', said)
-    raise ExplainedError(f'Gemini reported the {kind} file in a state the node does not know ({state or "no state"})')
+    named = f' ({state})' if state in KNOWN_FILE_STATES else ('' if state else ' (no state)')
+    raise ExplainedError(f'Gemini reported the {kind} file in a state the node does not know{named}')
 
 
 def _asked(call: Callable[[], Any]) -> Any:
@@ -218,8 +246,10 @@ def _hosted(client: genai.Client, job: MediaJob, kind: str, uri: str) -> bytes:
 
     The job ``run_job`` waits on is Google's preparation of the file the reply links to: polled with
     ``files.get`` (the file's name is the link's last segment, as Google's example takes it) for as long
-    as Google says it is processing, then fetched with ``files.download``. The file has no cancel; on the
-    caller's cancel it is deleted with ``files.delete``, since nothing will download it.
+    as Google says it is processing, then fetched with ``files.download`` by that same name. Every call goes
+    to the client's own base URL (the Gemini API): the link's host is never contacted, and the file read is
+    the file polled. The file has no cancel; on the caller's cancel it is deleted with ``files.delete``, since
+    nothing will download it.
 
     Args:
         client: The node's client.
@@ -235,10 +265,10 @@ def _hosted(client: genai.Client, job: MediaJob, kind: str, uri: str) -> bytes:
     """
     name = f'files/{uri.split("/")[-1]}'
 
-    def download(_name: str) -> bytes:
-        """Fetch the ready file, saying so in the status events."""
+    def download(handle: str) -> bytes:
+        """Fetch the ready file by the name it was polled under, saying so in the status events."""
         with job.working(f'Downloading the {kind}', status='downloading'):
-            return _asked(lambda: client.files.download(file=uri, config=FILE_CALL_CONFIG))
+            return _asked(lambda: client.files.download(file=handle, config=FILE_CALL_CONFIG))
 
     return job.run_job(
         start=lambda: name,
@@ -270,6 +300,25 @@ def _media_part(client: genai.Client, job: MediaJob, block: Any) -> MediaPart:
     return MediaPart(mime, data, kind=block.type)
 
 
+def _create(client: genai.Client, request: Dict[str, Any]) -> Any:
+    """
+    Send the one request that makes the media: once, and never continued.
+
+    google-genai continues a create that Gemini stops at its decode limit (``requires_continuation`` with a
+    ``continuation_token``) by sending it again with the token, and every such hop is billed again. With
+    ``automatic_continuation=False`` the reply is returned as Gemini gave it; a reply that is not
+    ``completed`` then fails in our words (:func:`_parts`), so a request is one billed generation.
+
+    Args:
+        client: The node's client.
+        request: The ``interactions.create`` body.
+
+    Returns:
+        The interaction Gemini answered.
+    """
+    return client.interactions.create(**request, automatic_continuation=False)
+
+
 def _parts(client: genai.Client, job: MediaJob, interaction: Any) -> Iterator[Any]:
     """
     The interaction's text and media, in the model's order.
@@ -285,7 +334,9 @@ def _parts(client: genai.Client, job: MediaJob, interaction: Any) -> Iterator[An
     status = str(interaction.status)
     if status != 'completed':
         said = '; '.join(error.message for error in interaction.errors or [] if error.message)
-        raise _reported_failure(f'Gemini ended the request as {status}', said)
+        # A status google-genai does not name is Gemini's own word: our sentence does not repeat it
+        ended = f'as {status}' if status in KNOWN_STATUSES else 'in a status the node does not know'
+        raise _reported_failure(f'Gemini ended the request {ended}', said)
     for block in _output_blocks(interaction):
         if block.type == 'text' and block.text:
             yield block.text
@@ -314,7 +365,7 @@ def generate_image(client: genai.Client, question: Question, job: MediaJob) -> I
     if shape:
         request['response_format'] = {'type': 'image', **shape}
     with job.working('Generating the image'):
-        interaction = client.interactions.create(**request)
+        interaction = _create(client, request)
     yield from _parts(client, job, interaction)
 
 
@@ -334,7 +385,7 @@ def generate_speech(client: genai.Client, question: Question, job: MediaJob) -> 
         'generation_config': {'speech_config': [{'voice': job.settings.voice}]},
     }
     with job.working('Generating the speech'):
-        interaction = client.interactions.create(**request)
+        interaction = _create(client, request)
     yield from _parts(client, job, interaction)
 
 
@@ -360,7 +411,7 @@ def generate_video(client: genai.Client, question: Question, job: MediaJob) -> I
         },
     }
     with job.working('Generating the video'):
-        interaction = client.interactions.create(**request)
+        interaction = _create(client, request)
     yield from _parts(client, job, interaction)
 
 

@@ -34,7 +34,7 @@ What the node relies on, from OpenAI's API reference for ``POST /v1/images/gener
   transparent background needs ``output_format`` png or webp.
 - ``response_format`` is "Unsupported for GPT image models, which always return base64-encoded images":
   every model the node offers answers with ``data[].b64_json``. ``data[].url`` belongs to the retired
-  models; a reply that carries one is still handed on as a link the base downloads.
+  models, which the node does not offer, and is never fetched: an entry that carries only a link is no image.
 - ``stream`` with ``partial_images`` (0 to 3) sends ``image_generation.partial_image`` events, then an
   ``image_generation.completed`` event holding the image. The node uses the partial images for progress
   only. The guide says nothing of streaming with ``n`` above 1, so a stream asks for one image.
@@ -53,7 +53,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import openai as openai_sdk
 
-from ai.common.media import MediaPart, MediaRefused, MediaUrl
+from ai.common.media import MediaPart, MediaRefused
 from ai.common.provider_errors import first_use_error
 from ai.common.util import ExplainedError
 from ai.common.utils import no_cookies, openai_ignores_the_environment
@@ -99,15 +99,13 @@ class ImagesRequest:
 @dataclass
 class GeneratedImage:
     """
-    One image of a reply: its base64 bytes, or a link to it.
+    One image of a reply: its base64 bytes.
 
     Attributes:
-        b64_json: The image, base64-encoded (every model the node offers).
-        url: A link to the image (the retired models' form).
+        b64_json: The image, base64-encoded (every model the node offers); None for an entry that carries none.
     """
 
     b64_json: Optional[str]
-    url: Optional[str] = None
 
 
 @dataclass
@@ -232,7 +230,7 @@ def generate_images(
         response = client.images.generate(model=model, prompt=prompt, **fields)
         return ImagesReply(
             output_format=response.output_format or fields['output_format'],
-            images=[GeneratedImage(image.b64_json, image.url) for image in response.data or []],
+            images=[GeneratedImage(image.b64_json) for image in response.data or []],
             size=response.size,
             usage=_tokens(response.usage),
         )
@@ -257,9 +255,8 @@ def image_parts(reply: ImagesReply) -> List[MediaPart]:
     """
     Each image of the reply as a part for the base, in the API's order.
 
-    Base64 becomes the bytes; a URL becomes a link the base streams (its MIME type the response's). An
-    entry with neither carries nothing and is left out: a reply with no image at all is the base's
-    "returned no image" failure.
+    Base64 becomes the bytes. An entry with none (a retired model's link, which is never fetched) carries
+    nothing and is left out: a reply with no image at all is the base's "returned no image" failure.
 
     Args:
         reply: The API's reply.
@@ -278,8 +275,6 @@ def image_parts(reply: ImagesReply) -> List[MediaPart]:
     for image in reply.images:
         if image.b64_json:
             parts.append(MediaPart(mime_type, base64.b64decode(image.b64_json), description=description))
-        elif image.url:
-            parts.append(MediaPart(None, MediaUrl(image.url), description=description))
     for number, part in enumerate(parts, start=1):
         part.name = f'image.{extension}' if len(parts) == 1 else f'image-{number}.{extension}'
     return parts

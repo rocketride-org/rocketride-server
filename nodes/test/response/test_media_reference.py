@@ -158,9 +158,26 @@ class _Node(IInstance):
     files = property(lambda self: self.test_files)
 
 
-def _node(door=None, *, by_reference=False, link=300) -> IInstance:
-    """A response node with its per-object state open and the given way of returning media."""
+#: The binding of the run the tests' nodes serve (its caller's correlationId)
+_RUN = 'run-1'
+
+#: The binding of another caller's run in the same engine process
+_OTHER_RUN = 'run-of-another-caller'
+
+
+@pytest.fixture(autouse=True)
+def _run_ends():
+    """Each test is one run: when it ends, its binding's recorded copies go with it, as at a binding's end."""
+    yield
+    router.forget_copies(_RUN)
+    router.forget_copies(_OTHER_RUN)
+
+
+def _node(door=None, *, by_reference=False, link=300, run=_RUN) -> IInstance:
+    """A response node of run `run`, with its per-object state open and the given way of returning media."""
     node = _Node()
+    # The caller as the engine binds it before beginInstance
+    node._caller = {'correlationId': run}
     node.test_files = _Files(door if door is not None else _NoDoor())
     node.instance = _Inst()
     node.IGlobal = _Glob()
@@ -489,13 +506,13 @@ def test_a_cut_off_stream_followed_by_another_is_discarded_and_the_next_returned
 _STORED = '0123456789abcdef0123456789abcdef.png'
 
 
-def _register(content, name=_STORED):
-    """Record `name` as the media base of this process does for a part it stores from the start: its bytes' SHA-256."""
-    router.storing(name).digest = hashlib.sha256(content).hexdigest()
+def _register(content, name=_STORED, run=_RUN):
+    """Record `name` as the media base of run `run` does for a part it stores from the start: its bytes' SHA-256."""
+    router.storing(run, name).digest = hashlib.sha256(content).hexdigest()
 
 
 def _stored(content, name=_STORED):
-    """The caller's .tmp holding `content` as `name`, a file the media base of this process stored."""
+    """The caller's .tmp holding `content` as `name`, a file the media base of this run stored."""
     _register(content, name)
     return _Tmp(files={name: content})
 
@@ -676,6 +693,25 @@ def test_a_path_no_media_node_of_this_run_stored_gets_the_stream_its_own_file():
     assert [name for name, _ in door.links] == [own]
 
 
+@pytest.mark.parametrize('held', [True, False], ids=['the caller holds the name', 'the caller does not'])
+def test_a_name_another_run_recorded_is_untrusted_and_the_stream_gets_its_own_file(held):
+    """Another run's record is not this run's: the stream is answered as for a name nobody recorded."""
+    _register(b'WXYZ', run=_OTHER_RUN)
+    door = _Tmp(files={_STORED: b'QQQQ'} if held else None)
+    node = _node(door, by_reference=True)
+
+    try:
+        _send(node, _generated(4), [b'WXYZ'])
+    except RuntimeError as e:
+        pytest.fail(f"another run's record decided this run's stream: {e}")
+
+    own = [name for name in door.committed if name != _STORED]
+    assert len(own) == 1, f'the stream has no file of its own: {node.instance.currentObject.response["image"]}'
+    assert door.committed[own[0]] == b'WXYZ'
+    assert node.instance.currentObject.response['image'][0]['path'] == f'.tmp/{own[0]}'
+    assert [name for name, _ in door.links] == own
+
+
 def test_a_stream_of_the_stored_files_size_but_other_bytes_fails_and_writes_nothing():
     """A node that changed the bytes in place and forwarded the BEGIN verbatim: never the stored original."""
     door = _stored(b'AAAA')
@@ -702,6 +738,42 @@ def test_past_the_limit_with_no_tmp_stays_by_value(monkeypatch):
     assert base64.b64decode(entry['image']) == b'AAAABBBBCCCCDD'
 
 
+def test_past_the_ceiling_with_no_tmp_the_object_fails_and_holds_nothing(monkeypatch):
+    monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
+    monkeypatch.setattr(response_module, 'UNSTORED_MAX_BYTES', 16)
+    door = _Tmp(refuse_open=True)
+    node = _node(door)
+
+    with pytest.raises(RuntimeError, match=r'passed 16 bytes and the caller has no \.tmp to store it in'):
+        _stream(node, 'image', 'image/png', [b'AAAA'] * 5)
+
+    assert door.opens == 1
+    assert len(node._media_buffers['image']) == 0, 'what was held is released when the stream is refused'
+    assert 'image' not in node.instance.currentObject.response
+
+
+def test_a_chunk_past_the_ceiling_at_the_refused_switch_fails_the_object(monkeypatch):
+    # The fallback keeps a stream by value only up to the ceiling, the chunk the switch was refused at included
+    monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
+    monkeypatch.setattr(response_module, 'UNSTORED_MAX_BYTES', 16)
+    node = _node(_Tmp(refuse_open=True))
+
+    with pytest.raises(RuntimeError, match=r'has no \.tmp to store it in'):
+        _stream(node, 'image', 'image/png', [b'A' * 20])
+
+    assert len(node._media_buffers['image']) == 0
+
+
+def test_up_to_the_ceiling_with_no_tmp_stays_by_value(monkeypatch):
+    monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
+    monkeypatch.setattr(response_module, 'UNSTORED_MAX_BYTES', 16)
+    node = _node(_Tmp(refuse_open=True))
+
+    _stream(node, 'image', 'image/png', [b'AAAA'] * 4)
+
+    assert base64.b64decode(node.instance.currentObject.response['image'][0]['image']) == b'AAAA' * 4
+
+
 def test_past_the_limit_with_a_refused_first_write_stays_by_value(monkeypatch):
     monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
     door = _Tmp(fail_chunk=1)
@@ -711,6 +783,34 @@ def test_past_the_limit_with_a_refused_first_write_stays_by_value(monkeypatch):
 
     assert door.committed == {} and len(door.discarded) == 1
     assert base64.b64decode(node.instance.currentObject.response['image'][0]['image']) == b'AAAABBBBCC'
+
+
+def test_a_first_chunk_at_the_limit_whose_write_is_refused_stays_by_value(monkeypatch):
+    # The first chunk alone reaches the limit: nothing is held, so the file's first write is that chunk's
+    monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
+    door = _Tmp(fail_chunk=1)
+    node = _node(door)
+
+    try:
+        _stream(node, 'image', 'image/png', [b'AAAAAAAAAA', b'BB'])
+    except DoorError as e:
+        pytest.fail(f'a refused first write of the switch failed the object instead of staying by value: {e}')
+
+    assert door.committed == {} and len(door.discarded) == 1
+    assert door.opens == 1, 'the switch is tried once, at the chunk that reached the limit'
+    assert base64.b64decode(node.instance.currentObject.response['image'][0]['image']) == b'AAAAAAAAAABB'
+
+
+def test_a_refused_write_after_the_first_file_write_fails_the_object(monkeypatch):
+    # The switch succeeded (its first write landed): a later refusal is a failure, not a want of .tmp
+    monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
+    door = _Tmp(fail_chunk=2)
+    node = _node(door)
+
+    with pytest.raises(DoorError):
+        _stream(node, 'image', 'image/png', [b'AAAAAAAAAA', b'BB'])
+
+    assert door.committed == {} and len(door.discarded) == 1
 
 
 def test_the_next_stream_tries_the_switch_again(monkeypatch):

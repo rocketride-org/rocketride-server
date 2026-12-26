@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import sys
 import wave
 from types import SimpleNamespace
@@ -342,6 +343,53 @@ def test_a_reply_step_gemini_failed_fails_in_our_words(monkeypatch, fake_sdk):
     )
 
 
+@pytest.mark.parametrize('provider', [IMAGE, AUDIO, VIDEO])
+def test_a_description_past_the_limit_is_refused_before_gemini_is_called(monkeypatch, fake_sdk, provider):
+    glb = _global(monkeypatch, provider)
+    node = _node(glb, lanes=('answers',))
+
+    node.writeQuestions(question('x' * (gemini_generate.MAX_PROMPT_CHARS + 1)))
+
+    [answer] = node.instance.answers
+    assert (answer.error.code, answer.error.message) == (
+        'invalid_request',
+        f'The description is at most {gemini_generate.MAX_PROMPT_CHARS} characters, '
+        f'got {gemini_generate.MAX_PROMPT_CHARS + 1}',
+    )
+    assert glb.client.interactions.requests == []
+
+
+def test_a_description_at_the_limit_is_sent(monkeypatch, fake_sdk):
+    glb = _global(monkeypatch, IMAGE)
+    glb.client.interactions.replies.append(_reply({'type': 'image', 'mime_type': 'image/png', 'data': _b64(PNG)}))
+    node = _node(glb, lanes=('answers',))
+
+    node.writeQuestions(question('x' * gemini_generate.MAX_PROMPT_CHARS, media_return='inline'))
+
+    assert node.instance.answers[0].error is None
+    [request] = glb.client.interactions.requests
+    assert len(request['input']) == gemini_generate.MAX_PROMPT_CHARS
+
+
+@pytest.mark.parametrize(
+    'provider, block',
+    [
+        (IMAGE, {'type': 'image', 'mime_type': 'text/html', 'data': _b64(b'<script>alert(1)</script>')}),
+        (AUDIO, {'type': 'audio', 'mime_type': 'image/svg+xml', 'data': _b64(b'<svg/>')}),
+    ],
+)
+def test_an_item_whose_type_is_not_of_its_kind_fails_and_is_not_stored(monkeypatch, fake_sdk, provider, block):
+    glb = _global(monkeypatch, provider)
+    glb.client.interactions.replies.append(_reply(block))
+    node = _node(glb, lanes=('answers',))
+
+    node.writeQuestions(question())
+
+    [answer] = node.instance.answers
+    assert answer.error.code == 'provider_error' and answer.items() == []
+    assert node.files.tmp.files == {}
+
+
 def test_the_model_and_the_image_shape_are_the_calls(monkeypatch, fake_sdk):
     glb = _global(monkeypatch, IMAGE)
     glb.client.interactions.replies.append(_reply({'type': 'image', 'mime_type': 'image/png', 'data': _b64(PNG)}))
@@ -479,7 +527,8 @@ def test_the_video_is_waited_for_with_status_events_then_downloaded(monkeypatch,
         'duration': '6s',
     }
     assert glb.client.files.gets == ['files/abc123'] * 3
-    assert glb.client.files.downloads == ['https://generativelanguage.googleapis.com/v1beta/files/abc123']
+    # The file downloaded is the one polled, by its name: the reply's link is never handed to the SDK
+    assert glb.client.files.downloads == ['files/abc123']
     [text, video] = node.instance.answers[0].items()
     assert text.value == 'A marble run.'
     assert video.type == 'video' and video.value.mimeType == 'video/mp4' and video.value.data == _b64(MP4)
@@ -517,7 +566,14 @@ def test_a_hosted_file_gemini_fails_fails_the_video_in_our_words_its_reason_in_t
 
 
 @pytest.mark.parametrize(
-    'state, named', [('STATE_UNSPECIFIED', 'STATE_UNSPECIFIED'), ('ARCHIVED', 'ARCHIVED'), (None, 'no state')]
+    'state, named',
+    [
+        ('STATE_UNSPECIFIED', ' (STATE_UNSPECIFIED)'),
+        (None, ' (no state)'),
+        # A state the SDK does not know is Gemini's own word: our sentence does not repeat it
+        ('ARCHIVED', ''),
+        ('FAILED <a href="https://x.example">see here</a>', ''),
+    ],
 )
 def test_a_hosted_file_in_a_state_the_node_does_not_know_ends_the_wait_naming_it(monkeypatch, fake_sdk, state, named):
     glb = _global(monkeypatch, VIDEO)
@@ -531,7 +587,7 @@ def test_a_hosted_file_in_a_state_the_node_does_not_know_ends_the_wait_naming_it
     assert answer.items() == []
     assert (answer.error.code, answer.error.message) == (
         'provider_error',
-        f'Gemini reported the video file in a state the node does not know ({named})',
+        f'Gemini reported the video file in a state the node does not know{named}',
     )
     assert glb.client.files.gets == ['files/abc123'] * 2, 'the wait ended on the first read of the unknown state'
     assert glb.client.files.downloads == [] and node.instance.lane['video'] == []
@@ -539,7 +595,7 @@ def test_a_hosted_file_in_a_state_the_node_does_not_know_ends_the_wait_naming_it
 
 @pytest.mark.parametrize(
     'status',
-    ['failed', 'cancelled', 'incomplete', 'budget_exceeded', 'requires_action', 'requires_continuation', 'paused'],
+    ['failed', 'cancelled', 'incomplete', 'budget_exceeded', 'requires_action', 'requires_continuation'],
 )
 def test_a_video_request_gemini_ends_in_any_state_but_completed_fails_naming_it_and_polls_no_file(
     monkeypatch, fake_sdk, status
@@ -555,6 +611,22 @@ def test_a_video_request_gemini_ends_in_any_state_but_completed_fails_naming_it_
     assert (answer.error.code, answer.error.message) == ('provider_error', f'Gemini ended the request as {status}')
     assert glb.client.files.gets == [] and glb.client.files.downloads == []
     assert node.instance.lane['video'] == []
+
+
+@pytest.mark.parametrize('status', ['paused', 'failed <a href="https://x.example">see here</a>'])
+def test_a_status_the_sdk_does_not_know_is_gemini_s_word_and_not_in_the_answer(monkeypatch, fake_sdk, status):
+    glb = _global(monkeypatch, VIDEO)
+    glb.client.interactions.replies.append(_video_reply(status))
+    node = _node(glb, lanes=('answers', 'video'))
+
+    node.writeQuestions(question())
+
+    [answer] = node.instance.answers
+    assert (answer.error.code, answer.error.message) == (
+        'provider_error',
+        'Gemini ended the request in a status the node does not know',
+    )
+    assert glb.client.files.gets == []
 
 
 @pytest.mark.parametrize('code', [503, 429])
@@ -741,6 +813,78 @@ def test_each_read_and_download_of_a_hosted_file_is_one_request_the_job_alone_tr
     [answer] = node.instance.answers
     assert answer.error is None
     assert node.instance.lane_bytes('video') == MP4
+
+
+@pytest.mark.parametrize(
+    'uri',
+    [
+        'https://generativelanguage.googleapis.com/v1beta/files/abc123',
+        'https://elsewhere.example/v1beta/files/abc123',
+        'http://169.254.169.254/latest/meta-data/files/abc123',
+    ],
+)
+def test_the_hosted_file_is_read_and_downloaded_from_the_gemini_api_alone_whatever_host_the_reply_names(
+    monkeypatch, uri
+):
+    reached: List[str] = []
+
+    def gemini(request: httpx.Request) -> httpx.Response:
+        """Answer the create with a video link on ``uri``, the state read with ACTIVE, the download with the bytes."""
+        reached.append(f'{request.method} {request.url.scheme}://{request.url.host}{request.url.path}')
+        if request.method == 'POST':
+            reply = _reply({'type': 'video', 'mime_type': 'video/mp4', 'uri': uri})
+            return httpx.Response(200, json=reply.model_dump(mode='json', exclude_none=True))
+        if request.url.path.endswith(':download'):
+            return httpx.Response(200, content=MP4)
+        return httpx.Response(200, json={'name': 'files/abc123', 'state': 'ACTIVE'})
+
+    _real_sdk(monkeypatch, gemini)
+    glb = _global(monkeypatch, VIDEO)
+    node = _node(glb, lanes=('answers', 'video'))
+
+    node.writeQuestions(question('a marble run', media_return='inline'))
+
+    # google-genai's files calls go to the client's own base URL: the host in the reply is never contacted
+    assert reached == [
+        'POST https://generativelanguage.googleapis.com/v1beta/interactions',
+        'GET https://generativelanguage.googleapis.com/v1beta/files/abc123',
+        'GET https://generativelanguage.googleapis.com/v1beta/files/abc123:download',
+    ]
+    [answer] = node.instance.answers
+    assert answer.error is None
+    assert node.instance.lane_bytes('video') == MP4
+
+
+def test_a_reply_gemini_asks_to_continue_is_not_continued_and_fails_in_our_words(monkeypatch):
+    sent: List[str] = []
+
+    def gemini(request: httpx.Request) -> httpx.Response:
+        """Stop the first create at the decode limit with a token; a continuation would complete it."""
+        sent.append(f'{request.method} {request.url.path}')
+        body = json.loads(request.content)
+        if 'continuation_token' in body:
+            reply = _reply({'type': 'image', 'mime_type': 'image/png', 'data': _b64(PNG)})
+        else:
+            reply = _reply({'type': 'text', 'text': 'Half of '}, status='requires_continuation')
+        payload = reply.model_dump(mode='json', exclude_none=True)
+        if 'continuation_token' not in body:
+            payload['continuation_token'] = 'continue-here'
+        return httpx.Response(200, json=payload)
+
+    _real_sdk(monkeypatch, gemini)
+    glb = _global(monkeypatch, IMAGE)
+    node = _node(glb, lanes=('answers',))
+
+    node.writeQuestions(question())
+
+    # A continuation is another billed request: the create is sent once and never continued
+    assert sent == ['POST /v1beta/interactions'], 'the generation was submitted once'
+    [answer] = node.instance.answers
+    assert (answer.error.code, answer.error.message) == (
+        'provider_error',
+        'Gemini ended the request as requires_continuation',
+    )
+    assert answer.items() == []
 
 
 # ---------------------------------------------------------------------------
