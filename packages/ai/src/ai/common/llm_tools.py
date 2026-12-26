@@ -126,6 +126,12 @@ MEDIA_INPUT_MAX_BYTES = 16 * 1024 * 1024
 #: from the files' sizes before any is read, so one file named again and again is refused.
 MEDIA_REQUEST_MAX_BYTES = 4 * MEDIA_INPUT_MAX_BYTES
 
+#: The most media items one request may send its model, its user-side history's included,
+#: each time an item is named: each is a file stat'd and read for the request, so a tiny file
+#: named again and again, which never reaches the total, is refused by its count before any is
+#: stat'd (``check_media_input``). The number is provisional, and the product owner's to change.
+MEDIA_REQUEST_MAX_ITEMS = 100
+
 #: Reads the file of one media item for the call being served: the item's value (its
 #: ``path`` in the caller's ``.tmp``) and the most bytes it may hold, giving the file's
 #: bytes; raises ``MediaUnreadable`` or ``MediaTooLarge``. ``LLMBase`` publishes one per
@@ -219,6 +225,25 @@ class MediaRequestTooLarge(InvalidRequest):
         self.limit = limit
 
 
+class MediaRequestTooManyItems(InvalidRequest):
+    """
+    A question sends its model more media items than one request may carry (``MEDIA_REQUEST_MAX_ITEMS``).
+
+    Args:
+        count: The media items the question sends, each time one is named.
+        limit: The most media items one request may send.
+    """
+
+    def __init__(self, count: int, limit: int):
+        """Name the count and the limit."""
+        super().__init__(
+            f'the question sends {count} media items; this model node sends at most {limit} media items '
+            'in one request: send fewer files'
+        )
+        self.count = count
+        self.limit = limit
+
+
 def client_path(path: Any) -> str:
     """
     Return a path as a client writes it: forward slashes, no surrounding space, no leading slash.
@@ -283,9 +308,10 @@ def check_media_input(question: Any, kinds: FrozenSet[str], model: str) -> List[
     """
     Refuse, before any file is read or any provider called, media a question's model cannot be sent.
 
-    Each media item the question sends (``question_media``) must be of a kind the model
-    takes, name a file by its path in a caller's ``.tmp`` (a question carries media by
-    path, never inline), and carry a MIME type of its kind.
+    The question may send at most ``MEDIA_REQUEST_MAX_ITEMS`` media items (``question_media``:
+    its own and its user-side history's, each time one is named), counted before anything
+    else. Each must be of a kind the model takes, name a file by its path in a caller's
+    ``.tmp`` (a question carries media by path, never inline), and carry a MIME type of its kind.
 
     Args:
         question: The question about to be sent.
@@ -296,11 +322,14 @@ def check_media_input(question: Any, kinds: FrozenSet[str], model: str) -> List[
         The media items the question sends, in order (none for most questions).
 
     Raises:
+        MediaRequestTooManyItems: More media items than ``MEDIA_REQUEST_MAX_ITEMS``.
         MediaInputUnsupported: An item of a kind the model does not take.
         MediaUnreadable: An item with no ``.tmp`` path.
         InvalidRequest: An item whose MIME type is not of its kind.
     """
     media = question_media(question)
+    if len(media) > MEDIA_REQUEST_MAX_ITEMS:
+        raise MediaRequestTooManyItems(len(media), MEDIA_REQUEST_MAX_ITEMS)
     for item in media:
         if item.type not in kinds:
             raise MediaInputUnsupported(item.type, model)

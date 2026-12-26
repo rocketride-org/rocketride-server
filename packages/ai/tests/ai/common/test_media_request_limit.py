@@ -19,6 +19,8 @@ stood in for.
 
 from __future__ import annotations
 
+import pytest
+
 from ai.common.chat import ChatBase
 from ai.common.llm_base import LLMBase
 from ai.common.schema import ImageItem, MediaValue, Question, QuestionHistory, TextItem
@@ -29,13 +31,15 @@ REQUEST_LIMIT = 100
 
 
 class _TmpDoor:
-    """The caller's ``.tmp`` as the files door serves it: ``stat`` and ``read``, each read kept."""
+    """The caller's ``.tmp`` as the files door serves it: ``stat`` and ``read``, each stat and read kept."""
 
     def __init__(self, files):
         self.files = dict(files)
+        self.stats = []
         self.reads = []
 
     def stat(self, path):
+        self.stats.append(path)
         if path not in self.files:
             return {'exists': False}
         return {'exists': True, 'type': 'file', 'size': len(self.files[path])}
@@ -202,3 +206,52 @@ def test_a_history_entrys_media_counts_toward_the_total_before_any_file_is_read(
     assert answer.error.code == 'invalid_request'
     assert "the question's media comes to at least 120 bytes" in answer.error.message
     assert door.reads == [] and chat.sent == []
+
+
+def _ask_tiny(monkeypatch, on_question, in_history=0, role='user'):
+    """
+    Ask with one 1-byte file named `on_question` times on the question and `in_history` times in one history entry.
+
+    The total is set far above what the items come to, so only their number can refuse them.
+    """
+    monkeypatch.setattr(_Chat, 'media_request_limit', lambda self: 10**6)
+    chat = _Chat()
+    door = _TmpDoor({'a/t.png': b'\x89'})
+    node = _node(chat, door)
+    image = ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/a/t.png'))
+    question = Question()
+    if in_history:
+        question.addHistory(QuestionHistory(role=role, content=[image] * in_history))
+        question.addHistory(QuestionHistory(role='assistant' if role == 'user' else 'user', content='Noted.'))
+    question.addQuestion('Describe these.')
+    for _ in range(on_question):
+        question.addItem(image)
+    node.writeQuestions(question)
+    (answer,) = node.instance.written
+    return answer, chat, door
+
+
+@pytest.mark.parametrize(('on_question', 'in_history'), [(101, 0), (100, 1)], ids=['question', 'history'])
+def test_more_media_items_than_a_request_sends_are_refused_before_any_file_is_stat_or_read(
+    monkeypatch, on_question, in_history
+):
+    # Failing first: one tiny file named again and again never reached the total, so each was stat'd and read
+    answer, chat, door = _ask_tiny(monkeypatch, on_question, in_history)
+
+    assert door.stats == [] and door.reads == [] and chat.sent == []
+    assert (answer.error.code, answer.error.message) == (
+        'invalid_request',
+        'the question sends 101 media items; this model node sends at most 100 media items in one request: '
+        'send fewer files',
+    )
+
+
+@pytest.mark.parametrize(
+    ('on_question', 'in_history', 'role'), [(100, 0, 'user'), (100, 5, 'assistant')], ids=['question', 'assistant']
+)
+def test_as_many_media_items_as_a_request_sends_are_sent(monkeypatch, on_question, in_history, role):
+    # An assistant entry's media is not sent (question_media), so it is not counted
+    answer, chat, door = _ask_tiny(monkeypatch, on_question, in_history, role)
+
+    assert answer.error is None and answer.getText() == 'Two cats.'
+    assert len(door.reads) == 100 and len(chat.sent) == 1

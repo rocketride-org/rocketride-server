@@ -497,8 +497,8 @@ async def read_form(request: Request) -> FormData:
     The limits on parts, and the refusal of a form that breaks them or the
     format, are Starlette's own (``Request.form``). The parser keeps a form
     whole (its files spooled) before any part is used, so a form is a kept
-    body: at most ``CONST_HTTP_KEPT_MAX_BYTES`` in all, as sent or, with gzip,
-    as unpacked, refused as it arrives. A gzip form also holds at most
+    body: at most ``CONST_HTTP_KEPT_MAX_BYTES`` in all, as sent and, with gzip,
+    as unpacked too, refused as it arrives. A gzip form also holds at most
     ``CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES`` in memory.
 
     Args:
@@ -516,7 +516,9 @@ async def read_form(request: Request) -> FormData:
         # Its fields are held in memory, so a packed form may unpack past the ratio by 1 MiB only,
         # and hold so much in memory only, however little it packs
         if is_gzip(request.headers):
-            stream = _unpacked(_to_its_end(request), CONST_HTTP_UNPACK_FORM_MAX_BYTES)
+            # What is received is bounded as well as what it unpacks to, which may be nothing (empty deflate blocks)
+            received = _at_most(_to_its_end(request), CONST_HTTP_KEPT_MAX_BYTES, _form_too_large)
+            stream = _unpacked(received, CONST_HTTP_UNPACK_FORM_MAX_BYTES)
             held_max: Optional[int] = CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES
         else:
             stream, held_max = _to_its_end(request), None

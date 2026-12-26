@@ -50,7 +50,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from rocketride.core.exceptions import CommandException
 
 from .. import identity
-from ..answers import ANSWERING, answered
+from ..answers import ANSWERING, TRACING, Held, answered, store_held, traced
 from ..errors import ToolError, declined, invalid_arguments, unknown_function, wrong_tool
 from ..functions import APP_PIPE_PARAM, Function, encode, read_pipe
 from ..runs import owner_of, send_once, wants_task
@@ -220,7 +220,7 @@ def _executor(tool: str, table: Dict[str, Function]):
             raise invalid_arguments(exc, fn.schema, 'args') from None
         if inline:
             kwargs['pipeline'] = _unwrapped(kwargs['pipeline'])
-        owner = None
+        owner, payload = None, None
         async with _deadline(fn.name):
             await _refuse_published_pipe(fn.name, kwargs, call.engine)
             asked, question = fn.name, await _question(fn, kwargs, call.engine)
@@ -248,11 +248,23 @@ def _executor(tool: str, table: Dict[str, Function]):
                 await _started_as_checked(call.engine, deployed, result)
             elif fn.starts_pipe:
                 await _armed_as_checked(fn, call.engine, kwargs, deployed, result)
+            if not owner and (fn.name in ANSWERING or fn.name in TRACING):
+                # A pipeline's result carries its answers as items and all its media by link, as a trace does its
+                # steps' media: media that came by value is stored in the caller's .tmp first, within this call's
+                # time. An answer's error fails the call.
+                held: Held = []
+                payload = (
+                    answered(encode(result), held)
+                    if fn.name in ANSWERING
+                    else {'ok': True, 'result': traced(encode(result), held)}
+                )
+                if held:
+                    await call.engine.with_sdk(lambda sdk: store_held(sdk, held))
         if owner:
             token, files, params = kwargs['token'], kwargs['files'], kwargs.get('params') or {}
             return await _handed(call, call.runs.start(owner, f'inline run {token}', None, files, params, token=token))
-        # A pipeline's result carries its answers as items, media by link, and an answer's error fails the call.
-        payload = answered(encode(result)) if fn.name in ANSWERING else {'ok': True, 'result': encode(result)}
+        if payload is None:
+            payload = {'ok': True, 'result': encode(result)}
         return Outcome(payload, untrusted=fn.untrusted, more=_more(fn))
 
     return execute

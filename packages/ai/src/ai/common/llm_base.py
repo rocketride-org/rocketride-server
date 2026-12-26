@@ -38,6 +38,13 @@ from ai.common.llm_tools import (
 from ai.common.util import ExplainedError
 
 
+#: The field of an ``IInvokeLLM.Ask`` (its extra fields are allowed) by which a caller asks ``ask`` to answer a
+#: failure our own code explains (``ExplainedError``) as the Answer's ``error``, its code and sentence, instead of
+#: raising it: what an invoke raises reaches the caller across the engine as a plain ``Exception`` with the message
+#: alone. Any other failure is raised as before. The agents' ``call_llm`` and ``call_llm_json`` set it.
+EXPLAINED_AS_ANSWER = 'explained_as_answer'
+
+
 def _missing_text(e: SettingMissing, node: str) -> str:
     """What a person reads of a call refused for a setting the node lacks: the node, the setting, where to set it."""
     return f"{node} has no {setting_words(e.setting)}. Set it in the node's settings."
@@ -350,7 +357,16 @@ class LLMBase(IInstanceBase):
         # drives this invoke, the agent's outer scope still sees the same calls for the
         # turn total; the outermost scope bounds and clears the collector.
         with turn_usage() as read_usage:
-            answer = self._question(param.question, stop=getattr(param, 'stop', None))
+            try:
+                answer = self._question(param.question, stop=getattr(param, 'stop', None))
+            except ExplainedError as e:
+                # An invoke raises back across the engine as a plain Exception with the message
+                # alone, losing the type and the code. A caller that asks for it (the agents'
+                # call_llm, EXPLAINED_AS_ANSWER) gets our sentence as data instead: the Answer's error
+                if not getattr(param, EXPLAINED_AS_ANSWER, False):
+                    raise
+                debug(f'ask: the call failed, answered with its error: {e}')
+                answer = Answer(error=AnswerError(code=e.code, message=str(e)))
             usage = read_usage()
             if usage:
                 answer.tokens = usage  # shown in the Trace "Tokens" grid on this invoke's row

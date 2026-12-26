@@ -267,7 +267,8 @@ async def _signalled(start: Callable[[asyncio.Event], Awaitable[Any]]) -> Any:
     the request's own answer awaited before the cancel goes on, as the pipe runner waits for a pipe's
     cancel and close (``runs._send``). The engine stops the request at its next node, so a node blocked
     in a provider call may not answer: the wait lasts ``CANCEL_WAIT_SECONDS`` at most, then the SDK's
-    call is stopped (its cancel frame has gone) and the cancel goes on.
+    call is stopped (its cancel frame has gone) and the cancel goes on. A second cancel during the
+    wait ends it early, and the SDK's call is stopped the same way.
     """
     signal = asyncio.Event()
     pending = asyncio.ensure_future(start(signal))
@@ -275,12 +276,15 @@ async def _signalled(start: Callable[[asyncio.Event], Awaitable[Any]]) -> Any:
         return await asyncio.shield(pending)
     except asyncio.CancelledError:
         signal.set()
-        # The answer is TASK_CANCELLED, or the result when the cancel came too late; the cancel goes on either way
-        done, _ = await asyncio.wait({pending}, timeout=CANCEL_WAIT_SECONDS)
-        if not done:
-            pending.cancel()
         # Its outcome is retrieved, whenever it ends, so nothing is left unobserved
         pending.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+        try:
+            # The answer is TASK_CANCELLED, or the result when the cancel came too late; the cancel goes on either way
+            await asyncio.wait({pending}, timeout=CANCEL_WAIT_SECONDS)
+        finally:
+            # Unanswered within the wait, or the wait itself cancelled (a second cancel): the SDK's call is stopped
+            if not pending.done():
+                pending.cancel()
         raise
 
 

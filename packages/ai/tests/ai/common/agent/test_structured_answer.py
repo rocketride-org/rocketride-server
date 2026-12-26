@@ -332,6 +332,26 @@ def test_an_agent_wired_as_a_tool_is_a_media_tool():
     assert has_media_tools(_Tools((PLAIN_TOOL, agent_tool))) is True
 
 
+def test_the_agent_tool_output_schema_holds_a_file_to_its_fields_and_nothing_else():
+    """A JSON item's value is whatever JSON the agent answered; only an image, audio or video value is a file."""
+    from jsonschema import Draft202012Validator
+
+    from ai.common.agent.types import AGENT_TOOL_OUTPUT_SCHEMA
+
+    meta = {'framework': 'stub', 'agent_id': 'a', 'run_id': 'r', 'started_at': '', 'ended_at': ''}
+    validator = Draft202012Validator(AGENT_TOOL_OUTPUT_SCHEMA)
+
+    def errors(*items: Dict[str, Any]) -> List[str]:
+        return [
+            e.message for e in validator.iter_errors({'content': '', 'meta': meta, 'stack': [], 'items': list(items)})
+        ]
+
+    image = {'type': 'image', 'value': {'mimeType': 'image/png', 'path': A}}
+    assert errors(image, {'type': 'json', 'value': {'path': 42, 'mimeType': 7}}, {'type': 'text', 'value': 'hi'}) == []
+    assert errors({'type': 'image', 'value': {'mimeType': 'image/png', 'path': 42}}) != []
+    assert errors({'type': 'audio', 'value': {'mimeType': 7, 'path': '.tmp/a.mp3'}}) != []
+
+
 def _record_question(seen: List[Question]) -> RunImpl:
     def run(_driver: AgentBase, _context: AgentContext, question: Any) -> Tuple[str, Any]:
         seen.append(question)
@@ -359,6 +379,77 @@ def test_a_json_question_is_not_asked_for_the_list():
     _driver(_record_question(seen)).run_agent(_IInstance(_Tools((MEDIA_TOOL,))), _question(expect_json=True))
 
     assert seen[0].instructions == []
+
+
+def _delegating_driver(delegate_tools: _Tools, reply: str, seen: List[Question]) -> AgentBase:
+    """
+    A driver whose delegate holds the media tool, as a CrewAI manager's crew member or a Deep Agent's sub-agent does.
+
+    Its ``answer_tools`` adds the delegate's tools to the run's own; its ``_run`` calls the media tool through a
+    sub-context that shares the run's registry, as those drivers build one per delegate, and gives ``reply``.
+    """
+
+    class _Delegating(AgentBase):
+        FRAMEWORK = 'stub'
+
+        def answer_tools(self, context: AgentContext) -> Any:
+            yield from super().answer_tools(context)
+            yield delegate_tools
+
+        def _run(self, *, context: AgentContext, question: Any) -> Tuple[str, Any]:
+            seen.append(question)
+            delegate = AgentContext(
+                invoker=None,
+                llm=None,
+                tools=delegate_tools,
+                memory=None,
+                run_id=context.run_id,
+                pipe_id=context.pipe_id,
+                framework=context.framework,
+                started_at=context.started_at,
+                invoked_tools=context.invoked_tools,
+                media=context.media,
+            )
+            self.call_tool(delegate, 'images_1.generate', {'prompt': 'a tiger'})
+            return reply, None
+
+    return _Delegating.__new__(_Delegating)
+
+
+def test_a_file_a_delegates_media_tool_made_is_kept_when_the_driver_names_its_tools():
+    """No media tool on the run's own channel, one on a delegate's: the list is asked for and its file kept."""
+    seen: List[Question] = []
+    reply = json.dumps([{'type': 'text', 'text': 'Here:'}, {'type': 'image', 'path': A}])
+    ii = _IInstance(_Tools((PLAIN_TOOL,)))
+
+    _delegating_driver(_Tools((MEDIA_TOOL,), results=[_image_result(A)]), reply, seen).run_agent(ii, _question())
+
+    answer = ii.instance.written[0]
+    assert [item.type for item in answer.items()] == ['text', 'image']
+    assert answer.media()[0].value.path == A
+    assert [i.subtitle for i in seen[0].instructions] == ['Answer Format']
+
+
+def test_by_default_only_the_runs_own_tools_decide():
+    """The base's ``answer_tools`` is the run's own channel: a media tool a driver does not name is not looked for."""
+    reply = json.dumps([{'type': 'text', 'text': 'hi'}])
+    ii = _IInstance(_Tools((PLAIN_TOOL,)))
+    driver = _driver(lambda d, c, q: (reply, None))
+
+    driver.run_agent(ii, _question())
+
+    assert ii.instance.written[0].getText() == reply
+    context = AgentContext(
+        invoker=None,
+        llm=None,
+        tools=ii._agent_host.tools,
+        memory=None,
+        run_id='r',
+        pipe_id=0,
+        framework='s',
+        started_at='',
+    )
+    assert list(driver.answer_tools(context)) == [ii._agent_host.tools]
 
 
 # ---------------------------------------------------------------------------
@@ -601,7 +692,7 @@ def test_the_stop_reason_is_mapped_once(trace, stop):
 
 
 def test_a_run_whose_trace_says_error_is_a_failure_with_no_content():
-    """agent_rocketride answers from what it gathered when planning failed; the failure stands."""
+    """A driver that ends its run on a failure and answers anyway: the failure stands."""
     ii = _IInstance(_Tools())
     trace = {'stop_reason': 'error', 'error': 'RuntimeError: rate limited'}
 
@@ -637,10 +728,45 @@ def test_a_failure_our_code_explains_keeps_its_code_and_its_sentence():
         raise ExplainedError(said, code='invalid_request')
 
     ii = _IInstance(_Tools())
-    _driver(refused).run_agent(ii, _question())
+    payload = _driver(refused).run_agent(ii, _question())
 
     error = ii.instance.written[0].error
     assert (error.code, error.message) == ('invalid_request', said)
+    # A driver that raises with no trace of its own: the payload holds the error entry alone, as before
+    assert payload['content'] == said
+    assert [entry['kind'] for entry in payload['stack']] == ['RocketRide.agent.error.v1']
+    assert payload['stack'][0]['payload'] == {'type': 'ExplainedError', 'message': said}
+
+
+def test_a_run_that_fails_after_gathered_work_answers_with_its_sentence_and_keeps_its_trace():
+    """A driver raises ``AgentRunError``: the caller's error is its sentence, the payload keeps the work and the cause."""
+    from ai.common.agent import AgentRunError
+
+    said = 'Planning the next step failed. The agent run failed.'
+    cause = 'RuntimeError: rate limit reached for org-*** on gpt-4o'
+
+    def fails_after_a_call(driver: AgentBase, context: AgentContext, _q: Any) -> Tuple[str, Any]:
+        gathered = driver.call_tool(context, 'db_1.query', {'sql': 'select 1'})
+        trace = {'waves': [{'results': [gathered]}], 'stop_reason': 'error', 'error': cause}
+        raise AgentRunError(said, trace, code='invalid_request')
+
+    ii = _IInstance(_Tools((PLAIN_TOOL,), results=[{'rows': 1}]))
+    payload = _driver(fails_after_a_call).run_agent(ii, _question())
+
+    answer = ii.instance.written[0]
+    assert (answer.error.code, answer.error.message) == ('invalid_request', said)
+    assert answer.items() == [] and answer.stopReason is None
+    # The cause is in the trace, never in the caller's error
+    assert 'rate limit' not in answer.error.message
+    assert payload['content'] == said
+    assert payload['meta']['stop_reason'] == 'error' and payload['meta']['tool_calls'] == 1
+    kinds = [(entry['kind'], entry['name']) for entry in payload['stack']]
+    assert kinds == [('RocketRide.agent.error.v1', 'exception'), ('RocketRide.agent.raw.v1', 'framework.output')]
+    assert payload['stack'][1]['payload'] == {
+        'waves': [{'results': [{'rows': 1}]}],
+        'stop_reason': 'error',
+        'error': cause,
+    }
 
 
 def test_the_tool_call_guard_is_a_failure_with_no_content():

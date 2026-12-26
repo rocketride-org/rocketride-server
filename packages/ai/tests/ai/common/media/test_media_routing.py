@@ -131,17 +131,46 @@ def test_file_and_lane_from_one_read_and_the_lane_names_the_stored_path():
     assert item.value.path == f'.tmp/{path}'
 
 
+def _bound(node, run: str):
+    """The node with its binding's caller bound, as the engine binds it before beginInstance."""
+    node._caller = {'correlationId': run}
+    return node
+
+
 def test_a_stored_copy_the_lane_names_is_recorded_with_its_bytes_digest():
     """A Return node trusts the lane's path only for a copy the media base recorded, and checks the stream against it."""
     data = bytes(range(256)) * 3000
-    node = make_node(lambda q, job: iter([MediaPart('image/png', data)]), lanes=('answers', 'image'))
+    node = _bound(make_node(lambda q, job: iter([MediaPart('image/png', data)]), lanes=('answers', 'image')), 'run-1')
 
     node.writeQuestions(question())
 
     [path] = node.files.tmp.files
-    copy = router.stored_copy(path)
+    copy = router.stored_copy('run-1', path)
     assert copy is not None and copy.digest == hashlib.sha256(data).hexdigest()
-    assert router.stored_copy('0' * 32 + '.png') is None
+    assert router.stored_copy('run-1', '0' * 32 + '.png') is None
+
+
+def test_a_stored_copy_is_the_binding_s_own_and_is_forgotten_when_the_binding_ends():
+    node = _bound(make_node(lambda q, job: iter([MediaPart('image/png', PNG)]), lanes=('answers', 'image')), 'run-1')
+
+    node.writeQuestions(question())
+
+    [path] = node.files.tmp.files
+    assert router.stored_copy('run-1', path) is not None
+    assert router.stored_copy('run-2', path) is None, "another run never finds this run's copy"
+    node.endInstance()
+    assert router.stored_copy('run-1', path) is None, 'the copies of a binding that ended are forgotten'
+
+
+def test_a_run_with_no_binding_records_no_copy():
+    # Every run with no caller would share one key: its Return node writes a copy of its own instead
+    node = make_node(lambda q, job: iter([MediaPart('image/png', PNG)]), lanes=('answers', 'image'))
+
+    node.writeQuestions(question())
+
+    [path] = node.files.tmp.files
+    assert router.stored_copy('', path) is None
+    assert 'path' in _begin(node), 'the lane still names the stored file'
 
 
 def test_inline_over_the_limit_from_a_stream_starts_the_file_late_and_feeds_all_three_from_one_read():
@@ -210,6 +239,8 @@ class _Response:
         self.headers = headers
         self.closed = 0
         self.read_chunks = 0
+        # httpx's own attribute: the redirect a response asks for when it was not followed; this one asks for none
+        self.next_request = None
 
     def raise_for_status(self) -> None:
         pass
@@ -243,7 +274,12 @@ def test_provider_url_is_streamed_once_with_its_content_type_and_length():
     body = bytes(3 * MIB)
     response = _Response(body, {'content-length': str(len(body)), 'content-type': 'video/mp4; codecs=avc1'})
     client = _Client(response)
-    url = MediaUrl('https://cdn.provider.example/out.mp4', headers={'Authorization': 'Key k'}, client=client)
+    url = MediaUrl(
+        'https://cdn.provider.example/out.mp4',
+        ('cdn.provider.example',),
+        headers={'Authorization': 'Key k'},
+        client=client,
+    )
     node = make_node(lambda q, job: iter([MediaPart(None, url)]), kind='video', lanes=('answers', 'video'))
 
     node.writeQuestions(question())
@@ -272,7 +308,7 @@ def test_a_cancel_while_the_url_is_opening_reaches_the_hook_and_stores_nothing()
             waited.append(stopped.wait(5.0))
             return super().send(request, stream=stream, follow_redirects=follow_redirects)
 
-    url = MediaUrl('https://x.example/a.png', client=_SlowClient(response))
+    url = MediaUrl('https://x.example/a.png', ('x.example',), client=_SlowClient(response))
     node = make_node(
         lambda q, job: iter([MediaPart(None, url)]), cancelled=lambda: flag['cancelled'], on_cancel=stopped.set
     )
@@ -289,7 +325,7 @@ def test_an_encoded_response_is_not_held_to_its_encoded_length():
     """``content-length`` counts the gzip body; ``iter_bytes`` yields it decoded, so the decoded size is unknown."""
     body = bytes(15_000)
     response = _Response(body, {'content-length': '80', 'content-encoding': 'gzip', 'content-type': 'image/png'})
-    url = MediaUrl('https://x.example/a.png', client=_Client(response))
+    url = MediaUrl('https://x.example/a.png', ('x.example',), client=_Client(response))
     node = make_node(lambda q, job: iter([MediaPart(None, url)]), lanes=('answers', 'image'))
 
     node.writeQuestions(question())
@@ -304,7 +340,9 @@ def test_an_encoded_response_is_not_held_to_its_encoded_length():
 def test_provider_url_shorter_than_its_length_fails_and_leaves_no_file():
     response = _Response(bytes(100), {'content-length': '500', 'content-type': 'image/png'})
     node = make_node(
-        lambda q, job: iter([MediaPart(None, MediaUrl('https://x.example/a.png', client=_Client(response)))])
+        lambda q, job: iter(
+            [MediaPart(None, MediaUrl('https://x.example/a.png', ('x.example',), client=_Client(response)))]
+        )
     )
 
     node.writeQuestions(question())
@@ -312,6 +350,108 @@ def test_provider_url_shorter_than_its_length_fails_and_leaves_no_file():
     [answer] = node.instance.answers
     assert answer.error is not None and answer.items() == []
     assert node.files.tmp.files == {} and len(node.files.tmp.discarded) == 1
+
+
+def _mock_transport(monkeypatch, handler):
+    """The router's own client (a MediaUrl with no client) on httpx's mock transport: nothing leaves the process."""
+    import httpx
+
+    real = httpx.Client
+    monkeypatch.setattr(httpx, 'Client', lambda **kwargs: real(transport=httpx.MockTransport(handler), **kwargs))
+
+
+def _url_node(url):
+    """A node that yields one part read from ``url``, served from the one host ``cdn.provider.example``."""
+    return make_node(lambda q, job: iter([MediaPart(None, MediaUrl(url, ('cdn.provider.example',)))]))
+
+
+def test_a_provider_url_is_read_only_over_https_from_a_host_the_node_names(monkeypatch):
+    import httpx
+
+    sent = []
+
+    def provider(request):
+        sent.append(str(request.url))
+        return httpx.Response(200, headers={'content-type': 'image/png'}, content=b'instance-secret')
+
+    _mock_transport(monkeypatch, provider)
+    for url in (
+        'http://169.254.169.254/latest/meta-data/',
+        'http://cdn.provider.example/a.png',
+        'https://localhost:5565/a.png',
+        'https://cdn.provider.example.attacker.example/a.png',
+    ):
+        node = _url_node(url)
+
+        node.writeQuestions(question())
+
+        [answer] = node.instance.answers
+        assert answer.error is not None and answer.items() == [], url
+        assert node.files.tmp.files == {} and node.files.tmp.opened == [], url
+    assert sent == [], 'no link but an https one on the named host is ever requested'
+
+
+def test_a_redirect_is_followed_only_to_an_https_link_on_a_named_host(monkeypatch):
+    import httpx
+
+    sent = []
+
+    def provider(request):
+        sent.append(str(request.url))
+        if request.url.path == '/moved.png':
+            return httpx.Response(302, headers={'location': 'https://cdn.provider.example/a.png'})
+        if request.url.path == '/to-metadata.png':
+            return httpx.Response(302, headers={'location': 'http://169.254.169.254/latest/meta-data/'})
+        if request.url.path == '/to-elsewhere.png':
+            return httpx.Response(302, headers={'location': 'https://elsewhere.example/a.png'})
+        return httpx.Response(200, headers={'content-type': 'image/png'}, content=PNG)
+
+    _mock_transport(monkeypatch, provider)
+    for path in ('/to-metadata.png', '/to-elsewhere.png'):
+        node = _url_node(f'https://cdn.provider.example{path}')
+
+        node.writeQuestions(question())
+
+        [answer] = node.instance.answers
+        assert answer.error is not None and answer.items() == [], path
+        assert node.files.tmp.files == {}, path
+    assert sent == ['https://cdn.provider.example/to-metadata.png', 'https://cdn.provider.example/to-elsewhere.png']
+
+    sent.clear()
+    node = _url_node('https://cdn.provider.example/moved.png')
+
+    node.writeQuestions(question())
+
+    assert sent == ['https://cdn.provider.example/moved.png', 'https://cdn.provider.example/a.png']
+    [answer] = node.instance.answers
+    assert answer.error is None
+    [path] = node.files.tmp.files
+    assert node.files.tmp.files[path] == PNG
+
+
+def test_a_source_past_the_media_limit_fails_and_leaves_no_file(monkeypatch):
+    monkeypatch.setattr(router, 'MEDIA_MAX_BYTES', 2 * MIB)
+    streamed = make_node(lambda q, job: iter([MediaPart('video/mp4', iter([bytes(MIB)] * 3))]), kind='video')
+    declared = make_node(lambda q, job: iter([MediaPart('video/mp4', bytes(3 * MIB))]), kind='video')
+
+    for node in (streamed, declared):
+        node.writeQuestions(question())
+
+        [answer] = node.instance.answers
+        assert answer.error is not None and answer.items() == []
+        assert node.files.tmp.files == {} and node.files.tmp.open == {}
+    assert declared.files.tmp.opened == [], 'a source that declares too many bytes is refused before any is stored'
+
+
+def test_a_part_whose_type_is_not_of_its_kind_fails_and_leaves_no_file():
+    node = make_node(lambda q, job: iter([MediaPart('text/html', b'<script>1</script>')]), lanes=('answers', 'image'))
+
+    node.writeQuestions(question())
+
+    [answer] = node.instance.answers
+    assert answer.error is not None and answer.items() == []
+    assert node.files.tmp.files == {} and node.files.tmp.opened == []
+    assert node.instance.lane['image'] == []
 
 
 # ---------------------------------------------------------------------------
@@ -388,3 +528,9 @@ def test_link_validity_shorter_than_the_cap_is_kept():
     node.writeQuestions(question())
 
     assert node.files.tmp.urls[0][1] == 900
+
+
+def test_a_media_url_whose_hosts_are_one_string_is_refused_when_it_is_built():
+    """A single string would be read as its characters, each a host: `e` would allow https://e/."""
+    with pytest.raises(TypeError, match='not one string'):
+        MediaUrl('https://e/a.png', 'cdn.provider.example')

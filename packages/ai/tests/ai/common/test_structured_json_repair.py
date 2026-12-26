@@ -29,6 +29,7 @@ from ai.common.schema import (
     ToolCallItem,
     ToolCallValue,
 )
+from ai.common.util import ExplainedError
 
 #: The CRITICAL instruction ``getSystemPrompt(has_previous_json_failed=True)`` adds.
 REPAIR_MARKER = 'previous response returned invalid JSON'
@@ -101,6 +102,8 @@ def test_the_structured_path_is_given_the_text_paths_attempts(reads):
     assert len(chat.sent) == JSON_ATTEMPTS
     assert [REPAIR_MARKER in system for system, _ in chat.sent] == [False] + [True] * (JSON_ATTEMPTS - 1)
     assert isinstance(raised.value.__cause__, ValueError)
+    # Our own sentence, as on the text path: the caller's error quotes nothing of the reply
+    assert isinstance(raised.value, ExplainedError) and 'still not JSON' not in str(raised.value)
 
 
 def test_the_text_path_is_given_the_same_attempts():

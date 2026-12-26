@@ -34,9 +34,37 @@ Features:
     - No manual streaming — FastAPI/Starlette handles everything
 """
 
+from mimetypes import guess_type
+
 import jwt
 from fastapi import Request
 from fastapi.responses import FileResponse, JSONResponse
+
+#: The types a fetched file may be served inline as, beside the image, audio and video ones (``_viewed_inline``):
+#: what the UI views in place. Any other type, every one a browser runs script in among them (HTML, SVG, any
+#: XML document, JavaScript), is served only as a download, so a stored file never runs on this origin.
+_INLINE_TYPES = frozenset({'application/pdf', 'text/plain'})
+
+
+def _viewed_inline(media_type: str) -> bool:
+    """
+    Whether a fetched file of this type may be served inline: viewed in place, never run.
+
+    PDF, plain text, and images, audio and video, except an XML-based one (``image/svg+xml``), which is a
+    document a browser runs script in. With ``nosniff`` on the answer the browser keeps to the type sent.
+
+    Args:
+        media_type: The type the file is served as.
+
+    Returns:
+        True when it may be inline; False when it is served only as an attachment.
+    """
+    # The type alone, in lower case: a system's type map can hold upper case, and a parameter is not the type
+    essence = media_type.split(';', 1)[0].strip().lower()
+    major = essence.split('/', 1)[0]
+    if major in ('image', 'audio', 'video'):
+        return not essence.endswith('+xml')
+    return essence in _INLINE_TYPES
 
 
 def _decode_fetch_claim(token: str):
@@ -127,33 +155,33 @@ async def handle_fetch(request: Request):
         return JSONResponse({'error': 'File not found'}, status_code=404)
 
     # ── Serve the file ───────────────────────────────────────────────────
-    # FileResponse handles Content-Type (from extension), Content-Length,
-    # Range requests (HTTP 206), and streaming automatically.
+    # FileResponse handles Content-Length, Range requests (HTTP 206), and
+    # streaming automatically; the Content-Type is the one guessed from the
+    # name (the download name when the link has one), as FileResponse would.
     #
     # If the token carries a download_name, force a download with that filename
-    # (Content-Disposition: attachment). Otherwise serve inline so media
-    # viewers can stream the file (video/audio/pdf) in the browser.
+    # (Content-Disposition: attachment). Otherwise a type the UI views in place
+    # (video/audio/image/pdf/text) is served inline so its viewers can stream it
+    # in the browser, and any other type, every script-capable one among them
+    # (html, svg, xml, js), is a download of its stored name: the file is the
+    # caller's content, and opened inline it would run on this origin.
+    # nosniff on both, so a browser keeps to the type sent.
     # Any-origin CORS is CORRECT here: the signed token in the URL is the
     # entire authorization (no cookies are read), so this is the presigned-URL
     # model — hosts outside the engine's origin (the VS Code extension's
     # dev-tool webviews) fetch file content with these URLs.
-    if download_name:
-        return FileResponse(
-            path=str(abs_path),
-            filename=download_name,
-            headers={
-                'Cache-Control': 'private, max-age=3600',
-                'Accept-Ranges': 'bytes',
-                'Access-Control-Allow-Origin': '*',
-            },
-        )
+    media_type = guess_type(download_name or abs_path.name)[0] or 'application/octet-stream'
+    inline = not download_name and _viewed_inline(media_type)
     return FileResponse(
         path=str(abs_path),
-        content_disposition_type='inline',
+        media_type=media_type,
+        filename=None if inline else (download_name or abs_path.name),
+        content_disposition_type='inline' if inline else 'attachment',
         headers={
             'Cache-Control': 'private, max-age=3600',
             'Accept-Ranges': 'bytes',
             'Access-Control-Allow-Origin': '*',
+            'X-Content-Type-Options': 'nosniff',
         },
     )
 

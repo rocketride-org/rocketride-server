@@ -61,7 +61,15 @@ from ai.common.avi.descriptor import description_to_payload, next_stream_index
 from ai.common.schema import MediaValue
 
 from .job import MediaJob
-from .parts import CHUNK_BYTES, INLINE_MAX_BYTES, LINK_EXPIRES_MAX, MediaPart, MediaUrl
+from .parts import (
+    CHUNK_BYTES,
+    INLINE_MAX_BYTES,
+    LINK_EXPIRES_MAX,
+    MEDIA_MAX_BYTES,
+    MEDIA_URL_MAX_REDIRECTS,
+    MediaPart,
+    MediaUrl,
+)
 
 #: The client's folder for a node's ``self.files.tmp`` (a caller scope): a stored item's client path is this plus its name.
 TMP_PREFIX = f'{FILES_TMP}/'
@@ -105,41 +113,65 @@ class StoredCopy:
 #: stream's BEGIN, which follows the media base's own BEGIN at once; an older one forgotten is only stored again.
 STORED_COPIES_MAX = 1024
 
-_stored_copies: 'OrderedDict[str, StoredCopy]' = OrderedDict()
+#: The stored copies, by (the run's binding, the file's name): a run finds only its own
+_stored_copies: 'OrderedDict[Tuple[str, str], StoredCopy]' = OrderedDict()
 _stored_copies_lock = threading.Lock()
 
 
-def storing(name: str) -> StoredCopy:
+def storing(binding: str, name: str) -> Optional[StoredCopy]:
     """
-    Record that the media base is storing a stream from its start under `name` in the caller's ``.tmp``.
+    Record that the media base of the run `binding` is storing a stream from its start under `name` in its ``.tmp``.
+
+    A run with no binding (no caller: ``''``) records nothing, since every such run would share one key: its
+    Return node writes a copy of its own.
 
     Args:
+        binding: The run's binding (its caller's ``correlationId``).
         name: The file's name inside ``.tmp`` (the lane's BEGIN names it as ``path``).
 
     Returns:
-        The record, whose ``digest`` is set when the file is committed.
+        The record, whose ``digest`` is set when the file is committed; None for a run with no binding.
     """
+    if not binding:
+        return None
     copy = StoredCopy()
+    key = (binding, name)
     with _stored_copies_lock:
-        _stored_copies[name] = copy
-        _stored_copies.move_to_end(name)
+        _stored_copies[key] = copy
+        _stored_copies.move_to_end(key)
         while len(_stored_copies) > STORED_COPIES_MAX:
             _stored_copies.popitem(last=False)
     return copy
 
 
-def stored_copy(name: str) -> Optional[StoredCopy]:
+def stored_copy(binding: str, name: str) -> Optional[StoredCopy]:
     """
-    The copy the media base of this process stored, or is storing, under `name` in a caller's ``.tmp``.
+    The copy the media base of the run `binding` stored, or is storing, under `name` in its ``.tmp``.
 
     Args:
+        binding: The run's binding (its caller's ``correlationId``).
         name: The file's name inside ``.tmp``.
 
     Returns:
-        Its record; None for a file the media base of this process did not store (any other file of the caller's).
+        Its record; None for a file the media base of this run did not store (any other file of the caller's,
+        and a name another run recorded), and for a run with no binding.
+    """
+    if not binding:
+        return None
+    with _stored_copies_lock:
+        return _stored_copies.get((binding, name))
+
+
+def forget_copies(binding: str) -> None:
+    """
+    Forget every copy the run `binding` recorded: its binding ended (``MediaBase.endInstance``).
+
+    Args:
+        binding: The run's binding (its caller's ``correlationId``).
     """
     with _stored_copies_lock:
-        return _stored_copies.get(name)
+        for key in [key for key in _stored_copies if key[0] == binding]:
+            del _stored_copies[key]
 
 
 def link_expiry(seconds: int) -> str:
@@ -224,10 +256,32 @@ def _open(part: MediaPart, job: MediaJob) -> _Opened:
     return _open_url(part, source, job)
 
 
+def _check_url(url: Any, hosts: Tuple[str, ...]) -> None:
+    """
+    Refuse a link the media base does not read: anything but https, or a host the node did not name.
+
+    Args:
+        url: The link, or the URL of the request a redirect names.
+        hosts: The provider's own hosts (``MediaUrl.hosts``).
+
+    Raises:
+        ValueError: The link is not https, or its host is not one of ``hosts``.
+    """
+    import httpx
+
+    parsed = httpx.URL(str(url))
+    if parsed.scheme != 'https':
+        raise ValueError('a media URL is https')
+    if parsed.host not in {host.lower() for host in hosts}:
+        raise ValueError('a media URL is on one of the hosts its node names')
+
+
 def _open_url(part: MediaPart, source: MediaUrl, job: MediaJob) -> _Opened:
     """
     Start the GET of a provider-hosted file, streamed: nothing is read until the chunks are drawn.
 
+    The link must be https on one of the node's named hosts (``MediaUrl.hosts``); no redirect is followed by
+    the client: each one is checked by the same rule before it is sent, at most ``MEDIA_URL_MAX_REDIRECTS``.
     The node's own client is used when it gave one; otherwise a client on the operator's outbound
     settings (``httpx_kwargs``, no cookies) is built and closed with the response. The close is the
     job's cancel from before the request is sent: while the headers are awaited it closes a client of
@@ -238,10 +292,9 @@ def _open_url(part: MediaPart, source: MediaUrl, job: MediaJob) -> _Opened:
     from ai.common.utils import no_cookies
     from ai.common.utils.outbound import httpx_kwargs
 
-    if not source.url.lower().startswith(('https://', 'http://')):
-        raise ValueError('a media URL is http or https')
+    _check_url(source.url, source.hosts)
     own = source.client is None
-    client = httpx.Client(**httpx_kwargs(), cookies=no_cookies(), follow_redirects=True) if own else source.client
+    client = httpx.Client(**httpx_kwargs(), cookies=no_cookies(), follow_redirects=False) if own else source.client
     response = None
 
     def close() -> None:
@@ -259,7 +312,18 @@ def _open_url(part: MediaPart, source: MediaUrl, job: MediaJob) -> _Opened:
         request = client.build_request(
             'GET', source.url, headers=dict(source.headers or {}), timeout=httpx.Timeout(source.timeout)
         )
-        response = client.send(request, stream=True, follow_redirects=True)
+        response = client.send(request, stream=True, follow_redirects=False)
+        # A redirect not followed names its next request: sent only when it is a link the base reads
+        redirects = 0
+        while response.next_request is not None:
+            following = response.next_request
+            response.close()
+            redirects += 1
+            if redirects > MEDIA_URL_MAX_REDIRECTS:
+                raise ValueError(f'the media URL redirected more than {MEDIA_URL_MAX_REDIRECTS} times')
+            _check_url(following.url, source.hosts)
+            job.check_cancel()
+            response = client.send(following, stream=True, follow_redirects=False)
         # A cancel the worker saw while the headers came closed no response: close it now
         job.check_cancel()
         response.raise_for_status()
@@ -364,7 +428,9 @@ def route(
 
     Raises:
         MediaCancelled: The caller cancelled; the open write was discarded.
-        ValueError: The source delivered nothing, or a different number of bytes than it declared.
+        ValueError: The source delivered nothing, or a different number of bytes than it declared; its type is
+            not of ``kind``; it declares or sends more than ``MEDIA_MAX_BYTES``; or its link is not one the
+            base reads (``MediaUrl``).
     """
     close: Callable[[], None] = _nothing
     remove_abort: Callable[[], None] = _nothing
@@ -378,6 +444,13 @@ def route(
         # holds back a URL's headers, and the URL's close is the job's cancel from before its request goes out
         with job.working(status='downloading' if isinstance(part.source, MediaUrl) else 'storing'):
             chunks, size, mime, close, remove_abort = _open(part, job)
+            # Before anything is stored or sent down a lane: an item of this kind is typed as one, and not too large
+            if mime.split(';', 1)[0].split('/', 1)[0].strip().lower() != kind:
+                raise ValueError(f'the provider returned a {kind} typed {mime}')
+            if size is not None and size > MEDIA_MAX_BYTES:
+                raise ValueError(
+                    f'the {kind} source declares {size} bytes, more than the {MEDIA_MAX_BYTES} an item may hold'
+                )
             store_now = to_answer and (not inline or (size is not None and size >= inline_max))
             buffering = to_answer and not store_now
             name = tmp_file_name(mime, part.name or '') if to_answer else None
@@ -386,13 +459,15 @@ def route(
             if store_now:
                 file = _FileSink(tmp, name)
             # A lane told of the stored copy can prove a stream is that copy: the copy is recorded, and its bytes hashed
-            copy = storing(name) if store_now and lane is not None else None
+            copy = storing(node.caller.correlationId, name) if store_now and lane is not None else None
             digest = hashlib.sha256() if copy is not None else None
             if lane is not None:
                 lane.begin(_description(node, part, kind, mime, size, job, TMP_PREFIX + name if store_now else None))
             for chunk in chunks:
                 job.check_cancel()
                 total += len(chunk)
+                if total > MEDIA_MAX_BYTES:
+                    raise ValueError(f'the {kind} source sent more than the {MEDIA_MAX_BYTES} bytes an item may hold')
                 if digest is not None:
                     digest.update(chunk)
                 if file is not None:

@@ -312,12 +312,16 @@ def _result(outcome: Outcome, links: bool = True) -> types.CallToolResult:
     A failure's own text (its top-level strings) is cleaned of credentials (``redact.py``),
     whichever path built it. A pipeline's answers are already items with media by link
     (``answers.py``): a result over ``RESULT_CHARS`` that holds them is cut at an item boundary
-    first, and with ``links`` each media item with a link also gets a ``resource_link`` block, in
-    order. A finished task's result (``runs.py``) always has them: tasks are 2026-07-28 only.
+    first, and with ``links`` each media item and Return lane entry with a link also gets a
+    ``resource_link`` block, in order, taken before either cut so that a cut never drops the link to
+    a file stored for this result. A finished task's result (``runs.py``) always has them: tasks are
+    2026-07-28 only.
     """
     payload = outcome.payload
     if not payload.get('ok'):
         payload = {key: clean_text(value) if isinstance(value, str) else value for key, value in payload.items()}
+    # Every media's link, taken before either cut: a cut shortens the JSON, never the links to what was stored
+    links_shown = media_links(payload) if links else []
     text = json.dumps(payload, default=str)
     if len(text) > RESULT_CHARS:
         trimmed = cut_items(payload, RESULT_CHARS, outcome.more or 'Narrow the call to get the rest.')
@@ -338,9 +342,7 @@ def _result(outcome: Outcome, links: bool = True) -> types.CallToolResult:
             }
             text = json.dumps(payload)
             keep = keep * RESULT_CHARS // len(text) - 1
-    content: List[types.ContentBlock] = [types.TextContent(type='text', text=text)]
-    if links:
-        content += media_links(payload)
+    content: List[types.ContentBlock] = [types.TextContent(type='text', text=text), *links_shown]
     if outcome.untrusted:
         content.append(types.TextContent(type='text', text=UNTRUSTED_NOTICE))
     return types.CallToolResult(content=content, structured_content=json.loads(text), is_error=not payload.get('ok'))
