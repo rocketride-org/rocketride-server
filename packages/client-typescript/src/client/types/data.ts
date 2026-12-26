@@ -65,7 +65,11 @@ export interface PIPELINE_RESULT {
 	 * 
 	 * Field names and types are determined by the result_types object:
 	 * - Fields with type "text": string[] (array of text segments)
-	 * - Fields with type "answers": string[] (AI-generated chat responses)
+	 * - Fields with type "answers": one entry per AI answer. Never read an entry as a string:
+	 *   read each with `Answer.fromEntry(entry)` (or `answerItems(entry)` for its items). This
+	 *   server writes an Answer's dump, its content a list of items
+	 *   (`{ answer: [{ type: 'text', value: '...' }], stopReason: 'end_turn', ... }`); an older
+	 *   one writes a string, a JSON value or a turn object, which the reader also reads.
 	 * - Other types: depends on pipeline configuration
 	 * 
 	 * Common field names: "text", "output", "content", "data", "result", "answers"

@@ -69,6 +69,7 @@ from .._json_numbers import (
 from ..core import CommandException, DAPClient
 from ..core.constants import FEATURE_ONE_FRAME, SUBMIT_INLINE_MAX
 from ..core.exceptions import PipeException
+from .data import cancelled_error
 from ..types.pipeline import SUBMIT_RESULT, AppPipeRef, PipelineConfig, PipelineTraceLevel
 from ..types.task import TASK_STATUS
 
@@ -119,6 +120,23 @@ def _refuse_beside_app(**options: Any) -> None:
         if value is not None:
             raise ValueError(
                 f"An app's own pipe (app) takes no {name}: the server loads it from the app's version, under the app named in app"
+            )
+
+
+def _refuse_beside_token(**options: Any) -> None:
+    """
+    Refuse what never rides beside a ``token`` on ``submit()``: the token names a pipeline already running, so nothing that names, starts or attributes one applies to it.
+
+    Args:
+        options: The call's ``source``, ``threads``, ``args``, ``ttl``, ``app_id`` and ``sent_from``.
+
+    Raises:
+        ValueError: Naming the first one set.
+    """
+    for name, value in options.items():
+        if value is not None:
+            raise ValueError(
+                f"submit() with a token sends to a pipeline already running, so it takes no {name}: pass the pipeline's name instead"
             )
 
 
@@ -188,6 +206,7 @@ class ExecutionMixin(DAPClient):
     async def submit(
         self,
         *,
+        token: str = None,
         name: str = None,
         pipeline: Optional[PipelineConfig] = None,
         filepath: str = None,
@@ -204,6 +223,7 @@ class ExecutionMixin(DAPClient):
         app_id: str = None,
         app: Optional[AppPipeRef] = None,
         sent_from: str = None,
+        signal: Optional[asyncio.Event] = None,
     ) -> SUBMIT_RESULT:
         """
         Run ONE request through a named or inline pipeline: ``use()`` plus one ``send()``.
@@ -255,7 +275,28 @@ class ExecutionMixin(DAPClient):
         answer's ``serverFeatures`` (it stamps the request's events with the
         request's number); to any other it streams.
 
+        A ``token`` (the control id of a pipeline already running, or an
+        address the open resolves, as ``send()`` and ``chat()`` take it) sends
+        the data to that pipeline exactly as ``send()`` does: in one request
+        to a server that names one-frame requests among its features and when
+        it fits in ``SUBMIT_INLINE_MAX``, else through a pipe. Nothing is
+        resolved or started, so the result is the close body alone, with no
+        stamps, and ``data`` is required; ``source``, ``threads``, ``args``,
+        ``ttl``, ``app_id`` and ``sent_from`` do not apply and are refused.
+
+        A ``signal`` cancels the request when it is set, on every form (token, name, pipeline,
+        filepath, app) and whichever way the data went: the one request (``rrext_submit``, or a
+        token's ``process``) is cancelled by its number (one cancel frame, never resent), whether
+        the server is still resolving or starting the pipeline or already running it; a pipe by
+        its own ``cancel()``. The call keeps waiting for the request's answer, which decides what
+        it returns: ``PipeException`` code ``TASK_CANCELLED`` when the cancel landed, the result
+        when the request had gone too far to stop. A pipeline the call started stays, as it does
+        when a call fails: it expires on its own idle ttl. A signal already set sends nothing and
+        raises the same ``PipeException``.
+
         Args:
+            token: The control id of a running pipeline, or its address (XOR
+                with name/pipeline/filepath/app).
             name: The pipeline's address (XOR with pipeline/filepath).
             pipeline: An inline flat PipelineConfig (XOR; ``project_id`` required).
             filepath: A ``.pipe``/JSON file, loaded here (XOR).
@@ -283,6 +324,7 @@ class ExecutionMixin(DAPClient):
             sent_from: The app whose code sent this run, ``developerId.slug``
                 (spec and ``app`` calls only; sent as ``sentFrom``), exactly
                 as on ``use()``. Leave it unset outside the shell.
+            signal: An ``asyncio.Event`` that cancels the request when it is set.
 
         Returns:
             SUBMIT_RESULT: the pipe close body plus ``token`` (the control
@@ -290,13 +332,17 @@ class ExecutionMixin(DAPClient):
             persist it), ``address``, ``resolved``, ``team`` (on ``@team``),
             ``version`` (not on a pipeline you sent), ``engineKey``,
             ``converged``, ``ignored`` and, for a spec run started for an
-            app, ``appId``.
+            app, ``appId``. By ``token``: the close body alone, as ``send()``
+            returns it.
 
         Raises:
-            ValueError: Not exactly one of name/pipeline/filepath/app, an
-                ``app`` that lacks a member or comes with ``app_id``, data
-                that is neither str nor bytes, or a pipeline holding NaN,
+            ValueError: Not exactly one of name/pipeline/filepath/app/token, an
+                ``app`` that lacks a member or comes with ``app_id``, a
+                ``token`` without ``data`` or with an option that does not
+                apply to it, data that is neither str nor bytes, or a pipeline holding NaN,
                 inf or -inf (named by its path, before anything is sent).
+            PipeException: Code ``TASK_CANCELLED`` when ``signal`` was already
+                set or cancelled the request.
             RuntimeError: The server refused (not found, missing
                 ``project_id``, permission ...), or does not support
                 ``submit``.
@@ -304,18 +350,25 @@ class ExecutionMixin(DAPClient):
         ``submit()`` adds no deadline of its own and neither does the
         server: the request runs until the pipeline answers or fails. A
         ``request_timeout`` configured on the client still applies, as the
-        caller's own bound. To stop a request, stream through your own
-        ``pipe()`` and call ``cancel()`` on it.
+        caller's own bound. To stop a request, pass a ``signal`` and set it.
 
         Example:
             result = await client.submit(name='acme.docBrain', data='What is in this file?')
             print(result['resolved'], result['answers'])
+
+            # The same request to the run that answered, by its token
+            again = await client.submit(token=result['token'], data='And this one?')
         """
-        # Step 1: exactly one of name / pipeline / filepath / app
-        if sum(value is not None for value in (name, pipeline, filepath, app)) != 1:
-            raise ValueError('Pass exactly one of name, pipeline, filepath or app')
+        # Step 1: exactly one of name / pipeline / filepath / app / token
+        if sum(value is not None for value in (name, pipeline, filepath, app, token)) != 1:
+            raise ValueError('Pass exactly one of name, pipeline, filepath or app (or the token of a running pipeline)')
         if app is not None:
             _refuse_beside_app(app_id=app_id)
+        if token is not None:
+            _refuse_beside_token(source=source, threads=threads, args=args, ttl=ttl, app_id=app_id, sent_from=sent_from)
+        # A signal already set: nothing is read, resolved or sent
+        if signal is not None and signal.is_set():
+            raise cancelled_error()
         # Read before the encode re-binds ``data``: the type below is decided by what the CALLER
         # passed, and after this line a string payload is indistinguishable from bytes
         sent_text = isinstance(data, str)
@@ -323,6 +376,38 @@ class ExecutionMixin(DAPClient):
             data = data.encode('utf-8')
         elif data is not None and not isinstance(data, bytes):
             raise ValueError('data must be either a string or bytes')
+
+        # Step 1b: a token names a pipeline already running, so nothing is resolved: the data goes
+        # to it as send() sends it, in one request to a server that names the one-frame request
+        # among its features and when it fits, else through a pipe of its own. The type follows
+        # the rule below: a string with none is text
+        if token is not None:
+            if data is None:
+                raise ValueError(
+                    'submit() with a token needs data: the pipeline is already running, so there is nothing to start'
+                )
+            token_type = mimetype if mimetype is not None else ('text/plain' if sent_text else None)
+            if len(data) <= SUBMIT_INLINE_MAX and self._one_frame():
+                return await self._process(
+                    token,
+                    self._objinfo_with_size(objinfo, len(data)),
+                    token_type,
+                    data,
+                    params,
+                    on_sse,
+                    pipeline_trace_level=pipeline_trace_level,
+                    signal=signal,
+                )
+            return await self._send_through_pipe(
+                token,
+                data,
+                objinfo,
+                token_type,
+                on_sse,
+                params,
+                pipeline_trace_level=pipeline_trace_level,
+                signal=signal,
+            )
 
         # Step 2: the request arguments
         arguments: Dict[str, Any] = {}
@@ -370,6 +455,9 @@ class ExecutionMixin(DAPClient):
         inline = data is not None and sse_inline and len(data) <= SUBMIT_INLINE_MAX
         if inline:
             arguments['data'] = data
+        # Set while a filepath was read: nothing is sent
+        if signal is not None and signal.is_set():
+            raise cancelled_error()
         message = self.build_request(command='rrext_submit', arguments=arguments)
         if self._on_trace:
             self._on_trace(self.TRACE_REQUEST, message)
@@ -380,7 +468,9 @@ class ExecutionMixin(DAPClient):
         if listening:
             self._register_sse_request(seq, on_sse)
         try:
-            response = await self.request(message)
+            # A signal set while the submit is out cancels it by its number, whatever the server is doing
+            # with it (resolving, starting the pipeline, running it); the submit's own answer decides
+            response = await self._request_cancellable(message, None, signal)
         finally:
             if listening:
                 self._unregister_sse_request(seq)
@@ -404,8 +494,16 @@ class ExecutionMixin(DAPClient):
         # without a second resolution. The call's trace level rides the
         # pipe's open, as it rode the inline request: a named control's own
         # level is the publication's, so the open is where the caller's binds
+        # The signal cancels the pipe from here, as on a token call (set since the answer: nothing is opened)
         result = await self._send_through_pipe(
-            stamps['token'], data, objinfo, sent_type, on_sse, params, pipeline_trace_level=pipeline_trace_level
+            stamps['token'],
+            data,
+            objinfo,
+            sent_type,
+            on_sse,
+            params,
+            pipeline_trace_level=pipeline_trace_level,
+            signal=signal,
         )
         return {**(result or {}), **stamps}
 

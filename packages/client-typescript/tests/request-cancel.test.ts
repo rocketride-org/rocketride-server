@@ -1,0 +1,479 @@
+// MIT License
+//
+// Copyright (c) 2026 Aparavi Software AG
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+/**
+ * Cancelling a call with a `signal`, on the client's side of the wire (no server):
+ *
+ * - aborted while the one-frame `process` request is out: exactly one cancel frame, naming the
+ *   request's `seq`, and the call ends with the request's own answer (`TASK_CANCELLED`);
+ * - a cancel that comes too late: its refusal is logged, and the call returns the real result;
+ * - a signal aborted before the call: nothing is sent, and the call fails `TASK_CANCELLED`;
+ * - the pipe path (a server without one-frame requests): the signal cancels the pipe with its own
+ *   `cancel()`, also when it aborts while the open is out;
+ * - a call by name, pipeline or app (`rrext_submit`) is cancelled the same way: one cancel frame
+ *   naming the submit's `seq`, and the submit's own answer decides;
+ * - aborted while `chat()` uploads attachments: no further upload starts and nothing is sent;
+ * - the abort listener is removed when the call ends, so a signal reused across calls sends no
+ *   cancel for a call that has ended.
+ *
+ * The Python client's `test_request_cancel.py` holds the same cases (and the retry cases its
+ * `_process` alone has).
+ */
+
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+
+import { RocketRideClient, type SubmitOptions } from '../src/client/client';
+import { PipeException } from '../src/client/exceptions';
+import { Question } from '../src/client/schema/Question';
+import { TraceType } from '../src/client/types/client';
+
+type Packet = Record<string, unknown>;
+
+/** The control a call is sent to. */
+const TOKEN = '=control/1234abcd1234abcd1234abcd1234abcd';
+
+/** What a landed cancel makes the cancelled request answer. */
+const CANCELLED: Packet = { success: false, code: 'TASK_CANCELLED', message: 'the request was cancelled' };
+
+/** A promise and the function that settles it. */
+interface Deferred<T> {
+	promise: Promise<T>;
+	resolve: (value: T) => void;
+}
+
+/** A promise the test settles. */
+function deferred<T>(): Deferred<T> {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((r) => {
+		resolve = r;
+	});
+	return { promise, resolve };
+}
+
+/** Let every queued callback and timer of the moment run. */
+function flush(): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/**
+ * A client whose requests are recorded and answered by `answer`.
+ *
+ * @param answer - The answer to one request (it may stay pending until the test settles it)
+ * @param features - What the server named at login (`process`: one-frame requests)
+ * @param onTrace - The client's onTrace callback, if any
+ */
+function scripted(answer: (request: Packet) => Promise<Packet>, features: string[] = ['process'], onTrace?: (traceType: TraceType) => void): { client: RocketRideClient; sent: Packet[] } {
+	const sent: Packet[] = [];
+	const client = new RocketRideClient({ env: {}, persist: false, onTrace });
+	// The two private seams a fake server replaces: what the server named at login, and the transport's request()
+	const seams = client as unknown as { _connectResult: Packet; request: (request: Packet) => Promise<Packet> };
+	seams._connectResult = { serverFeatures: features };
+	seams.request = (request: Packet) => {
+		sent.push(request);
+		return answer(request);
+	};
+	return { client, sent };
+}
+
+/** The arguments of a request. */
+function args(request: Packet): Packet {
+	return (request.arguments ?? {}) as Packet;
+}
+
+/** The requests of one subcommand. */
+function frames(sent: Packet[], subcommand: string): Packet[] {
+	return sent.filter((request) => args(request).subcommand === subcommand);
+}
+
+/**
+ * A one-frame server: the `process` request stays out until a cancel arrives, which it answers
+ * with `cancelAnswer`, and then answers the request with `processAnswer`.
+ */
+function oneFrameServer(processAnswer: Packet, cancelAnswer: Packet): { client: RocketRideClient; sent: Packet[] } {
+	const process = deferred<Packet>();
+	return scripted(async (request) => {
+		const subcommand = args(request).subcommand;
+		if (subcommand === 'process') return process.promise;
+		if (subcommand === 'cancel') {
+			process.resolve(processAnswer);
+			return cancelAnswer;
+		}
+		return { success: true, body: {} };
+	});
+}
+
+/** A question with nothing to upload. */
+function plainQuestion(): Question {
+	const question = new Question();
+	question.addQuestion('What is in this picture?');
+	return question;
+}
+
+/** What the SDK logged during the test. */
+let logged: string[] = [];
+
+beforeEach(() => {
+	// A refused cancel is logged; kept off the test output and read back here
+	logged = [];
+	jest.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => {
+		logged.push(parts.map(String).join(' '));
+	});
+});
+
+afterEach(() => {
+	jest.restoreAllMocks();
+});
+
+describe('a signal cancels the one-frame request in flight', () => {
+	it('sends exactly one cancel naming the request seq, and the call ends TASK_CANCELLED', async () => {
+		const { client, sent } = oneFrameServer(CANCELLED, { success: true, body: { cancelled: true } });
+		const controller = new AbortController();
+
+		const call = client.submit({ token: TOKEN, data: 'hello', signal: controller.signal });
+		await flush();
+		controller.abort();
+		// A second abort is no second cancel
+		controller.abort();
+
+		await expect(call).rejects.toBeInstanceOf(PipeException);
+		await expect(call).rejects.toMatchObject({ code: 'TASK_CANCELLED' });
+
+		const process = frames(sent, 'process');
+		const cancels = frames(sent, 'cancel');
+		expect(process).toHaveLength(1);
+		expect(cancels).toHaveLength(1);
+		expect(cancels[0].command).toBe('rrext_process');
+		expect(args(cancels[0])).toEqual({ subcommand: 'cancel', requestSeq: process[0].seq, token: TOKEN });
+	});
+
+	it('chat() by token cancels the same way', async () => {
+		const { client, sent } = oneFrameServer(CANCELLED, { success: true, body: { cancelled: true } });
+		const controller = new AbortController();
+
+		const call = client.chat({ token: TOKEN, question: plainQuestion(), signal: controller.signal });
+		await flush();
+		expect(frames(sent, 'process')).toHaveLength(1);
+		controller.abort();
+
+		await expect(call).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(frames(sent, 'cancel')).toHaveLength(1);
+		expect(args(frames(sent, 'cancel')[0]).requestSeq).toBe(frames(sent, 'process')[0].seq);
+	});
+
+	it('send() cancels the same way', async () => {
+		const { client, sent } = oneFrameServer(CANCELLED, { success: true, body: { cancelled: true } });
+		const controller = new AbortController();
+
+		const call = client.send(TOKEN, 'hello', {}, undefined, undefined, undefined, undefined, controller.signal);
+		await flush();
+		controller.abort();
+
+		await expect(call).rejects.toMatchObject({ code: 'TASK_CANCELLED' });
+		expect(frames(sent, 'cancel')).toHaveLength(1);
+	});
+
+	it('a cancel too late is refused, logged, and the call returns the real result', async () => {
+		const { client, sent } = oneFrameServer({ success: true, body: { answers: ['the real one'] } }, { success: false, message: 'Cancel request is too late: its close has begun, and the request answers with its result' });
+		const controller = new AbortController();
+
+		const call = client.submit({ token: TOKEN, data: 'hello', signal: controller.signal });
+		await flush();
+		controller.abort();
+
+		expect(await call).toEqual({ answers: ['the real one'] });
+		expect(frames(sent, 'cancel')).toHaveLength(1);
+		await flush();
+		expect(logged.some((line) => line.includes('too late'))).toBe(true);
+	});
+});
+
+describe('a signal aborted before the call', () => {
+	it('sends nothing, and each call fails as a landed cancel does', async () => {
+		const { client, sent } = scripted(async () => ({ success: true, body: {} }));
+		const controller = new AbortController();
+		controller.abort();
+
+		await expect(client.submit({ token: TOKEN, data: 'hello', signal: controller.signal })).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		await expect(client.send(TOKEN, 'hello', {}, undefined, undefined, undefined, undefined, controller.signal)).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		await expect(client.chat({ token: TOKEN, question: plainQuestion(), signal: controller.signal })).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(sent).toEqual([]);
+	});
+
+	it('sends nothing on the pipe path either', async () => {
+		const { client, sent } = scripted(async () => ({ success: true, body: {} }), []);
+		const controller = new AbortController();
+		controller.abort();
+
+		await expect(client.submit({ token: TOKEN, data: 'hello', signal: controller.signal })).rejects.toMatchObject({ code: 'TASK_CANCELLED' });
+		expect(sent).toEqual([]);
+	});
+
+	it('aborted by the onTrace callback of the request itself: the submit is not sent', async () => {
+		const controller = new AbortController();
+		// The trace of the submit's own request comes after the call's last check and before the send
+		const onTrace = (traceType: TraceType): void => {
+			if (traceType === TraceType.Request) controller.abort();
+		};
+		const { client, sent } = scripted(async () => ({ success: true, body: { answers: ['ok'] } }), ['process'], onTrace);
+
+		await expect(client.submit({ name: 'acme.vision', data: 'hello', signal: controller.signal })).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(sent).toEqual([]);
+	});
+});
+
+describe('a signal cancels a call by name (rrext_submit) the same way', () => {
+	/** The requests of one command. */
+	function commands(sent: Packet[], command: string): Packet[] {
+		return sent.filter((request) => request.command === command);
+	}
+
+	/**
+	 * A server whose `rrext_submit` stays out until a cancel arrives, which it answers with
+	 * `cancelAnswer`, and then answers the submit with `submitAnswer`.
+	 */
+	function submitServer(submitAnswer: Packet, cancelAnswer: Packet): { client: RocketRideClient; sent: Packet[] } {
+		const submit = deferred<Packet>();
+		return scripted(async (request) => {
+			if (request.command === 'rrext_submit') return submit.promise;
+			if (args(request).subcommand === 'cancel') {
+				submit.resolve(submitAnswer);
+				return cancelAnswer;
+			}
+			return { success: true, body: {} };
+		});
+	}
+
+	const targets: Array<[string, Pick<SubmitOptions, 'name' | 'pipeline' | 'app'>]> = [
+		['name', { name: 'acme.vision' }],
+		['pipeline', { pipeline: { project_id: 'p-1', source: 'chat_1', components: [] } }],
+		['app', { app: { appId: 'acme.app', pipe: 'pipelines/main.pipe', version: 1 } }],
+	];
+	it.each(targets)('submit() by %s: one cancel naming the submit seq, no token, and the call ends TASK_CANCELLED', async (_form, target) => {
+		const { client, sent } = submitServer(CANCELLED, { success: true, body: { cancelled: true } });
+		const controller = new AbortController();
+
+		const call = client.submit({ ...target, data: 'hello', signal: controller.signal });
+		await flush();
+		controller.abort();
+		controller.abort();
+
+		await expect(call).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		const submits = commands(sent, 'rrext_submit');
+		const cancels = frames(sent, 'cancel');
+		expect(submits).toHaveLength(1);
+		expect(cancels).toHaveLength(1);
+		expect(cancels[0].command).toBe('rrext_process');
+		expect(args(cancels[0])).toEqual({ subcommand: 'cancel', requestSeq: submits[0].seq });
+	});
+
+	it('chat() by name cancels the same way', async () => {
+		const { client, sent } = submitServer(CANCELLED, { success: true, body: { cancelled: true } });
+		const controller = new AbortController();
+
+		const call = client.chat({ name: 'acme.vision', question: plainQuestion(), signal: controller.signal });
+		await flush();
+		expect(commands(sent, 'rrext_submit')).toHaveLength(1);
+		controller.abort();
+
+		await expect(call).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(frames(sent, 'cancel')).toHaveLength(1);
+		expect(args(frames(sent, 'cancel')[0]).requestSeq).toBe(commands(sent, 'rrext_submit')[0].seq);
+	});
+
+	it('a cancel too late is refused, logged, and the call returns the submit result', async () => {
+		const result = { answers: ['the real one'], token: TOKEN, address: 'acme.vision' };
+		const { client, sent } = submitServer({ success: true, body: result }, { success: false, message: 'Request 3 is not running on your control' });
+		const controller = new AbortController();
+
+		const call = client.submit({ name: 'acme.vision', data: 'hello', signal: controller.signal });
+		await flush();
+		controller.abort();
+
+		expect(await call).toEqual(result);
+		expect(frames(sent, 'cancel')).toHaveLength(1);
+		await flush();
+		expect(logged.some((line) => line.includes('not running on your control'))).toBe(true);
+	});
+
+	it('aborted before the call: nothing is sent, by name or by chat()', async () => {
+		const { client, sent } = scripted(async () => ({ success: true, body: {} }));
+		const controller = new AbortController();
+		controller.abort();
+
+		await expect(client.submit({ name: 'acme.vision', data: 'hello', signal: controller.signal })).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		await expect(client.chat({ name: 'acme.vision', question: plainQuestion(), signal: controller.signal })).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(sent).toEqual([]);
+	});
+
+	it('the listener is removed when a call by name ends, so a reused signal cancels nothing', async () => {
+		const { client, sent } = scripted(async (request) => (request.command === 'rrext_submit' ? { success: true, body: { answers: ['ok'], token: TOKEN } } : { success: true, body: {} }));
+		const controller = new AbortController();
+		const added = jest.spyOn(controller.signal, 'addEventListener');
+		const removed = jest.spyOn(controller.signal, 'removeEventListener');
+
+		await client.submit({ name: 'acme.vision', data: 'one', signal: controller.signal });
+		expect(added).toHaveBeenCalledTimes(1);
+		expect(removed.mock.calls.map((call) => call[1])).toEqual(added.mock.calls.map((call) => call[1]));
+
+		controller.abort();
+		await flush();
+		expect(frames(sent, 'cancel')).toEqual([]);
+	});
+});
+
+describe('a signal stops chat() while it uploads attachments', () => {
+	it('aborted during an upload: that upload finishes, the next never starts, and nothing is sent', async () => {
+		const { client, sent } = scripted(async () => ({ success: true, body: {} }));
+		const uploads: string[] = [];
+		const firstUpload = deferred<void>();
+		// Each upload is recorded, and the first is held until the test lets it finish
+		client.fsUpload = async (path: string) => {
+			uploads.push(path);
+			if (uploads.length === 1) await firstUpload.promise;
+			return { path, size: 3 };
+		};
+		const question = plainQuestion();
+		question.addItem({ type: 'image', value: { mimeType: 'image/png', data: 'AAEC' } });
+		question.addItem({ type: 'image', value: { mimeType: 'image/png', data: 'AwQF' } });
+		const controller = new AbortController();
+
+		const call = client.chat({ name: 'acme.vision', question, signal: controller.signal });
+		await flush();
+		expect(uploads).toHaveLength(1);
+		controller.abort();
+		firstUpload.resolve();
+
+		await expect(call).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(uploads).toHaveLength(1);
+		expect(sent).toEqual([]);
+	});
+});
+
+describe('the pipe path is cancelled through the pipe', () => {
+	/**
+	 * A server without one-frame requests: the write stays out until the pipe's cancel arrives,
+	 * and then fails `TASK_CANCELLED`; the close answers as a cancelled pipe's does.
+	 *
+	 * @param openGate - When given, the open stays out until it settles
+	 */
+	function pipeServer(openGate?: Promise<void>): { client: RocketRideClient; sent: Packet[] } {
+		const write = deferred<Packet>();
+		let cancelled = false;
+		return scripted(async (request) => {
+			const subcommand = args(request).subcommand;
+			if (subcommand === 'open') {
+				if (openGate) await openGate;
+				return { success: true, body: { pipeId: 7, traceId: '1.2.9' } };
+			}
+			if (subcommand === 'write') {
+				// A pipe already cancelled fails its next write at once
+				if (cancelled) return CANCELLED;
+				return write.promise;
+			}
+			if (subcommand === 'cancel') {
+				cancelled = true;
+				write.resolve(CANCELLED);
+				return { success: true, body: { pipeId: 7, cancelled: true } };
+			}
+			if (subcommand === 'close') return cancelled ? CANCELLED : { success: true, body: { answers: ['done'] } };
+			return { success: true, body: {} };
+		}, []);
+	}
+
+	it('aborted during the write: one pipe cancel, and the call ends TASK_CANCELLED', async () => {
+		const { client, sent } = pipeServer();
+		const controller = new AbortController();
+
+		const call = client.submit({ token: TOKEN, data: 'hello', signal: controller.signal });
+		await flush();
+		expect(frames(sent, 'write')).toHaveLength(1);
+		controller.abort();
+
+		await expect(call).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
+		expect(sent.map((request) => args(request).subcommand)).toEqual(['open', 'write', 'cancel', 'close']);
+		const cancel = args(frames(sent, 'cancel')[0]);
+		expect(cancel).toMatchObject({ subcommand: 'cancel', pipeId: 7, traceId: '1.2.9' });
+		expect(cancel.requestSeq).toBeUndefined();
+	});
+
+	it('aborted while the open is out: the cancel goes as soon as the open answers, before the write', async () => {
+		const gate = deferred<void>();
+		const { client, sent } = pipeServer(gate.promise);
+		const controller = new AbortController();
+
+		const call = client.submit({ token: TOKEN, data: 'hello', signal: controller.signal });
+		await flush();
+		controller.abort();
+		// No pipe to name yet: nothing but the open has gone
+		expect(sent.map((request) => args(request).subcommand)).toEqual(['open']);
+		gate.resolve();
+
+		await expect(call).rejects.toMatchObject({ code: 'TASK_CANCELLED' });
+		expect(sent.map((request) => args(request).subcommand)).toEqual(['open', 'cancel', 'write', 'close']);
+	});
+});
+
+describe('the abort listener ends with the call', () => {
+	it('is removed on success and on failure, so a reused signal cancels nothing that has ended', async () => {
+		let fail = false;
+		const { client, sent } = scripted(async (request) => {
+			if (args(request).subcommand !== 'process') return { success: true, body: {} };
+			return fail ? { success: false, message: 'pipeline failed' } : { success: true, body: { answers: ['ok'] } };
+		});
+		const controller = new AbortController();
+		const added = jest.spyOn(controller.signal, 'addEventListener');
+		const removed = jest.spyOn(controller.signal, 'removeEventListener');
+
+		await client.submit({ token: TOKEN, data: 'one', signal: controller.signal });
+		fail = true;
+		await expect(client.submit({ token: TOKEN, data: 'two', signal: controller.signal })).rejects.toBeInstanceOf(PipeException);
+
+		// Every listener added was removed, the same function each time
+		expect(added).toHaveBeenCalledTimes(2);
+		expect(removed).toHaveBeenCalledTimes(2);
+		expect(removed.mock.calls.map((call) => call[1])).toEqual(added.mock.calls.map((call) => call[1]));
+
+		// Aborted after both calls ended: no cancel goes out
+		controller.abort();
+		await flush();
+		expect(frames(sent, 'cancel')).toEqual([]);
+	});
+
+	it('is removed on the pipe path too', async () => {
+		const { client, sent } = scripted(async (request) => {
+			const subcommand = args(request).subcommand;
+			if (subcommand === 'open') return { success: true, body: { pipeId: 7 } };
+			if (subcommand === 'close') return { success: true, body: { answers: ['ok'] } };
+			return { success: true, body: {} };
+		}, []);
+		const controller = new AbortController();
+		const added = jest.spyOn(controller.signal, 'addEventListener');
+		const removed = jest.spyOn(controller.signal, 'removeEventListener');
+
+		expect(await client.submit({ token: TOKEN, data: 'one', signal: controller.signal })).toEqual({ answers: ['ok'] });
+		expect(removed.mock.calls.map((call) => call[1])).toEqual(added.mock.calls.map((call) => call[1]));
+
+		controller.abort();
+		await flush();
+		expect(frames(sent, 'cancel')).toEqual([]);
+	});
+});

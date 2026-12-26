@@ -4,6 +4,7 @@
 
 """The SSE server builds its RocketRide client from the same settings the stdio server reads."""
 
+import base64
 from pathlib import Path
 import sys
 from unittest.mock import AsyncMock, MagicMock
@@ -68,13 +69,78 @@ async def test_run_pipeline_passes_resolved_allowed_dir(
     assert [t.name for t in listed.tools] == ['list_pipelines', 'run_pipeline']
 
     out = await sse_server_mod._run_pipeline('pipe', 'doc.txt')
-    assert "'status': 200" in out
+    assert len(out) == 1 and out[0]['type'] == 'text'
+    assert 'Sent data to pipeline: pipe' in out[0]['text'] and 'ok' in out[0]['text']
     exec_mock.assert_awaited_once_with(
         client=client,
         name='pipe',
         filepath='doc.txt',
         allowed_root=tmp_path.resolve(),
     )
+
+
+def _answering(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, result: object) -> None:
+    """Point run_pipeline at a fake client whose pipeline answers ``result``."""
+    monkeypatch.setenv('MCP_ALLOWED_DIR', str(tmp_path))
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.disconnect = AsyncMock()
+    monkeypatch.setattr(sse_server_mod, '_get_client', lambda: client)
+    monkeypatch.setattr(sse_server_mod, 'execute_tool', AsyncMock(return_value={'status': 200, 'result': result}))
+
+
+async def test_run_pipeline_gives_an_answers_items_in_order_with_media_by_link_and_no_bytes(
+    env_rocketride: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    png = base64.b64encode(b'\x89PNG' + b'\0' * 300).decode('ascii')
+    image = {'mimeType': 'image/png', 'path': '.tmp/r/chart.png', 'url': 'https://files.example/chart.png'}
+    answer = {
+        'answer': [
+            {'type': 'text', 'value': 'Here is '},
+            {'type': 'image', 'value': {**image, 'data': png}},
+            {'type': 'text', 'value': 'the chart.'},
+        ],
+        'stopReason': 'end_turn',
+    }
+    _answering(monkeypatch, tmp_path, {'answers': [answer]})
+
+    server = sse_server_mod.create_mcp_server()
+    params = sse_server_mod.types.CallToolRequestParams(
+        name='run_pipeline', arguments={'name': 'pipe', 'filepath': 'doc.txt'}
+    )
+    result = await server._request_handlers['tools/call'].handler(None, params)
+
+    assert result.is_error is False
+    assert [block.type for block in result.content] == ['text', 'text', 'resource_link', 'text']
+    assert result.content[1].text == 'Here is ' and result.content[3].text == 'the chart.'
+    assert result.content[2].uri == image['url'] and result.content[2].mime_type == 'image/png'
+    assert png[:40] not in result.model_dump_json()
+
+
+async def test_run_pipeline_reads_an_old_string_answer(
+    env_rocketride: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _answering(monkeypatch, tmp_path, {'answers': ['hello']})
+
+    out = await sse_server_mod._run_pipeline('pipe', 'doc.txt')
+
+    assert [block['text'] for block in out] == ['Sent data to pipeline: pipe (filepath: doc.txt)', 'hello']
+
+
+async def test_run_pipeline_reports_an_answer_with_an_error_as_an_error(
+    env_rocketride: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    error = {'code': 'provider_error', 'message': 'RateLimitError'}
+    _answering(monkeypatch, tmp_path, {'answers': [{'answer': [], 'error': error}]})
+
+    server = sse_server_mod.create_mcp_server()
+    params = sse_server_mod.types.CallToolRequestParams(
+        name='run_pipeline', arguments={'name': 'pipe', 'filepath': 'doc.txt'}
+    )
+    result = await server._request_handlers['tools/call'].handler(None, params)
+
+    assert result.is_error is True
+    assert result.content[0].text == 'Pipeline pipe answered with an error: provider_error: RateLimitError'
 
 
 def test_main_rejects_invalid_allowed_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

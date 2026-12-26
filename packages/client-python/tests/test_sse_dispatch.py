@@ -320,41 +320,35 @@ def test_open_pipe_sse_callbacks_clear_on_disconnect_logout_and_detach(monkeypat
     _run(run())
 
 
-def test_data_pipe_open_captures_session_per_retry_attempt(monkeypatch):
-    """If logout+login happens during open() retry backoff, the retry captures the new session and registers SSE."""
+def test_data_pipe_open_registers_no_callback_when_the_session_ended_during_the_open(monkeypatch):
+    """open() takes the session before its request: a logout while the open is out leaves its SSE callback unregistered."""
     from rocketride import RocketRideClient
-    from rocketride.mixins import data as data_mod
 
     client = RocketRideClient(auth='k', uri='ws://localhost:5565')
-    received = []
 
     async def on_sse(kind, payload):
-        received.append((kind, payload))
+        pass
 
-    attempts = {'count': 0}
+    requests = []
 
     async def fake_request(req):
-        attempts['count'] += 1
-        if attempts['count'] == 1:
-            return {'type': 'response', 'success': False, 'message': 'Connect call failed'}
+        requests.append(req)
+        # Logout advances _sse_pipe_session while the open is out
+        await client.logout()
         return {'type': 'response', 'success': True, 'body': {'pipeId': 7, 'traceId': 'n.e.7'}}
 
     async def fake_set_events(token, types, pipe_id=None):
         return None
 
-    async def fake_sleep(_delay):
-        # Logout/login advances _sse_pipe_session during retry backoff
-        await client.logout()
-
     monkeypatch.setattr(client, 'request', fake_request)
     monkeypatch.setattr(client, 'set_events', fake_set_events)
     monkeypatch.setattr(client, '_one_frame', lambda: False)
-    monkeypatch.setattr(data_mod.asyncio, 'sleep', fake_sleep)
 
     async def run():
         pipe = await client.pipe(token='tok', on_sse=on_sse)
         await pipe.open()
-        assert attempts['count'] == 2
-        assert client._sse_pipe_callbacks.get('n.e.7') is on_sse
+        assert len(requests) == 1
+        assert pipe.is_opened
+        assert 'n.e.7' not in client._sse_pipe_callbacks
 
     _run(run())
