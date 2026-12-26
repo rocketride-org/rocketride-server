@@ -177,6 +177,28 @@ def test_a_redirect_from_https_to_https_is_still_followed():
     assert plain.sent == []
 
 
+def test_a_chain_from_an_http_connection_that_reaches_https_does_not_go_back_to_http():
+    """The rule is per request: an http request is redirected as given, and an https one only to https.
+
+    A connection whose API URL is http may be redirected to https; from there a redirect back to http is
+    refused before it is followed, as on a connection that started on https.
+    """
+    with scoped_stubs():
+        from tool_github import github_client
+
+        session = requests.Session()
+        plain = _Answers([(307, 'https://ghe.example.com/api/v3/moved')])
+        secure = _Answers([(307, 'http://ghe.example.com/api/v3/back?token=redirect-secret')])
+        session.mount('https://', secure)
+        session.mount('http://', plain)
+        api = github_client.Api.of('http://ghe.example.com/api/v3')
+        with pytest.raises(github_client.RedirectRefused):
+            github_client._send('ghs_token', 'POST', '/repos/acme/app/issues', session, api=api, json={'a': 1})
+
+    assert [url for _method, url, _body in plain.sent] == ['http://ghe.example.com/api/v3/repos/acme/app/issues']
+    assert [url for _method, url, _body in secure.sent] == ['https://ghe.example.com/api/v3/moved']
+
+
 def test_a_refused_redirect_is_the_fixed_transport_failure_of_a_write():
     """Through ``call``, the refusal is the write's fixed message: the outcome is unknown, and no URL is quoted."""
     with scoped_stubs():

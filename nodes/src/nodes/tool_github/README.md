@@ -571,16 +571,18 @@ and read: anyone on the network path can read and reuse it. Use `http` only on a
 trust, and never for GitHub.com. No other scheme is taken.
 
 The API URL is where requests start, not a promise that request data stays on that host.
-The node follows a redirect the server answers with. On an `https` connection it follows one
-only to an `https` URL: a redirect to any other scheme is refused before it is followed, so
-nothing is sent there, and the call fails as a transport failure whose message never repeats
-the URL. On an `http` connection a redirect is followed as the server gives it. On a redirect to another
-host, or to another port, the HTTP client (`requests`) drops the `Authorization` header, so
-the credential stays with the API URL's host; no cookie travels with a redirect either. A
-`307` or `308` redirect, though, resends the method and the body as they are, so a write's
-body (a file's content, GraphQL variables) can still reach another `https` host when the
-configured server redirects there. Point the API URL only at a server you trust with that
-data.
+The node follows a redirect the server answers with, and the rule is per request, not per
+connection. A request sent over `https` is redirected only to an `https` URL: a redirect to
+any other scheme is refused before it is followed, so nothing is sent there, and the call
+fails as a transport failure whose message never repeats the URL. A request sent over `http`
+is redirected as the server says. So a chain that starts on an `http` connection and is
+redirected to `https` stays on `https` from there: a later redirect back to `http` is refused.
+On a redirect to another host, or to another port, the HTTP client (`requests`) drops the
+`Authorization` header, so the credential stays with the API URL's host; no cookie travels
+with a redirect either. A `307` or `308` redirect, though, resends the method and the body
+as they are, so a write's body (a file's content, GraphQL variables) can still reach another
+host when the configured server redirects there. Point the API URL only at a server you
+trust with that data.
 
 A GitHub connection states its **credential mode** (`credentialMode`), one of two:
 
