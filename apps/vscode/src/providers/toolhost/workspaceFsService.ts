@@ -199,7 +199,7 @@ export class WorkspaceFsService {
 		this.watchers.resetForPageBoot();
 	}
 
-	/** Disposes all watchers (provider teardown). */
+	/** Stops all watchers; the service can be reused by a re-resolved view. */
 	public dispose(): void {
 		this.watchers.dispose();
 	}
