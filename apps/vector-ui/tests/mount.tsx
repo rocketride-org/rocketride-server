@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import React from 'react';
 import type { Root } from 'react-dom/client';
+import { ConnectionManager } from 'shell';
 import { elementsUnder, installFakeDom, propsOf } from '../../../packages/shell/src/util/testDom';
 import type { FakeElement, FakePage } from '../../../packages/shell/src/util/testDom';
 import ConnectionView from '../src/components/ConnectionView';
@@ -32,7 +33,7 @@ function listPaths({ input }: ToolCall): unknown {
 	return { success: true, paths: Object.fromEntries(world.paths.slice(offset, offset + limit).map((path) => [path, `id of ${path}`])) };
 }
 
-/** A node with "Allow writes through tools" off: it offers no tool that writes. */
+/** How the server answers for a tool the node does not offer, as with "Allow writes through tools" off. */
 function refuseWrites({ tool, nodeId }: ToolCall): never {
 	throw new Error(`No handler found for tool "${tool}" on node "${nodeId}"`);
 }
@@ -48,6 +49,8 @@ export const world = {
 	objdir: listPaths as (call: ToolCall) => unknown,
 	/** Answers `soft_delete` and `restore`; a node that takes no writes unless a test says otherwise. */
 	write: refuseWrites as (call: ToolCall) => unknown,
+	/** Answers `purge`; a node that offers no such tool unless a test says otherwise. */
+	purge: refuseWrites as (call: ToolCall) => unknown,
 	/** Answers every other tool call. */
 	answer: (_call: ToolCall): unknown => undefined,
 	/** Answers `stats`. */
@@ -61,6 +64,7 @@ const CLIENT = {
 		if (call.tool === 'stats') return world.stats();
 		if (call.tool === 'objdir') return world.objdir(call);
 		if (call.tool === 'soft_delete' || call.tool === 'restore') return world.write(call);
+		if (call.tool === 'purge') return world.purge(call);
 		return world.answer(call);
 	},
 };
@@ -124,7 +128,10 @@ export async function space(nth: number, target = row(nth)): Promise<boolean> {
 /** Presses a key on an element. */
 export const key = (element: FakeElement, name: string): Promise<void> => act(() => { propsOf(element).onKeyDown!({ key: name }); });
 
-export const show = (conn: typeof DOCS): Promise<void> => act(() => root.render(<ConnectionView conn={conn} />));
+export const show = (conn: typeof DOCS, shown = true): Promise<void> => act(() => root.render(<ConnectionView conn={conn} shown={shown} />));
+
+/** Takes the document away; the next `show` mounts it afresh. */
+export const unmount = (): Promise<void> => act(() => root.render(null));
 
 /** Opens a connection on its Documents page. */
 export async function openDocuments(conn = DOCS): Promise<void> {
@@ -145,6 +152,15 @@ export function hold(tool: string): Array<{ land: (value: unknown) => void; fail
 /** Puts a client in place, or takes it away. */
 export const connect = (client: unknown = CLIENT): void => { (globalThis as { __shellTestClient?: unknown }).__shellTestClient = client; };
 
+/** What the shell stand-in reads of the session. */
+const session = globalThis as { __shellTestAuthUser?: unknown };
+
+/** Says who is signed in, for what mounts next. */
+export const signIn = (user: unknown): void => { session.__shellTestAuthUser = user; };
+
+/** Sends one of the shell's events, as its connection manager does. */
+export const shellEvent = (event: string, payload: unknown): Promise<void> => act(() => (ConnectionManager.getInstance() as unknown as { emit: (event: string, payload: unknown) => void }).emit(event, payload));
+
 /** Mounts afresh around every test of the file that calls it. */
 export function mountEach(): void {
 	beforeEach(() => {
@@ -155,6 +171,7 @@ export function mountEach(): void {
 		world.paths = [];
 		world.objdir = listPaths;
 		world.write = refuseWrites;
+		world.purge = refuseWrites;
 		world.stats = () => STATS;
 		connect();
 		const { createRoot } = load('react-dom/client') as typeof import('react-dom/client');
@@ -163,6 +180,7 @@ export function mountEach(): void {
 	afterEach(async () => {
 		await act(() => root.unmount());
 		delete (globalThis as { __shellTestClient?: unknown }).__shellTestClient;
+		delete session.__shellTestAuthUser;
 		world.page.uninstall();
 	});
 }

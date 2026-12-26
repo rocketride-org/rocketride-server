@@ -107,7 +107,7 @@ const EditorGroups: React.FC<{ docs: Documents }> = ({ docs }) => {
 									if (!uri) return null;
 									return (
 										<div key={editorId} style={styles.editorPane(idx === group.activeEditorIndex)}>
-											<DocumentPane uri={uri} />
+											<DocumentPane uri={uri} shown={idx === group.activeEditorIndex} />
 										</div>
 									);
 								})}
@@ -124,15 +124,16 @@ const EditorGroups: React.FC<{ docs: Documents }> = ({ docs }) => {
  * The view of one document.
  *
  * @param props.uri - The document's URI.
+ * @param props.shown - Whether it is the one on screen in its group.
  */
-const DocumentPane: React.FC<{ uri: string }> = ({ uri }) => {
+const DocumentPane: React.FC<{ uri: string; shown: boolean }> = ({ uri, shown }) => {
 	const connections = useSavedConnections();
 	const openId = connectionIdFromUri(uri);
 	const id = openId ?? parseEditorDocKey(uri)?.connId ?? null;
 	const conn = connections.find((c) => c.id === id) ?? null;
 	// Its tab closes once the list is loaded; until then a missing connection must not become an add form.
 	if (id && !conn) return <Centered title="Connection not found" description="This saved connection is not in your list." />;
-	if (openId && conn) return <ConnectionView conn={conn} />;
+	if (openId && conn) return <ConnectionView conn={conn} shown={shown} />;
 	return <ConnectionEditor editing={conn} onClose={() => closeDocument(uri)} onSaved={(saved) => { if (!conn) openConnection(saved); }} />;
 };
 
