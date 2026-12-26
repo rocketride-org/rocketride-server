@@ -201,6 +201,35 @@ describe('DataPipe.writeStreamed()', () => {
 		expect(pipe.isOpened).toBe(true);
 	});
 
+	it("a streamed write that fails while the pipe's cancel is out waits for that cancel", async () => {
+		// The stream's write and the cancel stay out until the test answers them
+		const answers: Record<string, (answer: Packet) => void> = {};
+		const { client, sent } = stubClient((request) => {
+			const subcommand = String((request.arguments as Packet).subcommand);
+			return new Promise<Packet>((resolve) => (answers[subcommand] = resolve));
+		});
+		const pipe = new DataPipe(client, 'ctl-1', {}, 'application/octet-stream');
+		await pipe.open();
+
+		let settled = false;
+		const writing = pipe.writeStreamed(new Uint8Array(3)).finally(() => (settled = true));
+		const failed = expect(writing).rejects.toThrow('frame 3 never arrived');
+		await turns();
+		const cancelling = pipe.cancel();
+		await turns();
+		expect(sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand)).toEqual(['open', 'write', 'cancel']);
+		// The write is refused while the cancel is still out
+		answers.write({ success: false, message: 'frame 3 never arrived' });
+		await turns();
+		expect(settled).toBe(false);
+		answers.cancel({ success: true, body: {} });
+		await turns();
+		expect(settled).toBe(true);
+		await failed;
+		await cancelling;
+		expect(sent.filter((f) => f.type === 'request').map((f) => fields(f).subcommand)).toEqual(['open', 'write', 'cancel']);
+	});
+
 	it('a refused streamed write raises once its cancel has answered', async () => {
 		// The answer of the cancel is held until the test gives it; the refused write is answered
 		let answerCancel: (answer: Packet) => void = () => undefined;

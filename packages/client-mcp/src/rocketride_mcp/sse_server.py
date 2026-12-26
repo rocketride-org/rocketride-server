@@ -44,7 +44,7 @@ from rocketride import RocketRideClient
 
 from .answers import Held, answer_blocks, answer_failure, linked_result, store_held, takes_links
 from .config import load_settings
-from .server import format_result_text
+from .server import format_result_text, shows_result_json
 from .tools import get_tools, execute_tool
 
 logger = logging.getLogger(__name__)
@@ -132,7 +132,10 @@ async def _run_pipeline(name: str, filepath: str, links: bool = True) -> List[Di
             shown = answered
         else:
             shown = {} if answered is None else {'text': str(answered)}
-        return [{'type': 'text', 'text': format_result_text(name, filepath, shown)}, *answer_blocks(answered, links)]
+        # No structuredContent here: with a text output the first block shows no lane, so a lane entry with no link
+        # block is described as text
+        blocks = answer_blocks(answered, links, lanes_shown=shows_result_json(shown))
+        return [{'type': 'text', 'text': format_result_text(name, filepath, shown)}, *blocks]
     finally:
         await client.disconnect()
 

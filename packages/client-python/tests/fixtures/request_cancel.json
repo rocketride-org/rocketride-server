@@ -1,9 +1,29 @@
 {
-	"about": "Cancelling a call with a signal, the cases both SDKs run (test_request_cancel.py, request-cancel.test.ts). path: 'one-frame' (a server offering process), 'pipe' (open, write, close) or 'stream' (a streamed write, the payload one stream chunk and a byte). signalWhile: the frame that is out when the signal fires ('process', 'open', 'write'), or null for no signal. cancelAnswer: how the server answers the cancel: 'accepted', 'refused' (too late), 'timeout' (no answer within the request timeout: the request raises 'Request timed out after 50ms'), or 'never' (no answer at all: the request waits for good when it is given no timeout, and raises 'Request timed out after <timeout>ms' when it is given one). requestTimeout: the client's request timeout in ms, null for none. cancelTimeout (when present): the timeout the cancel request must be sent with: the client's request timeout, or CANCEL_ANSWER_MS without one, which the suites set to cancelAnswerMs (CANCEL_ANSWER_MS is 30000 in both SDKs). requestAnswer: 'held' (the request, or the write, is answered TASK_CANCELLED only after the call has ended, so a call that waited for it does not end), 'result' (answered with its result as the refused cancel arrives), or 'refused' (the write is refused at once). frames: every frame in the order sent, a request by its subcommand and a stream event by its event name, read once the close the call leaves behind has gone. returns: what the call ends with: a PipeException code, a result, or a PipeException message.",
+	"about": "Cancelling a call with a signal, the cases both SDKs run (test_request_cancel.py, request-cancel.test.ts). path: 'one-frame' (a server offering process), 'pipe' (open, write, close) or 'stream' (a streamed write, the payload one stream chunk and a byte). signalWhile: the frame that is out when the signal fires ('process', 'open', 'write'), or null for no signal. cancelAnswer: how the server answers the cancel: 'accepted', 'refused' (too late), 'timeout' (no answer within the request timeout: the request raises 'Request timed out after 50ms'), or 'never' (no answer at all: the request waits for good when it is given no timeout, and raises 'Request timed out after <timeout>ms' when it is given one). requestTimeout: the client's request timeout in ms, null for none. closeAnswer (when present): 'held', the close is answered only after the call has ended, or with its result as a refused cancel arrives; signalWhile 'close' fires the signal while that close is out. cancelTimeout (when present): the timeout the cancel request must be sent with: the client's request timeout, or CANCEL_ANSWER_MS without one, which the suites set to cancelAnswerMs (CANCEL_ANSWER_MS is 30000 in both SDKs). requestAnswer: 'held' (the request, or the write, is answered TASK_CANCELLED only after the call has ended, so a call that waited for it does not end), 'result' (answered with its result as the refused cancel arrives), or 'refused' (the write is refused at once). frames: every frame in the order sent, a request by its subcommand and a stream event by its event name, read once the close the call leaves behind has gone. returns: what the call ends with: a PipeException code, a result, or a PipeException message.",
 	"result": { "answers": ["the real one"] },
 	"cancelAnswerMs": 20,
 	"unconfirmed": "the server did not confirm the cancel",
 	"cases": [
+		{
+			"name": "pipe, a write refused, set while its cleanup close is out, its cancel lands: cancelled without the close's answer",
+			"path": "pipe",
+			"signalWhile": "close",
+			"cancelAnswer": "accepted",
+			"requestAnswer": "refused",
+			"closeAnswer": "held",
+			"frames": ["open", "write", "close", "cancel"],
+			"returns": { "code": "TASK_CANCELLED" }
+		},
+		{
+			"name": "pipe, a write refused, set while its cleanup close is out, its cancel refused: the write's error once the close answers",
+			"path": "pipe",
+			"signalWhile": "close",
+			"cancelAnswer": "refused",
+			"requestAnswer": "refused",
+			"closeAnswer": "held",
+			"frames": ["open", "write", "close", "cancel"],
+			"returns": { "message": "frame 3 never arrived" }
+		},
 		{
 			"name": "one request, its cancel never answered and no request timeout: cancelled once CANCEL_ANSWER_MS runs out, unconfirmed",
 			"path": "one-frame",

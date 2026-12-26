@@ -245,6 +245,12 @@ type CancelOutcome = 'landed' | 'refused' | 'unanswered';
  */
 const CANCEL_TIMEOUTS = new WeakMap<RocketRideClient, () => number>();
 
+/**
+ * Per pipe, the numbers of its writes and close still out: read by the client when a cancelled call
+ * drops them, inside this module only, so this adds nothing to the SDK's public surface.
+ */
+const PIPE_REQUESTS = new WeakMap<DataPipe, Set<number>>();
+
 /** The MIME type a serialised Question travels as: it routes the data down the `questions` lane. */
 const QUESTION_MIMETYPE = 'application/rocketride-question';
 
@@ -659,7 +665,7 @@ export class DataPipe {
 		});
 
 		// After the pipe's earlier writes: a streamed write still sending its frames ends first
-		const response = await this._oneWrite(() => this._client.request(request));
+		const response = await this._oneWrite(() => this._sendTracked(request));
 
 		if (this._client.didFail(response)) {
 			const msg = response.message || 'Failed to write to a data pipe.';
@@ -741,6 +747,27 @@ export class DataPipe {
 	}
 
 	/**
+	 * Send one request of the pipe's writes or its close, noted as out until it settles (`PIPE_REQUESTS`), so
+	 * a cancelled call can stop waiting for it.
+	 *
+	 * @param request - The request, built and not yet sent
+	 * @returns The server's answer
+	 */
+	private _sendTracked(request: DAPMessage): Promise<DAPMessage> {
+		const pending = this._client.request(request);
+		// Numbered by request() as it is sent
+		const seq = request.seq;
+		const out = PIPE_REQUESTS.get(this) ?? new Set<number>();
+		PIPE_REQUESTS.set(this, out);
+		out.add(seq);
+		const settled = (): void => {
+			out.delete(seq);
+		};
+		pending.then(settled, settled);
+		return pending;
+	}
+
+	/**
 	 * Send one buffer as the frames of a streamed write (`writeStreamed`, in its turn).
 	 *
 	 * @param buffer - Data to send
@@ -786,7 +813,7 @@ export class DataPipe {
 						},
 						token: this._token,
 					});
-					const ack = this._client.request(request);
+					const ack = this._sendTracked(request);
 					// Observed when it is awaited below; a rejection meanwhile is not an unhandled one
 					ack.catch(() => undefined);
 					acks.push(ack);
@@ -814,7 +841,9 @@ export class DataPipe {
 			// that has already gone (the caller's signal) is the one. Its answer is awaited
 			// (within the client's requestTimeout); the stream's own error is the one thrown,
 			// whatever the cancel answers
-			if (!this._cancelSent) {
+			// A cancel still out (the caller's signal, a cancel() of the caller's) is joined: cancel() sends no
+			// second frame, and its answer is waited for as this one's would be
+			if (!this._cancelSent || this._cancelOut !== undefined) {
 				try {
 					await this.cancel();
 				} catch {
@@ -945,7 +974,7 @@ export class DataPipe {
 
 			// After the pipe's writes: a close sent while a write is still out would reach the
 			// server before the write's data, which answers it for an object with nothing in it
-			const response = await this._oneWrite(() => this._client.request(request));
+			const response = await this._oneWrite(() => this._sendTracked(request));
 
 			if (this._client.didFail(response)) {
 				const msg = response.message || 'Failed to close a data pipe.';
@@ -3288,6 +3317,14 @@ export class RocketRideClient extends DAPClient {
 			return pipe.close();
 		};
 
+		// Ended cancelled: the call's SSE callbacks go now, not when the close that releases the pipe answers
+		const releaseSse = (): void => {
+			if (onSSE === undefined) return;
+			const { pipeId, traceId } = pipe;
+			if (pipeId !== undefined && this._ssePipeCallbacks.get(pipeId) === onSSE) this._ssePipeCallbacks.delete(pipeId);
+			if (traceId !== undefined) this._sseTraceCallbacks.delete(traceId);
+		};
+
 		let work: Promise<PIPELINE_RESULT | undefined> | undefined;
 		// How the cancel was answered, once one has gone
 		let outcome: CancelOutcome | undefined;
@@ -3311,15 +3348,22 @@ export class RocketRideClient extends DAPClient {
 				}
 			}
 		} catch (error) {
-			// The open, the write or the close failed. The listener ends first, so nothing cancels the pipe
-			// while the close that releases it is out
-			signal?.removeEventListener('abort', onAbort);
+			// The open, the write or the close failed. The close that releases the pipe stays under the signal,
+			// through the same one cancel: landed or unanswered, the call ends cancelled without that close's
+			// answer; refused, the close is waited for and the failure thrown
 			if (pipe.isOpened) {
-				try {
-					await pipe.close();
-				} catch {
-					// Ignore cleanup errors
+				const cleanup = pipe.close();
+				// Its own failure is a cleanup error, ignored: the failure above is the call's
+				cleanup.catch(() => undefined);
+				const first = signal === undefined ? 'closed' : await Promise.race([cleanup.then(() => 'closed' as const, () => 'closed' as const), aborted]);
+				if (first === 'aborted') {
+					outcome = await cancelPipe();
+					if (outcome !== 'refused') {
+						releaseSse();
+						throw cancelledException(outcome === 'unanswered');
+					}
 				}
+				await cleanup.catch(() => undefined);
 			}
 			throw error;
 		} finally {
@@ -3327,9 +3371,14 @@ export class RocketRideClient extends DAPClient {
 			signal?.removeEventListener('abort', onAbort);
 		}
 
-		// Cancelled: the call ends now, and the close that releases the pipe goes on its own once the
-		// dropped work has settled (a landed cancel ends its write; a close it had sent already released
-		// the pipe, and then this one sends nothing). A cancelled pipe's close finishes nothing
+		// Cancelled: the call ends now. Its SSE callback goes now; the write or close still out is no longer
+		// waited for (its answer, should it come, is ignored), so the dropped work settles and the close that
+		// releases the pipe goes on its own (a close the work had sent already released the pipe, and then
+		// this one sends nothing). A cancelled pipe's close finishes nothing
+		releaseSse();
+		for (const seq of [...(PIPE_REQUESTS.get(pipe) ?? [])]) {
+			this._dropRequest(seq, cancelledException(outcome === 'unanswered'));
+		}
 		void (work ?? Promise.resolve(undefined))
 			.catch(() => undefined)
 			.then(() => pipe.close())
@@ -3431,6 +3480,10 @@ export class RocketRideClient extends DAPClient {
 			if (first === 'aborted' && typeof seq === 'number') {
 				const outcome = await this._cancelProcess(token, seq);
 				if (outcome !== 'refused') {
+					// Ended cancelled: the request is no longer waited for (its answer, should it come, is
+					// ignored), and its SSE callback goes now
+					this._sseRequestCallbacks.delete(seq);
+					this._dropRequest(seq, cancelledException(outcome === 'unanswered'));
 					throw cancelledException(outcome === 'unanswered');
 				}
 			}
