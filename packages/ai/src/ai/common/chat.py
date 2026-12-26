@@ -50,6 +50,7 @@ from ai.common.media import MEDIA_KINDS
 from ai.common.llm_tools import (
     MEDIA_INPUT_MAX_BYTES,
     MEDIA_READER_VAR,
+    MEDIA_REQUEST_MAX_BYTES,
     ConversationMessage,
     InvalidTurn,
     MediaInput,
@@ -504,18 +505,18 @@ class ChatBase:
         """
         return MEDIA_INPUT_MAX_BYTES
 
-    def media_request_limit(self) -> Optional[int]:
+    def media_request_limit(self) -> int:
         """
         Return the most bytes of media one request may carry in all, as this driver's provider takes it inline.
 
-        None by default: the provider documents no total, and only each item's limit
-        (``media_input_limit``) applies. A driver whose provider limits the whole request
-        returns that total.
+        ``MEDIA_REQUEST_MAX_BYTES`` by default, so a question naming one file again and
+        again is refused from the files' sizes before any is read (``LLMBase``). A driver
+        whose provider limits the whole request to less returns that total.
 
         Returns:
-            The total in bytes of the files (before base64), or None.
+            The total in bytes of the files (before base64).
         """
-        return None
+        return MEDIA_REQUEST_MAX_BYTES
 
     def media_input(self) -> MediaInput:
         """
@@ -995,26 +996,48 @@ class ChatBase:
                 on_finish(adapter.finish_reason)
             return text
         except Exception as e:
+            # Only retry non-streaming if nothing reached the UI; otherwise the full
+            # fallback would arrive on top of the partial we already streamed: the failure is the call's
+            if emitted is not None and emitted['any']:
+                raise self._failed_after_text(e, on_finish)
             warning(
                 f'Reasoning streaming disabled for model={self.call.model} ({type(e).__name__}): '
                 f'{sanitize_provider_message(str(e))}.'
             )
-            # Only retry non-streaming if nothing reached the UI; otherwise the full
-            # fallback would arrive on top of the partial we already streamed.
-            if emitted is None or not emitted['any']:
-                adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
-                content_text, _items = adapter.collect(prompt)
-                # Reasoning reaches its own lane; it must never land in the visible text.
-                if adapter.reasoning and on_reasoning_chunk is not None:
-                    on_reasoning_chunk(adapter.reasoning)
-                if content_text and on_chunk is not None:
-                    on_chunk(content_text)
-                if on_finish is not None:
-                    on_finish('stop')
-                return content_text
+            adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
+            content_text, _items = adapter.collect(prompt)
+            # Reasoning reaches its own lane; it must never land in the visible text.
+            if adapter.reasoning and on_reasoning_chunk is not None:
+                on_reasoning_chunk(adapter.reasoning)
+            if content_text and on_chunk is not None:
+                on_chunk(content_text)
             if on_finish is not None:
-                on_finish('error')
-            return ''
+                on_finish('stop')
+            return content_text
+
+    def _failed_after_text(self, error: Exception, on_finish: Optional[Callable[[Optional[str]], None]]) -> Exception:
+        """
+        The error of a streamed request that failed after some of its text reached the caller.
+
+        A second request would send that text again, so there is none: the stream is
+        closed with ``on_finish('error')`` and the failure is the call's, mapped as a
+        non-streamed failure is (``map_exception``), for the node to answer with
+        ``Answer.error``. The provider's text is logged sanitized.
+
+        Args:
+            error: What the stream raised.
+            on_finish: The caller's finish callback, or None.
+
+        Returns:
+            The exception to raise.
+        """
+        warning(
+            f'Stream failed after text was sent for model={self.call.model} ({type(error).__name__}): '
+            f'{sanitize_provider_message(str(error))}'
+        )
+        if on_finish is not None:
+            on_finish('error')
+        return self.map_exception(error)
 
     def chat_string(
         self,
@@ -1074,15 +1097,22 @@ class ChatBase:
         # Provider-native streaming (generic openai_compat reasoning, Anthropic extended thinking).
         if on_chunk is not None:
             # The handler is the call's: a reasoning model of an OpenAI-compatible
-            # driver streams through the raw client, Anthropic through its own
-            native_text = dispatch_native_chat_stream(self, prompt, on_chunk_w, on_finish, on_reasoning_chunk_w)
+            # driver streams through the raw client, Anthropic through its own. A handler
+            # raises a failure that came after some of its text reached the caller
+            try:
+                native_text = dispatch_native_chat_stream(self, prompt, on_chunk_w, on_finish, on_reasoning_chunk_w)
+            except Exception as e:
+                if not emitted['any']:
+                    raise
+                raise self._failed_after_text(e, on_finish)
             if native_text is not None:
                 result_tokens = self.getTokens(native_text)
                 if prompt_tokens + result_tokens >= total_tokens - 5:
                     debug(f'Warning: Result ({result_tokens} tokens) was probably truncated')
                 return native_text
-            # Native handler returned None after emitting chunks: don't restart
-            # the request through a different path, just close with an error.
+            # A handler returns None only before any text (the built-in ones raise after it);
+            # one registered that returns None after emitting chunks is not restarted through
+            # a different path either: it closes with an error.
             if emitted['any']:
                 if on_finish is not None:
                     on_finish('error')
@@ -1105,13 +1135,16 @@ class ChatBase:
                     if on_finish is not None:
                         on_finish(adapter.finish_reason)
             except Exception as e:
+                # Text already reached the UI: a second request would duplicate it, so the failure is the call's
+                if emitted['any']:
+                    raise self._failed_after_text(e, on_finish)
                 warning(
                     f'Streaming disabled for model={self.call.model} '
                     f'({type(e).__name__}): {sanitize_provider_message(str(e))}. Falling back to non-streaming response.'
                 )
         if result is None:
-            # If anything already reached the UI we can't restart the request
-            # (would duplicate content); close with an error and return partials.
+            # A stream that ended without an answer after text reached the UI is not sent
+            # again (it would duplicate content): it closes with an error and an empty answer
             if emitted['any']:
                 if on_finish is not None:
                     on_finish('error')
@@ -1221,7 +1254,7 @@ class ChatBase:
                 a media item cannot be sent (its kind, its file, its size), or two tool
                 names become one provider name.
             EmptyResponseError: An ``expectJson`` reply with no text.
-            ValueError: The last ``expectJson`` reply's text is still not a JSON object or list.
+            ExplainedError: The last ``expectJson`` reply's text is still not a JSON object or list.
         """
         messages = conversation(question, self.media_input())
         expect_json = bool(question.expectJson)
@@ -1294,7 +1327,9 @@ class ChatBase:
         prompt (``send(True)``), up to ``JSON_ATTEMPTS`` replies in all. A failure our own
         code explains (``ExplainedError``: no text at all, a reply cut off mid-reasoning) is
         no formatting mistake: a repair cannot fit a budget that already overflowed, so it
-        is raised at once.
+        is raised at once. A last reply that is still not JSON is a failure our own code
+        explains too: the sentence says so and quotes nothing of the reply, and the parse
+        failure is its cause and is logged.
 
         Args:
             send: Sends the question and returns the model's reply; True sends the repair.
@@ -1304,8 +1339,8 @@ class ChatBase:
             The Answer of the first reply that reads as JSON.
 
         Raises:
-            ExplainedError: As ``read`` raised it.
-            ValueError: The last reply is still not JSON; its parse failure is the cause.
+            ExplainedError: As ``read`` raised it; or the last reply is still not JSON (a
+                ``provider_error``), raised from its parse failure.
         """
         reply = send(False)
         attempt = 1
@@ -1317,9 +1352,10 @@ class ChatBase:
                 raise
             except ValueError as e:
                 if attempt == JSON_ATTEMPTS:
-                    message = f'Failed to get valid JSON response after {JSON_ATTEMPTS} attempts. Cause: {e}.'
-                    debug(f'Error: {message}')
-                    raise ValueError(message) from e
+                    debug(f'Error: Failed to get valid JSON response after {JSON_ATTEMPTS} attempts. Cause: {e}.')
+                    raise ExplainedError(
+                        f"the model's reply could not be read as JSON after {JSON_ATTEMPTS} attempts"
+                    ) from e
                 debug(f'JSON validation failed on attempt {attempt}, retrying...')
             attempt += 1
             reply = send(True)
@@ -1364,7 +1400,8 @@ class ChatBase:
         Send a conversation of LangChain messages with its tools and return the model's whole message.
 
         Streams when on_chunk is given, falling back to one invoke with retries if the stream
-        fails before any text reached the caller. Reasoning goes to on_reasoning_chunk.
+        fails before any text reached the caller; a failure after it is raised through
+        ``map_exception`` (``_failed_after_text``). Reasoning goes to on_reasoning_chunk.
 
         Args:
             llm: The LangChain chat model (``_turn_llm``), nothing of the call bound.
@@ -1398,8 +1435,9 @@ class ChatBase:
                 drive_adapter(adapter, None, on_text, on_reasoning_chunk)
                 message = adapter.message
             except Exception as e:
+                # Text already reached the caller: mapped as the retried call's failure would be, and not sent again
                 if emitted:
-                    raise
+                    raise self._failed_after_text(e, None)
                 warning(
                     f'Streaming disabled for model={self.call.model} '
                     f'({type(e).__name__}): {sanitize_provider_message(str(e))}. Falling back to non-streaming response.'

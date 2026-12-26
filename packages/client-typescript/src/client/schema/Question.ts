@@ -27,6 +27,7 @@ import { DocFilter } from './DocFilter.js';
 import type { PIPELINE_RESULT } from '../types/data.js';
 // Type-only, so erased from the output: no runtime cycle with client.ts, which imports this file
 import type { UploadSource } from '../client.js';
+import { checkLocalFile } from '../tmpFiles.js';
 
 /**
  * A tool the model may call (conversation in `messages` or `history`). `name` is yours and may contain
@@ -149,12 +150,15 @@ export interface MediaValue {
 	/** The bytes as base64, when sent or returned inline. */
 	data?: string;
 	/**
-	 * A local file not uploaded yet. `chat()` uploads it to the caller's `.tmp/` and replaces the
-	 * value with `{ mimeType, path }` before anything is sent. Never on the wire: `toDict()` leaves
-	 * it out, and an item read from its wire form (`parseItem`, `fromDict`, `fromEntry`) has none.
-	 * `addItem` and `setItems` keep it.
+	 * A local file not uploaded yet: a `Blob` or `File`, bytes, or a stream of bytes (in Node, a
+	 * file is `fs.createReadStream(path)`). Never a string: a string is never read as a local path,
+	 * so an item forwarded from someone else's JSON cannot name a file on this machine; `addItem`,
+	 * `setItems` and `chat()` refuse one. `chat()` uploads it to the caller's `.tmp/` and replaces
+	 * the value with `{ mimeType, path }` before anything is sent. Never on the wire: `toDict()`
+	 * leaves it out, and an item read from its wire form (`parseItem`, `fromDict`, `fromEntry`)
+	 * has none. `addItem` and `setItems` keep it.
 	 */
-	file?: UploadSource;
+	file?: Exclude<UploadSource, string>;
 }
 
 /**
@@ -340,8 +344,8 @@ function parseMedia(type: string, value: unknown, keepFile: boolean): MediaValue
 		media[key] = field;
 	}
 	if (keepFile && value.file !== undefined && value.file !== null) {
-		// Kept as the caller gave it: the upload (fsUpload) refuses a value that is no UploadSource
-		media.file = value.file as UploadSource;
+		// A string is refused here, where the item is added: it is never read as a local path
+		media.file = checkLocalFile(value.file);
 	}
 	if (media.path === undefined && media.url === undefined && media.data === undefined && media.file === undefined) {
 		throw new Error('a media item needs a path, a url, data or a file');
@@ -783,19 +787,28 @@ export class Answer {
 
 	/**
 	 * Set the answer's items, replacing any it had (used by the node that makes the answer).
-	 * `stopReason` becomes `end_turn` when it is not set yet. Throws if an item is malformed.
+	 * A turn answer's `message` is cleared: the items are its content now. `stopReason` becomes
+	 * `end_turn` when it is not set yet. Throws if an item is malformed.
 	 */
 	setItems(items: Item[]): void {
 		this.answer = items.map(callerItem);
+		this.message = undefined;
 		this.settleStopReason();
 	}
 
 	/**
-	 * Append one item (used by the node that makes the answer). `stopReason` becomes `end_turn`
-	 * when it is not set yet. Throws if the item is malformed.
+	 * Append one item (used by the node that makes the answer). A turn answer's `message` becomes
+	 * its items first, then is cleared, so the item follows the message's content. `stopReason`
+	 * becomes `end_turn` when it is not set yet. Throws if the item is malformed, leaving the
+	 * answer as it was.
 	 */
 	addItem(item: Item): void {
-		this.answer.push(callerItem(item));
+		const added = callerItem(item);
+		if (this.message !== undefined) {
+			this.answer = messageItems(this.message);
+			this.message = undefined;
+		}
+		this.answer.push(added);
 		this.settleStopReason();
 	}
 
@@ -840,7 +853,8 @@ export class Answer {
 	 * Set the AI response value (used internally by the system). The value becomes the answer's
 	 * one item, replacing any it had. With `expectJson`, an object or a list (or a string holding
 	 * one) becomes a JSON item; otherwise a string becomes a text item, and an object or a list a
-	 * text item of its JSON. `stopReason` becomes `end_turn` when it is not set yet.
+	 * text item of its JSON. A turn answer's `message` is cleared. `stopReason` becomes `end_turn`
+	 * when it is not set yet.
 	 */
 	setAnswer(value: string | object | unknown[]): void {
 		if (this.expectJson) {
@@ -865,6 +879,7 @@ export class Answer {
 				throw new Error('Answer must be text, object, or array.');
 			}
 		}
+		this.message = undefined;
 		this.settleStopReason();
 	}
 

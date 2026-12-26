@@ -36,8 +36,10 @@ The TypeScript client's ``chat-attachments.test.ts`` holds the same cases.
 
 import asyncio
 import base64
+import copy
 import io
 import json
+import os
 import re
 
 import pytest
@@ -45,6 +47,7 @@ import pytest
 from rocketride import RocketRideClient
 from rocketride.core.constants import STREAM_CHUNK
 from rocketride.core.exceptions import CommandException
+from rocketride.mixins import store as store_module
 from rocketride.schema import AudioItem, ImageItem, MediaValue, Question, QuestionHistory, TextItem, VideoItem
 
 CONTROL_ID = '=control/' + '1234abcd' * 4
@@ -151,6 +154,37 @@ def test_upload_discards_the_handle_when_a_write_fails_and_never_commits_it():
     with pytest.raises(CommandException):
         _run(client.fs_upload('.tmp/d.bin', _bytes(10)))
 
+    calls = _store_calls(client)
+    assert [call['subcommand'] for call in calls] == ['fs_open', 'fs_write', 'fs_close']
+    assert calls[2] == {'subcommand': 'fs_close', 'handle': 'h1', 'mode': 'w', 'discard': True}
+
+
+def test_upload_discards_the_handle_when_the_caller_cancels_it_during_a_write():
+    client = _client()
+    answer = client.request
+    held = {}
+
+    async def request(message, timeout=None):
+        # The write stays out until the caller's task is cancelled
+        if (message.get('arguments') or {}).get('subcommand') == 'fs_write':
+            client.sent.append(message)
+            held['write'] = asyncio.get_running_loop().create_future()
+            return await held['write']
+        return await answer(message, timeout)
+
+    client.request = request
+
+    async def main():
+        upload = asyncio.ensure_future(client.fs_upload('.tmp/c.bin', _bytes(10)))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        upload.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await upload
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    _run(main())
     calls = _store_calls(client)
     assert [call['subcommand'] for call in calls] == ['fs_open', 'fs_write', 'fs_close']
     assert calls[2] == {'subcommand': 'fs_close', 'handle': 'h1', 'mode': 'w', 'discard': True}
@@ -347,6 +381,80 @@ def test_resolve_attachments_runs_on_the_wire_form_a_caller_builds_by_hand():
     assert opened['path'].endswith('.webp')
     assert wire['items'][0]['value'] == {'mimeType': 'image/webp', 'path': opened['path']}
     assert next(call for call in calls if call['subcommand'] == 'fs_write')['data'] == _bytes(4)
+
+
+def _string_file_cases():
+    """The shared fixture's string-file cases (``answer_items.json``, ``stringFile``)."""
+    with open(os.path.join(os.path.dirname(__file__), 'fixtures', 'answer_items.json'), encoding='utf-8') as handle:
+        return json.load(handle)['stringFile']
+
+
+STRING_FILE = _string_file_cases()
+
+
+def _opened_paths(monkeypatch):
+    """Record every local path the upload's chunk reader opens; the open itself is the real one."""
+    opened = []
+
+    def recording_open(file, *args, **kwargs):
+        opened.append(os.fspath(file))
+        return open(file, *args, **kwargs)
+
+    monkeypatch.setattr(store_module, 'open', recording_open, raising=False)
+    return opened
+
+
+@pytest.mark.parametrize('where', ['items', 'history'])
+@pytest.mark.parametrize('case', STRING_FILE['cases'], ids=lambda case: case['name'])
+def test_resolve_attachments_refuses_a_string_file_in_a_wire_dict_and_reads_nothing(case, where, tmp_path, monkeypatch):
+    # Failing first: the dict's string file was opened and its bytes uploaded to .tmp
+    local = tmp_path / 'secret.txt'
+    local.write_bytes(b'not for upload')
+    item = copy.deepcopy(case['item'])
+    item['value']['file'] = str(local)
+    wire = {'items': [item], 'history': []} if where == 'items' else {'history': [{'role': 'user', 'content': [item]}]}
+    opened = _opened_paths(monkeypatch)
+    client = _client()
+
+    with pytest.raises(ValueError, match=STRING_FILE['rule']):
+        _run(client.resolve_attachments(wire))
+
+    assert opened == [] and _store_calls(client) == []
+    assert item['value']['file'] == str(local)
+
+
+def test_a_string_file_set_on_a_built_value_is_refused_when_sent(tmp_path, monkeypatch):
+    # Failing first: a model value changed after it was built reached the upload with its string path
+    local = tmp_path / 'secret.txt'
+    local.write_bytes(b'not for upload')
+    question = _plain_question()
+    question.addItem(ImageItem(value=MediaValue(mimeType='image/png', file=b'\x89PNG')))
+    question.items[0].value.file = str(local)
+    opened = _opened_paths(monkeypatch)
+    client = _client()
+
+    with pytest.raises(ValueError, match=STRING_FILE['rule']):
+        _run(client.chat(token=CONTROL_ID, question=question))
+
+    assert opened == [] and client.sent == []
+
+
+@pytest.mark.parametrize('kind', ['Path', 'bytes', 'open file'])
+def test_a_path_bytes_or_an_open_file_still_attaches_its_bytes(kind, tmp_path):
+    local = tmp_path / 'photo.png'
+    payload = _bytes(STREAM_CHUNK + 3)
+    local.write_bytes(payload)
+    client = _client()
+    with open(local, 'rb') as handle:
+        source = {'Path': local, 'bytes': payload, 'open file': handle}[kind]
+        question = _plain_question()
+        question.addItem({'type': 'image', 'value': {'mimeType': 'image/png', 'file': source}})
+
+        _run(client.chat(token=CONTROL_ID, question=question))
+
+    writes = [call['data'] for call in _store_calls(client) if call['subcommand'] == 'fs_write']
+    assert b''.join(writes) == payload
+    assert question.items[0].value.model_dump()['path'].startswith('.tmp/')
 
 
 def test_nothing_is_sent_when_an_upload_fails(tmp_path):

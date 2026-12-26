@@ -33,7 +33,7 @@ import type { ConnectionUse, UnavailableUse } from './types/index.js';
 import { TASK_STATUS, UPLOAD_RESULT, PIPELINE_RESULT, SUBMIT_RESULT, NodeConnection, AppPipeRef,PipelineConfig, PipelineTraceLevel, PipeInterfaces, DashboardResponse, ListPageRequest, ListConnectionsResponse, ListTasksResponse, ServicesResponse, ServiceDefinition, ValidationResult, CProfileStatusResponse, CProfileStopResponse, CProfileReportResponse, CProfileReportTreeResponse, CProfileThreadsResponse } from './types/index.js';
 import { CONST_DEFAULT_WEB_CLOUD, CONST_DEFAULT_WEB_PROTOCOL, CONST_DEFAULT_WEB_PORT, FEATURE_ONE_FRAME, FEATURE_STREAM, STREAM_ACKS_OUTSTANDING, STREAM_CHUNK, STREAM_EVENT, STREAM_WINDOW, SUBMIT_INLINE_MAX, WIRE_PROTOCOL } from './constants.js';
 import { Question, isMediaItem } from './schema/Question.js';
-import { ATTACHMENT_FOLDER, MEDIA_EXTENSIONS, fileExtension, tmpFileName } from './tmpFiles.js';
+import { ATTACHMENT_FOLDER, MEDIA_EXTENSIONS, checkLocalFile, fileExtension, tmpFileName } from './tmpFiles.js';
 import { AccountApi } from './account.js';
 import { BillingApi } from './billing.js';
 import { ConsentApi } from './consent.js';
@@ -217,15 +217,33 @@ function refuseBesideToken(options: Record<string, unknown>): void {
 }
 
 /**
- * The error a cancelled call fails with when the SDK itself stops it (its signal had already
- * fired): the class and code a cancel the server accepted answers with, so a caller classifies
- * every cancel alike.
+ * The error a cancelled call fails with when the SDK itself ends it (its signal fired, its cancel
+ * answered or not): the class and code a cancel the server accepted answers with, so a caller
+ * classifies every cancel alike.
  *
+ * @param unconfirmed - The server did not answer the cancel in time (`CANCEL_ANSWER_MS`, or the client's `requestTimeout`): the message says so
  * @returns A PipeException whose `code` is `TASK_CANCELLED`
  */
-function cancelledException(): PipeException {
-	return new PipeException({ success: false, code: 'TASK_CANCELLED', message: 'The request was cancelled' });
+function cancelledException(unconfirmed = false): PipeException {
+	const message = unconfirmed ? 'The request was cancelled; the server did not confirm the cancel' : 'The request was cancelled';
+	return new PipeException({ success: false, code: 'TASK_CANCELLED', message });
 }
+
+/**
+ * How long, in ms, a cancelled call waits for the server's answer to its cancel when the client has no
+ * `requestTimeout` (one set bounds it instead); after it the call ends `TASK_CANCELLED`, saying the
+ * server did not confirm the cancel. The Python SDK's has the same name and value.
+ */
+const CANCEL_ANSWER_MS = 30_000;
+
+/** How the server answered a cancel: it landed, it was refused (too late), or no answer came in time. */
+type CancelOutcome = 'landed' | 'refused' | 'unanswered';
+
+/**
+ * Per client, the timeout its cancels are sent with: read by DataPipe, inside this module only, so the
+ * bound adds nothing to the SDK's public surface.
+ */
+const CANCEL_TIMEOUTS = new WeakMap<RocketRideClient, () => number>();
 
 /** The MIME type a serialised Question travels as: it routes the data down the `questions` lane. */
 const QUESTION_MIMETYPE = 'application/rocketride-question';
@@ -266,7 +284,7 @@ export interface SubmitOptions {
 	app?: AppPipeRef;
 	/** The app whose code sent this run (`developerId.slug`; spec and `app` calls only): set by the shell for an app's client; leave it unset outside the shell. */
 	sentFrom?: string;
-	/** Cancels the request when it aborts, on every form: the call then rejects with PipeException code `TASK_CANCELLED`, unless the request had already gone too far to stop and answers with its result. */
+	/** Cancels the request when it aborts, on every form: one cancel goes and its answer is awaited, not the request's; the call then rejects with PipeException code `TASK_CANCELLED` (also when the cancel is not answered within the client's `requestTimeout`, or 30 s without one: the error then says the server did not confirm the cancel), unless the cancel is refused because the request had already gone too far to stop, and the request answers with its result. */
 	signal?: AbortSignal;
 }
 
@@ -446,6 +464,10 @@ export class DataPipe {
 	private _streamSeq = 0;
 	/** The pipe's last write, settled or not: the next one starts after it (_oneWrite). */
 	private _writes: Promise<void> = Promise.resolve();
+	/** A cancel of the pipe's request has gone: a streamed write that fails after it sends no second one. */
+	private _cancelSent = false;
+	/** The cancel request still out: a cancel() called meanwhile waits for its answer, and sends no second frame. */
+	private _cancelOut?: Promise<void>;
 	private _onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
 	private _params?: Record<string, unknown>;
 	private _pipelineTraceLevel?: PipelineTraceLevel;
@@ -673,7 +695,9 @@ export class DataPipe {
 	 * that are part of an object, not the object. The server finishes no such
 	 * object: a `close()` on a streamed write it did not take whole fails. The
 	 * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
-	 * of the cancel is ignored.
+	 * of the cancel is ignored, and no cancel goes when one of the pipe has
+	 * already gone (a `cancel()`, or the call's signal). The write rejects once
+	 * the cancel has answered (within the client's `requestTimeout`).
 	 *
 	 * @param buffer - Data to send, must be a Uint8Array
 	 * @throws Error if the pipe is not opened or buffer is invalid
@@ -786,12 +810,16 @@ export class DataPipe {
 			}
 		} catch (error) {
 			// What arrived is part of the object, not the object: the request is cancelled, so
-			// the close that releases the pipe commits nothing. The stream's own error is the
-			// one thrown, whatever the cancel answers
-			try {
-				await this.cancel();
-			} catch {
-				// The pipe may already have ended; the stream's own error is what the caller gets
+			// the close that releases the pipe commits nothing. Once only: a cancel of the pipe
+			// that has already gone (the caller's signal) is the one. Its answer is awaited
+			// (within the client's requestTimeout); the stream's own error is the one thrown,
+			// whatever the cancel answers
+			if (!this._cancelSent) {
+				try {
+					await this.cancel();
+				} catch {
+					// The pipe may already have ended; the stream's own error is what the caller gets
+				}
 			}
 			throw error;
 		}
@@ -819,7 +847,10 @@ export class DataPipe {
 	 * configured on the client still applies, as the caller's own bound).
 	 * Cancellation is cooperative: a node in the middle of its step finishes it
 	 * first, and a cancel that arrives while the LAST node runs lets that write
-	 * complete.
+	 * complete. A cancel() called while another cancel of the pipe is still out
+	 * sends no second frame: it waits for that cancel's answer and ends as it does.
+	 * The answer is waited for within the client's `requestTimeout`, or 30 s
+	 * (`CANCEL_ANSWER_MS`) when it has none; past it the cancel rejects with a timeout.
 	 *
 	 * @throws Error if the pipe is not open
 	 * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
@@ -842,22 +873,34 @@ export class DataPipe {
 			throw new Error('Pipe is not open');
 		}
 
-		const request = this._client.buildRequest('rrext_process', {
-			arguments: {
-				subcommand: 'cancel',
-				pipeId: this._pipeId,
-				// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
-				...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
-			},
-			token: this._token,
-		});
-
-		const response = await this._client.request(request);
-
-		if (this._client.didFail(response)) {
-			const msg = response.message || 'Failed to cancel a data pipe.';
-			throw new PipeException({ ...response, message: msg });
+		// A cancel of this pipe still out is the one: this call waits for its answer, and no second frame goes
+		if (this._cancelOut === undefined) {
+			// From here the cancel goes: a streamed write of this pipe that fails sends no second one
+			this._cancelSent = true;
+			const request = this._client.buildRequest('rrext_process', {
+				arguments: {
+					subcommand: 'cancel',
+					pipeId: this._pipeId,
+					// The request tree the open answered with: a slot is handed out again once its pipe ends, a tree never is
+					...(this._traceId !== undefined ? { traceId: this._traceId } : {}),
+				},
+				token: this._token,
+			});
+			// Its answer is waited for within the client's requestTimeout, or CANCEL_ANSWER_MS without one
+			this._cancelOut = this._client
+				.request(request, CANCEL_TIMEOUTS.get(this._client)?.())
+				.then((response) => {
+					if (this._client.didFail(response)) {
+						const msg = response.message || 'Failed to cancel a data pipe.';
+						throw new PipeException({ ...response, message: msg });
+					}
+				})
+				.finally(() => {
+					// Answered: a later cancel() sends a frame of its own
+					this._cancelOut = undefined;
+				});
 		}
+		return this._cancelOut;
 	}
 
 	/**
@@ -1115,6 +1158,18 @@ export class RocketRideClient extends DAPClient {
 		return (this._connectResult?.serverFeatures ?? []).includes(FEATURE_STREAM);
 	}
 
+	/** The bound on the wait for a cancel's answer without a `requestTimeout`: `CANCEL_ANSWER_MS`, read at each cancel. */
+	private _cancelAnswerMs = CANCEL_ANSWER_MS;
+
+	/**
+	 * How long, in ms, the SDK waits for the server's answer to a cancel.
+	 *
+	 * @returns The client's `requestTimeout`, or `CANCEL_ANSWER_MS` when it has none
+	 */
+	private _cancelTimeout(): number {
+		return this._requestTimeout ?? this._cancelAnswerMs;
+	}
+
 	/**
 	 * Send a message that has no response (the event of a stream frame) as it is.
 	 *
@@ -1315,6 +1370,9 @@ export class RocketRideClient extends DAPClient {
 
 		// Initialize the DAPClient without a transport; transport is created in _internalAttach
 		super(clientName, undefined, config);
+
+		// The timeout this client's cancels go with, for its pipes to read (CANCEL_TIMEOUTS)
+		CANCEL_TIMEOUTS.set(this, () => this._cancelTimeout());
 
 		// Store connection details and environment
 		this._wsPath = config.wsPath;
@@ -2705,9 +2763,12 @@ export class RocketRideClient extends DAPClient {
 	 * filepath, app) and whichever way the data went: the one request (`rrext_submit`, or a
 	 * token's `process`) is cancelled by its number (one cancel frame, never resent), whether the
 	 * server is still resolving or starting the pipeline or already running it; a pipe by its own
-	 * `cancel()`. The call keeps waiting for the request's answer, which decides what it returns:
-	 * PipeException code `TASK_CANCELLED` when the cancel landed, the result when the request had
-	 * gone too far to stop. A pipeline the call started stays, as it does when a call fails: it
+	 * `cancel()`. The call then waits for that cancel's answer, not the request's: landed, or not
+	 * answered within the client's `requestTimeout` (30 s without one; the error then says the
+	 * server did not confirm the cancel), it rejects with PipeException code
+	 * `TASK_CANCELLED` at once and the request's own answer is dropped; refused, because the
+	 * request had gone too far to stop, the request's answer is what it returns. A pipeline the
+	 * call started stays, as it does when a call fails: it
 	 * expires on its own idle ttl. A signal that has already aborted sends nothing and the call
 	 * rejects with the same PipeException.
 	 *
@@ -2745,6 +2806,8 @@ export class RocketRideClient extends DAPClient {
 	 */
 	submit(options: SubmitOptions & { token: string }): Promise<PIPELINE_RESULT | undefined>;
 	submit(options?: SubmitOptions & { token?: undefined }): Promise<SUBMIT_RESULT>;
+	// A value typed as SubmitOptions, whose token may or may not be set: either result
+	submit(options?: SubmitOptions): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined>;
 	async submit(options: SubmitOptions = {}): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined> {
 		// Step 0: the retired team option, from an untyped caller, is refused before any request
 		refuseTeamOption((options as Record<string, unknown>).team);
@@ -2837,7 +2900,7 @@ export class RocketRideClient extends DAPClient {
 		// requestTimeout still applies, as the caller's own bound). A `signal`
 		// is how a caller stops it: one cancel frame naming this request's
 		// number, whatever the server is doing with it (resolving, starting the
-		// pipeline, running it); the request's own answer decides the result.
+		// pipeline, running it); that cancel's answer decides the result.
 		// A refusal keeps the server's code (SUBSCRIPTION_REQUIRED,
 		// OUT_OF_CREDITS, TASK_*) on a PipeException
 		// Aborted while a filepath was read: nothing is sent
@@ -3120,9 +3183,10 @@ export class RocketRideClient extends DAPClient {
 	 * `token` is the control id, or an address (bare or rooted) resolved by the open.
 	 * `team` is retired: pass `undefined` (any value throws); a rooted address names the rung.
 	 * `signal` cancels the request when it aborts, as on `submit()` by token: one cancel frame for
-	 * the one request, `cancel()` for a pipe; the request's own answer decides the result
-	 * (PipeException code `TASK_CANCELLED` when the cancel landed). A signal that has already
-	 * aborted sends nothing and rejects with that PipeException.
+	 * the one request, `cancel()` for a pipe, and the call waits for that cancel's answer, not the
+	 * request's (PipeException code `TASK_CANCELLED` when it landed or went unanswered; the
+	 * request's own answer when it was refused as too late). A signal that has already aborted
+	 * sends nothing and rejects with that PipeException.
 	 */
 	async send(token: string, data: string | Uint8Array, objinfo: Record<string, unknown> = {}, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<PIPELINE_RESULT | undefined> {
 		refuseTeamOption(team);
@@ -3168,9 +3232,9 @@ export class RocketRideClient extends DAPClient {
 	 * @param team - The retired option (any value throws)
 	 * @param params - Per-call parameter values by public name
 	 * @param pipelineTraceLevel - The trace level the open binds the pipe at; undefined is the control's own
-	 * @param signal - Cancels the pipe's request when it aborts: `cancel()` once, while the pipe is open (a signal that aborts during the open cancels as soon as it has answered); a refused cancel is logged and the pipe's own answers stand
+	 * @param signal - Cancels the pipe's request when it aborts: `cancel()` once, while the pipe is open, and that cancel's answer decides. Landed, or not answered within the client's `requestTimeout`, the call rejects at once: the write's or the close's own answer is dropped, and the close that releases the pipe goes on its own. Refused (too late: the close pass has begun), it is logged and the pipe's own answers decide. A signal that aborts during the open (no pipe to name before it answers) writes no data: the cancel goes once the open has answered, and the call rejects once the cancel has answered
 	 * @returns The close body
-	 * @throws PipeException when the server refuses the open, a write or the close; code `TASK_CANCELLED` when `signal` had already aborted (nothing is sent) or its cancel landed
+	 * @throws PipeException when the server refuses the open, a write or the close; code `TASK_CANCELLED` when `signal` had already aborted (nothing is sent), aborted during the open (nothing is written) or its cancel landed or went unanswered
 	 */
 	private async _sendThroughPipe(token: string, buffer: Uint8Array, objinfo: Record<string, unknown>, mimetype: string | undefined, onSSE: ((type: string, data: Record<string, unknown>) => Promise<void>) | undefined, team: string | undefined, params: Record<string, unknown> | undefined, pipelineTraceLevel?: PipelineTraceLevel, signal?: AbortSignal): Promise<PIPELINE_RESULT | undefined> {
 		// A signal that has already aborted: nothing is sent
@@ -3181,26 +3245,39 @@ export class RocketRideClient extends DAPClient {
 		// Create and use a temporary pipe for the data, bound at the caller's trace level
 		const pipe = await this.pipe(token, this._objinfoWithSize(objinfo, buffer.length), mimetype, undefined, onSSE, team, params, pipelineTraceLevel);
 
-		// The signal cancels the pipe's request once, and only while the pipe is open: before the
-		// open has answered there is no pipe to name, so the check after the open sends it then.
-		// The cancel's own answer never reaches the caller: the write or the close says how it ended
-		let cancelling: Promise<void> | undefined;
-		const cancelPipe = (): Promise<void> | undefined => {
-			if (cancelling === undefined && pipe.isOpened) {
-				cancelling = pipe.cancel().catch((error: unknown) => {
-					console.log(`Cancel of a data pipe refused: ${error instanceof Error ? error.message : String(error)}`);
-				});
+		// The signal cancels the pipe's request once, and only while the pipe is open: before the open
+		// has answered there is no pipe to name, so an abort during the open is acted on once it has.
+		// The cancel resolves to how the server answered it
+		let cancelling: Promise<CancelOutcome> | undefined;
+		const cancelPipe = (): Promise<CancelOutcome> => {
+			if (cancelling === undefined) {
+				cancelling = pipe.cancel().then(
+					(): CancelOutcome => 'landed',
+					(error: unknown): CancelOutcome => {
+						const message = error instanceof Error ? error.message : String(error);
+						if (error instanceof PipeException || !pipe.isOpened) {
+							// Refused (too late: the close pass has begun), or the pipe has ended: its own answers decide
+							console.log(`Cancel of a data pipe refused: ${message}`);
+							return 'refused';
+						}
+						// No answer (its time ran out, the connection went): the call ends cancelled, unconfirmed
+						console.log(`Cancel of a data pipe not answered: ${message}`);
+						return 'unanswered';
+					}
+				);
 			}
 			return cancelling;
 		};
-		signal?.addEventListener('abort', cancelPipe);
 
-		try {
-			await pipe.open();
-			// Aborted while the open was out: cancelled before any data goes, so the write fails at once
-			if (signal?.aborted) {
-				await cancelPipe();
-			}
+		// The abort, as a promise the write is raced against; the listener ends with the call
+		let onAbort = (): void => undefined;
+		const aborted = new Promise<'aborted'>((resolve) => {
+			onAbort = () => resolve('aborted');
+		});
+		signal?.addEventListener('abort', onAbort);
+
+		// The payload, then the close that answers for it
+		const writeAndClose = async (): Promise<PIPELINE_RESULT | undefined> => {
 			// A server that says it takes streamed writes (FEATURE_STREAM in its login answer)
 			// gets the payload as a stream of frames; any other, one write of the whole payload
 			if (this._streams && buffer.length > STREAM_CHUNK) {
@@ -3208,9 +3285,35 @@ export class RocketRideClient extends DAPClient {
 			} else {
 				await pipe.write(buffer);
 			}
-			return await pipe.close();
+			return pipe.close();
+		};
+
+		let work: Promise<PIPELINE_RESULT | undefined> | undefined;
+		// How the cancel was answered, once one has gone
+		let outcome: CancelOutcome | undefined;
+		try {
+			await pipe.open();
+			if (signal?.aborted) {
+				// Aborted while the open was out: no data goes, and the call ends once the cancel has answered
+				outcome = await cancelPipe();
+			} else {
+				work = writeAndClose();
+				// Dropped when the call ends cancelled: its rejection then is not an unhandled one
+				work.catch(() => undefined);
+				const first = signal === undefined ? 'answered' : await Promise.race([work.then(() => 'answered' as const, () => 'answered' as const), aborted]);
+				// Aborted while the write or the close is out: one cancel, and its answer decides. Landed (or
+				// not answered), the call ends cancelled; refused, the pipe's own answers do
+				if (first === 'aborted') {
+					outcome = await cancelPipe();
+				}
+				if (outcome === undefined || outcome === 'refused') {
+					return await work;
+				}
+			}
 		} catch (error) {
-			// Clean up pipe on any error
+			// The open, the write or the close failed. The listener ends first, so nothing cancels the pipe
+			// while the close that releases it is out
+			signal?.removeEventListener('abort', onAbort);
 			if (pipe.isOpened) {
 				try {
 					await pipe.close();
@@ -3221,8 +3324,19 @@ export class RocketRideClient extends DAPClient {
 			throw error;
 		} finally {
 			// On every path: a signal reused by the caller's next call holds nothing of this one
-			signal?.removeEventListener('abort', cancelPipe);
+			signal?.removeEventListener('abort', onAbort);
 		}
+
+		// Cancelled: the call ends now, and the close that releases the pipe goes on its own once the
+		// dropped work has settled (a landed cancel ends its write; a close it had sent already released
+		// the pipe, and then this one sends nothing). A cancelled pipe's close finishes nothing
+		void (work ?? Promise.resolve(undefined))
+			.catch(() => undefined)
+			.then(() => pipe.close())
+			.catch(() => {
+				// Ignore cleanup errors: the call has already ended TASK_CANCELLED
+			});
+		throw cancelledException(outcome === 'unanswered');
 	}
 
 	/**
@@ -3241,9 +3355,9 @@ export class RocketRideClient extends DAPClient {
 	 * @param params - Per-call parameter values by public name
 	 * @param onSSE - Callback for the request's SSE events
 	 * @param pipelineTraceLevel - The trace level the request's pipe is bound at, as a pipe's open carries it; undefined is the control's own
-	 * @param signal - Cancels the request when it aborts while the request is out: one cancel frame naming the request's number ({@link _cancelProcess}), never resent; the request's own answer still decides the result
+	 * @param signal - Cancels the request when it aborts while the request is out: one cancel frame naming the request's number ({@link _cancelProcess}), never resent, whose answer decides ({@link _requestCancellable})
 	 * @returns The close body
-	 * @throws PipeException when the server refused the request or the pipeline failed it; code `TASK_CANCELLED` when `signal` had already aborted (nothing is sent) or its cancel landed
+	 * @throws PipeException when the server refused the request or the pipeline failed it; code `TASK_CANCELLED` when `signal` had already aborted (nothing is sent) or its cancel landed or went unanswered
 	 */
 	private async _process(token: string, objinfo: Record<string, unknown>, mimetype: string | undefined, buffer: Uint8Array, params?: Record<string, unknown>, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, pipelineTraceLevel?: PipelineTraceLevel, signal?: AbortSignal): Promise<PIPELINE_RESULT> {
 		// A signal that has already aborted: nothing is sent
@@ -3274,62 +3388,90 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * The request's number is the one `buildRequest()` gave it, the number the server holds it
 	 * under, so the cancel names it. When the signal aborts while the request is out, ONE cancel
-	 * frame goes ({@link _cancelProcess}), never resent; the cancel's own answer never reaches the
-	 * caller, the request's answer does. The listener is removed when the request ends, on every
-	 * path, so a signal reused by the caller's next call holds nothing of this one.
+	 * frame goes ({@link _cancelProcess}), never resent, and its answer is awaited, not the
+	 * request's: landed, or not answered within the client's `requestTimeout`, the call rejects
+	 * with `TASK_CANCELLED` and the request's own answer, whenever it comes, is dropped; refused
+	 * (the request had ended or its close pass had begun), the request's answer is awaited and
+	 * returned. The listener is removed when the call ends, on every path, so a signal reused by
+	 * the caller's next call holds nothing of this one.
 	 *
 	 * @param request - The request, built and not yet sent
 	 * @param token - The token the request carries, if any (the cancel repeats it; the server finds the request by its number)
 	 * @param onSSE - Callback for the request's SSE events, by the request's number
 	 * @param signal - Cancels the request when it aborts while the request is out
 	 * @returns The server's response to the request
+	 * @throws PipeException code `TASK_CANCELLED` when `signal` has already aborted (nothing is sent), or its cancel landed or went unanswered
 	 */
 	private async _requestCancellable(request: DAPMessage, token: string | undefined, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, signal?: AbortSignal): Promise<DAPMessage> {
+		// Aborted since the caller's own check (an onTrace callback can abort it): nothing is sent,
+		// since a listener added now would never hear an abort that has already happened
+		if (signal?.aborted) {
+			throw cancelledException();
+		}
 		const pending = this._requestListening(request, onSSE);
+		if (signal === undefined) {
+			return pending;
+		}
+		// Dropped when the call ends cancelled: its rejection then is not an unhandled one
+		pending.catch(() => undefined);
 
-		// Sent once; the cancel's own answer never reaches the caller, the request's answer does
+		// The abort, as a promise the request is raced against
 		const seq = request.seq;
-		let cancelSent = false;
-		const onAbort = (): void => {
-			if (cancelSent || typeof seq !== 'number') return;
-			cancelSent = true;
-			void this._cancelProcess(token, seq);
-		};
-		signal?.addEventListener('abort', onAbort);
+		let onAbort = (): void => undefined;
+		const aborted = new Promise<'aborted'>((resolve) => {
+			onAbort = () => resolve('aborted');
+		});
+		signal.addEventListener('abort', onAbort);
+		// Aborted while the request was being sent (an onProtocolMessage callback runs before the
+		// socket send, and the listener was not in place yet): the cancel goes now, after the request
+		if (signal.aborted) onAbort();
 		try {
+			const first = await Promise.race([pending.then(() => 'answered' as const, () => 'answered' as const), aborted]);
+			// Aborted while the request is out: one cancel, naming the request's number, and its answer decides
+			if (first === 'aborted' && typeof seq === 'number') {
+				const outcome = await this._cancelProcess(token, seq);
+				if (outcome !== 'refused') {
+					throw cancelledException(outcome === 'unanswered');
+				}
+			}
 			return await pending;
 		} finally {
 			// On every path: a signal reused by the caller's next call holds nothing of this one
-			signal?.removeEventListener('abort', onAbort);
+			signal.removeEventListener('abort', onAbort);
 		}
 	}
 
 	/**
-	 * Ask the server to cancel a one-frame request that is still out, by its number.
+	 * Ask the server to cancel a one-frame request that is still out, by its number, and say how it answered.
 	 *
 	 * A `process` request or a `submit` with inline data: the cancel names no pipe, and the
 	 * server finds the request by `requestSeq` among this connection's pending requests of this
-	 * caller, whichever command it came as. It is sent once and never resent; whatever it answers
-	 * is only logged, because the request's own answer decides what its caller gets
-	 * (`TASK_CANCELLED` when the cancel landed, the result when it came too late). A refusal
-	 * means the request had already ended or its close pass had begun.
+	 * caller, whichever command it came as. It is sent once and never resent, and its answer
+	 * waited for within the client's `requestTimeout`, or `CANCEL_ANSWER_MS` without one. A refusal
+	 * means the request had already ended or its close pass had begun, so the request answers with
+	 * its result; it is logged.
 	 *
 	 * @param token - The token the request was sent with, if any (the server does not use it for this cancel)
 	 * @param seq - The `seq` the request was sent under
+	 * @returns `landed`; `refused`; or `unanswered` (its time ran out, the connection went)
 	 */
-	private async _cancelProcess(token: string | undefined, seq: number): Promise<void> {
+	private async _cancelProcess(token: string | undefined, seq: number): Promise<CancelOutcome> {
+		let response: DAPMessage;
 		try {
 			const request = this.buildRequest('rrext_process', {
 				arguments: { subcommand: 'cancel', requestSeq: seq },
 				token,
 			});
-			const response = await this.request(request);
-			if (this.didFail(response)) {
-				console.log(`Cancel of request ${seq} refused: ${String(response.message ?? '')}`);
-			}
+			response = await this.request(request, this._cancelTimeout());
 		} catch (error) {
-			console.log(`Cancel of request ${seq} not sent: ${error instanceof Error ? error.message : String(error)}`);
+			console.log(`Cancel of request ${seq} not answered: ${error instanceof Error ? error.message : String(error)}`);
+			return 'unanswered';
 		}
+		if (this.didFail(response)) {
+			console.log(`Cancel of request ${seq} refused: ${String(response.message ?? '')}`);
+			return 'refused';
+		}
+		return 'landed';
 	}
 
 	/**
@@ -3656,6 +3798,8 @@ export class RocketRideClient extends DAPClient {
 	 */
 	chat(options: ChatOptions & { token: string; name?: undefined }): Promise<PIPELINE_RESULT>;
 	chat(options: ChatOptions & { name: string; token?: undefined }): Promise<PIPELINE_RESULT & SUBMIT_RESULT>;
+	// A value typed as ChatOptions, whose token or name is not narrowed: either result
+	chat(options: ChatOptions): Promise<PIPELINE_RESULT | (PIPELINE_RESULT & SUBMIT_RESULT)>;
 	async chat(options: ChatOptions): Promise<PIPELINE_RESULT | SUBMIT_RESULT> {
 		const { token, name, question, onSSE, source, params, pipelineTraceLevel, threads, args, signal } = options;
 
@@ -3711,14 +3855,15 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * Every media item (`image`, `audio`, `video`) of the question's `items`,
 	 * and of each `history` entry whose `content` is a list of items, that
-	 * holds a local file (`value.file`, any {@link UploadSource}) or inline
+	 * holds a local file (`value.file`: a `Blob` or `File`, bytes or a stream
+	 * of bytes; a string is refused, never read as a local path) or inline
 	 * bytes (`value.data`, base64 text or a `data:` URL, or a `Uint8Array`) is
 	 * uploaded with {@link fsUpload} to `.tmp/<unique id><extension>` (`tmpFileName`) in the
 	 * caller's file space, and its value replaced with `{ mimeType, path }`.
 	 * An item that already holds a `path`, or only a `url`, is left as it is.
 	 * The extension follows the MIME type, else the file's own name, else
 	 * `.bin`; an item with no `mimeType` takes a `Blob`'s type, a `data:` URL's
-	 * type, or the one its path's extension names.
+	 * type, or the one a `File`'s name's extension names.
 	 *
 	 * `chat()` runs this itself; call it to build the wire data by hand (and
 	 * send it with `submit()`). The question is changed in place, so running it
@@ -3728,7 +3873,7 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @param question - A Question, or the wire form of one (an object with `items` and `history`)
 	 * @returns The same question, its attachments replaced
-	 * @throws Error when an attachment has no MIME type to be found, its inline data is not base64, or its upload fails
+	 * @throws Error when an attachment's `file` is a string, it has no MIME type to be found, its inline data is not base64, or its upload fails
 	 *
 	 * @example
 	 * ```typescript
@@ -3781,7 +3926,7 @@ export class RocketRideClient extends DAPClient {
 	 * Upload one item's local file or inline bytes and replace its value with `{ mimeType, path }`.
 	 *
 	 * @param item - One item of a question or of a history entry; anything but a media item is left alone
-	 * @throws Error when the attachment has no MIME type to be found, its data is not base64, or the upload fails
+	 * @throws Error when the attachment's `file` is a string, it has no MIME type to be found, its data is not base64, or the upload fails
 	 */
 	private async _resolveAttachment(item: unknown): Promise<void> {
 		// Step 1: a media item, holding something to upload
@@ -3791,11 +3936,11 @@ export class RocketRideClient extends DAPClient {
 		if (typeof media.type !== 'string' || !isMediaItem({ type: media.type, value: media.value })) return;
 		if (media.value === null || typeof media.value !== 'object') return;
 		const value = media.value as { mimeType?: unknown; file?: unknown; data?: unknown };
-		let source: UploadSource | undefined;
+		let source: Exclude<UploadSource, string> | undefined;
 		let dataType: string | undefined;
 		if (value.file !== undefined && value.file !== null) {
-			// Taken as the caller put it: fsUpload refuses a value that is none of the UploadSource kinds
-			source = value.file as UploadSource;
+			// A string is refused before anything is read: it may name a file of this machine in someone else's object
+			source = checkLocalFile(value.file);
 		} else if (typeof value.data === 'string') {
 			// A data: URL names its own type: data:image/png;base64,...
 			dataType = /^data:([^;,]+)/.exec(value.data)?.[1];
@@ -3806,8 +3951,8 @@ export class RocketRideClient extends DAPClient {
 		if (source === undefined) return;
 
 		// Step 2: its type, and the name it is stored under
-		// The file's own name: a path, or a File's name
-		const fileName = typeof source === 'string' ? source : typeof File !== 'undefined' && source instanceof File ? source.name : '';
+		// The file's own name: a File's name
+		const fileName = typeof File !== 'undefined' && source instanceof File ? source.name : '';
 		let mimeType = typeof value.mimeType === 'string' && value.mimeType !== '' ? value.mimeType : undefined;
 		if (mimeType === undefined && typeof Blob !== 'undefined' && source instanceof Blob && source.type !== '') mimeType = source.type;
 		if (mimeType === undefined) mimeType = dataType;

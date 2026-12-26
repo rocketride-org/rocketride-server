@@ -71,7 +71,7 @@ from .parts import (
     MediaPart,
     MediaRefused,
 )
-from .router import route
+from .router import forget_copies, route
 from .tool import MEDIA_TOOL_OUTPUT_SCHEMA, tool_arguments, tool_description, tool_input_schema, tool_params
 
 #: The item model of each media kind.
@@ -173,6 +173,16 @@ class MediaBase(IInstanceBase):
             A new :class:`MediaJob` for this node.
         """
         return MediaJob(self, self._kind(), interval=self.MEDIA_STATUS_INTERVAL)
+
+    def endInstance(self) -> None:
+        """
+        End the binding: the copies this run's media base recorded for a Return node (``router.storing``) are
+        forgotten, then the instance's doors close as every node's do.
+
+        A node that overrides it calls ``super().endInstance()``.
+        """
+        forget_copies(self.caller.correlationId)
+        super().endInstance()
 
     # ------------------------------------------------------------------
     # The lane

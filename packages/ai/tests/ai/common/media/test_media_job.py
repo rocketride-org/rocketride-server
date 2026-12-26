@@ -18,6 +18,8 @@ Run with::
 
 from __future__ import annotations
 
+import threading
+
 import httpx
 import pytest
 
@@ -214,6 +216,28 @@ def test_a_provider_job_submitted_while_a_cancel_landed_is_still_cancelled_at_th
         job.run_job(start, lambda handle: 'working', lambda h: None, cancel=cancelled_jobs.append)
 
     assert cancelled_jobs == ['job-8']
+    assert len(node.cancel_calls) == 1
+
+
+def test_a_cancel_while_the_submission_blocks_reaches_the_hook_and_cancels_the_returned_job():
+    """No outer block: run_job's own status worker sees the cancel while start() blocks and calls the hook."""
+    flag = {'cancelled': False}
+    stopped = threading.Event()
+    node = make_node(lambda q, job: iter([]), cancelled=lambda: flag['cancelled'], on_cancel=stopped.set)
+    clock = FakeClock()
+    job = MediaJob(node, 'video', interval=5.0, clock=clock, sleep=clock.sleep)
+    cancelled_jobs = []
+
+    def start():
+        """The submission: the caller cancels while it is out, and only the node's hook unblocks it."""
+        flag['cancelled'] = True
+        assert stopped.wait(5.0), 'the cancel hook should have stopped the submission'
+        return 'job-9'
+
+    with pytest.raises(MediaCancelled):
+        job.run_job(start, lambda handle: 'working', lambda h: None, cancel=cancelled_jobs.append)
+
+    assert cancelled_jobs == ['job-9']
     assert len(node.cancel_calls) == 1
 
 

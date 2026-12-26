@@ -61,22 +61,27 @@ PNG_B64 = base64.b64encode(PNG).decode('ascii')
 class _Door:
     """The caller's ``.tmp`` door: records each file written and deleted; may refuse the n-th write."""
 
-    def __init__(self, fail_on: int = 0):
+    def __init__(self, fail_on: int = 0, stored_first: bool = False):
         """
         Start with nothing stored.
 
         Args:
             fail_on: The 1-based write that the server refuses; 0 for none.
+            stored_first: The refused write's commit stored the file before it failed, as the
+                storage contract allows (``close_write`` raising after the content landed).
         """
         self.files = {}
         self.deleted = []
         self._writes = 0
         self._fail_on = fail_on
+        self._stored_first = stored_first
 
     def write(self, path, data):
         """Store a file whole, or refuse it as the server would."""
         self._writes += 1
         if self._writes == self._fail_on:
+            if self._stored_first:
+                self.files[path] = bytes(data)
             raise DoorError('fs_open: the store is full')
         self.files[path] = bytes(data)
 
@@ -216,6 +221,32 @@ def test_the_16_mib_limit_is_the_default():
     assert question_media.INLINE_MAX_BYTES == 16 * 1024 * 1024
 
 
+def test_more_inline_items_than_the_limit_are_refused_before_any_is_decoded_or_stored():
+    """Each inline item becomes a file of its own, so one question carries at most 32; a history entry's count too."""
+    door = _Door()
+    tiny = _image('AA==')
+    history = [{'role': 'user', 'content': [tiny] * 3}]
+
+    with pytest.raises(QuestionRefused) as raised:
+        question_of(_question(items=[tiny] * 30, history=history), CALLER, door)
+
+    assert str(raised.value) == (
+        'a question may carry at most 32 inline media items, and this one carries 33: '
+        'store the files and send their paths'
+    )
+    assert raised.value.code == 'TASK_INVALID_ARGUMENT'
+    assert door.files == {} and door.deleted == []
+
+
+def test_as_many_inline_items_as_the_limit_are_stored():
+    """32 inline items, each its own file."""
+    door = _Door()
+
+    question_of(_question(items=[_image('AA==')] * 32), CALLER, door)
+
+    assert len(door.files) == 32
+
+
 def test_one_bad_item_stores_none_of_the_good_ones():
     """Every inline value is checked before anything is stored: a bad second item leaves no first file."""
     door = _Door()
@@ -233,7 +264,18 @@ def test_a_store_that_fails_partway_removes_what_it_had_stored():
     with pytest.raises(QuestionRefused, match=r"items\[1\].*could not be stored in the caller's .tmp"):
         question_of(_question(items=[_image(), _image()]), CALLER, door)
 
-    assert door.files == {} and len(door.deleted) == 1
+    # Both names are removed: the refused write's too, whose commit may have stored it
+    assert door.files == {} and len(door.deleted) == 2
+
+
+def test_a_write_whose_commit_stored_the_file_and_then_failed_leaves_nothing():
+    """The storage contract lets a failed commit keep the new content: that file is removed with the others."""
+    door = _Door(fail_on=2, stored_first=True)
+
+    with pytest.raises(QuestionRefused, match=r"items\[1\].*could not be stored in the caller's .tmp"):
+        question_of(_question(items=[_image(), _image()]), CALLER, door)
+
+    assert door.files == {}
 
 
 @pytest.mark.parametrize('caller', [None, {'correlationId': 'corr-1', 'userId': ''}, {'userId': 'user-1'}])

@@ -22,7 +22,7 @@ import math
 import re
 import tempfile
 import zlib
-from typing import Any, AsyncIterator, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, Mapping, NamedTuple, Optional, Tuple
 
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
@@ -80,6 +80,14 @@ def _too_large(limit: int) -> BodyTooLarge:
     return BodyTooLarge(
         f'A body sent without a length (in chunks or with gzip) may be at most {_amount(limit)}: '
         'send a larger one unpacked, with its Content-Length'
+    )
+
+
+def _form_too_large(limit: int) -> BodyTooLarge:
+    """The refusal of a form past ``limit`` in all, its files included, as sent or as unpacked."""
+    return BodyTooLarge(
+        f'A form may be at most {_amount(limit)} in all, its files included: send fewer or smaller files, '
+        "or send one large file alone as the request's body"
     )
 
 
@@ -313,13 +321,15 @@ def body_of(request: Request, kept: bool = False) -> AsyncIterator[bytes]:
     return _unpacked(stream) if is_gzip(request.headers) else stream
 
 
-async def _at_most(stream: AsyncIterator[bytes], limit: int) -> AsyncIterator[bytes]:
-    """``stream`` as it arrives, refused (``BodyTooLarge``) once more than ``limit`` bytes of it have; the rest is not read."""
+async def _at_most(
+    stream: AsyncIterator[bytes], limit: int, too_large: Callable[[int], BodyTooLarge] = _too_large
+) -> AsyncIterator[bytes]:
+    """``stream`` as it arrives, refused (``too_large``) once more than ``limit`` bytes of it have; the rest is not read."""
     received = 0
     async for chunk in stream:
         received += len(chunk)
         if received > limit:
-            raise _too_large(limit)
+            raise too_large(limit)
         yield chunk
 
 
@@ -485,9 +495,11 @@ async def read_form(request: Request) -> FormData:
     The request's form, its parts without a filename as ``FormField``s.
 
     The limits on parts, and the refusal of a form that breaks them or the
-    format, are Starlette's own (``Request.form``). A gzip form also holds at
-    most ``CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES`` in memory, and unpacks to at
-    most ``CONST_HTTP_KEPT_MAX_BYTES`` in all.
+    format, are Starlette's own (``Request.form``). The parser keeps a form
+    whole (its files spooled) before any part is used, so a form is a kept
+    body: at most ``CONST_HTTP_KEPT_MAX_BYTES`` in all, as sent and, with gzip,
+    as unpacked too, refused as it arrives. A gzip form also holds at most
+    ``CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES`` in memory.
 
     Args:
         request: The request, its body not read yet.
@@ -498,19 +510,20 @@ async def read_form(request: Request) -> FormData:
     Raises:
         HTTPException: The form is broken or over a limit.
         BrokenBody: The form was sent with gzip and cannot be unpacked to its end.
-        BodyTooLarge: The form was sent with gzip and unpacks to more than ``CONST_HTTP_KEPT_MAX_BYTES``.
+        BodyTooLarge: The form comes to more than ``CONST_HTTP_KEPT_MAX_BYTES``; the rest of it is not read.
     """
     try:
         # Its fields are held in memory, so a packed form may unpack past the ratio by 1 MiB only,
         # and hold so much in memory only, however little it packs
         if is_gzip(request.headers):
-            # and what it unpacks to is bounded as a kept raw body is (413), whatever the ratio lets through
-            stream = _at_most(
-                _unpacked(_to_its_end(request), CONST_HTTP_UNPACK_FORM_MAX_BYTES), CONST_HTTP_KEPT_MAX_BYTES
-            )
-            parser = _FormParser(request.headers, stream, CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES)
+            # What is received is bounded as well as what it unpacks to, which may be nothing (empty deflate blocks)
+            received = _at_most(_to_its_end(request), CONST_HTTP_KEPT_MAX_BYTES, _form_too_large)
+            stream = _unpacked(received, CONST_HTTP_UNPACK_FORM_MAX_BYTES)
+            held_max: Optional[int] = CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES
         else:
-            parser = _FormParser(request.headers, _to_its_end(request))
+            stream, held_max = _to_its_end(request), None
+        # Every form, its question form and its plain one alike, is bounded in all as a kept body is (413)
+        parser = _FormParser(request.headers, _at_most(stream, CONST_HTTP_KEPT_MAX_BYTES, _form_too_large), held_max)
         return await parser.parse()
     except MultiPartException as e:
         raise HTTPException(status_code=400, detail=e.message) from e

@@ -252,8 +252,9 @@ def has_media_tools(tools: Any) -> bool:
 # Reading the final reply
 # ---------------------------------------------------------------------------
 
-#: A reasoning block some models write before the reply.
-_THINK = re.compile(r'<think>.*?</think>', re.S)
+#: The reasoning blocks some models write before the reply. Only leading ones: the same tags later on are the
+#: reply's own text (a JSON string, a text item).
+_THINK = re.compile(r'\A\s*(?:<think>.*?</think>\s*)+', re.S)
 
 #: A markdown fence that encloses all of a text. Group 1 is what is inside it.
 _ENCLOSING_FENCE = re.compile(r'\A```[A-Za-z]*[ \t]*\r?\n?(.*?)\r?\n?```\Z', re.S)

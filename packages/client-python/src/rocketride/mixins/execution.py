@@ -288,11 +288,16 @@ class ExecutionMixin(DAPClient):
         filepath, app) and whichever way the data went: the one request (``rrext_submit``, or a
         token's ``process``) is cancelled by its number (one cancel frame, never resent), whether
         the server is still resolving or starting the pipeline or already running it; a pipe by
-        its own ``cancel()``. The call keeps waiting for the request's answer, which decides what
-        it returns: ``PipeException`` code ``TASK_CANCELLED`` when the cancel landed, the result
-        when the request had gone too far to stop. A pipeline the call started stays, as it does
-        when a call fails: it expires on its own idle ttl. A signal already set sends nothing and
-        raises the same ``PipeException``.
+        its own ``cancel()``. The call then waits for that cancel's answer, not the request's:
+        landed, or not answered within the client's ``request_timeout`` (30 s,
+        ``CANCEL_ANSWER_MS``, without one; the error then says the server did not confirm
+        the cancel), it raises
+        ``PipeException`` code ``TASK_CANCELLED`` at once, and the request's own answer is
+        dropped; refused, because the request had gone too far to stop, the request's answer is
+        what it returns. The caller's task cancelled (an ``asyncio.wait_for`` running out) is a
+        cancel too: its cancellation is raised at once, and the same one cancel goes on its own.
+        A pipeline the call started stays, as it does when a call fails: it expires on its own
+        idle ttl. A signal already set sends nothing and raises the same ``PipeException``.
 
         Args:
             token: The control id of a running pipeline, or its address (XOR
@@ -342,7 +347,7 @@ class ExecutionMixin(DAPClient):
                 apply to it, data that is neither str nor bytes, or a pipeline holding NaN,
                 inf or -inf (named by its path, before anything is sent).
             PipeException: Code ``TASK_CANCELLED`` when ``signal`` was already
-                set or cancelled the request.
+                set or cancelled the request (its cancel landed or went unanswered).
             RuntimeError: The server refused (not found, missing
                 ``project_id``, permission ...), or does not support
                 ``submit``.
@@ -469,7 +474,7 @@ class ExecutionMixin(DAPClient):
             self._register_sse_request(seq, on_sse)
         try:
             # A signal set while the submit is out cancels it by its number, whatever the server is doing
-            # with it (resolving, starting the pipeline, running it); the submit's own answer decides
+            # with it (resolving, starting the pipeline, running it); that cancel's answer decides
             response = await self._request_cancellable(message, None, signal)
         finally:
             if listening:

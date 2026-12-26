@@ -60,6 +60,7 @@ from typing import Any, Dict, List, Optional
 
 from ..core import DAPClient
 from ..schema import Question
+from ..schema.question import check_local_file
 from ..types import PIPELINE_RESULT, PipelineTraceLevel
 from .data import cancelled_error
 
@@ -384,8 +385,9 @@ class ChatMixin(DAPClient):
 
         Every media item (``image``, ``audio``, ``video``) of the question's
         ``items``, and of each ``history`` entry whose ``content`` is a list of
-        items, that holds a local file (``value.file``: a path, bytes or a
-        binary file object, as ``fs_upload`` takes) or inline bytes
+        items, that holds a local file (``value.file``: a ``pathlib.Path``, bytes
+        or a binary file object; a string is refused, never read as a local
+        path, see ``check_local_file``) or inline bytes
         (``value.data``: base64 text or a ``data:`` URL, or bytes) is uploaded
         with ``fs_upload`` to ``.tmp/<unique id><extension>`` (``tmp_file_name``) in the caller's
         file space, and its value replaced with ``{mimeType, path}``. An item
@@ -407,7 +409,8 @@ class ChatMixin(DAPClient):
             The same question, its attachments replaced.
 
         Raises:
-            ValueError: An attachment has no MIME type to be found, or its inline data is not base64.
+            ValueError: An attachment's ``file`` is a string, it has no MIME type to be found, or its
+                inline data is not base64.
             Exception: An upload failed (as ``fs_upload`` raises it).
 
         Example:
@@ -462,7 +465,8 @@ class ChatMixin(DAPClient):
             item: One item of a question or of a history entry; anything but a media item is left alone.
 
         Raises:
-            ValueError: The attachment has no MIME type to be found, or its data is not base64.
+            ValueError: The attachment's ``file`` is a string, it has no MIME type to be found, or its
+                data is not base64.
         """
         # Step 1: a media item, holding something to upload (an enum type is read by its value)
         if item is None:
@@ -479,7 +483,8 @@ class ChatMixin(DAPClient):
         source = None
         data_type = None
         if file is not None:
-            source = file
+            # A string is refused before anything is read: it may name a file of this machine in someone else's dict
+            source = check_local_file(file)
         elif isinstance(data, str):
             # A data: URL names its own type: data:image/png;base64,...
             named = re.match(r'^data:([^;,]+)', data)
@@ -491,7 +496,7 @@ class ChatMixin(DAPClient):
             return
 
         # Step 2: its type, and the name it is stored under
-        if isinstance(source, (str, os.PathLike)):
+        if isinstance(source, os.PathLike):
             file_name = os.fspath(source)
         else:
             named_file = getattr(source, 'name', '')
