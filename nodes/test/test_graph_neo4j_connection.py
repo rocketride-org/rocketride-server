@@ -490,23 +490,35 @@ def test_a_name_use_between_two_words_is_refused_in_doubt_and_back_quoted_it_pas
         node.endGlobal()
 
 
-def test_the_use_check_reads_a_long_statement_in_linear_time(opened):
+def test_the_use_check_reads_a_bounded_window_before_each_use(opened, monkeypatch):
     """
     Thousands of ``n.use`` are checked without reading the statement again for each one.
 
     Rule 1 looks a bounded window back from each ``use``. Reading from the statement's start each time cost the
-    square of its length: 4,000 expressions took seconds, before any query timeout applies.
+    square of its length: 4,000 expressions took seconds, before any query timeout applies. What is counted
+    here is how much of the statement each look reads, not how long it takes: a time limit fails on a slow
+    machine and says nothing about the cost.
     """
-    import time
+    spans = []
+    name_before = _glb_mod._NAME_BEFORE
 
+    class _Counted:
+        """The module's own pattern, recording how many characters each look back is given."""
+
+        @staticmethod
+        def search(words, start, end):
+            spans.append(end - start)
+            return name_before.search(words, start, end)
+
+    monkeypatch.setattr(_glb_mod, '_NAME_BEFORE', _Counted)
     served = StandInServer({'neo4j': {'uri': REMOTE, 'password': PASSWORD}}, scopes={'neo4j': {'database': ['movies']}})
     node = _unstarted(ON_CONNECTION, served)
     node.beginGlobal()
     try:
         query = 'MATCH (n) RETURN [' + ', '.join(['n.use'] * 20000) + ']'
-        started = time.perf_counter()
         node.check_databases(query)
-        assert time.perf_counter() - started < 2.0
+        assert len(spans) == 20000
+        assert max(spans) <= _glb_mod._NAME_BEFORE_WINDOW
         # A clause after all of them is still found
         with pytest.raises(CredentialRefused, match='names its database'):
             node.check_databases(query + ' UNION USE other MATCH (m) RETURN m')
