@@ -26,8 +26,6 @@
 #
 # Loads requirements.txt before importing so node dependencies are available.
 # ------------------------------------------------------------------------------
-import re
-import sys
 from typing import Any, Callable, Dict, List, Mapping, Optional
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -65,15 +63,16 @@ def _build_highlight_config(field: str, fragment_size: int) -> Dict[str, Any]:
 
 def connection_client(creds: Any) -> Elasticsearch:
     """
-    The Elasticsearch client for an Elastic Cloud deployment, on the caller's own connection.
+    The Elasticsearch client for the node's cluster, on the caller's own connection.
 
-    The connection holds the cluster's URL and its API key, which every
-    request carries as ``Authorization: ApiKey``, as Elastic Cloud takes it,
-    and may hold the CA behind the cluster's certificate, trusted beside the
-    usual roots and the operator's.
-    The client keeps elasticsearch-py's default transport, urllib3, as the
-    self-managed client does. The URL is given as a host mapping, its path
-    the client's path prefix, so a URL with no port takes its scheme's.
+    The connection holds the cluster's URL and, for a cluster that takes one,
+    its API key, which every request carries as ``Authorization: ApiKey``, as
+    Elasticsearch takes it; with no key the client sends no ``Authorization``
+    header. It may hold the CA behind the cluster's certificate, trusted
+    beside the usual roots and the operator's. The client keeps
+    elasticsearch-py's default transport, urllib3. The URL is given as a host
+    mapping, its path the client's path prefix, so a URL with no port takes
+    its scheme's (443 for https, 80 for http).
 
     Args:
         creds: The caller's ``elasticsearch`` credential.
@@ -81,7 +80,7 @@ def connection_client(creds: Any) -> Elasticsearch:
     Returns:
         The client, which makes no request until it is used.
     """
-    parts = urlsplit(str(creds.fields['url']))
+    parts = urlsplit(str(creds.fields['url']).strip())
     https = parts.scheme == 'https'
     host = {
         'scheme': parts.scheme,
@@ -90,9 +89,12 @@ def connection_client(creds: Any) -> Elasticsearch:
         'path_prefix': parts.path,
     }
     ca = str(creds.fields.get('caCertificate') or '').strip()
+    # An empty key is never sent: the cluster takes none
+    apikey = str(creds.fields.get('apikey') or '').strip()
+    headers = {'authorization': f'ApiKey {apikey}'} if apikey else {}
     return Elasticsearch(
         [host],
-        headers={'authorization': f'ApiKey {creds.fields["apikey"]}'},
+        headers=headers,
         request_timeout=60,
         **_trust(https, ca),
     )
@@ -111,7 +113,7 @@ def _trust(https: bool, ca_pem: str = '') -> Dict[str, Any]:
 
     Args:
         https: Whether the cluster is reached over https.
-        ca_pem: The connection's own CA (PEM text); '' for none, as a self-managed cluster always has.
+        ca_pem: The connection's own CA (PEM text); '' for none.
 
     Returns:
         ``{'ssl_context': ...}`` when the operator or the connection set a CA and the cluster is https, else nothing.
@@ -129,62 +131,36 @@ class Store(DocumentStoreBase):
     """
     Elasticsearch document store: vector and text index, search, and lifecycle.
 
-    Implements DocumentStoreBase for the index_search node. Supports
-    self-managed, cloud-hosted, and cloud-serverless Elasticsearch: a
-    self-managed cluster at the node's own host and port, an Elastic Cloud
-    one on the node's Elasticsearch connection.
+    Implements DocumentStoreBase for the index_search node. Every deployment
+    (self-managed, Elastic Cloud Hosted or Serverless) is reached alike, on
+    the node's Elasticsearch connection.
     """
 
     node: str = 'elasticsearch'
     index: str = ''
-    host: str = ''
-    port: int = 0
     vectorSize: int = 0
     renderChunkSize: int = 32 * 1024 * 1024
     payload_limit: int = 32 * 1024 * 1024
     similarity: str = 'cosine'
     threshold_search: float = 0.0
     client: Elasticsearch | None = None
-    mode: str = 'self-managed'
 
-    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], creds: Any = None) -> None:
+    def __init__(self, provider: str, config: Mapping, bag: Dict[str, Any], creds: Any) -> None:
         """Initialize the Elasticsearch store from the resolved node config.
 
         Args:
             provider: The node's logical type.
-            config: The resolved node config (defaults applied, active branch flattened).
+            config: The resolved node config (defaults applied).
             bag: The endpoint's shared bag.
-            creds: The caller's Elasticsearch connection on an Elastic Cloud
-                deployment type; None on a self-managed one, which has none.
+            creds: The caller's Elasticsearch connection: the cluster's URL, CA and API key.
         """
         super().__init__(provider, config, bag)
 
         self.index = config['index']
-        # The deployment type: self-managed, cloud-hosted or cloud-serverless
-        self.mode = config['profile']
         self.threshold_search = config['score']
 
-        # An Elastic Cloud deployment is the connection's: its branch holds no host, port or key
-        if creds is not None:
-            self.client = connection_client(creds)
-            return
-
-        raw_host = (config['host'] or '').strip()
-        self.host = re.sub(r'^https?://', '', raw_host).rstrip('/')
-        self.port = config['port']
-
-        # Use explicit scheme from host if present; else http, as a self-managed cluster always had
-        if raw_host.lower().startswith('https://'):
-            scheme = 'https'
-        else:
-            scheme = 'http'
-        url = f'{scheme}://{self.host}:{self.port}'
-        # A self-managed cluster takes no key: its branch never had one
-        self.client = Elasticsearch(
-            [url],
-            request_timeout=60,
-            **_trust(scheme == 'https'),
-        )
+        # The cluster is the connection's: the node holds no host, port or key
+        self.client = connection_client(creds)
 
     def close(self) -> None:
         """
@@ -643,25 +619,28 @@ class Store(DocumentStoreBase):
             if getattr(chunk.metadata, 'objectId', None) == 'schema' and all(x == 0 for x in embedding):
                 embedding = [1.0] + [0.0] * (len(embedding) - 1) if len(embedding) else [1.0]
 
+            meta = _meta_for_es(chunk.metadata)
+            content = chunk.page_content or ''
             doc = {
                 '_index': self.index,
                 '_id': str(uuid4()),
                 '_source': {
                     'embedding': embedding,
-                    CONTENT_FIELD: chunk.page_content or '',
-                    'meta': _meta_for_es(chunk.metadata),
+                    CONTENT_FIELD: content,
+                    'meta': meta,
                 },
             }
 
-            cur_size = sys.getsizeof(doc)
-            sum_size += cur_size
-            actions.append(doc)
+            cur_size = self.estimatePayloadBytes(content, meta, embedding)
 
-            # Flush if we hit batch size or payload limit
-            if (len(actions) >= 500) or (sum_size > self.payload_limit):
+            # Flush before exceeding batch count or payload limit
+            if actions and (len(actions) >= 500 or sum_size + cur_size > self.payload_limit):
                 _run_bulk(actions)
                 actions = []
                 sum_size = 0
+
+            actions.append(doc)
+            sum_size += cur_size
 
         # Flush any stragglers
         if actions:

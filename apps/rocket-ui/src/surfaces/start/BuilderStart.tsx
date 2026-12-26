@@ -15,21 +15,26 @@
 
 import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { AppWindow, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { Button, commonStyles, getClient, useConnections } from 'shell';
 import type { Documents } from 'shell';
 import { AgentSession } from 'shared/modules/agent/agent';
 import type { AgentStartScreen, AgentStartViewProps } from 'shared/modules/agent/host';
 import { useAgentSessionState } from 'shared/modules/agent/agentStatus';
 import { readModelSetup, type ModelSetup } from 'shared/modules/agent/modelEngine';
+import { AppsIcon } from 'shared/components/icons/AppsIcon';
+import { fillPromptBox } from 'shared/tools/agent/AgentConversation';
 import { AgentMascot } from 'shared/tools/agent/AgentMascot';
 import { getDocs } from '../../docs';
 import { builderUri, findEditor } from '../../agent/userView';
+import { openings } from './chatAbout';
 import { appPrefsStore } from '../devtools/devToolPins';
 import { ROCKET_MODE_KEY, rocketModeOf } from '../mode/rocketMode';
 import { scanApps, type StoredApp } from '../preview/session/appStore';
 import { setStartState } from '../tour/tourStops';
+import { isStageOn, showsTarget } from '../mode/stagePlace';
 import { ConnectChip, ConnectTray, chipText, focusFirstIn, mayMoveFocus } from './ConnectModelCard';
+import { StartModelMenu } from './StartModelMenu';
 import { askedReady, keyFieldsOf, readinessOf, type SetupRead, type TurnModel } from './readiness';
 
 // =============================================================================
@@ -178,7 +183,7 @@ const cardButtonStyle = (hovered: boolean, starter?: boolean): CSSProperties => 
 	borderColor: hovered ? 'var(--rr-border-hover)' : 'var(--rr-border)',
 	font: 'inherit',
 	cursor: 'pointer',
-	...(starter ? { display: 'inline-flex', alignItems: 'center', height: 26, padding: '0 11px', borderRadius: 6, background: 'transparent', color: 'var(--rr-text-primary)', fontSize: 11, fontWeight: 400, whiteSpace: 'nowrap' } : { display: 'block', width: '100%', padding: 16, borderRadius: 8, background: 'var(--rr-bg-paper)', color: 'inherit', textAlign: 'left' }),
+	...(starter ? { display: 'inline-flex', alignItems: 'center', height: 26, padding: '0 11px', borderRadius: 6, background: 'transparent', color: 'var(--rr-text-primary)', fontSize: 11, fontWeight: 400, whiteSpace: 'nowrap' } : { display: 'block', width: '100%', padding: 16, borderRadius: 10, background: 'var(--rr-bg-card)', color: 'inherit', textAlign: 'left' }),
 });
 
 /**
@@ -188,9 +193,9 @@ const cardButtonStyle = (hovered: boolean, starter?: boolean): CSSProperties => 
 const boxStyle = (focused: boolean): CSSProperties => ({
 	display: 'grid',
 	rowGap: 8,
-	padding: 12,
-	borderRadius: 10,
-	background: 'var(--rr-bg-input)',
+	padding: 14,
+	borderRadius: 14,
+	background: 'var(--rr-bg-card)',
 	border: `1px solid ${focused ? 'var(--rr-border-focus)' : 'var(--rr-border-input)'}`,
 	boxShadow: 'var(--rr-shadow-idle)',
 	outline: focused ? '2px solid var(--rr-border-focus)' : 'none',
@@ -204,15 +209,6 @@ const boxStyle = (focused: boolean): CSSProperties => ({
 /** The New App wizard's document. */
 const WIZARD_URI = 'tool:apps/newapp';
 
-/**
- * Does the open document `docUri` show the target `uri`? An app also matches its by-folder tab
- * (`tool:apps/<id>/<folder>`); the wizard matches only itself, never the by-folder tab of an app named `newapp`.
- */
-export function showsTarget(uri: string, docUri: string): boolean {
-	if (docUri === uri) return true;
-	return uri.startsWith('tool:apps/') && uri !== WIZARD_URI && docUri.startsWith(`${uri}/`);
-}
-
 /** Focuses the editor `editorId` wherever it now sits (a no-op when it is gone). */
 function focusEditor(docs: Pick<Documents, 'getState' | 'setActiveEditor'>, editorId: string): void {
 	const at = findEditor(docs.getState(), (_uri, id) => id === editorId);
@@ -223,9 +219,10 @@ function focusEditor(docs: Pick<Documents, 'getState' | 'setActiveEditor'>, edit
  * Opens `uri` from the start tab of conversation `sessionId`. In place: focus the document's tab when it is
  * open, else open it in the start tab's group; then close the start tab and focus the document again (closing
  * can move the active index). `newTab`: an open document changes nothing; otherwise it opens behind and the
- * start tab keeps the focus.
+ * start tab keeps the focus. `keepStart`: Builder's stage shows the document beside this conversation, so the
+ * start tab stays.
  */
-export function openFromStart(docs: Pick<Documents, 'getState' | 'openStaticDocument' | 'closeEditor' | 'setActiveEditor'>, sessionId: string, uri: string, label: string, newTab: boolean): void {
+export function openFromStart(docs: Pick<Documents, 'getState' | 'openStaticDocument' | 'closeEditor' | 'setActiveEditor'>, sessionId: string, uri: string, label: string, newTab: boolean, keepStart = false): void {
 	const state = docs.getState();
 	const start = findEditor(state, (u) => u === `tool:agent/${sessionId}`);
 	const open = findEditor(state, (u) => showsTarget(uri, u));
@@ -236,7 +233,7 @@ export function openFromStart(docs: Pick<Documents, 'getState' | 'openStaticDocu
 	} else {
 		docs.openStaticDocument(uri, label, undefined, start?.groupId);
 	}
-	if (!start) return;
+	if (!start || keepStart) return;
 	if (newTab) {
 		// behind: the start tab keeps the focus
 		focusEditor(docs, start.editorId);
@@ -400,14 +397,22 @@ function useWidth(ref: React.RefObject<HTMLElement>): number {
 /** The start screen of one empty conversation. */
 export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disabled, draft, onSend, model }) => {
 	// step: the box holds the conversation's draft, so a mode switch or a layout change keeps the text
-	const [value, setValue] = useState(() => draft?.get() ?? '');
+	const [value, setValue] = useState(() => draft?.get() || openings.get(sessionId) || '');
 	const [focused, setFocused] = useState(false);
 	// The Ringlet shows this conversation's own state: 'listening' while the box holds text, and so on
 	const mascotState = useAgentSessionState(sessionId);
 	const hintId = useId();
 	const [apps, setApps] = useState<StoredApp[] | null>(null);
 	const boxRef = useRef<HTMLTextAreaElement>(null);
-	useEffect(() => draft?.set(value), [draft, value]);
+	useEffect(() => {
+		draft?.set(value);
+		openings.delete(sessionId);
+	}, [draft, value, sessionId]);
+	// step: a new session is ready to type in, unless the person is typing somewhere else or answering a dialog
+	useEffect(() => {
+		const at = document.activeElement;
+		if (document.hasFocus() && !at?.matches('input, textarea, select, iframe, [contenteditable]') && !at?.closest('[aria-modal="true"]')) boxRef.current?.focus({ preventScroll: true });
+	}, [sessionId]);
 
 	// the first message was handed over (its send is deferred: the screen stays up until it lands)
 	const sent = useRef(false);
@@ -554,21 +559,17 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 		return () => setStartState(token, null);
 	}, [token, tourState]);
 
-	/** A starting point fills the box and puts the cursor at its end; the person finishes the sentence and sends it. */
-	const fill = (prompt: string) => {
-		setValue(prompt);
-		requestAnimationFrame(() => {
-			const el = boxRef.current;
-			if (!el) return;
-			el.focus();
-			el.setSelectionRange(prompt.length, prompt.length);
-		});
+	/** A starting point fills the box and puts the cursor at its end; the person finishes the sentence and sends it. Text they typed is kept. */
+	const fill = (starter: string) => {
+		// at once: a frame later the key pressed next would still press the button
+		if (boxRef.current) fillPromptBox(boxRef.current, value.trim() === '' || isBareStarter(value) ? starter : value);
 	};
 
 	/** Opens a document from here: in place while the session is empty, else (or on request) in a new tab. */
 	const go = (e: React.MouseEvent, uri: string, label: string) => {
 		const docs = getDocs();
-		if (docs) openFromStart(docs, sessionId, uri, label, opensBehind(e, sent.current, value));
+		const onStage = isStageOn();
+		if (docs) openFromStart(docs, sessionId, uri, label, !onStage && opensBehind(e, sent.current, value), onStage);
 	};
 	const openWizard = (e: React.MouseEvent) => go(e, WIZARD_URI, 'Untitled');
 	const openApp = (e: React.MouseEvent, app: StoredApp) => go(e, builderUri(app.id), app.name);
@@ -631,7 +632,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 							Enter to start · Shift+Enter for a new line
 						</span>
 						<span style={styles.boxEnd}>
-							{readiness.kind === 'connect' ? <ConnectChip ref={chipRef} text={chipText(readiness.setup, connectBusy, readiness.provider)} open={trayOpen} trayId={trayId} busy={connectBusy} disabled={disabled} onToggle={toggleTray} /> : ready && model.picker}
+							{readiness.kind === 'connect' ? <ConnectChip ref={chipRef} text={chipText(readiness.setup, connectBusy, readiness.provider)} open={trayOpen} trayId={trayId} busy={connectBusy} disabled={disabled} onToggle={toggleTray} /> : ready && typeof read === 'object' && <StartModelMenu setup={read} model={model} disabled={disabled} onPicked={() => boxRef.current?.focus()} />}
 							<span style={styles.startButton}>
 								<Button variant="primary" disabled={!canSend} onClick={submit}>
 									Start building
@@ -667,7 +668,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 								<CardButton key={app.folder} label={`Open ${app.name}`} disabled={disabled} onPress={(e) => openApp(e, app)}>
 									<span style={styles.appBody}>
 										<span style={styles.icon}>
-											<AppWindow size={16} aria-hidden />
+											<AppsIcon size={16} />
 										</span>
 										<span style={{ display: 'block', minWidth: 0 }}>
 											<span style={{ ...styles.cardTitle, ...commonStyles.textEllipsis, display: 'block' }}>{app.name}</span>

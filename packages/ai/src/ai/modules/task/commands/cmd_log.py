@@ -504,8 +504,18 @@ class LogCommands(DAPConn):
                     body = await reader.chapters()
                 except FileNotFoundError:
                     return None
-                if view == VIEW_OWN_LINES and not await self._holds_own_line(reader):
-                    return None
+                if view == VIEW_OWN_LINES:
+                    try:
+                        if not await self._holds_own_line(reader):
+                            return None
+                    except Exception as exc:  # noqa: BLE001 - isolate one corrupt/unreadable stream during discovery
+                        from rocketlib import warning
+
+                        warning(
+                            f'Run-log discovery skipped unreadable/corrupt stream '
+                            f'{scope.get("owner")}/{scope.get("runKind")}: {exc}'
+                        )
+                        return None
             return body if version is None else {**body, 'version': version}
 
         async def streams_of(scope: Dict[str, Any], view: str) -> List[Dict[str, Any]]:

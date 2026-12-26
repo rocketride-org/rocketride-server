@@ -75,8 +75,10 @@ Any RocketRide pipeline that starts with a **webhook**, **chat**, or **dropper**
 HTTP-callable. The source node's Endpoint Info (shown in the IDE) gives its **address**,
 `developerId.pipelineId.source`, and its **interface URL**,
 `<server>/webhook/<address>` (e.g. `http://localhost:5567/webhook/acme.docBrain.webhook_1`).
-Every call carries a RocketRide API key (`rr_...`) as a Bearer token: an account key, or a key
-scoped to that one endpoint, minted from the same Endpoint Info. To pin the call to one team's
+Every call carries a RocketRide API key (`rr_...`) as a Bearer token. Mint a key scoped to that
+one endpoint from the same Endpoint Info and hand n8n that key rather than an account key (account
+keys reach your whole account; keep them to first-party callers and your own automation, and do not
+share them). To pin the call to one team's
 publication, root the address: `<server>/webhook/@Production/acme.docBrain.webhook_1`, or
 `<server>/webhook/=team/<tid>/acme.docBrain.webhook_1` for a URL that survives a team rename.
 A rooted address never falls through to another rung.
@@ -117,16 +119,17 @@ Source, full node/credential reference, and an importable example workflow:
 
 If you cannot install community packages, add an **HTTP Request** node:
 
-| Setting | Value |
-| ------- | ----- |
-| Method  | `POST` |
-| URL     | the pipeline's interface URL, e.g. `http://localhost:5567/webhook/acme.docBrain.webhook_1` |
-| Header  | `Authorization: Bearer rr_...` |
-| Body    | JSON payload for the pipeline |
+| Setting        | Value |
+| -------------- | ----- |
+| Method         | `POST` |
+| URL            | the pipeline's interface URL, e.g. `http://localhost:5567/webhook/acme.docBrain.webhook_1` |
+| Authentication | **Generic Credential Type → Header Auth** — create a credential with **Name** `Authorization` and **Value** `Bearer <endpoint-scoped-key>` (do not put the key in a plain header parameter; n8n exports node parameters with workflow JSON, not credentials) |
+| Body           | JSON payload for the pipeline |
 
 The pipeline's `response_*` node determines what comes back to n8n. Import
 [`examples/n8n-call-rocketride.workflow.json`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/n8n-call-rocketride.workflow.json)
-for a ready-made Webhook → HTTP Request → Respond to Webhook workflow.
+for a ready-made Webhook → HTTP Request → Respond to Webhook workflow, then select your **Header
+Auth** credential on the **Call RocketRide** node.
 
 ## Round-trips (RocketRide → n8n → RocketRide)
 

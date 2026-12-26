@@ -430,9 +430,13 @@ export async function resolveEndpoint(client: RocketRideClient, db: SavedDatabas
 		const nodeId = directNodeId(record.provider);
 
 		// Step 2: the temp pipeline, its database node naming the record's
-		// connection and holding the database in the setting its schema gives
+		// connection and holding the database in the setting its schema gives.
+		// A node with no such setting opens the database its connection names,
+		// and its record names none (the editor saves it so); a record that
+		// does not match its node is refused, never run without its database
 		const setting = databaseSettingOf(await client.getService(record.provider));
-		if (!setting) throw new Error(`${record.name}'s database node names no setting for the database it opens, so it cannot be opened directly`);
+		if (setting && !record.database) throw new Error(`${record.name} names no database, and its database node needs one: edit it and name the database`);
+		if (!setting && record.database) throw new Error(`${record.name} names the database ${record.database}, but its database node opens the database its connection names: edit it and save it again`);
 		const spec = {
 			pipeline: directPipeline(record, setting),
 			useExisting: true,

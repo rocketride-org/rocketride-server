@@ -104,10 +104,11 @@ const { createRoot } = load('react-dom/client') as typeof import('react-dom/clie
 const act = (fn: () => unknown) => React.act(async () => void (await fn()));
 
 /**
- * Mounts a fresh conversation (or one saved with `rows`) under a host with `screen`, runs `body`, and
- * always unmounts, so one failure stays one red test.
+ * Mounts a fresh conversation (or one saved with `rows`) under a host with `screen`, its client also serving
+ * `serves` (the models, the connections) from the mount, runs `body`, and always unmounts, so one failure
+ * stays one red test.
  */
-async function withTab(screen: AgentHost['startScreen'] | undefined, body: (tab: { id: string; root: FakeElement; find: (attr: string) => FakeElement | undefined }) => Promise<void>, rows?: Row[]) {
+async function withTab(screen: AgentHost['startScreen'] | undefined, body: (tab: { id: string; root: FakeElement; find: (attr: string) => FakeElement | undefined }) => Promise<void>, rows?: Row[], serves: Record<string, unknown> = {}) {
 	(globalThis as { __shellTestClient?: unknown }).__shellTestClient = {
 		fsReadString: async () => {
 			if (rows) return JSON.stringify({ version: 2, sessionId: 's', title: 'S', date: 1, contextRefs: [], messages: rows.map((r) => ({ ...r, timestamp: '09:00' })) });
@@ -115,6 +116,7 @@ async function withTab(screen: AgentHost['startScreen'] | undefined, body: (tab:
 		},
 		fsReadJson: async () => Promise.reject(new Error('File not found')),
 		fsWriteJson: async () => undefined,
+		...serves,
 	};
 	setAgentHost((screen ? { startScreen: screen } : {}) as AgentHost);
 	AgentSession.configure('agent.startScreen.test');
@@ -287,3 +289,37 @@ test('a new connection saved on the pane the start screen opened starts the conv
 		for (let i = 0; i < 50 && AgentSession.loaded(tab.id)?.model === undefined; i++) await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 		assert.deepEqual(AgentSession.loaded(tab.id)?.model, { provider: 'openai', model: 'gpt-x' });
 	}));
+
+test("an add the conversation opens for a provider whose node takes only some credential modes offers only those: a Gemini key never starts on 'Sign in as a user'", async () => {
+	const gemini = { title: 'Gemini', classType: ['llm'], lanes: { questions: ['answers'] }, credentials: { type: 'google', credentialModes: ['apiKey'] } };
+	const anthropic = { title: 'Anthropic', classType: ['llm'], lanes: { questions: ['answers'] }, credentials: { type: 'anthropic' } };
+	const summaries: Record<string, unknown> = { 'rocketride.llm_gemini': gemini, 'rocketride.llm_anthropic': anthropic };
+	let listed = 0;
+	const serves = {
+		getServices: async () => ({ services: summaries }),
+		getService: async (name: string) => ({ ...(summaries[name] as object), properties: [{ name: 'model', type: 'string', default: 'm', enum: { m: { title: 'M' } } }] }),
+		credentials: {
+			types: async () => [
+				{ type: 'google', label: 'Google', standardName: 'Google', description: '', fields: [] },
+				{ type: 'anthropic', label: 'Anthropic', standardName: 'Anthropic', description: '', fields: [] },
+			],
+			list: async () => (listed++, []),
+		},
+	};
+	await withTab(
+		startScreen(true).screen,
+		async () => {
+			// step: the conversation's own read of the providers lands
+			for (let i = 0; i < 50 && listed === 0; i++) await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+			for (let i = 0; i < 5; i++) await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+			// The start screen and a turn's card name the provider by its service; the pane's add takes its node's modes
+			await act(() => start.model.openConnection('google', 'Google API key', 'rocketride.llm_gemini'));
+			assert.deepEqual(paneRequest, { mode: 'add', type: 'google', name: 'Google API key', credentialModes: ['apiKey'], service: 'rocketride.llm_gemini' });
+			// A provider whose node takes every mode names none
+			await act(() => start.model.openConnection('anthropic', 'Anthropic', 'rocketride.llm_anthropic'));
+			assert.deepEqual(paneRequest, { mode: 'add', type: 'anthropic', name: 'Anthropic', service: 'rocketride.llm_anthropic' });
+		},
+		undefined,
+		serves
+	);
+});

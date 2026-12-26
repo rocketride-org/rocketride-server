@@ -21,7 +21,7 @@ import threading
 import unicodedata
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Tuple
 
 if TYPE_CHECKING:
     from .file_store import FileStore
@@ -251,9 +251,57 @@ class StoreUnavailable(Exception):
         self.reason = reason
 
 
+_STORE_TARGET_NAME = re.compile(r'[a-z0-9.-]+')
+_LEGACY_S3_BUCKET_NAME = re.compile(r'[A-Za-z0-9._-]+')
+_RFC3986_UNRESERVED = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-')
+
+
 def store_display_name(name: str) -> str:
     """A bucket, container or folder name as a sentence may quote it: any ``userinfo@`` before it is masked."""
     return name if '@' not in name else '***@' + name.rsplit('@', 1)[1]
+
+
+def store_display_url(url: str) -> str:
+    """A store URL as a sentence may quote it: any ``userinfo@`` is masked, preserving ``scheme://`` if present."""
+    scheme, sep, rest = url.partition('://')
+    return f'{scheme}://{store_display_name(rest)}' if sep and '@' not in scheme else store_display_name(url)
+
+
+def split_store_target(path_part: str, *, allow_legacy_s3: bool = False) -> Tuple[str, str]:
+    """Split ``<bucket-or-container>[/<prefix>]`` without cutting inside ``userinfo@``.
+
+    A secret written into an object-store URL may hold a raw ``/``, ``?`` or ``#``; when ``@`` appears
+    after the first ``/`` and the leading segment is empty or has a character outside ``[a-z0-9.-]``,
+    split at the last ``@`` first (matching ``ai.common.utils.outbound.carries_userinfo``) so the whole
+    userinfo stays in the target name for ``store_display_name`` to mask. Legitimate ``@`` segments under
+    a valid bucket or container name remain in the prefix. Trailing ``/`` on the prefix is stripped so
+    keys stay under ``<prefix>/``.
+    """
+    pattern = _LEGACY_S3_BUCKET_NAME if allow_legacy_s3 else _STORE_TARGET_NAME
+    head, _sep, tail = path_part.partition('/')
+    if '@' in tail and pattern.fullmatch(head) is None:
+        userinfo, _at, rest = path_part.rpartition('@')
+        name, _sep, prefix = rest.partition('/')
+        return f'{userinfo}@{name}', prefix.rstrip('/')
+    return head, tail.rstrip('/')
+
+
+def redact_store_name(text: str, name: str) -> str:
+    """Replace raw and percent-encoded occurrences of ``name`` with ``store_display_name(name)``."""
+    if '@' not in name:
+        return text
+    parts = []
+    for ch in name:
+        if ch in _RFC3986_UNRESERVED:
+            parts.append(re.escape(ch))
+        else:
+            encoded = ''.join(f'%{byte:02x}' for byte in ch.encode('utf-8'))
+            alts = f'{encoded}|{re.escape(ch)}'
+            if ch == ' ':
+                alts += r'|\+'
+            parts.append(f'(?:{alts})')
+    masked = store_display_name(name)
+    return re.compile(''.join(parts), re.IGNORECASE).sub(lambda _match: masked, text)
 
 
 class IStore(ABC):
@@ -266,6 +314,15 @@ class IStore(ABC):
     #: Whether a name ending in a dot or a space opens the name without them here (Windows' path rules).
     #: Object stores, and a filesystem store on Linux or macOS, open every name as written.
     drops_trailing_dots: bool = False
+
+    #: Whether ``write_object_if_version`` / ``write_bytes_if_absent`` serialize atomically against
+    #: non-conditional writers (``write_object``, ``close_write``, ``move_file``). False by default
+    #: so backends whose non-conditional writers bypass the conditional check stay coordinated.
+    atomic_conditional_writes: bool = False
+
+    #: Whether ``delete_file(expected_version=...)`` executes atomically against concurrent
+    #: conditional writes. False by default so backends with non-atomic HEAD+DELETE stay coordinated.
+    atomic_conditional_delete: bool = False
 
     def __init__(self, url: str, secret_key: Optional[str] = None):
         """
@@ -873,6 +930,7 @@ class Store:
         # backend's whole-object atomicity / CAS.
         self._shared_handles: dict = {}
         self._shared_write_locks: set = set()
+        self._shared_conditional_writes: dict[str, int] = {}
 
     # =========================================================================
     # Singleton access
@@ -1034,7 +1092,7 @@ class Store:
 
         # Parse URL scheme
         if '://' not in url:
-            raise ValueError(f'Invalid storage URL format: {url}')
+            raise ValueError(f'Invalid storage URL format: {store_display_url(url)}')
 
         scheme, _ = url.split('://', 1)
         scheme = scheme.lower()
@@ -1204,7 +1262,7 @@ class Store:
                 return
             try:
                 # Commit (or discard) a write handle, close a read handle, at the backend.
-                if handle.mode == FileHandleMode.WRITE and discard:
+                if handle.mode == FileHandleMode.WRITE and (discard or handle.write_error is not None):
                     await run_to_end(self._store.discard_write(handle.path, handle.context))
                 elif handle.mode == FileHandleMode.WRITE:
                     await run_to_end(self._store.close_write(handle.path, handle.context))

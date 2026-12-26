@@ -251,6 +251,7 @@ Set these environment variables (required; no config file is used):
 | `ROCKETRIDE_AUTH`   | Yes\*    | API authentication token                                            |
 | `ROCKETRIDE_APIKEY` | Yes\*    | Alternative to `ROCKETRIDE_AUTH`                                    |
 | `MCP_API_KEY`       | No (loopback) / Yes (non-loopback binds) | Bearer token for SSE server authentication      |
+| `MCP_ALLOWED_DIR`   | No (disables `run_pipeline` when unset)  | Directory `run_pipeline` in SSE mode may read   |
 
 \*Either `ROCKETRIDE_AUTH` or `ROCKETRIDE_APIKEY` must be set.
 
@@ -388,10 +389,13 @@ For remote or Docker deployments, the server can run as an HTTP/SSE server inste
 ```bash
 pip install rocketride-mcp[sse]
 export MCP_API_KEY=your-secret-token
+export MCP_ALLOWED_DIR=/path/to/inputs
 rocketride-mcp-sse --host 0.0.0.0 --port 8080
 ```
 
 SSE mode supports Bearer token authentication via the `MCP_API_KEY` environment variable. It is optional when binding localhost, but mandatory for non-loopback binds (the server refuses to start on hosts like `0.0.0.0` without it). The server speaks plain HTTP only, so the token is not encrypted on the way. For clients on another machine, put it behind a TLS proxy and connect with `https://`. The `/health` endpoint is always accessible for monitoring.
+
+`run_pipeline` is disabled unless `MCP_ALLOWED_DIR` is set to an existing directory (only `list_pipelines` stays available). Every caller with `MCP_API_KEY` can read and send any file the server process can read inside `MCP_ALLOWED_DIR`; symlinks are resolved and any path outside that directory is rejected. Point `MCP_ALLOWED_DIR` at a dedicated input directory—never `/` or a directory containing `.env` files, keys, or other secrets.
 
 ## Links
 

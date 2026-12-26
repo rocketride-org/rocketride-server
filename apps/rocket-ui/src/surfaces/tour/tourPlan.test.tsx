@@ -15,7 +15,7 @@ import { installFakeDom, type FakeElement } from '../../../../../packages/shell/
 import type { IGuidedTourCard, IGuidedTourStop } from 'shell';
 import type { RocketMode } from '../mode/rocketMode';
 import { APP_ID, BUILDER_KEY, CODER_KEY, keysOnClose, keysOnRead, tourDue, tourWaitsForStart, type TourSeen } from './tourPlan';
-import { BUILDER_CONNECT, BUILDER_FINISH, BUILDER_FINISH_CONNECT, BUILDER_IDEAS, BUILDER_PROMPT, BUILDER_SESSIONS as SESSIONS, BUILDER_SESSIONS_CLOSED as RAIL, CODER_FINISH, CODER_STOPS, isOnScreen, setStartState, tourFor } from './tourStops';
+import { BUILDER_CONNECT, BUILDER_FINISH, BUILDER_FINISH_CONNECT, BUILDER_IDEAS, BUILDER_PROMPT, BUILDER_SESSIONS as SESSIONS, BUILDER_SESSIONS_CLOSED as CLOSED, CODER_FINISH, CODER_STOPS, isOnScreen, setStartState, tourFor } from './tourStops';
 
 type FirstUse = Set<string>;
 const seenOf = (r: FirstUse): TourSeen => ({ app: r.has(APP_ID), builder: r.has(BUILDER_KEY), coder: r.has(CODER_KEY) });
@@ -27,6 +27,7 @@ const replay = (r: FirstUse): void => void r.delete(APP_ID);
 const due = (r: FirstUse): string => `builder:${tourDue('builder', seenOf(r))} coder:${tourDue('coder', seenOf(r))}`;
 const screen = (...shown: string[]): ((selector: string) => boolean) => shown.includes.bind(shown);
 
+const RAIL = CLOSED[0];
 const MODE = '[data-rr-tour="mode-switch"]';
 const ACCOUNT = '#rr-shell-sidebar [data-rr-tour="account"]';
 const FULL = [BUILDER_PROMPT, BUILDER_CONNECT, BUILDER_IDEAS, SESSIONS, MODE, ACCOUNT];
@@ -38,7 +39,7 @@ const BOXES: Record<Place, FakeElement['rect']> = { shown: { left: 400, top: 200
 /** Runs `body` on a stand-in page where each selector matches one element at its place. */
 function onPage<T>(page: Record<string, Place>, body: () => T): T {
 	const dom = installFakeDom();
-	for (const selector of [...CODER_STOPS.map((s) => s.selector), ...FULL, RAIL]) dom.document.targets.set(selector, []);
+	for (const selector of [...CODER_STOPS.map((s) => s.selector), ...FULL, ...CLOSED]) dom.document.targets.set(selector, []);
 	for (const [selector, place] of Object.entries(page)) {
 		const el = dom.document.createElement('div');
 		Object.assign(el, { rect: BOXES[place] });

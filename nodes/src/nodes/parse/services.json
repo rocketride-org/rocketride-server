@@ -10,6 +10,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "rocketride.parse://",
+	"permission": "read",
 	//
 	// Required:
 	//		The physical type - "cpp" makes this a C++ node

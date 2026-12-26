@@ -6,7 +6,7 @@ A RocketRide image node that sends images to locally-hosted Ollama vision models
 
 Connects to open-source multimodal models (Llama 3.2 Vision, LLaVA, Moondream, MiniCPM-V, Qwen 2.5 VL, or any custom model) served by a local Ollama instance. No API key is required: models run entirely on your own hardware, making the node suitable for privacy-sensitive workloads. It accepts either a single image or a stream of image documents (e.g. from a frame grabber); metadata such as frame number and timestamp is preserved on the `documents` output.
 
-Uses **langchain-openai** (`ChatOpenAI`) against Ollama's OpenAI-compatible `/v1` endpoint. The configured server base URL is normalized to end with `/v1` automatically, and a placeholder API key (`"ollama"`) is sent because Ollama ignores it. A server URL with a user name or password in it is refused when the node starts. Requests run with `temperature: 0`.
+Uses **langchain-openai** (`ChatOpenAI`) against Ollama's OpenAI-compatible `/v1` endpoint, at the server address of the node's Ollama connection (see [Authentication](#authentication)). The address is normalized to end with `/v1` automatically, and a placeholder API key (`"ollama"`) is sent because Ollama ignores it. Requests run with `temperature: 0`.
 
 The node waits at most 30 seconds for each inference attempt; a timed-out or retryable failure is tried once more after a one-second pause. The 30-second limit ends the wait, not the attempt: the request keeps running in the background, and inside each attempt the OpenAI client library retries a timed-out, refused, rate-limited or server-error request up to twice more, so one attempt can send up to three requests and run well past 30 seconds. Every attempt shares the node's one HTTP client, closed when the pipeline ends. It allows 5 seconds to connect and 30 seconds for each read or write; those limits apply to each network operation, not to a whole request. The client trusts the system's certificate store, keeps no cookies, and ignores proxy settings in the server's environment. API errors are translated into actionable user-facing messages (see Troubleshooting).
 
@@ -20,12 +20,12 @@ The node waits at most 30 seconds for each inference attempt; a timed-out or ret
 ## Configuration
 
 Choose a known Ollama model from the **Model** selector, or **Custom model** for another
-multimodal model. Every model exposes the server URL and prompts; **Custom model** also
+multimodal model. Every model exposes the prompts; **Custom model** also
 exposes the model id, context limit and output limit (4,096 by default). The default
-model is **Gemma 4 12B** (`gemma4:12b`, about 8 GB) and the default server is
-`http://localhost:11434/v1`.
+model is **Gemma 4 12B** (`gemma4:12b`, about 8 GB). The server is the node's Ollama
+connection's (see [Authentication](#authentication)).
 
-The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which sends each request on the call's model with the call's output limit. A caller may choose the model and its limits; an LLM may not, through a tool call.
+The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which sends each request on the call's model with the call's output limit. A caller may choose the model and its limits; an LLM may not, through a tool call. Each model a call names must be one the node's connection allows.
 
 ### Models
 
@@ -86,6 +86,14 @@ question, so when it is also empty the node uses `Describe this image.`
 
 The selected model must already be pulled into Ollama (`ollama pull <model>`).
 
+## Authentication
+
+The node's configuration holds no server address. It reaches the Ollama server its **Ollama** connection names (Settings > Agent Connections > Add connection > Ollama, then name it in the node's settings, for yourself, your team or the workspace), the same connection type the Ollama node takes. The node names its connection in its config (`"connection": "<name>"`), and a run finds that name as the person's own connection, else their home team's, else the workspace's. A run whose name finds no Ollama connection does not start.
+
+The connection holds one field, `serverbase` (**LLM URL**): the server's address, `http://localhost:11434/v1` for a new connection. It also says which models it allows: a call whose model it does not allow is refused before anything is sent. The connection holds no key: a connection whose LLM URL is empty, or holds a user name or password, is refused when the node starts, naming the field. For a server that needs a key, use the OpenAI-Compatible API node with its connection.
+
+A pipeline saved before the address moved to the connection still holds `serverbase` in the node's config; it is refused as an unknown setting. Remove it, and put the address on the node's Ollama connection.
+
 ## Notes
 
 ### Troubleshooting
@@ -94,7 +102,7 @@ The node maps common API failures to clear messages:
 
 | Symptom                               | Meaning / fix                                                                                     |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| "Cannot connect to Ollama server"     | Ollama is not running, or `serverbase` points to the wrong host/port                              |
+| "Cannot connect to Ollama server"     | Ollama is not running, or the connection's `serverbase` points to the wrong host/port             |
 | "Model '...' is not loaded in Ollama" | Pull the model first: `ollama pull <model>`                                                       |
 | "Too many requests to Ollama"         | Rate limited: wait a moment and retry                                                             |
 | "Ollama returned a server error"      | Check the Ollama server logs                                                                      |
@@ -116,7 +124,6 @@ The node maps common API failures to clear messages:
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `16385` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `serverbase` | `string` | **LLM URL**<br/>Base url the model is hosted under. | `"http://localhost:11434/v1"` |
 | `systemPrompt` | `string` | **System prompt**<br/>Instructions that frame how the model describes images. | `""` |
 | `prompt` | `string` | **Prompt**<br/>The question asked about every image. | `"Describe this image in detail."` |
 

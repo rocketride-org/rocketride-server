@@ -2,6 +2,7 @@
 	"title": "Exa Search",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_exa_search://",
+	"permission": "read",
 	"classType": ["tool"],
 	"capabilities": ["invoke", "experimental"],
 	"register": "filter",

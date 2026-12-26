@@ -77,7 +77,9 @@ def _sent(monkeypatch, model):
     spec.loader.exec_module(sys.modules[package])
     monkeypatch.setattr(importlib.import_module(f'{package}.gemini_vision'), 'genai', SimpleNamespace(Client=_Client))
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}})
+    cls.server = StandInServer(
+        {'google': {'credentialMode': 'apiKey', 'apikey': KEY}}, scopes={'google': {'model': '*'}}
+    )
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.image_vision_gemini', physicalType='python',

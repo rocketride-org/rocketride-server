@@ -37,6 +37,7 @@
 
 import React from 'react';
 import type { CSSProperties } from 'react';
+import { useThemeVersion } from 'shared/components/monaco/theme';
 import { INTRO_PAGES } from 'shared/tools/introCatalog';
 import type { IntroMode } from 'shared/tools/introCatalog';
 
@@ -45,15 +46,24 @@ const styles: Record<string, CSSProperties> = {
 		flex: 1,
 		width: '100%',
 		border: 'none',
-		// Literal (pending the owner): the backdrop of the light intro document, whose own palette the tokens cannot reach (see shared/tools/introStyle.ts)
-		background: '#ffffff',
+		background: 'var(--rr-bg-default)',
 	},
+	// a page with no colours of its own is black on white
+	plain: { background: '#ffffff' },
 	invalid: {
 		padding: 24,
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 	},
 };
+
+/** Writes the theme's current values of the --rr-* tokens a page uses into it: they do not reach a sandboxed document by themselves.
+ * Right after the doctype, which is the start of the head whether or not the page writes its tags, so a page's own values win. */
+function withTheme(html: string): string {
+	const theme = getComputedStyle(document.documentElement);
+	const values = [...new Set(html.match(/--rr-[\w-]+/g))].map((token) => [token, theme.getPropertyValue(token).trim()]).filter(([, value]) => value);
+	return values.length ? html.replace(/^(?:\s|<!--[\s\S]*?-->)*(?:<!doctype[^>]*>)?/i, (start) => `${start}<style>:root{${values.map((pair) => pair.join(':')).join(';')}}</style>`) : html;
+}
 
 /**
  * Renders one static HTML content page in a sandboxed iframe (pages are
@@ -64,6 +74,8 @@ const styles: Record<string, CSSProperties> = {
  *                        'html:' documents; unused for intro aliases).
  */
 const HtmlPageProvider: React.FC<{ uri: string; content?: unknown }> = ({ uri, content }) => {
+	// drawn again when the theme changes
+	useThemeVersion();
 	let html: string | undefined;
 	let title = uri;
 	if (uri.startsWith('intro:')) {
@@ -73,8 +85,9 @@ const HtmlPageProvider: React.FC<{ uri: string; content?: unknown }> = ({ uri, c
 	} else if (typeof content === 'string') {
 		html = content;
 	}
-	if (!html) return <div style={styles.invalid}>No content for page: {uri}</div>;
-	return <iframe srcDoc={html} title={title} style={styles.iframe} sandbox="" />;
+	const themed = html && withTheme(html);
+	if (!themed) return <div style={styles.invalid}>No content for page: {uri}</div>;
+	return <iframe srcDoc={themed} title={title} style={themed === html ? { ...styles.iframe, ...styles.plain } : styles.iframe} sandbox="" />;
 };
 
 export default HtmlPageProvider;

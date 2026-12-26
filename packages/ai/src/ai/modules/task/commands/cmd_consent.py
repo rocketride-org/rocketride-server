@@ -66,7 +66,7 @@ from ai.credentials.consent import (
     consent_backend,
     iso_time,
 )
-from ai.credentials.keyring import keyring_backend, name_key
+from ai.credentials.keyring import CredentialsFileError, keyring_backend, name_key
 
 from ..types import SessionChanged, TaskError
 
@@ -215,6 +215,8 @@ class ConsentCommands(DAPConn):
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` (``field`` ``subcommand``) for a missing or unknown subcommand, or
                 on a server that keeps no consents.
+            RuntimeError: ``KEYRING_FAULT_TEXT`` (``cmd_credentials``) when the keyring file or its key file cannot
+                be read; the fault itself is logged.
         """
         args = request.get('arguments') or {}
         subcommand = args.get('subcommand')
@@ -223,7 +225,15 @@ class ConsentCommands(DAPConn):
         if consent_backend() is None:
             raise _refuse('subcommand', NO_CONSENT_STORE)
         handler = getattr(self, f'_consent_{subcommand}')
-        return await handler(request, args)
+        try:
+            return await handler(request, args)
+        except CredentialsFileError as exc:
+            # The fault's own words name the keyring's files by their host paths: the server log has them, the
+            # caller only that the keyring cannot be read, as rrext_credentials says it
+            from .cmd_credentials import KEYRING_FAULT_TEXT
+
+            warning(f'Server keyring fault during consent.{subcommand}: {exc}')
+            raise RuntimeError(KEYRING_FAULT_TEXT) from None
 
     # =========================================================================
     # WHO ASKS, AND THE CONNECTIONS A USE NAMES
