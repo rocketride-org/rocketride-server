@@ -284,7 +284,9 @@ export async function readWriteAccess(client: ExplorerClient, conn: SavedVectorC
  * @param conn - The saved connection.
  * @returns Whether it can, null when that was not found out; never throws.
  */
-export const readPurgeOffer = (client: ExplorerClient, conn: SavedVectorConnection): Promise<boolean | null> => offers(client, conn, 'purge');
+export function readPurgeOffer(client: ExplorerClient, conn: SavedVectorConnection): Promise<boolean | null> {
+	return offers(client, conn, 'purge');
+}
 
 /**
  * Moves documents to the trash or out of it, in one call. The ids are sent as

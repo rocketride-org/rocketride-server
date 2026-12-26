@@ -58,6 +58,20 @@ interface Asking {
 	page: DocumentPage;
 }
 
+/** A document as a sentence names it: its path, with its id where that is another one. */
+function labelOf({ object_id: id, parent }: VectorDocument): string {
+	if (!parent || parent === id) return id;
+	return `${parent} (${id})`;
+}
+
+/** What is said of the documents that are still stored after a removal; empty when none is. */
+function keptSentence(kept: VectorDocument[]): string {
+	if (kept.length === 0) return '';
+	const names = kept.map(labelOf).join(', ');
+	if (kept.length === 1) return `Not removed: ${names}. The store holds it outside the trash too, because it was restored or stored again. Any of its chunks still in the trash are gone.`;
+	return `Not removed: ${names}. The store holds them outside the trash too, because they were restored or stored again. Any of their chunks still in the trash are gone.`;
+}
+
 /**
  * A connection's Trash page.
  *
@@ -134,11 +148,7 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 			const still = new Set(await purgeDocuments(to, conn, sent));
 			const kept = documents.filter((doc) => still.has(doc.object_id));
 			const gone = documents.length - kept.length;
-			const [it, was, its] = kept.length === 1 ? ['it', 'it was', 'its'] : ['them', 'they were', 'their'];
-			return {
-				done: gone > 0 ? `${countOf(gone)} removed for good.` : '',
-				kept: kept.length > 0 ? `Not removed: ${kept.map(({ object_id: id, parent }) => (parent && parent !== id ? `${parent} (${id})` : id)).join(', ')}. The store holds ${it} outside the trash too, because ${was} restored or stored again. Any of ${its} chunks still in the trash are gone.` : '',
-			};
+			return { done: gone > 0 ? `${countOf(gone)} removed for good.` : '', kept: keptSentence(kept) };
 		}, ' The documents may be gone all the same: press Refresh to see.');
 	};
 
@@ -156,7 +166,8 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 		if (ids.size === 0) return `Select the documents to ${verb}.`;
 		return reading ? 'Loading…' : undefined;
 	};
-	const [noRestore, noRemove] = [whyNot('restore'), whyNot('remove')];
+	const noRestore = whyNot('restore');
+	const noRemove = whyNot('remove');
 	// A node that takes no writes does not offer it either: the button then says which setting that is.
 	const removes = offered === true || access === 'read-only';
 	const question = isConnected && page && asking?.page === page && asking.client === client ? page.documents.filter((doc) => ids.has(doc.object_id)) : null;
