@@ -83,6 +83,10 @@ _MIME_TYPE = re.compile(r'[A-Za-z0-9][A-Za-z0-9.+_-]*/[A-Za-z0-9][A-Za-z0-9.+_-]
 _EXPIRY = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z')
 # A link block's name, when it is the url's last segment: in the form of one segment of a store path.
 _NAME = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9._-]*')
+# The longest MIME type (RFC 6838: a type and a subtype of up to 127 characters each) and store path a media value
+# keeps. The client MCP (rocketride_mcp.answers) names the same two, with the same values.
+MIME_TYPE_MAX = 255
+PATH_MAX = 1024
 
 # The functions whose result is a pipeline's result, with its answers.
 ANSWERING = frozenset({'send', 'chat', 'submit'})
@@ -144,18 +148,23 @@ def _linked_lane_entry(kind: str, entry: Any, held: Optional[Held]) -> Any:
 def _linked_media(media: Dict[str, Any], held: Optional[Held]) -> Dict[str, Any]:
     """A media value (an item's, a lane entry's) with no bytes: its ``mimeType``, its ``path``, and its ``url`` when a web link.
 
-    A ``url`` that is not a web link (``_web_link``) is left out, ``urlExpires`` with it. A value with no path
-    and no web link that holds bytes, as ``data`` or as a base64 ``data:`` url, is described by its
-    ``mimeType`` and ``size`` with ``inline: true``, and held for ``store_held`` to store and link.
+    ``mimeType``, ``path`` and ``urlExpires`` are kept only in the forms the store writes them (``_MIME_TYPE`` within
+    ``MIME_TYPE_MAX``, ``_STORE_PATH`` within ``PATH_MAX``, ``_EXPIRY``), and left out otherwise. A ``url`` that is
+    not a web link (``_web_link``) is left out, ``urlExpires`` with it. A value with no path and no web link that
+    holds bytes, as ``data`` or as a base64 ``data:`` url, is described by its ``mimeType`` and ``size`` with
+    ``inline: true``, and held for ``store_held`` to store and link.
     """
-    value: Dict[str, Any] = {'mimeType': media.get('mimeType')}
-    if isinstance(media.get('path'), str):
-        value['path'] = media['path']
+    value: Dict[str, Any] = {}
+    for key, form, limit in (('mimeType', _MIME_TYPE, MIME_TYPE_MAX), ('path', _STORE_PATH, PATH_MAX)):
+        kept = _store_form(media.get(key), form, limit)
+        if kept:
+            value[key] = kept
     url = media.get('url')
     if _web_link(url):
         value['url'] = url
-        if media.get('urlExpires') is not None:
-            value['urlExpires'] = media['urlExpires']
+        expires = _store_form(media.get('urlExpires'), _EXPIRY)
+        if expires:
+            value['urlExpires'] = expires
     if 'path' in value or 'url' in value:
         return value
     data = media.get('data')
@@ -203,7 +212,7 @@ def traced(value: Any, held: Optional[Held] = None) -> Any:
     return {key: traced(field, held) for key, field in value.items()}
 
 
-async def store_held(sdk: Any, held: Held) -> None:
+async def store_held(sdk: Any, held: Held) -> List[str]:
     """Store each media in ``held`` in the caller's ``.tmp`` and put its path and link in its value, in place.
 
     Each is written with the caller's own ``fs_upload`` under ``.tmp``'s one layout (``tmp_file_name``),
@@ -211,7 +220,11 @@ async def store_held(sdk: Any, held: Held) -> None:
     store that cannot mint a link leaves the path alone. One the store refuses keeps its description,
     with ``unlinked`` saying so, and so does each past ``STORE_MAX_FILES`` or ``STORE_MAX_BYTES``: its
     bytes are never sent.
+
+    Returns:
+        The path of each file stored, in order (``Outcome.stored``).
     """
+    paths: List[str] = []
     files, total = 0, 0
     for value, data in held:
         size = _decoded_size(data)
@@ -228,7 +241,8 @@ async def store_held(sdk: Any, held: Held) -> None:
             logger.warning('mcp: media by value not stored in .tmp: %s', type(exc).__name__)
             value['unlinked'] = _UNLINKED
             continue
-        stored: Dict[str, Any] = {'mimeType': mime_type, 'path': path}
+        paths.append(path)
+        stored: Dict[str, Any] = {'path': path} if mime_type is None else {'mimeType': mime_type, 'path': path}
         # The time is taken before asking, so the link expires no earlier than it says
         expires = link_expiry(LINK_EXPIRES_IN)
         try:
@@ -243,6 +257,7 @@ async def store_held(sdk: Any, held: Held) -> None:
             stored['metadata'] = value['metadata']
         value.clear()
         value.update(stored)
+    return paths
 
 
 def linked_answer(entry: Any, held: Optional[Held] = None) -> Dict[str, Any]:
@@ -442,9 +457,14 @@ def _web_link(url: Any) -> bool:
     return parts.scheme.lower() in _LINK_SCHEMES and bool(host) and '@' not in parts.netloc and '%' not in host
 
 
-def _store_form(text: Any, form: re.Pattern) -> Optional[str]:
-    """``text`` when it is a string wholly in ``form``, else None: a link block's words never repeat anything else."""
-    return text if isinstance(text, str) and form.fullmatch(text) else None
+def _store_form(text: Any, form: re.Pattern, limit: Optional[int] = None) -> Optional[str]:
+    """``text`` when it is a string wholly in ``form`` (and of at most ``limit`` characters), else None.
+
+    A link block's words, and a media value's ``mimeType``, ``path`` and ``urlExpires``, never repeat anything else.
+    """
+    if not isinstance(text, str) or (limit is not None and len(text) > limit):
+        return None
+    return text if form.fullmatch(text) else None
 
 
 def media_links(payload: Any) -> List[types.ResourceLink]:

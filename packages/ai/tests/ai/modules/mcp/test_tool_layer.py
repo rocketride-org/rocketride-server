@@ -835,20 +835,22 @@ async def test_a_published_pipe_run_takes_no_input_past_its_checks_and_an_inline
 @pytest.mark.asyncio
 async def test_an_apps_own_pipe_neither_starts_nor_takes_input_here():
     sdk = PipeSDK('destructive')
-    calls = {
-        'use': ('execute_write', {'app': APP}),
-        'submit': ('execute_write', {'app': APP, 'data': 'x'}),
-        'validate': ('execute_read', {'app': APP}),
-        **_reaching(APP_RUN),
-    }
+    # (case, function, tool, args): an app's pipe named with app, then each function given an app's run
+    calls = [
+        ('use with app', 'use', 'execute_write', {'app': APP}),
+        ('submit with app', 'submit', 'execute_write', {'app': APP, 'data': 'x'}),
+        ('validate with app', 'validate', 'execute_read', {'app': APP}),
+        *((f'{name} with a run', name, tool, args) for name, (tool, args) in _reaching(APP_RUN).items()),
+    ]
     async with Client(_server(sdk)) as client:
         refused = {
-            name: _payload(await client.call_tool(tool, _function(name, args))) for name, (tool, args) in calls.items()
+            case: _payload(await client.call_tool(tool, _function(name, args))) for case, name, tool, args in calls
         }
 
-    for name, payload in refused.items():
-        assert payload['error_type'] == 'NotAvailable' and "published app's pipes" in payload['message'], name
-    assert 'dev.viewer' in refused['send']['message']
+    assert len(refused) == len(calls) and {'submit with app', 'submit with a run'} <= set(refused)
+    for case, payload in refused.items():
+        assert payload['error_type'] == 'NotAvailable' and "published app's pipes" in payload['message'], case
+    assert 'dev.viewer' in refused['send with a run']['message']
     assert sdk.submitted == [] and sdk.ran == []
     assert [name for name, fn in TABLE.items() if 'app' in (fn.schema.get('properties') or {})] == []
 
@@ -1883,6 +1885,87 @@ async def test_a_traced_media_item_is_never_sent_its_bytes():
     assert list(sdk.stored().values()) == [base64.b64decode(PNG)] * 2
     assert sorted(block.uri for block in traced.content if block.type == 'resource_link') == sorted(_minted(sdk))
     assert _payload(traced)['result']['events'][2] == TracingSDK.image_step
+
+
+# Text no media value's mimeType, path or urlExpires repeats: base64, and the store's forms past their length.
+BIG = base64.b64encode(bytes(range(256)) * 30).decode('ascii')
+LONG_TYPE = 'a' * 5000 + '/' + 'b' * 5000
+LONG_PATH = '.tmp/' + 'A' * 10_000
+
+# Media values carrying that text: (an answer item or a lane entry, its value, the text). The client runs the same.
+FORM_CASES = [
+    ('lane', {'mimeType': BIG, 'image': 'AAAA'}, BIG),
+    ('lane', {'mimeType': 'image/png', 'path': BIG}, BIG),
+    ('lane', {'mimeType': 'image/png', 'path': LONG_PATH}, LONG_PATH),
+    ('answer', {'mimeType': BIG, 'data': 'AAAA'}, BIG),
+    ('answer', {'mimeType': LONG_TYPE, 'data': 'AAAA'}, LONG_TYPE),
+    ('lane', {'mimeType': 'image/png', 'url': 'https://files.example/x.png', 'urlExpires': BIG}, BIG),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('where', 'value', 'text'), FORM_CASES)
+async def test_a_media_values_type_and_path_are_kept_only_in_the_stores_form(where, value, text):
+    sent = await _sent(StoringSDK(_media_result(where, value)))
+
+    assert text[:60] not in sent.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_a_pipe_run_whose_later_input_fails_still_links_the_earlier_media():
+    class Vanishing(StoringSDK):
+        async def fs_open(self, path, mode='r'):
+            if path == 'gone.txt':
+                raise RuntimeError('the file is gone')
+            return await super().fs_open(path, mode)
+
+    sdk = Vanishing({'result_types': {'image': 'image'}, 'image': [{'mimeType': 'image/png', 'image': PNG}]})
+    sdk.files['gone.txt'] = b'x'
+    async with Client(_server(sdk)) as client:
+        piped = await client.call_tool('execute_read', _pipe({'text': 'chart it', 'files': ['gone.txt']}))
+
+    assert PNG[:40] not in piped.model_dump_json()
+    first = _payload(piped)['outputs'][0]['result']['image'][0]
+    assert first.get('path') in sdk.stored() and first.get('url') in _minted(sdk)
+    assert [block.uri for block in piped.content if block.type == 'resource_link'] == [first['url']]
+
+
+@pytest.mark.asyncio
+async def test_an_app_older_than_resource_links_gets_every_stored_link_after_a_cut(monkeypatch):
+    import ai.modules.mcp.handlers as handlers
+
+    # The app's protocol reads as one before resource_link blocks (2025-06-18), as an older app's does
+    monkeypatch.setattr(handlers, 'is_version_at_least', lambda version, minimum: False)
+    words = {'type': 'text', 'value': 'x' * 50_000}
+    sdk = StoringSDK(
+        {'answers': [_items_answer(words, {'type': 'image', 'value': {'mimeType': 'image/png', 'data': PNG}})]}
+    )
+
+    sent = await _sent(sdk)
+
+    assert PNG[:40] not in sent.model_dump_json() and len(sdk.stored()) == 1
+    assert {block.type for block in sent.content} == {'text'}
+    linked = [block.text for block in sent.content[1:] if block.text != UNTRUSTED_NOTICE]
+    assert len(linked) == 1 and all(url in linked[0] for url in _minted(sdk))
+
+
+@pytest.mark.asyncio
+async def test_link_blocks_are_bounded_and_the_stored_files_come_first():
+    linked = [{'mimeType': 'image/png', 'url': f'https://files.example/{"a" * 1000}{n}.png'} for n in range(300)]
+    stored = _items_answer({'type': 'image', 'value': {'mimeType': 'image/png', 'data': PNG}})
+    sdk = StoringSDK({'result_types': {'image': 'image'}, 'image': linked, 'answers': [stored]})
+
+    sent = await _sent(sdk)
+
+    blocks = [block for block in sent.content if block.type == 'resource_link']
+    assert 0 < len(blocks) <= 100
+    assert sum(len(block.model_dump_json(by_alias=True, exclude_none=True)) for block in blocks) <= RESULT_CHARS
+    assert _minted(sdk) <= {block.uri for block in blocks}
+    assert any(
+        f'{300 - len(blocks) + 1} more media links are not shown' in block.text
+        for block in sent.content
+        if block.type == 'text'
+    )
 
 
 def test_an_answer_list_of_plain_values_in_a_generic_result_is_not_read_as_items():

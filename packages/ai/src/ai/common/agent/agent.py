@@ -87,12 +87,17 @@ class AgentRunError(ExplainedError):
         message: The sentence, safe to show the caller.
         trace: The driver's trace, as its ``_run`` would have returned it.
         code: As ``ExplainedError``.
+        reason: As ``ExplainedError``.
     """
 
     def __init__(
-        self, message: str, trace: Any, code: Literal['invalid_request', 'provider_error'] = 'provider_error'
+        self,
+        message: str,
+        trace: Any,
+        code: Literal['tools_unsupported', 'invalid_request', 'provider_error'] = 'provider_error',
+        reason: Optional[Literal['not_allowed']] = None,
     ) -> None:
-        super().__init__(message, code=code)
+        super().__init__(message, code=code, reason=reason)
         self.trace = trace
 
 
@@ -951,10 +956,7 @@ def _asked(result: Any) -> Any:
         ExplainedError: The Answer holds an ``error``.
     """
     if isinstance(result, Answer) and result.error is not None:
-        code = result.error.code
-        raise ExplainedError(
-            result.error.message, code='invalid_request' if code == 'invalid_request' else 'provider_error'
-        )
+        raise ExplainedError(result.error.message, code=result.error.code, reason=result.error.reason)
     return result
 
 
@@ -971,7 +973,7 @@ def _failure_error(e: Exception) -> AnswerError:
         e: What the run raised.
     """
     if isinstance(e, ExplainedError):
-        return AnswerError(code=e.code, message=str(e))
+        return AnswerError(code=e.code, reason=e.reason, message=str(e))
     return AnswerError(code='provider_error', message=f'the agent run failed ({type(e).__name__})')
 
 

@@ -22,7 +22,7 @@ import math
 import re
 import tempfile
 import zlib
-from typing import Any, AsyncIterator, Callable, Mapping, NamedTuple, Optional, Tuple
+from typing import Any, AsyncIterator, Callable, List, Mapping, NamedTuple, Optional, Tuple
 
 from starlette.datastructures import FormData, UploadFile
 from starlette.exceptions import HTTPException
@@ -445,6 +445,10 @@ class _FormParser(MultiPartParser):
     With ``held_max`` (a gzip form), the bytes it holds in memory are bounded:
     parts without a filename, and file parts up to ``spool_max_size``, past
     which Starlette moves a file to disk.
+
+    A form that fails as it is parsed closes every file its parts opened, whatever
+    the failure: Starlette 1.5.0 closes them for its own errors and ``OSError``
+    only, not for a bound of ours (``BodyTooLarge``, ``BrokenBody``).
     """
 
     def __init__(
@@ -456,6 +460,23 @@ class _FormParser(MultiPartParser):
         self._held_max = held_max
         # Bytes held in memory by the parts so far, and the size of the part being parsed
         self._held = self._part_size = 0
+        # The file of each part with a filename, closed should the form fail
+        self._opened: List[UploadFile] = []
+
+    async def parse(self) -> FormData:
+        """Starlette's parse; on any failure, every file the parts opened is closed before the failure goes on."""
+        try:
+            return await super().parse()
+        except BaseException:
+            for upload in self._opened:
+                upload.file.close()
+            raise
+
+    def on_headers_finished(self) -> None:
+        """Begin the part as Starlette does, and keep the file it opens for a part with a filename."""
+        super().on_headers_finished()
+        if self._current_part.file is not None:
+            self._opened.append(self._current_part.file)
 
     def on_part_begin(self) -> None:
         """A new part, of no bytes yet."""

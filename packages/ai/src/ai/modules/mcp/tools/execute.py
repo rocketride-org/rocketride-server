@@ -220,7 +220,7 @@ def _executor(tool: str, table: Dict[str, Function]):
             raise invalid_arguments(exc, fn.schema, 'args') from None
         if inline:
             kwargs['pipeline'] = _unwrapped(kwargs['pipeline'])
-        owner, payload = None, None
+        owner, payload, stored = None, None, ()
         async with _deadline(fn.name):
             await _refuse_published_pipe(fn.name, kwargs, call.engine)
             asked, question = fn.name, await _question(fn, kwargs, call.engine)
@@ -259,13 +259,13 @@ def _executor(tool: str, table: Dict[str, Function]):
                     else {'ok': True, 'result': traced(encode(result), held)}
                 )
                 if held:
-                    await call.engine.with_sdk(lambda sdk: store_held(sdk, held))
+                    stored = tuple(await call.engine.with_sdk(lambda sdk: store_held(sdk, held)))
         if owner:
             token, files, params = kwargs['token'], kwargs['files'], kwargs.get('params') or {}
             return await _handed(call, call.runs.start(owner, f'inline run {token}', None, files, params, token=token))
         if payload is None:
             payload = {'ok': True, 'result': encode(result)}
-        return Outcome(payload, untrusted=fn.untrusted, more=_more(fn))
+        return Outcome(payload, untrusted=fn.untrusted, more=_more(fn), stored=stored)
 
     return execute
 

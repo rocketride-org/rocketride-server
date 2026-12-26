@@ -92,13 +92,30 @@ class MediaUrl:
     timeout: float = 60.0
 
     def __post_init__(self) -> None:
-        """Refuse ``hosts`` given as one string: its characters would each be read as a host.
+        """Refuse ``hosts`` given as anything but a list of host names (``host_names``).
 
         Raises:
-            TypeError: ``hosts`` is a string (``('files.provider.example')`` with no trailing comma).
+            TypeError: ``hosts`` is a string (``('files.provider.example')`` with no trailing comma), or
+                not a tuple, list or set of strings.
         """
-        if isinstance(self.hosts, str):
-            raise TypeError('hosts is the list of the provider hosts, not one string: write (host,)')
+        host_names(self.hosts)
+
+
+def host_names(hosts: Any) -> frozenset:
+    """
+    Return the host names of a ``MediaUrl.hosts`` value, in lower case.
+
+    Read where the value is set and again where a link is checked against it, since the field can be
+    assigned after the value is built. One string, or a string-like value, would be read as its
+    characters, each a host (``e`` would allow ``https://e/``); a generator would be empty after its
+    first use.
+
+    Raises:
+        TypeError: ``hosts`` is not a tuple, list or set whose members are all strings.
+    """
+    if not isinstance(hosts, (tuple, list, set, frozenset)) or not all(isinstance(host, str) for host in hosts):
+        raise TypeError('hosts is the list of the provider hosts, not one string: write (host,)')
+    return frozenset(host.lower() for host in hosts)
 
 
 @dataclass
