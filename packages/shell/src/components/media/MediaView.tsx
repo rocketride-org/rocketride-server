@@ -7,17 +7,22 @@
  * MediaView — the platform's one control for an image, an audio clip or a
  * video carried by an answer's (or a question's) media item.
  *
- * The source is the item's link (`url`) while it lasts, else its inline bytes
- * (`data`), else a fresh link to its stored file (`path`), asked of the
- * connected client's `fsGetUrl` (or of the host's own `resolveUrl`). A
- * placeholder shows while that link is fetched, and in place of the media when
- * nothing is left to show: a link that expired with no stored file behind it,
- * a file that could not be reached, or no connection to ask for one.
+ * The source is the item's inline bytes (`data`), else a fresh link to its
+ * stored file (`path`), asked of the connected client's `fsGetUrl` (or of the
+ * host's own `resolveUrl`) for whoever is viewing, else the link the item
+ * carries (`url`) while it lasts. That link is the content's choice, so it is
+ * drawn on its own only when it is https on the connected engine's origin; an
+ * https link of any other origin waits behind a button naming its host, and a
+ * link of any other scheme is never drawn. A placeholder shows while a stored
+ * file's link is fetched, and in place of the media when nothing is left to
+ * show: a link that expired with no stored file behind it, a file that could
+ * not be reached, or no connection to ask for one.
  */
 
 import React, { useEffect, useState, type CSSProperties } from 'react';
-import type { MediaItem, MediaValue } from 'rocketride';
+import type { MediaItem, MediaValue, RocketRideClient } from 'rocketride';
 import { useClient } from '../../hooks/useClient';
+import { Button } from '../button/Button';
 
 // =============================================================================
 // TYPES
@@ -40,11 +45,20 @@ export interface IMediaViewProps {
 
 /**
  * Where a media value's source comes from, as {@link mediaSourceOf} decides it:
- * a `src` to draw now, a stored file to mint a link for, or nothing left to
- * show: `expired` when what is left is a link that ran out or no longer loads,
- * `failed` when the inline bytes did not draw.
+ * a `src` to draw now, a stored file to mint a link for, a link of another
+ * origin to draw only once the person asks (`ask`, with its host), or nothing
+ * left to show: `refused` when what is left is a link that is not https,
+ * `expired` when it is a link that ran out or no longer loads, `failed` when
+ * the inline bytes did not draw.
  */
-export type MediaSourcePlan = { kind: 'src'; src: string; inline: boolean } | { kind: 'resolve'; path: string } | { kind: 'expired' } | { kind: 'failed' };
+export type MediaSourcePlan = { kind: 'src'; src: string; inline: boolean } | { kind: 'resolve'; path: string } | { kind: 'ask'; src: string; host: string } | { kind: 'refused' } | { kind: 'expired' } | { kind: 'failed' };
+
+/** One value's sources that failed to load, and its links of another origin the person asked to see. */
+interface Tries {
+	readonly of: MediaValue;
+	readonly failed: readonly string[];
+	readonly asked: readonly string[];
+}
 
 // =============================================================================
 // CONSTANTS
@@ -93,6 +107,8 @@ const styles = {
 		borderRadius: 8,
 		border: '1px dashed var(--rr-border)',
 		display: 'flex',
+		flexDirection: 'column',
+		gap: 6,
 		alignItems: 'center',
 		justifyContent: 'center',
 		textAlign: 'center',
@@ -106,6 +122,8 @@ const styles = {
 		borderRadius: 8,
 		border: '1px dashed var(--rr-border)',
 		display: 'flex',
+		flexDirection: 'column',
+		gap: 6,
 		alignItems: 'center',
 		justifyContent: 'center',
 		textAlign: 'center',
@@ -134,24 +152,62 @@ function linkExpired(urlExpires: string | undefined, now: number): boolean {
 }
 
 /**
- * Where a media value's source comes from: its link while it lasts, else its
- * inline bytes as a `data:` URL, else its stored file (a link is minted for
- * it), else nothing. A source that failed to load is passed over for the next
- * one in that order.
+ * A link as a URL when it is an absolute https one. Anything else (a path, a scheme-relative link, plain http,
+ * `javascript:`, `data:`, `blob:`, `file:`, a webview's own scheme, text that is no URL) is null.
+ *
+ * @param url - The link.
+ * @returns The parsed link, or null.
+ */
+function httpsLink(url: string): URL | null {
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		// a relative or malformed link is no https link
+		return null;
+	}
+	return parsed.protocol === 'https:' ? parsed : null;
+}
+
+/**
+ * The connected engine's own https origin, from the address the client's socket is on (`wss://host/...` is
+ * `https://host`): the origin whose links the engine mints. None for no client, and for an engine that is not
+ * on TLS, since a link that is not https is never drawn anyway.
+ *
+ * @param client - The connected client, if any.
+ * @returns The origin, or undefined.
+ */
+function engineOrigin(client: RocketRideClient | null): string | undefined {
+	const uri = client?.getConnectionInfo().uri;
+	const parsed = uri ? httpsLink(uri.replace(/^wss:/i, 'https:')) : null;
+	return parsed?.origin;
+}
+
+/**
+ * Where a media value's source comes from: its inline bytes as a `data:` URL,
+ * else its stored file (a link is minted for it, for whoever is viewing), else
+ * the link it carries while it lasts, else nothing. That link is the content's
+ * choice: it is drawn at once only when it is https on the engine's own origin;
+ * an https link of another origin is offered (`ask`) and is fetched only once
+ * the person asks; a link of any other scheme is never a source. A source that
+ * failed to load is passed over for the next one in that order.
  *
  * @param value - The media value.
  * @param now - The time links are checked against (epoch ms); default now.
  * @param failed - The sources that failed to load.
+ * @param ownOrigin - The connected engine's https origin (`https://host`); none when not connected.
  * @returns The plan.
  */
-export function mediaSourceOf(value: MediaValue, now: number = Date.now(), failed: readonly string[] = []): MediaSourcePlan {
-	const link = value.url && !linkExpired(value.urlExpires, now) ? value.url : undefined;
-	if (link && !failed.includes(link)) return { kind: 'src', src: link, inline: false };
+export function mediaSourceOf(value: MediaValue, now: number = Date.now(), failed: readonly string[] = [], ownOrigin?: string): MediaSourcePlan {
 	const inline = value.data ? `data:${value.mimeType};base64,${value.data}` : undefined;
 	if (inline && !failed.includes(inline)) return { kind: 'src', src: inline, inline: true };
+	// step: a stored file is drawn through a link minted for the viewer, never through the link the content carries
 	if (value.path) return { kind: 'resolve', path: value.path };
-	// step: with nothing left, what failed last says why: the bytes, or the link
-	return inline ? { kind: 'failed' } : { kind: 'expired' };
+	const link = value.url ? httpsLink(value.url) : null;
+	if (link && !linkExpired(value.urlExpires, now) && !failed.includes(link.href)) return link.origin === ownOrigin ? { kind: 'src', src: link.href, inline: false } : { kind: 'ask', src: link.href, host: link.host };
+	// step: with nothing left, what failed last says why: the bytes, a link that is not https, or the link
+	if (inline) return { kind: 'failed' };
+	return value.url && !link ? { kind: 'refused' } : { kind: 'expired' };
 }
 
 /**
@@ -254,7 +310,12 @@ function forgetLink(owner: object, account: string, path: string): void {
  * @param props - The sentence and the layout.
  * @returns The placeholder.
  */
-const Placeholder: React.FC<{ text: string; tile?: boolean }> = ({ text, tile }) => <div style={tile ? styles.placeholderTile : styles.placeholder}>{text}</div>;
+const Placeholder: React.FC<{ text: string; tile?: boolean; children?: React.ReactNode }> = ({ text, tile, children }) => (
+	<div style={tile ? styles.placeholderTile : styles.placeholder}>
+		{text}
+		{children}
+	</div>
+);
 
 /**
  * The media element for a drawable source.
@@ -297,6 +358,8 @@ const StoredMedia: React.FC<{ type: MediaItem['type']; path: string; label: stri
 		// The host's resolver, else the connected client's link; with neither there is nothing to ask
 		const mint = resolveUrl ?? (client ? (p: string) => client.fsGetUrl(p, LINK_SECONDS) : undefined);
 		if (!owner || !mint) return undefined;
+		// step: the session that answers is the one signed in now; a render drawn for another account mints nothing (the switch redraws)
+		if ((client?.getAccountInfo()?.userId ?? '') !== account) return undefined;
 		let live = true;
 		mint(path)
 			.then((url) => {
@@ -346,16 +409,28 @@ export function MediaView({ item, name, tile, resolveUrl }: IMediaViewProps): Re
 	const noun = NOUNS[item.type];
 	const label = name ?? `This ${noun}`;
 	const value = item.value;
-	// The sources that failed, kept for the value they failed for: when this slot is reused for another value, that
-	// value's sources get their own tries, and so does this one when it is handed back later.
-	const [failed, setFailed] = useState<{ of: MediaValue; srcs: readonly string[] }>({ of: value, srcs: [] });
-	const tried = sameSources(failed.of, value) ? failed.srcs : [];
-	// step: a source that no longer loads gives way to the next: the inline bytes, then the stored file behind it
-	const plan = mediaSourceOf(value, Date.now(), tried);
+	const client = useClient();
+	// The sources that failed, and the links of another origin the person asked to see, kept for the value they
+	// belong to: when this slot is reused for another value, that value's sources get their own tries and asks,
+	// and so does this one when it is handed back later.
+	const triesOf = (was: Tries): Tries => (sameSources(was.of, value) ? was : { of: value, failed: [], asked: [] });
+	const [tries, setTries] = useState<Tries>({ of: value, failed: [], asked: [] });
+	const own = triesOf(tries);
+	// step: a source that no longer loads gives way to the next: the inline bytes, then the stored file, then the link
+	const plan = mediaSourceOf(value, Date.now(), own.failed, engineOrigin(client));
 
 	if (plan.kind === 'resolve') return <StoredMedia type={item.type} path={plan.path} label={label} noun={noun} tile={tile} resolveUrl={resolveUrl} />;
 	if (plan.kind === 'expired') return <Placeholder tile={tile} text={`The link to ${name ?? `this ${noun}`} has expired.`} />;
 	if (plan.kind === 'failed') return <Placeholder tile={tile} text={`${label} could not be shown.`} />;
+	if (plan.kind === 'refused') return <Placeholder tile={tile} text={`${label} is at a link that is not https, so it is not shown.`} />;
 	const { src } = plan;
-	return <MediaElement type={item.type} src={src} label={label} tile={tile} onError={() => setFailed((was) => ({ of: value, srcs: [...(sameSources(was.of, value) ? was.srcs : []), src] }))} />;
+	// step: a link of another origin is fetched only once the person presses the button that names where it is
+	if (plan.kind === 'ask' && !own.asked.includes(src)) {
+		return (
+			<Placeholder tile={tile} text={`${label} is at ${plan.host}, another site; it loads only if you ask.`}>
+				<Button variant="secondary" small wrap onClick={() => setTries((was) => ({ ...triesOf(was), asked: [...triesOf(was).asked, src] }))}>{`Show the ${noun} from ${plan.host}`}</Button>
+			</Placeholder>
+		);
+	}
+	return <MediaElement type={item.type} src={src} label={label} tile={tile} onError={() => setTries((was) => ({ ...triesOf(was), failed: [...triesOf(was).failed, src] }))} />;
 }

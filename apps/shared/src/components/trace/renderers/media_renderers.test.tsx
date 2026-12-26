@@ -83,9 +83,10 @@ for (const lane of LANES) {
 		assert.equal(r.check(r.wrap(lane, entry)), true);
 	});
 }
-test('a by-reference entry with a link draws its player from the link and shows its path', () => {
+test('a by-reference entry with a link draws from its stored file, never from the link it carries, and shows its path', () => {
 	const html = renderToStaticMarkup(laneRenderer('image').render({ mimeType: 'image/png', path: '.tmp/2026-12/chart.png', url: 'https://store.example/chart.png?sig=1', urlExpires: '2999-01-01T00:00:00Z' }));
-	assert.match(html, /<img[^>]+src="https:\/\/store\.example\/chart\.png\?sig=1"/);
+	assert.doesNotMatch(html, /src="https:\/\/store\.example/, "the entry's own link is not fetched");
+	assert.match(html, /This image is kept in your files; it shows once you are connected\./, 'with no connection here, the stored file waits for one');
 	assert.match(html, /\.tmp\/2026-12\/chart\.png/);
 	assert.match(html, /image\/png/);
 });

@@ -36,6 +36,8 @@
  * version put in front of anyone but the user (Approvals.rated). Either runs terminate/restart
  * without a card only on a run this conversation started, rechecked right before
  * the call; on any other run Auto refuses and a grant still shows the card.
+ * An entry with a cap (`unasked`: generate_media) goes through Auto or its grant
+ * with no card only that many times per run; past it each call shows its card.
  * send, chat and tool are free on such a run only after the same recheck. The
  * checked client (`Approvals.client`) refuses an ask method the running call did
  * not announce, so a tool that forgets stays fail closed. This checks the agent's
@@ -57,7 +59,7 @@ import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
 import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, FILE_URL_TOOL, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
-import { GENERATE_MEDIA_TOOL } from './media';
+import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN } from './media';
 import { moduleOf } from './nodePackage';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -133,6 +135,11 @@ interface AskRule {
 	readonly target?: (params: readonly unknown[]) => RunTarget;
 	/** True for an ask the user answers every time: neither Auto nor any grant lets it through. */
 	readonly always?: true;
+	/**
+	 * The most of these acts Auto or the grant lets through with no card in one run (one turn), and the sentence
+	 * the card adds past it: from then on each one shows its card, with no "Always allow" (Approvals.letThrough).
+	 */
+	readonly unasked?: { readonly max: number; readonly past: string };
 }
 
 /** How the list rates one name. */
@@ -306,7 +313,7 @@ function never(why: string): NeverRule {
 	return { tier: 'never', why };
 }
 
-function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target' | 'always'> = {}): AskRule {
+function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target' | 'always' | 'unasked'> = {}): AskRule {
 	return { tier: 'ask', card, ...extra };
 }
 
@@ -582,8 +589,8 @@ const CLIENT_RULES: Readonly<Record<string, Rule>> = CLIENT_POLICY;
 
 /** The tool acts: tools rated by their own name, not by a client method (delete_file skips the client; deploy_app's deploy.add is free). Their params are their target. */
 const TOOL_LIST: Readonly<Record<string, Rule>> = {
-	// params are [path] (filesystem.ts), always a file the media tools generated under the caller's .tmp (prepareUrl refuses any
-	// other path): such a file holds nothing of the workspace and no secret of it, and a link changes nothing, so it is free, with no grant
+	// params are [path] (filesystem.ts), always a file generate_media returned in this turn under the caller's .tmp (prepareUrl refuses
+	// any other path): such a file holds nothing of the workspace and no secret of it, and a link changes nothing, so it is free, with no grant
 	[FILE_URL_TOOL]: FREE,
 	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts), so a folder has no grant
 	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
@@ -608,13 +615,13 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 		freeWhen: ([, , ...kinds]) => kinds.every((kind) => kind === 'wait_for'),
 	}),
 	// params are [what ("an image"), node title, model, description, connection line or null for a node that takes none] (media.ts): a generation
-	// spends the user's provider credit and writes a file to their storage, so it asks unless granted
+	// spends the user's provider credit and writes a file to their storage, so it asks unless granted, and past a few in one turn it asks anyway
 	[GENERATE_MEDIA_TOOL]: ask(
 		async ([what, node, model, description, connection]) => ({
 			title: `Generate ${text(what)} with ${text(node)} (${text(model)})`,
 			detail: `${quoted(description)} ${connection === null ? 'The engine runs the model.' : `It runs on your connection ${text(connection)}, and the provider may charge for it.`} The file is kept in your storage under .tmp.`,
 		}),
-		{ grant: 'mediaGenerations' }
+		{ grant: 'mediaGenerations', unasked: { max: GENERATIONS_UNASKED_PER_TURN, past: `This turn already generated ${GENERATIONS_UNASKED_PER_TURN} items without asking, the most it makes before asking for each one.` } }
 	),
 };
 
@@ -1107,6 +1114,8 @@ export class Approvals {
 	private readonly booting = new Map<string, Promise<void>>();
 	/** The checked view of each client object, so identity holds within a run. */
 	private readonly views = new WeakMap<object, object>();
+	/** How many acts of each capped name (AskRule.unasked) Auto or a grant let through with no card in this run, by act name. */
+	private readonly unaskedCounts = new Map<string, number>();
 	private readonly names: Names;
 
 	constructor(private readonly o: ApprovalsOptions) {
@@ -1219,17 +1228,25 @@ export class Approvals {
 			if (prepared) return prepared;
 		}
 
+		// step: past its cap for the run the card says so and offers no Always allow: neither Auto nor the grant is why it asks
+		const pastCap = this.pastCap(rule, act);
+		const told = pastCap && rule.unasked ? { ...card, detail: [card.detail, rule.unasked.past].filter(Boolean).join(' ') } : card;
 		// without settings an Always click would save nothing; on a run this conversation did not start the grant would not cover the next one
-		const asking = this.o.ask(rule.grant && this.o.settings && (!target || own()) ? { ...card, alwaysLabel: ALWAYS_LABELS[rule.grant] } : card);
-		// a switch to Auto, or the grant turned on, decides again: it approves the card, except for a run this conversation did not start, whose card waits for the user
+		const asking = this.o.ask(rule.grant && this.o.settings && (!target || own()) && !pastCap ? { ...told, alwaysLabel: ALWAYS_LABELS[rule.grant] } : told);
+		// a switch to Auto, or the grant turned on, decides again: it approves the card, except for a run this conversation did not start, whose card waits for the user,
+		// and except past the cap, where only the user's click does
 		let viaSettings: RunRecord | null = null;
+		let approvedBySettings = false;
 		const off = this.o.settings?.subscribe(() => {
-			if (!allowed(rule, this.prefs())) return;
+			if (approvedBySettings || !allowed(rule, this.prefs()) || this.pastCap(rule, act)) return;
 			if (target) {
 				const record = own();
 				if (!record) return;
 				viaSettings = record;
 			}
+			// step: a card the settings approve is let through with no click, so it counts toward the cap
+			approvedBySettings = true;
+			this.countUnasked(rule, act);
 			asking.approve();
 		});
 		let answer: ChatAskAnswer;
@@ -1250,15 +1267,32 @@ export class Approvals {
 
 	/**
 	 * The run an ask starts with no card, when Auto or its grant lets it through: on a pipeline run only
-	 * one this conversation started, rechecked right before the call. Null when it needs a card (or, in
-	 * Auto, is refused for a run this conversation did not start).
+	 * one this conversation started, rechecked right before the call, and for a capped act (AskRule.unasked)
+	 * only while this run let fewer through than its cap. Null when it needs a card (or, in Auto, is refused
+	 * for a run this conversation did not start). Synchronous from the check to the count, so calls of one
+	 * wave that arrive together cannot pass the cap between them.
 	 */
 	private letThrough(rule: AskRule, act: ToolAct, run: () => Promise<string>): (() => Promise<string>) | null {
-		if (!allowed(rule, this.prefs())) return null;
+		if (!allowed(rule, this.prefs()) || this.pastCap(rule, act)) return null;
 		const target = rule.target?.(act.params);
-		if (!target) return this.withPass(act, run);
+		if (!target) {
+			this.countUnasked(rule, act);
+			return this.withPass(act, run);
+		}
 		const record = this.o.runs?.owned(target);
-		return record ? this.withPass(act, this.rechecked(act.name, target, record, run)) : null;
+		if (!record) return null;
+		this.countUnasked(rule, act);
+		return this.withPass(act, this.rechecked(act.name, target, record, run));
+	}
+
+	/** Whether this run already let through as many of a capped act with no card as its rule allows (AskRule.unasked); never for an uncapped one. */
+	private pastCap(rule: AskRule, act: ToolAct): boolean {
+		return rule.unasked !== undefined && (this.unaskedCounts.get(act.name) ?? 0) >= rule.unasked.max;
+	}
+
+	/** Counts one capped act let through with no card (Auto, the grant, or a settings change that approved its card). */
+	private countUnasked(rule: AskRule, act: ToolAct): void {
+		if (rule.unasked) this.unaskedCounts.set(act.name, (this.unaskedCounts.get(act.name) ?? 0) + 1);
 	}
 
 	/**

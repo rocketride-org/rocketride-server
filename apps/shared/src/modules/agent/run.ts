@@ -821,8 +821,10 @@ export async function runAgent(request: string, callback: (type: string, content
 	if (options.signal.aborted) runEnded.abort();
 	const askUnsaved: ChoiceFn = (title, message) => userTime.during(choose(title, message, runEnded.signal));
 	// step: the store's own listing, so a folder move or delete sees a .env file inside the build trees the view does not list
-	// the link is the host's own client's: the checked client refuses every fs method, which would skip the file tools
-	const files = new FilesystemTools(vfs, afterSave, editor ? { choose: askUnsaved, editor } : undefined, host.listStored?.bind(host), (path, seconds) => requireClient(client).fsGetUrl(path, seconds));
+	// the link is the host's own client's: the checked client refuses every fs method, which would skip the file tools.
+	// file_url links only the files generate_media returned in this run, which the media toolkit below adds here
+	const generated = new Set<string>();
+	const files = new FilesystemTools(vfs, afterSave, editor ? { choose: askUnsaved, editor } : undefined, host.listStored?.bind(host), { sign: (path, seconds) => requireClient(client).fsGetUrl(path, seconds), generated });
 	// step: a toolkit cuts a long text before the loop sees it, and a cut value no longer matches,
 	// so each one, and the save hook above, hides the values the file tools hid before it cuts
 	const hide = (text: string): string => files.secrets.hideKnown(text);
@@ -859,7 +861,7 @@ export async function runAgent(request: string, callback: (type: string, content
 		// a generation runs on the host's own client, as the model's calls do: its act is rated before it runs, and the stop cancels it.
 		// Its status lines and the items it shows hold text the loop never saw, so they pass through shown too. A kind
 		// the person has not set up ends the turn with its request held as ask_user holds one, so the chat asks for a model
-		new MediaToolkit(client, { signal: options.signal, settings: options.media ?? {}, leftOff: options.mediaLeftOff ?? [], ask: (request) => askUser.hold(request), progress: (text) => callback('thinking', shown(text)), shown: (item, text) => options.showMedia?.(item, shown(text)) }),
+		new MediaToolkit(client, { signal: options.signal, settings: options.media ?? {}, leftOff: options.mediaLeftOff ?? [], ask: (request) => askUser.hold(request), progress: (text) => callback('thinking', shown(text)), shown: (item, text) => options.showMedia?.(item, shown(text)), generated }),
 		...(showView ? [new ShowViewToolkit(vfs, showFor(showView))] : []),
 		// step: only where the host can open the upload page
 		...(host.openUpload ? [new SampleToolkit(approvals.client, client, options.conversationId ?? '', (request) => askUser.hold(request), (token) => !!ledger.owned(byToken(token)), hide)] : []),

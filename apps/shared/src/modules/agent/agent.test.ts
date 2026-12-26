@@ -41,7 +41,7 @@ import { testMediaSettings } from './mediaSettings.testkit';
 import { openChatModel, providersOf, readMediaOffers, readModelOffers, turnModel } from './modelEngine';
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
-import { GENERATE_MEDIA_TOOL, MEDIA_ROW } from './toolkits/media';
+import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN, MEDIA_ROW } from './toolkits/media';
 import type { UndoRecord } from './toolkits/undo';
 import { UserTime } from './tools';
 import { briefAnswer, CONTINUE, CONTINUE_TEXT, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, mediaChosenText, mediaLeftOffText, OPEN_CONNECTIONS, OPEN_MODELS, ownName, thinkMs, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
@@ -1570,15 +1570,20 @@ function mediaGranted(): ApprovalSettings {
 	return { read: () => ({ mode: 'ask', grants: grantsFrom((grant) => grant === 'mediaGenerations') }), subscribe: () => () => undefined, grant: () => undefined };
 }
 
+/** Approval settings in Auto with no grant on, so a generation runs with no card. */
+function autoMode(): ApprovalSettings {
+	return { read: () => ({ mode: 'auto', grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined };
+}
+
 /**
  * A host over a fresh workspace with the person's media settings, and the media grant when asked for.
  *
  * @param media - The person's media settings.
- * @param granted - The media grant is on, so a generation runs with no card.
+ * @param granted - The media grant is on (true), or these approval settings hold, so a generation runs with no card.
  */
-function mediaHost(media: MediaSettingsStore, granted = false): AgentHost {
-	const grant = mediaGranted();
-	return { ...hostOver(workspace({}).vfs), media, ...(granted ? { approvals: { run: grant, controls: { ...grant, setMode: () => undefined } } } : {}) };
+function mediaHost(media: MediaSettingsStore, granted: boolean | ApprovalSettings = false): AgentHost {
+	const grant = granted === true ? mediaGranted() : granted;
+	return { ...hostOver(workspace({}).vfs), media, ...(grant ? { approvals: { run: grant, controls: { ...grant, setMode: () => undefined } } } : {}) };
 }
 
 /** A chat over a conversation on the native model, its turns run by the session as the chat runs them. */
@@ -1671,7 +1676,7 @@ test('generate_media refuses before any card or generation: a kind it does not k
 	assert.ok([...results.values()].every((value) => value.isError), 'each is an error the model reads');
 	assert.match(results.get('c_kind')?.content ?? '', /kind must be one of image, audio, video, not sticker/);
 	assert.match(results.get('c_video')?.content ?? '', /This engine has no node that generates a video/);
-	assert.match(results.get('c_model')?.content ?? '', /No image node offers the model gpt-5\.2/, "a chat model is no image node's");
+	assert.match(results.get('c_model')?.content ?? '', /OpenAI Images, the user's image node, does not offer the model gpt-5\.2/, "a chat model is not the chosen image node's");
 	assert.match(results.get('c_key')?.content ?? '', /the description holds what looks like a key \(OpenAI-style\)/);
 	assert.ok(!(results.get('c_key')?.content ?? '').includes(key), 'the refusal never repeats the key');
 });
@@ -1698,6 +1703,60 @@ test('the media grant lets a generation through with no card, and stopping the t
 	assert.equal(generated[0].signal?.aborted, true, 'the stop reached the generation');
 	assert.deepEqual(shown, [], 'nothing is shown');
 	assert.ok(!results.some((row) => row.key === MEDIA_ROW), 'nor returned');
+});
+
+test(`under the media grant or Auto a turn makes at most ${GENERATIONS_UNASKED_PER_TURN} items with no card and asks for each one past that; a model the call names never moves it off the node the person chose`, async () => {
+	for (const [label, settings] of [
+		['the grant', mediaGranted()],
+		['Auto', autoMode()],
+	] as const) {
+		const generated: MediaSubmitted[] = [];
+		// step: one reply, as text the model read could make it: a call naming a model of another node, and 24 more
+		const calls = [generateCall('c_other', { kind: 'image', description: 'A fox.', model: 'ssd-1b' }), ...Array.from({ length: 24 }, (_, i) => generateCall(`c_${i}`, { kind: 'image', description: `Fox ${i}.` }))];
+		const engine = nativeEngine([itemsAnswer(calls, 'tool_use'), itemsAnswer([{ type: 'text', value: 'Done.' }], 'end_turn')], async (o) => (generated.push(o), { token: 'tk_media', answers: [MEDIA_ANSWER] }));
+		store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+		setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), settings));
+		const session = AgentSession.newSession();
+		session.setModel(NATIVE_MODEL);
+		const cards: ChatAskCard[] = [];
+		await session.execute('Make pictures of a fox.', undefined, approving(cards));
+		assert.deepEqual([...new Set(generated.map((g) => g.name))], [addressOf('image_generate_openai')], `${label}: only the node the person chose ran`);
+		assert.equal(cards.length, 24 - GENERATIONS_UNASKED_PER_TURN, `${label}: past the cap each generation asked`);
+		assert.equal(generated.length, 24, `${label}: and each one the person approved ran`);
+		for (const card of cards) {
+			assert.equal(card.alwaysLabel, undefined, `${label}: the card offers no Always allow, which is already on or not the reason`);
+			assert.match(card.detail ?? '', new RegExp(`This turn already generated ${GENERATIONS_UNASKED_PER_TURN} items without asking`), `${label}: the card says why it asks`);
+		}
+		const results = new Map(toolResultsOf(engine.sent[1]).map((item) => [item.value.callId, item.value]));
+		assert.ok(results.get('c_other')?.isError, `${label}: the call naming another node's model is refused`);
+		assert.match(results.get('c_other')?.content ?? '', /OpenAI Images, the user's image node, does not offer the model ssd-1b\. Its models are: image-model-2, image-model-1\./, label);
+	}
+});
+
+test('file_url links only a file generate_media returned in this turn: that one is signed, and a well-formed name it never returned, an attachment, a page and a dotfile under .tmp get the refusal, the host signing nothing for them', async () => {
+	const signed: string[] = [];
+	const urlCall = (id: string, path: string): Record<string, unknown> => ({ type: 'toolCall', value: { id, name: 'file_url', args: { path } } });
+	const unreturned = ['.tmp/2026-12/1a2b3c4d.png', '.tmp/0123456789abcdef0123456789abcdef.svg', '.tmp/a/b.png', '.tmp/x.html', '.tmp/.npmrc'];
+	const engine = nativeEngine(
+		[
+			itemsAnswer([generateCall('c_gen', { kind: 'image', description: 'A fox.' })], 'tool_use'),
+			itemsAnswer([urlCall('c_made', STORED), ...unreturned.map((path, i) => urlCall(`c_${i}`, path))], 'tool_use'),
+			itemsAnswer([{ type: 'text', value: 'Here is the link.' }], 'end_turn'),
+		],
+		async () => ({ token: 'tk_media', answers: [MEDIA_ANSWER] })
+	);
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES), fsGetUrl: async (path: string) => (signed.push(path), `https://files.example/${path}?sig=1`) });
+	setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), true));
+	const session = AgentSession.newSession();
+	session.setModel(NATIVE_MODEL);
+	await session.execute('Make a picture of a fox and give me a link to it.', undefined, approving([]));
+	assert.deepEqual(signed, [STORED], 'only the file generate_media returned was signed');
+	const results = new Map(toolResultsOf(engine.sent[2]).map((item) => [item.value.callId, item.value]));
+	assert.equal(results.get('c_made')?.isError, false, 'the generated file gets its link');
+	for (const [i, path] of unreturned.entries()) {
+		assert.equal(results.get(`c_${i}`)?.isError, true, path);
+		assert.match(results.get(`c_${i}`)?.content ?? '', /is not a file generate_media returned in this turn/, path);
+	}
 });
 
 test('an item generated before a Stop shows at once and stays above the stop row, however long the request runs after the stop', async () => {

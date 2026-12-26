@@ -18,6 +18,8 @@ import { MessageBubble } from './MessageBubble';
 import { extractTextFromResult } from '../hooks/useChatMessages';
 
 const IMAGE = { type: 'image', value: { mimeType: 'image/png', url: 'https://store.example/chart.png?sig=1' } } as const;
+/** An image the chat draws at once: its bytes inline (a link of another origin waits for the person, MediaView). */
+const DRAWN = { type: 'image', value: { mimeType: 'image/png', data: 'iVBORw0KGgo=' } } as const;
 const result = (answers: unknown[]): PIPELINE_RESULT => ({ name: 'result', path: '', objectId: 'object-1', result_types: { answers: 'answers' }, answers });
 const bot = (extra: Partial<ChatMessage>): ChatMessage => ({ id: 1, sender: 'bot', text: '', timestamp: '09:00', ...extra });
 
@@ -59,12 +61,12 @@ describe('AnswerItems', () => {
 	});
 
 	it('draws a bot row with text, an image and text in that order', () => {
-		const html = renderToStaticMarkup(<MessageBubble message={bot({ text: 'Before. After.', items: [{ type: 'text', value: 'Before.' }, IMAGE, { type: 'text', value: 'After.' }] })} />);
+		const html = renderToStaticMarkup(<MessageBubble message={bot({ text: 'Before. After.', items: [{ type: 'text', value: 'Before.' }, DRAWN, { type: 'text', value: 'After.' }] })} />);
 		const before = html.indexOf('Before.');
 		const image = html.indexOf('<img');
 		const after = html.indexOf('After.');
 		assert.ok(before >= 0 && image > before && after > image, 'text, image, text in that order');
-		const transcript = renderToStaticMarkup(<MessageBubble variant="transcript" message={bot({ text: 'x', items: [{ type: 'text', value: 'Before.' }, IMAGE] })} />);
+		const transcript = renderToStaticMarkup(<MessageBubble variant="transcript" message={bot({ text: 'x', items: [{ type: 'text', value: 'Before.' }, DRAWN] })} />);
 		const transcriptBefore = transcript.indexOf('Before.');
 		assert.ok(transcriptBefore >= 0 && transcript.indexOf('<img') > transcriptBefore, 'the transcript row draws text, then the image');
 	});

@@ -308,6 +308,14 @@ export const FILE_URL_SECONDS = 3600;
 /** Gives the link to one stored file that works for `seconds` (the client's fsGetUrl). */
 export type StoredLinker = (path: string, seconds: number) => Promise<string>;
 
+/** What file_url needs: the host's linker, and the files it may link. */
+export interface StoredLinks {
+	/** Gives the link (the client's fsGetUrl). */
+	readonly sign: StoredLinker;
+	/** The stored paths generate_media returned in this run (MediaToolkit adds each): the only files file_url links. */
+	readonly generated: ReadonlySet<string>;
+}
+
 // =============================================================================
 // PATH HYGIENE — generic validation, no layout knowledge
 // =============================================================================
@@ -647,8 +655,8 @@ export class FilesystemTools extends AgentToolkit {
 	/** The store's own listing, which skips no folder; absent, the folder checks see only what the view lists (folderFiles). */
 	private readonly listStored?: StoredLister;
 
-	/** The link to a stored file; absent, the toolkit offers no file_url. */
-	private readonly urlOf?: StoredLinker;
+	/** The link to a generated file; absent, the toolkit offers no file_url. */
+	private readonly links?: StoredLinks;
 
 	/**
 	 * @param vfs - The host's workspace view: the SAME instance its editors register
@@ -658,17 +666,17 @@ export class FilesystemTools extends AgentToolkit {
 	 * @param unsaved - How to ask about unsaved changes; without it a dirty path is refused.
 	 * @param listStored - The host's listing of the store that skips no folder (AgentHost.listStored), for the
 	 *   `.env` check of a folder move or delete inside the build trees the view does not list.
-	 * @param urlOf - Gives the link to a stored file (the client's fsGetUrl), for file_url; without it the
-	 *   toolkit offers no file_url.
+	 * @param links - The link to a stored file (the client's fsGetUrl) and the files generate_media returned in
+	 *   this run, the only ones it links, for file_url; without it the toolkit offers no file_url.
 	 */
-	constructor(vfs: IWorkspaceFileSystem, afterSave?: (path: string, content: string) => Promise<string>, unsaved?: UnsavedOptions, listStored?: StoredLister, urlOf?: StoredLinker) {
+	constructor(vfs: IWorkspaceFileSystem, afterSave?: (path: string, content: string) => Promise<string>, unsaved?: UnsavedOptions, listStored?: StoredLister, links?: StoredLinks) {
 		super();
 		this.vfs = vfs;
 		this.undo = new UndoRecord(vfs);
 		this.afterSave = afterSave;
 		this.unsaved = unsaved;
 		this.listStored = listStored;
-		this.urlOf = urlOf;
+		this.links = links;
 	}
 
 	// ── Internals ────────────────────────────────────────────────────────
@@ -1220,27 +1228,29 @@ export class FilesystemTools extends AgentToolkit {
 	}
 
 	/**
-	 * file_url: the link to one generated file, as the server signs it. Only a file directly in the caller's
-	 * own `.tmp` folder, where the media tools store what they make, gets one: a link serves the file as stored,
-	 * so it would not hide what a read hides, and the host signs the path as an account-store path,
-	 * untranslated, so any other path could name a store file no read tool reads (`.projects/.appdev/<app>/...`).
-	 * The path is checked as a read's is first (`.env`, refused characters, traversal), then refused unless it is
-	 * exactly `.tmp/<name>` as the model wrote it, before anything is asked of the host. Rated free (approval.ts).
+	 * file_url: the link to one generated file, as the server signs it. Only a file generate_media returned in
+	 * this run (this turn) gets one: a link serves the file as stored, so it would not hide what a read hides;
+	 * the host signs the path as an account-store path, untranslated, so any other path could name a store file
+	 * no read tool reads (`.projects/.appdev/<app>/...`); and the caller's own `.tmp` also holds the person's
+	 * attachments and what other pipelines wrote, of any type (an `.svg` or `.html` runs script where it is
+	 * opened). The path is checked as a read's is first (`.env`, refused characters, traversal), then refused
+	 * unless it is under the caller's own `.tmp` exactly as the model wrote it and is one generate_media
+	 * returned, before anything is asked of the host. Rated free (approval.ts).
 	 *
-	 * @param linker - Gives the link (the toolkit offers the tool only with one).
+	 * @param links - Gives the link, and holds the files generate_media returned (the toolkit offers the tool only with them).
 	 * @param rawPath - The file's path, as a tool returned it.
 	 * @returns The step: its act, and the run that answers JSON {url, validForSeconds}.
-	 * @throws normalizePath's error or a RefusedError for a path a read refuses; a RefusedError for any path but a generated file's.
+	 * @throws normalizePath's error or a RefusedError for a path a read refuses; a RefusedError for any path but a file generate_media returned in this run.
 	 */
-	private async prepareUrl(linker: StoredLinker, rawPath: unknown): Promise<ToolStep> {
+	private async prepareUrl(links: StoredLinks, rawPath: unknown): Promise<ToolStep> {
 		const path = this.readablePath('file_url', rawPath);
-		// step: exactly the caller's own top-level .tmp, as written: not `.tmp` itself, not a team's or a subfolder's .tmp, nothing normalizePath had to change
-		if (rawPath !== path || !path.startsWith(GENERATED_FOLDER) || path.length === GENERATED_FOLDER.length) {
-			throw new RefusedError(`file_url refused: ${path} is not a file the media tools generated. file_url links only a generated file under ${GENERATED_FOLDER} (the path generate_media returned); name any other file to the user by its path instead.`);
+		// step: the caller's own top-level .tmp, as written (not `.tmp` itself, not a team's or a subfolder's .tmp, nothing normalizePath had to change), and a file generate_media returned this turn
+		if (rawPath !== path || !path.startsWith(GENERATED_FOLDER) || path.length === GENERATED_FOLDER.length || !links.generated.has(path)) {
+			throw new RefusedError(`file_url refused: ${path} is not a file generate_media returned in this turn. file_url links only those (the exact path generate_media returned, under ${GENERATED_FOLDER}); name any other file to the user by its path instead. An item made in an earlier turn is still shown in the chat.`);
 		}
 		return {
 			act: { name: FILE_URL_TOOL, params: [path] },
-			run: async () => JSON.stringify({ url: await linker(path, FILE_URL_SECONDS), validForSeconds: FILE_URL_SECONDS }),
+			run: async () => JSON.stringify({ url: await links.sign(path, FILE_URL_SECONDS), validForSeconds: FILE_URL_SECONDS }),
 		};
 	}
 
@@ -1460,19 +1470,19 @@ export class FilesystemTools extends AgentToolkit {
 
 	/** file_url, where the host can give a stored file's link. */
 	private urlTools(): AgentTool[] {
-		const linker = this.urlOf;
-		if (!linker) return [];
+		const links = this.links;
+		if (!links) return [];
 		return [
 			new AgentTool({
 				name: FILE_URL_TOOL,
-				description: `The URL of one generated file: an image, audio clip or video generate_media stored under ${GENERATED_FOLDER}, given the path it returned exactly. It works for no other file: workspace files are refused, so name those to the user by their path. The URL opens or plays the file in a browser and stops working after ${FILE_URL_SECONDS / 60} minutes, so give it to the user or use it now; never write it into a file.`,
+				description: `The URL of one generated file: an image, audio clip or video generate_media stored under ${GENERATED_FOLDER} in this turn, given the path it returned exactly. It works for no other file: workspace files and files of earlier turns are refused, so name those to the user by their path. The URL opens or plays the file in a browser and stops working after ${FILE_URL_SECONDS / 60} minutes, so give it to the user or use it now; never write it into a file.`,
 				parameters: {
 					type: 'object',
 					properties: { path: { type: 'string', description: `The generated file's path as generate_media returned it (${GENERATED_FOLDER}<name>)` } },
 					required: ['path'],
 					additionalProperties: false,
 				},
-				prepare: (a) => this.prepareUrl(linker, a.path),
+				prepare: (a) => this.prepareUrl(links, a.path),
 			}),
 		];
 	}

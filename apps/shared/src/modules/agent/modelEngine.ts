@@ -43,7 +43,7 @@ import { connectionNameFor } from 'shell';
 
 import { isAuthRequiredRefusal, isConsentReason, missingNodesOf, refusalDialogOf } from '../../tools/pipelines/authRequired';
 import { usedConnection, whoseOf } from './connections';
-import { listsModel, MEDIA_KINDS, MEDIA_NOUNS, mediaAmong, mediaReady, ModelFailure, modelAmong, modelSetting, offersModel, type ChatModel, type KeyTrouble, type MediaChoice, type MediaKind, type MediaNode, type MediaOffer, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type OfferConnection, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
+import { listsModel, MEDIA_KINDS, MEDIA_NOUNS, mediaAmong, ModelFailure, modelAmong, modelSetting, offersModel, type ChatModel, type KeyTrouble, type MediaChoice, type MediaKind, type MediaNode, type MediaOffer, type ModelChoice, type ModelOffer, type ModelRequest, type ModelResponse, type OfferConnection, type Provider, type ProviderId, type ProviderModels, type ProviderOffer } from './model';
 import { messageOf, NOT_CONNECTED_MESSAGE, type ClientGetter } from './toolkits/common';
 import { readTokens, type Tokens } from './usage';
 
@@ -734,8 +734,10 @@ export interface MediaTarget {
 
 /**
  * The node and model one generation of a kind runs on, read fresh, so a connection added since counts: the
- * person's setting (mediaAmong), or, with `model` named, a node of the kind that offers it, the setting's node
- * first, else one that can serve now, else any. Whether its connection can serve now is the caller's to check.
+ * person's setting (mediaAmong), or, with `model` named, that model on the setting's node when the node offers
+ * it or takes any name. A named model never moves the generation to another node, or so to another connection:
+ * which node runs a kind is the person's to choose in the model panel. Whether its connection can serve now is
+ * the caller's to check.
  *
  * @param client - The connected client.
  * @param kind - The kind to generate.
@@ -743,7 +745,7 @@ export interface MediaTarget {
  * @param model - The model the call names; '' for the setting's.
  * @returns The node and model; null when the person has no usable choice for the kind (none set, or the node or
  *   model set is gone), so they are to be asked.
- * @throws The refusal the model reads: no node of the kind in the engine, a model no node of it offers, or a read that failed.
+ * @throws The refusal the model reads: no node of the kind in the engine, a model the chosen node does not offer, or a read that failed.
  */
 export async function mediaFor(client: ClientGetter, kind: MediaKind, wanted: MediaChoice | undefined, model: string): Promise<MediaTarget | null> {
 	const c = client();
@@ -752,32 +754,27 @@ export async function mediaFor(client: ClientGetter, kind: MediaKind, wanted: Me
 	if (!reach) throw new Error(`The agent could not read the engine's media nodes or the user's connections, so it cannot generate ${MEDIA_NOUNS[kind]} now. Try again.`);
 	const ofKind = reach.media.filter((offer) => offer.kind === kind);
 	// step: asking the person to choose is no help when the engine has no node of the kind
-	if (ofKind.length === 0) throw new Error(noMediaText(kind, ofKind, model, reach.mediaUnread.length > 0));
+	if (ofKind.length === 0) throw new Error(noMediaText(kind, reach.mediaUnread.length > 0));
 	const chosen = mediaAmong(ofKind, kind, wanted);
-	if (!chosen) return null;
-	const pick = model ? namedModel(ofKind, chosen, model) : chosen;
-	const offer = pick && ofKind.find((candidate) => candidate.service === pick.service);
-	if (pick && offer) return { offer, model: pick.model };
-	throw new Error(noMediaText(kind, ofKind, model, false));
+	const offer = chosen && ofKind.find((candidate) => candidate.service === chosen.service);
+	if (!chosen || !offer) return null;
+	if (!model) return { offer, model: chosen.model };
+	// step: a model the call names runs only on the node the person chose for the kind
+	if (offersModel(offer, model) || offer.models.kind === 'typed') return { offer, model };
+	throw new Error(notOnChosenText(kind, offer, model));
 }
 
-/**
- * The node a call that names its model runs on, among the nodes of its kind that offer the model, and
- * then those that take any name: the pick's node first, then one that can serve now, then the first.
- */
-function namedModel(offers: readonly MediaOffer[], wanted: MediaChoice | undefined, model: string): MediaChoice | undefined {
-	const taking = [...offers.filter((offer) => offersModel(offer, model)), ...offers.filter((offer) => offer.models.kind === 'typed')];
-	const node = taking.find((offer) => offer.service === wanted?.service) ?? taking.find(mediaReady) ?? taking[0];
-	return node && { service: node.service, model };
+/** Why a model the call named cannot run: the node the person chose for the kind does not offer it, in words the model acts on. */
+function notOnChosenText(kind: MediaKind, offer: MediaOffer, model: string): string {
+	const models = offer.models.kind === 'listed' ? offer.models.offers.map((listed) => listed.model) : [];
+	return `${offer.title}, the user's ${kind} node, does not offer the model ${model}. Its models are: ${models.join(', ')}. Call this tool again with one of them, or without model to use the user's pick. Another node is the user's to choose in the model panel: if they asked for one, tell them.`;
 }
 
-/** Why no node of a kind can run a generation, in words the model acts on: none in the engine (or not all read), or none offering the model named. */
-function noMediaText(kind: MediaKind, offers: readonly MediaOffer[], model: string, unread: boolean): string {
+/** Why no node of a kind can run a generation, in words the model acts on: none in the engine, or not all of them read. */
+function noMediaText(kind: MediaKind, unread: boolean): string {
 	const noun = MEDIA_NOUNS[kind];
-	if (offers.length === 0 && unread) return `The agent could not read all of the engine's media nodes, so it cannot generate ${noun} now. Try again.`;
-	if (offers.length === 0) return `This engine has no node that generates ${noun}, so none can be made here. Tell the user; do not call this tool again for it.`;
-	const models = offers.flatMap((offer) => (offer.models.kind === 'listed' ? offer.models.offers.map((listed) => listed.model) : []));
-	return `No ${kind} node offers the model ${model}. Its models are: ${models.join(', ')}. Call this tool again with one of them, or without model to use the user's pick.`;
+	if (unread) return `The agent could not read all of the engine's media nodes, so it cannot generate ${noun} now. Try again.`;
+	return `This engine has no node that generates ${noun}, so none can be made here. Tell the user; do not call this tool again for it.`;
 }
 
 /**
