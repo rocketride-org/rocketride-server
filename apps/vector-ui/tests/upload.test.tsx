@@ -218,6 +218,16 @@ describe('uploading', () => {
 		assert.deepEqual(callsOf('get').map(({ input }) => input.object_id), ['id of d.txt']);
 	});
 
+	it('reads the list again after a failure in the result, since a part may be stored', async () => {
+		await open(source('dropper_1'));
+		world.step = (_file, name) => (name === 'close' ? { objectId: 'x', error: 'refused' } : undefined);
+		await drop('a.txt');
+		const lists = callsOf('list_documents').length;
+		await press('Upload 1 file');
+		assert.deepEqual(said(), { 'a.txt': `refused. ${PART}` });
+		assert.equal(callsOf('list_documents').length, lists + 1);
+	});
+
 	it('a document that is not found yet can be looked for again', async () => {
 		await open(source('dropper_1'));
 		const answer = world.answer;
