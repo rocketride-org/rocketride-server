@@ -175,6 +175,9 @@ class IInstance(IInstanceBase):
         self._media_stored = {}
         # Lanes whose by-value stream stays by value past the limit: the caller's .tmp refused the switch
         self._media_inline = set()
+        # What the object holds unstored over all such streams (at most UNSTORED_MAX_BYTES), and their result entries
+        self._unstored_total = 0
+        self._unstored_entries = []
         # This call's result keys (see beginInstance)
         self._lane_name = None
         self._lanes = {}
@@ -253,6 +256,8 @@ class IInstance(IInstanceBase):
         self._discard_media_writes()
         self._media_stored = {}
         self._media_inline = set()
+        self._unstored_total = 0
+        self._unstored_entries = []
         # The new object's own fields are not in the result yet
         self._described = False
 
@@ -568,20 +573,29 @@ class IInstance(IInstanceBase):
     def _hold_unstored(self, lane: str, data: bytes) -> None:
         """Hold a chunk of a by-value stream the caller's ``.tmp`` refused to store, up to ``UNSTORED_MAX_BYTES``.
 
+        The bound is the object's: what it holds unstored over all its streams (those already in its result
+        included), so several streams under it cannot add up past it.
+
         Args:
             lane (str): The media lane, in ``_media_inline``.
             data (bytes): The chunk.
 
         Raises:
-            RuntimeError: The stream would pass ``UNSTORED_MAX_BYTES``: what was held is released first.
+            RuntimeError: The object would pass ``UNSTORED_MAX_BYTES``: what it held unstored is released first,
+                the entries of its earlier such streams taken out of the result.
         """
         buffer = self._media_buffers[lane]
-        if len(buffer) + len(data) > UNSTORED_MAX_BYTES:
+        if self._unstored_total + len(data) > UNSTORED_MAX_BYTES:
             self._media_buffers[lane] = bytearray()
+            for key, entry in self._unstored_entries:
+                self.instance.currentObject.response[key].remove(entry)
+            self._unstored_entries = []
+            self._unstored_total = 0
             raise RuntimeError(
                 f'response: the {lane} stream passed {UNSTORED_MAX_BYTES} bytes and the caller has no .tmp to '
                 'store it in'
             )
+        self._unstored_total += len(data)
         buffer += data
 
     def _switch_to_reference(self, lane: str, mimeType: str, data: bytes) -> bool:
@@ -610,6 +624,8 @@ class IInstance(IInstanceBase):
             # Nothing is open: a refused open opened nothing, and a refused write was discarded by
             # _write_media_chunk
             self._media_inline.add(lane)
+            # What it held before the limit is held unstored from now on, and counts toward the object's bound
+            self._unstored_total += len(buffer)
             warning(
                 f'response: the {lane} stream reached {INLINE_MAX_BYTES} bytes and the caller has no .tmp to store it '
                 f'in ({e}); it is returned by value (base64) instead'
@@ -795,6 +811,9 @@ class IInstance(IInstanceBase):
         if detail:
             entry['metadata'] = detail
         self.instance.currentObject.response[key].append(entry)
+        if lane in self._media_inline:
+            # Its bytes stay held in the result: taken out again if the object passes its unstored bound
+            self._unstored_entries.append((key, entry))
 
     def writeAudio(self, aviAction: int, mimeType: str, data: bytes):
         self._write_media('audio', aviAction, mimeType, data)

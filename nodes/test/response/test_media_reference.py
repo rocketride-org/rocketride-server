@@ -764,6 +764,33 @@ def test_a_chunk_past_the_ceiling_at_the_refused_switch_fails_the_object(monkeyp
     assert len(node._media_buffers['image']) == 0
 
 
+def test_streams_each_under_the_ceiling_whose_sum_passes_it_fail_the_object_and_leave_nothing(monkeypatch):
+    # The ceiling is the object's: what it holds unstored over all its streams, not each stream alone
+    monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
+    monkeypatch.setattr(response_module, 'UNSTORED_MAX_BYTES', 16)
+    node = _node(_Tmp(refuse_open=True))
+
+    _stream(node, 'image', 'image/png', [b'AAAA'] * 3)
+    with pytest.raises(RuntimeError, match=r'has no \.tmp to store it in'):
+        _stream(node, 'image', 'image/png', [b'BBBB'] * 3)
+
+    assert len(node._media_buffers['image']) == 0
+    assert node.instance.currentObject.response.get('image', []) == [], 'no unstored stream of the object stays'
+
+
+def test_streams_whose_sum_stays_under_the_ceiling_with_no_tmp_stay_by_value(monkeypatch):
+    monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
+    monkeypatch.setattr(response_module, 'UNSTORED_MAX_BYTES', 16)
+    node = _node(_Tmp(refuse_open=True))
+
+    _stream(node, 'image', 'image/png', [b'AAAA'] * 2)
+    _stream(node, 'audio', 'audio/wav', [b'BBBB'] * 2)
+
+    response = node.instance.currentObject.response
+    assert base64.b64decode(response['image'][0]['image']) == b'AAAA' * 2
+    assert base64.b64decode(response['audio'][0]['audio']) == b'BBBB' * 2
+
+
 def test_up_to_the_ceiling_with_no_tmp_stays_by_value(monkeypatch):
     monkeypatch.setattr(response_module, 'INLINE_MAX_BYTES', 8)
     monkeypatch.setattr(response_module, 'UNSTORED_MAX_BYTES', 16)
