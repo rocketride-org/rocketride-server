@@ -44,7 +44,7 @@ import pytest
 
 from ai.account.file_store import FileStore, MAX_CHUNK_SIZE
 from ai.account.models import RequestContext
-from ai.account.store import Store, StorageError, StorageNotFoundError, VersionMismatchError
+from ai.account.store import Store, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
 from ai.account.store_providers.filesystem import FilesystemStore, filesystem
 from ai.account.store_providers.memory import MemoryStore
 
@@ -852,11 +852,24 @@ _HANG_GUARD_SECONDS = 600.0
 
 
 async def _to_the_end(operations, what: str) -> list:
-    """Run store operations at once and answer their results; a batch that never ends fails as a deadlock."""
-    try:
-        return await asyncio.wait_for(asyncio.gather(*operations), timeout=_HANG_GUARD_SECONDS)
-    except asyncio.TimeoutError:
-        raise AssertionError(f'deadlock: {what} did not end in {_HANG_GUARD_SECONDS:g} seconds') from None
+    """Run store operations at once and answer their results; a batch that never ends fails as a deadlock.
+
+    The wait never cancels and then waits for what it cancelled, as ``asyncio.wait_for`` does: a store
+    operation takes a cancel only once its worker has ended (``run_to_end``), so a worker that is stuck
+    would hold such a wait for ever and the deadlock would never be reported. An operation that fails
+    ends the wait at once with its own error.
+    """
+    tasks = [asyncio.ensure_future(operation) for operation in operations]
+    done, pending = await asyncio.wait(tasks, timeout=_HANG_GUARD_SECONDS, return_when=asyncio.FIRST_EXCEPTION)
+    # Asked to stop and not waited for: the test's result does not depend on when, or whether, they end
+    for task in pending:
+        task.cancel()
+    for task in tasks:
+        if task in done and task.exception() is not None:
+            raise task.exception()
+    if pending:
+        raise AssertionError(f'deadlock: {what} did not end in {_HANG_GUARD_SECONDS:g} seconds')
+    return [task.result() for task in tasks]
 
 
 def _every_stripe_is_free(root: str) -> int:
@@ -877,11 +890,44 @@ def _every_stripe_is_free(root: str) -> int:
     return len(stripes)
 
 
+async def _stuck_as_a_store_operation(release: threading.Event) -> None:
+    """An operation whose worker thread is stuck until released, and that takes a cancel only once it has ended."""
+    await run_to_end(asyncio.to_thread(release.wait))
+
+
 @pytest.mark.asyncio
-async def test_a_batch_that_never_ends_fails_as_a_deadlock(monkeypatch):
+async def test_a_batch_whose_worker_is_stuck_fails_as_a_deadlock(monkeypatch):
+    """Red while the guard cancelled and then waited: a store operation defers its cancel, so the guard never fired."""
     monkeypatch.setattr(sys.modules[__name__], '_HANG_GUARD_SECONDS', 0.05)
-    with pytest.raises(AssertionError, match='deadlock: the writes did not end'):
-        await _to_the_end([asyncio.Event().wait()], 'the writes')
+    release = threading.Event()
+    stuck = asyncio.ensure_future(_stuck_as_a_store_operation(release))
+    try:
+        with pytest.raises(AssertionError, match='deadlock: the writes did not end in 0.05 seconds'):
+            await _to_the_end([stuck], 'the writes')
+        assert not stuck.done(), 'the guard reported the deadlock without waiting for the stuck worker'
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await stuck
+
+
+@pytest.mark.asyncio
+async def test_an_operation_that_fails_ends_the_batch_at_once_with_its_own_error():
+    """A failure is the store's own error, raised while another operation of the batch is still out."""
+    release = threading.Event()
+    stuck = asyncio.ensure_future(_stuck_as_a_store_operation(release))
+
+    async def refused() -> None:
+        raise VersionMismatchError('the file is at another version')
+
+    try:
+        with pytest.raises(VersionMismatchError):
+            await _to_the_end([stuck, refused()], 'the writes')
+        assert not stuck.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await stuck
 
 
 @pytest.mark.asyncio
