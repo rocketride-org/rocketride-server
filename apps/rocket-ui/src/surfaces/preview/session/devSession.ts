@@ -66,7 +66,7 @@ import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { scopedFileSystem } from 'shared/modules/vfs/scopedFileSystem';
 import { StaleVersionError } from 'shared/modules/vfs/stagedFileSystem';
 import { AGENT_ORIGIN, markBuildWrite, onBootCard } from 'shared/modules/agent/toolkits/filesystem';
-import { findAgentHost } from 'shared/modules/agent/host';
+import { findAgentHost, type BootApproval, type BootConfirm } from 'shared/modules/agent/host';
 import { agentBootLetThrough } from 'shared/modules/agent/toolkits/approval';
 import { getWorkspace, storePathToVirtual, type Workspace } from '../../workspace/vfs/workspace';
 import type { RocketRideClient, ShellNotification } from 'shell';
@@ -323,7 +323,7 @@ interface AgentOpenedFolder {
 	/** How many openings hold it (holdAgentOpenedBuilder). */
 	holds: number;
 	/** The folder's boot approval again, from the latest show_view of it; a rejection builds nothing. */
-	confirm: () => Promise<void>;
+	confirm: BootConfirm;
 	/** The folder's last approved build, whichever of its sessions made it. */
 	approved: ApprovedBuild | null;
 	/**
@@ -362,7 +362,7 @@ function agentOpenedFolder(view: Workspace['view'], folder: string): AgentOpened
  * @param confirm - The folder's boot approval again, which every build of the builder from the files asks first.
  * @returns Releases this hold; safe to call more than once.
  */
-export function holdAgentOpenedBuilder(view: Workspace['view'], folder: string, confirm: () => Promise<void>): () => void {
+export function holdAgentOpenedBuilder(view: Workspace['view'], folder: string, confirm: BootConfirm): () => void {
 	const folders = agentOpenedFolders.get(view) ?? new Map<string, AgentOpenedFolder>();
 	agentOpenedFolders.set(view, folders);
 	const record = folders.get(folder);
@@ -386,7 +386,7 @@ export function holdAgentOpenedBuilder(view: Workspace['view'], folder: string, 
  * so its builds from the files ask in the chat that is running now. Does nothing for a folder the agent's
  * builder does not hold.
  */
-export function renewAgentOpenedBuilder(view: Workspace['view'], folder: string, confirm: () => Promise<void>): void {
+export function renewAgentOpenedBuilder(view: Workspace['view'], folder: string, confirm: BootConfirm): void {
 	const record = agentOpenedFolder(view, folder);
 	if (record) record.confirm = confirm;
 }
@@ -559,7 +559,7 @@ export class WebDevSession {
 	/** Set when a held build from the files stopped with no approval and the preview shows no build; cleared by the next build. */
 	private awaiting = false;
 	/** The boot approval a catch-up was given, which the build it starts asks again right before it reads the files (confirmFiles). */
-	private nextConfirm: (() => Promise<void>) | null = null;
+	private nextConfirm: BootConfirm | null = null;
 	/** The package.json `deps` was settled from. */
 	private depsPkg: PackageJsonLike = {};
 	/** Dependencies settled in this session for another session's approved build (approvedDeps). */
@@ -1257,12 +1257,14 @@ export class WebDevSession {
 		for (const path of new Set([...from.keys(), ...seen.keys()])) {
 			if (from.get(path) !== (seen.get(path) ?? view.version(path)) && view.lastWriter(path) !== AGENT_ORIGIN) return;
 		}
+		let given: BootApproval;
 		try {
-			await record.confirm();
+			given = await record.confirm();
 		} catch {
 			return;
 		}
-		if (this.disposed || agentOpenedFolder(view, this.folder) !== record || record.auto !== from || !bootLetThrough() || !this.unchangedSince(seen)) return;
+		// step: only an approval the settings gave again extends the standing approval; a card the user answered is theirs
+		if (given !== 'settings' || this.disposed || agentOpenedFolder(view, this.folder) !== record || record.auto !== from || !bootLetThrough() || !this.unchangedSince(seen)) return;
 		record.auto = seen;
 	}
 
@@ -1280,7 +1282,7 @@ export class WebDevSession {
 	 *   (confirmFiles), so a change landing after this approval is never built under it; an approval given
 	 *   here answers that ask with no card while the folder is unchanged.
 	 */
-	async catchUp(opts: { force?: boolean; confirm?: () => Promise<void> } = {}): Promise<void> {
+	async catchUp(opts: { force?: boolean; confirm?: BootConfirm } = {}): Promise<void> {
 		for (;;) {
 			while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
 			await opts.confirm?.();
@@ -1301,7 +1303,7 @@ export class WebDevSession {
 	 *
 	 * @param confirm - The folder's boot approval again.
 	 */
-	confirmNextBuild(confirm: () => Promise<void>): void {
+	confirmNextBuild(confirm: BootConfirm): void {
 		this.nextConfirm = confirm;
 	}
 
@@ -1528,8 +1530,9 @@ export class WebDevSession {
 				return null;
 			}
 			const off = beforeCard ? onBootCard(this.workspace.view, `apps/${this.folder}`, beforeCard) : () => undefined;
+			let given: BootApproval;
 			try {
-				await confirm();
+				given = await confirm();
 			} catch (err) {
 				this.nextConfirm = null;
 				this.unbuilt = true;
@@ -1544,9 +1547,11 @@ export class WebDevSession {
 			if (this.disposed) return null;
 			if (this.adoptions.size === 0 && this.unchangedSince(seen)) {
 				// step: an approval the settings let through with no card is the chat's standing approval of what it saw;
-				// `seen` is the map the build's lock write moves (settleDeps), so that write stays inside it
+				// `seen` is the map the build's lock write moves (settleDeps), so that write stays inside it. Whether it was
+				// is what the approval says of itself (BootApproval), never the settings read now: a card answered just
+				// before a switch to Auto stays the user's, and nothing Auto gave is kept as theirs
 				const now = agentOpenedFolder(this.workspace.view, this.folder);
-				const auto = bootLetThrough();
+				const auto = given === 'settings';
 				if (this.held && now && auto) now.auto = seen;
 				return { seen, auto };
 			}

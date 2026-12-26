@@ -685,6 +685,27 @@ test('the media settings are one store: a choice written in one view is what eve
 	}
 });
 
+test("a node the person was looking at on a pill not shown is dropped once that kind's setting changes elsewhere, even when it changes back; a kind whose setting held keeps the node the person was looking at", () => {
+	const local = { service: LOCAL_IMAGES.service, model: 'sdxl-base' };
+	const store = testMediaSettings({ image: local });
+	return withPanel({ mediaStore: store }, async ({ root }) => {
+		await pill(root, 'Image');
+		await choose(root, OPENAI_IMAGES.service);
+		assert.equal(valueOf(root, 0), OPENAI_IMAGES.service, 'the person looks at OpenAI Images, choosing no model');
+		await pill(root, 'Audio');
+		await choose(root, GEMINI_SPEECH.service);
+		await pill(root, 'Coding');
+		// step: another view turns Images off, then picks RocketRide Images again, while the Coding pill is shown
+		await act(() => store.write('image', undefined));
+		await act(() => store.write('image', local));
+		await pill(root, 'Image');
+		assert.equal(valueOf(root, 0), LOCAL_IMAGES.service, 'the menu is back on the setting, not on the node looked at before it changed');
+		assert.equal(valueOf(root, 1), 'sdxl-base');
+		await pill(root, 'Audio');
+		assert.equal(valueOf(root, 0), GEMINI_SPEECH.service, 'the audio setting never changed, so the node looked at there holds');
+	});
+});
+
 // =============================================================================
 // WHAT CANNOT RUN, READS, THE FOOT
 // =============================================================================

@@ -28,9 +28,9 @@
 
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { ConnectionManager, Documents, type ChatAskCard, type ChatAsking, type LayoutNode, type RocketRideClient } from 'shell';
+import { ConnectionManager, Documents, type ChatAskAnswer, type ChatAskCard, type ChatAsking, type LayoutNode, type RocketRideClient } from 'shell';
 import type { WatchStatus } from 'shared/tools/appdev';
-import { grantsFrom, setAgentHost, type ApprovalPrefs } from 'shared/modules/agent/host';
+import { findAgentHost, grantsFrom, setAgentHost, type ApprovalPrefs, type BootApproval } from 'shared/modules/agent/host';
 import { Approvals } from 'shared/modules/agent/toolkits/approval';
 import { AGENT_ORIGIN, isBuildWrite } from 'shared/modules/agent/toolkits/filesystem';
 import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
@@ -232,6 +232,7 @@ test("a builder the agent opened is held by its FOLDER: every session of that fo
 	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async () => {
 		asked.push('boot');
 		if (refusal) throw refusal;
+		return bootAnswer();
 	});
 
 	// step: every document opened by a folder is the agent's (only its opens name one), held whether or not the folder is; the user's open by id keeps the default
@@ -633,7 +634,10 @@ test("a new session of an agent-opened builder that relinks the folder's approve
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'types-relinked' } });
 	await ws.view.write('apps/daybook-ui/src/App.tsx', APP_TSX, AGENT_ORIGIN);
 	const asked: string[] = [];
-	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async () => void asked.push('boot'));
+	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async () => {
+		asked.push('boot');
+		return bootAnswer();
+	});
 
 	// step: the first session's build asks the folder's boot approval, reads its models, and queues their text
 	const first = mountForTypes(client, { byFolder: true });
@@ -674,7 +678,7 @@ test('a package.json change that lands while a build settles the dependencies is
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'deps-overwrite' } });
 	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'left-pad': '^1' } }), 'editor');
 	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
-	hidden.confirmNextBuild(async () => undefined);
+	hidden.confirmNextBuild(async () => bootAnswer());
 	const inner = hidden as unknown as ChangeInner;
 	inner.monaco = {};
 	inner.previewWindow = fakePreview().win;
@@ -701,7 +705,7 @@ test('a package.json change that lands while a build links the resolved dependen
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId: 'deps-overwrite-link' } });
 	await ws.view.write('apps/daybook-ui/package.json', JSON.stringify({ dependencies: { 'left-pad': '^1' } }), 'editor');
 	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
-	hidden.confirmNextBuild(async () => undefined);
+	hidden.confirmNextBuild(async () => bootAnswer());
 	const inner = hidden as unknown as ChangeInner;
 	inner.monaco = {};
 	inner.previewWindow = fakePreview().win;
@@ -730,7 +734,7 @@ test('a package.json change that lands while a build links the resolved dependen
  * order. `opts.noChat` leaves the approvals no chat to ask in; `opts.mode` sets the approval mode; `opts.registry` answers
  * the registry reads in place of 1.3.0, given each read's abort signal.
  */
-async function lockSettling(t: TestContext, teamId: string, answer: (card: number, ws: Awaited<ReturnType<typeof createWorkspace>>) => Promise<'approve'>, opts: { noChat?: boolean; mode?: ApprovalPrefs['mode']; registry?: (signal: AbortSignal | undefined) => Promise<Response> } = {}): Promise<{ cards: string[]; events: string[]; hidden: WebDevSession; inner: ChangeInner; confirm: () => Promise<void>; ws: Awaited<ReturnType<typeof createWorkspace>>; approvals: Approvals }> {
+async function lockSettling(t: TestContext, teamId: string, answer: (card: number, ws: Awaited<ReturnType<typeof createWorkspace>>) => Promise<'approve'>, opts: { noChat?: boolean; mode?: ApprovalPrefs['mode']; registry?: (signal: AbortSignal | undefined) => Promise<Response> } = {}): Promise<{ cards: string[]; events: string[]; hidden: WebDevSession; inner: ChangeInner; confirm: () => Promise<BootApproval>; ws: Awaited<ReturnType<typeof createWorkspace>>; approvals: Approvals }> {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
@@ -761,7 +765,7 @@ async function lockSettling(t: TestContext, teamId: string, answer: (card: numbe
 		settings: { read: () => ({ mode, grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined },
 		signal: new AbortController().signal,
 	});
-	const confirm = (): Promise<void> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
+	const confirm = (): Promise<BootApproval> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
 	const hidden = new WebDevSession(client, 'daybook', 'daybook-ui', 'Daybook', { hidden: true, adoptExternalChanges: false });
 	hidden.confirmNextBuild(confirm);
 	const inner = hidden as unknown as ChangeInner;
@@ -1036,9 +1040,21 @@ interface MountedBuilder {
 	last(): WatchStatus;
 }
 
+/** The page's approval mode as setApprovalMode last set it; Ask until a test sets it. */
+let approvalMode: ApprovalPrefs['mode'] = 'ask';
+
 /** Sets the page's approval settings to Auto or Ask, as the chat's switch sets them for every chat. */
 function setApprovalMode(mode: ApprovalPrefs['mode']): void {
+	approvalMode = mode;
 	feedApprovalSettings(mode === 'auto' ? { [APPROVAL_SETTING_KEYS.mode]: 'auto' } : {}, () => undefined);
+}
+
+/**
+ * What a stand-in for the folder's boot approval (Approvals.confirmBoot) answers when it approves, as the real
+ * one would: in Auto the settings let it through with no card, in Ask the user answered its card.
+ */
+function bootAnswer(): BootApproval {
+	return approvalMode === 'auto' ? 'settings' : 'asked';
 }
 
 /**
@@ -1062,6 +1078,7 @@ async function agentsBuilder(t: TestContext, teamId: string, mode: ApprovalPrefs
 	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async () => {
 		asked.push('boot');
 		if (!turn.live) throw new Error(TURN_ENDED);
+		return bootAnswer();
 	});
 	let reads = 0;
 	const mount = (): MountedBuilder => {
@@ -1233,7 +1250,7 @@ test("C: a builder waiting for the person's Reload preview reports the watch sta
 	refuse();
 
 	// step: an approved build that fails (this folder has no descriptor)
-	const approve = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => undefined);
+	const approve = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => bootAnswer());
 	const failed = b.mount();
 	await failed.session.attachPreview(fakePreview().win);
 	assert.equal(failed.last().state, 'error');
@@ -1340,7 +1357,10 @@ test("a builder the user approved is restored running after a page reload: its f
 test("a builder a live turn's boot approval let build is restored running after a page reload with no hold in memory: nothing is asked, it stays the agent's held builder, and the agent's next write waits for a new approval", async (t) => {
 	const b = await savedBuilder(t, 'saved-chat');
 	const asked: string[] = [];
-	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => void asked.push('boot'));
+	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => {
+		asked.push('boot');
+		return bootAnswer();
+	});
 	const first = await b.mount();
 	const kept = first.written();
 	await first.inner.queueBuild();
@@ -1370,7 +1390,7 @@ test("a builder a live turn's boot approval let build is restored running after 
  */
 async function turnApprovedThenReloaded(t: TestContext, teamId: string, mode: ApprovalPrefs['mode']): Promise<{ b: Awaited<ReturnType<typeof savedBuilder>>; by: SavedApproval['by'] | undefined }> {
 	const b = await savedBuilder(t, teamId, mode);
-	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => undefined);
+	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => bootAnswer());
 	const first = await b.mount();
 	const kept = first.written();
 	await first.inner.queueBuild();
@@ -1449,7 +1469,7 @@ test("an approval the user gave by hand is replayed after a reload in Ask: a car
 
 test('a switch from Auto to Ask in a live page ends the approval Auto let through: the next session that would replay it (the editor area back after a team switch) asks, and a switch back to Auto lets the same files run again', async (t) => {
 	const b = await savedBuilder(t, 'saved-auto-switch', 'auto');
-	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => undefined);
+	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => bootAnswer());
 	const first = await b.mount();
 	const kept = first.written();
 	await first.inner.queueBuild();
@@ -1503,6 +1523,64 @@ test('a kept approval whose giver this version does not know is no approval: aft
 	assert.deepEqual([turn.asked.length, b.reads()], [1, 1], 'the card was asked, nothing read');
 	asking.session.dispose();
 	turn.release();
+	b.docs().destroy();
+});
+
+test("an approval Auto gave in a live turn does not hold past a switch to Ask in that turn: the preview's reload shows the boot card, nothing runs until it is answered, a no keeps nothing as the user's, and their yes is kept as theirs", async (t) => {
+	const b = await savedBuilder(t, 'saved-auto-cached', 'auto');
+	const settings = findAgentHost()?.approvals?.run;
+	assert.ok(settings, 'the page has approval settings');
+	const cards: string[] = [];
+	const answers: Array<(answer: ChatAskAnswer) => void> = [];
+	let shown: () => void = () => undefined;
+	// step: the turn's real boot approval over the page's settings, whose cards the test answers
+	const approvals = new Approvals({
+		client: () => null,
+		vfs: b.ws.view,
+		ask: (card: ChatAskCard): ChatAsking => {
+			cards.push(card.title);
+			shown();
+			return { answer: new Promise<ChatAskAnswer>((resolve) => void answers.push(resolve)), approve: () => undefined };
+		},
+		settings,
+		signal: new AbortController().signal,
+	});
+	const answer = (card: number, given: ChatAskAnswer): void => {
+		const settle = answers[card];
+		assert.ok(settle, `card ${card + 1} was asked`);
+		settle(given);
+	};
+	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', () => approvals.confirmBoot('show_view', 'daybook', 'apps/daybook-ui'));
+	// step 1: in Auto the turn's approval lets the first build read the files with no card; it is kept as Auto's
+	const s = await b.mount();
+	const first = s.written();
+	await s.inner.queueBuild();
+	assert.deepEqual([cards.length, b.reads(), (await first)?.by], [0, 1, 'auto']);
+	/** The preview reloads (step 3) and runs until its build shows a card or settles. */
+	const reload = async (): Promise<{ done: Promise<void> }> => {
+		const card = new Promise<void>((resolve) => (shown = resolve));
+		const done = s.session.attachPreview(fakePreview().win);
+		await Promise.race([card, done]);
+		return { done };
+	};
+	// step 2: the switch to Ask; step 3: the preview reloads in the same turn
+	setApprovalMode('ask');
+	const declined = await reload();
+	assert.deepEqual([cards.length, b.reads()], [1, 1], 'the boot card is asked, and nothing ran without it');
+	answer(0, 'deny');
+	await declined.done;
+	assert.equal(b.reads(), 1, 'a no ran nothing');
+	assert.equal(documentApprovalSlot(b.docs(), BUILDER).read()?.by, 'auto', "and kept nothing as the user's");
+	// step 4: the next reload asks again, and the user approves
+	const kept = s.written();
+	const approved = await reload();
+	assert.deepEqual([cards.length, b.reads()], [2, 1], 'asked again, nothing run yet');
+	answer(1, 'approve');
+	await approved.done;
+	assert.equal(b.reads(), 2, 'their yes built the files');
+	assert.equal((await kept)?.by, 'chat', 'and it was kept as their answer');
+	s.session.dispose();
+	release();
 	b.docs().destroy();
 });
 

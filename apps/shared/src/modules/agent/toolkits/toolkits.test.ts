@@ -44,7 +44,7 @@ import { StaleVersionError, StaleWriteError, StagedFileSystem } from '../../vfs/
 import { envFileKind, isEnvFile } from '../../vfs/envFiles';
 import type { IVirtualFileSystem, IWorkspaceFileSystem, VfsEntry } from '../../vfs/vfsTypes';
 import { AgentSession } from '../agent';
-import { grantsFrom, PageGoneError, setAgentHost, type AgentDevSession, type AgentHost, type AppPage, type ApprovalPrefs, type ApprovalSettings, type EditorControl, type Grant, type OutlineLine, type PageAction, type PageUse, type PreviewApp, type PreviewLease, type UserView } from '../host';
+import { grantsFrom, PageGoneError, setAgentHost, type AgentDevSession, type AgentHost, type AppPage, type ApprovalPrefs, type ApprovalSettings, type BootApproval, type BootConfirm, type EditorControl, type Grant, type OutlineLine, type PageAction, type PageUse, type PreviewApp, type PreviewLease, type UserView } from '../host';
 import { BROWSER_GUIDES } from '../browserGuides.generated';
 import { BUILDER_PROMPTS, CORE_PROMPT } from '../prompts';
 import { CheckRecord, runAgent, type CarriedWork } from '../run';
@@ -213,8 +213,8 @@ function fakePage(script: (actions: readonly PageAction[], signal: AbortSignal) 
 }
 
 /** A host's openAppPage that answers each open a tick later, so calls can race for it, with the next of `answers` (the last repeats), and keeps what each open was given. */
-function opener(...answers: Array<AppPage | Error>): { open: NonNullable<AgentHost['openAppPage']>; opened: Array<{ app: PreviewApp; lifetime: AbortSignal; confirm?: () => Promise<void> }> } {
-	const opened: Array<{ app: PreviewApp; lifetime: AbortSignal; confirm?: () => Promise<void> }> = [];
+function opener(...answers: Array<AppPage | Error>): { open: NonNullable<AgentHost['openAppPage']>; opened: Array<{ app: PreviewApp; lifetime: AbortSignal; confirm?: BootConfirm }> } {
+	const opened: Array<{ app: PreviewApp; lifetime: AbortSignal; confirm?: BootConfirm }> = [];
 	const open: NonNullable<AgentHost['openAppPage']> = async (app, { lifetime, confirm }) => {
 		opened.push({ app, lifetime, confirm });
 		const answer = (answers.length > 1 ? answers.shift() : answers[0]) as AppPage | Error;
@@ -1629,7 +1629,7 @@ test("a boot card shared by two calls approves the folder as it was when asked: 
 		return { answer: new Promise<ChatAskAnswer>((resolve) => answers.push(resolve)), approve: () => undefined };
 	};
 	const approvals = new Approvals({ client: () => null, vfs: ws, ask, signal: new AbortController().signal });
-	const settled = (p: Promise<void>): Promise<string> =>
+	const settled = (p: Promise<BootApproval>): Promise<string> =>
 		p.then(
 			() => 'ok',
 			(err: unknown) => `refused: ${(err as Error).message}`
@@ -1658,6 +1658,29 @@ test("a boot card shared by two calls approves the folder as it was when asked: 
 	assert.equal(cards.length, 3, 'the change made while the card waited asks again before either build is let through');
 	answers.shift()!('deny');
 	for (const outcome of await Promise.all([first, joined])) assert.match(outcome, /^refused: The user declined: Run Daybook \(daybook\)'s code in a preview signed in as you\./);
+});
+
+test("a boot approval says how it was given, and only the user's answer to its card holds for the turn: one Auto gave is decided again at every call, so after a switch to Ask the next call shows the card; the user's own code needs none", async () => {
+	const ws = new MemoryWorkspace(DAYBOOK);
+	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return "agent"; }', AGENT_ORIGIN);
+	let mode: ApprovalPrefs['mode'] = 'auto';
+	const asked = fakeAsk(['approve']);
+	const settings: ApprovalSettings = { read: () => ({ mode, grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined };
+	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, settings, signal: new AbortController().signal });
+	assert.equal(await approvals.confirmBoot('show_view', 'daybook', 'apps/daybook-ui'), 'settings', 'Auto let it through with no card');
+	assert.equal(await approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui'), 'settings', 'and again while Auto holds');
+	assert.equal(asked.cards.length, 0);
+	// step: the switch to Ask, in the same turn, the folder unchanged
+	mode = 'ask';
+	assert.equal(await approvals.confirmBoot('show_view', 'daybook', 'apps/daybook-ui'), 'asked', "the card is shown, and the user's answer let it through");
+	assert.equal(asked.cards.length, 1);
+	assert.equal(await approvals.confirmBoot('use_app', 'daybook', 'apps/daybook-ui'), 'asked', 'their answer holds for the turn while the folder is unchanged');
+	assert.equal(asked.cards.length, 1);
+	// step: the user's own code in their own builder asks nothing
+	const own = new MemoryWorkspace(DAYBOOK);
+	const theirs = new Approvals({ client: () => null, vfs: own, ask: asked.ask, settings, signal: new AbortController().signal });
+	assert.equal(await theirs.confirmBoot('show_view', 'daybook', 'apps/daybook-ui'), 'free');
+	assert.equal(asked.cards.length, 1);
 });
 
 test("a boot or deploy card names the app of the folder it acts on, not another folder's with the same manifest id; a folder with no name shows the id", async () => {
@@ -3229,7 +3252,7 @@ test("a builder show_view opens asks the folder's boot approval before a build f
 		return { answer: Promise.resolve('approve'), approve: () => undefined };
 	};
 	const builds: string[] = [];
-	const kept: { confirm?: () => Promise<void> } = {};
+	const kept: { confirm?: BootConfirm } = {};
 	const host = hostFor(ws, {
 		// step: as the builder's session does: each build from the files asks first (devSession.ts confirmFiles)
 		showView: async (_view, { confirmBuild }) => {
@@ -3528,9 +3551,10 @@ test("check_app's build wait starts once the rebuild's approval is given, and a 
 	};
 	// step: the approval before the lease is given at once; the one inside the rebuild waits longer than the build wait
 	let asks = 0;
-	const confirmBuild = async (): Promise<void> => {
+	const confirmBuild = async (): Promise<BootApproval> => {
 		asks += 1;
 		if (asks > 1) await new Promise((resolve) => setTimeout(resolve, 120));
+		return 'asked';
 	};
 	const toolkit = new AppCheckToolkit(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(session) }), async () => source, () => undefined, { build: { buildWaitMs: 60, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 }, confirmBuild });
 	const check = toolOf(toolkit, 'check_app').execute({ app: 'daybook' });
@@ -3543,7 +3567,10 @@ test("check_app's build wait starts once the rebuild's approval is given, and a 
 
 test("a hidden preview's FIRST build goes through the boot approval too: use_app hands it to the page it opens, on the first open and on the reopen, and check_app to the preview it leases", async () => {
 	const asked: string[] = [];
-	const confirmBuild = async (appId: string, folder: string): Promise<void> => void asked.push(`${appId} ${folder}`);
+	const confirmBuild = async (appId: string, folder: string): Promise<BootApproval> => {
+		asked.push(`${appId} ${folder}`);
+		return 'asked';
+	};
 
 	// step: use_app: the open gets the call's approval, which the page's first build asks at its read
 	let left = false;
@@ -3564,7 +3591,7 @@ test("a hidden preview's FIRST build goes through the boot approval too: use_app
 	ended.abort();
 
 	// step: check_app: the preview the host boots for the check gets the same approval
-	let leased: (() => Promise<void>) | undefined;
+	let leased: BootConfirm | undefined;
 	const host = hostFor(new MemoryWorkspace(DAYBOOK), {
 		leasePreview: async (_app, _signal, confirm) => {
 			leased = confirm;
@@ -4005,7 +4032,7 @@ test("deleting a lock file the build wrote after the boot approval asks again, t
 	const vfs = new MemoryWorkspace(DAYBOOK);
 	const asked = fakeAsk(['approve', 'approve']);
 	const approvals = new Approvals({ client: () => null, vfs, ask: asked.ask, signal: new AbortController().signal });
-	const confirm = (): Promise<void> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
+	const confirm = (): Promise<BootApproval> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
 	const lock = 'apps/daybook-ui/rr-lock.json';
 	await confirm();
 	assert.equal(asked.cards.length, 1);

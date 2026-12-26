@@ -42,6 +42,16 @@ import type { AgentReport } from './turn';
 // THE SEAM
 // =============================================================================
 
+/**
+ * How a boot approval let the app's code run (Approvals.confirmBoot): `asked`, the user answered its card;
+ * `settings`, the settings let it through with no card (Auto, the grant, or a change of them that approved the
+ * card while it waited); `free`, nothing needed asking (the user's own code in their own builder).
+ */
+export type BootApproval = 'asked' | 'settings' | 'free';
+
+/** The folder's boot approval again, right before a build reads the files: how it was given, or a rejection that stops the build. */
+export type BootConfirm = () => Promise<BootApproval>;
+
 /** A running dev session for one app: rebuilds and live console, error and build feeds. */
 export interface AgentDevSession {
 	readonly appId: string;
@@ -59,7 +69,7 @@ export interface AgentDevSession {
 	 * @param confirm - Called once the file changes being read in are in, right before the build reads
 	 *   the files; a rejection stops the rebuild and rejects with it (check_app's boot approval again).
 	 */
-	rebuild(confirm?: () => Promise<void>): Promise<void>;
+	rebuild(confirm?: BootConfirm): Promise<void>;
 	/**
 	 * Listens to the preview's console output.
 	 *
@@ -197,7 +207,7 @@ export interface AppPage {
 	 *   read in are in (use_app's boot approval again); a rejection rejects the use, and nothing is built or run.
 	 * @throws PageGoneError once the page has closed (its turn ended) or left the app; a fresh copy needs a new openAppPage.
 	 */
-	use(actions: readonly PageAction[], signal: AbortSignal, confirm?: () => Promise<void>): Promise<PageUse>;
+	use(actions: readonly PageAction[], signal: AbortSignal, confirm?: BootConfirm): Promise<PageUse>;
 	/**
 	 * Lends the page's preview to one check (check_app), after any use under way; no use starts until
 	 * release(). The check rebuilds the app, so refs from before it may be gone.
@@ -286,7 +296,7 @@ export interface AgentHost {
 	 * @param confirm - The folder's boot approval again, which a hidden preview's first build asks right
 	 *   before it reads the files, re-reading them (and asking again) when the folder changed meanwhile.
 	 */
-	leasePreview(app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>): Promise<PreviewLease>;
+	leasePreview(app: PreviewApp, signal?: AbortSignal, confirm?: BootConfirm): Promise<PreviewLease>;
 	/**
 	 * Opens the agent's own copy of an app: always a new hidden preview, never the user's. use_app reads
 	 * and acts on it. It lives until `lifetime` aborts and then closes itself, which holds for a boot still
@@ -300,7 +310,7 @@ export interface AgentHost {
 	 *   rejection builds nothing. Every later build asks it through AppPage.use.
 	 * @throws When the preview could not start (the message says why) or the team changed.
 	 */
-	openAppPage?(app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string; confirm?: () => Promise<void> }): Promise<AppPage>;
+	openAppPage?(app: PreviewApp, opts: { lifetime: AbortSignal; conversationId: string; confirm?: BootConfirm }): Promise<AppPage>;
 	/**
 	 * The chat's view of the agent's copies of apps, for the chat's UI. A run never reads it. Hosts that
 	 * open no app pages leave it out, and the chat shows no live view.
@@ -329,7 +339,7 @@ export interface AgentHost {
 	 * @throws When another team's workspace is current, the editor area is gone or closes during the open,
 	 *   or the view did not open.
 	 */
-	showView?(view: UserView, opts: { conversationId: string; confirmBuild: () => Promise<void> }): Promise<void>;
+	showView?(view: UserView, opts: { conversationId: string; confirmBuild: BootConfirm }): Promise<void>;
 	/**
 	 * Calls `closed` once, when a conversation's chat is really gone: the last tab of it closed (by the
 	 * user, or by deleting the conversation), or this team's editor area was torn down (a team switch,

@@ -469,16 +469,18 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 
 	const providerList = typeof providers === 'string' ? null : providers;
 	const mediaList = typeof media === 'string' ? null : media;
-	/** The kind's current choice: the provider's id or the node's service, and the model; none for a media kind that is off. */
-	const current: { readonly id: string; readonly model: string } | undefined = (() => {
-		if (kind === 'coding') return model && { id: model.provider, model: model.model };
-		const choice = mediaList ? mediaAmong(mediaList, kind, settings[kind]) : undefined;
+	/** A kind's current choice: the provider's id or the node's service, and the model; none for a media kind that is off. */
+	const currentOf = (k: ModelKind): { readonly id: string; readonly model: string } | undefined => {
+		if (k === 'coding') return model && { id: model.provider, model: model.model };
+		const choice = mediaList ? mediaAmong(mediaList, k, settings[k]) : undefined;
 		return choice && { id: choice.service, model: choice.model };
-	})();
+	};
+	/** What a kind's menu shows while nothing else was chosen in it: its current choice, or Disabled for a media kind with no usable setting. */
+	const currentKeyOf = (k: ModelKind, choice = currentOf(k)): string | undefined => (k !== 'coding' && choice === undefined ? OFF_ENTRY : choice?.id);
+	const current = currentOf(kind);
 	// a media kind with no usable setting is off: nothing is generated, and the agent asks
 	const off = kind !== 'coding' && current === undefined;
-	// what the menu shows while nothing else was chosen in it: the current choice, or Disabled
-	const currentKey = off ? OFF_ENTRY : current?.id;
+	const currentKey = currentKeyOf(kind, current);
 	const blocked = cannotRun(providers, media, model, settings);
 	const blockedElsewhere = MODEL_KINDS.filter((k) => k !== kind && blocked[k] !== undefined);
 	/** A new menu choice or kind starts with an empty key field and no error. */
@@ -499,9 +501,16 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 
 	const entries = kind === 'coding' ? providerList && providerEntries(providerList) : mediaList && mediaEntries(mediaList, kind);
 	const menuChoice = menu[kind];
-	// step: a choice whose kind's current choice moved since it was made is dropped, so it never comes back when the
-	// current choice moves back (Disabled chosen in another view after a pick here)
-	if (menuChoice && menuChoice.over !== currentKey) setMenu({ ...menu, [kind]: undefined });
+	// step: a choice whose kind's current choice moved since it was made is dropped, on every pill, shown or not, so it
+	// never comes back when the current choice moves back (Disabled chosen in another view after a pick here, then the
+	// node again). The panel draws again on every change of the model or the settings, so each move is seen; a kind
+	// whose current choice held keeps its choice
+	const held = { ...menu };
+	for (const k of MODEL_KINDS) {
+		const made = held[k];
+		if (made && made.over !== currentKeyOf(k)) held[k] = undefined;
+	}
+	if (MODEL_KINDS.some((k) => held[k] !== menu[k])) setMenu(held);
 	const chosenId = menuChoice && menuChoice.over === currentKey ? menuChoice.id : off ? OFF_ENTRY : undefined;
 	// the entry the row is about; none while the kind is turned off, or nothing is listed
 	const viewed = entries && chosenId !== OFF_ENTRY ? (entries.find((entry) => entry.id === chosenId) ?? startOf(entries, current?.id)) : undefined;

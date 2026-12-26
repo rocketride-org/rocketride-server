@@ -56,9 +56,10 @@ export interface SavedApproval {
 	readonly folder: string;
 	/**
 	 * Whose approval: `user`, the user's own Approve and run (WebDevSession.approveByUser), which makes the
-	 * builder the user's; `chat`, a live turn's boot approval of the folder that the user answered on its card;
-	 * `auto`, one the settings let through with no card (Auto), which counts only while they still do
-	 * (savedApprovalCounts).
+	 * builder the user's; `chat`, a live turn's boot approval of the folder that the user answered on its card, or
+	 * that needed none whatever the settings (their own code, BootApproval `free`); `auto`, one the settings let
+	 * through with no card (Auto), which counts only while they still do (savedApprovalCounts). Which it was is what
+	 * the approval said of itself (Approvals.confirmBoot), never the settings read afterwards.
 	 */
 	readonly by: 'user' | 'chat' | 'auto';
 	/** approvalFingerprint of the folder's build inputs as that build read them. */
