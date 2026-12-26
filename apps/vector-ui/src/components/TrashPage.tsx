@@ -15,7 +15,7 @@ import type { CSSProperties } from 'react';
 import { Banner, Button, EmptyState, useShellConnection } from 'shell';
 import { announce } from 'shared/explorer';
 import type { ExplorerClient } from 'shared/explorer';
-import { DOCUMENTS_PER_PAGE, isRefusal, moveDocuments, purgeDocuments, readDocuments } from '../connect';
+import { DOCUMENTS_PER_PAGE, failureSentence, isRefusal, moveDocuments, purgeDocuments, readDocuments } from '../connect';
 import type { DocumentPage, SavedVectorConnection, VectorDocument } from '../connect';
 import { VectorIcon } from '../icons';
 import DocumentGrid, { countOf, positionOf, saidOf } from './DocumentGrid';
@@ -91,6 +91,8 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 	const [busy, setBusy] = useState('');
 	const [said, setSaid] = useState(NOTHING);
 	const mounted = useRef(false);
+	const latestClient = useRef(client);
+	latestClient.current = client;
 
 	useEffect(() => {
 		mounted.current = true;
@@ -121,11 +123,14 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 		try {
 			outcome = await send(client, [...ids]);
 		} catch (err) {
-			outcome = { failure: `${err instanceof Error ? err.message : String(err)}${isRefusal(err) ? '' : unsure}`, unchanged: true };
+			const why = err instanceof Error ? err.message : String(err);
+			outcome = { failure: unsure && !isRefusal(err) ? `${failureSentence(err)} ${unsure}` : why, unchanged: true };
 		}
 		// Another store's page can be in its place by now, which this says nothing about.
 		if (!mounted.current) return;
 		setBusy('');
+		// Nor does it say anything of another server's store.
+		if (latestClient.current !== client) return;
 		setSaid(outcome);
 		if (!outcome.failure) {
 			setPicked(null);
@@ -149,7 +154,7 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 			const kept = documents.filter((doc) => still.has(doc.object_id));
 			const gone = documents.length - kept.length;
 			return { done: gone > 0 ? `${countOf(gone)} removed for good.` : '', kept: keptSentence(kept) };
-		}, ' The documents may be gone all the same: press Refresh to see.');
+		}, 'The documents may be gone all the same: press Refresh to see.');
 	};
 
 	const refresh = (): void => {
@@ -205,6 +210,7 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 					{said.kept && <Banner variant="warning">{said.kept}</Banner>}
 					{said.done && <div>{said.done}</div>}
 					{page && offered === false && access === 'writable' && <div style={styles.note}>Documents cannot be removed for good from here: this node offers no purge tool, because its store or its server does not support it.</div>}
+					{page && offered === null && access === 'writable' && <div style={styles.note}>Could not find out whether this node can remove documents for good: press Refresh to ask again.</div>}
 					{content}
 				</div>
 			) : 'Not connected to a server.'}

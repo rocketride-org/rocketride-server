@@ -110,6 +110,17 @@ class NodeRefusal extends Error {}
  */
 export const isRefusal = (err: unknown): boolean => err instanceof NodeRefusal;
 
+/**
+ * What a call failed with, closed as a sentence, so that another can follow it.
+ *
+ * @param err - What the call threw.
+ * @returns The sentence.
+ */
+export function failureSentence(err: unknown): string {
+	const why = err instanceof Error ? err.message : String(err);
+	return /[.!?]$/.test(why) ? why : `${why}.`;
+}
+
 /** How the server says a node offers no tool of the called name. */
 const NO_SUCH_TOOL = /^No handler found for tool/;
 
@@ -314,8 +325,11 @@ export async function moveDocuments(client: ExplorerClient, conn: SavedVectorCon
  * @param ids - The documents' ids.
  * @returns The ids that are still stored. The node does not tell a document it
  *          removed from one that was gone already.
- * @throws As {@link ask}.
+ * @throws As {@link ask}, and when the answer does not say what was kept: then
+ *         nothing can be said of any of them.
  */
 export async function purgeDocuments(client: ExplorerClient, conn: SavedVectorConnection, ids: string[]): Promise<string[]> {
-	return (await ask<{ kept: string[] }>(client, conn, 'purge', { object_ids: ids }, 'Allow writes through tools')).kept;
+	const { kept } = await ask<{ kept?: string[] }>(client, conn, 'purge', { object_ids: ids }, 'Allow writes through tools');
+	if (!Array.isArray(kept)) throw new Error('The store did not say which documents it kept.');
+	return kept;
 }
