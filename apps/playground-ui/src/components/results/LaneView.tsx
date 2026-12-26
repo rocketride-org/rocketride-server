@@ -4,18 +4,21 @@
 // =============================================================================
 
 /**
- * LaneView — one lane of one answer, drawn by its type: a field table for a
- * record, markdown for text, "From …" chips with passages for documents, a
- * gallery for media (a link or base64), a table, the question text, and Raw
- * JSON for a lane type the Playground does not know. One renderer per lane
- * type, never one per agent.
+ * LaneView — one lane of one answer, drawn by its type: an answer's items in
+ * order (a field table for a record, markdown for text, the shell's MediaView
+ * for an image, audio or video, the error of a failed answer), "From …" chips
+ * with passages for documents, a gallery for media (a link or base64), a
+ * table, the question text, and Raw JSON for a lane type the Playground does
+ * not know. One renderer per lane type, never one per agent.
  */
 
 import React, { useState, type CSSProperties } from 'react';
-import { Button, LabelValue, MarkdownRenderer, commonStyles } from 'shell';
+import { Button, LabelValue, MarkdownRenderer, MediaView, commonStyles } from 'shell';
 import { JsonTree } from 'shared/components/json-tree/JsonTree';
+import { isRecord } from 'shared/utils/jsonRecord';
+import { laneMediaName } from 'shared/utils/laneMedia';
 import { friendlyName } from '../../core/friendly';
-import { cellText, isRecord, mediaSource, readAnswer, readDocument } from '../../core/results';
+import { cellText, laneMediaItem, lanePieces, readDocument } from '../../core/results';
 import type { ResultLane } from '../../core/results';
 
 // =============================================================================
@@ -60,14 +63,6 @@ const styles = {
 		gap: 10,
 		marginTop: 4,
 	} as CSSProperties,
-	media: {
-		width: '100%',
-		maxHeight: 220,
-		borderRadius: 8,
-		objectFit: 'cover',
-		backgroundColor: 'var(--rr-bg-surface-alt)',
-		display: 'block',
-	} as CSSProperties,
 	mediaGone: {
 		height: 110,
 		borderRadius: 8,
@@ -88,6 +83,9 @@ const styles = {
 	} as CSSProperties,
 	sentence: {
 		color: 'var(--rr-text-secondary)',
+	} as CSSProperties,
+	error: {
+		color: 'var(--rr-color-error)',
 	} as CSSProperties,
 };
 
@@ -128,38 +126,52 @@ export const FieldTable: React.FC<{ record: Record<string, unknown>; simple: boo
 );
 
 /**
- * One media item: the element, or a sentence when its link no longer loads.
+ * One media lane entry (by value or by reference) through the shell's
+ * MediaView, the same code an answer's media item draws with, or a sentence
+ * when it carries nothing to show.
  *
  * @param props - The lane, the item and its caption.
  * @returns The item.
  */
-const MediaItem: React.FC<{ lane: string; item: unknown; caption?: string }> = ({ lane, item, caption }) => {
-	const media = mediaSource(lane, item);
-	// The source that failed, not a flag: when this slot is reused for another
-	// item (another lane's tab, another file), the new source gets its own try.
-	const [failedSrc, setFailedSrc] = useState<string | null>(null);
-	const failed = failedSrc !== null && failedSrc === media.src;
-	const setFailed = () => setFailedSrc(media.src);
-	const name = media.name ?? caption ?? 'This file';
-
-	let element: React.ReactNode;
-	if (!media.src || failed) {
-		element = <div style={styles.mediaGone}>{media.isLink || failed ? `${name} has been removed.` : `${name} can't be shown here.`}</div>;
-	} else if (lane === 'image') {
-		// Media elements: the shell has no image, audio or video control.
-		element = <img src={media.src} alt={name} style={styles.media} onError={setFailed} />;
-	} else if (lane === 'audio') {
-		element = <audio src={media.src} controls style={styles.media} onError={setFailed} />;
-	} else {
-		element = <video src={media.src} controls style={styles.media} onError={setFailed} />;
-	}
+const LaneMedia: React.FC<{ lane: string; item: unknown; caption?: string }> = ({ lane, item, caption }) => {
+	const media = laneMediaItem(lane, item);
+	const name = laneMediaName(item) ?? caption;
 	return (
 		<div>
-			{element}
+			{media ? <MediaView item={media} name={name} tile /> : <div style={styles.mediaGone}>{`${name ?? 'This file'} can't be shown here.`}</div>}
 			{caption && <div style={styles.caption}>{caption}</div>}
 		</div>
 	);
 };
+
+/**
+ * One `answers` or `json` entry's pieces in order (lanePieces): a field
+ * table for a record, markdown for text, the shell's MediaView for media,
+ * and a failed answer's error.
+ *
+ * @param props - The lane type, the entry and the view.
+ * @returns The entry.
+ */
+const AnswerEntry: React.FC<{ type: string; entry: unknown; simple: boolean }> = ({ type, entry, simple }) => (
+	<>
+		{lanePieces(type, entry).map((piece, i) => {
+			switch (piece.kind) {
+				case 'record':
+					return <FieldTable key={i} record={piece.record} simple={simple} />;
+				case 'media':
+					return <MediaView key={i} item={piece.item} />;
+				case 'error':
+					return (
+						<div key={i} style={styles.error}>
+							{piece.message}
+						</div>
+					);
+				default:
+					return <MarkdownRenderer key={i} content={piece.text} untrusted />;
+			}
+		})}
+	</>
+);
 
 /**
  * Documents as "From <files>" chips; a chip shows its passages.
@@ -216,10 +228,9 @@ export const LaneView: React.FC<ILaneViewProps> = ({ lane, simple, agentName, ca
 		case 'json':
 			return (
 				<div style={styles.block}>
-					{lane.items.map((item, i) => {
-						const read = readAnswer(item);
-						return read.kind === 'record' ? <FieldTable key={i} record={read.record} simple={simple} /> : <MarkdownRenderer key={i} content={read.text} untrusted />;
-					})}
+					{lane.items.map((item, i) => (
+						<AnswerEntry key={i} type={lane.type} entry={item} simple={simple} />
+					))}
 				</div>
 			);
 		case 'text':
@@ -233,7 +244,7 @@ export const LaneView: React.FC<ILaneViewProps> = ({ lane, simple, agentName, ca
 			return (
 				<div style={styles.gallery}>
 					{lane.items.map((item, i) => (
-						<MediaItem key={i} lane={lane.type} item={item} caption={caption} />
+						<LaneMedia key={i} lane={lane.type} item={item} caption={caption} />
 					))}
 				</div>
 			);

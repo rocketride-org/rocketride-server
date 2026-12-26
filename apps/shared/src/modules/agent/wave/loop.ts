@@ -507,6 +507,7 @@ function readPaths(call: ToolCall): string[] {
 	switch (call.tool) {
 		case 'read_file':
 		case 'stat_file':
+		case 'file_url':
 			return cleanPath(args.path);
 		case 'rocketride_client': {
 			const first: unknown = Array.isArray(args.params) ? args.params[0] : undefined;

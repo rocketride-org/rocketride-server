@@ -36,6 +36,8 @@
  * version put in front of anyone but the user (Approvals.rated). Either runs terminate/restart
  * without a card only on a run this conversation started, rechecked right before
  * the call; on any other run Auto refuses and a grant still shows the card.
+ * An entry with a cap (`unasked`: generate_media) goes through Auto or its grant
+ * with no card only that many times per run; past it each call shows its card.
  * send, chat and tool are free on such a run only after the same recheck. The
  * checked client (`Approvals.client`) refuses an ask method the running call did
  * not announce, so a tool that forgets stays fail closed. This checks the agent's
@@ -51,12 +53,13 @@ import type { ChatAskAnswer, ChatAskCard, ChatAsking } from 'shell';
 
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { cleanName, usedConnection, whoseOf } from '../connections';
-import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } from '../host';
+import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type BootApproval, type Grant } from '../host';
 import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, isBuildWrite, markAgentPath } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, FILE_URL_TOOL, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
+import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN } from './media';
 import { moduleOf } from './nodePackage';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -132,6 +135,11 @@ interface AskRule {
 	readonly target?: (params: readonly unknown[]) => RunTarget;
 	/** True for an ask the user answers every time: neither Auto nor any grant lets it through. */
 	readonly always?: true;
+	/**
+	 * The most of these acts (calls, whatever each returns) Auto or the grant lets through with no card in one run (one turn), and the sentence
+	 * the card adds past it: from then on each one shows its card, with no "Always allow" (Approvals.letThrough).
+	 */
+	readonly unasked?: { readonly max: number; readonly past: string };
 }
 
 /** How the list rates one name. */
@@ -186,6 +194,7 @@ const ALWAYS_LABELS: Readonly<Record<Grant, string>> = {
 	templateDeletes: 'Always allow deleting pipeline templates',
 	logSaves: 'Always allow saving run logs',
 	sqlQueries: 'Always allow running SQL on pipeline databases',
+	mediaGenerations: 'Always allow generating images, audio and video',
 };
 
 /** The act that runs an app's code in a preview signed in as the user (Approvals.bootApproved). No tool names it; its params are [appId, folder]. */
@@ -304,7 +313,7 @@ function never(why: string): NeverRule {
 	return { tier: 'never', why };
 }
 
-function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target' | 'always'> = {}): AskRule {
+function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target' | 'always' | 'unasked'> = {}): AskRule {
 	return { tier: 'ask', card, ...extra };
 }
 
@@ -430,6 +439,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	fsReadJsonVersioned: never(FILES),
 	fsWriteJson: never(FILES),
 	fsWriteJsonVersioned: never(FILES),
+	fsUpload: never(FILES),
+	// step: it uploads a question's attachments to the store, so it is an fs write like the rest
+	resolveAttachments: never(FILES),
 
 	// Apps: versions, review, publishing
 	listDeployments: FREE,
@@ -577,6 +589,9 @@ const CLIENT_RULES: Readonly<Record<string, Rule>> = CLIENT_POLICY;
 
 /** The tool acts: tools rated by their own name, not by a client method (delete_file skips the client; deploy_app's deploy.add is free). Their params are their target. */
 const TOOL_LIST: Readonly<Record<string, Rule>> = {
+	// params are [path] (filesystem.ts), always a file under the caller's own .tmp, where the media tools store what they make (prepareUrl
+	// refuses any other path): such a file holds nothing of the workspace and no secret of it, and a link changes nothing, so it is free, with no grant
+	[FILE_URL_TOOL]: FREE,
 	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts), so a folder has no grant
 	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
 	delete_folder: ask(async ([path]) => ({ title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' })),
@@ -599,6 +614,15 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 		grant: 'appUse',
 		freeWhen: ([, , ...kinds]) => kinds.every((kind) => kind === 'wait_for'),
 	}),
+	// params are [what ("an image"), node title, model, description, connection line or null for a node that takes none] (media.ts): a generation
+	// spends the user's provider credit and writes a file to their storage, so it asks unless granted, and past a few in one turn it asks anyway
+	[GENERATE_MEDIA_TOOL]: ask(
+		async ([what, node, model, description, connection]) => ({
+			title: `Generate ${text(what)} with ${text(node)} (${text(model)})`,
+			detail: `${quoted(description)} ${connection === null ? 'The engine runs the model.' : `It runs on your connection ${text(connection)}, and the provider may charge for it.`} The file is kept in your storage under .tmp.`,
+		}),
+		{ grant: 'mediaGenerations', unasked: { max: GENERATIONS_UNASKED_PER_TURN, past: `This turn already generated ${GENERATIONS_UNASKED_PER_TURN} times without asking, the most it does before asking each time.` } }
+	),
 };
 
 /** What a name the list lacks gets: ask, with a plain card. */
@@ -1084,12 +1108,14 @@ export class Approvals {
 	 * call; there is never more than one unused pass per running run.
 	 */
 	private readonly passes = new Map<unknown, { running: number; left: number }>();
-	/** The app folders whose code was let run in a preview this turn, each with its stamp then; any change under one ends it (bootApproved). */
+	/** The app folders whose code the user's answer to the boot card let run in a preview this turn, each with its stamp then; any change under one ends it (bootApproved). */
 	private readonly booted = new Map<string, FolderStamp>();
 	/** The boot approvals still waiting, by folder, so two calls on one app share one card. */
-	private readonly booting = new Map<string, Promise<void>>();
+	private readonly booting = new Map<string, Promise<BootApproval>>();
 	/** The checked view of each client object, so identity holds within a run. */
 	private readonly views = new WeakMap<object, object>();
+	/** How many acts of each capped name (AskRule.unasked) Auto or a grant let through with no card in this run, by act name. */
+	private readonly unaskedCounts = new Map<string, number>();
 	private readonly names: Names;
 
 	constructor(private readonly o: ApprovalsOptions) {
@@ -1103,7 +1129,9 @@ export class Approvals {
 	/**
 	 * Lets a prepared call start, or refuses it. The loop calls it with the
 	 * call's clock stopped. While a card waits, every settings change decides
-	 * it again, so switching to Auto, or turning its grant on, approves it.
+	 * it again, so switching to Auto, or turning its grant on, approves it; a
+	 * capped act's card that such a change takes past the cap is redrawn as a
+	 * card past it instead (no Always allow, and the reason it asks).
 	 *
 	 * @returns The work to start: `run` itself for a free act, or `run` holding a pass for an asked one.
 	 * @throws The refusal the model reads: blocked, declined, or not answered.
@@ -1116,7 +1144,7 @@ export class Approvals {
 		const foreign = await this.foreignRun(act);
 		if (foreign) {
 			const code = runsCode(act.name, act.params, this.o.vfs);
-			const go = await this.decide(foreign.act, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
+			const { go } = await this.decide(foreign.act, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
 			return async () => {
 				const release = this.o.runs?.adopt(foreign.token);
 				try {
@@ -1128,7 +1156,7 @@ export class Approvals {
 		}
 		// step: a tool that runs an app's code in a preview signed in as the user needs that folder's boot approval first
 		await this.bootApproved(act);
-		const go = await this.decide(act, run);
+		const { go } = await this.decide(act, run);
 		// step: a deploy the agent makes marks the app as its own, so no grant covers running its code later in the session
 		if (act.name === DEPLOY_APP) {
 			return () => {
@@ -1155,9 +1183,11 @@ export class Approvals {
 	 * @param tool - The tool that builds (check_app, use_app), whose boot rule applies.
 	 * @param appId - The app's manifest id, for the card.
 	 * @param folder - The app folder's workspace path (apps/<folder>).
+	 * @returns How the approval was given (BootApproval): a card the user answered, the settings with no card, or
+	 *   nothing to ask. An approval the settings gave holds only while they still give it (bootApproved).
 	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
 	 */
-	confirmBoot(tool: string, appId: string, folder: string): Promise<void> {
+	confirmBoot(tool: string, appId: string, folder: string): Promise<BootApproval> {
 		return this.bootApproved({ name: tool, params: [appId, folder] }, true);
 	}
 
@@ -1166,16 +1196,21 @@ export class Approvals {
 	 *
 	 * @param code - The code ask of the submit a foreign send stands for (approve), put on top of the act's rule.
 	 * @param inTool - Asked from inside a running tool (confirmBoot): the card's wait holds the tool clocks (userTime).
+	 * @returns The work to start (`go`), and how the ask was let through (`source`): `free` for a free act,
+	 *   `settings` when Auto or the grant let it through or approved its card, `asked` when the user answered it.
 	 */
-	private async decide(act: ToolAct, run: () => Promise<string>, code?: CodeAsk, inTool = false): Promise<() => Promise<string>> {
+	private async decide(act: ToolAct, run: () => Promise<string>, code?: CodeAsk, inTool = false): Promise<{ go: () => Promise<string>; source: BootApproval }> {
 		const rated = await this.rated(act);
 		const rule = code ? onTopOf(rated, code) : rated;
-		if (rule === FREE) return run;
+		if (rule === FREE) return { go: run, source: 'free' };
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
 		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks
 		const target = rule.target?.(act.params);
 		const own = (): RunRecord | undefined => (target ? this.o.runs?.owned(target) : undefined);
-		const unasked = (): (() => Promise<string>) | null => this.letThrough(rule, act, run);
+		const unasked = (): { go: () => Promise<string>; source: BootApproval } | null => {
+			const go = this.letThrough(rule, act, run);
+			return go ? { go, source: 'settings' } : null;
+		};
 		const refuseForeign = async (): Promise<never> => {
 			throw new Error(notOwned(act.name, await this.names.run(target ?? {})));
 		};
@@ -1202,17 +1237,36 @@ export class Approvals {
 			if (prepared) return prepared;
 		}
 
+		// step: past its cap for the run the card says so and offers no Always allow: neither Auto nor the grant is why it asks
+		const cappedCard = rule.unasked ? { ...card, detail: [card.detail, rule.unasked.past].filter(Boolean).join(' ') } : card;
+		let pastCap = this.pastCap(rule, act);
+		const told = pastCap ? cappedCard : card;
 		// without settings an Always click would save nothing; on a run this conversation did not start the grant would not cover the next one
-		const asking = this.o.ask(rule.grant && this.o.settings && (!target || own()) ? { ...card, alwaysLabel: ALWAYS_LABELS[rule.grant] } : card);
-		// a switch to Auto, or the grant turned on, decides again: it approves the card, except for a run this conversation did not start, whose card waits for the user
+		const asking = this.o.ask(rule.grant && this.o.settings && (!target || own()) && !pastCap ? { ...told, alwaysLabel: ALWAYS_LABELS[rule.grant] } : told);
+		// a switch to Auto, or the grant turned on, decides again: it approves the card, except for a run this conversation did not start, whose card waits for the user,
+		// and except past the cap, where only the user's click does
 		let viaSettings: RunRecord | null = null;
+		let approvedBySettings = false;
 		const off = this.o.settings?.subscribe(() => {
+			if (approvedBySettings) return;
+			if (this.pastCap(rule, act)) {
+				// step: the cap filled while the card waited (the same change approved the cards raised before it, whose
+				// listeners ran first): from now on it asks as a card past the cap does, so it is redrawn as one, once
+				if (!pastCap) {
+					pastCap = true;
+					asking.update?.(cappedCard);
+				}
+				return;
+			}
 			if (!allowed(rule, this.prefs())) return;
 			if (target) {
 				const record = own();
 				if (!record) return;
 				viaSettings = record;
 			}
+			// step: a card the settings approve is let through with no click, so it counts toward the cap
+			approvedBySettings = true;
+			this.countUnasked(rule, act);
 			asking.approve();
 		});
 		let answer: ChatAskAnswer;
@@ -1228,20 +1282,37 @@ export class Approvals {
 		// a click that raced Stop runs nothing
 		if (answer === 'stopped' || this.o.signal.aborted) throw new Error(notAnswered(card.title));
 		// the user's own click runs as asked; an approval by Auto or the grant rechecks the run first
-		return this.withPass(act, viaSettings && target ? this.rechecked(act.name, target, viaSettings, run) : run);
+		return { go: this.withPass(act, viaSettings && target ? this.rechecked(act.name, target, viaSettings, run) : run), source: approvedBySettings ? 'settings' : 'asked' };
 	}
 
 	/**
 	 * The run an ask starts with no card, when Auto or its grant lets it through: on a pipeline run only
-	 * one this conversation started, rechecked right before the call. Null when it needs a card (or, in
-	 * Auto, is refused for a run this conversation did not start).
+	 * one this conversation started, rechecked right before the call, and for a capped act (AskRule.unasked)
+	 * only while this run let fewer through than its cap. Null when it needs a card (or, in Auto, is refused
+	 * for a run this conversation did not start). Synchronous from the check to the count, so calls of one
+	 * wave that arrive together cannot pass the cap between them.
 	 */
 	private letThrough(rule: AskRule, act: ToolAct, run: () => Promise<string>): (() => Promise<string>) | null {
-		if (!allowed(rule, this.prefs())) return null;
+		if (!allowed(rule, this.prefs()) || this.pastCap(rule, act)) return null;
 		const target = rule.target?.(act.params);
-		if (!target) return this.withPass(act, run);
+		if (!target) {
+			this.countUnasked(rule, act);
+			return this.withPass(act, run);
+		}
 		const record = this.o.runs?.owned(target);
-		return record ? this.withPass(act, this.rechecked(act.name, target, record, run)) : null;
+		if (!record) return null;
+		this.countUnasked(rule, act);
+		return this.withPass(act, this.rechecked(act.name, target, record, run));
+	}
+
+	/** Whether this run already let through as many of a capped act with no card as its rule allows (AskRule.unasked); never for an uncapped one. */
+	private pastCap(rule: AskRule, act: ToolAct): boolean {
+		return rule.unasked !== undefined && (this.unaskedCounts.get(act.name) ?? 0) >= rule.unasked.max;
+	}
+
+	/** Counts one capped act let through with no card (Auto, the grant, or a settings change that approved its card). */
+	private countUnasked(rule: AskRule, act: ToolAct): void {
+		if (rule.unasked) this.unaskedCounts.set(act.name, (this.unaskedCounts.get(act.name) ?? 0) + 1);
 	}
 
 	/**
@@ -1255,21 +1326,26 @@ export class Approvals {
 	 * against it again, so a change while it waits asks again before this call returns, for the call that
 	 * asked and every call that shared its card.
 	 *
+	 * Only a card the user answered is held so. One the settings let through (Auto, the grant, or a change of them
+	 * that approved the card) is not kept: every call decides it again, so it holds only while the settings still
+	 * give it, and after a switch to Ask the next call shows the card.
+	 *
 	 * @param inTool - Asked from inside a running tool (confirmBoot): waiting on a card holds the tool clocks.
+	 * @returns How the approval was given (BootApproval); `free` for a tool that runs no app code, or the user's own code.
 	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
 	 */
-	private async bootApproved(act: ToolAct, inTool = false): Promise<void> {
-		if (!BOOT_TOOLS.has(act.name)) return;
+	private async bootApproved(act: ToolAct, inTool = false): Promise<BootApproval> {
+		if (!BOOT_TOOLS.has(act.name)) return 'free';
 		const [appId, folder] = act.params;
 		if (typeof folder !== 'string' || !normPath(folder)) throw new Error(`${act.name} names no app folder, so it can't ask to run the app's code.`);
 		const key = normPath(folder);
 		const held = this.booted.get(key);
-		if (held && !changedSince(this.o.vfs, key, held)) return;
+		if (held && !changedSince(this.o.vfs, key, held)) return 'asked';
 		// step: the user's own builder runs their own code as it always does; only the agent's code asks there
-		if (OPENS_USER_VIEW.has(act.name) && !(await this.agentMade({ name: BOOT_ACT, params: [appId, key] }))) return;
+		if (OPENS_USER_VIEW.has(act.name) && !(await this.agentMade({ name: BOOT_ACT, params: [appId, key] }))) return 'free';
 		// step: the check above may have waited; an approval that landed meanwhile still holds
 		const now = this.booted.get(key);
-		if (now && !changedSince(this.o.vfs, key, now)) return;
+		if (now && !changedSince(this.o.vfs, key, now)) return 'asked';
 		this.booted.delete(key);
 		// step: a card already waiting for the folder is shared, but it approves the folder as it was when it
 		// was asked: once it is answered, each caller (the one that asked it too) checks the folder again, so
@@ -1281,15 +1357,19 @@ export class Approvals {
 		}
 		const stamp = folderStamp(this.o.vfs, key);
 		const done = this.decide({ name: BOOT_ACT, params: [appId, key] }, async () => '', undefined, inTool)
-			.then(() => {
-				this.booted.set(key, stamp);
+			.then(({ source }) => {
+				// step: only the user's answer is held for the turn; the settings' approval is decided again at every call
+				if (source === 'asked') this.booted.set(key, stamp);
+				return source;
 			})
 			.finally(() => {
 				if (this.booting.get(key) === done) this.booting.delete(key);
 			});
 		this.booting.set(key, done);
-		await done;
-		return this.bootApproved(act, inTool);
+		const source = await done;
+		// step: an answered card is checked against the folder again (a change while it waited asks again); the
+		// settings' approval was decided now and is kept by no one, so it is returned as given
+		return source === 'asked' ? this.bootApproved(act, inTool) : source;
 	}
 
 	/** Marks an app the agent deployed (deploy_app's act names its manifest id), for the rest of the session. */

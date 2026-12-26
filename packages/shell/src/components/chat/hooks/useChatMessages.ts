@@ -4,7 +4,7 @@
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { Question, QuestionType, type PIPELINE_RESULT } from 'rocketride';
+import { Answer, Question, QuestionType, isJsonItem, isMediaItem, isTextItem, type Item, type PIPELINE_RESULT } from 'rocketride';
 import type { ChatMessage, ChatTurnView, TextResult, UseChatMessagesOptions } from '../types';
 import { TurnController, type ChatRequest } from '../turns/turnController';
 
@@ -13,10 +13,42 @@ import { TurnController, type ChatRequest } from '../turns/turnController';
 // =============================================================================
 
 /**
- * Extracts displayable text responses from a RocketRide pipeline result.
- * Handles the dynamic field system where result_types maps field names to types.
+ * One `answers` entry as the chat shows it, read through the SDK's one reader
+ * (every form a server writes): a failed answer as its error; an answer that
+ * holds only text as that text; one that holds JSON or media as its items,
+ * which the bubble draws in order. Tool calls, tool results and reasoning are
+ * not shown. An entry the reader refuses, or an answer with nothing to show,
+ * gives nothing.
+ *
+ * @param entry - The entry as returned.
+ * @param key - The result field it came from.
+ * @returns The result to show, or null.
  */
-function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
+function answerResult(entry: unknown, key: string): TextResult | null {
+	let text: string;
+	let items: Item[];
+	try {
+		const answer = Answer.fromEntry(entry);
+		if (answer.error) return { text: answer.error.message, key, isError: true };
+		// step: read out inside the guard too: the reader takes a turn form's message unchecked, so reading it can throw
+		text = answer.getText();
+		items = answer.items().filter((item) => isTextItem(item) || isJsonItem(item) || isMediaItem(item));
+	} catch (err) {
+		// One malformed entry must not hide the rest of the result: it is logged and not shown
+		console.log(`[chat] An answer entry under '${key}' could not be read: ${err instanceof Error ? err.message : String(err)}`);
+		return null;
+	}
+	if (items.some((item) => !isTextItem(item))) return { text, key, items };
+	return text.trim() ? { text, key } : null;
+}
+
+/**
+ * Extracts displayable responses from a RocketRide pipeline result.
+ * Handles the dynamic field system where result_types maps field names to types:
+ * a `text` field's strings as they are, an `answers` field's entries through
+ * {@link answerResult}.
+ */
+export function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 	const out: TextResult[] = [];
 
 	if (!result.result_types) {
@@ -27,14 +59,15 @@ function extractTextFromResult(result: PIPELINE_RESULT): TextResult[] {
 	for (const [field, type] of Object.entries(result.result_types)) {
 		if (type !== 'text' && type !== 'answers') continue;
 		const data = result[field];
+		const entries: unknown[] = Array.isArray(data) ? data : data === undefined || data === null ? [] : [data];
 
-		if (Array.isArray(data)) {
-			data.filter((v) => typeof v === 'string' && v.trim()).forEach((v) => out.push({ text: v, key: field }));
-		} else if (typeof data === 'string' && data.trim()) {
-			out.push({ text: data, key: field });
-		} else if (data !== null && typeof data === 'object' && typeof (data as Record<string, unknown>).answer === 'string') {
-			const text = ((data as Record<string, unknown>).answer as string).trim();
-			if (text) out.push({ text, key: field });
+		for (const entry of entries) {
+			if (type === 'answers') {
+				const shown = answerResult(entry, field);
+				if (shown) out.push(shown);
+			} else if (typeof entry === 'string' && entry.trim()) {
+				out.push({ text: entry, key: field });
+			}
 		}
 	}
 
