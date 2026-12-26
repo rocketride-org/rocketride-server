@@ -67,8 +67,12 @@ publisher. A NAME call lists a ``sentFrom`` in ``ignored`` too: it names the
 app a sent pipeline came from, and a name call sends none.
 
 The server adds no deadline of its own (plan 3.1): a request runs until the
-pipeline answers, fails, or the caller cancels its pipe. How long to wait is
-the caller's decision, made on the client.
+pipeline answers, fails, or the caller cancels it. How long to wait is the
+caller's decision, made on the client. A submit is cancelled as a one-frame
+``process`` request is: an ``rrext_process`` ``cancel`` naming the submit's
+own ``seq`` (``requestSeq``) on the same connection
+(``DataCommands._cancel_by_request``); it answers ``TASK_CANCELLED``. A
+streamed submit (no ``data``) is cancelled through its pipe.
 """
 
 import uuid
@@ -86,6 +90,7 @@ from ..types import TaskError, require_session
 if TYPE_CHECKING:
     from ..task_control import TaskControl
     from ..task_server import TaskServer
+    from .cmd_data import InFlightRequest
 
 
 # ==== Shapes ===================================================================
@@ -146,7 +151,8 @@ class SubmitCommands(DAPConn):
         Raises:
             TaskError: TASK_INVALID_ARGUMENT (a spec without ``project_id``
                 names the field), TASK_NOT_REGISTERED, TASK_SOURCE_REQUIRED,
-                TASK_PAYLOAD_TOO_LARGE, TASK_ENGINE_UNAVAILABLE.
+                TASK_PAYLOAD_TOO_LARGE, TASK_ENGINE_UNAVAILABLE, TASK_CANCELLED
+                (the caller cancelled it by its ``seq``).
             PermissionError: No permission, or outside a scoped key's endpoints.
         """
         # Step 1: exactly one of name / pipeline / app (an app's own pipe, R252)
@@ -182,46 +188,60 @@ class SubmitCommands(DAPConn):
                 limit=CONST_SUBMIT_INLINE_MAX,
             )
 
-        # Step 3: resolve to a control
-        if name is not None:
-            control, stamps = await self._resolve_name(args)
-        else:
-            control, stamps = await self._resolve_spec(request, args)
-        # The control was resolved for the snapshot session: one a second
-        # `auth` replaced meanwhile is refused before its engine is started
-        # again or its params admitted (R314)
-        require_session(self, epoch, _SESSION_CHANGED)
+        # Step 2b: the request is reachable for a cancel naming its number from here, its acceptance, until it
+        # ends (the finally below), in the one table a process frame's is in (DataCommands._one_frame_began): the
+        # client's cancel is the same rrext_process cancel with requestSeq. A cancel before the frame goes to the
+        # engine marks it, and it stops at the end of the wait it is in (_refuse_if_cancelled); one after goes
+        # to the engine under the request's id. A run this call started stays, as it does when a submit fails:
+        # its control expires on its idle ttl
+        seq = request.get('seq')
+        one_frame = self._one_frame_began(seq, caller_stamp.caller_identity(info))
+        try:
+            # Step 3: resolve to a control
+            if name is not None:
+                control, stamps = await self._resolve_name(args)
+            else:
+                control, stamps = await self._resolve_spec(request, args)
+            self._refuse_if_cancelled(one_frame)
+            # The control was resolved for the snapshot session: one a second
+            # `auth` replaced meanwhile is refused before its engine is started
+            # again or its params admitted (R314)
+            require_session(self, epoch, _SESSION_CHANGED)
 
-        # Step 3b: per-call params, admitted by public name against the
-        # control's parameters map and by value against the node descriptors
-        # (plan 5.4 item 5; a name the pipeline does not expose is refused,
-        # never dropped). They ride the inline open's _caller, resolved per
-        # node by the stamp against the control as it is then; the streaming
-        # fallback carries them on the SDK's own open.
-        admitted = caller_stamp.admit_params(control, args.get('params'))
+            # Step 3b: per-call params, admitted by public name against the
+            # control's parameters map and by value against the node descriptors
+            # (plan 5.4 item 5; a name the pipeline does not expose is refused,
+            # never dropped). They ride the inline open's _caller, resolved per
+            # node by the stamp against the control as it is then; the streaming
+            # fallback carries them on the SDK's own open.
+            admitted = caller_stamp.admit_params(control, args.get('params'))
 
-        # Step 4: deliver inline, or hand the control id back for streaming
-        body: Dict[str, Any] = {}
-        if data is not None:
-            seq = request.get('seq')
-            body, connections = await self._deliver(
-                control,
-                args,
-                data,
-                admitted,
-                session=(info, epoch),
-                request_seq=seq if isinstance(seq, int) else None,
-            )
-            # The connections the frame ran on, read with its config: a restart in place while the request waited
-            # for its engine may have put others on the control since it was resolved
-            stamps = {key: value for key, value in stamps.items() if key != 'credentials'}
-            if connections:
-                stamps['credentials'] = connections
-        # The control (and the delivery's answer) are the snapshot session's:
-        # a session that replaced it during any await above gets neither
-        require_session(self, epoch, _SESSION_CHANGED)
-        body.update(stamps)
-        return self.build_response(request, body=body)
+            # Step 4: deliver inline, or hand the control id back for streaming
+            body: Dict[str, Any] = {}
+            if data is not None:
+                body, connections = await self._deliver(
+                    control,
+                    args,
+                    data,
+                    admitted,
+                    session=(info, epoch),
+                    request_seq=seq if isinstance(seq, int) else None,
+                    one_frame=one_frame,
+                )
+                # The connections the frame ran on, read with its config: a restart in place while the request
+                # waited for its engine may have put others on the control since it was resolved
+                stamps = {key: value for key, value in stamps.items() if key != 'credentials'}
+                if connections:
+                    stamps['credentials'] = connections
+            # The control (and the delivery's answer) are the snapshot session's:
+            # a session that replaced it during any await above gets neither
+            require_session(self, epoch, _SESSION_CHANGED)
+            body.update(stamps)
+            return self.build_response(request, body=body)
+        finally:
+            # A request that has ended, however it ended, is out of a cancel's reach
+            if one_frame is not None:
+                self._one_frame_ended(seq, one_frame)
 
     # ==== Resolution =============================================================
 
@@ -356,6 +376,7 @@ class SubmitCommands(DAPConn):
         *,
         session: Optional[Tuple[Any, int]] = None,
         request_seq: Optional[int] = None,
+        one_frame: Optional['InFlightRequest'] = None,
     ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, str]]]:
         """
         Run ``data`` through the control's engine in one ``process`` frame; the close body and the frame's connections.
@@ -390,12 +411,27 @@ class SubmitCommands(DAPConn):
         caller's own credentials list shows them (read once, before the
         engine is reached: a run that had no credentialed node then names
         none).
+
+        ``one_frame`` is the request's entry in the connection's cancel table
+        (``DataCommands._one_frame_began``), or None: a cancel that marked it
+        stops the request at the end of the wait it is in (the credential
+        levels, the engine's start, the engine confirming it runs), before
+        the next step and before anything reaches the engine, or at the
+        frame's write at the latest (``InFlightRequest.sending``, the send's
+        ``on_send``); once the frame is written a cancel goes to the engine
+        under the request's id. What a
+        stopped request took is released as on any failure: the in-flight
+        count by the wait's own handler, the binding by the ``finally``.
+
+        Raises:
+            TaskError: TASK_CANCELLED when the caller cancelled the request before its frame was sent.
         """
         caller, epoch = session if session is not None else (self._account_info, 0)
         caller_id = str(getattr(caller, 'userId', '') or '')
         connections: Dict[str, Dict[str, str]] = {}
         # The levels the caller's credentials list shows them: a connection is named only at one of them
         seen = await levels_seen(caller) if control.credentials else frozenset()
+        self._refuse_if_cancelled(one_frame)
         # Step 0: data for a source that takes none (a listener, a scan) is
         # refused before a dormant engine is started for it
         refuse_data_to_self_driven(control)
@@ -413,9 +449,13 @@ class SubmitCommands(DAPConn):
             refusal=_SESSION_CHANGED,
             data=True,
         )
+        # A request cancelled while its engine started is not counted in flight on it
+        self._refuse_if_cancelled(one_frame)
         control.begin_request()
         try:
             await wait_running(task)
+            # Cancelled while the engine confirmed it runs: nothing is admitted or sent
+            self._refuse_if_cancelled(one_frame)
         except BaseException:
             control.end_request()
             raise
@@ -486,7 +526,10 @@ class SubmitCommands(DAPConn):
             control.stats.totalCount += 1
             succeeded = False
             try:
-                answered = await task._send_data(_stamped(process_arguments))
+                # Marked sent at the write, or stopped there by a cancel that came first (InFlightRequest.sending)
+                answered = await task._send_data(
+                    _stamped(process_arguments), on_send=None if one_frame is None else one_frame.sending
+                )
                 closed_body = dict(answered.get('body') or {})
                 # The tree ran under another id than the one claimed (the
                 # engine was relaunched between the claim and the send, so its
@@ -552,6 +595,10 @@ class SubmitCommands(DAPConn):
             # never by the credential; a connection that does not say so is not it
             dispatch = getattr(self, 'deploy_dispatch', False) is True
             self._server.admit_binding(control, task, correlation_id, caller, dispatch=dispatch)
+            # Where a cancel that comes once the frame is written goes: this engine, under this request id
+            # (DataCommands._cancel_by_request)
+            if one_frame is not None:
+                one_frame.going_to(control, task, correlation_id)
             # In flight from the frame's send to its answer: the engine's CPU
             # meanwhile is billable work (R190), as a streamed pipe's frames
             # are (cmd_data's forward)

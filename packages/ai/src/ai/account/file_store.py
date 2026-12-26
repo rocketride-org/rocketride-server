@@ -54,6 +54,8 @@ from enum import Enum
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple, Optional
 
+from rocketlib.doors import FILES_NODE_STORAGE, FILES_TMP
+
 from .audience import AudienceError, parse_owner
 from .models import RequestContext, resolve_task_permissions, team_id_of_name
 from .roots import (
@@ -255,7 +257,20 @@ SYSTEM_TREES = frozenset({'.logs', '.deployments'})
 # folder of the scope its binding resolves to, any path inside it and nothing
 # outside it. Not a system tree: whoever may open the file space sees it and
 # may read what nodes left there through the file API like any folder.
-NODE_STORAGE = '.node-storage'
+# The name is rocketlib.doors' (the node side of the files channel).
+NODE_STORAGE = FILES_NODE_STORAGE
+
+# The SHORT-LIVED folder at the root of every file space, one folder for both
+# directions: a client writes there what it attaches before it asks (the plain
+# path `.tmp/...`, `@<team>/.tmp/...`, `@org/.tmp/...`), and a node writes
+# there what it generates. A node's self.files reaches it as its second
+# folder (node_tmp_root), the very folder those client paths name, so a node
+# reads what its caller uploaded. Not a system tree, and not hidden from a
+# listing: whoever may open the file space reads and writes it like any folder.
+TMP = FILES_TMP
+
+#: The folders a node's self.files may be rooted at, the first the default.
+NODE_FOLDERS = (NODE_STORAGE, TMP)
 
 # Everything outside the system trees requires the file-storage permission.
 _DEFAULT_PERMISSION = 'task.store'
@@ -937,21 +952,81 @@ def node_storage_root(owner: str, org_id: str = '') -> str:
         ValueError: The owner is not kind-qualified, or its id is not a
             path-safe segment.
     """
-    # Step 1: the scope's kind and id; parse_owner refuses a bare id and every other spelling
-    try:
-        decoded = parse_owner(str(owner or ''))
-    except AudienceError:
-        raise ValueError(f'a node storage scope is =user/<uid>, =team/<tid> or =org/<oid>, got {owner!r}') from None
+    # Step 1: the scope's kind and its file space; parse_owner refuses a bare id and every other spelling
+    kind, space = _node_file_space(owner)
 
-    # Step 2: the reserved folder at the root of that kind's file space,
+    # Step 2: the reserved folder at the root of that file space,
     # validated as every engine anchor is (an id that is no path segment fails)
-    root = f'{_PHYSICAL_ROOTS[decoded.kind]}/{decoded.id}/files/{NODE_STORAGE}'
-    if decoded.kind == 'user' and org_id:
+    root = f'{space}/{NODE_STORAGE}'
+    if kind == 'user' and org_id:
         # One segment: an org id holding a separator would name a folder inside another org's
         if '/' in org_id:
             raise ValueError(f'a node storage org is one path segment, got {org_id!r}')
         root = f'{root}/{org_id}'
     return validate_storage_root(root)
+
+
+def node_tmp_root(owner: str) -> str:
+    """
+    Where a node's ``self.files.tmp`` resolves for one scope: the ``.tmp`` folder at the top of that scope's file space.
+
+    It is the folder a client names with its own paths, so what a client
+    uploads before it asks is what the node of the same owner reads, and what
+    a node generates the client reads back: a person's ``.tmp/<rest>``
+    (``users/<uid>/files/.tmp``), a team's ``@<team>/.tmp/<rest>`` or
+    ``=team/<tid>/.tmp/<rest>`` (``teams/<tid>/files/.tmp``), an org's
+    ``@org/.tmp/<rest>`` (``orgs/<oid>/files/.tmp``). Unlike a person's
+    ``.node-storage`` it names no org: a client's plain path names none, and
+    the folder must be the one the client writes.
+
+    Args:
+        owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>``
+            or ``=org/<oid>``, ``ai.doors.scope.DoorScope.owner``).
+
+    Returns:
+        ``users/<uid>/files/.tmp``, ``teams/<tid>/files/.tmp`` or
+        ``orgs/<oid>/files/.tmp``, validated.
+
+    Raises:
+        ValueError: The owner is not kind-qualified, or its id is not a
+            path-safe segment.
+    """
+    _, space = _node_file_space(owner)
+    return validate_storage_root(f'{space}/{TMP}')
+
+
+def _node_file_space(owner: str) -> 'tuple[str, str]':
+    """
+    The kind and the file space (``users/<uid>/files`` ...) of a node's scope identity.
+
+    Args:
+        owner: ``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``.
+
+    Returns:
+        ``(kind, space)``: ``user``, ``team`` or ``org``, and its file space, not yet validated.
+
+    Raises:
+        ValueError: The owner is not kind-qualified.
+    """
+    try:
+        decoded = parse_owner(str(owner or ''))
+    except AudienceError:
+        raise ValueError(f'a node storage scope is =user/<uid>, =team/<tid> or =org/<oid>, got {owner!r}') from None
+    return decoded.kind, f'{_PHYSICAL_ROOTS[decoded.kind]}/{decoded.id}/files'
+
+
+def _node_folder(engine_root: str) -> str:
+    """
+    The node folder an engine anchor is rooted at (``.node-storage`` or ``.tmp``), for a refusal's words.
+
+    Args:
+        engine_root: A validated engine anchor (``users|teams|orgs/<id>/files/<folder>[/<org id>]``).
+
+    Returns:
+        The folder's name; ``.node-storage`` for an anchor that names none.
+    """
+    segments = engine_root.split('/')
+    return segments[3] if len(segments) > 3 else NODE_STORAGE
 
 
 def _resolve_team_name(account_info, name: str) -> str:
@@ -1155,8 +1230,9 @@ def resolve_scope(
 
     Who may resolve what (plan 2.5):
       - ``ctx.source == 'engine'`` (a node's ``self.files``): plain paths
-        only, landing in the ``.node-storage`` folder the door resolved
-        (``engine_root``, ``node_storage_root``); every root is rejected
+        only, landing in the ``.node-storage`` or ``.tmp`` folder the door
+        resolved (``engine_root``, ``node_storage_root``,
+        ``node_tmp_root``); every root is rejected
         (the door consumed the one scope word a path may begin with), so
         an LLM-generated path never leaves that folder.
       - ``'internal'`` sysPermission (trusted subsystems: the run-log writer,
@@ -1178,7 +1254,7 @@ def resolve_scope(
         ctx: The request's identity.
         client_id: The account id plain paths anchor to.
         normalized: The path, through ``normalize_path``.
-        engine_root: An engine context's ``.node-storage`` folder.
+        engine_root: An engine context's ``.node-storage`` or ``.tmp`` folder.
         fold_names: The store answers names that differ only in letter case
             or Unicode form as one (``IStore.folds_names``): a system tree
             is then refused by every such spelling, and a Windows short name
@@ -1205,16 +1281,18 @@ def resolve_scope(
 
     own = root.kind in (KIND_NONE, KIND_ME)
 
-    # -- Engine (a node's self.files): most restricted — plain paths under .node-storage
-    # Every path is relative to the .node-storage folder of the scope the
-    # door resolved (chroot semantics, node_storage_root). The root kinds are
-    # refused here whatever the door did before: normalization already
-    # refused '..', so nothing a node writes resolves outside that folder.
+    # -- Engine (a node's self.files): most restricted — plain paths under its folder
+    # Every path is relative to the .node-storage or .tmp folder of the scope
+    # the door resolved (chroot semantics, node_storage_root, node_tmp_root).
+    # The root kinds are refused here whatever the door did before:
+    # normalization already refused '..', so nothing a node writes resolves
+    # outside that folder.
     if ctx.source == 'engine':
         if root.kind != KIND_NONE:
+            folder = _node_folder(engine_root) if engine_root else NODE_STORAGE
             raise PermissionError(
-                f'{format_root(root.kind, root.ref, root.by_id)}/ leaves {NODE_STORAGE}: a node reaches only '
-                f'the {NODE_STORAGE} folder of its scope (name a scope word at most, first, as "@team/x")'
+                f'{format_root(root.kind, root.ref, root.by_id)}/ leaves {folder}: a node reaches only '
+                f'the {NODE_STORAGE} and {TMP} folders of its scope (name a scope word at most, first, as "@team/x")'
             )
         if not engine_root:
             raise PermissionError(f'a node has no {NODE_STORAGE} folder to resolve {normalized!r} in')
@@ -1397,8 +1475,9 @@ class FileStore:
                  RequestContext.internal()/engine() for server subsystems) —
                  omission is a TypeError, not a silently-unauthorized store.
             root: ENGINE contexts only, and required there — the
-                  ``.node-storage`` folder of the scope the binding resolved
-                  (``node_storage_root``); every path a node's ``self.files``
+                  ``.node-storage`` or ``.tmp`` folder of the scope the
+                  binding resolved (``node_storage_root``,
+                  ``node_tmp_root``); every path a node's ``self.files``
                   speaks resolves relative to it (chroot semantics).
                   Validated by ``validate_storage_root``; forbidden for other
                   identities (their anchor is their own namespace).

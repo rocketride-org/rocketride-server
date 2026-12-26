@@ -1034,6 +1034,37 @@ class Store:
         client_id = parse_owner(owner).id
         return cls.file_store(RequestContext.engine(client_id, conn_id=conn_id), client_id=client_id, root=root)
 
+    @classmethod
+    def node_tmp_file_store(cls, owner: str, conn_id: str) -> 'FileStore':
+        """
+        The FileStore behind a node's ``self.files.tmp``: the ``.tmp`` folder of one resolved scope.
+
+        The same engine view as :meth:`node_file_store`, over the folder a
+        client's own ``.tmp/...`` path names (``node_tmp_root``), so a node
+        reads what its caller uploaded and writes what the caller reads back.
+
+        Args:
+            owner: The resolved scope identity (``=user/<uid>``, ``=team/<tid>`` or ``=org/<oid>``).
+            conn_id: Whose handles these are: the engine they were opened
+                from, so they close with it.
+
+        Returns:
+            An engine-context FileStore rooted at ``node_tmp_root(owner)``.
+
+        Raises:
+            ValueError: The owner is not a kind-qualified identity with a path-safe id.
+        """
+        from .audience import parse_owner
+        from .file_store import node_tmp_root
+        from .models import RequestContext
+
+        # Step 1: the folder, validated (a malformed owner fails here, before any store exists)
+        root = node_tmp_root(owner)
+
+        # Step 2: the engine view over it, as node_file_store's
+        client_id = parse_owner(owner).id
+        return cls.file_store(RequestContext.engine(client_id, conn_id=conn_id), client_id=client_id, root=root)
+
     # =========================================================================
     # Public Static Methods
     # =========================================================================

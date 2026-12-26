@@ -3487,7 +3487,9 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Could not answer the task: {e}')
 
-    async def _send_data(self, data: Dict[str, Any], *, stream: bool = False) -> None:
+    async def _send_data(
+        self, data: Dict[str, Any], *, stream: bool = False, on_send: Optional[Callable[[], None]] = None
+    ) -> None:
         """
         Send data requests to task's data communication channel.
 
@@ -3499,8 +3501,23 @@ class TaskEngine(DAPBase):
         waits for that connection and never dials by itself. A task that did
         not report (an older ``node.py``) is connected on first use.
 
+        ``on_send`` is the caller's last word before the frame goes out. It is
+        called once, synchronously, after every wait of this call (the
+        connection, ``_data_lock``, a dial) and with nothing awaited between
+        it and the data client's write of the frame to its socket, so a frame
+        sent to this engine once it has returned is written after this one on
+        the same connection (or on a connection that replaced it, which never
+        had this frame). It is not called when this call refuses the frame
+        before then (the engine ending or draining, no connection, another
+        provider). The data client's own refusal of a connection that has
+        closed or is closing comes after it: the frame is then not written,
+        and this call raises. What ``on_send`` raises goes to the caller, and
+        nothing is written.
+
         Args:
             data: Data processing request
+            stream: The frame is one of a pipe's stream (see above).
+            on_send: Called as described above; None for none.
 
         Returns:
             Response from pipeline's data processing system
@@ -3511,6 +3528,7 @@ class TaskEngine(DAPBase):
             TaskError: TASK_STOPPED with ``mayHaveRun``: the engine ended while it had the request, or before a later
                 frame of a pipe open on it; the request may have run in part, and is never sent again by the server.
             RuntimeError: If the task is not running or the connection fails
+            Exception: What ``on_send`` raised.
         """
         args = data.get('arguments', {})
 
@@ -3519,7 +3537,8 @@ class TaskEngine(DAPBase):
         if self._is_terminating:
             raise await self._kept_by_end(args)
         # While gracefully draining (STOPPING before _is_terminating), allow validated continuation frames for
-        # admitted bindings so open streams can send their final write/close and settle their in-flight bracket
+        # admitted bindings so open streams can send their final write/close and settle their in-flight bracket.
+        # A one-frame request is a binding too, and names no pipe: its cancel reaches it by the stamped id alone
         if getattr(self, 'state', None) is EngineState.STOPPING:
             args_check = data.get('arguments') if isinstance(data, dict) else None
             subcommand = args_check.get('subcommand') if isinstance(args_check, dict) else None
@@ -3530,7 +3549,7 @@ class TaskEngine(DAPBase):
             is_continuation = (
                 not getattr(self, '_drain_aborted', False)
                 and subcommand in ('write', 'write_stream', 'close', 'cancel')
-                and pipe_id is not None
+                and (pipe_id is not None or subcommand == 'cancel')
                 and isinstance(cid, str)
                 and bool(cid)
                 and isinstance(bindings, dict)
@@ -3572,6 +3591,10 @@ class TaskEngine(DAPBase):
             # If one was specified, make sure it matches our pipeline
             if provider and provider != self._provider:
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
+
+        # The caller's last word: from here nothing is awaited before the client writes the frame
+        if on_send is not None:
+            on_send()
 
         try:
             # A stream frame: an event of this connection's own numbering (build_event), no reply
