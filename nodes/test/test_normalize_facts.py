@@ -640,6 +640,21 @@ def test_instance_close_drops_what_no_flush_emitted():
     assert emitted == []
 
 
+def test_instance_a_batch_with_no_fact_keeps_arrival_order():
+    """Review of #4933: text, then an empty fact list with an image. No fact, so both go out in the order they came."""
+    inst, emitted, _ = _make_instance()
+    later = _schema.Answer()
+    later.setItems([_schema.JsonItem(value=[]), _image('.tmp/r/a.png')])
+
+    inst.writeAnswers(_answer('first, the text'))
+    inst.writeAnswers(later)
+    inst.flush()
+
+    text, image = emitted
+    assert text.getText() == 'first, the text'
+    assert [item.type for item in image.items()] == ['image']
+
+
 def test_instance_text_answer_with_media_arrives_whole_and_in_order():
     """Text, an image, text: no fact, so it goes out as it came, every item in place, its fields kept."""
     inst, emitted, _ = _make_instance()

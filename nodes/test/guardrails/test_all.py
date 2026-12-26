@@ -615,7 +615,12 @@ class TestIInstanceLifecycle:
         stubs['rocketlib'].warning = lambda *a, **kw: None
         stubs['ai.common.schema'].Question = FakeQuestion
         stubs['ai.common.schema'].Answer = FakeAnswer
-        stubs['ai.common.schema'].is_text_item = lambda item: getattr(item, 'type', None) == 'text'
+        # The real item guards: the node reads real items through them
+        from rocketride import is_json_item, is_text_item, is_tool_result_item
+
+        stubs['ai.common.schema'].is_text_item = is_text_item
+        stubs['ai.common.schema'].is_json_item = is_json_item
+        stubs['ai.common.schema'].is_tool_result_item = is_tool_result_item
         stubs['depends'].depends = lambda *a, **kw: None
 
         for name, stub in stubs.items():
@@ -927,6 +932,76 @@ class TestIInstanceLifecycle:
         inst.writeQuestions(question)
 
         assert forwarded == []
+
+    @staticmethod
+    def _ask_items(items):
+        """Run a real Question holding `items` through a block-mode guardrail on the topic 'confidential'.
+
+        Returns the questions the node forwarded: empty when it blocked.
+        """
+        from ai.common.schema import Question
+
+        IInstance, EngineClass, _, _, _ = TestIInstanceLifecycle._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': 'block', 'blocked_topics': ['confidential']})
+        forwarded = []
+        inst.instance = types.SimpleNamespace(writeQuestions=forwarded.append)
+        question = Question()
+        for item in items:
+            question.addItem(item)
+        inst.writeQuestions(question)
+        return forwarded
+
+    def test_a_blocked_word_split_over_two_text_items_is_caught(self):
+        """The prompt joins text items with nothing between them, so the model reads the word whole."""
+        forwarded = self._ask_items(
+            [{'type': 'text', 'value': 'Show me the confi'}, {'type': 'text', 'value': 'dential plan.'}]
+        )
+
+        assert forwarded == []
+
+    def test_a_blocked_word_in_a_json_item_is_caught(self):
+        """A JSON item reaches the model as its text, so its values are checked."""
+        forwarded = self._ask_items([{'type': 'json', 'value': {'note': ['the', 'confidential plan']}}])
+
+        assert forwarded == []
+
+    def test_a_blocked_word_in_a_tool_result_is_caught(self):
+        """A tool result's content reaches the model as text, so it is checked."""
+        forwarded = self._ask_items(
+            [
+                {'type': 'text', 'value': 'Here is what the tool found.'},
+                {'type': 'toolResult', 'value': {'callId': 'c1', 'content': 'The confidential plan is attached.'}},
+            ]
+        )
+
+        assert forwarded == []
+
+    def test_an_allowed_question_of_text_json_and_tool_result_items_passes(self):
+        """Nothing blocked in any item: the question goes on as it came."""
+        forwarded = self._ask_items(
+            [
+                {'type': 'text', 'value': 'Show me the '},
+                {'type': 'text', 'value': 'public plan.'},
+                {'type': 'json', 'value': {'note': 'the public plan'}},
+                {'type': 'toolResult', 'value': {'callId': 'c1', 'content': 'The public plan is attached.'}},
+            ]
+        )
+
+        assert len(forwarded) == 1
+
+    def test_media_items_pass_through_unchecked(self):
+        """Images, audio and video are not checked: a question of only media goes on, every item in place."""
+        forwarded = self._ask_items(
+            [
+                {'type': 'image', 'value': {'mimeType': 'image/png', 'path': 'photos/confidential.png'}},
+                {'type': 'audio', 'value': {'mimeType': 'audio/wav', 'path': 'clips/confidential.wav'}},
+                {'type': 'video', 'value': {'mimeType': 'video/mp4', 'path': 'clips/confidential.mp4'}},
+            ]
+        )
+
+        (sent,) = forwarded
+        assert [item.type for item in sent.items] == ['image', 'audio', 'video']
 
     def test_write_documents_skips_empty_and_none(self):
         """Verify writeDocuments skips None, empty, and whitespace-only content."""

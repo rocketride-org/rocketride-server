@@ -24,7 +24,7 @@
 import re
 
 from rocketlib import IInstanceBase, Entry, warning
-from ai.common.schema import Question, Answer, is_text_item
+from ai.common.schema import Question, Answer, is_json_item, is_text_item, is_tool_result_item
 from .guardrails_engine import GuardrailsEngine
 
 
@@ -66,6 +66,24 @@ def _argument_text(value) -> list:
     if value is None:
         return []
     return [value if isinstance(value, str) else str(value)]
+
+
+def _item_input(items: list) -> list:
+    """Return the text a question's own items give the model, as it reads them; its media gives none.
+
+    The text items are one text, joined with nothing between them as the prompt writes
+    them (``Question.getPrompt``), so a word split over two items is checked whole. A JSON
+    item is read by its keys and values, as a tool call's arguments are, and a tool result
+    by its content: the structured conversation sends both to the model as text.
+    """
+    texts = [item.value for item in items if is_text_item(item)]
+    parts = [''.join(texts)] if texts else []
+    for item in items:
+        if is_json_item(item):
+            parts.extend(_argument_text(item.value))
+        elif is_tool_result_item(item):
+            parts.append(item.value.content)
+    return parts
 
 
 def _turn_output(answer: Answer) -> str:
@@ -144,8 +162,8 @@ class IInstance(IInstanceBase):
         text_parts = _turn_input(question)
         if question.questions:
             text_parts.extend(q.text for q in question.questions)
-        # The question's own text items are asked as its questions are; its media is not checked
-        text_parts.extend(item.value for item in question.items if is_text_item(item))
+        # The question's own items, read as the model reads them; its media is not checked
+        text_parts.extend(_item_input(question.items))
         if question.context:
             text_parts.extend(question.context)
 

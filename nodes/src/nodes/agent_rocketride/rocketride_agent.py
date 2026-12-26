@@ -349,9 +349,9 @@ class RocketRideDriver(AgentBase):
                 trace['stop_reason'] = 'error'
                 trace['error'] = f'{type(exc).__name__}: {sanitize_provider_message(str(exc), keep_end=True)}'
                 # A failed plan ends the run as a failure, whatever was gathered before it:
-                # the base answers with the cause (a bad key, a rate limit, an unreadable
-                # reply) as the Answer's error. The reply is the same sanitized cause, for
-                # a parent agent that reads this run as its tool result.
+                # the base answers "the agent run failed" as the Answer's error. The cause (a
+                # bad key, a rate limit, an unreadable reply) stays in the reply, sanitized,
+                # for a parent agent that reads this run as its tool result, and in the trace.
                 self.sendSSE(context, 'thinking', message='Planning failed.', stop_reason='error')
                 return trace['error'], trace
 

@@ -2638,6 +2638,43 @@ class TestNonAnswerRetry:
         assert endpoint._run_text_pipeline.call_count == 2, 'no retry after shutdown began'
         assert endpoint._send_response.await_count == 0
 
+    def test_a_retry_that_fails_on_the_model_stops_and_is_a_model_error(self):
+        """Review of #4933: a retry whose answer is the model's error ends the retries and is reported as model_error."""
+        module = sys.modules['_discord_node.IEndpoint']
+        endpoint = self._endpoint([], retries=2)
+        endpoint.target = mock.Mock()
+        # The real text pass, with only the engine object faked: the failure is recorded where the node records it
+        endpoint._run_text_pipeline = mock.Mock(side_effect=IEndpoint._run_text_pipeline.__get__(endpoint))
+        responses = [
+            {'answers': ['Thought: one']},
+            {
+                'answers': [
+                    {
+                        'answer': [],
+                        'expectJson': False,
+                        'tokens': None,
+                        'error': {
+                            'code': 'provider_error',
+                            'message': 'the model provider call failed (RateLimitError)',
+                        },
+                    }
+                ]
+            },
+            {'answers': ['never asked']},
+        ]
+        entries = []
+        for response in responses:
+            entry = mock.Mock()
+            entry.response.toDict.return_value = response
+            entries.append(entry)
+
+        with mock.patch.object(module, 'getObject', side_effect=entries):
+            asyncio.run(endpoint._process_message(_make_message(content='question')))
+
+        assert endpoint._run_text_pipeline.call_count == 2, 'no retry after the model failed'
+        assert endpoint._send_response.await_count == 0
+        assert endpoint._emit_no_reply_event.await_args.args[1] == 'model_error'
+
     def test_scratchpad_twice_gives_up_with_non_answer(self):
         endpoint = self._endpoint(['Thought: one', 'Thought: two'])
 

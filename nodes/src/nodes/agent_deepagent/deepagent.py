@@ -39,6 +39,7 @@ from ai.common.schema import Question
 
 from ai.common.utils import langchain_messages_to_transcript, normalize_bound_tools
 from ai.common.utils import safe_str
+from ai.common.util import ExplainedError
 
 
 # ────────────────────────────────────────────────────────────────────────────────
@@ -131,9 +132,13 @@ def _build_deepagent_llm(agent_base: AgentBase, context: AgentContext) -> Any:
             # A broken TOOL CALL is not readable — it is work that never ran, and
             # delivering it as the answer would end the turn claiming otherwise.
             # Fail the run instead. Prose that merely skipped the sentinel is
-            # still an answer, and still goes through.
+            # still an answer, and still goes through. The caller reads this
+            # sentence, so it quotes nothing of the reply (the hint above does)
             if _looks_like_envelope(raw):
-                raise ValueError(f'No valid tool call or final answer after 3 attempts. {_parse_failure_hint(raw)}')
+                raise ExplainedError(
+                    'No valid tool call or final answer after 3 attempts. '
+                    'The last reply was a JSON envelope that is not a valid tool call or answer.'
+                )
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content=raw))])
 
         async def _agenerate(self, messages: Any, stop: Any = None, run_manager: Any = None, **kwargs: Any) -> Any:
@@ -419,6 +424,9 @@ class DeepAgentDriver(AgentBase):
                     config={'callbacks': [_SSECallbackHandler(_send_sse)]},
                 ),
             )
+        except ExplainedError:
+            # Our own sentence for the caller (a turn that never parsed): it reaches the answer as written
+            raise
         except Exception as e:
             raise RuntimeError(f'Deep agent {stage} failed: {type(e).__name__}: {safe_str(e)}') from e
 
