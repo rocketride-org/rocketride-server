@@ -182,8 +182,9 @@ def read_api_url(value) -> str:
         (443, or 80 for http) dropped, the path as written.
 
     Raises:
-        ValueError: The URL is empty, holds ``<REDACTED>``, a space, line
-            break, backslash or control character, is neither https nor http,
+        ValueError: The URL is empty, holds ``<REDACTED>``, or, once the
+            whitespace around it is trimmed, a space, line break, backslash
+            or control character, is neither https nor http,
             names no host or port 0, carries a login, a query or a fragment, or
             has a ``.``, ``..`` or empty path segment. The message never repeats
             the URL: one written with a login in it would show it.
@@ -200,8 +201,9 @@ def read_api_url(value) -> str:
         'https://api.github.com for GitHub.com, or https://<host>/api/v3 for GitHub Enterprise Server, '
         'with no login, query or fragment'
     )
-    # On the text as given: urlsplit drops a control character or a space that leads the URL (and a tab or a line
-    # break anywhere), so what is checked below would not be what was written
+    # On the value with the whitespace around it trimmed, as every connection field is saved: urlsplit drops a
+    # control character that leads the URL (and a tab or a line break anywhere), so what is checked below would not
+    # be what was written
     if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
         raise ValueError(wrong)
     try:

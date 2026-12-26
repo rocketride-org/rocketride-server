@@ -441,6 +441,8 @@ def test_a_connection_without_an_api_url_is_refused(node, github, api_url):
         ('http://ghe.example.com/api/v3', 'http://ghe.example.com/api/v3', 'http://ghe.example.com/api/graphql'),
         ('HTTP://GHE.example.com:80/api/v3/', 'http://ghe.example.com/api/v3', 'http://ghe.example.com/api/graphql'),
         ('http://127.0.0.1:8080', 'http://127.0.0.1:8080', 'http://127.0.0.1:8080/graphql'),
+        # The whitespace around a value is trimmed, as every connection field is saved: only what is inside counts
+        ('\thttp://ghe.example.com/api/v3\n', 'http://ghe.example.com/api/v3', 'http://ghe.example.com/api/graphql'),
     ],
     ids=[
         'github-com',
@@ -449,6 +451,7 @@ def test_a_connection_without_an_api_url_is_refused(node, github, api_url):
         'http-enterprise-server',
         'http-own-port',
         'http-test-server',
+        'whitespace-around',
     ],
 )
 def test_the_control_holds_the_connections_api(node, github, api_url, rest, graphql):

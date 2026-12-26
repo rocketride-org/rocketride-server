@@ -518,7 +518,9 @@ An update that changes a sending field of a connection that holds a key must
 carry the key again, so a connection's key goes only where it was entered for;
 one that does not is refused, and the form asks for the key. A connection that
 holds no key (a keyless Qdrant or Ollama server) has none to move, and its
-sending fields change freely. A field that decides nothing of that
+sending fields change freely while it is enabled. A disabled connection's
+secret is not opened, so the server cannot tell that it holds no key: a change
+to a sending field is refused until the connection is enabled again. A field that decides nothing of that
 declares `"sending": false`, and changing it needs no key:
 
 ```jsonc
