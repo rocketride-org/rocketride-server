@@ -342,7 +342,7 @@ def test_a_connections_app_missing_its_key_is_refused(node, github):
 
 
 BAD_API_URL = (
-    "tool_github: the GitHub connection's API URL must be an https URL of the REST API: "
+    "tool_github: the GitHub connection's API URL must be an https or http URL of the REST API: "
     'https://api.github.com for GitHub.com, or https://<host>/api/v3 for GitHub Enterprise Server, '
     'with no login, query or fragment'
 )
@@ -351,7 +351,6 @@ BAD_API_URL = (
 @pytest.mark.parametrize(
     'api_url',
     [
-        'http://ghe.example.com/api/v3',
         'ftp://ghe.example.com/api/v3',
         'ghe.example.com/api/v3',
         'https://',
@@ -368,9 +367,15 @@ BAD_API_URL = (
         # Port 0 names no server; requests drops it and sends to https://ghe/api/v3
         'https://ghe:0/api/v3',
         'https://x\x00y/api/v3',
+        # The same refusals hold for a plain http URL: the shared rule builds the result whatever the scheme
+        f'http://me:{CONNECTION_PAT}@ghe.example.com/api/v3',
+        'http://ghe.example.com/api/v3?per_page=100',
+        'http://ghe.example.com/api/../v3',
+        'http://evil.example\\.api.github.com',
+        'http://ghe:0/api/v3',
+        'http://x\x00y/api/v3',
     ],
     ids=[
-        'http',
         'ftp',
         'no-scheme',
         'no-host',
@@ -385,9 +390,15 @@ BAD_API_URL = (
         'backslash',
         'port-zero',
         'nul',
+        'http-login',
+        'http-query',
+        'http-dot-segment',
+        'http-backslash',
+        'http-port-zero',
+        'http-nul',
     ],
 )
-def test_an_api_url_that_is_not_a_plain_https_base_is_refused_before_anything_is_sent(node, github, api_url):
+def test_an_api_url_that_is_not_a_plain_base_is_refused_before_anything_is_sent(node, github, api_url):
     glb = node(ON_CONNECTION, StandInServer({'github': connection(apiUrl=api_url, pat=CONNECTION_PAT)}))
     error = _start(glb)
     assert isinstance(error, ValueError)
@@ -419,8 +430,19 @@ def test_a_connection_without_an_api_url_is_refused(node, github, api_url):
             'https://ghe.example.com:8443/api/v3',
             'https://ghe.example.com:8443/api/graphql',
         ),
+        # Plain http is taken as the other connection types take it: the same layout, port 80 its own
+        ('http://ghe.example.com/api/v3', 'http://ghe.example.com/api/v3', 'http://ghe.example.com/api/graphql'),
+        ('HTTP://GHE.example.com:80/api/v3/', 'http://ghe.example.com/api/v3', 'http://ghe.example.com/api/graphql'),
+        ('http://127.0.0.1:8080', 'http://127.0.0.1:8080', 'http://127.0.0.1:8080/graphql'),
     ],
-    ids=['github-com', 'enterprise-server', 'enterprise-server-port'],
+    ids=[
+        'github-com',
+        'enterprise-server',
+        'enterprise-server-port',
+        'http-enterprise-server',
+        'http-own-port',
+        'http-test-server',
+    ],
 )
 def test_the_control_holds_the_connections_api(node, github, api_url, rest, graphql):
     glb = node(ON_CONNECTION, StandInServer({'github': connection(apiUrl=api_url, pat=CONNECTION_PAT)}))
@@ -466,6 +488,59 @@ def test_every_request_of_an_enterprise_server_connection_goes_to_its_host(monke
         ('GET', 'https://ghe.example.com/api/v3/repos/acme/api/languages'),
         ('POST', 'https://ghe.example.com/api/graphql'),
     ]
+
+
+def test_every_request_of_an_http_connection_goes_to_its_server_over_http(monkeypatch, rsa_private_key_pem):
+    """Red while the API URL was https only: the start refused an http URL, so nothing was sent.
+
+    A connection that names an http server is served there and nowhere else: the App's lookup, its mint,
+    REST and GraphQL all keep the connection's scheme, host and port.
+    """
+    sent: list = []
+
+    def test_server(method, url, headers=None, **kwargs):
+        sent.append((method, url))
+        if url.endswith('/installation'):
+            return response({'id': 9, 'app_id': 1})
+        if url.endswith('/access_tokens'):
+            return response({'token': 'ghs_test_server', 'expires_at': '2099-01-01T00:00:00Z'}, 201)
+        if url.endswith('/graphql'):
+            return response({'data': {'viewer': {'login': 'octocat'}}})
+        return response({'full_name': 'acme/api', 'name': 'api'})
+
+    install(monkeypatch, test_server)
+    cfg = {
+        'apiUrl': 'http://ghe.example.com:8080/api/v3',
+        'credentialMode': 'app',
+        'appId': '111',
+        'privateKey': rsa_private_key_pem,
+        'installationId': '',
+    }
+    with real_node(cfg) as inst:
+        dispatch(inst, 'repo_get', {'repo': 'acme/api'})
+        assert dispatch(inst, 'graphql', {'repo': 'acme/api', 'query': 'query { viewer { login } }'})['status'] == 200
+    assert sent == [
+        ('GET', 'http://ghe.example.com:8080/api/v3/repos/acme/api/installation'),
+        ('POST', 'http://ghe.example.com:8080/api/v3/app/installations/9/access_tokens'),
+        ('GET', 'http://ghe.example.com:8080/api/v3/repos/acme/api'),
+        ('POST', 'http://ghe.example.com:8080/api/graphql'),
+    ]
+
+
+def test_an_http_connection_reaches_a_loopback_server_with_its_token():
+    """With the real library against a real loopback server: the request arrives, over http, with the bearer.
+
+    The start reads the connection through the real ``beginGlobal`` and the tool sends through the control's own
+    session; only the connection's server is a stand-in. Red while the API URL was https only.
+    """
+    from .._redirect import redirect_server
+
+    with redirect_server(with_auth=True) as (base, seen):
+        assert base.startswith('http://127.0.0.1:')
+        with real_node({'apiUrl': base, 'credentialMode': 'pat', 'pat': CONNECTION_PAT}) as inst:
+            assert inst.IGlobal.api.rest == base
+            dispatch(inst, 'repo_languages', {'repo': 'acme/app'})
+    assert seen == [('/repos/acme/app/languages', None, f'Bearer {CONNECTION_PAT}')]
 
 
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_opens_nothing(node, github):

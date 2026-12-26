@@ -123,8 +123,8 @@ def read_connection(fields: Mapping) -> dict:
         repository.
 
     Raises:
-        ValueError: The connection's API URL is missing or not an https base
-            URL, its credential mode is none of ``pat`` and ``app``, or its
+        ValueError: The connection's API URL is missing or not an https or http
+            base URL, its credential mode is none of ``pat`` and ``app``, or its
             mode's fields are missing or malformed: an empty token or one with
             a space or line break in it, a field holding ``<REDACTED>``, or a
             missing or malformed App field. The message never holds a value.
@@ -162,26 +162,31 @@ def read_connection(fields: Mapping) -> dict:
 
 def read_api_url(value) -> str:
     """
-    The GitHub connection's API URL, checked: the REST API's https base URL, without a trailing slash.
+    The GitHub connection's API URL, checked: the REST API's base URL, without a trailing slash.
 
     Every request the node sends, with its token or App key on it, goes to this
-    base, so only a plain https URL is taken: a host (and port), an optional
-    base path such as GitHub Enterprise Server's ``/api/v3``, and nothing else.
+    base, so only a plain URL is taken: ``https`` or ``http``, a host (and
+    port), an optional base path such as GitHub Enterprise Server's
+    ``/api/v3``, and nothing else. An ``http`` URL is taken as the other
+    connection types take one (a test server, or a GitHub Enterprise Server
+    reached without TLS): the token then travels unencrypted, which is the
+    connection's owner's choice, stated in the field's description.
 
     Args:
         value: The connection's ``apiUrl`` field.
 
     Returns:
-        The URL as ``https://<host>[:port][/path]``, no trailing slash, built
-        by the shared rule (``ConnectionOrigin``): the host lower-cased (a
-        non-ASCII host IDNA-encoded) and port 443 dropped, the path as written.
+        The URL as ``<scheme>://<host>[:port][/path]``, no trailing slash, built
+        by the shared rule (``ConnectionOrigin``): the scheme and the host
+        lower-cased (a non-ASCII host IDNA-encoded) and the scheme's own port
+        (443, or 80 for http) dropped, the path as written.
 
     Raises:
         ValueError: The URL is empty, holds ``<REDACTED>``, a space, line
-            break, backslash or control character, is not https, names no host
-            or port 0, carries a login, a query or a fragment, or has a ``.``,
-            ``..`` or empty path segment. The message never repeats the URL: one
-            written with a login in it would show it.
+            break, backslash or control character, is neither https nor http,
+            names no host or port 0, carries a login, a query or a fragment, or
+            has a ``.``, ``..`` or empty path segment. The message never repeats
+            the URL: one written with a login in it would show it.
     """
     url = _text(value)
     _check_filled('API URL', url)
@@ -191,7 +196,7 @@ def read_api_url(value) -> str:
             'or https://<host>/api/v3 for GitHub Enterprise Server'
         )
     wrong = (
-        "tool_github: the GitHub connection's API URL must be an https URL of the REST API: "
+        "tool_github: the GitHub connection's API URL must be an https or http URL of the REST API: "
         'https://api.github.com for GitHub.com, or https://<host>/api/v3 for GitHub Enterprise Server, '
         'with no login, query or fragment'
     )
@@ -202,7 +207,8 @@ def read_api_url(value) -> str:
         parts.port  # noqa: B018 - a port that is not a number raises here
     except ValueError:
         raise ValueError(wrong) from None
-    if parts.scheme.lower() != 'https' or not parts.hostname or '@' in parts.netloc:
+    scheme = parts.scheme.lower()
+    if scheme not in ('https', 'http') or not parts.hostname or '@' in parts.netloc:
         raise ValueError(wrong)
     if parts.query or parts.fragment or url.endswith(('?', '#')):
         raise ValueError(wrong)
@@ -212,7 +218,7 @@ def read_api_url(value) -> str:
     # The shared rule builds the result: the host urlsplit reads is not always the host requests sends the token
     # to (a backslash, port 0 or a control character), and it refuses each of those
     try:
-        return ConnectionOrigin.of(f'https://{parts.netloc}{path}').url
+        return ConnectionOrigin.of(f'{scheme}://{parts.netloc}{path}').url
     except ConnectionOriginError:
         raise ValueError(wrong) from None
 

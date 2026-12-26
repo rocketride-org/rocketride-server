@@ -79,8 +79,8 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ValueError: An allowlist naming a tool this node does not implement, a retry
-                setting out of its range, or a connection whose API URL is not an https
-                base URL or whose credential mode does not hold one well-formed
+                setting out of its range, or a connection whose API URL is not an https or
+                http base URL or whose credential mode does not hold one well-formed
                 credential (``node_config``).
         """
         # The resolved config: the node's options, every scalar typed and ranged by the schema

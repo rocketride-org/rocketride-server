@@ -30,7 +30,7 @@
 			"format": "url",
 			"default": "https://api.github.com",
 			"required": true,
-			"description": "The GitHub REST API the connection reaches: https://api.github.com for GitHub.com, or https://<host>/api/v3 for GitHub Enterprise Server. Its GraphQL API is found from it (https://api.github.com/graphql, or https://<host>/api/graphql). An https URL with no login, query or fragment; the node sends the token or the App's key only to this server."
+			"description": "The GitHub REST API the connection reaches: https://api.github.com for GitHub.com, or https://<host>/api/v3 for GitHub Enterprise Server. Its GraphQL API is found from it (https://api.github.com/graphql, or https://<host>/api/graphql). An https URL with no login, query or fragment; the node sends the token or the App's key only to this server. An http URL is also taken, for a test server or a server reached without TLS: the token then travels unencrypted."
 		},
 		"github.credentialMode": {
 			"name": "credentialMode",

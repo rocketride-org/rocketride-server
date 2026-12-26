@@ -558,16 +558,23 @@ for GitHub Enterprise Cloud with data residency, or `https://<host>/api/v3` for 
 Enterprise Server. Every request starts there: the tools, the App's installation lookups and
 token mints, and the `graphql` tool, whose endpoint is found from it
 (`https://api.github.com/graphql`, or a GitHub Enterprise Server's
-`https://<host>/api/graphql`). The node takes an https URL with a host and an optional base
-path only: one that is not https, carries a login, a query or a fragment, or that the HTTP
+`https://<host>/api/graphql`). The node takes a URL with a host and an optional base
+path only: one that carries a login, a query or a fragment, or that the HTTP
 client could read as another host than it shows (a backslash, a control character, port 0),
 stops the pipeline at start, before anything is sent, with a message that never repeats the
 URL. The check is the shared connection-URL rule the MCP, HTTP request and Git nodes use.
 
+A plain `http` URL is taken too, in the same form (`http://<host>:<port>/api/v3`), for a test
+server or a GitHub Enterprise Server reached without TLS. Over `http` the token, or the
+installation token an App mints, travels unencrypted, and so does everything the tools send
+and read: anyone on the network path can read and reuse it. Use `http` only on a network you
+trust, and never for GitHub.com. No other scheme is taken.
+
 The API URL is where requests start, not a promise that request data stays on that host.
-The node follows a redirect the server answers with, but only to an `https` URL: a redirect
-to any other scheme is refused before it is followed, so nothing is sent there, and the call
-fails as a transport failure whose message never repeats the URL. On a redirect to another
+The node follows a redirect the server answers with. On an `https` connection it follows one
+only to an `https` URL: a redirect to any other scheme is refused before it is followed, so
+nothing is sent there, and the call fails as a transport failure whose message never repeats
+the URL. On an `http` connection a redirect is followed as the server gives it. On a redirect to another
 host, or to another port, the HTTP client (`requests`) drops the `Authorization` header, so
 the credential stays with the API URL's host; no cookie travels with a redirect either. A
 `307` or `308` redirect, though, resends the method and the body as they are, so a write's
