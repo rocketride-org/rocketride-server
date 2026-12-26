@@ -266,8 +266,12 @@ class ToolNodeLane(Lane):
 class Delegate:
     """A delegate's node instance (a CrewAI crew member, a Deep Agent sub-agent) whose one tool makes images."""
 
-    def __init__(self) -> None:
-        self.tools = MediaTools()
+    def __init__(self, tools: Optional[MediaTools] = None) -> None:
+        """
+        Args:
+            tools: The image node it reaches; None is one of its own. Two delegates wired to one node share it.
+        """
+        self.tools = tools if tools is not None else MediaTools()
         self.instance = ToolNodeLane(self.tools)
         self.settings = Settings()
 
