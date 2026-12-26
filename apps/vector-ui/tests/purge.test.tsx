@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { getAnnouncement } from 'shared/explorer/a11y/announce';
 import type { FakeElement } from '../../../packages/shell/src/util/testDom';
 import { elementsUnder } from '../../../packages/shell/src/util/testDom';
-import { DOCS, act, box, buttons, callsOf, click, connect, mountEach, press, reason, role, row, show, text, tick, type, world } from './mount';
+import { DOCS, act, box, buttons, callsOf, click, connect, mountEach, press, reason, role, row, shellEvent, show, signIn, text, tick, type, unmount, world } from './mount';
 import type { ToolCall } from './mount';
 
 /** The fake store: its documents' ids, and those in the trash. */
@@ -65,6 +65,23 @@ async function confirm(count: number): Promise<void> {
 	await type(field(), String(count));
 	await press('Remove for good');
 }
+
+/** Holds the answer of every purge that names a document, and gives what lets each go, in order. */
+function holdPurge(answer: (call: ToolCall) => unknown): Array<() => void> {
+	const held: Array<() => void> = [];
+	world.purge = (call) => (call.input.object_ids as string[]).length === 0 ? purge(call) : new Promise((resolve, reject) => {
+		held.push(() => { try { resolve(answer(call)); } catch (err) { reject(err as Error); } });
+	});
+	return held;
+}
+
+const ANN = { userId: 'ann', organization: { id: 'acme' } };
+/** What makes the session another one. The shell keeps its one client through all of them. */
+const CHANGES: Record<string, () => Promise<void>> = {
+	'another person signs in': () => shellEvent('shell:login', { user: { ...ANN, userId: 'bob' } }),
+	'the organization changes': () => shellEvent('shell:accountUpdate', { ...ANN, organization: { id: 'other' } }),
+	'the person signs out': () => shellEvent('shell:logout', {}),
+};
 
 mountEach();
 beforeEach(() => {
@@ -198,12 +215,15 @@ describe('the question', () => {
 		assert.match(page(), /0 selected/);
 	});
 
-	it('goes when another client takes the place of the one it was asked over', async () => {
-		await ask(0);
-		connect({ tool: () => new Promise(() => undefined) });
-		await show({ ...DOCS });
-		assert.equal(dialog(), undefined);
-	});
+	for (const [what, change] of Object.entries(CHANGES)) {
+		it(`goes when ${what}, and the ticks with it`, async () => {
+			signIn(ANN);
+			await ask(0);
+			await change();
+			assert.ok(!dialog(), 'no question');
+			assert.match(page(), /0 selected/);
+		});
+	}
 });
 
 describe('removing for good', () => {
@@ -309,31 +329,90 @@ describe('removing for good', () => {
 		}
 	});
 
-	it('an outcome from another server is not shown, and the buttons work again', async () => {
-		const outcomes = [(call: ToolCall) => purge(call), () => ({ success: false, error: 'the store is busy' }), () => { throw new Error('connection lost'); }];
-		for (const answer of outcomes) {
-			docs = ['b', 'd'];
-			trash = new Set(docs);
+	const LOST = () => { throw new Error('connection lost'); };
+	for (const [what, change] of Object.entries(CHANGES)) {
+		it(`an outcome that comes after ${what} is not shown, and the buttons do not wait for it`, async () => {
+			for (const answer of [purge, () => ({ success: false, error: 'the store is busy' }), LOST]) {
+				docs = ['b', 'd'];
+				trash = new Set(docs);
+				signIn(ANN);
+				await ask(0);
+				const land = holdPurge(answer);
+				await confirm(1);
+				await change();
+				await tick(1);
+				assert.equal(reason(removeButton()!), '');
+				const [read, said] = [callsOf('list_documents').length, getAnnouncement().text];
+				await act(() => land[0]!());
+				assert.deepEqual([callsOf('list_documents').length, getAnnouncement().text, alerts()], [read, said, []]);
+				assert.doesNotMatch(page(), /removed for good\./);
+				assert.match(page(), /1 selected/);
+				await unmount();
+			}
+		});
+	}
+
+	it('an outcome that comes after the session changed does not end the next one', async () => {
+		signIn(ANN);
+		await ask(0);
+		const land = holdPurge(purge);
+		await confirm(1);
+		await CHANGES['another person signs in']!();
+		await tick(1);
+		await press('Remove for good');
+		await confirm(1);
+		await act(() => land[0]!());
+		assert.equal(reason(removeButton()!), 'Removing…');
+		await act(() => land[1]!());
+		assert.match(page(), /1 document removed for good\./);
+	});
+
+	it('a restore that ends in another session is not shown either', async () => {
+		signIn(ANN);
+		await openTrash();
+		await tick(0);
+		let land = (): void => undefined;
+		world.write = (call) => new Promise((resolve) => { land = () => resolve(write(call)); });
+		await press('Restore');
+		await CHANGES['another person signs in']!();
+		const said = getAnnouncement().text;
+		await act(() => land());
+		assert.equal(getAnnouncement().text, said);
+		assert.doesNotMatch(page(), /restored\./);
+	});
+
+	for (const [what, stay] of Object.entries({
+		'the same person is signed in again': () => shellEvent('shell:login', { user: { ...ANN } }),
+		'the account is updated': () => shellEvent('shell:accountUpdate', { ...ANN, displayName: 'Ann' }),
+	})) {
+		it(`the outcome is shown when ${what} meanwhile`, async () => {
+			signIn(ANN);
 			await ask(0);
-			let land = (): void => undefined;
-			world.purge = (call) => (call.input.object_ids as string[]).length === 0 ? purge(call) : new Promise((resolve, reject) => {
-				land = () => { try { resolve(answer(call)); } catch (err) { reject(err as Error); } };
-			});
+			const land = holdPurge(purge);
 			await confirm(1);
-			// The same connection, on another client: the page stays mounted.
-			const other = (globalThis as { __shellTestClient?: { tool: unknown } }).__shellTestClient!;
-			connect({ ...other });
-			await show({ ...DOCS });
-			const [read, said] = [callsOf('list_documents').length, getAnnouncement().text];
-			await act(() => land());
-			assert.deepEqual([callsOf('list_documents').length, getAnnouncement().text, alerts()], [read, said, []]);
-			assert.doesNotMatch(page(), /removed for good\./);
-			await tick(0);
-			assert.equal(reason(removeButton()!), '');
-			await show({ ...DOCS, storeNodeId: 'rrvector_2' });
-			connect();
-			await show(DOCS);
-		}
+			await stay();
+			assert.equal(reason(removeButton()!), 'Removing…');
+			await act(() => land[0]!());
+			assert.match(page(), /1 document removed for good\./);
+		});
+	}
+
+	it('the outcome is shown when the shell only then says who is signed in', async () => {
+		await ask(0);
+		const land = holdPurge(purge);
+		await confirm(1);
+		await shellEvent('shell:login', { user: ANN });
+		await act(() => land[0]!());
+		assert.match(page(), /1 document removed for good\./);
+	});
+
+	it('what became of the last removal goes with the session', async () => {
+		signIn(ANN);
+		await ask(0);
+		await confirm(1);
+		assert.match(page(), /1 document removed for good\./);
+		await CHANGES['another person signs in']!();
+		assert.doesNotMatch(page(), /removed for good\./);
 	});
 
 	it('Refresh takes the last outcome away', async () => {
