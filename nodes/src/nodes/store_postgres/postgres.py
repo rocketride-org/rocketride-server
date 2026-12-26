@@ -49,8 +49,9 @@ SQL_QUERIES = {
     'search_keyword': 'SELECT * FROM {collection} WHERE content LIKE %s {where_clause} LIMIT %s',
     'get_documents': 'SELECT * FROM {collection} {where_clause} ORDER BY objectId, chunkId, id LIMIT %s OFFSET %s',
     # One row per distinct parent (the first document under it), so offset and
-    # limit count paths, which is what the objdir tool pages over.
-    'get_paths': 'SELECT DISTINCT ON (parent) parent, objectId FROM {collection} WHERE {where_clause} ORDER BY parent, objectId, id OFFSET %s LIMIT %s',
+    # limit count paths, which is what the objdir tool pages over. A NULL parent is
+    # the empty path: JSON writes a None key as the text "null".
+    'get_paths': "SELECT DISTINCT ON (COALESCE(parent, '')) COALESCE(parent, ''), objectId FROM {collection} WHERE {where_clause} ORDER BY COALESCE(parent, ''), objectId, id OFFSET %s LIMIT %s",
     'list_documents': 'SELECT objectId, MIN(parent), COUNT(*) FROM {collection} WHERE {where_clause} GROUP BY objectId ORDER BY objectId OFFSET %s LIMIT %s',
     'count_listed_documents': 'SELECT COUNT(DISTINCT objectId) FROM {collection} WHERE {where_clause}',
     'insert_chunk': 'INSERT INTO {collection} ({columns}) VALUES ({placeholders})',
@@ -394,12 +395,13 @@ class Store(PgVectorStoreBase):
 
         Selects the chunks in one state (active or soft-deleted) and never the
         store's own control row, which carries isDeleted like a trashed document.
+        A chunk without a parent is under the empty path, as getPaths shows it.
         All values are bound parameters; the collection name is validated in __init__.
         """
         where_clauses = ['isDeleted = %s', 'objectId <> %s']
         params: list = [bool(deleted), CONTROL_OBJECT_ID]
         if parent is not None:
-            where_clauses.append('parent = %s')
+            where_clauses.append("COALESCE(parent, '') = %s")
             params.append(parent)
         return ' AND '.join(where_clauses), params
 
@@ -469,7 +471,7 @@ class Store(PgVectorStoreBase):
         params = []
 
         if parent is not None:
-            where_clauses.append('parent = %s')
+            where_clauses.append("COALESCE(parent, '') = %s")
             params.append(parent)
 
         where_sql = ' AND '.join(where_clauses)
@@ -481,8 +483,7 @@ class Store(PgVectorStoreBase):
             )
             results = cur.fetchall()
 
-        # JSON writes a None key as the text "null", so a NULL parent is the empty path.
-        return {('' if path is None else path): object_id for path, object_id in results}
+        return dict(results)
 
     def addChunks(self, chunks: List[Doc], checkCollection: bool = True) -> None:
         """

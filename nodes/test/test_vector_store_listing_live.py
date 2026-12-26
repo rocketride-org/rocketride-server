@@ -182,6 +182,34 @@ def test_a_document_without_a_parent_is_under_the_empty_path(store_env):
     assert json.loads(json.dumps(paths)) == paths
 
 
+def _parented(name, parent):
+    doc = _doc(name)
+    doc.metadata.parent = parent
+    return doc
+
+
+def test_the_empty_path_filters_the_documents_listed_under_it(store_env):
+    """A NULL parent is listed as '', so '' given back as the filter finds it, and one stored under '' too."""
+    store, _, _ = store_env
+    store.addChunks([_parented('a', None), _parented('b', ''), _parented('docs', '/docs')])
+    tools = _tools(store)
+
+    assert tools.objdir({'parent': ''})['paths'] == {'': 'a'}
+    listed = tools.list_documents({'parent': ''})
+    assert ([row['object_id'] for row in listed['documents']], listed['total']) == (['a', 'b'], 2)
+    assert tools.list_documents({'parent': '/docs'})['total'] == 1
+    assert tools.list_documents({'parent': 'null'})['total'] == 0
+
+
+def test_a_null_and_an_empty_parent_are_one_path_of_the_pages(store_env):
+    """Two stored spellings of the empty path take one place in the pages, not two with the same key."""
+    store, _, _ = store_env
+    store.addChunks([_parented('a', None), _parented('b', ''), _parented('docs', '/docs')])
+
+    pages = [store.getPaths(offset=offset, limit=1) for offset in range(3)]
+    assert pages == [{'': 'a'}, {'/docs': 'docs'}, {}]
+
+
 def test_paths_list_a_document_whatever_its_chunk_ids(store_env):
     """A document whose chunks start at 1 (explicit chunkId through upsert) is listed too."""
     store, _, _ = store_env
