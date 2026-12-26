@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 30defbdf69ce12ace092be1f8b0280dd8c6d6282
+// Source commit: b700a8d7ce8fe3fa636be6f35c17c336aac5e7f8
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -7496,7 +7496,7 @@ export interface SubmitOptions {
     app?: AppPipeRef;
     /** The app whose code sent this run (`developerId.slug`; spec and `app` calls only): set by the shell for an app's client; leave it unset outside the shell. */
     sentFrom?: string;
-    /** Cancels the request when it aborts, on every form: the call then rejects with PipeException code `TASK_CANCELLED`, unless the request had already gone too far to stop and answers with its result. */
+    /** Cancels the request when it aborts, on every form: one cancel goes and its answer is awaited, not the request's; the call then rejects with PipeException code `TASK_CANCELLED` (also when the cancel is not answered within the client's `requestTimeout`, or 30 s without one: the error then says the server did not confirm the cancel), unless the cancel is refused because the request had already gone too far to stop, and the request answers with its result. */
     signal?: AbortSignal;
 }
 /**
@@ -7652,7 +7652,9 @@ export declare class DataPipe {
      * that are part of an object, not the object. The server finishes no such
      * object: a `close()` on a streamed write it did not take whole fails. The
      * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
-     * of the cancel is ignored.
+     * of the cancel is ignored, and no cancel goes when one of the pipe has
+     * already gone (a `cancel()`, or the call's signal). The write rejects once
+     * the cancel has answered (within the client's `requestTimeout`).
      *
      * @param buffer - Data to send, must be a Uint8Array
      * @throws Error if the pipe is not opened or buffer is invalid
@@ -7681,7 +7683,10 @@ export declare class DataPipe {
      * configured on the client still applies, as the caller's own bound).
      * Cancellation is cooperative: a node in the middle of its step finishes it
      * first, and a cancel that arrives while the LAST node runs lets that write
-     * complete.
+     * complete. A cancel() called while another cancel of the pipe is still out
+     * sends no second frame: it waits for that cancel's answer and ends as it does.
+     * The answer is waited for within the client's `requestTimeout`, or 30 s
+     * (`CANCEL_ANSWER_MS`) when it has none; past it the cancel rejects with a timeout.
      *
      * @throws Error if the pipe is not open
      * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
@@ -8298,9 +8303,12 @@ export declare class RocketRideClient extends DAPClient {
      * filepath, app) and whichever way the data went: the one request (`rrext_submit`, or a
      * token's `process`) is cancelled by its number (one cancel frame, never resent), whether the
      * server is still resolving or starting the pipeline or already running it; a pipe by its own
-     * `cancel()`. The call keeps waiting for the request's answer, which decides what it returns:
-     * PipeException code `TASK_CANCELLED` when the cancel landed, the result when the request had
-     * gone too far to stop. A pipeline the call started stays, as it does when a call fails: it
+     * `cancel()`. The call then waits for that cancel's answer, not the request's: landed, or not
+     * answered within the client's `requestTimeout` (30 s without one; the error then says the
+     * server did not confirm the cancel), it rejects with PipeException code
+     * `TASK_CANCELLED` at once and the request's own answer is dropped; refused, because the
+     * request had gone too far to stop, the request's answer is what it returns. A pipeline the
+     * call started stays, as it does when a call fails: it
      * expires on its own idle ttl. A signal that has already aborted sends nothing and the call
      * rejects with the same PipeException.
      *
@@ -8342,6 +8350,7 @@ export declare class RocketRideClient extends DAPClient {
     submit(options?: SubmitOptions & {
         token?: undefined;
     }): Promise<SUBMIT_RESULT>;
+    submit(options?: SubmitOptions): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined>;
     /**
      * Terminate a running pipeline.
      *
@@ -8505,9 +8514,10 @@ export declare class RocketRideClient extends DAPClient {
      * `token` is the control id, or an address (bare or rooted) resolved by the open.
      * `team` is retired: pass `undefined` (any value throws); a rooted address names the rung.
      * `signal` cancels the request when it aborts, as on `submit()` by token: one cancel frame for
-     * the one request, `cancel()` for a pipe; the request's own answer decides the result
-     * (PipeException code `TASK_CANCELLED` when the cancel landed). A signal that has already
-     * aborted sends nothing and rejects with that PipeException.
+     * the one request, `cancel()` for a pipe, and the call waits for that cancel's answer, not the
+     * request's (PipeException code `TASK_CANCELLED` when it landed or went unanswered; the
+     * request's own answer when it was refused as too late). A signal that has already aborted
+     * sends nothing and rejects with that PipeException.
      */
     send(token: string, data: string | Uint8Array, objinfo?: Record<string, unknown>, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<PIPELINE_RESULT | undefined>;
     /**
@@ -8606,19 +8616,21 @@ export declare class RocketRideClient extends DAPClient {
         name: string;
         token?: undefined;
     }): Promise<PIPELINE_RESULT & SUBMIT_RESULT>;
+    chat(options: ChatOptions): Promise<PIPELINE_RESULT | (PIPELINE_RESULT & SUBMIT_RESULT)>;
     /**
      * Upload a question's attachments and put them in it by path.
      *
      * Every media item (`image`, `audio`, `video`) of the question's `items`,
      * and of each `history` entry whose `content` is a list of items, that
-     * holds a local file (`value.file`, any {@link UploadSource}) or inline
+     * holds a local file (`value.file`: a `Blob` or `File`, bytes or a stream
+     * of bytes; a string is refused, never read as a local path) or inline
      * bytes (`value.data`, base64 text or a `data:` URL, or a `Uint8Array`) is
      * uploaded with {@link fsUpload} to `.tmp/<unique id><extension>` (`tmpFileName`) in the
      * caller's file space, and its value replaced with `{ mimeType, path }`.
      * An item that already holds a `path`, or only a `url`, is left as it is.
      * The extension follows the MIME type, else the file's own name, else
      * `.bin`; an item with no `mimeType` takes a `Blob`'s type, a `data:` URL's
-     * type, or the one its path's extension names.
+     * type, or the one a `File`'s name's extension names.
      *
      * `chat()` runs this itself; call it to build the wire data by hand (and
      * send it with `submit()`). The question is changed in place, so running it
@@ -8628,7 +8640,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param question - A Question, or the wire form of one (an object with `items` and `history`)
      * @returns The same question, its attachments replaced
-     * @throws Error when an attachment has no MIME type to be found, its inline data is not base64, or its upload fails
+     * @throws Error when an attachment's `file` is a string, it has no MIME type to be found, its inline data is not base64, or its upload fails
      *
      * @example
      * ```typescript
@@ -9759,12 +9771,15 @@ export interface MediaValue {
     /** The bytes as base64, when sent or returned inline. */
     data?: string;
     /**
-     * A local file not uploaded yet. `chat()` uploads it to the caller's `.tmp/` and replaces the
-     * value with `{ mimeType, path }` before anything is sent. Never on the wire: `toDict()` leaves
-     * it out, and an item read from its wire form (`parseItem`, `fromDict`, `fromEntry`) has none.
-     * `addItem` and `setItems` keep it.
+     * A local file not uploaded yet: a `Blob` or `File`, bytes, or a stream of bytes (in Node, a
+     * file is `fs.createReadStream(path)`). Never a string: a string is never read as a local path,
+     * so an item forwarded from someone else's JSON cannot name a file on this machine; `addItem`,
+     * `setItems` and `chat()` refuse one. `chat()` uploads it to the caller's `.tmp/` and replaces
+     * the value with `{ mimeType, path }` before anything is sent. Never on the wire: `toDict()`
+     * leaves it out, and an item read from its wire form (`parseItem`, `fromDict`, `fromEntry`)
+     * has none. `addItem` and `setItems` keep it.
      */
-    file?: UploadSource;
+    file?: Exclude<UploadSource, string>;
 }
 /**
  * A call the model asked for. Answer it with a toolResult item whose `callId` is this `id`.
@@ -10007,12 +10022,15 @@ export declare class Answer {
     media(): MediaItem[];
     /**
      * Set the answer's items, replacing any it had (used by the node that makes the answer).
-     * `stopReason` becomes `end_turn` when it is not set yet. Throws if an item is malformed.
+     * A turn answer's `message` is cleared: the items are its content now. `stopReason` becomes
+     * `end_turn` when it is not set yet. Throws if an item is malformed.
      */
     setItems(items: Item[]): void;
     /**
-     * Append one item (used by the node that makes the answer). `stopReason` becomes `end_turn`
-     * when it is not set yet. Throws if the item is malformed.
+     * Append one item (used by the node that makes the answer). A turn answer's `message` becomes
+     * its items first, then is cleared, so the item follows the message's content. `stopReason`
+     * becomes `end_turn` when it is not set yet. Throws if the item is malformed, leaving the
+     * answer as it was.
      */
     addItem(item: Item): void;
     /**
@@ -10028,7 +10046,8 @@ export declare class Answer {
      * Set the AI response value (used internally by the system). The value becomes the answer's
      * one item, replacing any it had. With `expectJson`, an object or a list (or a string holding
      * one) becomes a JSON item; otherwise a string becomes a text item, and an object or a list a
-     * text item of its JSON. `stopReason` becomes `end_turn` when it is not set yet.
+     * text item of its JSON. A turn answer's `message` is cleared. `stopReason` becomes `end_turn`
+     * when it is not set yet.
      */
     setAnswer(value: string | object | unknown[]): void;
     /**

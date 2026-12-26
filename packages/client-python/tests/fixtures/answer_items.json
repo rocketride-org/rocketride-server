@@ -148,6 +148,14 @@
 		{ "item": { "type": "toolResult", "value": { "callId": "c" } }, "rule": "content" },
 		{ "item": { "type": "reasoning", "value": "x" }, "rule": "must be an object|valid dictionary" }
 	],
+	"stringFile": {
+		"rule": "a media item's file cannot be a string",
+		"cases": [
+			{ "name": "an image with only a file", "item": { "type": "image", "value": { "mimeType": "image/png" } } },
+			{ "name": "an audio clip with a file beside a stored path", "item": { "type": "audio", "value": { "mimeType": "audio/mpeg", "path": ".tmp/kept.mp3" } } },
+			{ "name": "a video with a file beside a url", "item": { "type": "video", "value": { "mimeType": "video/mp4", "url": "https://files.example.com/v.mp4" } } }
+		]
+	},
 	"structured": [
 		{ "item": { "type": "text", "value": "plain" }, "structured": false },
 		{ "item": { "type": "json", "value": { "k": 1 } }, "structured": false },

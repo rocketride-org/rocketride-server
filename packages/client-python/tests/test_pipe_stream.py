@@ -279,7 +279,113 @@ def test_a_refused_acknowledged_write_cancels_the_pipes_request_and_raises_the_r
         assert pipe.is_opened
 
     _run(run())
-    assert _requests(transport) == ['open', 'write', 'cancel', 'write', 'cancel']
+    # The pipe's request is cancelled once: the second failed write finds the cancel gone, and sends none
+    assert _requests(transport) == ['open', 'write', 'cancel', 'write']
+
+
+def test_a_refused_streamed_write_raises_once_its_cancel_has_answered(small_frames):
+    """The write sends one cancel and waits for that cancel's answer, then raises its own error."""
+
+    def answer(message):
+        # The cancel's answer is held until the test gives it; the refused write is answered
+        if message['arguments']['subcommand'] == 'cancel':
+            return None
+        return 'error', 'frame 3 never arrived'
+
+    pipe, client, transport = _make_pipe(answer)
+
+    async def run():
+        await pipe.open()
+        writing = asyncio.ensure_future(pipe.write_streamed(b'12345678'))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert not writing.done(), 'the write raised before its cancel answered'
+        cancel = transport.sent[-1]
+        await client.on_receive({'type': 'response', 'request_seq': cancel['seq'], 'success': True, 'body': {}})
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert writing.done()
+        with pytest.raises(PipeException, match='frame 3 never arrived'):
+            writing.result()
+
+    _run(run())
+    assert _requests(transport) == ['open', 'write', 'cancel']
+
+
+class CancelLandsTransport(StreamTransport):
+    """
+    Hold a stream's acknowledged writes. A cancel lands, failing them ``TASK_CANCELLED``, and is then answered.
+
+    The close then answers as a cancelled pipe's does.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.held = []
+
+    async def _cancelled(self, message):
+        """Answer one request as a request of a cancelled pipe."""
+        await self.client.on_receive(
+            {
+                'type': 'response',
+                'request_seq': message['seq'],
+                'success': False,
+                'code': 'TASK_CANCELLED',
+                'message': 'Pipe 7: the request was cancelled',
+            }
+        )
+
+    async def send(self, message):
+        subcommand = message['arguments'].get('subcommand') if message.get('type') == 'request' else None
+        if subcommand == 'write':
+            self.sent.append(message)
+            self.held.append(message)
+            return
+        if subcommand == 'cancel':
+            self.sent.append(message)
+            # Landed: the writes in flight fail, and the cancel is answered
+            held, self.held = self.held, []
+            for write in held:
+                await self._cancelled(write)
+            await self.client.on_receive(
+                {'type': 'response', 'request_seq': message['seq'], 'success': True, 'body': {}}
+            )
+            return
+        if subcommand == 'close':
+            self.sent.append(message)
+            await self._cancelled(message)
+            return
+        await super().send(message)
+
+
+def test_a_streamed_write_after_the_pipes_cancel_has_gone_sends_no_second_cancel(small_frames):
+    """The signal's cancel lands while the stream's write is out: the call ends cancelled, with one cancel sent."""
+    transport = CancelLandsTransport()
+    client = DataMixin(module='TEST', transport=transport)
+    transport.client = client
+    client._connect_result = {'serverFeatures': [FEATURE_STREAM]}
+
+    async def run():
+        signal = asyncio.Event()
+        sending = asyncio.ensure_future(client.send(CONTROL_ID, b'123456789', signal=signal))
+        for _ in range(10):
+            await asyncio.sleep(0)
+        assert _requests(transport) == ['open', 'write']
+        signal.set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert sending.done(), f'the call is still waiting; frames {_requests(transport)}'
+        with pytest.raises(PipeException) as err:
+            sending.result()
+        # The close the call leaves behind goes on its own
+        for _ in range(10):
+            await asyncio.sleep(0)
+        return err.value.code
+
+    assert _run(run()) == 'TASK_CANCELLED'
+    assert [frame['type'] for frame in transport.sent][:3] == ['request', 'event', 'event']
+    assert transport.sent[1]['event'] == STREAM_EVENT
+    assert _requests(transport) == ['open', 'write', 'cancel', 'close']
 
 
 def test_the_streams_error_is_the_one_raised_when_the_cancel_is_refused_too(small_frames):
@@ -649,7 +755,8 @@ def test_cancelling_send_during_write_cancels_once_and_closes_without_waiting(sm
         sending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(sending, timeout=1)
-        for _ in range(5):
+        # The cancel, then the close once the cancel has answered, go on tasks of their own
+        for _ in range(20):
             await asyncio.sleep(0)
         assert _requests(transport) == ['open', 'write', 'cancel', 'close']
         await client.on_receive(
@@ -661,7 +768,7 @@ def test_cancelling_send_during_write_cancels_once_and_closes_without_waiting(sm
 
 
 def test_cancelling_send_during_in_flight_close_does_not_resend_close(small_frames):
-    """Once close() has already gone out, cancelling send() sends neither a second close nor a cancel."""
+    """Once close() has already gone out, cancelling send() sends no second close; one cancel stops the close's work."""
     _pipe, client, transport = _make_pipe(
         lambda message: None if message['arguments']['subcommand'] == 'close' else ('ok', {}),
         features=[FEATURE_STREAM],
@@ -679,4 +786,5 @@ def test_cancelling_send_during_in_flight_close_does_not_resend_close(small_fram
             await asyncio.sleep(0)
 
     _run(run())
-    assert _requests(transport) == ['open', 'write', 'close']
+    # The close went for nobody: the pipe's request is cancelled (a cancel lands during the close's flush pass)
+    assert _requests(transport) == ['open', 'write', 'close', 'cancel']

@@ -42,7 +42,7 @@ import mcp.types as types
 
 from rocketride import RocketRideClient
 
-from .answers import answer_blocks, answer_failure, linked_result, takes_links
+from .answers import Held, answer_blocks, answer_failure, linked_result, store_held, takes_links
 from .config import load_settings
 from .server import format_result_text
 from .tools import get_tools, execute_tool
@@ -104,8 +104,9 @@ async def _run_pipeline(name: str, filepath: str, links: bool = True) -> List[Di
     """
     Run a RocketRide pipeline on a file inside MCP_ALLOWED_DIR and return the tool result's content blocks.
 
-    The blocks are what ran and its text output, then every answer's items in order, read through the
-    SDK's one reader (``answers.py``): media by link, never by bytes (``links`` False: no
+    The blocks are what ran and its text output, then every answer's items in order and its Return
+    lanes' links, read through the SDK's one reader (``answers.py``): all media by link, never by
+    bytes, media that came by value stored in the caller's ``.tmp`` first (``links`` False: no
     ``resource_link`` blocks, for an app that predates them). An answer with an error raises, and the
     call reports it as an error.
     """
@@ -121,7 +122,9 @@ async def _run_pipeline(name: str, filepath: str, links: bool = True) -> List[Di
         result = await execute_tool(client=client, name=name, filepath=filepath, allowed_root=allowed_dir)
         if isinstance(result, dict) and result.get('error'):
             raise RuntimeError(f'{result["error"]} (status {result.get("status", "unknown")})')
-        answered = linked_result(result.get('result') if isinstance(result, dict) else result)
+        held: Held = []
+        answered = linked_result(result.get('result') if isinstance(result, dict) else result, held)
+        await store_held(client, held)
         failure = answer_failure(answered)
         if failure:
             raise RuntimeError(f'Pipeline {name} answered with an error: {failure}')
