@@ -398,3 +398,13 @@ def test_join_text_items_joins_each_run_of_text(case):
     assert _dump(join_text_items(given)) == case['joined']
     # The list given is not changed
     assert _dump(given) == before
+
+
+def test_an_item_only_question_with_no_questions_renders_its_text_items():
+    """A question whose questions are None and whose content is items renders as the items, never a TypeError."""
+    question = Question(questions=None, items=[TextItem(value='hello')])
+
+    prompt = question.getPrompt()
+
+    assert '### Current Task:' in prompt
+    assert '    hello' in prompt

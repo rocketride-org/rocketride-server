@@ -44,6 +44,11 @@ from .tools import get_tools, format_tools, execute_tool
 _client: RocketRideClient | None = None
 
 
+def shows_result_json(result: Any) -> bool:
+    """Return whether ``format_result_text`` gives ``result``'s JSON (its Return lanes among it): when it has no text output."""
+    return not isinstance(result, dict) or not isinstance(result.get('text'), (list, str))
+
+
 def format_result_text(name: str, filepath: str, result: Dict[str, Any]) -> str:
     """
     Return the first text block of a tool result: what ran, and the pipeline's text output.
@@ -60,7 +65,7 @@ def format_result_text(name: str, filepath: str, result: Dict[str, Any]) -> str:
             appended = '\n\n'.join([t for t in texts if isinstance(t, str)])
         elif isinstance(texts, str):
             appended = texts
-        else:
+        elif shows_result_json(result):
             rest = {key: value for key, value in result.items() if key != ANSWERS}
             try:
                 appended = json.dumps(rest, ensure_ascii=False) if rest else None

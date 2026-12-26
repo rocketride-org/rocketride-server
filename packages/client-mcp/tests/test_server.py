@@ -471,6 +471,31 @@ def test_the_store_and_metadata_bounds_are_the_same_in_both_mcps() -> None:
     assert (STORE_MAX_FILES, STORE_MAX_BYTES, METADATA_TEXT_MAX, METADATA_CHARS) == (100, 64 * 1024 * 1024, 256, 4096)
 
 
+# Text no media value's mimeType, path or urlExpires repeats: base64, and the store's forms past their length.
+BIG = base64.b64encode(bytes(range(256)) * 30).decode('ascii')
+LONG_TYPE = 'a' * 5000 + '/' + 'b' * 5000
+LONG_PATH = '.tmp/' + 'A' * 10_000
+
+# Media values carrying that text: (an answer item or a lane entry, its value, the text). The server runs the same.
+FORM_CASES = [
+    ('lane', {'mimeType': BIG, 'image': 'AAAA'}, BIG),
+    ('lane', {'mimeType': 'image/png', 'path': BIG}, BIG),
+    ('lane', {'mimeType': 'image/png', 'path': LONG_PATH}, LONG_PATH),
+    ('answer', {'mimeType': BIG, 'data': 'AAAA'}, BIG),
+    ('answer', {'mimeType': LONG_TYPE, 'data': 'AAAA'}, LONG_TYPE),
+    ('lane', {'mimeType': 'image/png', 'url': 'https://files.example/x.png', 'urlExpires': BIG}, BIG),
+]
+
+
+@pytest.mark.parametrize(('where', 'value', 'text'), FORM_CASES)
+async def test_a_media_values_type_and_path_are_kept_only_in_the_stores_form(
+    where: str, value: dict, text: str
+) -> None:
+    out = await _called(_media_result(where, value))
+
+    assert text[:60] not in json.dumps(out)
+
+
 async def test_handle_call_reads_an_old_string_answer_and_a_json_one() -> None:
     out = await _called({'answers': ['hello', {'total': 5}]})
 
