@@ -2844,7 +2844,8 @@ export class RocketRideClient extends DAPClient {
 	 * (`acme.docBrain`, the default source). A front end filters with plain
 	 * equality on the classType word: `chat`, `dropper`, `database`.
 	 * `sources` says what each source is (its kind, entry, title and lanes),
-	 * from its service's declaration, by the same address. `permission` is the
+	 * from its service's declaration, by the same address, and which
+	 * store nodes its data is wired to (`stores`). `permission` is the
 	 * most the pipeline can do (`read`, `write` or `destructive`), the most
 	 * permissive of its nodes'.
 	 *

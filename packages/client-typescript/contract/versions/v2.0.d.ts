@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 588ea62fd684b09834850d98c2feb7abc1366a43
+// Source commit: a0ed42e61f66e2cdb590a4cf10ee83a475cd71a4
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -3000,6 +3000,16 @@ export interface PipeInterfaceNode {
  * carries (`database`, `tool`, `llm`, ...).
  */
 export type PipeInterfaceMap = Record<string, Record<string, PipeInterfaceNode[]>>;
+/** One store node of a pipeline, as the data of one source is wired to it. */
+export interface PipeSourceStore {
+    /** The store's component id. */
+    nodeId: string;
+    /**
+     * The store's own input lanes that the source's data arrives on:
+     * `documents` is the one for adding, `questions` the one for searching.
+     */
+    lanes: string[];
+}
 /**
  * One source of a pipeline, as its service declares it.
  *
@@ -3024,6 +3034,18 @@ export interface PipeSource {
     entry: "data" | "tool";
     /** The lanes its service declares on `_source`, in its order. */
     lanes: string[];
+    /**
+     * The store nodes (catalog classType `store`, the File Store included)
+     * its data is wired to, through any number of nodes, in the pipeline's
+     * order. Read from the wiring and the lanes each node's service declares:
+     * no proof that anything was stored, since a store can take its input and
+     * write nothing. Empty when, by those lanes, it is wired to none; another
+     * node may still keep the data. A store it reaches only as
+     * an agent's tool is not listed: that is a call, not its data. Absent
+     * when the server did not say (one that predates it, or a node on the way
+     * that its catalog cannot describe): not known, not the same as none.
+     */
+    stores?: PipeSourceStore[];
 }
 /** What each source is, by the source's own address (the address the interface map gives it). */
 export type PipeSourceMap = Record<string, PipeSource>;
@@ -3564,6 +3586,8 @@ export interface LogReadResult {
     nextSeq?: number;
     /** Present when the request reached below the retention horizon. */
     truncatedAtSeq?: number;
+    /** Lines of the segment that could not be decoded and were skipped. */
+    corruptLines?: number;
 }
 /** Response of `client.log.delete()`. */
 export interface LogDeleteResult {
@@ -8745,7 +8769,8 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address. `permission` is the
+     * from its service's declaration, by the same address, and which
+     * store nodes its data is wired to (`stores`). `permission` is the
      * most the pipeline can do (`read`, `write` or `destructive`), the most
      * permissive of its nodes'.
      *
@@ -8882,6 +8907,7 @@ export declare class RocketRideClient extends DAPClient {
     onDisconnected(reason: string, hasError: boolean): Promise<void>;
     /**
      * Subscribe to specific types of events from the server.
+     * @throws TypeError if `eventTypes` is not an array of strings (for example, a bare string).
      * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
      */
     setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void>;
@@ -8891,6 +8917,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key: `{ token }` (the control id) for one control, or `{ projectId, source }` for a project.
      * @param types - Event types to subscribe to (e.g. `['summary', 'flow']`).
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     addMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -8899,6 +8926,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key (must match the key used in addMonitor).
      * @param types - Event types to unsubscribe from.
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     removeMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -9541,13 +9569,15 @@ export declare class RocketRideClient extends DAPClient {
      * Stop the active cProfile profiling session.
      *
      * @param target - Control id if profiling a pipeline, or undefined for server.
+     * @param session - Optional expected session name; when provided, the server
+     *          refuses to stop a different active session.
      * @returns Result with session name and runtime. With no active session, or a
      *          server-process session another connection started, status is
      *          'error' with a message instead.
      * @throws Error if the caller lacks task.control, or the target is not a
      *         task the caller may control.
      */
-    cprofileStop(target?: string | null): Promise<CProfileStopResponse>;
+    cprofileStop(target?: string | null, session?: string | null): Promise<CProfileStopResponse>;
     /**
      * Get the current cProfile profiling status.
      *

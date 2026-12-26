@@ -941,7 +941,8 @@ class DeployPipeCommands(_DeployBase):
         is ``{address: {classType: [{nodeId, name}]}}`` — sources under their own address, every other
         node under the pipe address (see ``interfaces.pipe_interfaces``) —
         and ``sources`` is ``{source address: {nodeId, name, title, kind,
-        entry, lanes}}``, what each source's service declares about it (see
+        entry, lanes, stores?}}``, what each source's service declares about it
+        and the store nodes its data is wired to (see
         ``interfaces.pipe_sources``); ``permission`` is the most permissive of
         its nodes' (``interfaces.pipe_permission``). The caller's own ``@me``
         control answers before any publication (for a pipeline they sent, the

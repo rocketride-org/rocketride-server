@@ -423,12 +423,19 @@ class RocketRideClient(
             where ``interfaces`` is
             ``{address: {classType: [{'nodeId', 'name'}]}}``; ``sources`` is
             what each source is, by the source's address,
-            ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes'}}``
+            ``{address: {'nodeId', 'name', 'title', 'kind', 'entry', 'lanes',
+            'stores'?}}``
             (``kind`` is its service's ``sourceKind``: ``request``,
             ``listener`` or ``scan``, a service that declares none being a
             scan; ``entry`` is ``tool`` for a source that hosts tools or is
             one, else ``data``; ``lanes`` are those it declares on
-            ``_source``); ``permission`` is the most the pipeline can do,
+            ``_source``; ``stores`` is ``[{'nodeId', 'lanes'}]``, the store
+            nodes (catalog classType ``store``, the File Store included) its
+            data is wired to through any number of nodes, and the store's own
+            input lanes it arrives on, followed by the lanes each node's
+            service declares: no proof that anything was stored, empty when
+            it is wired to none by those lanes, absent when the server did
+            not say); ``permission`` is the most the pipeline can do,
             ``read``, ``write`` or ``destructive``: the most permissive of its
             nodes' (a node that declares none, one you are not served, and a
             node a user published count as ``destructive``); and
