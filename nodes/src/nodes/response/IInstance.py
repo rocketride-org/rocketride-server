@@ -175,9 +175,12 @@ class IInstance(IInstanceBase):
         self._media_stored = {}
         # Lanes whose by-value stream stays by value past the limit: the caller's .tmp refused the switch
         self._media_inline = set()
-        # What the object holds unstored over all such streams (at most UNSTORED_MAX_BYTES), and their result entries
+        # What the object holds unstored over all such streams (at most UNSTORED_MAX_BYTES), and their result
+        # entries as (result key, index in that key's array)
         self._unstored_total = 0
         self._unstored_entries = []
+        # The lane the object was refused at for passing that bound: every later media WRITE or END is refused
+        self._unstored_refused = None
         # This call's result keys (see beginInstance)
         self._lane_name = None
         self._lanes = {}
@@ -258,6 +261,7 @@ class IInstance(IInstanceBase):
         self._media_inline = set()
         self._unstored_total = 0
         self._unstored_entries = []
+        self._unstored_refused = None
         # The new object's own fields are not in the result yet
         self._described = False
 
@@ -479,7 +483,13 @@ class IInstance(IInstanceBase):
             action (int): The AVI stream action (BEGIN/WRITE/END).
             mimeType (str): The media MIME type.
             data (bytes): The BEGIN descriptor payload, or a WRITE data chunk.
+
+        Raises:
+            RuntimeError: The object was refused for what it held with no ``.tmp``: a WRITE or END on any media
+                lane is refused for the rest of the object, nothing of it held and no entry made.
         """
+        if self._unstored_refused is not None and action in (AVI_ACTION.WRITE, AVI_ACTION.END):
+            raise RuntimeError(self._unstored_refusal(self._unstored_refused))
         if action == AVI_ACTION.BEGIN:
             # A stream on this lane still being written was cut off (the base settles a complete one
             # before this BEGIN): its file is dropped, as its buffer would be
@@ -570,6 +580,14 @@ class IInstance(IInstanceBase):
         elif not self._switch_to_reference(lane, mimeType, data):
             self._hold_unstored(lane, data)
 
+    @staticmethod
+    def _unstored_refusal(lane: str) -> str:
+        """The sentence of an object refused for what it holds with no ``.tmp``: the object's total, at `lane`."""
+        return (
+            f"response: the object's media held with no .tmp passed {UNSTORED_MAX_BYTES} bytes at the {lane} "
+            'stream, and the caller has no .tmp to store it in'
+        )
+
     def _hold_unstored(self, lane: str, data: bytes) -> None:
         """Hold a chunk of a by-value stream the caller's ``.tmp`` refused to store, up to ``UNSTORED_MAX_BYTES``.
 
@@ -581,20 +599,22 @@ class IInstance(IInstanceBase):
             data (bytes): The chunk.
 
         Raises:
-            RuntimeError: The object would pass ``UNSTORED_MAX_BYTES``: what it held unstored is released first,
-                the entries of its earlier such streams taken out of the result.
+            RuntimeError: The object would pass ``UNSTORED_MAX_BYTES``: every stream it held unstored is released,
+                the entries of its earlier such streams taken out of the result, and the refusal holds for the
+                rest of the object (:meth:`_write_media` refuses every later media WRITE and END).
         """
         buffer = self._media_buffers[lane]
         if self._unstored_total + len(data) > UNSTORED_MAX_BYTES:
-            self._media_buffers[lane] = bytearray()
-            for key, entry in self._unstored_entries:
-                self.instance.currentObject.response[key].remove(entry)
+            for held in self._media_inline:
+                self._media_buffers[held] = bytearray()
+            # By index, highest first: the engine's result array (IJson) takes an entry out by its index only
+            # (`del`, as a list does), and taking one out shifts the entries after it
+            response = self.instance.currentObject.response
+            for key, index in sorted(self._unstored_entries, key=lambda entry: entry[1], reverse=True):
+                del response[key][index]
             self._unstored_entries = []
-            self._unstored_total = 0
-            raise RuntimeError(
-                f'response: the {lane} stream passed {UNSTORED_MAX_BYTES} bytes and the caller has no .tmp to '
-                'store it in'
-            )
+            self._unstored_refused = lane
+            raise RuntimeError(self._unstored_refusal(lane))
         self._unstored_total += len(data)
         buffer += data
 
@@ -812,8 +832,8 @@ class IInstance(IInstanceBase):
             entry['metadata'] = detail
         self.instance.currentObject.response[key].append(entry)
         if lane in self._media_inline:
-            # Its bytes stay held in the result: taken out again if the object passes its unstored bound
-            self._unstored_entries.append((key, entry))
+            # Its bytes stay held in the result: taken out again, by its index, if the object passes its bound
+            self._unstored_entries.append((key, len(self.instance.currentObject.response[key]) - 1))
 
     def writeAudio(self, aviAction: int, mimeType: str, data: bytes):
         self._write_media('audio', aviAction, mimeType, data)

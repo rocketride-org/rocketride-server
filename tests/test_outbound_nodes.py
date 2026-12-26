@@ -150,6 +150,50 @@ def test_a_node_takes_it_from_a_shared_module_only_through_a_name_whose_code_rea
     assert NODES.outbound_nodes(root) == ['deferred', 'fetches', 'package', 'table', 'whole']
 
 
+_OPENS = """
+    LINK_SECONDS = 300
+
+    def _open_url(url):
+        from ai.common.utils.outbound import httpx_kwargs
+        return httpx_kwargs()
+"""
+
+
+@pytest.mark.parametrize(
+    'runs_at_load',
+    [
+        "READY = _open_url('example')\n",
+        "class Opened:\n    ready = _open_url('example')\n",
+        "def handler(url=_open_url('example')):\n    return url\n",
+        '@_open_url\ndef decorated():\n    return 1\n',
+    ],
+    ids=['an assignment that calls it', 'a class body', 'a default', 'a decorator'],
+)
+def test_a_carrier_called_as_the_shared_module_loads_carries_it_through_every_name(tmp_path, runs_at_load):
+    # Importing any name loads the module, and loading it runs the call
+    root = _tree(
+        tmp_path,
+        {
+            'packages/ai/src/ai/common/media/router.py': textwrap.dedent(_OPENS) + runs_at_load,
+            'nodes/src/nodes/links/IInstance.py': 'from ai.common.media.router import LINK_SECONDS\n',
+        },
+    )
+    assert NODES.outbound_nodes(root) == ['links']
+
+
+def test_a_wildcard_import_from_a_module_that_carries_it_takes_it(tmp_path):
+    root = _tree(
+        tmp_path,
+        {
+            'packages/ai/src/ai/common/media/router.py': _OPENS
+            + '\n    def route(part):\n        return _open_url(part)\n',
+            'nodes/src/nodes/star/IInstance.py': 'from ai.common.media.router import *\n',
+            'nodes/src/nodes/links/IInstance.py': 'from ai.common.media.router import LINK_SECONDS\n',
+        },
+    )
+    assert NODES.outbound_nodes(root) == ['star']
+
+
 def test_a_shared_module_that_imports_the_helpers_as_it_loads_carries_them_through_every_name(tmp_path):
     root = _tree(
         tmp_path,

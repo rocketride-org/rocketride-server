@@ -726,6 +726,33 @@ def test_a_cancel_while_the_video_is_prepared_stops_the_wait(monkeypatch, fake_s
     assert node.files.tmp.files == {} and node.files.tmp.open == {}
 
 
+def test_a_cancel_while_the_video_is_generated_deletes_the_file_the_reply_links(monkeypatch, fake_sdk):
+    # The cancel lands while the create runs: its reply links a hosted file nobody will download
+    glb = _global(monkeypatch, VIDEO)
+    glb.client.interactions.replies.append(_video_reply())
+    interactions, files = glb.client.interactions, glb.client.files
+    node = _node(glb, lanes=('answers', 'video'), cancelled=lambda: bool(interactions.requests))
+
+    with pytest.raises(MediaCancelled):
+        node.writeQuestions(question())
+
+    assert files.deletes == ['files/abc123'], 'the hosted file of a cancelled create is deleted, once'
+    assert files.configs['delete'] == [FILE_CALL_CONFIG]
+    assert files.gets == [] and files.downloads == []
+
+
+def test_a_cancel_while_an_image_is_generated_deletes_nothing(monkeypatch, fake_sdk):
+    glb = _global(monkeypatch, IMAGE)
+    glb.client.interactions.replies.append(_reply({'type': 'image', 'mime_type': 'image/png', 'data': _b64(PNG)}))
+    interactions, files = glb.client.interactions, glb.client.files
+    node = _node(glb, lanes=('answers',), cancelled=lambda: bool(interactions.requests))
+
+    with pytest.raises(MediaCancelled):
+        node.writeQuestions(question())
+
+    assert files.deletes == []
+
+
 def test_a_cancel_while_the_video_is_prepared_deletes_geminis_file(monkeypatch, fake_sdk):
     glb = _global(monkeypatch, VIDEO)
     glb.client.interactions.replies.append(_video_reply())

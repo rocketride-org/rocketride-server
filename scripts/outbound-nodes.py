@@ -27,7 +27,8 @@ List the node folders that build their clients through the outbound helpers, so 
 A node folder takes the outbound setting (``RR_OUTBOUND_PROXY``, ``RR_OUTBOUND_CA_FILE``) when its Python code
 imports from ``ai.common.utils.outbound``, imports one of the shared helpers that apply it (CARRIER_HELPERS), or
 imports from a shared module (``ai.common`` or ``nodes.core``) a name whose own code does either (or the whole
-module, or any name of one that does it as it loads). A name's code is its definition and the module's other
+module or ``*`` of one that has such a name, or any name of one whose code run as it loads, a call in an
+assignment, a decorator, a default or a class body included, does it). A name's code is its definition and the module's other
 top-level names it uses; so a node that imports only a shared module's constants or link helpers is not listed
 for a client one of the module's other functions builds. The list is read from the imports, so
 it says which nodes build their clients through the helpers, not that every client in them does: the node lint
@@ -108,37 +109,71 @@ def imported(path: Path) -> List[Pair]:
     return _imports(tree) if tree is not None else []
 
 
-def defined(path: Path) -> Tuple[List[Pair], Dict[str, Tuple[List[Pair], Set[str]]]]:
-    """
-    A shared module's imports as it loads, and per top-level name what that name's own code imports and uses.
+def _names_in(nodes: Iterable[ast.AST]) -> Set[str]:
+    """The names used anywhere under ``nodes``."""
+    return {sub.id for node in nodes for sub in ast.walk(node) if isinstance(sub, ast.Name)}
 
-    A function or class is its definition; an assignment's targets are its value. Every other top-level
-    statement (an import, an ``if`` or ``try`` block) runs as the module loads, so its imports count for the
-    whole module.
+
+def _run_at_load(definition: ast.AST) -> List[ast.AST]:
+    """
+    The parts of a function or class definition that run as its module loads.
+
+    A function's decorators and defaults; a class's decorators, bases and keywords, and its body's statements
+    (of a method or a nested class, again only these parts).
+    """
+    if isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        defaults = [default for default in definition.args.kw_defaults if default is not None]
+        return [*definition.decorator_list, *definition.args.defaults, *defaults]
+    if not isinstance(definition, ast.ClassDef):
+        return []
+    parts: List[ast.AST] = [*definition.decorator_list, *definition.bases, *(k.value for k in definition.keywords)]
+    for member in definition.body:
+        is_definition = isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        parts.extend(_run_at_load(member) if is_definition else [member])
+    return parts
+
+
+def defined(path: Path) -> Tuple[List[Pair], Dict[str, Tuple[List[Pair], Set[str]]], Set[str]]:
+    """
+    A shared module as it loads, and per top-level name what that name's own code imports and uses.
+
+    A function or class is its definition; an assignment's targets are its value. What runs as the module loads
+    counts for the whole module: every other top-level statement (an import, an ``if`` or ``try`` block, a
+    call), an assignment whose value calls something, and a definition's decorators, defaults, bases and class
+    body (``_run_at_load``). An assignment that calls nothing (``ROUTES = {'url': route}``) only names what
+    it holds, so it counts for its own targets alone.
 
     Args:
         path: A Python file of a shared module.
 
     Returns:
-        (the imports made as it loads, {name: (the imports in its code, the names its code uses)}).
+        (the imports made as it loads, {name: (the imports in its code, the names its code uses)}, the module's
+        own names that code run as it loads uses).
     """
     tree = _parsed(path)
     loaded: List[Pair] = []
     names: Dict[str, Tuple[List[Pair], Set[str]]] = {}
+    at_load: Set[str] = set()
     for statement in tree.body if tree is not None else []:
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            used = {node.id for node in ast.walk(statement) if isinstance(node, ast.Name)}
-            names[statement.name] = (_imports(statement), used)
+            names[statement.name] = (_imports(statement), _names_in([statement]))
+            parts = _run_at_load(statement)
+            loaded.extend(pair for part in parts for pair in _imports(part))
+            at_load |= _names_in(parts)
         elif isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value is not None:
             targets = statement.targets if isinstance(statement, ast.Assign) else [statement.target]
-            used = {node.id for node in ast.walk(statement.value) if isinstance(node, ast.Name)}
+            used = _names_in([statement.value])
             for target in targets:
                 for node in ast.walk(target):
                     if isinstance(node, ast.Name):
                         names[node.id] = (_imports(statement.value), used)
+            if any(isinstance(node, ast.Call) for node in ast.walk(statement.value)):
+                loaded.extend(_imports(statement.value))
+                at_load |= used
         else:
             loaded.extend(_imports(statement))
-    return loaded, names
+            at_load |= _names_in([statement])
+    return loaded, names, at_load
 
 
 def takes_it(pairs: Iterable[Pair], carriers: AbstractSet[str], reached: AbstractSet[str] = frozenset()) -> bool:
@@ -150,7 +185,7 @@ def takes_it(pairs: Iterable[Pair], carriers: AbstractSet[str], reached: Abstrac
         carriers: What takes it (carrier_names): a shared module's dotted name when importing anything of it
             does, and ``module.name`` for each name of a shared module whose code does.
         reached: The shared modules with any name in ``carriers``: importing one whole (``import m``,
-            ``from package import m``) takes it.
+            ``from package import m``) or with a wildcard (``from m import *``) takes it.
 
     Returns:
         True when one of them does.
@@ -162,6 +197,8 @@ def takes_it(pairs: Iterable[Pair], carriers: AbstractSet[str], reached: Abstrac
         if module == 'ai.common.utils' and name in CARRIER_HELPERS:
             return True
         if module in carriers or dotted in carriers or dotted in reached:
+            return True
+        if name == '*' and module in reached:
             return True
     return False
 
@@ -201,8 +238,9 @@ def carrier_names(root: Path) -> Tuple[Set[str], Set[str]]:
     reached: Set[str] = set()
     while True:
         found: Set[str] = set()
-        for dotted, (loaded, names) in modules.items():
-            if dotted not in carriers and takes_it(loaded, carriers, reached):
+        for dotted, (loaded, names, at_load) in modules.items():
+            runs = any(f'{dotted}.{name}' in carriers for name in at_load & names.keys())
+            if dotted not in carriers and (runs or takes_it(loaded, carriers, reached)):
                 found.add(dotted)
             for name, (pairs, used) in names.items():
                 key = f'{dotted}.{name}'
