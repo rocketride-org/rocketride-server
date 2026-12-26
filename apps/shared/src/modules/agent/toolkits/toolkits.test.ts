@@ -3280,7 +3280,7 @@ test("a ':' is refused in every path the agent passes, so '.env::$DATA' never re
 	await assert.rejects(run(ws, 'read_file', { path: '.env' }), { name: 'RefusedError', message: 'read_file refused: Credentials live in Agent Connections; the agent does not read or write .env files.' });
 });
 
-test('file_url gives the link the host signs for the path a tool returned, valid for the time it says; a .env file and a refused path get none; a host that signs no links offers no such tool', async () => {
+test('file_url gives the link the host signs for the generated file generate_media returned, valid for the time it says; a .env file and a refused path get none; a host that signs no links offers no such tool', async () => {
 	const ws = new MemoryWorkspace({ ...DAYBOOK, '.env': 'TOKEN=1\n' });
 	const asked: Array<[path: string, seconds: number]> = [];
 	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path, seconds) => {
@@ -3305,7 +3305,7 @@ test('file_url gives the link the host signs for the path a tool returned, valid
 	);
 });
 
-test('file_url is rated as a read: its act is on the approval list as free, so it asks no card and turns on no grant; and a path a read refuses is refused here the same way, before the host is asked', async () => {
+test('file_url on a generated file is free: its act is on the approval list as free, so it asks no card and turns on no grant; and a path a read refuses is refused here the same way, before the host is asked', async () => {
 	const ws = new MemoryWorkspace({ ...DAYBOOK, '.env': 'TOKEN=1\n' });
 	const signed: string[] = [];
 	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path) => {
@@ -3338,6 +3338,27 @@ test('file_url is rated as a read: its act is on the approval list as free, so i
 	}
 	assert.deepEqual(signed, ['.tmp/a.png'], 'the host signed nothing for a refused path');
 	assert.equal(asked.cards.length, 0, 'and a refused path asks nothing');
+});
+
+test('file_url links only a file the media tools generated under the caller\'s own .tmp: a workspace file, a text file, a physical store path, a team\'s or a subfolder\'s .tmp, .tmp itself and .env are refused with the sentence, the host signing nothing; the act stays free', async () => {
+	const ws = new MemoryWorkspace({ ...DAYBOOK, 'apps/daybook-ui/config.yaml': 'db:\n  password: Tr0ub4dor&3-long\n', 'notes.txt': 'hello\n', '.env': 'TOKEN=1\n' });
+	const signed: string[] = [];
+	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path) => {
+		signed.push(path);
+		return `https://files.example/${path}`;
+	});
+	const asked = fakeAsk([]);
+	const settings = fakeSettings('ask');
+	const tool = toolOf(tools, 'file_url', approvalsFor(null, asked.ask, settings));
+	const generated = '.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png';
+	assert.deepEqual(JSON.parse(await tool.execute({ path: generated })), { url: `https://files.example/${generated}`, validForSeconds: FILE_URL_SECONDS });
+	for (const path of ['apps/daybook-ui/package.json', 'apps/daybook-ui/config.yaml', 'notes.txt', '.projects/.appdev/daybook-ui/config.yaml', '@team/.tmp/a.png', '=team/t1/.tmp/a.png', 'a/.tmp/b.png', '.tmp', '.tmp/', '/.tmp/a.png', '.tmp\\a.png']) {
+		await assert.rejects(tool.execute({ path }), { name: 'RefusedError', message: /^file_url refused: .* is not a file the media tools generated\. file_url links only a generated file under \.tmp\// }, path);
+	}
+	await assert.rejects(tool.execute({ path: '.env' }), { name: 'RefusedError', message: 'file_url refused: Credentials live in Agent Connections; the agent does not read or write .env files.' });
+	await assert.rejects(tool.execute({ path: '.tmp/../apps/daybook-ui/config.yaml' }), /Path traversal is not allowed/);
+	assert.deepEqual(signed, [generated], 'the host signed only the generated file');
+	assert.deepEqual({ cards: asked.cards.length, granted: settings.granted }, { cards: 0, granted: [] }, 'free: no card, no grant');
 });
 
 test('a change that names a path by an alias a store may take for another path is refused: a name ending in a dot or a space, or an existing folder in other letter case; the exact spelling goes through', async () => {

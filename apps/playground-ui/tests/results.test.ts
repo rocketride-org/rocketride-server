@@ -10,7 +10,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ChatMessage } from 'shell';
-import { answerPieces, cellText, firstRecord, laneMediaItem, lanesOf, plainTextOf, readDocument, storedRows, withoutInlineMedia } from '../src/core/results';
+import { answerPieces, cellText, firstRecord, laneMediaItem, lanePieces, lanesOf, plainTextOf, readDocument, storedRows, withoutInlineMedia } from '../src/core/results';
 import { BODY_ANSWER } from '../src/core/model';
 import type { AnswerBodyData } from '../src/core/model';
 
@@ -58,8 +58,17 @@ test('answerPieces: a failed answer is its error; tool calls and unknown items a
 });
 
 test('firstRecord: only when every item is a record', () => {
-	assert.deepEqual(firstRecord([{ a: 1 }, '{"a": 2}']), { a: 1 });
-	assert.equal(firstRecord([{ a: 1 }, 'text']), null);
+	assert.deepEqual(firstRecord([{ a: 1 }, '{"a": 2}'], 'answers'), { a: 1 });
+	assert.equal(firstRecord([{ a: 1 }, 'text'], 'answers'), null);
+});
+
+test('lanePieces: a json lane record is the record as returned, never read as an answer; an answers lane entry is read through the reader', () => {
+	const record = { answer: [], expectJson: false };
+	assert.deepEqual(lanePieces('json', record), [{ kind: 'record', record }]);
+	assert.deepEqual(lanePieces('json', '{"vendor": "Globex"}'), [{ kind: 'record', record: { vendor: 'Globex' } }]);
+	assert.deepEqual(lanePieces('answers', record), [], 'in an answers lane it is an empty answer');
+	assert.deepEqual(firstRecord([record], 'json'), record, 'a json lane lays it out as its own row');
+	assert.equal(firstRecord([record], 'answers'), null);
 });
 
 test('cellText: scalars as they are, arrays counted, objects as JSON', () => {

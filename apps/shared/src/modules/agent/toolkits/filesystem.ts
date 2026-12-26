@@ -295,6 +295,13 @@ const UNSAVED_TITLE = 'Unsaved changes';
 /** file_url's name, as the approval list rates its act. */
 export const FILE_URL_TOOL = 'file_url';
 
+/**
+ * The folder of the caller's own files the media tools store generated files in, the one folder file_url links
+ * into. The TypeScript SDK names the same folder `ATTACHMENT_FOLDER` (tmpFiles.ts) but does not export it from
+ * its barrel.
+ */
+const GENERATED_FOLDER = '.tmp/';
+
 /** How long a file_url link works, in seconds: what the linker is asked for and what the model is told. */
 export const FILE_URL_SECONDS = 3600;
 
@@ -1213,15 +1220,24 @@ export class FilesystemTools extends AgentToolkit {
 	}
 
 	/**
-	 * file_url: the link to one stored file, as the server signs it. Rated as a read (its act is `file_url`
-	 * on the path), and its path is checked as a read's is before anything is asked of the host.
+	 * file_url: the link to one generated file, as the server signs it. Only a file directly in the caller's
+	 * own `.tmp` folder, where the media tools store what they make, gets one: a link serves the file as stored,
+	 * so it would not hide what a read hides, and the host signs the path as an account-store path,
+	 * untranslated, so any other path could name a store file no read tool reads (`.projects/.appdev/<app>/...`).
+	 * The path is checked as a read's is first (`.env`, refused characters, traversal), then refused unless it is
+	 * exactly `.tmp/<name>` as the model wrote it, before anything is asked of the host. Rated free (approval.ts).
 	 *
 	 * @param linker - Gives the link (the toolkit offers the tool only with one).
 	 * @param rawPath - The file's path, as a tool returned it.
 	 * @returns The step: its act, and the run that answers JSON {url, validForSeconds}.
+	 * @throws normalizePath's error or a RefusedError for a path a read refuses; a RefusedError for any path but a generated file's.
 	 */
 	private async prepareUrl(linker: StoredLinker, rawPath: unknown): Promise<ToolStep> {
 		const path = this.readablePath('file_url', rawPath);
+		// step: exactly the caller's own top-level .tmp, as written: not `.tmp` itself, not a team's or a subfolder's .tmp, nothing normalizePath had to change
+		if (rawPath !== path || !path.startsWith(GENERATED_FOLDER) || path.length === GENERATED_FOLDER.length) {
+			throw new RefusedError(`file_url refused: ${path} is not a file the media tools generated. file_url links only a generated file under ${GENERATED_FOLDER} (the path generate_media returned); name any other file to the user by its path instead.`);
+		}
 		return {
 			act: { name: FILE_URL_TOOL, params: [path] },
 			run: async () => JSON.stringify({ url: await linker(path, FILE_URL_SECONDS), validForSeconds: FILE_URL_SECONDS }),
@@ -1449,10 +1465,10 @@ export class FilesystemTools extends AgentToolkit {
 		return [
 			new AgentTool({
 				name: FILE_URL_TOOL,
-				description: `The URL of one stored file, given its path as a tool returned it (a generated image, audio clip or video is stored under .tmp). The URL opens or plays the file in a browser and stops working after ${FILE_URL_SECONDS / 60} minutes, so give it to the user or use it now; never write it into a file.`,
+				description: `The URL of one generated file: an image, audio clip or video generate_media stored under ${GENERATED_FOLDER}, given the path it returned exactly. It works for no other file: workspace files are refused, so name those to the user by their path. The URL opens or plays the file in a browser and stops working after ${FILE_URL_SECONDS / 60} minutes, so give it to the user or use it now; never write it into a file.`,
 				parameters: {
 					type: 'object',
-					properties: { path: { type: 'string', description: 'The file path, relative, with forward slashes' } },
+					properties: { path: { type: 'string', description: `The generated file's path as generate_media returned it (${GENERATED_FOLDER}<name>)` } },
 					required: ['path'],
 					additionalProperties: false,
 				},

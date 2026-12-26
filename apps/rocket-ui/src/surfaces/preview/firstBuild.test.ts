@@ -36,22 +36,22 @@ test("the steps are the last turn's, without folders", () => {
 test("the preview says the app is building from the moment it opens until a build of it is shown, never leaves the preview shell's not-found screen in view, and names a failed first build", () => {
 	// step: the tab opens: no session yet (idle), then the build runs, then the shell has registered the link but not loaded it
 	for (const watch of ['idle', 'installing', 'building', 'ok'] as const) {
-		assert.equal(previewCover({ awaitingApproval: false, showsBuild: false, watch }), 'building', watch);
+		assert.equal(previewCover({ signsIn: false, awaitingApproval:false, showsBuild: false, watch }), 'building', watch);
 	}
 	assert.equal(buildingTitle('Nightstand'), 'Building Nightstand', 'the same words as the first-build cover');
 	// step: a build is shown: the app runs, and a later failure is told over it by the bar and the console
-	assert.equal(previewCover({ awaitingApproval: false, showsBuild: true, watch: 'ok' }), null);
-	assert.equal(previewCover({ awaitingApproval: false, showsBuild: true, watch: 'error' }), null);
+	assert.equal(previewCover({ signsIn: false, awaitingApproval:false, showsBuild: true, watch: 'ok' }), null);
+	assert.equal(previewCover({ signsIn: false, awaitingApproval:false, showsBuild: true, watch: 'error' }), null);
 	// step: the first build failed: the preview says so, with the reason after BUILD_FAILED
-	assert.equal(previewCover({ awaitingApproval: false, showsBuild: false, watch: 'error' }), 'failed');
+	assert.equal(previewCover({ signsIn: false, awaitingApproval:false, showsBuild: false, watch: 'error' }), 'failed');
 	assert.equal(BUILD_FAILED, 'The app did not build.');
 	// step: the files wait for an approval: the held panel
-	assert.equal(previewCover({ awaitingApproval: true, showsBuild: false, watch: 'held' }), 'held');
-	assert.equal(previewCover({ awaitingApproval: true, showsBuild: false, watch: 'error' }), 'held', 'a refused approval with nothing shown offers Approve and run');
+	assert.equal(previewCover({ signsIn: false, awaitingApproval:true, showsBuild: false, watch: 'held' }), 'held');
+	assert.equal(previewCover({ signsIn: false, awaitingApproval:true, showsBuild: false, watch: 'error' }), 'held', 'a refused approval with nothing shown offers Approve and run');
 });
 
 test("Builder's stage tells a failed build in one place: a failed first build in the preview's own cover, a build that fails under the running app or under the first-build cover in the bar's banner", () => {
-	const at = { awaitingApproval: false, showsBuild: false, watch: 'error', firstBuildCover: false } as const;
+	const at = { signsIn: false, awaitingApproval:false, showsBuild: false, watch: 'error', firstBuildCover: false } as const;
 	assert.equal(failureShownBy(at), 'preview', 'the first build failed with nothing shown: the cover says it, the bar does not');
 	assert.equal(failureShownBy({ ...at, showsBuild: true }), 'bar', 'the app runs: the bar says the later build failed');
 	assert.equal(failureShownBy({ ...at, firstBuildCover: true }), 'bar', "the first-build cover is over the preview and gives no reason: the bar's banner does");
@@ -65,4 +65,12 @@ test("Builder's stage tells a failed build in one place: a failed first build in
 			assert.equal([by === 'bar', cover].filter(Boolean).length, 1, JSON.stringify({ showsBuild, firstBuildCover }));
 		}
 	}
+});
+
+test("a preview that shows its own sign-in (Inherit Auth off, no sign-in of its own yet) is never covered by what the build is doing, so the person can sign in; the held panel still covers it, and a failed build is told in the bar", () => {
+	for (const watch of ['idle', 'installing', 'building', 'ok', 'error'] as const) {
+		assert.equal(previewCover({ signsIn: true, awaitingApproval: false, showsBuild: false, watch }), null, watch);
+	}
+	assert.equal(previewCover({ signsIn: true, awaitingApproval: true, showsBuild: false, watch: 'held' }), 'held', 'the files still wait for an approval');
+	assert.equal(failureShownBy({ signsIn: true, awaitingApproval: false, showsBuild: false, watch: 'error', firstBuildCover: false }), 'bar');
 });

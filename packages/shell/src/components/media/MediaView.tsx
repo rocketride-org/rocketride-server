@@ -40,10 +40,11 @@ export interface IMediaViewProps {
 
 /**
  * Where a media value's source comes from, as {@link mediaSourceOf} decides it:
- * a `src` to draw now (with the stored file to fall back to if it fails), a
- * stored file to mint a link for, or nothing left to show.
+ * a `src` to draw now, a stored file to mint a link for, or nothing left to
+ * show: `expired` when what is left is a link that ran out or no longer loads,
+ * `failed` when the inline bytes did not draw.
  */
-export type MediaSourcePlan = { kind: 'src'; src: string; inline: boolean; fallbackPath?: string } | { kind: 'resolve'; path: string } | { kind: 'expired' };
+export type MediaSourcePlan = { kind: 'src'; src: string; inline: boolean } | { kind: 'resolve'; path: string } | { kind: 'expired' } | { kind: 'failed' };
 
 // =============================================================================
 // CONSTANTS
@@ -135,60 +136,100 @@ function linkExpired(urlExpires: string | undefined, now: number): boolean {
 /**
  * Where a media value's source comes from: its link while it lasts, else its
  * inline bytes as a `data:` URL, else its stored file (a link is minted for
- * it), else nothing. A drawn source keeps the stored file as its fallback.
+ * it), else nothing. A source that failed to load is passed over for the next
+ * one in that order.
  *
  * @param value - The media value.
  * @param now - The time links are checked against (epoch ms); default now.
+ * @param failed - The sources that failed to load.
  * @returns The plan.
  */
-export function mediaSourceOf(value: MediaValue, now: number = Date.now()): MediaSourcePlan {
-	const fallback = value.path ? { fallbackPath: value.path } : {};
-	if (value.url && !linkExpired(value.urlExpires, now)) return { kind: 'src', src: value.url, inline: false, ...fallback };
-	if (value.data) return { kind: 'src', src: `data:${value.mimeType};base64,${value.data}`, inline: true, ...fallback };
+export function mediaSourceOf(value: MediaValue, now: number = Date.now(), failed: readonly string[] = []): MediaSourcePlan {
+	const link = value.url && !linkExpired(value.urlExpires, now) ? value.url : undefined;
+	if (link && !failed.includes(link)) return { kind: 'src', src: link, inline: false };
+	const inline = value.data ? `data:${value.mimeType};base64,${value.data}` : undefined;
+	if (inline && !failed.includes(inline)) return { kind: 'src', src: inline, inline: true };
 	if (value.path) return { kind: 'resolve', path: value.path };
-	return { kind: 'expired' };
+	// step: with nothing left, what failed last says why: the bytes, or the link
+	return inline ? { kind: 'failed' } : { kind: 'expired' };
 }
 
 // =============================================================================
 // LINK CACHE
 // =============================================================================
 
-/** Links minted for stored files, per minting owner (a client or a host's resolver), so a redraw asks again only once a link runs out. */
+/**
+ * Links minted for stored files, per minting owner (a client or a host's resolver), then per account and path,
+ * so a redraw asks again only once a link runs out. A link opens its file for whoever holds it, and the client
+ * outlives a sign-out and the next sign-in (in a VS Code webview it moves to another account in place), so a
+ * link is kept under the account it was minted for and never drawn for another.
+ */
 const linkCache = new WeakMap<object, Map<string, { url: string; until: number }>>();
+
+/**
+ * The cache key of one account's link to one stored file.
+ *
+ * @param account - The signed-in account's user id ('' when there is none).
+ * @param path - The stored file's path.
+ * @returns The key.
+ */
+function linkKey(account: string, path: string): string {
+	return `${account}\u0000${path}`;
+}
 
 /**
  * A cached link to a stored file, if one is still good.
  *
  * @param owner - The client or resolver that minted it.
+ * @param account - The account it was minted for.
  * @param path - The stored file's path.
- * @returns The link, or undefined.
+ * @returns The link and when it is taken to run out, or undefined.
  */
-function cachedLink(owner: object, path: string): string | undefined {
-	const hit = linkCache.get(owner)?.get(path);
-	return hit && hit.until > Date.now() ? hit.url : undefined;
+function cachedLink(owner: object, account: string, path: string): { url: string; until: number } | undefined {
+	const hit = linkCache.get(owner)?.get(linkKey(account, path));
+	return hit && hit.until > Date.now() ? hit : undefined;
 }
 
 /**
- * Remembers a minted link until shortly before it runs out.
+ * Remembers a minted link until shortly before it runs out, under the account it was minted for.
  *
  * @param owner - The client or resolver that minted it.
+ * @param account - The account it was minted for.
  * @param path - The stored file's path.
  * @param url - The link.
+ * @returns The link and when it is taken to run out (epoch ms).
  */
-function rememberLink(owner: object, path: string, url: string): void {
+function rememberLink(owner: object, account: string, path: string, url: string): { url: string; until: number } {
 	let links = linkCache.get(owner);
 	if (!links) linkCache.set(owner, (links = new Map()));
-	links.set(path, { url, until: Date.now() + LINK_SECONDS * 1000 - 60_000 });
+	const link = { url, until: Date.now() + LINK_SECONDS * 1000 - 60_000 };
+	links.set(linkKey(account, path), link);
+	return link;
+}
+
+/**
+ * What a minted link that failed to load leads to: a new link when it had run
+ * out (a clip played or paused past the link's hour), so each link is renewed
+ * at most once in its lifetime; else the failure, as a fresh link that does not
+ * load will not load again.
+ *
+ * @param until - When the link was taken to run out (epoch ms).
+ * @param now - The time of the failure (epoch ms).
+ * @returns `renew` or `failed`.
+ */
+export function afterLinkError(until: number, now: number): 'renew' | 'failed' {
+	return now >= until ? 'renew' : 'failed';
 }
 
 /**
  * Forgets a link that failed to load, so the next draw mints a new one.
  *
  * @param owner - The client or resolver that minted it.
+ * @param account - The account it was minted for.
  * @param path - The stored file's path.
  */
-function forgetLink(owner: object, path: string): void {
-	linkCache.get(owner)?.delete(path);
+function forgetLink(owner: object, account: string, path: string): void {
+	linkCache.get(owner)?.delete(linkKey(account, path));
 }
 
 // =============================================================================
@@ -232,41 +273,47 @@ const MediaElement: React.FC<{ type: MediaItem['type']; src: string; label: stri
 const StoredMedia: React.FC<{ type: MediaItem['type']; path: string; label: string; noun: string; tile?: boolean; resolveUrl?: (path: string) => Promise<string> }> = ({ type, path, label, noun, tile, resolveUrl }) => {
 	const client = useClient();
 	const owner: object | null = resolveUrl ?? client;
-	const [state, setState] = useState<{ path: string; owner: object | null; src: string | null; failed: boolean }>(() => ({ path, owner, src: owner ? (cachedLink(owner, path) ?? null) : null, failed: false }));
-	// step: a new path or a new minting owner starts over (this slot may be reused for another item)
-	const current = state.path === path && state.owner === owner ? state : { path, owner, src: owner ? (cachedLink(owner, path) ?? null) : null, failed: false };
+	// The account a link is minted for, and the only one it is drawn for
+	const account = client?.getAccountInfo()?.userId ?? '';
+	const fresh = (): { path: string; owner: object | null; account: string; link: { url: string; until: number } | null; failed: boolean } => ({ path, owner, account, link: owner ? (cachedLink(owner, account, path) ?? null) : null, failed: false });
+	const [state, setState] = useState(fresh);
+	// step: a new path, a new minting owner or another account starts over (this slot may be reused for another item)
+	const current = state.path === path && state.owner === owner && state.account === account ? state : fresh();
 
 	useEffect(() => {
-		if (current.src || current.failed) return undefined;
+		if (current.link || current.failed) return undefined;
 		// The host's resolver, else the connected client's link; with neither there is nothing to ask
 		const mint = resolveUrl ?? (client ? (p: string) => client.fsGetUrl(p, LINK_SECONDS) : undefined);
 		if (!owner || !mint) return undefined;
 		let live = true;
 		mint(path)
 			.then((url) => {
-				rememberLink(owner, path, url);
-				if (live) setState({ path, owner, src: url, failed: false });
+				// step: kept under the account it was asked for, even when that account signed out meanwhile, so no other account draws it
+				const link = rememberLink(owner, account, path, url);
+				if (live) setState({ path, owner, account, link, failed: false });
 			})
 			.catch(() => {
-				if (live) setState({ path, owner, src: null, failed: true });
+				if (live) setState({ path, owner, account, link: null, failed: true });
 			});
 		return () => {
 			live = false;
 		};
-	}, [path, owner, resolveUrl, client, current.src, current.failed]);
+	}, [path, owner, account, resolveUrl, client, current.link, current.failed]);
 
 	if (!owner) return <Placeholder tile={tile} text={`${label} is kept in your files; it shows once you are connected.`} />;
 	if (current.failed) return <Placeholder tile={tile} text={`${label} could not be loaded.`} />;
-	if (!current.src) return <Placeholder tile={tile} text={`Loading the ${noun}…`} />;
+	if (!current.link) return <Placeholder tile={tile} text={`Loading the ${noun}…`} />;
+	const { until } = current.link;
 	return (
 		<MediaElement
 			type={type}
-			src={current.src}
+			src={current.link.url}
 			label={label}
 			tile={tile}
 			onError={() => {
-				forgetLink(owner, path);
-				setState({ path, owner, src: null, failed: true });
+				forgetLink(owner, account, path);
+				// step: a link that ran out is minted again (no link, no failure: the effect asks); one that failed fresh is the failure
+				setState({ path, owner, account, link: null, failed: afterLinkError(until, Date.now()) === 'failed' });
 			}}
 		/>
 	);
@@ -286,16 +333,14 @@ const StoredMedia: React.FC<{ type: MediaItem['type']; path: string; label: stri
 export function MediaView({ item, name, tile, resolveUrl }: IMediaViewProps): React.ReactElement {
 	const noun = NOUNS[item.type];
 	const label = name ?? `This ${noun}`;
-	const plan = mediaSourceOf(item.value);
-	// The source that failed, not a flag: when this slot is reused for another item, the new source gets its own try.
-	const [failedSrc, setFailedSrc] = useState<string | null>(null);
+	// The sources that failed, not a flag: when this slot is reused for another item, its sources get their own try.
+	const [failed, setFailed] = useState<readonly string[]>([]);
+	// step: a source that no longer loads gives way to the next: the inline bytes, then the stored file behind it
+	const plan = mediaSourceOf(item.value, Date.now(), failed);
 
 	if (plan.kind === 'resolve') return <StoredMedia type={item.type} path={plan.path} label={label} noun={noun} tile={tile} resolveUrl={resolveUrl} />;
 	if (plan.kind === 'expired') return <Placeholder tile={tile} text={`The link to ${name ?? `this ${noun}`} has expired.`} />;
-	if (failedSrc === plan.src) {
-		// step: a link that no longer loads falls back to the stored file behind it, when there is one
-		if (plan.fallbackPath) return <StoredMedia type={item.type} path={plan.fallbackPath} label={label} noun={noun} tile={tile} resolveUrl={resolveUrl} />;
-		return <Placeholder tile={tile} text={plan.inline ? `${label} could not be shown.` : `The link to ${name ?? `this ${noun}`} has expired.`} />;
-	}
-	return <MediaElement type={item.type} src={plan.src} label={label} tile={tile} onError={() => setFailedSrc(plan.src)} />;
+	if (plan.kind === 'failed') return <Placeholder tile={tile} text={`${label} could not be shown.`} />;
+	const { src } = plan;
+	return <MediaElement type={item.type} src={src} label={label} tile={tile} onError={() => setFailed((was) => [...was, src])} />;
 }

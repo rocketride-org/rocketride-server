@@ -59,7 +59,7 @@ import type { StoredApp } from './session/appStore';
 import { createWebAppBuilderHost } from './session/webHost';
 import { createDevPreviewPage } from './session/devPreviewPage';
 import { builderSession, HELD_MESSAGE, type WebDevSession } from './session/devSession';
-import { documentApprovalSlot } from './session/savedApproval';
+import { documentApprovalSlot, workingCopyGone } from './session/savedApproval';
 import { builderUri } from '../../agent/userView';
 import { answerPreviewMessage } from './session/previewHandshake';
 import { appPrefsStore } from '../devtools/devToolPins';
@@ -297,10 +297,18 @@ const AppBuilderProvider: React.FC<{
 
 	// ── A document whose folder is gone keeps no approval ────────────────
 	// The document names its folder; once no working copy answers to it (the folder renamed or removed, or its
-	// manifest id changed), the approval kept with it is dropped, so it can never cover another folder's files.
+	// manifest id changed), the approval kept with it is dropped, so it can never cover another folder's files. A scan
+	// also leaves out a folder it could not read, so the drop waits for the folder itself to confirm it (workingCopyGone).
 	useEffect(() => {
 		const docs = getDocs();
-		if (stored === null && folder !== undefined && docs) documentApprovalSlot(docs, builderUri(appId, folder)).write(null);
+		if (stored !== null || folder === undefined || !docs) return undefined;
+		let cancelled = false;
+		void workingCopyGone(appId, folder, getWorkspaceVfs()).then((gone) => {
+			if (!cancelled && gone) documentApprovalSlot(docs, builderUri(appId, folder)).write(null);
+		});
+		return () => {
+			cancelled = true;
+		};
 	}, [stored, appId, folder]);
 
 	// ── Preview state ────────────────────────────────────────────────────
@@ -549,7 +557,9 @@ const AppBuilderProvider: React.FC<{
 	if (!isConnected) return waiting('Connect to a server to open the App Builder.');
 	if (stored === null) return waiting(`No working copy for "${appId}" in your store.`);
 	if (stored === undefined || !host || !app || !liveUrl) return waiting('Loading app…');
-	const cover = previewCover({ awaitingApproval, showsBuild, watch: watch.state });
+	// a preview given no session (previewSessionToken: no sign-in of its own, Inherit Auth off) shows its own sign-in
+	const signsIn = !previewToken && !inheritAuth;
+	const cover = previewCover({ signsIn, awaitingApproval, showsBuild, watch: watch.state });
 
 	return (
 		<div style={styles.root}>
@@ -560,7 +570,7 @@ const AppBuilderProvider: React.FC<{
 					frame={frame}
 					firstBuild={firstBuild.view !== null}
 					unbuilt={unbuilt}
-					tellsFailure={failureShownBy({ awaitingApproval, showsBuild, watch: watch.state, firstBuildCover: firstBuild.view !== null }) === 'bar'}
+					tellsFailure={failureShownBy({ signsIn, awaitingApproval, showsBuild, watch: watch.state, firstBuildCover: firstBuild.view !== null }) === 'bar'}
 					onFrame={setFrame}
 					publishing={publishing}
 					onPublishing={setPublishing}

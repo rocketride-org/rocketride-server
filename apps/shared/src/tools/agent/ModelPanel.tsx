@@ -462,6 +462,7 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 	const [error, setError] = useState<{ readonly slot: Slot; readonly text: string } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const root = useRef<HTMLDivElement>(null);
+	const [askShown, setAskShown] = useState(ask);
 
 	const providerList = typeof providers === 'string' ? null : providers;
 	const mediaList = typeof media === 'string' ? null : media;
@@ -482,6 +483,15 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 		setKey({ slot: '', text: '' });
 		setError(null);
 	};
+	// step: a new ask (the card's Choose a model pressed again, of the same kind too) shows its kind's pill; the same ask
+	// drawn again keeps the pill the person chose, and a key being saved keeps its pill until the save ends
+	if (ask !== askShown && !busy) {
+		setAskShown(ask);
+		if (ask) {
+			setKind(ask.kind);
+			clearKey();
+		}
+	}
 
 	const entries = kind === 'coding' ? providerList && providerEntries(providerList) : mediaList && mediaEntries(mediaList, kind);
 	const menuChoice = menu[kind];
@@ -508,8 +518,9 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 	const openConnection = (entry: Entry): void => {
 		if (entry.named) onOpenConnection(entry.named.type, entry.named.name, entry.service);
 	};
-	/** Opens the Connections page in Settings. */
+	/** Opens the Connections page in Settings; not while a key is being saved, whose failure only this panel can say. */
 	const toConnections = (): void => {
+		if (busy) return;
 		ConnectionManager.getInstance().emit('shell:openOverlay', { id: 'settings', section: CONNECTIONS_LANDING_SECTION });
 		onLeave?.();
 	};
@@ -676,7 +687,7 @@ export const ModelPanel: React.FC<ModelPanelProps> = ({ providers, media, model,
 			</div>
 			<StatusLine status={status} />
 			<div style={footStyle(narrow)}>
-				<Button variant="ghost" small disabled={disabled} onClick={toConnections}>
+				<Button variant="ghost" small disabled={disabled || busy} onClick={toConnections}>
 					{ADVANCED_LINK}
 				</Button>
 				{blockedElsewhere.length > 0 && (

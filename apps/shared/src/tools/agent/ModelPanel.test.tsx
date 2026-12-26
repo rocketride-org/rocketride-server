@@ -556,6 +556,19 @@ test("the agent's ask opens the panel on that kind's pill, its question the line
 	});
 });
 
+test("a new ask of the same kind (the card's Choose a model pressed again) shows that kind's pill again; a redraw of the same ask keeps the pill the person chose", () => {
+	const ask = { kind: 'image' as const, question: 'Rocket needs an image model to make this. Choose one, or leave Images off.' };
+	return withPanel({ ask }, async ({ root, draw }) => {
+		const shown = (label: string): string | null | undefined => find(root, 'BUTTON', label)?.getAttribute('aria-pressed');
+		await pill(root, 'Coding');
+		await draw({ ask });
+		assert.equal(shown('Coding'), 'true', 'the same ask drawn again keeps the pill the person chose');
+		await draw({ ask: { ...ask } });
+		assert.equal(shown('Image'), 'true', 'a new ask opens on its kind');
+		assert.equal(statusLine(root).textContent, ask.question);
+	});
+});
+
 test("a media model chosen in the menu is written as the person's setting and says so; a node that takes no connection says it needs none", () => {
 	const store = testMediaSettings();
 	return withPanel({ mediaStore: store }, async ({ root, picked }) => {
@@ -685,3 +698,21 @@ test('Manage connections opens the Connections page in Settings and tells the ho
 		assert.deepEqual(emitted, [['shell:openOverlay', { id: 'settings', section: 'agent-connections:agents' }]]);
 		assert.equal(panel.left, 1);
 	}));
+
+test('while a key is being saved, Manage connections cannot be pressed, so the panel is never closed before it can say the save failed', async () => {
+	let refuse: (err: unknown) => void = () => undefined;
+	saveAnswer = () => new Promise<void>((_resolve, reject) => (refuse = reject));
+	await withPanel({ model: { provider: 'anthropic', model: 'anthropic-1' } }, async (panel) => {
+		await typeKey(panel.root, 'sk-ant-3');
+		await press(find(panel.root, 'BUTTON', 'Connect'));
+		const link = find(panel.root, 'BUTTON', ADVANCED_LINK);
+		assert.ok(link, 'the foot link is drawn');
+		assert.notEqual(link.getAttribute('disabled'), null, 'the link is off while the key is saved');
+		await act(() => propsOf(link).onClick?.({ preventDefault() {} }));
+		assert.deepEqual([emitted, panel.left], [[], 0], 'a press that gets through anyway goes nowhere');
+		await act(() => refuse(Object.assign(new Error('Refused'), { dapResult: {} })));
+		await act(() => new Promise((resolve) => setImmediate(resolve)));
+		assert.equal(statusLine(panel.root).getAttribute('role'), 'alert', 'the failure is said in the panel');
+		assert.equal(find(panel.root, 'BUTTON', ADVANCED_LINK)?.getAttribute('disabled'), null, 'the link is back once the save ends');
+	});
+});

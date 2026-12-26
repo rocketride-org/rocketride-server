@@ -37,7 +37,9 @@
  * asked only while their fingerprint is the kept one.
  */
 
+import { appSlugOf } from 'rocketride';
 import type { Documents } from 'shell';
+import type { IWorkspaceFileSystem } from 'shared/modules/vfs/vfsTypes';
 import { LOCK_FILE } from './deps';
 
 // =============================================================================
@@ -125,6 +127,33 @@ export function savedApprovalOf(content: unknown): SavedApproval | null {
 	const { folder, by, fingerprint } = approval;
 	if (typeof folder !== 'string' || (by !== 'user' && by !== 'chat') || typeof fingerprint !== 'string') return null;
 	return { folder, by, fingerprint };
+}
+
+/**
+ * Whether the working copy a builder document names is confirmed gone: its folder has no package.json, or the
+ * package.json reads and its manifest id is no longer the app's (renamed, removed or invalid). A scan leaves out a
+ * folder it could not read too (scanApps), so a folder whose package.json is there but cannot be read now, or a
+ * store that cannot be asked, is NOT gone: the approval kept with the document stays until removal is confirmed.
+ *
+ * @param appId - The app's slug the document was opened for.
+ * @param folder - The app's folder under apps/ the document names.
+ * @param view - The workspace view to ask (the provider passes the current one).
+ * @returns True only when the copy is confirmed gone.
+ */
+export async function workingCopyGone(appId: string, folder: string, view: Pick<IWorkspaceFileSystem, 'stat' | 'read'>): Promise<boolean> {
+	const manifest = `apps/${folder}/package.json`;
+	try {
+		if ((await view.stat(manifest)) === null) return true;
+		// step: the manifest as readAppPackage parses it, through the narrow view this check is given
+		const pkg: unknown = JSON.parse(String(await view.read(manifest)));
+		const app = typeof pkg === 'object' && pkg !== null && 'appManifest' in pkg ? pkg.appManifest : undefined;
+		const id = typeof app === 'object' && app !== null && 'id' in app ? app.id : undefined;
+		return typeof id !== 'string' || appSlugOf(id) !== appId;
+	} catch (err) {
+		// Not confirmed: a store that cannot be asked, or a package.json that cannot be read or parsed now, keeps the approval
+		console.log(`[appdev] kept the approval of apps/${folder}: its working copy could not be checked:`, err);
+		return false;
+	}
 }
 
 /**

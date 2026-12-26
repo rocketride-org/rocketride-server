@@ -4,7 +4,7 @@
 // =============================================================================
 
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { Answer, Question, QuestionType, isJsonItem, isMediaItem, isTextItem, type PIPELINE_RESULT } from 'rocketride';
+import { Answer, Question, QuestionType, isJsonItem, isMediaItem, isTextItem, type Item, type PIPELINE_RESULT } from 'rocketride';
 import type { ChatMessage, ChatTurnView, TextResult, UseChatMessagesOptions } from '../types';
 import { TurnController, type ChatRequest } from '../turns/turnController';
 
@@ -25,17 +25,19 @@ import { TurnController, type ChatRequest } from '../turns/turnController';
  * @returns The result to show, or null.
  */
 function answerResult(entry: unknown, key: string): TextResult | null {
-	let answer: Answer;
+	let text: string;
+	let items: Item[];
 	try {
-		answer = Answer.fromEntry(entry);
+		const answer = Answer.fromEntry(entry);
+		if (answer.error) return { text: answer.error.message, key, isError: true };
+		// step: read out inside the guard too: the reader takes a turn form's message unchecked, so reading it can throw
+		text = answer.getText();
+		items = answer.items().filter((item) => isTextItem(item) || isJsonItem(item) || isMediaItem(item));
 	} catch (err) {
 		// One malformed entry must not hide the rest of the result: it is logged and not shown
 		console.log(`[chat] An answer entry under '${key}' could not be read: ${err instanceof Error ? err.message : String(err)}`);
 		return null;
 	}
-	if (answer.error) return { text: answer.error.message, key, isError: true };
-	const text = answer.getText();
-	const items = answer.items().filter((item) => isTextItem(item) || isJsonItem(item) || isMediaItem(item));
 	if (items.some((item) => !isTextItem(item))) return { text, key, items };
 	return text.trim() ? { text, key } : null;
 }

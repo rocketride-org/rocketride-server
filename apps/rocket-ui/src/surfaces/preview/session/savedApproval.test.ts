@@ -27,7 +27,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Documents } from 'shell';
 import { LOCK_FILE } from './deps';
-import { approvalFingerprint, documentApprovalSlot, isBuildInput, savedApprovalOf, type SavedApproval } from './savedApproval';
+import { approvalFingerprint, documentApprovalSlot, isBuildInput, savedApprovalOf, workingCopyGone, type SavedApproval } from './savedApproval';
 
 /** Daybook's builder as show_view opens it: by its slug and its folder. */
 const BUILDER = 'tool:apps/daybook/daybook-ui';
@@ -91,6 +91,31 @@ test('a kept approval is read back only in its own shape: anything else in the c
 	for (const content of [null, undefined, 'abc', {}, { approval: null }, { approval: { ...approval, by: 'grant' } }, { approval: { ...approval, fingerprint: 1 } }, { approval: { folder: 'daybook-ui', by: 'user' } }]) {
 		assert.equal(savedApprovalOf(content), null, JSON.stringify(content));
 	}
+});
+
+test('a working copy is gone only when its folder confirms it: no package.json, or a manifest id that is not the app\'s; a package.json that cannot be read, or a store that cannot be asked, keeps the approval', async (t) => {
+	t.mock.method(console, 'log', () => undefined);
+	/** A view whose daybook-ui folder holds `pkg` (null: no package.json; an Error: there, but its read fails). */
+	const viewOf = (pkg: string | null | Error, statFails = false) => ({
+		stat: async (path: string): Promise<'file' | 'dir' | null> => {
+			if (statFails) throw new Error('store unreachable');
+			return path === 'apps/daybook-ui/package.json' && pkg !== null ? 'file' : null;
+		},
+		read: async (path: string): Promise<unknown> => {
+			if (path !== 'apps/daybook-ui/package.json' || pkg === null) throw new Error('no such file');
+			if (pkg instanceof Error) throw pkg;
+			return pkg;
+		},
+	});
+	const manifest = (id: unknown): string => JSON.stringify({ name: 'daybook', appManifest: { id } });
+	assert.equal(await workingCopyGone('daybook', 'daybook-ui', viewOf(manifest('daybook'))), false, 'the copy is there');
+	assert.equal(await workingCopyGone('daybook', 'daybook-ui', viewOf(manifest('acme.daybook'))), false, 'a prefix is no other app');
+	assert.equal(await workingCopyGone('daybook', 'daybook-ui', viewOf(null)), true, 'the folder is gone');
+	assert.equal(await workingCopyGone('daybook', 'daybook-ui', viewOf(manifest('ledger'))), true, 'its manifest id changed');
+	assert.equal(await workingCopyGone('daybook', 'daybook-ui', viewOf(JSON.stringify({ name: 'daybook' }))), true, 'its manifest has no id');
+	assert.equal(await workingCopyGone('daybook', 'daybook-ui', viewOf(new Error('read timed out'))), false, 'a read that fails confirms nothing');
+	assert.equal(await workingCopyGone('daybook', 'daybook-ui', viewOf('{"name": "daybook", "appMan')), false, 'a half-written package.json confirms nothing');
+	assert.equal(await workingCopyGone('daybook', 'daybook-ui', viewOf(manifest('daybook'), true)), false, 'a store that cannot be asked confirms nothing');
 });
 
 test("the approval lives in the builder document's own state: it survives a page reload (a new Documents from the persisted workspace state), and closing the document's tab drops it, so a reopened tab has none", () => {

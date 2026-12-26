@@ -8,19 +8,33 @@
 /// <reference types="node" />
 
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { createRequire } from 'node:module';
+import { after, before, describe, it, mock } from 'node:test';
+import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-import { MediaView, mediaSourceOf } from './MediaView';
+import { ConnectionManager } from '../../connection/connection';
+import { elementsUnder, installFakeDom, propsOf } from '../../util/testDom';
+import type { FakeElement, FakePage } from '../../util/testDom';
+import { MediaView, afterLinkError, mediaSourceOf } from './MediaView';
 
 const NOW = Date.parse('2026-12-24T12:00:00Z');
 const LATER = '2026-12-24T18:00:00Z';
 const EARLIER = '2026-12-24T06:00:00Z';
 
 describe('mediaSourceOf', () => {
-	it('draws a live link first, keeping the stored file as its fallback', () => {
-		assert.deepEqual(mediaSourceOf({ mimeType: 'image/png', url: 'https://s/a.png', urlExpires: LATER, path: '.tmp/a.png' }, NOW), { kind: 'src', src: 'https://s/a.png', inline: false, fallbackPath: '.tmp/a.png' });
+	it('draws a live link first', () => {
+		assert.deepEqual(mediaSourceOf({ mimeType: 'image/png', url: 'https://s/a.png', urlExpires: LATER, path: '.tmp/a.png', data: 'iVBO' }, NOW), { kind: 'src', src: 'https://s/a.png', inline: false });
 		assert.deepEqual(mediaSourceOf({ mimeType: 'image/png', url: 'https://s/a.png' }, NOW), { kind: 'src', src: 'https://s/a.png', inline: false });
+	});
+
+	it('after a source fails to load, tries the next one: the inline bytes, then the stored file; with none left it says why', () => {
+		const value = { mimeType: 'image/png', url: 'https://s/a.png', data: 'iVBO', path: '.tmp/a.png' };
+		const inline = 'data:image/png;base64,iVBO';
+		assert.deepEqual(mediaSourceOf(value, NOW, ['https://s/a.png']), { kind: 'src', src: inline, inline: true }, 'the link failed: the inline bytes');
+		assert.deepEqual(mediaSourceOf(value, NOW, ['https://s/a.png', inline]), { kind: 'resolve', path: '.tmp/a.png' }, 'both failed: the stored file');
+		assert.deepEqual(mediaSourceOf({ mimeType: 'image/png', url: 'https://s/a.png', data: 'iVBO' }, NOW, ['https://s/a.png', inline]), { kind: 'failed' }, 'the bytes did not draw');
+		assert.deepEqual(mediaSourceOf({ mimeType: 'image/png', url: 'https://s/a.png' }, NOW, ['https://s/a.png']), { kind: 'expired' }, 'only a link, and it no longer loads');
 	});
 
 	it('draws inline bytes as a data URL when there is no live link', () => {
@@ -34,6 +48,161 @@ describe('mediaSourceOf', () => {
 
 	it('has nothing left when an expired link is all there is', () => {
 		assert.deepEqual(mediaSourceOf({ mimeType: 'image/png', url: 'https://s/a.png', urlExpires: EARLIER }, NOW), { kind: 'expired' });
+	});
+});
+
+describe('afterLinkError', () => {
+	it('renews a minted link that failed once it had run out, and gives up on one that failed fresh, so each link is renewed at most once', () => {
+		const until = NOW + 60_000;
+		assert.equal(afterLinkError(until, NOW), 'failed', 'a fresh link that does not load');
+		assert.equal(afterLinkError(until, until), 'renew', 'a link at its end');
+		assert.equal(afterLinkError(until, until + 3_600_000), 'renew', 'a clip played past the link\'s hour');
+	});
+});
+
+/** react-dom's createRoot, loaded after the fake DOM is in place. */
+type CreateRoot = typeof import('react-dom/client').createRoot;
+
+/** Lets React run the effects and the promises a draw started. */
+const settle = (): Promise<void> =>
+	React.act(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 0));
+	});
+
+/**
+ * Mounts one MediaView into a fresh box of the fake page.
+ *
+ * @param page - The fake page.
+ * @param createRoot - react-dom's createRoot.
+ * @param view - The MediaView to draw.
+ * @returns The box and an unmount.
+ */
+async function mountView(page: FakePage, createRoot: CreateRoot, view: React.ReactElement): Promise<{ box: FakeElement; unmount: () => Promise<void> }> {
+	const box = page.document.body.appendChild(page.document.createElement('div'));
+	// the test document's element is what react-dom renders into here: the one boundary where it stands for a DOM element
+	const root = createRoot(box as unknown as HTMLElement);
+	await React.act(async () => root.render(view));
+	await settle();
+	return { box, unmount: () => React.act(async () => root.unmount()) };
+}
+
+describe('MediaView links to stored files, per account', () => {
+	let page: FakePage;
+	let createRoot: CreateRoot;
+	// The account the one client is signed in as; a sign-out and a sign-in on the tab change it, the client stays
+	let account = 'user-a';
+	// Holds a mint open until released, as a slow server does
+	let hold: Promise<void> = Promise.resolve();
+	const client = {
+		getAccountInfo: () => ({ userId: account }),
+		fsGetUrl: async (path: string) => {
+			const minter = account;
+			await hold;
+			return `https://store.example/${minter}/${path}`;
+		},
+	};
+	before(() => {
+		page = installFakeDom();
+		createRoot = (createRequire(__filename)('react-dom/client') as typeof import('react-dom/client')).createRoot;
+		const cm = ConnectionManager.getInstance();
+		mock.method(cm, 'isConnected', () => true);
+		mock.method(cm, 'getClient', () => client);
+	});
+	after(() => {
+		mock.restoreAll();
+		page.uninstall();
+	});
+	const draw = (path: string) => mountView(page, createRoot, <MediaView item={{ type: 'image', value: { mimeType: 'image/png', path } }} />);
+	const srcIn = (box: FakeElement): string | null => elementsUnder(box).find((el) => el.tagName === 'IMG')?.getAttribute('src') ?? null;
+
+	it('never draws a link minted for one account for the next account on the same client', async () => {
+		account = 'user-a';
+		const first = await draw('.tmp/chart.png');
+		assert.equal(srcIn(first.box), 'https://store.example/user-a/.tmp/chart.png');
+		await first.unmount();
+		account = 'user-b';
+		const second = await draw('.tmp/chart.png');
+		assert.equal(srcIn(second.box), 'https://store.example/user-b/.tmp/chart.png', 'the second account gets a link of its own');
+		await second.unmount();
+	});
+
+	it('never draws a link whose mint finished after its account signed out', async () => {
+		account = 'user-a';
+		let release = (): void => undefined;
+		hold = new Promise((resolve) => (release = resolve));
+		const first = await draw('.tmp/late.png');
+		assert.equal(srcIn(first.box), null, 'the mint is still open');
+		await first.unmount();
+		release();
+		await settle();
+		hold = Promise.resolve();
+		account = 'user-b';
+		const second = await draw('.tmp/late.png');
+		assert.equal(srcIn(second.box), 'https://store.example/user-b/.tmp/late.png', 'the second account gets a link of its own');
+		await second.unmount();
+	});
+});
+
+describe("MediaView renews a stored file's link that ran out", () => {
+	let page: FakePage;
+	let createRoot: CreateRoot;
+	before(() => {
+		page = installFakeDom();
+		createRoot = (createRequire(__filename)('react-dom/client') as typeof import('react-dom/client')).createRoot;
+		mock.timers.enable({ apis: ['Date'], now: NOW });
+	});
+	after(() => {
+		mock.timers.reset();
+		page.uninstall();
+	});
+
+	it('mints the link again when it fails after its life, and shows the failure when the new one fails too', async () => {
+		let minted = 0;
+		const resolveUrl = async (path: string): Promise<string> => `https://store.example/${path}?n=${++minted}`;
+		const { box, unmount } = await mountView(page, createRoot, <MediaView item={{ type: 'video', value: { mimeType: 'video/mp4', path: '.tmp/clip.mp4' } }} resolveUrl={resolveUrl} />);
+		const video = () => elementsUnder(box).find((el) => el.tagName === 'VIDEO');
+		const fail = async (): Promise<void> => {
+			const el = video();
+			assert.ok(el, 'a video is drawn');
+			await React.act(async () => void propsOf(el).onError?.());
+			await settle();
+		};
+		assert.equal(video()?.getAttribute('src'), 'https://store.example/.tmp/clip.mp4?n=1');
+		// An hour on, playing asks the server again and the link has run out
+		mock.timers.tick(3600 * 1000);
+		await fail();
+		assert.equal(video()?.getAttribute('src'), 'https://store.example/.tmp/clip.mp4?n=2', 'a fresh link is minted');
+		// The fresh link fails while it is still good: that is a failure, and nothing is minted again
+		await fail();
+		assert.equal(video(), undefined);
+		assert.equal(minted, 2);
+		await unmount();
+	});
+});
+
+describe('MediaView falls back from a link that fails', () => {
+	let page: FakePage;
+	let createRoot: CreateRoot;
+	before(() => {
+		page = installFakeDom();
+		createRoot = (createRequire(__filename)('react-dom/client') as typeof import('react-dom/client')).createRoot;
+	});
+	after(() => page.uninstall());
+
+	it('draws the inline bytes when the link fails, and a sentence when they fail too', async () => {
+		const { box, unmount } = await mountView(page, createRoot, <MediaView item={{ type: 'image', value: { mimeType: 'image/png', url: 'https://s/a.png', data: 'iVBOR' } }} />);
+		const image = () => elementsUnder(box).find((el) => el.tagName === 'IMG');
+		const fail = async (): Promise<void> => {
+			const el = image();
+			assert.ok(el, 'an image is drawn');
+			await React.act(async () => void propsOf(el).onError?.());
+		};
+		assert.equal(image()?.getAttribute('src'), 'https://s/a.png');
+		await fail();
+		assert.equal(image()?.getAttribute('src'), 'data:image/png;base64,iVBOR', 'the inline bytes are drawn');
+		await fail();
+		assert.equal(image(), undefined, 'nothing is left to draw');
+		await unmount();
 	});
 });
 

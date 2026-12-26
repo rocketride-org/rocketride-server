@@ -582,7 +582,8 @@ const CLIENT_RULES: Readonly<Record<string, Rule>> = CLIENT_POLICY;
 
 /** The tool acts: tools rated by their own name, not by a client method (delete_file skips the client; deploy_app's deploy.add is free). Their params are their target. */
 const TOOL_LIST: Readonly<Record<string, Rule>> = {
-	// params are [path] (filesystem.ts): a link to a stored file shows what a read of it shows and changes nothing, so it is a read: free, with no grant
+	// params are [path] (filesystem.ts), always a file the media tools generated under the caller's .tmp (prepareUrl refuses any
+	// other path): such a file holds nothing of the workspace and no secret of it, and a link changes nothing, so it is free, with no grant
 	[FILE_URL_TOOL]: FREE,
 	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts), so a folder has no grant
 	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),

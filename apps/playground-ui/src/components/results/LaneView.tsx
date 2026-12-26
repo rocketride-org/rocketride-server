@@ -18,7 +18,7 @@ import { JsonTree } from 'shared/components/json-tree/JsonTree';
 import { isRecord } from 'shared/utils/jsonRecord';
 import { laneMediaName } from 'shared/utils/laneMedia';
 import { friendlyName } from '../../core/friendly';
-import { answerPieces, cellText, laneMediaItem, readDocument } from '../../core/results';
+import { cellText, laneMediaItem, lanePieces, readDocument } from '../../core/results';
 import type { ResultLane } from '../../core/results';
 
 // =============================================================================
@@ -145,16 +145,16 @@ const LaneMedia: React.FC<{ lane: string; item: unknown; caption?: string }> = (
 };
 
 /**
- * One `answers` entry's pieces in order: a field table for a record,
- * markdown for text, the shell's MediaView for media, and a failed
- * answer's error.
+ * One `answers` or `json` entry's pieces in order (lanePieces): a field
+ * table for a record, markdown for text, the shell's MediaView for media,
+ * and a failed answer's error.
  *
- * @param props - The entry and the view.
+ * @param props - The lane type, the entry and the view.
  * @returns The entry.
  */
-const AnswerEntry: React.FC<{ entry: unknown; simple: boolean }> = ({ entry, simple }) => (
+const AnswerEntry: React.FC<{ type: string; entry: unknown; simple: boolean }> = ({ type, entry, simple }) => (
 	<>
-		{answerPieces(entry).map((piece, i) => {
+		{lanePieces(type, entry).map((piece, i) => {
 			switch (piece.kind) {
 				case 'record':
 					return <FieldTable key={i} record={piece.record} simple={simple} />;
@@ -229,7 +229,7 @@ export const LaneView: React.FC<ILaneViewProps> = ({ lane, simple, agentName, ca
 			return (
 				<div style={styles.block}>
 					{lane.items.map((item, i) => (
-						<AnswerEntry key={i} entry={item} simple={simple} />
+						<AnswerEntry key={i} type={lane.type} entry={item} simple={simple} />
 					))}
 				</div>
 			);

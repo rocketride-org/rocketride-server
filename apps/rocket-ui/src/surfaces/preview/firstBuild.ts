@@ -54,11 +54,13 @@ export type PreviewCover = 'held' | 'building' | 'failed';
  * What covers a builder's preview; null shows the preview. Until a build of the app has loaded into the
  * preview document, the preview shell has nothing of the app to show (it would say the app is not found),
  * so the builder says what the build is doing instead. Once a build is shown, later builds and their
- * failures are told by the bar and the console, over the app that runs.
+ * failures are told by the bar and the console, over the app that runs. A preview given no session
+ * (`signsIn`: Inherit Auth off and no sign-in of its own) shows its own sign-in before it can load any
+ * build, so nothing but the held panel covers it, and a failed build is told in the bar.
  */
-export function previewCover(o: { awaitingApproval: boolean; showsBuild: boolean; watch: WatchStatus['state'] }): PreviewCover | null {
+export function previewCover(o: { signsIn: boolean; awaitingApproval: boolean; showsBuild: boolean; watch: WatchStatus['state'] }): PreviewCover | null {
 	if (o.awaitingApproval) return 'held';
-	if (o.showsBuild) return null;
+	if (o.showsBuild || o.signsIn) return null;
 	return o.watch === 'error' ? 'failed' : 'building';
 }
 
@@ -68,7 +70,7 @@ export function previewCover(o: { awaitingApproval: boolean; showsBuild: boolean
  * bar's banner otherwise (a build that fails while the app runs, or under the first-build cover, whose
  * failed view gives no reason). Null when nothing failed.
  */
-export function failureShownBy(o: { awaitingApproval: boolean; showsBuild: boolean; watch: WatchStatus['state']; firstBuildCover: boolean }): 'preview' | 'bar' | null {
+export function failureShownBy(o: { signsIn: boolean; awaitingApproval: boolean; showsBuild: boolean; watch: WatchStatus['state']; firstBuildCover: boolean }): 'preview' | 'bar' | null {
 	if (o.watch !== 'error') return null;
 	return !o.firstBuildCover && previewCover(o) === 'failed' ? 'preview' : 'bar';
 }

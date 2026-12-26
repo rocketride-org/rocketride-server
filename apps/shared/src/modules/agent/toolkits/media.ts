@@ -43,9 +43,11 @@
  * - the node's status events, shown as the turn's progress while it generates, and the run's stop, which
  *   cancels the call and the node's generation with it
  * - what goes back: the model reads each item's stored path and type and a one-line note; the chat shows
- *   the item from its path (the shell's media control, by the row's items). No bytes and no link reach
- *   the model, the conversation, the saved session or a tool result: the question asks for a stored file,
- *   and only the path and the type are kept of what the node answered.
+ *   the item from its path (the shell's media control, by the row's items). No bytes reach the model, the
+ *   conversation, the saved session or a tool result, and this tool returns no link: the question asks for a
+ *   stored file, and only the path and the type are kept of what the node answered. The model can get a
+ *   one-hour link to a generated file by asking file_url (filesystem.ts) with that path, and that link then
+ *   is in its context and the transcript; file_url links nothing but generated files under the caller's .tmp.
  */
 
 import type { Answer, MediaItem } from 'rocketride';

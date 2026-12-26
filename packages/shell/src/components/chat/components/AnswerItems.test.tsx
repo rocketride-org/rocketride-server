@@ -40,6 +40,11 @@ describe('extractTextFromResult', () => {
 		assert.deepEqual(extractTextFromResult(result([{ answer: [], expectJson: false, tokens: null, error: { code: 'provider_error', message: 'The provider refused the key.' } }])), [{ text: 'The provider refused the key.', key: 'answers', isError: true }]);
 		assert.deepEqual(extractTextFromResult(result(['  ', null, 42])), []);
 	});
+
+	it('skips an answer that fails as it is read out (a turn with no content) and shows the entries after it', (t) => {
+		t.mock.method(console, 'log', () => undefined);
+		assert.deepEqual(extractTextFromResult(result([{ message: { role: 'assistant' } }, 'Still here.'])), [{ text: 'Still here.', key: 'answers' }]);
+	});
 });
 
 describe('AnswerItems', () => {

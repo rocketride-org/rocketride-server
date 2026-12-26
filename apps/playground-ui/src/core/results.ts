@@ -107,16 +107,32 @@ export function answerPieces(entry: unknown): AnswerPiece[] {
 }
 
 /**
- * The record of a lane whose answers are each one record, else null — used
+ * One entry of an `answers` or `json` lane as the pieces the Playground
+ * draws. A `json` lane holds JSON records, not answers: an object there is
+ * the record as returned, even one whose keys look like an Answer's
+ * (`{answer: [], expectJson: false}`); anything else in it, and every
+ * `answers` entry, is read by {@link answerPieces}.
+ *
+ * @param type - The lane type.
+ * @param entry - The entry as returned.
+ * @returns The pieces, in order.
+ */
+export function lanePieces(type: string, entry: unknown): AnswerPiece[] {
+	return type === 'json' && isRecord(entry) ? [{ kind: 'record', record: entry }] : answerPieces(entry);
+}
+
+/**
+ * The record of a lane whose entries are each one record, else null — used
  * to lay several files' answers out as one table.
  *
  * @param items - A lane's entries.
+ * @param type - The lane type (`answers` or `json`), read by {@link lanePieces}.
  * @returns The first record, or null when any entry is anything but one record.
  */
-export function firstRecord(items: unknown[]): Record<string, unknown> | null {
+export function firstRecord(items: unknown[], type: string): Record<string, unknown> | null {
 	let first: Record<string, unknown> | null = null;
 	for (const item of items) {
-		const pieces = answerPieces(item);
+		const pieces = lanePieces(type, item);
 		const only = pieces[0];
 		if (pieces.length !== 1 || only.kind !== 'record') return null;
 		first ??= only.record;
