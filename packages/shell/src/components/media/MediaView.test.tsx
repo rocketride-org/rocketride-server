@@ -114,6 +114,8 @@ describe('MediaView links to stored files, per account', () => {
 	let afterRead: (() => void) | undefined;
 	// Every path a link was minted for, in order
 	const minted: string[] = [];
+	// A server that answers a held request as the account signed in when it answers, not the one that asked
+	let answersForWhoeverIsSignedIn = false;
 	const client = {
 		getAccountInfo: () => {
 			const userId = account;
@@ -124,10 +126,10 @@ describe('MediaView links to stored files, per account', () => {
 		},
 		getConnectionInfo: () => ({ connected: true, transport: 'WebSocket', uri: 'wss://s/task/service' }),
 		fsGetUrl: async (path: string) => {
-			const minter = account;
+			const asker = account;
 			minted.push(path);
 			await hold;
-			return `https://store.example/${minter}/${path}`;
+			return `https://store.example/${answersForWhoeverIsSignedIn ? account : asker}/${path}`;
 		},
 	};
 	before(() => {
@@ -187,6 +189,28 @@ describe('MediaView links to stored files, per account', () => {
 		const again = await draw('.tmp/switch.png');
 		assert.equal(srcIn(again.box), 'https://store.example/user-a/.tmp/switch.png', 'A is drawn a link minted for A');
 		assert.deepEqual(minted, ['.tmp/switch.png']);
+		await again.unmount();
+	});
+
+	it('keeps no link whose mint was answered after the account changed, so the first account is minted its own when it is back', async () => {
+		account = 'user-a';
+		minted.length = 0;
+		answersForWhoeverIsSignedIn = true;
+		let release = (): void => undefined;
+		hold = new Promise((resolve) => (release = resolve));
+		// step: A draws and the mint is held; the account moves to B; the mint is answered on B's session
+		const first = await draw('.tmp/inflight.png');
+		account = 'user-b';
+		release();
+		await settle();
+		await first.unmount();
+		hold = Promise.resolve();
+		// step: A is back: the link answered on B's session was not kept for A
+		account = 'user-a';
+		const again = await draw('.tmp/inflight.png');
+		answersForWhoeverIsSignedIn = false;
+		assert.equal(srcIn(again.box), 'https://store.example/user-a/.tmp/inflight.png', 'A is drawn a link minted for A');
+		assert.deepEqual(minted, ['.tmp/inflight.png', '.tmp/inflight.png'], 'the link is minted again for A');
 		await again.unmount();
 	});
 });

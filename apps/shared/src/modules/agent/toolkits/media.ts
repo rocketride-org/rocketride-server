@@ -40,7 +40,7 @@
  *   is asked or sent), and a model only when the user named one
  * - the act, `generate_media` on `[what, node title, model, description, connection line or null]`: a
  *   generation spends the user's provider credit and writes a file, so it asks unless granted (approval.ts),
- *   and past GENERATIONS_UNASKED_PER_TURN in one turn it asks even under Auto or the grant; a model the call
+ *   and past GENERATIONS_UNASKED_PER_TURN calls in one turn it asks even under Auto or the grant; a model the call
  *   names runs only on the node the person chose for the kind (mediaFor)
  * - the node's status events, shown as the turn's progress while it generates, and the run's stop, which
  *   cancels the call and the node's generation with it
@@ -49,7 +49,7 @@
  *   conversation, the saved session or a tool result, and this tool returns no link: the question asks for a
  *   stored file, and only the path and the type are kept of what the node answered. The model can get a
  *   one-hour link to a generated file by asking file_url (filesystem.ts) with that path, and that link then
- *   is in its context and the transcript; file_url links nothing but the files this tool returned in the turn.
+ *   is in its context and the transcript; file_url links nothing but files under the caller's own .tmp.
  */
 
 import type { Answer, MediaItem } from 'rocketride';
@@ -74,8 +74,10 @@ export const MEDIA_ROW = 'media';
 export const GENERATE_MEDIA_TIMEOUT_MS = 30 * 60_000;
 
 /**
- * The most generations Auto or the media grant lets through with no card in one turn (one run's approvals):
- * past it each one asks, so text the model read cannot spend the person's credit without end.
+ * The most generate_media calls Auto or the media grant lets through with no card in one turn (one run's
+ * approvals): past it each call asks, so text the model read cannot spend the person's credit without end.
+ * It counts calls, not items: one call can return several items (a provider may answer one question with
+ * more than one image), and how many it returns is not known before it runs.
  */
 export const GENERATIONS_UNASKED_PER_TURN = 4;
 
@@ -140,8 +142,6 @@ export interface MediaToolkitOptions {
 	readonly progress: (text: string) => void;
 	/** Shows a generated item in the chat, with the row's plain text. */
 	readonly shown: (item: MediaItem, text: string) => void;
-	/** The stored paths this run's generations returned: each one returned is added, and file_url links only these (filesystem.ts). */
-	readonly generated: Set<string>;
 }
 
 /**
@@ -242,8 +242,6 @@ export class MediaToolkit extends AgentToolkit {
 		const answer = await sendMedia(this.client, target, description, { onSSE, signal: this.o.signal });
 		const items = storedItems(answer);
 		if (items.length === 0) throw new Error(WORDS.nothingStored(offer.title, MEDIA_NOUNS[kind]));
-		// step: the paths go back to the model, so file_url may link them for the rest of the run
-		for (const item of items) if (item.value.path) this.o.generated.add(item.value.path);
 		// step: a call the stop cut loose shows nothing: the turn it belonged to has ended
 		if (!this.o.signal.aborted) for (const item of items) this.o.shown(item, WORDS.row(offer.title, item.value.path ?? ''));
 		const what = items.length === 1 ? MEDIA_NOUNS[kind] : `${items.length} items`;

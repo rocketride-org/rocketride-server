@@ -1036,6 +1036,11 @@ interface MountedBuilder {
 	last(): WatchStatus;
 }
 
+/** Sets the page's approval settings to Auto or Ask, as the chat's switch sets them for every chat. */
+function setApprovalMode(mode: ApprovalPrefs['mode']): void {
+	feedApprovalSettings(mode === 'auto' ? { [APPROVAL_SETTING_KEYS.mode]: 'auto' } : {}, () => undefined);
+}
+
 /**
  * The agent's builder of daybook-ui (src/App.tsx written by the agent), held by a show_view whose boot approval
  * records each ask in `asked`, answers while `turn.live` and refuses with TURN_ENDED once the turn ended. The
@@ -1050,9 +1055,8 @@ async function agentsBuilder(t: TestContext, teamId: string, mode: ApprovalPrefs
 	await ws.view.stat('apps');
 	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', AGENT_ORIGIN);
 	setAgentHost(createRocketAgentHost(client, ws, () => {}));
-	const setMode = (next: ApprovalPrefs['mode']): void => feedApprovalSettings(next === 'auto' ? { [APPROVAL_SETTING_KEYS.mode]: 'auto' } : {}, () => undefined);
-	setMode(mode);
-	t.after(() => setMode('ask'));
+	setApprovalMode(mode);
+	t.after(() => setApprovalMode('ask'));
 	const turn = { live: true };
 	const asked: string[] = [];
 	const release = holdAgentOpenedBuilder(ws.view, 'daybook-ui', async () => {
@@ -1072,7 +1076,7 @@ async function agentsBuilder(t: TestContext, teamId: string, mode: ApprovalPrefs
 		};
 		return { session, inner, last: () => statuses[statuses.length - 1]! };
 	};
-	return { ws, turn, asked, release, mount, reads: () => reads, setMode };
+	return { ws, turn, asked, release, mount, reads: () => reads, setMode: setApprovalMode };
 }
 
 /** Writes a file of apps/daybook-ui as `origin`, announces it to the session as the bus does, and lets what follows the announcement run. */
@@ -1170,6 +1174,34 @@ test("B: a change another writer made (the user's save) is not covered, even wit
 	b.release();
 });
 
+test("B: once the chat left Auto, the build Auto let run is not linked again with nothing asked: a split's new session and a preview reload ask, the ended turn refuses; back in Auto it is linked again", async (t) => {
+	const b = await agentsBuilder(t, 'auto-relink-ask', 'auto');
+	const first = b.mount();
+	await first.session.attachPreview(fakePreview().win);
+	assert.deepEqual([b.asked.length, b.reads()], [1, 1], 'Auto let the first build read the files');
+	b.setMode('ask');
+	b.turn.live = false;
+	// step: a split's new session of the folder, files unchanged
+	const split = b.mount();
+	await split.session.attachPreview(fakePreview().win);
+	assert.deepEqual([b.asked.length, b.reads()], [2, 1], "the split asked instead of linking Auto's build; nothing read");
+	assert.deepEqual(split.last(), { state: 'error', reason: TURN_ENDED });
+	split.session.dispose();
+	// step: the first session's preview reloads
+	await first.session.attachPreview(fakePreview().win);
+	assert.deepEqual([b.asked.length, b.reads()], [3, 1], 'the preview reload asked too; nothing read');
+	assert.deepEqual(first.last(), { state: 'error', reason: TURN_ENDED });
+	first.session.dispose();
+	// step: back in Auto, a new session links the same approved build with nothing asked
+	b.setMode('auto');
+	const again = b.mount();
+	await again.session.attachPreview(fakePreview().win);
+	assert.deepEqual([b.asked.length, b.reads()], [3, 1], 'linked with nothing asked or read');
+	assert.match(JSON.stringify(again.last()), NO_DESCRIPTOR);
+	again.session.dispose();
+	b.release();
+});
+
 test('B: once the builder document the agent opened has closed, the late write is held as before: with no approval to ask it waits for Reload preview', async (t) => {
 	const { b, s } = await autoLateWrite(t, 'auto-closed');
 	b.turn.live = false;
@@ -1224,11 +1256,17 @@ interface SavedMount {
  * Documents whose workspace state outlives the page: reload() writes it, tears the page down and makes a new
  * Documents from it, as a page reload restores the tabs. mount() makes a session of the builder over the page
  * now, with the folder's files read into its models as open() reads them; reads() counts its reads of the files.
+ * With `mode`, the page has an agent host whose approval settings start in it and go back to Ask when the test ends.
  */
-async function savedBuilder(t: TestContext, teamId: string): Promise<{ ws: Workspace; mount(): Promise<SavedMount>; reload(): void; docs(): Documents; reads(): number }> {
+async function savedBuilder(t: TestContext, teamId: string, mode?: ApprovalPrefs['mode']): Promise<{ ws: Workspace; mount(): Promise<SavedMount>; reload(): void; docs(): Documents; reads(): number }> {
 	const client = storeClient();
 	t.mock.method(ConnectionManager.getInstance(), 'getClient', () => client);
 	const ws = await createWorkspace({ hostAppId: 'test.app', autoCommit: true, scope: { kind: 'team', teamId } });
+	if (mode !== undefined) {
+		setAgentHost(createRocketAgentHost(client, ws, () => {}));
+		setApprovalMode(mode);
+		t.after(() => setApprovalMode('ask'));
+	}
 	// step: the view's first walk of the stand-in store would drop what the view listed before it, so it walks first
 	await ws.view.stat('apps');
 	await ws.view.write('apps/daybook-ui/src/App.tsx', 'export default 1;\n', AGENT_ORIGIN);
@@ -1268,9 +1306,9 @@ async function savedBuilder(t: TestContext, teamId: string): Promise<{ ws: Works
 	return { ws, mount, reload, docs: () => page, reads: () => reads };
 }
 
-/** A builder the user approved with Approve and run, whose approval was kept with its document, then the page reloaded. */
-async function userApprovedThenReloaded(t: TestContext, teamId: string): Promise<{ b: Awaited<ReturnType<typeof savedBuilder>> }> {
-	const b = await savedBuilder(t, teamId);
+/** A builder the user approved with Approve and run, whose approval was kept with its document, then the page reloaded; with `mode` as savedBuilder takes it. */
+async function userApprovedThenReloaded(t: TestContext, teamId: string, mode?: ApprovalPrefs['mode']): Promise<{ b: Awaited<ReturnType<typeof savedBuilder>> }> {
+	const b = await savedBuilder(t, teamId, mode);
 	const first = await b.mount();
 	await first.inner.queueBuild();
 	assert.deepEqual(first.last(), { state: 'held', reason: HELD_MESSAGE }, 'never approved: held, nothing read');
@@ -1322,6 +1360,149 @@ test("a builder a live turn's boot approval let build is restored running after 
 	assert.equal(b.reads(), 2, 'nothing read');
 	assert.deepEqual(restored.last(), { state: 'held', reason: HELD_MESSAGE });
 	restored.session.dispose();
+	b.docs().destroy();
+});
+
+/**
+ * A builder whose first build a live turn's boot approval let read the files, with the settings in `mode`: in Auto
+ * they let it through with no card, in Ask the user answered its card. Then the editor area goes (the turn's hold
+ * with it, as at a page reload or a team switch) and the page reloads. `by` is how the approval was kept.
+ */
+async function turnApprovedThenReloaded(t: TestContext, teamId: string, mode: ApprovalPrefs['mode']): Promise<{ b: Awaited<ReturnType<typeof savedBuilder>>; by: SavedApproval['by'] | undefined }> {
+	const b = await savedBuilder(t, teamId, mode);
+	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => undefined);
+	const first = await b.mount();
+	const kept = first.written();
+	await first.inner.queueBuild();
+	assert.equal(b.reads(), 1, "the turn's approval let the first build read the files");
+	const by = (await kept)?.by;
+	first.session.dispose();
+	release();
+	b.reload();
+	return { b, by };
+}
+
+/** A live turn's show_view holding the folder again, whose card records each ask in `asked` and is declined. */
+function declinedTurn(b: Awaited<ReturnType<typeof savedBuilder>>): { asked: string[]; release: () => void } {
+	const asked: string[] = [];
+	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => {
+		asked.push('boot');
+		throw new Error('The user declined');
+	});
+	return { asked, release };
+}
+
+/** Mounts a session of the builder and runs its first build. */
+async function mountAndBuild(b: Awaited<ReturnType<typeof savedBuilder>>): Promise<SavedMount> {
+	const mounted = await b.mount();
+	await mounted.inner.queueBuild();
+	return mounted;
+}
+
+test("an approval Auto let through is not replayed after a reload in Ask: with no live turn the builder waits for the user, a live turn's card is asked, and nothing is read; the approval is ignored, not dropped", async (t) => {
+	const { b, by } = await turnApprovedThenReloaded(t, 'saved-auto-ask', 'auto');
+	setApprovalMode('ask');
+	const waiting = await mountAndBuild(b);
+	assert.equal(b.reads(), 1, 'nothing read');
+	assert.deepEqual(waiting.last(), { state: 'held', reason: HELD_MESSAGE });
+	assert.equal(waiting.session.awaitingApproval, true, 'the preview area offers Approve and run');
+	waiting.session.dispose();
+	// step: a live turn's show_view holds the folder again: its card is asked, and declined
+	const turn = declinedTurn(b);
+	const asking = await mountAndBuild(b);
+	assert.deepEqual([turn.asked.length, b.reads()], [1, 1], 'the card was asked, nothing read');
+	assert.deepEqual(asking.last(), { state: 'error', reason: 'The user declined' });
+	asking.session.dispose();
+	turn.release();
+	assert.equal(by, 'auto', "the approval was kept as Auto's");
+	assert.equal(documentApprovalSlot(b.docs(), BUILDER).read()?.by, 'auto', 'and it is still kept');
+	b.docs().destroy();
+});
+
+test('an approval Auto let through is replayed after a reload while the settings are still Auto: the files are read with nothing asked, and the builder stays the agent\'s held one', async (t) => {
+	const { b, by } = await turnApprovedThenReloaded(t, 'saved-auto-auto', 'auto');
+	const restored = await mountAndBuild(b);
+	assert.equal(b.reads(), 2, 'the restored builder built the files');
+	assert.match(JSON.stringify(restored.last()), NO_DESCRIPTOR);
+	assert.deepEqual([restored.session.agentOpened, restored.session.awaitingApproval], [true, false]);
+	assert.equal(by, 'auto');
+	restored.session.dispose();
+	b.docs().destroy();
+});
+
+test("an approval the user gave by hand is replayed after a reload in Ask: a card they answered, and their own Approve and run", async (t) => {
+	const { b, by } = await turnApprovedThenReloaded(t, 'saved-card-ask', 'ask');
+	assert.equal(by, 'chat', "kept as the card's answer");
+	const card = await mountAndBuild(b);
+	assert.equal(b.reads(), 2, 'the card the user answered still counts');
+	assert.deepEqual([card.session.agentOpened, card.session.awaitingApproval], [true, false]);
+	card.session.dispose();
+	b.docs().destroy();
+
+	const { b: user } = await userApprovedThenReloaded(t, 'saved-user-ask', 'ask');
+	const mine = await mountAndBuild(user);
+	assert.equal(user.reads(), 2, 'their Approve and run still counts');
+	assert.equal(mine.session.agentOpened, false, "and it is the user's builder again");
+	mine.session.dispose();
+	user.docs().destroy();
+});
+
+test('a switch from Auto to Ask in a live page ends the approval Auto let through: the next session that would replay it (the editor area back after a team switch) asks, and a switch back to Auto lets the same files run again', async (t) => {
+	const b = await savedBuilder(t, 'saved-auto-switch', 'auto');
+	const release = holdAgentOpenedBuilder(b.ws.view, 'daybook-ui', async () => undefined);
+	const first = await b.mount();
+	const kept = first.written();
+	await first.inner.queueBuild();
+	assert.equal(b.reads(), 1);
+	const by = (await kept)?.by;
+	// step: the switch; then the editor area goes and comes back (a team switch and back): the hold goes, the document stays
+	setApprovalMode('ask');
+	first.session.dispose();
+	release();
+	const turn = declinedTurn(b);
+	const asking = await mountAndBuild(b);
+	assert.deepEqual([turn.asked.length, b.reads()], [1, 1], 'the card was asked, nothing read');
+	asking.session.dispose();
+	turn.release();
+	// step: back to Auto: the files are still exactly what Auto let run
+	setApprovalMode('auto');
+	const again = await mountAndBuild(b);
+	assert.equal(b.reads(), 2, 'the same files ran again with nothing asked');
+	assert.equal(by, 'auto', "the approval was kept as Auto's");
+	again.session.dispose();
+	b.docs().destroy();
+});
+
+test("an approval the user gave by hand survives a switch from Auto to Ask: Approve and run given in Auto, and a card answered in Ask with Auto on and off since, are replayed after a reload in Ask", async (t) => {
+	const { b: user } = await userApprovedThenReloaded(t, 'saved-user-switch', 'auto');
+	setApprovalMode('ask');
+	const mine = await mountAndBuild(user);
+	assert.equal(user.reads(), 2, 'Approve and run still counts');
+	mine.session.dispose();
+	user.docs().destroy();
+
+	const { b, by } = await turnApprovedThenReloaded(t, 'saved-card-switch', 'ask');
+	assert.equal(by, 'chat');
+	setApprovalMode('auto');
+	setApprovalMode('ask');
+	const card = await mountAndBuild(b);
+	assert.equal(b.reads(), 2, 'the card the user answered still counts');
+	card.session.dispose();
+	b.docs().destroy();
+});
+
+test('a kept approval whose giver this version does not know is no approval: after a reload the build asks, as for files nothing approved, and reads nothing', async (t) => {
+	const { b, by } = await turnApprovedThenReloaded(t, 'saved-unknown-by', 'ask');
+	assert.equal(by, 'chat');
+	const kept = documentApprovalSlot(b.docs(), BUILDER).read();
+	assert.ok(kept, 'a card answer was kept');
+	// step: the same record with a giver this version has no rule for (a newer page wrote it)
+	b.docs().updateContent(BUILDER, { approval: { ...kept, by: 'standing' } });
+	const turn = declinedTurn(b);
+	const asking = await mountAndBuild(b);
+	assert.deepEqual([turn.asked.length, b.reads()], [1, 1], 'the card was asked, nothing read');
+	asking.session.dispose();
+	turn.release();
 	b.docs().destroy();
 });
 

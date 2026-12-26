@@ -3283,12 +3283,9 @@ test("a ':' is refused in every path the agent passes, so '.env::$DATA' never re
 test('file_url gives the link the host signs for the generated file generate_media returned, valid for the time it says; a .env file and a refused path get none; a host that signs no links offers no such tool', async () => {
 	const ws = new MemoryWorkspace({ ...DAYBOOK, '.env': 'TOKEN=1\n' });
 	const asked: Array<[path: string, seconds: number]> = [];
-	const tools = new FilesystemTools(ws, undefined, undefined, undefined, {
-		sign: async (path, seconds) => {
-			asked.push([path, seconds]);
-			return `https://files.example/${path}?sig=1`;
-		},
-		generated: new Set(['.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png']),
+	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path, seconds) => {
+		asked.push([path, seconds]);
+		return `https://files.example/${path}?sig=1`;
 	});
 	const tool = toolOf(tools, 'file_url');
 
@@ -3311,12 +3308,9 @@ test('file_url gives the link the host signs for the generated file generate_med
 test('file_url on a generated file is free: its act is on the approval list as free, so it asks no card and turns on no grant; and a path a read refuses is refused here the same way, before the host is asked', async () => {
 	const ws = new MemoryWorkspace({ ...DAYBOOK, '.env': 'TOKEN=1\n' });
 	const signed: string[] = [];
-	const tools = new FilesystemTools(ws, undefined, undefined, undefined, {
-		sign: async (path) => {
-			signed.push(path);
-			return `https://files.example/${path}`;
-		},
-		generated: new Set(['.tmp/a.png']),
+	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path) => {
+		signed.push(path);
+		return `https://files.example/${path}`;
 	});
 
 	// step: the step carries an act, on the path, and the list rates it free: a name the list lacks asks with a plain card
@@ -3346,28 +3340,25 @@ test('file_url on a generated file is free: its act is on the approval list as f
 	assert.equal(asked.cards.length, 0, 'and a refused path asks nothing');
 });
 
-test('file_url links only a file generate_media returned in this run, under the caller\'s own .tmp: a workspace file, a text file, a physical store path, a team\'s or a subfolder\'s .tmp, .tmp itself, .env, and any file under .tmp it did not return are refused with the sentence, the host signing nothing; the act stays free', async () => {
+test('file_url links a file under the caller\'s own .tmp, whichever turn made it: a workspace file, a text file, a physical store path, a team\'s or a subfolder\'s .tmp, .tmp itself and .env are refused with the sentence, the host signing nothing; the act stays free', async () => {
 	const ws = new MemoryWorkspace({ ...DAYBOOK, 'apps/daybook-ui/config.yaml': 'db:\n  password: Tr0ub4dor&3-long\n', 'notes.txt': 'hello\n', '.env': 'TOKEN=1\n' });
 	const signed: string[] = [];
-	const generated = '.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png';
-	const tools = new FilesystemTools(ws, undefined, undefined, undefined, {
-		sign: async (path) => {
-			signed.push(path);
-			return `https://files.example/${path}`;
-		},
-		generated: new Set([generated]),
+	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path) => {
+		signed.push(path);
+		return `https://files.example/${path}`;
 	});
 	const asked = fakeAsk([]);
 	const settings = fakeSettings('ask');
 	const tool = toolOf(tools, 'file_url', approvalsFor(null, asked.ask, settings));
-	assert.deepEqual(JSON.parse(await tool.execute({ path: generated })), { url: `https://files.example/${generated}`, validForSeconds: FILE_URL_SECONDS });
-	const notReturned = ['.tmp/0123456789abcdef0123456789abcdef.png', '.tmp/a/b.png', '.tmp/x.html', '.tmp/x.svg', '.tmp/.npmrc'];
-	for (const path of ['apps/daybook-ui/package.json', 'apps/daybook-ui/config.yaml', 'notes.txt', '.projects/.appdev/daybook-ui/config.yaml', '@team/.tmp/a.png', '=team/t1/.tmp/a.png', 'a/.tmp/b.png', '.tmp', '.tmp/', '/.tmp/a.png', '.tmp\\a.png', ...notReturned]) {
-		await assert.rejects(tool.execute({ path }), { name: 'RefusedError', message: /^file_url refused: .* is not a file generate_media returned in this turn\. file_url links only those/ }, path);
+	// step: any file under the caller's own .tmp, at any depth, links: a link is a link, whichever turn made the file
+	const underTmp = ['.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png', '.tmp/2026-12/0f3c2b9e.png', '.tmp/a/b.png'];
+	for (const path of underTmp) assert.deepEqual(JSON.parse(await tool.execute({ path })), { url: `https://files.example/${path}`, validForSeconds: FILE_URL_SECONDS }, path);
+	for (const path of ['apps/daybook-ui/package.json', 'apps/daybook-ui/config.yaml', 'notes.txt', '.projects/.appdev/daybook-ui/config.yaml', '@team/.tmp/a.png', '=team/t1/.tmp/a.png', 'a/.tmp/b.png', '.tmp', '.tmp/', '/.tmp/a.png', '.tmp\\a.png']) {
+		await assert.rejects(tool.execute({ path }), { name: 'RefusedError', message: /^file_url refused: .* is not a file the media tools generated\. file_url links only a generated file under \.tmp\// }, path);
 	}
 	await assert.rejects(tool.execute({ path: '.env' }), { name: 'RefusedError', message: 'file_url refused: Credentials live in Agent Connections; the agent does not read or write .env files.' });
 	await assert.rejects(tool.execute({ path: '.tmp/../apps/daybook-ui/config.yaml' }), /Path traversal is not allowed/);
-	assert.deepEqual(signed, [generated], 'the host signed only the generated file');
+	assert.deepEqual(signed, underTmp, 'the host signed only the files under .tmp');
 	assert.deepEqual({ cards: asked.cards.length, granted: settings.granted }, { cards: 0, granted: [] }, 'free: no card, no grant');
 });
 

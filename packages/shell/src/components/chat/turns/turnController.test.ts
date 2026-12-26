@@ -153,6 +153,47 @@ test('a card open at Stop answers stopped, a click after it does nothing, and a 
 	assert.equal(chat.snapshot().asks.length, 0);
 });
 
+test("a waiting card's update replaces it in place: the view draws the new card under the same id, a click and approve() answer it as updated, and an update after it ended does nothing", async () => {
+	const { chat, calls } = scripted();
+	chat.send('make two pictures');
+	const [call] = calls;
+	const first = call.turn.ask({ title: 'Generate an image of a fox', detail: 'A fox.', alwaysLabel: 'Always allow generating images' });
+	const second = call.turn.ask({ title: 'Generate an image of an owl', detail: 'An owl.', alwaysLabel: 'Always allow generating images' });
+	const [firstId, secondId] = chat.snapshot().asks.map((a) => a.id);
+	let published = 0;
+	chat.subscribe(() => published++);
+
+	const capped = { title: 'Generate an image of a red fox', detail: 'A fox. Asked each time from now on.' };
+	first.update?.(capped);
+	assert.deepEqual(
+		chat.snapshot().asks.map((a) => [a.id, a.card]),
+		[
+			[firstId, capped],
+			[secondId, { title: 'Generate an image of an owl', detail: 'An owl.', alwaysLabel: 'Always allow generating images' }],
+		],
+		'the first card is the new one, under its id and in its place; the second is untouched'
+	);
+	assert.equal(published, 1, 'the update redraws once');
+
+	chat.answerAsk(firstId, 'approve');
+	assert.equal(await first.answer, 'approve', 'a click on the updated card answers it');
+	second.update?.({ title: 'Generate an image of a snowy owl' });
+	second.approve();
+	assert.equal(await second.answer, 'approve', "the request's approve() answers the updated card");
+	const rows = chat.snapshot().messages.filter((m) => m.sseType === 'approval').map((m) => m.text);
+	assert.deepEqual(rows, ['Approved: Generate an image of a red fox', 'Approved: Generate an image of a snowy owl'], 'each answered row names the card as updated');
+
+	const before = chat.snapshot();
+	first.update?.({ title: 'late' });
+	assert.equal(chat.snapshot(), before, 'an update after the card ended does nothing');
+	call.answer('done');
+	await tick();
+	const late = call.turn.ask({ title: 'after the turn' });
+	late.update?.({ title: 'still nothing' });
+	assert.equal(chat.snapshot().asks.length, 0, 'a settled turn shows no card, and its update shows none');
+	assert.equal(await late.answer, 'stopped');
+});
+
 /** A generated image, as a stored file: what a result row a turn shows while it works carries. */
 const IMAGE: Item[] = [{ type: 'image', value: { mimeType: 'image/png', path: '.tmp/fox.png' } }];
 

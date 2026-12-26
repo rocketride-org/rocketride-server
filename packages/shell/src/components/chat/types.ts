@@ -202,6 +202,18 @@ export interface ChatAsking {
 	 * card closes as approved. Does nothing once the card has ended.
 	 */
 	approve(): void;
+	/**
+	 * Replaces the waiting card's content (its title, detail, Always allow and
+	 * calls), when something the request reads changed what the card should say
+	 * (the user switched the agent to Auto, and the card now asks for another
+	 * reason). The card keeps its id, its place and its `answer`; a click, or
+	 * approve(), answers it as it now reads. Does nothing once the card has ended.
+	 * Optional because a ChatAsking may be built outside the shell (a request
+	 * wrapping the turn's ask); the shell's own turn always has it.
+	 *
+	 * @param card - What the card says from now on.
+	 */
+	update?(card: ChatAskCard): void;
 }
 
 /** A waiting card, as the view draws it. */

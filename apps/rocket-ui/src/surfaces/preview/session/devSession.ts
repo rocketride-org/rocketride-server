@@ -82,7 +82,7 @@ import type { LinkModule, LinkResult } from './linker';
 import { linkResolvedDependencies, LOCK_FILE, lockFilePath, relinkDependencies, resolveDependencies } from './deps';
 import type { DependencyResolution, DependencySet } from './deps';
 import { approvalFingerprint, linksAsModule } from './savedApproval';
-import type { ApprovalSlot, SavedApproval } from './savedApproval';
+import { savedApprovalCounts, type ApprovalSlot, type SavedApproval } from './savedApproval';
 import { createAtaEngine } from './ata';
 import type { AtaEngine } from './ata';
 import { loadRefreshTools, isComponentOnlyModule } from './hmr';
@@ -254,8 +254,12 @@ export function findAgentOpenedSession(view: Workspace['view'], folder: string):
 // build of the files run keeps, in the document's own state, a fingerprint of exactly what that build read
 // (the modules it links, package.json, the lock file), whose approval it was, and the folder (saveApproval).
 // The user's own Approve and run (approveByUser) keeps it at the build it lets run, a live turn's boot
-// approval (a card answered, the chat's Auto, check_app's catch-up) at the build it let read the files; the
-// chat's standing approval (`auto`, below) is not kept, so no later agent write is covered after a reload.
+// approval (a card answered, or one the settings let through with no card: the chat's Auto, check_app's
+// catch-up under Auto) at the build it let read the files; the chat's standing approval (`auto`, below) is not
+// kept, so no later agent write is covered after a reload. An approval the user gave (Approve and run, a card
+// answered) counts after a reload whatever the settings; one Auto let through counts only while the settings
+// still let it through (savedApprovalCounts): after a switch to Ask it is ignored, not dropped, so the build
+// asks, and a switch back to Auto finds it again.
 // At its first build that needs an approval, a session mounted from the key compares the folder with what
 // was kept (restoreSaved): when the fingerprint is the kept one, that build reads the files with nothing
 // asked, and the session goes on as the approved one did: the user's approval makes the builder the user's
@@ -268,7 +272,8 @@ export function findAgentOpenedSession(view: Workspace['view'], folder: string):
 //
 // Two things let a build from the files go on without asking, and neither runs code no approval let run:
 //  - Nothing new: the folder is exactly as its approved build read it (ApprovedBuild.versions), so the build
-//    links that approved build instead (buildOnce). A new session of the folder (a re-scan's) shows it so.
+//    links that approved build instead (buildOnce). A new session of the folder (a re-scan's) shows it so. A build
+//    Auto let run is linked so only while the settings still let Auto through (stillApproved), as its kept approval.
 //  - The chat's standing approval (AgentOpenedFolder.auto): a live turn's boot approval of the folder that the
 //    settings let through with no card (Auto; never the appUse grant alone, bootLetThrough). It lasts while the
 //    document stays open and the settings still let it through when the build asks; it covers exactly the
@@ -296,6 +301,12 @@ interface ApprovedBuild {
 	 * Null for a build no approval gated (a session that asks none).
 	 */
 	readonly versions: ReadonlyMap<string, number> | null;
+	/**
+	 * Whose approval a held builder's build read the files under: a card's answer (`chat`), Auto's (`auto`), or the
+	 * one kept with the document (SavedApproval.by). Linked again with nothing asked only while it still counts
+	 * (WebDevSession.stillApproved). Null for a build of a session that is not held, or that no approval gated.
+	 */
+	readonly by: SavedApproval['by'] | null;
 }
 
 /** The dependencies a build resolved (resolveDeps), right before its boot card or after its approval, and what they were resolved from. */
@@ -802,6 +813,15 @@ export class WebDevSession {
 	 */
 	private get approved(): ApprovedBuild | null {
 		return this.held ? (agentOpenedFolder(this.workspace.view, this.folder)?.approved ?? this.approvedBuild) : this.approvedBuild;
+	}
+
+	/**
+	 * Whether an approved build may be linked again with nothing asked: the approval it ran under still counts
+	 * (savedApprovalCounts), so one Auto let run does only while the settings still let Auto through. A build with
+	 * no giver (a session that is not held) always may.
+	 */
+	private stillApproved(build: ApprovedBuild): boolean {
+		return build.by === null || savedApprovalCounts(build.by, bootLetThrough());
 	}
 
 	/** Records an approved build where `approved` reads it: the session's own, and a held builder's folder record when there is one. */
@@ -1352,22 +1372,25 @@ export class WebDevSession {
 	 * approval was given in this folder and the folder's build inputs are exactly what it let run
 	 * (buildInputsFingerprint), the build reads the files with nothing asked, and the session goes on as the
 	 * approved one did: the user's approval makes it the user's again (makeUsers), a turn's leaves it held.
-	 * Nothing kept, another folder, or any change since leaves the session as it is, and the build asks as before.
+	 * Nothing kept, another folder, any change since, or an approval Auto let through while the settings no longer
+	 * do (savedApprovalCounts) leaves the session as it is, and the build asks as before.
 	 *
-	 * @returns The folder's versions the fingerprint was taken at, for the build to compare once it has read
-	 *   the files (as confirmFiles' are); null when the kept approval does not cover the files.
+	 * @returns The folder's versions the fingerprint was taken at (`seen`), for the build to compare once it has
+	 *   read the files (as confirmFiles' are), and whose approval it was (`by`); null when the kept approval does
+	 *   not cover the files.
 	 */
-	private async restoreSaved(): Promise<Map<string, number> | null> {
+	private async restoreSaved(): Promise<{ seen: Map<string, number>; by: SavedApproval['by'] } | null> {
 		this.savedChecked = true;
 		const saved = this.saved?.read();
 		if (!saved || saved.folder !== this.folder) return null;
 		while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
 		const now = await this.buildInputsFingerprint();
 		if (this.disposed || now === null || now.fingerprint !== saved.fingerprint) return null;
-		// step: the hash was awaited after the folder was compared, so it is compared again before anything runs
-		if (this.adoptions.size > 0 || !this.unchangedSince(now.seen)) return null;
+		// step: the hash was awaited after the folder was compared, so it is compared again before anything runs; an
+		// approval Auto let through counts only while the settings still let it through, read now (savedApprovalCounts)
+		if (this.adoptions.size > 0 || !this.unchangedSince(now.seen) || !savedApprovalCounts(saved.by, bootLetThrough())) return null;
 		if (saved.by === 'user') this.makeUsers();
-		return now.seen;
+		return { seen: now.seen, by: saved.by };
 	}
 
 	/**
@@ -1476,16 +1499,17 @@ export class WebDevSession {
 	 * approval (a hidden preview's check): waits for the changes being read in, then asks the folder's boot
 	 * approval again (the catch-up's, else the latest show_view's). A change that lands while it asks asks again.
 	 *
-	 * @returns The folder's versions the approval saw, for the build to compare once it has read the files;
-	 *   null when the approval was refused or there is none to ask (the watch says why), and nothing is built.
-	 *   With none to ask (a held builder restored with no record, or whose agent hold ended) it says
-	 *   HELD_MESSAGE with the watch `held`, and the preview area offers the user's own Approve and run (approveByUser).
-	 *   With the folder exactly as the chat's standing approval saw it (AgentOpenedFolder.auto) and the settings
-	 *   still letting it through, nothing is asked: what is read is what that approval let run.
+	 * @returns The folder's versions the approval saw (`seen`), for the build to compare once it has read the
+	 *   files, and whether the settings let it through with no card (`auto`: the standing approval, or an approval
+	 *   answered while Auto); null when the approval was refused or there is none to ask (the watch says why), and
+	 *   nothing is built. With none to ask (a held builder restored with no record, or whose agent hold ended) it
+	 *   says HELD_MESSAGE with the watch `held`, and the preview area offers the user's own Approve and run
+	 *   (approveByUser). With the folder exactly as the chat's standing approval saw it (AgentOpenedFolder.auto)
+	 *   and the settings still letting it through, nothing is asked: what is read is what that approval let run.
 	 * @param beforeCard - Runs right before the approval shows a card for the folder (onBootCard); not at all
 	 *   when no card shows.
 	 */
-	private async confirmFiles(beforeCard?: () => Promise<void>): Promise<Map<string, number> | null> {
+	private async confirmFiles(beforeCard?: () => Promise<void>): Promise<{ seen: Map<string, number>; auto: boolean } | null> {
 		for (;;) {
 			while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
 			const seen = this.folderVersions();
@@ -1494,7 +1518,7 @@ export class WebDevSession {
 			if (this.held && this.nextConfirm === null && record?.auto && bootLetThrough() && this.unchangedSince(record.auto)) {
 				// step: `seen` becomes the standing approval's map, as after a confirmation below, so the build's lock write (settleDeps) moves both
 				record.auto = seen;
-				return seen;
+				return { seen, auto: true };
 			}
 			const confirm = this.nextConfirm ?? record?.confirm;
 			if (!confirm) {
@@ -1522,8 +1546,9 @@ export class WebDevSession {
 				// step: an approval the settings let through with no card is the chat's standing approval of what it saw;
 				// `seen` is the map the build's lock write moves (settleDeps), so that write stays inside it
 				const now = agentOpenedFolder(this.workspace.view, this.folder);
-				if (this.held && now && bootLetThrough()) now.auto = seen;
-				return seen;
+				const auto = bootLetThrough();
+				if (this.held && now && auto) now.auto = seen;
+				return { seen, auto };
 			}
 		}
 	}
@@ -1744,9 +1769,11 @@ export class WebDevSession {
 		}
 		// step: a reload of a session that does not re-render on its own links the last approved build, not the models.
 		// A reload queued while the first build waited on its approval, with no approved build yet and that approval
-		// still to ask (the first build reads again), is that build: it asks the same approval before it reads
+		// still to ask (the first build reads again), is that build: it asks the same approval before it reads. A held
+		// builder's build Auto let run is linked again only while the settings still let Auto through (stillApproved);
+		// after a switch to Ask the build from the files asks instead, as a held builder's always does
 		let approved = this.approved;
-		let relink = this.relinkApproved && !(approved === null && this.nextConfirm !== null);
+		let relink = this.relinkApproved && !(approved === null && this.nextConfirm !== null) && (approved === null || this.stillApproved(approved));
 		this.relinkApproved = false;
 		if (relink && !approved) {
 			this.setWatch({ state: 'error', reason: 'The preview reloaded before any approved build of the app linked, so nothing is shown until the next approved check or use builds it.' });
@@ -1760,12 +1787,13 @@ export class WebDevSession {
 		// step: an agent-opened builder whose folder is exactly as its approved build read it (a re-scan's new session,
 		// a pass queued again) would run nothing new, so it links that build with nothing asked. Nothing unapproved
 		// runs: what is linked is the approved build itself, never the files, so even a change the comparison missed
-		// is not run. A catch-up's build (nextConfirm) still reads the files under its own approval
+		// is not run. A catch-up's build (nextConfirm) still reads the files under its own approval, and a build Auto
+		// let run is linked so only while the settings still let Auto through (stillApproved)
 		if (!relink && this.held && this.nextConfirm === null && approved?.versions) {
 			while (this.adoptions.size > 0) await Promise.allSettled([...this.adoptions]);
 			if (this.disposed) return;
 			approved = this.approved;
-			relink = approved !== null && approved.versions !== null && this.unchangedSince(approved.versions, [...approved.sources.keys(), ...approved.typeSources.keys()]);
+			relink = approved !== null && approved.versions !== null && this.stillApproved(approved) && this.unchangedSince(approved.versions, [...approved.sources.keys(), ...approved.typeSources.keys()]);
 			if (relink) this.unbuilt = false;
 		}
 		// step: an agent-opened builder reads the files only once the folder's boot approval let them run, the first
@@ -1780,7 +1808,10 @@ export class WebDevSession {
 		// step: a held session's first build that needs an approval runs the files with nothing asked while they are
 		// exactly what the approval kept with its document let run (a page reload, a team switch and back, a re-mount)
 		const restored = gated && this.held && this.nextConfirm === null && !this.savedChecked ? await this.restoreSaved() : null;
-		const confirmed = restored ?? (gated ? await this.confirmFiles(beforeCard) : null);
+		const confirmation = restored === null && gated ? await this.confirmFiles(beforeCard) : null;
+		const confirmed = restored?.seen ?? confirmation?.seen ?? null;
+		// step: whose approval this build reads the files under, when one gated it: the kept one's, a card's answer, or Auto's
+		const givenBy: SavedApproval['by'] | null = restored?.by ?? (confirmation === null ? null : confirmation.auto ? 'auto' : 'chat');
 		if (gated && !confirmed) return;
 		if (this.disposed) return;
 		this.awaiting = false;
@@ -1833,14 +1864,15 @@ export class WebDevSession {
 				// again. The models are what was approved, so their imports' types are fetched now (acquireTypesOf)
 				if (!this.adoptsOnItsOwn) {
 					const typeSources = this.openSourceTexts();
-					this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey, typeSources, versions: confirmed });
+					this.setApproved({ sources, deps, pkg: this.depsPkg, scopeKey: this.scopeKey, typeSources, versions: confirmed, by: this.held ? givenBy : null });
 					this.acquireTypesOf(typeSources);
 				}
 				// step: what an approval let this build read is kept with the builder's document (saveApproval): the user's
-				// own approval just given, or a live turn's boot approval of a held builder. A build the kept approval let
-				// through (restored) leaves it as it is. Called in this synchronous block, so what is kept is what was read;
-				// the link waits for it, so a build is done only once what it kept (or could not keep) is settled
-				const by: SavedApproval['by'] | null = this.userApprovalToSave ? 'user' : confirmed !== null && restored === null && this.held ? 'chat' : null;
+				// own approval just given, or a live turn's boot approval of a held builder, as a card's answer or as Auto's
+				// (savedApprovalCounts). A build the kept approval let through (restored) leaves it as it is. Called in this
+				// synchronous block, so what is kept is what was read; the link waits for it, so a build is done only once
+				// what it kept (or could not keep) is settled
+				const by: SavedApproval['by'] | null = this.userApprovalToSave ? 'user' : confirmation !== null && this.held ? givenBy : null;
 				this.userApprovalToSave = false;
 				if (by !== null) await this.saveApproval(by);
 				if (this.disposed) return;

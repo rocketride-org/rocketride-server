@@ -27,7 +27,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Documents } from 'shell';
 import { LOCK_FILE } from './deps';
-import { approvalFingerprint, documentApprovalSlot, isBuildInput, savedApprovalOf, workingCopyGone, type SavedApproval } from './savedApproval';
+import { approvalFingerprint, documentApprovalSlot, isBuildInput, savedApprovalCounts, savedApprovalOf, workingCopyGone, type SavedApproval } from './savedApproval';
 
 /** Daybook's builder as show_view opens it: by its slug and its folder. */
 const BUILDER = 'tool:apps/daybook/daybook-ui';
@@ -86,11 +86,25 @@ test('a page that cannot hash (no secure context, no crypto.subtle) makes no fin
 });
 
 test('a kept approval is read back only in its own shape: anything else in the content is no approval', () => {
+	for (const by of ['user', 'chat', 'auto'] as const) {
+		const kept: SavedApproval = { folder: 'daybook-ui', by, fingerprint: 'abc' };
+		assert.deepEqual(savedApprovalOf({ approval: kept }), kept, by);
+	}
 	const approval: SavedApproval = { folder: 'daybook-ui', by: 'chat', fingerprint: 'abc' };
-	assert.deepEqual(savedApprovalOf({ approval }), approval);
-	for (const content of [null, undefined, 'abc', {}, { approval: null }, { approval: { ...approval, by: 'grant' } }, { approval: { ...approval, fingerprint: 1 } }, { approval: { folder: 'daybook-ui', by: 'user' } }]) {
+	for (const content of [null, undefined, 'abc', {}, { approval: null }, { approval: { ...approval, by: 'grant' } }, { approval: { ...approval, by: 'Auto' } }, { approval: { ...approval, fingerprint: 1 } }, { approval: { folder: 'daybook-ui', by: 'user' } }]) {
 		assert.equal(savedApprovalOf(content), null, JSON.stringify(content));
 	}
+});
+
+test("a kept approval counts while its giver's rule holds: the user's own and a card answered always, one Auto let through only while the settings are still Auto", () => {
+	assert.deepEqual(
+		(['user', 'chat', 'auto'] as const).map((by) => [by, savedApprovalCounts(by, true), savedApprovalCounts(by, false)]),
+		[
+			['user', true, true],
+			['chat', true, true],
+			['auto', true, false],
+		]
+	);
 });
 
 test('a working copy is gone only when its folder confirms it: no package.json, or a manifest id that is not the app\'s; a package.json that cannot be read, or a store that cannot be asked, keeps the approval', async (t) => {

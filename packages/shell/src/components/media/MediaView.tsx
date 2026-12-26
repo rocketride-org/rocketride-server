@@ -363,7 +363,9 @@ const StoredMedia: React.FC<{ type: MediaItem['type']; path: string; label: stri
 		let live = true;
 		mint(path)
 			.then((url) => {
-				// step: kept under the account it was asked for, even when that account signed out meanwhile, so no other account draws it
+				// step: an answer that arrives after the account changed is dropped: it may have been given on the next account's session
+				if ((client?.getAccountInfo()?.userId ?? '') !== account) return;
+				// step: kept under the account it was asked for, so no other account draws it
 				const link = rememberLink(owner, account, path, url);
 				if (live) setState({ path, owner, account, link, failed: false });
 			})

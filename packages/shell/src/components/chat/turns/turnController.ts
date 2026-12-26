@@ -248,7 +248,7 @@ export class TurnController {
 	 * never get anything approved.
 	 */
 	private ask(turn: LiveTurn, card: ChatAskCard): ChatAsking {
-		if (this.slot.phase !== 'running' || this.slot.turn !== turn) return { answer: Promise.resolve('stopped'), approve: () => undefined };
+		if (this.slot.phase !== 'running' || this.slot.turn !== turn) return { answer: Promise.resolve('stopped'), approve: () => undefined, update: () => undefined };
 		const id = this.mint();
 		let resolve: (answer: ChatAskAnswer) => void = () => undefined;
 		const answer = new Promise<ChatAskAnswer>((settle) => {
@@ -256,7 +256,21 @@ export class TurnController {
 		});
 		this.setAsks([...this.asks, { id, turn, card, resolve }]);
 		this.publish();
-		return { answer, approve: () => this.answerAsk(id, 'approve') };
+		return { answer, approve: () => this.answerAsk(id, 'approve'), update: (next) => this.updateAsk(id, next) };
+	}
+
+	/**
+	 * Replaces a waiting card's content: it keeps its id, its place and its
+	 * answer, and the view draws it as it now reads. An id that no longer waits
+	 * does nothing.
+	 *
+	 * @param id - The card's id.
+	 * @param card - What the card says from now on.
+	 */
+	private updateAsk(id: number, card: ChatAskCard): void {
+		if (!this.asks.some((a) => a.id === id)) return;
+		this.setAsks(this.asks.map((a) => (a.id === id ? { ...a, card } : a)));
+		this.publish();
 	}
 
 	/**

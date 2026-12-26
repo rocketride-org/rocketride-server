@@ -46,15 +46,21 @@ import { LOCK_FILE } from './deps';
 // TYPES
 // =============================================================================
 
-/** One approval kept with a builder document. */
+/**
+ * One approval kept with a builder document. This record and its three kinds of approval are new with this
+ * version, so no kept approval of an older shape exists and nothing is migrated. A record this version cannot
+ * read (another `by`, a missing field) is no approval (savedApprovalOf): the build asks as for unapproved files.
+ */
 export interface SavedApproval {
 	/** The app's folder under apps/ the approval was given in. */
 	readonly folder: string;
 	/**
 	 * Whose approval: `user`, the user's own Approve and run (WebDevSession.approveByUser), which makes the
-	 * builder the user's; `chat`, a live turn's boot approval of the folder that let a build of the files run.
+	 * builder the user's; `chat`, a live turn's boot approval of the folder that the user answered on its card;
+	 * `auto`, one the settings let through with no card (Auto), which counts only while they still do
+	 * (savedApprovalCounts).
 	 */
-	readonly by: 'user' | 'chat';
+	readonly by: 'user' | 'chat' | 'auto';
 	/** approvalFingerprint of the folder's build inputs as that build read them. */
 	readonly fingerprint: string;
 }
@@ -125,8 +131,23 @@ export function savedApprovalOf(content: unknown): SavedApproval | null {
 	const approval = content.approval;
 	if (typeof approval !== 'object' || approval === null || !('folder' in approval) || !('by' in approval) || !('fingerprint' in approval)) return null;
 	const { folder, by, fingerprint } = approval;
-	if (typeof folder !== 'string' || (by !== 'user' && by !== 'chat') || typeof fingerprint !== 'string') return null;
+	if (typeof folder !== 'string' || (by !== 'user' && by !== 'chat' && by !== 'auto') || typeof fingerprint !== 'string') return null;
 	return { folder, by, fingerprint };
+}
+
+/**
+ * Whether an approval still lets what it covers run with nothing asked: the files a kept approval covers after a
+ * reload (WebDevSession.restoreSaved), or the build it let run, linked again by a split, a re-scan or a preview
+ * reload. One the user gave (Approve and run, or a card answered) always does. One Auto let through with no card
+ * does only while the settings still let the boot of the agent's code through with no card (agentBootLetThrough):
+ * after a switch to Ask it is ignored, not dropped, so the build asks as for unapproved files, and a switch back to
+ * Auto finds it again.
+ *
+ * @param by - Whose approval it was (SavedApproval.by).
+ * @param autoNow - Whether the settings let the boot of the agent's code through with no card now.
+ */
+export function savedApprovalCounts(by: SavedApproval['by'], autoNow: boolean): boolean {
+	return by !== 'auto' || autoNow;
 }
 
 /**

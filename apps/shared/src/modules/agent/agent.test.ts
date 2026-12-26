@@ -35,7 +35,7 @@ import type { ChatAskCard, ChatMessage, ChatTurn, IVirtualFileSystem, TextResult
 import { PipeException, isToolResultItem, type Question, type ToolResultItem } from 'rocketride';
 import { StagedFileSystem } from '../vfs/stagedFileSystem';
 import { AgentSession, NO_MODEL_MESSAGE } from './agent';
-import { grantsFrom, setAgentHost, type AgentHost, type ApprovalSettings, type MediaSettingsStore } from './host';
+import { grantsFrom, setAgentHost, type AgentHost, type ApprovalPrefs, type ApprovalSettings, type MediaSettingsStore } from './host';
 import { mediaAmong, mediaReady, mediaSettingText, ModelFailure, modelAmong, parseMediaSetting, type MediaChoice, type MediaKind, type ModelChoice } from './model';
 import { testMediaSettings } from './mediaSettings.testkit';
 import { openChatModel, providersOf, readMediaOffers, readModelOffers, turnModel } from './modelEngine';
@@ -1705,7 +1705,7 @@ test('the media grant lets a generation through with no card, and stopping the t
 	assert.ok(!results.some((row) => row.key === MEDIA_ROW), 'nor returned');
 });
 
-test(`under the media grant or Auto a turn makes at most ${GENERATIONS_UNASKED_PER_TURN} items with no card and asks for each one past that; a model the call names never moves it off the node the person chose`, async () => {
+test(`under the media grant or Auto a turn makes at most ${GENERATIONS_UNASKED_PER_TURN} generate_media calls with no card and asks for each call past that; a model the call names never moves it off the node the person chose`, async () => {
 	for (const [label, settings] of [
 		['the grant', mediaGranted()],
 		['Auto', autoMode()],
@@ -1725,7 +1725,7 @@ test(`under the media grant or Auto a turn makes at most ${GENERATIONS_UNASKED_P
 		assert.equal(generated.length, 24, `${label}: and each one the person approved ran`);
 		for (const card of cards) {
 			assert.equal(card.alwaysLabel, undefined, `${label}: the card offers no Always allow, which is already on or not the reason`);
-			assert.match(card.detail ?? '', new RegExp(`This turn already generated ${GENERATIONS_UNASKED_PER_TURN} items without asking`), `${label}: the card says why it asks`);
+			assert.match(card.detail ?? '', CAPPED_SENTENCE, `${label}: the card says why it asks`);
 		}
 		const results = new Map(toolResultsOf(engine.sent[1]).map((item) => [item.value.callId, item.value]));
 		assert.ok(results.get('c_other')?.isError, `${label}: the call naming another node's model is refused`);
@@ -1733,30 +1733,109 @@ test(`under the media grant or Auto a turn makes at most ${GENERATIONS_UNASKED_P
 	}
 });
 
-test('file_url links only a file generate_media returned in this turn: that one is signed, and a well-formed name it never returned, an attachment, a page and a dotfile under .tmp get the refusal, the host signing nothing for them', async () => {
+/** The sentence a generation's card adds once the turn's calls with no card reach the cap (approval.ts, the generate_media rule). */
+const CAPPED_SENTENCE = new RegExp(`This turn already generated ${GENERATIONS_UNASKED_PER_TURN} times without asking`);
+
+/** A media node's reply whose answer holds two stored images, as Gemini can answer one question; named by the call's number so every item is its own. */
+function twoImages(call: number): Record<string, unknown> {
+	const answer = itemsAnswer([{ type: 'text', value: 'Here are two.' }, ...['a', 'b'].map((side) => ({ type: 'image', value: { mimeType: 'image/png', path: `.tmp/2026-12/${call}${side}.png` } }))], 'end_turn');
+	return { token: 'tk_media', answers: [answer] };
+}
+
+test(`the cap counts generate_media calls, not the items they return: under the media grant or Auto, ${GENERATIONS_UNASKED_PER_TURN} calls that each return two items run with no card, and the call after them asks`, async () => {
+	for (const [label, settings] of [
+		['the grant', mediaGranted()],
+		['Auto', autoMode()],
+	] as const) {
+		const generated: MediaSubmitted[] = [];
+		const call = (n: number): Record<string, unknown> => generateCall(`c_${n}`, { kind: 'image', description: `Fox ${n}.` });
+		// step: three calls in one reply (six items, already more than four), then the fourth and the fifth each in a reply of its own
+		const replies = [itemsAnswer([call(1), call(2), call(3)], 'tool_use'), itemsAnswer([call(4)], 'tool_use'), itemsAnswer([call(5)], 'tool_use'), itemsAnswer([{ type: 'text', value: 'Done.' }], 'end_turn')];
+		const engine = nativeEngine(replies, async (o) => twoImages(generated.push(o)));
+		store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+		setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), settings));
+		const session = AgentSession.newSession();
+		session.setModel(NATIVE_MODEL);
+		const cards: ChatAskCard[] = [];
+		const shown: TextResult[] = [];
+		const itemsShown = (): number => shown.filter((result) => result.key === MEDIA_ROW).length;
+		// step: each card records how many items the chat showed before it came up
+		const shownAtCard: number[] = [];
+		const asked = approving(cards, undefined, shown);
+		await session.execute('Make pictures of a fox, two at a time.', undefined, { ...asked, ask: (card) => (shownAtCard.push(itemsShown()), asked.ask(card)) });
+		assert.deepEqual(shownAtCard, [2 * GENERATIONS_UNASKED_PER_TURN], `${label}: one card, the fifth call's, after four calls showed eight items with no card`);
+		assert.equal(generated.length, GENERATIONS_UNASKED_PER_TURN + 1, `${label}: every call ran, the fifth once approved`);
+		assert.equal(itemsShown(), 2 * (GENERATIONS_UNASKED_PER_TURN + 1), `${label}: every item each call returned is shown`);
+		const [card] = cards;
+		assert.equal(card.alwaysLabel, undefined, `${label}: the card offers no Always allow`);
+		assert.match(card.detail ?? '', CAPPED_SENTENCE, `${label}: the card says the turn already generated ${GENERATIONS_UNASKED_PER_TURN} times, not ${GENERATIONS_UNASKED_PER_TURN} items`);
+	}
+});
+
+/** Approval settings in Ask mode with no grant on, whose mode the test switches: each switch tells every listener, as the page's settings feed does. */
+function switchableMode(): ApprovalSettings & { switchTo(mode: ApprovalPrefs['mode']): void } {
+	let mode: ApprovalPrefs['mode'] = 'ask';
+	const listeners = new Set<() => void>();
+	return {
+		read: () => ({ mode, grants: grantsFrom(() => false) }),
+		subscribe: (listener) => {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
+		},
+		grant: () => undefined,
+		switchTo: (next) => {
+			mode = next;
+			for (const listener of [...listeners]) listener();
+		},
+	};
+}
+
+test(`cards still waiting when a switch to Auto fills the cap become capped cards: of six generate_media cards up in one wave, Auto runs ${GENERATIONS_UNASKED_PER_TURN}, the two left offer no Always allow and say why they ask, and a click on one runs that one call`, async () => {
+	const generated: MediaSubmitted[] = [];
+	const calls = Array.from({ length: 6 }, (_, i) => generateCall(`c_${i}`, { kind: 'image', description: `Fox ${i}.` }));
+	const engine = nativeEngine([itemsAnswer(calls, 'tool_use'), itemsAnswer([{ type: 'text', value: 'Done.' }], 'end_turn')], async (o) => (generated.push(o), { token: 'tk_media', answers: [MEDIA_ANSWER] }));
+	store({ ...engine, ...nodeReads(MEDIA_SERVICES) });
+	const settings = switchableMode();
+	setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), settings));
+	const { chat } = mediaChat();
+	chat.send('Make six pictures of a fox.');
+	await until(() => chat.snapshot().asks.length === 6);
+	assert.ok(chat.snapshot().asks.every(({ card }) => card.alwaysLabel !== undefined && !CAPPED_SENTENCE.test(card.detail ?? '')), 'in Ask mode, under the cap, each card offers Always allow');
+
+	// step: the switch approves the first four, which fills the cap; the two after them now ask as capped cards
+	settings.switchTo('auto');
+	const left = chat.snapshot().asks;
+	assert.equal(left.length, 6 - GENERATIONS_UNASKED_PER_TURN, `Auto let ${GENERATIONS_UNASKED_PER_TURN} through and left the rest waiting`);
+	for (const { card } of left) {
+		assert.equal(card.alwaysLabel, undefined, 'a card past the cap offers no Always allow, which is on or not the reason');
+		assert.match(card.detail ?? '', CAPPED_SENTENCE, 'and says why it asks');
+	}
+	await until(() => generated.length === GENERATIONS_UNASKED_PER_TURN);
+
+	chat.answerAsk(left[0].id, 'approve');
+	await until(() => generated.length === GENERATIONS_UNASKED_PER_TURN + 1);
+	assert.deepEqual(chat.snapshot().asks.map((a) => a.id), [left[1].id], 'the other card still waits');
+	chat.answerAsk(left[1].id, 'deny');
+	await until(() => chat.snapshot().phase === 'idle');
+	assert.equal(generated.length, GENERATIONS_UNASKED_PER_TURN + 1, 'the click approved that one call only');
+});
+
+test("file_url links a file under the caller's own .tmp whichever turn made it, with nothing generated in this one; a path outside it is refused, the host signing nothing for it", async () => {
 	const signed: string[] = [];
 	const urlCall = (id: string, path: string): Record<string, unknown> => ({ type: 'toolCall', value: { id, name: 'file_url', args: { path } } });
-	const unreturned = ['.tmp/2026-12/1a2b3c4d.png', '.tmp/0123456789abcdef0123456789abcdef.svg', '.tmp/a/b.png', '.tmp/x.html', '.tmp/.npmrc'];
-	const engine = nativeEngine(
-		[
-			itemsAnswer([generateCall('c_gen', { kind: 'image', description: 'A fox.' })], 'tool_use'),
-			itemsAnswer([urlCall('c_made', STORED), ...unreturned.map((path, i) => urlCall(`c_${i}`, path))], 'tool_use'),
-			itemsAnswer([{ type: 'text', value: 'Here is the link.' }], 'end_turn'),
-		],
-		async () => ({ token: 'tk_media', answers: [MEDIA_ANSWER] })
-	);
+	const outside = ['apps/daybook-ui/config.yaml', '.projects/.appdev/daybook-ui/config.yaml', '@team/.tmp/a.png', '.env'];
+	const engine = nativeEngine([itemsAnswer([urlCall('c_earlier', STORED), ...outside.map((path, i) => urlCall(`c_${i}`, path))], 'tool_use'), itemsAnswer([{ type: 'text', value: 'Here is the link.' }], 'end_turn')]);
 	store({ ...engine, ...nodeReads(MEDIA_SERVICES), fsGetUrl: async (path: string) => (signed.push(path), `https://files.example/${path}?sig=1`) });
 	setAgentHost(mediaHost(testMediaSettings({ image: OPENAI_IMAGE }), true));
 	const session = AgentSession.newSession();
 	session.setModel(NATIVE_MODEL);
-	await session.execute('Make a picture of a fox and give me a link to it.', undefined, approving([]));
-	assert.deepEqual(signed, [STORED], 'only the file generate_media returned was signed');
-	const results = new Map(toolResultsOf(engine.sent[2]).map((item) => [item.value.callId, item.value]));
-	assert.equal(results.get('c_made')?.isError, false, 'the generated file gets its link');
-	for (const [i, path] of unreturned.entries()) {
-		assert.equal(results.get(`c_${i}`)?.isError, true, path);
-		assert.match(results.get(`c_${i}`)?.content ?? '', /is not a file generate_media returned in this turn/, path);
-	}
+	await session.execute('Give me a link to the fox picture you made earlier.', undefined, approving([]));
+	assert.deepEqual(signed, [STORED], 'the file an earlier turn made is signed, and nothing outside .tmp');
+	const results = new Map(toolResultsOf(engine.sent[1]).map((item) => [item.value.callId, item.value]));
+	assert.equal(results.get('c_earlier')?.isError, false, 'an earlier turn\'s file gets its link');
+	for (const [i, path] of outside.entries()) assert.equal(results.get(`c_${i}`)?.isError, true, path);
 });
 
 test('an item generated before a Stop shows at once and stays above the stop row, however long the request runs after the stop', async () => {
