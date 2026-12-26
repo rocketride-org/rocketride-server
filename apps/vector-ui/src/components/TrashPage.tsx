@@ -22,6 +22,7 @@ import DocumentGrid, { countOf, positionOf, saidOf } from './DocumentGrid';
 import Page from './Page';
 import { Pager, offsetAfter, usePagedRead, useSaid } from './paging';
 import PurgeDialog from './PurgeDialog';
+import { useSessionChange } from './useSessionChange';
 import { READ_ONLY, usePurgeOffer, useWriteAccess } from './useWriteAccess';
 
 const styles = {
@@ -52,12 +53,6 @@ interface Outcome {
 /** No write so far, or none since the last Refresh. */
 const NOTHING: Outcome = {};
 
-/** What the question about removing for good was asked over: when either is replaced, the question goes. */
-interface Asking {
-	client: ReturnType<typeof useShellConnection>['client'];
-	page: DocumentPage;
-}
-
 /** A document as a sentence names it: its path, with its id where that is another one. */
 function labelOf({ object_id: id, parent }: VectorDocument): string {
 	if (!parent || parent === id) return id;
@@ -87,17 +82,25 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 	const { access, ask } = useWriteAccess(conn);
 	const { offered, askOffer } = usePurgeOffer(conn);
 	const [picked, setPicked] = useState<Picked | null>(null);
-	const [asking, setAsking] = useState<Asking | null>(null);
+	// The page the question about removing for good was asked over: when another is read, the question goes.
+	const [asking, setAsking] = useState<DocumentPage | null>(null);
 	const [busy, setBusy] = useState('');
 	const [said, setSaid] = useState(NOTHING);
 	const mounted = useRef(false);
-	const latestClient = useRef(client);
-	latestClient.current = client;
+	/** Counts the sessions, so that a write can tell whether it ends in the one it was started in. */
+	const session = useRef(0);
 
 	useEffect(() => {
 		mounted.current = true;
 		return () => { mounted.current = false; };
 	}, []);
+	useSessionChange(() => {
+		session.current += 1;
+		setBusy('');
+		setSaid(NOTHING);
+		setAsking(null);
+		setPicked(null);
+	});
 	// The question does not wait on a tab that was left.
 	useEffect(() => {
 		if (!shown) setAsking(null);
@@ -117,6 +120,7 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 	/** Sends one write for the ticked documents and says what became of it. */
 	const write = async (doing: string, send: (to: ExplorerClient, sent: string[]) => Promise<Outcome>, unsure = ''): Promise<void> => {
 		if (!client || !page) return;
+		const started = session.current;
 		setBusy(doing);
 		setSaid(NOTHING);
 		let outcome: Outcome;
@@ -126,11 +130,9 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 			const why = err instanceof Error ? err.message : String(err);
 			outcome = { failure: unsure && !isRefusal(err) ? `${failureSentence(err)} ${unsure}` : why, unchanged: true };
 		}
-		// Another store's page can be in its place by now, which this says nothing about.
-		if (!mounted.current) return;
+		// Another store's page can be in its place by now, or another session: this says nothing about either.
+		if (!mounted.current || session.current !== started) return;
 		setBusy('');
-		// Nor does it say anything of another server's store.
-		if (latestClient.current !== client) return;
 		setSaid(outcome);
 		if (!outcome.failure) {
 			setPicked(null);
@@ -175,7 +177,7 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 	const noRemove = whyNot('remove');
 	// A node that takes no writes does not offer it either: the button then says which setting that is.
 	const removes = offered === true || access === 'read-only';
-	const question = isConnected && page && asking?.page === page && asking.client === client ? page.documents.filter((doc) => ids.has(doc.object_id)) : null;
+	const question = isConnected && page && asking === page ? page.documents.filter((doc) => ids.has(doc.object_id)) : null;
 
 	let content: React.ReactNode = null;
 	if (page === null) content = saidOf(page);
@@ -196,7 +198,7 @@ const TrashPage: React.FC<{ conn: SavedVectorConnection; shown: boolean; turn: n
 							{page.total > 0 && <Pager label="Trash pages" at={positionOf(page)} size={DOCUMENTS_PER_PAGE} reading={reading || busy !== ''} onGo={go} />}
 							<span style={styles.count}>{ids.size} selected</span>
 							<Button disabled={noRestore !== undefined} disabledReason={noRestore} onClick={() => void restore()}>Restore</Button>
-							{removes && <Button variant="danger" disabled={noRemove !== undefined} disabledReason={noRemove} onClick={() => setAsking({ client, page })}>Remove for good</Button>}
+							{removes && <Button variant="danger" disabled={noRemove !== undefined} disabledReason={noRemove} onClick={() => setAsking(page)}>Remove for good</Button>}
 						</>
 					)}
 					<Button variant="secondary" disabled={reading} disabledReason="Loading…" onClick={refresh}>{error ? 'Try again' : 'Refresh'}</Button>

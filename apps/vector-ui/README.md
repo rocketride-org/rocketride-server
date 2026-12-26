@@ -196,4 +196,7 @@ documents whether or not they are in the trash.
 
 If the node refuses, the tab shows why and keeps the selection. If the call does
 not get through, the store may have carried it out all the same: the tab says so,
-and **Refresh** shows what is left.
+and **Refresh** shows what is left. Signing out, or a session that becomes another
+person's or organization's, closes the question, clears the selection and leaves
+out what becomes of a restore or removal that was on its way; the store may
+still carry it out.
