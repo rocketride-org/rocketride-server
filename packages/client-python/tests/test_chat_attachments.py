@@ -156,6 +156,37 @@ def test_upload_discards_the_handle_when_a_write_fails_and_never_commits_it():
     assert calls[2] == {'subcommand': 'fs_close', 'handle': 'h1', 'mode': 'w', 'discard': True}
 
 
+def test_upload_discards_the_handle_when_the_caller_cancels_it_during_a_write():
+    client = _client()
+    answer = client.request
+    held = {}
+
+    async def request(message, timeout=None):
+        # The write stays out until the caller's task is cancelled
+        if (message.get('arguments') or {}).get('subcommand') == 'fs_write':
+            client.sent.append(message)
+            held['write'] = asyncio.get_running_loop().create_future()
+            return await held['write']
+        return await answer(message, timeout)
+
+    client.request = request
+
+    async def main():
+        upload = asyncio.ensure_future(client.fs_upload('.tmp/c.bin', _bytes(10)))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        upload.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await upload
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    _run(main())
+    calls = _store_calls(client)
+    assert [call['subcommand'] for call in calls] == ['fs_open', 'fs_write', 'fs_close']
+    assert calls[2] == {'subcommand': 'fs_close', 'handle': 'h1', 'mode': 'w', 'discard': True}
+
+
 def test_upload_opens_no_handle_for_a_local_path_that_cannot_be_read(tmp_path):
     client = _client()
 

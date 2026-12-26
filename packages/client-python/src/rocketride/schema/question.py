@@ -669,7 +669,8 @@ class Answer(BaseModel):
         """
         Set the answer's items, replacing any it had (used by the node that makes the answer).
 
-        `stopReason` becomes `end_turn` when it is not set yet.
+        A turn answer's `message` is cleared: the items are its content now. `stopReason`
+        becomes `end_turn` when it is not set yet.
 
         Args:
             items: Item models, or their dicts (a media value's `file` is kept).
@@ -678,21 +679,27 @@ class Answer(BaseModel):
             ValueError: If an item is malformed.
         """
         self.answer = [_caller_item(item) for item in items]
+        self.message = None
         self._settle_stop_reason()
 
     def addItem(self, item: Union[Item, Dict[str, Any]]):
         """
         Append one item to the answer (used by the node that makes the answer).
 
-        `stopReason` becomes `end_turn` when it is not set yet.
+        A turn answer's `message` becomes its items first, then is cleared, so the item follows
+        the message's content. `stopReason` becomes `end_turn` when it is not set yet.
 
         Args:
             item: An item model, or its dict (a media value's `file` is kept).
 
         Raises:
-            ValueError: If the item is malformed.
+            ValueError: If the item is malformed (the answer is left as it was).
         """
-        self.answer.append(_caller_item(item))
+        added = _caller_item(item)
+        if self.message is not None:
+            self.answer = _message_items(self.message)
+            self.message = None
+        self.answer.append(added)
         self._settle_stop_reason()
 
     def _settle_stop_reason(self):
@@ -793,8 +800,8 @@ class Answer(BaseModel):
 
         The value becomes the answer's one item, replacing any it had. With `expectJson`,
         a dict or a list (or a string holding one) becomes a JSON item; otherwise a string
-        becomes a text item, and a dict or a list a text item of its JSON. `stopReason`
-        becomes `end_turn` when it is not set yet.
+        becomes a text item, and a dict or a list a text item of its JSON. A turn answer's
+        `message` is cleared. `stopReason` becomes `end_turn` when it is not set yet.
 
         Args:
             value: The response from the AI - text, dict, or list
@@ -818,6 +825,7 @@ class Answer(BaseModel):
             elif not isinstance(value, str):
                 raise ValueError('Answer must be text, dict, or list.')
             self.answer = [TextItem(value=value)]
+        self.message = None
         self._settle_stop_reason()
 
     def getText(self) -> str:
@@ -1143,7 +1151,9 @@ class Question(BaseModel):
         Returns:
             bool: True when the prompt text would leave content out.
         """
-        lists = [self.items, *(entry.content for entry in self.history if not isinstance(entry.content, str))]
+        # `history` is Optional: None is no history
+        history = self.history or []
+        lists = [self.items, *(entry.content for entry in history if not isinstance(entry.content, str))]
         return any(isinstance(item, _STRUCTURED_ITEMS) for items in lists for item in items)
 
     def _tools_repeat(self) -> bool:

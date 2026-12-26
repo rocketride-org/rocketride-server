@@ -239,7 +239,7 @@ These are the install and config commands for the deprecated `rocketride-mcp` pa
 pip install rocketride-mcp
 ```
 
-Requires Python 3.10+ and `rocketride` >= 1.0.4. Then configure your MCP client (see the client examples below) and ask your AI assistant to process files through your running RocketRide pipelines.
+Requires Python 3.10+ and `rocketride` >= 2.0.0. Then configure your MCP client (see the client examples below) and ask your AI assistant to process files through your running RocketRide pipelines.
 
 ### Configuration
 

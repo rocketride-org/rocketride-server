@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 30defbdf69ce12ace092be1f8b0280dd8c6d6282
+// Source commit: b700a8d7ce8fe3fa636be6f35c17c336aac5e7f8
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -8342,6 +8342,7 @@ export declare class RocketRideClient extends DAPClient {
     submit(options?: SubmitOptions & {
         token?: undefined;
     }): Promise<SUBMIT_RESULT>;
+    submit(options?: SubmitOptions): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined>;
     /**
      * Terminate a running pipeline.
      *
@@ -8606,6 +8607,7 @@ export declare class RocketRideClient extends DAPClient {
         name: string;
         token?: undefined;
     }): Promise<PIPELINE_RESULT & SUBMIT_RESULT>;
+    chat(options: ChatOptions): Promise<PIPELINE_RESULT | (PIPELINE_RESULT & SUBMIT_RESULT)>;
     /**
      * Upload a question's attachments and put them in it by path.
      *
@@ -10007,12 +10009,15 @@ export declare class Answer {
     media(): MediaItem[];
     /**
      * Set the answer's items, replacing any it had (used by the node that makes the answer).
-     * `stopReason` becomes `end_turn` when it is not set yet. Throws if an item is malformed.
+     * A turn answer's `message` is cleared: the items are its content now. `stopReason` becomes
+     * `end_turn` when it is not set yet. Throws if an item is malformed.
      */
     setItems(items: Item[]): void;
     /**
-     * Append one item (used by the node that makes the answer). `stopReason` becomes `end_turn`
-     * when it is not set yet. Throws if the item is malformed.
+     * Append one item (used by the node that makes the answer). A turn answer's `message` becomes
+     * its items first, then is cleared, so the item follows the message's content. `stopReason`
+     * becomes `end_turn` when it is not set yet. Throws if the item is malformed, leaving the
+     * answer as it was.
      */
     addItem(item: Item): void;
     /**
@@ -10028,7 +10033,8 @@ export declare class Answer {
      * Set the AI response value (used internally by the system). The value becomes the answer's
      * one item, replacing any it had. With `expectJson`, an object or a list (or a string holding
      * one) becomes a JSON item; otherwise a string becomes a text item, and an object or a list a
-     * text item of its JSON. `stopReason` becomes `end_turn` when it is not set yet.
+     * text item of its JSON. A turn answer's `message` is cleared. `stopReason` becomes `end_turn`
+     * when it is not set yet.
      */
     setAnswer(value: string | object | unknown[]): void;
     /**

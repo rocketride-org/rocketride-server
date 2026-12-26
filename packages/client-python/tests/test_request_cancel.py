@@ -52,15 +52,16 @@ TOKEN = '=control/' + '1234abcd' * 4
 CANCELLED = {'success': False, 'code': 'TASK_CANCELLED', 'message': 'the request was cancelled'}
 
 
-def _client(answer, features=('process',)):
+def _client(answer, features=('process',), on_trace=None):
     """
     A client whose requests are recorded and answered by ``answer``, with no transport.
 
     Args:
         answer: async ``answer(message)`` giving the answer to one request (it may wait on a future the test settles).
         features: What the server named at login (``process``: one-frame requests).
+        on_trace: The client's ``on_trace`` callback, or None.
     """
-    client = RocketRideClient(uri='http://localhost:1', auth='key')
+    client = RocketRideClient(uri='http://localhost:1', auth='key', on_trace=on_trace)
     client._connect_result = {'serverFeatures': list(features)}
     client.sent = []
     client.logged = []
@@ -204,6 +205,41 @@ def test_cancel_too_late_is_refused_logged_and_the_call_returns_the_real_result(
     assert any('too late' in line for line in client.logged)
 
 
+def test_the_call_returns_its_answer_without_waiting_for_the_cancel_answer():
+    state = {}
+
+    async def answer(message):
+        if 'process' not in state:
+            loop = asyncio.get_running_loop()
+            state['process'] = loop.create_future()
+            state['cancel'] = loop.create_future()
+        if _sub(message) == 'process':
+            return await state['process']
+        if _sub(message) == 'cancel':
+            # The request answers with its result; the cancel's own answer stays out
+            state['process'].set_result({'success': True, 'body': {'answers': ['the real one']}})
+            return await state['cancel']
+        return {'success': True, 'body': {}}
+
+    client = _client(answer)
+
+    async def main():
+        signal = asyncio.Event()
+        call = asyncio.ensure_future(client.submit(token=TOKEN, data='hello', signal=signal))
+        await _flush()
+        signal.set()
+        await _flush()
+        # The request has answered: the call has ended, though the cancel has not
+        assert call.done() and not state['cancel'].done()
+        result = call.result()
+        state['cancel'].set_result({'success': True, 'body': {'cancelled': False}})
+        await _flush()
+        return result
+
+    assert _run(main()) == {'answers': ['the real one']}
+    assert len(_frames(client, 'cancel')) == 1
+
+
 # ---- a signal set before the call ---------------------------------------------------------
 
 
@@ -242,6 +278,28 @@ def test_signal_set_before_the_call_sends_nothing_on_the_pipe_path_either():
         signal.set()
         with pytest.raises(PipeException) as err:
             await client.submit(token=TOKEN, data='hello', signal=signal)
+        return err.value.code
+
+    assert _run(main()) == 'TASK_CANCELLED'
+    assert client.sent == []
+
+
+def test_signal_set_by_the_on_trace_callback_of_the_request_itself_sends_nothing():
+    async def answer(message):
+        return {'success': True, 'body': {'answers': ['ok']}}
+
+    signal = asyncio.Event()
+
+    # The trace of the submit's own request comes after the call's last check and before the send
+    def on_trace(trace_type, message):
+        if trace_type == RocketRideClient.TRACE_REQUEST:
+            signal.set()
+
+    client = _client(answer, on_trace=on_trace)
+
+    async def main():
+        with pytest.raises(PipeException) as err:
+            await client.submit(name='acme.vision', data='hello', signal=signal)
         return err.value.code
 
     assert _run(main()) == 'TASK_CANCELLED'

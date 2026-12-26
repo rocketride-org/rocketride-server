@@ -124,6 +124,31 @@ def test_the_turn_form_is_read_as_before():
     assert answer.getJson() is None
 
 
+def test_setting_or_adding_items_on_a_turn_answer_makes_the_items_its_content():
+    turn = {'message': {'role': 'assistant', 'content': 'old'}, 'stopReason': 'end_turn'}
+
+    replaced = Answer.fromEntry(turn)
+    replaced.setItems([TextItem(value='new')])
+    assert replaced.message is None
+    assert replaced.items() == [TextItem(value='new')] and replaced.getText() == 'new'
+
+    answered = Answer.fromEntry(turn)
+    answered.setAnswer('new')
+    assert answered.message is None and answered.getText() == 'new'
+
+    # The message's content first, as items, then the new one
+    added = Answer.fromEntry(turn)
+    added.addItem(TextItem(value='more'))
+    assert added.message is None
+    assert added.items() == [TextItem(value='old'), TextItem(value='more')]
+
+    # A malformed item changes nothing
+    kept = Answer.fromEntry(turn)
+    with pytest.raises(ValueError):
+        kept.addItem({'type': 'image', 'value': {'mimeType': 'image/png'}})
+    assert kept.message is not None and kept.getText() == 'old'
+
+
 @pytest.mark.parametrize('entry', [None, 5, True])
 def test_the_reader_refuses_an_entry_that_is_no_answer(entry):
     with pytest.raises(ValueError, match='an answer entry must be'):
@@ -319,6 +344,12 @@ def test_a_plain_question_has_no_structured_content():
     assert not question.hasStructuredContent()
     # The fixture's question holds an image
     assert Question.model_validate(FIXTURE['question']).hasStructuredContent()
+
+
+def test_a_null_history_is_read_as_an_empty_one():
+    # `history` is Optional: an explicit None is a question with no history, as in TypeScript's fromDict
+    assert not Question(history=None).hasStructuredContent()
+    assert not Question.model_validate({'history': None}).hasStructuredContent()
 
 
 @pytest.mark.parametrize('case', FIXTURE['joinedText'], ids=lambda case: case['name'])

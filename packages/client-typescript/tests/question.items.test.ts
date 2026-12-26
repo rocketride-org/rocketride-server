@@ -181,6 +181,36 @@ describe('building an Answer', () => {
 		kept.setAnswer('cut');
 		expect(kept.stopReason).toBe('max_tokens');
 	});
+
+	it('on a turn answer, setting or adding items makes the items its content', () => {
+		const turn = { message: { role: 'assistant', content: 'old' }, stopReason: 'end_turn' };
+
+		const replaced = Answer.fromEntry(turn);
+		replaced.setItems([{ type: 'text', value: 'new' }]);
+		expect(replaced.message).toBeUndefined();
+		expect(replaced.items()).toEqual([{ type: 'text', value: 'new' }]);
+		expect(replaced.getText()).toBe('new');
+
+		const answered = Answer.fromEntry(turn);
+		answered.setAnswer('new');
+		expect(answered.message).toBeUndefined();
+		expect(answered.getText()).toBe('new');
+
+		// The message's content first, as items, then the new one
+		const added = Answer.fromEntry(turn);
+		added.addItem({ type: 'text', value: 'more' });
+		expect(added.message).toBeUndefined();
+		expect(added.items()).toEqual([
+			{ type: 'text', value: 'old' },
+			{ type: 'text', value: 'more' },
+		]);
+
+		// A malformed item changes nothing
+		const kept = Answer.fromEntry(turn);
+		expect(() => kept.addItem({ type: 'image', value: { mimeType: 'image/png' } })).toThrow();
+		expect(kept.message).toBeDefined();
+		expect(kept.getText()).toBe('old');
+	});
 });
 
 describe('Question items and history items', () => {

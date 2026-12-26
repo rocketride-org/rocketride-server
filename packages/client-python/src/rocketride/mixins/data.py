@@ -1136,9 +1136,15 @@ class DataMixin(DAPClient):
 
         Returns:
             The server's answer to the request.
+
+        Raises:
+            PipeException: Code ``TASK_CANCELLED`` when ``signal`` is already set (nothing is sent).
         """
         if signal is None:
             return await self.request(request)
+        # Set since the caller's own check (an on_trace callback can set it): nothing is sent
+        if signal.is_set():
+            raise cancelled_error()
 
         seq = request.get('seq')
         pending = asyncio.ensure_future(self.request(request))
@@ -1156,8 +1162,9 @@ class DataMixin(DAPClient):
             if not pending.done():
                 pending.cancel()
             if cancel is not None:
-                # Its answer is only logged; awaited so no cancel is left running unobserved
-                await asyncio.gather(cancel, return_exceptions=True)
+                # Its answer is only logged, so the caller's result never waits for it (the cancel has no
+                # deadline of its own); its outcome is still retrieved, so nothing is left unobserved
+                cancel.add_done_callback(lambda done: done.cancelled() or done.exception())
 
     async def _cancel_process(self, token: Optional[str], seq: int) -> None:
         """

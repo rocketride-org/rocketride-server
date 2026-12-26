@@ -36,7 +36,9 @@
 
 import { describe, expect, it } from '@jest/globals';
 
-import { RocketRideClient } from '../src/client/client';
+import { RocketRideClient, type ChatOptions, type SubmitOptions } from '../src/client/client';
+import type { PIPELINE_RESULT } from '../src/client/types/data';
+import type { SUBMIT_RESULT } from '../src/client/types/pipeline';
 import { STREAM_CHUNK } from '../src/client/constants';
 import { CommandException } from '../src/client/exceptions';
 import { Question } from '../src/client/schema/Question';
@@ -266,6 +268,24 @@ describe('chat() sends what submit() sends', () => {
 		await expect(untyped(client).chat.call(client, { token: STAMPS.token, name: 'acme.vision', question: plainQuestion() })).rejects.toThrow('exactly one of token or name');
 		await expect(untyped(client).chat.call(client, { question: plainQuestion() })).rejects.toThrow('exactly one of token or name');
 		expect(sent).toEqual([]);
+	});
+});
+
+describe('a variable typed as the exported options type is taken', () => {
+	it('submit(SubmitOptions) and chat(ChatOptions) compile and send as their narrowed forms do', async () => {
+		const { client, sent } = scripted();
+		const question = new Question();
+		question.addQuestion('What is in this picture?');
+		// Typed as declared, so neither the token nor the name is narrowed for the overloads
+		const submitOptions: SubmitOptions = { name: 'acme.vision', data: 'hello' };
+		const chatOptions: ChatOptions = { token: STAMPS.token, question };
+
+		const submitted: SUBMIT_RESULT | PIPELINE_RESULT | undefined = await client.submit(submitOptions);
+		const chatted: PIPELINE_RESULT = await client.chat(chatOptions);
+
+		expect(sent.map((request) => request.command)).toEqual(['rrext_submit', 'rrext_process']);
+		expect(submitted).toEqual({ ...STAMPS, answers: ['by name'] });
+		expect(chatted).toEqual({ pipeId: 7, answers: ['by token'] });
 	});
 });
 

@@ -783,19 +783,28 @@ export class Answer {
 
 	/**
 	 * Set the answer's items, replacing any it had (used by the node that makes the answer).
-	 * `stopReason` becomes `end_turn` when it is not set yet. Throws if an item is malformed.
+	 * A turn answer's `message` is cleared: the items are its content now. `stopReason` becomes
+	 * `end_turn` when it is not set yet. Throws if an item is malformed.
 	 */
 	setItems(items: Item[]): void {
 		this.answer = items.map(callerItem);
+		this.message = undefined;
 		this.settleStopReason();
 	}
 
 	/**
-	 * Append one item (used by the node that makes the answer). `stopReason` becomes `end_turn`
-	 * when it is not set yet. Throws if the item is malformed.
+	 * Append one item (used by the node that makes the answer). A turn answer's `message` becomes
+	 * its items first, then is cleared, so the item follows the message's content. `stopReason`
+	 * becomes `end_turn` when it is not set yet. Throws if the item is malformed, leaving the
+	 * answer as it was.
 	 */
 	addItem(item: Item): void {
-		this.answer.push(callerItem(item));
+		const added = callerItem(item);
+		if (this.message !== undefined) {
+			this.answer = messageItems(this.message);
+			this.message = undefined;
+		}
+		this.answer.push(added);
 		this.settleStopReason();
 	}
 
@@ -840,7 +849,8 @@ export class Answer {
 	 * Set the AI response value (used internally by the system). The value becomes the answer's
 	 * one item, replacing any it had. With `expectJson`, an object or a list (or a string holding
 	 * one) becomes a JSON item; otherwise a string becomes a text item, and an object or a list a
-	 * text item of its JSON. `stopReason` becomes `end_turn` when it is not set yet.
+	 * text item of its JSON. A turn answer's `message` is cleared. `stopReason` becomes `end_turn`
+	 * when it is not set yet.
 	 */
 	setAnswer(value: string | object | unknown[]): void {
 		if (this.expectJson) {
@@ -865,6 +875,7 @@ export class Answer {
 				throw new Error('Answer must be text, object, or array.');
 			}
 		}
+		this.message = undefined;
 		this.settleStopReason();
 	}
 

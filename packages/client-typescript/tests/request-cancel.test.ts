@@ -44,6 +44,7 @@ import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals
 import { RocketRideClient, type SubmitOptions } from '../src/client/client';
 import { PipeException } from '../src/client/exceptions';
 import { Question } from '../src/client/schema/Question';
+import { TraceType } from '../src/client/types/client';
 
 type Packet = Record<string, unknown>;
 
@@ -78,10 +79,11 @@ function flush(): Promise<void> {
  *
  * @param answer - The answer to one request (it may stay pending until the test settles it)
  * @param features - What the server named at login (`process`: one-frame requests)
+ * @param onTrace - The client's onTrace callback, if any
  */
-function scripted(answer: (request: Packet) => Promise<Packet>, features: string[] = ['process']): { client: RocketRideClient; sent: Packet[] } {
+function scripted(answer: (request: Packet) => Promise<Packet>, features: string[] = ['process'], onTrace?: (traceType: TraceType) => void): { client: RocketRideClient; sent: Packet[] } {
 	const sent: Packet[] = [];
-	const client = new RocketRideClient({ env: {}, persist: false });
+	const client = new RocketRideClient({ env: {}, persist: false, onTrace });
 	// The two private seams a fake server replaces: what the server named at login, and the transport's request()
 	const seams = client as unknown as { _connectResult: Packet; request: (request: Packet) => Promise<Packet> };
 	seams._connectResult = { serverFeatures: features };
@@ -222,6 +224,18 @@ describe('a signal aborted before the call', () => {
 		controller.abort();
 
 		await expect(client.submit({ token: TOKEN, data: 'hello', signal: controller.signal })).rejects.toMatchObject({ code: 'TASK_CANCELLED' });
+		expect(sent).toEqual([]);
+	});
+
+	it('aborted by the onTrace callback of the request itself: the submit is not sent', async () => {
+		const controller = new AbortController();
+		// The trace of the submit's own request comes after the call's last check and before the send
+		const onTrace = (traceType: TraceType): void => {
+			if (traceType === TraceType.Request) controller.abort();
+		};
+		const { client, sent } = scripted(async () => ({ success: true, body: { answers: ['ok'] } }), ['process'], onTrace);
+
+		await expect(client.submit({ name: 'acme.vision', data: 'hello', signal: controller.signal })).rejects.toMatchObject({ name: 'PipeException', code: 'TASK_CANCELLED' });
 		expect(sent).toEqual([]);
 	});
 });

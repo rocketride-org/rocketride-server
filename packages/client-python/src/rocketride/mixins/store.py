@@ -28,6 +28,7 @@ Convenience wrappers (fs_read_string, fs_write_json, etc.) handle
 open/close internally.
 """
 
+import asyncio
 import os
 from typing import Dict, Any, Iterator, List, NamedTuple, Optional
 from ..core import DAPClient
@@ -227,7 +228,8 @@ class StoreMixin(DAPClient):
         chunk is read before the handle is opened, so a source that cannot be
         read (a missing path) fails with the store untouched. A failure after
         the open discards the handle (``fs_close(handle, 'w', discard=True)``),
-        so the file keeps what it had and a new one is not created.
+        so the file keeps what it had and a new one is not created; so does a
+        cancel of the caller's task, whose discard is sent on its own.
 
         Args:
             path: The destination: a relative path in the caller's file space,
@@ -264,6 +266,12 @@ class StoreMixin(DAPClient):
                     size += len(chunk)
                     chunk = next(chunks, None)
                 await self.fs_close(handle, 'w')
+            except asyncio.CancelledError:
+                # The caller's task is ending and cannot wait here: the handle is discarded on its own,
+                # so it holds no write lock and the next upload to the path is not refused
+                discarding = asyncio.ensure_future(self.fs_close(handle, 'w', discard=True))
+                discarding.add_done_callback(lambda done: done.cancelled() or done.exception())
+                raise
             except Exception:
                 # A failed upload is discarded, never committed: the file keeps what it had, and the
                 # handle is closed so it holds no write lock

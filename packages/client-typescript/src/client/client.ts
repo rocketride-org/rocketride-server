@@ -2745,6 +2745,8 @@ export class RocketRideClient extends DAPClient {
 	 */
 	submit(options: SubmitOptions & { token: string }): Promise<PIPELINE_RESULT | undefined>;
 	submit(options?: SubmitOptions & { token?: undefined }): Promise<SUBMIT_RESULT>;
+	// A value typed as SubmitOptions, whose token may or may not be set: either result
+	submit(options?: SubmitOptions): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined>;
 	async submit(options: SubmitOptions = {}): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined> {
 		// Step 0: the retired team option, from an untyped caller, is refused before any request
 		refuseTeamOption((options as Record<string, unknown>).team);
@@ -3283,8 +3285,14 @@ export class RocketRideClient extends DAPClient {
 	 * @param onSSE - Callback for the request's SSE events, by the request's number
 	 * @param signal - Cancels the request when it aborts while the request is out
 	 * @returns The server's response to the request
+	 * @throws PipeException code `TASK_CANCELLED` when `signal` has already aborted (nothing is sent)
 	 */
 	private async _requestCancellable(request: DAPMessage, token: string | undefined, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, signal?: AbortSignal): Promise<DAPMessage> {
+		// Aborted since the caller's own check (an onTrace callback can abort it): nothing is sent,
+		// since a listener added now would never hear an abort that has already happened
+		if (signal?.aborted) {
+			throw cancelledException();
+		}
 		const pending = this._requestListening(request, onSSE);
 
 		// Sent once; the cancel's own answer never reaches the caller, the request's answer does
@@ -3656,6 +3664,8 @@ export class RocketRideClient extends DAPClient {
 	 */
 	chat(options: ChatOptions & { token: string; name?: undefined }): Promise<PIPELINE_RESULT>;
 	chat(options: ChatOptions & { name: string; token?: undefined }): Promise<PIPELINE_RESULT & SUBMIT_RESULT>;
+	// A value typed as ChatOptions, whose token or name is not narrowed: either result
+	chat(options: ChatOptions): Promise<PIPELINE_RESULT | (PIPELINE_RESULT & SUBMIT_RESULT)>;
 	async chat(options: ChatOptions): Promise<PIPELINE_RESULT | SUBMIT_RESULT> {
 		const { token, name, question, onSSE, source, params, pipelineTraceLevel, threads, args, signal } = options;
 
