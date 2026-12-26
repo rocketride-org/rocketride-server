@@ -37,6 +37,7 @@ import threading
 from contextlib import contextmanager, suppress
 from datetime import date, datetime, time
 from decimal import Decimal
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -67,6 +68,8 @@ from ai.common.database.sql_session import (
     ResultOverflowError,
     _isDbFailure,
 )
+
+from ._pipe_harness import pipe as make_pipe
 
 
 def _query_error(kind, message='refused'):
@@ -883,6 +886,17 @@ def test_a_table_that_cannot_be_created_fails_the_batch_naming_it(door):
     """A batch whose shape makes no table, on a target without one: refused with the lane's own sentence."""
     with pytest.raises(RuntimeError, match='"absent" does not exist and could not be created'):
         DoorSqlSession(door, name='@org').insert_rows('absent', [['not', 'a', 'row']])
+
+
+def test_a_failure_the_gateway_worded_before_the_insert_fails_the_lane_in_its_own_words():
+    """The catalog read ahead of the INSERT is refused: the lane raises the gateway's sentence, not a fixed one."""
+    lane = make_pipe(SimpleNamespace(table='t', may_write=True))
+    lane._session = DoorSqlSession(
+        RecordingDoor(read=_query_error('query', 'permission denied for schema pg_catalog')), name='@org'
+    )
+
+    with pytest.raises(DatabaseStatementError, match='^permission denied for schema pg_catalog$'):
+        lane._insertData([{'v': 'x'}])
 
 
 @pytest.mark.full

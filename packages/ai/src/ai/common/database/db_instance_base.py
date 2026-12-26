@@ -82,7 +82,14 @@ from .db_connection import (
 from .db_global_base import DEFAULT_MAX_EXECUTE_ROWS, DatabaseGlobalBase
 from .logins import write_refused
 from .sql_safety import is_sql_safe
-from .sql_session import DoorRefusalError, EngineSqlSession, ResultOverflowError, SqlSession, _isDbFailure
+from .sql_session import (
+    DatabaseStatementError,
+    DoorRefusalError,
+    EngineSqlSession,
+    ResultOverflowError,
+    SqlSession,
+    _isDbFailure,
+)
 
 
 def _format_table(table_info: dict) -> dict:
@@ -1376,6 +1383,7 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
         Raises:
             CredentialRefused: The node's connection does not let it write (code ``not_allowed``).
             TransactionAbortedError: The pipe's transaction was already aborted; nothing runs in it.
+            DatabaseStatementError: The door reported a failure ahead of the INSERT; the message is the gateway's.
             RuntimeError: The table could not be created, the database refused the batch, or a database failure
                 nothing had worded (a failed connect, for one), raised with its text left in the server log.
         """
@@ -1394,8 +1402,9 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
             self._sqlSession().insert_rows(table, items)
         except Exception as e:
             error(f'Error on the insert lane for "{table}": {e}')
-            if not _isDbFailure(e):
-                # Already worded for the caller: raised as it is
+            if isinstance(e, DatabaseStatementError) or not _isDbFailure(e):
+                # Already worded for the caller (a statement the door reports as failed is the gateway's to word):
+                # raised as it is
                 raise
             # A database failure nothing has worded (a failed connect, for one): its text stays in the log
             raise RuntimeError(f'Insert into "{table}" failed; the server log names the cause') from None
