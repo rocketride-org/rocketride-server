@@ -225,6 +225,64 @@ def test_nothing_that_grants_or_answers_consent_is_offered():
     assert all('sent_from' not in table[name].schema['properties'] for name in ('use', 'submit', 'restart'))
 
 
+def test_no_function_offers_its_cancel_signal_to_a_model():
+    table = functions.load_functions()
+
+    # The SDK's request calls take a live asyncio.Event; the server gives it, a model never writes one
+    assert all(name in table for name in ('send', 'chat', 'submit'))
+    assert all('signal' not in f.schema['properties'] for f in table.values())
+
+
+def test_a_parameter_with_no_json_schema_fails_loudly_naming_the_function_and_parameter():
+    def method(self, token: str, lock: asyncio.Lock):
+        """A method whose second parameter no model could pass."""
+
+    with pytest.raises(ValueError, match=r"demo\.method: parameter 'lock'"):
+        functions._params_model('demo.method', method)
+
+
+class SignalSdk:
+    """An SDK client whose ``send`` is a one-frame request, answering once its cancel signal is set."""
+
+    def __init__(self):
+        self.signal = None
+        self.sent = asyncio.Event()
+        self.answered = False
+
+    async def send(self, token, data, objinfo=None, mimetype=None, on_sse=None, params=None, signal=None):
+        from rocketride.mixins.data import cancelled_error
+
+        self.signal = signal
+        self.sent.set()
+        if data == 'quick':
+            return {'answers': []}
+        # A call given no signal could only be dropped, never cancelled: it waits until its task ends
+        await (signal or asyncio.Event()).wait()
+        self.answered = True
+        raise cancelled_error()
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_call_sets_the_sdk_signal_and_waits_for_the_requests_answer():
+    sdk = SignalSdk()
+
+    task = asyncio.ensure_future(call('send', sdk, {'token': '=control/a', 'data': 'slow'}))
+    await sdk.sent.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert sdk.signal is not None and sdk.signal.is_set() and sdk.answered
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_is_not_cancelled_leaves_its_signal_unset():
+    sdk = SignalSdk()
+
+    assert await call('send', sdk, {'token': '=control/a', 'data': 'quick'}) == {'answers': []}
+    assert isinstance(sdk.signal, asyncio.Event) and not sdk.signal.is_set()
+
+
 def test_a_target_that_is_not_an_argument_is_refused(tmp_path):
     table = tmp_path / 'operations.yaml'
     table.write_text('fs_stat:\n  description: d\n  group: files\n  kind: read\n  target: deploy_to\n')

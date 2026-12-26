@@ -1,0 +1,667 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""
+Unit tests for the structured answer the shared agent base builds.
+
+Covers the framework-agnostic pieces in ``ai.common.agent._internal.answer`` and their use in
+``AgentBase.run_agent`` / ``call_tool``, with a tiny in-test driver (built via ``__new__``, as in
+``test_agent_base.py``) whose ``_run`` calls tools through ``call_tool`` and returns a final reply:
+
+* the media registry, filled at ``call_tool`` from every shape a tool reports media in;
+* which tools are media tools, and when the Answer Format instruction is added;
+* reading the final reply as the list of items, in its order, a file checked against the registry;
+* the link of a listed file, through the invoker's files door on the file's ``.tmp``;
+* a JSON question, a question with tools, the stop reason, a failure;
+* the payload a parent agent reads, the sub-context sharing the registry, the question's own media.
+
+Each driver runs the same answer cases end to end in ``nodes/test/agent_*/test_structured_answer.py``.
+
+Run with::
+
+    pytest packages/ai/tests/ai/common/agent/test_structured_answer.py -v
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+import pytest
+
+from ai.common.agent import AgentBase, AgentContext
+from ai.common.agent._internal.answer import (
+    ANSWER_FORMAT,
+    MediaRegistry,
+    has_media_tools,
+    items_reply,
+    json_reply,
+    media_values,
+    reply_items,
+)
+from ai.common.llm_tools import tmp_location
+from ai.common.schema import Answer, ImageItem, MediaValue, Question, Tool
+
+
+# ---------------------------------------------------------------------------
+# Test doubles
+# ---------------------------------------------------------------------------
+
+#: A media tool: its output schema declares a media value.
+MEDIA_TOOL = {
+    'name': 'images_1.generate',
+    'description': 'Generate an image.',
+    'inputSchema': {'type': 'object', 'properties': {'prompt': {'type': 'string'}}},
+    'outputSchema': {
+        'type': 'object',
+        'properties': {'value': {'type': 'object', 'properties': {'mimeType': {'type': 'string'}}}},
+    },
+}
+
+#: A tool that makes no media.
+PLAIN_TOOL = {'name': 'db_1.query', 'description': 'Run a query.', 'outputSchema': {'type': 'object'}}
+
+
+def _image_result(path: str, mime: str = 'image/png') -> Dict[str, Any]:
+    """What a media node's tool returns: an answer whose item is stored and given by path."""
+    return {'answer': [{'type': 'image', 'value': {'mimeType': mime, 'path': path}}], 'stopReason': 'end_turn'}
+
+
+class _Tools:
+    """Host tools channel: a catalog, and results handed out per call."""
+
+    def __init__(self, descriptors: Tuple[Dict[str, Any], ...] = (MEDIA_TOOL,), results: Optional[List[Any]] = None):
+        self.list = [dict(d) for d in descriptors]
+        self.results = list(results or [])
+        self.invocations: List[Tuple[str, Dict[str, Any]]] = []
+
+    def invoke(self, tool_name: str, args: Dict[str, Any]) -> Any:
+        self.invocations.append((tool_name, args))
+        return self.results.pop(0) if self.results else {'ok': True}
+
+
+class _Host:
+    def __init__(self, tools: _Tools) -> None:
+        self.llm = object()
+        self.tools = tools
+        self.memory = None
+
+
+class _Lane:
+    def __init__(self) -> None:
+        self.pipeId = 3
+        self.written: List[Any] = []
+        self.sse: List[Tuple[Any, Dict[str, Any]]] = []
+
+    def writeAnswers(self, answer: Any) -> None:
+        self.written.append(answer)
+
+    def sendSSE(self, type: Any, **kwargs: Any) -> None:
+        self.sse.append((type, kwargs))
+
+
+class _Files:
+    """The invoker's files door: records the scope and path of every link it makes."""
+
+    def __init__(self, scope: str = '', fail: bool = False) -> None:
+        self.scope = scope
+        self.fail = fail
+        self.links: List[Tuple[str, str, Optional[int]]] = []
+
+    @property
+    def tmp(self) -> '_Files':
+        return self
+
+    def at(self, scope: str) -> '_Files':
+        return _Files(scope, self.fail).share(self)
+
+    def share(self, other: '_Files') -> '_Files':
+        self.links = other.links
+        return self
+
+    def get_url(self, path: str, expires_in: Optional[int] = None, download_name: Optional[str] = None) -> str:
+        if self.fail:
+            raise RuntimeError('this process has no data channel')
+        self.links.append((self.scope, path, expires_in))
+        return f'https://files.test/{self.scope or "me"}/{path}'
+
+
+class _IInstance:
+    def __init__(self, tools: _Tools, *, files: Optional[_Files] = None, **settings: Any) -> None:
+        self._agent_host = _Host(tools)
+        self.instance = _Lane()
+        self.settings = dict(settings)
+        self.files = files if files is not None else _Files()
+
+
+RunImpl = Callable[[AgentBase, AgentContext, Any], Tuple[str, Any]]
+
+
+def _driver(run_impl: RunImpl) -> AgentBase:
+    """An AgentBase subclass instance built without __init__ (which needs an engine iGlobal)."""
+
+    class _StubDriver(AgentBase):
+        FRAMEWORK = 'stub'
+
+        def _run(self, *, context: AgentContext, question: Any) -> Tuple[str, Any]:
+            return run_impl(self, context, question)
+
+    return _StubDriver.__new__(_StubDriver)
+
+
+def _question(text: str = 'Draw a tiger.', *, expect_json: bool = False) -> Question:
+    q = Question(expectJson=expect_json)
+    q.addQuestion(text)
+    return q
+
+
+def _generate_then_reply(calls: int, reply: str, trace: Any = None) -> RunImpl:
+    """A driver body that calls the media tool ``calls`` times, then gives ``reply``."""
+
+    def run(driver: AgentBase, context: AgentContext, _question: Any) -> Tuple[str, Any]:
+        for n in range(calls):
+            driver.call_tool(context, 'images_1.generate', {'prompt': f'picture {n}'})
+        return reply, trace
+
+    return run
+
+
+def _run(
+    run_impl: RunImpl, *, results: List[Any], question: Optional[Question] = None, **kwargs: Any
+) -> Tuple[Dict[str, Any], Answer, _IInstance]:
+    ii = _IInstance(_Tools(results=results), **kwargs)
+    payload = _driver(run_impl).run_agent(ii, question or _question())
+    assert len(ii.instance.written) == 1
+    return payload, ii.instance.written[0], ii
+
+
+A = '.tmp/a.png'
+B = '.tmp/b.png'
+
+
+# ---------------------------------------------------------------------------
+# Paths under a caller's .tmp
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('path', 'location'),
+    [
+        ('.tmp/a.png', ('', 'a.png')),
+        ('/.tmp/a.png', ('', 'a.png')),
+        # A file the caller put in a subfolder of its .tmp itself
+        ('.tmp/uploads/a.png', ('', 'uploads/a.png')),
+        ('.tmp\\uploads\\a.png', ('', 'uploads/a.png')),
+        ('@me/.tmp/x.png', ('@me', 'x.png')),
+        ('@team/.tmp/x.png', ('@team', 'x.png')),
+        ('@Development/.tmp/uploads/x.png', ('@Development', 'uploads/x.png')),
+        ('=team/t1/.tmp/x.png', ('=team/t1', 'x.png')),
+    ],
+)
+def test_a_tmp_path_names_its_scope_and_its_place_inside_tmp(path, location):
+    assert tmp_location(path) == location
+
+
+@pytest.mark.parametrize(
+    'path',
+    ['', '.tmp', '.tmp/', 'photos/cat.png', '.node-storage/x.png', '.tmp/../secret.png', '.tmp/./a.png', None, 3],
+)
+def test_anything_else_is_not_a_tmp_path(path):
+    assert tmp_location(path) is None
+
+
+# ---------------------------------------------------------------------------
+# The registry
+# ---------------------------------------------------------------------------
+
+
+def test_every_shape_a_tool_reports_media_in_is_registered():
+    """An item, a bare value, an Answer model, JSON text, and media nested in a list: all found."""
+    answer = Answer()
+    answer.setItems([ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/m/model.png'))])
+    result = {
+        'item': {'type': 'audio', 'value': {'mimeType': 'audio/mpeg', 'path': '.tmp/m/a.mp3'}},
+        'bare': {'mimeType': 'video/mp4', 'path': '@team/.tmp/m/v.mp4', 'url': 'https://x/v'},
+        'model': answer,
+        'text': json.dumps(_image_result('.tmp/m/text.png')),
+        'nested': [[{'type': 'image', 'value': {'mimeType': 'image/jpeg', 'path': '.tmp/m/deep.jpg'}}]],
+    }
+
+    found = sorted((kind, value['path']) for kind, value in media_values(result))
+
+    assert found == [
+        ('audio', '.tmp/m/a.mp3'),
+        ('image', '.tmp/m/deep.jpg'),
+        ('image', '.tmp/m/model.png'),
+        ('image', '.tmp/m/text.png'),
+        ('video', '@team/.tmp/m/v.mp4'),
+    ]
+
+
+@pytest.mark.parametrize(
+    'result',
+    [
+        {'type': 'image', 'value': {'mimeType': 'image/png', 'path': 'photos/cat.png'}},
+        {'type': 'image', 'value': {'mimeType': 'image/png', 'path': '.tmp/../etc/passwd'}},
+        {'type': 'image', 'value': {'mimeType': 'image/png', 'url': 'https://x/a.png'}},
+        {'type': 'image', 'value': {'path': '.tmp/a.png'}},
+        {'mimeType': 'text/plain', 'path': '.tmp/notes.txt'},
+        'a .tmp/a.png mentioned in text',
+        42,
+        None,
+    ],
+)
+def test_a_value_that_is_not_a_stored_media_file_is_not_registered(result):
+    registry = MediaRegistry()
+    assert registry.add_from(result) == 0
+    assert len(registry) == 0
+
+
+def test_a_listed_file_is_found_by_its_path_or_its_link():
+    registry = MediaRegistry()
+    registry.add('image', {'mimeType': 'image/png', 'path': A, 'url': 'https://tool/a'})
+
+    assert registry.find(A)['path'] == A
+    assert registry.find('/' + A)['path'] == A
+    assert registry.find('a.png')['path'] == A
+    assert registry.find('https://tool/a')['path'] == A
+    assert registry.find('.tmp/other.png') is None
+    assert registry.find('') is None
+
+
+def test_call_tool_registers_the_media_a_tool_returned_and_returns_the_result_unchanged():
+    tools = _Tools(results=[_image_result(A)])
+    context = AgentContext(
+        invoker=None, llm=None, tools=tools, memory=None, run_id='r', pipe_id=0, framework='stub', started_at=''
+    )
+
+    out = _driver(lambda d, c, q: ('', None)).call_tool(context, 'images_1.generate', {'prompt': 'x'})
+
+    assert out == _image_result(A)
+    assert context.media.find(A) == {'type': 'image', 'mimeType': 'image/png', 'path': A}
+
+
+def test_a_sub_context_shares_the_parents_registry():
+    """The CrewAI manager and DeepAgent build sub-contexts; a delegate's file is the run's."""
+    parent = AgentContext(
+        invoker=None, llm=None, tools=_Tools(), memory=None, run_id='r', pipe_id=0, framework='s', started_at=''
+    )
+    child = AgentContext(
+        invoker=None,
+        llm=None,
+        tools=_Tools(results=[_image_result(B)]),
+        memory=None,
+        run_id='r',
+        pipe_id=0,
+        framework='s',
+        started_at='',
+        invoked_tools=parent.invoked_tools,
+        media=parent.media,
+    )
+
+    _driver(lambda d, c, q: ('', None)).call_tool(child, 'images_1.generate', {})
+
+    assert parent.media.find(B) is not None
+    assert hash(parent) == hash(parent)  # the registry stays out of the hash
+
+
+# ---------------------------------------------------------------------------
+# Media tools, and the instruction
+# ---------------------------------------------------------------------------
+
+
+def test_a_tool_whose_output_declares_a_mime_type_is_a_media_tool():
+    assert has_media_tools(_Tools((PLAIN_TOOL, MEDIA_TOOL))) is True
+    assert has_media_tools(_Tools((PLAIN_TOOL,))) is False
+    assert has_media_tools(object()) is False
+
+
+def _record_question(seen: List[Question]) -> RunImpl:
+    def run(_driver: AgentBase, _context: AgentContext, question: Any) -> Tuple[str, Any]:
+        seen.append(question)
+        return 'ok', None
+
+    return run
+
+
+def test_the_answer_format_is_asked_for_only_when_a_media_tool_is_wired():
+    seen: List[Question] = []
+    shared = _question()
+    _driver(_record_question(seen)).run_agent(_IInstance(_Tools((MEDIA_TOOL,))), shared)
+    _driver(_record_question(seen)).run_agent(_IInstance(_Tools((PLAIN_TOOL,))), shared)
+
+    with_media, without = seen
+    assert [(i.subtitle, i.instructions) for i in with_media.instructions] == [('Answer Format', ANSWER_FORMAT)]
+    assert without.instructions == []
+    # The lane hands this one Question to every listener: it is not changed
+    assert shared.instructions == []
+    assert 'JSON array of items' in with_media.getPrompt()
+
+
+def test_a_json_question_is_not_asked_for_the_list():
+    seen: List[Question] = []
+    _driver(_record_question(seen)).run_agent(_IInstance(_Tools((MEDIA_TOOL,))), _question(expect_json=True))
+
+    assert seen[0].instructions == []
+
+
+# ---------------------------------------------------------------------------
+# The final reply
+# ---------------------------------------------------------------------------
+
+
+def test_a_listed_file_is_in_the_answer_at_its_place_with_a_fresh_link():
+    reply = json.dumps(
+        [{'type': 'text', 'text': 'Here it is:'}, {'type': 'image', 'path': A}, {'type': 'text', 'text': 'Enjoy.'}]
+    )
+
+    payload, answer, ii = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
+
+    assert [item.type for item in answer.items()] == ['text', 'image', 'text']
+    image = answer.items()[1].value
+    assert (image.path, image.mimeType, image.url) == (A, 'image/png', 'https://files.test/me/a.png')
+    assert image.urlExpires.endswith('Z')
+    assert ii.files.links == [('', 'a.png', 3600)]
+    assert answer.stopReason == 'end_turn' and answer.error is None
+    # The parent agent's tool result: the text, and the items so its registry finds the file
+    assert payload['content'] == 'Here it is:Enjoy.'
+    assert payload['items'][1] == {'type': 'image', 'value': image.model_dump()}
+
+
+def test_a_file_in_a_team_tmp_gets_its_link_through_that_scope():
+    path = '@team/.tmp/t.png'
+
+    _, answer, ii = _run(
+        _generate_then_reply(1, json.dumps([{'type': 'image', 'path': path}])), results=[_image_result(path)]
+    )
+
+    assert answer.media()[0].value.path == path
+    assert ii.files.links == [('@team', 't.png', 3600)]
+
+
+def test_a_file_whose_link_cannot_be_made_keeps_its_path_and_the_tools_link():
+    result = {'type': 'image', 'value': {'mimeType': 'image/png', 'path': A, 'url': 'https://tool/a'}}
+
+    _, answer, _ = _run(
+        _generate_then_reply(1, json.dumps([{'type': 'image', 'path': A}])),
+        results=[result],
+        files=_Files(fail=True),
+    )
+
+    value = answer.media()[0].value
+    assert (value.path, value.url) == (A, 'https://tool/a')
+
+
+def test_items_follow_the_list_not_the_order_they_were_made():
+    reply = json.dumps([{'type': 'image', 'path': B}, {'type': 'image', 'path': A}])
+
+    _, answer, _ = _run(_generate_then_reply(2, reply), results=[_image_result(A), _image_result(B)])
+
+    assert [item.value.path for item in answer.media()] == [B, A]
+
+
+def test_a_file_made_and_not_listed_is_not_in_the_answer():
+    _, answer, _ = _run(
+        _generate_then_reply(2, json.dumps([{'type': 'image', 'path': A}])),
+        results=[_image_result(A), _image_result(B)],
+    )
+
+    assert [item.value.path for item in answer.media()] == [A]
+
+
+def test_an_entry_naming_a_file_this_run_did_not_make_is_dropped():
+    reply = json.dumps([{'type': 'text', 'text': 'Look'}, {'type': 'image', 'path': '.tmp/forged.png'}])
+
+    _, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
+
+    assert [item.type for item in answer.items()] == ['text']
+
+
+def test_an_entry_in_wire_form_or_by_link_names_its_file_too():
+    result = {'type': 'image', 'value': {'mimeType': 'image/png', 'path': A, 'url': 'https://tool/a'}}
+    reply = json.dumps(
+        [{'type': 'image', 'value': {'mimeType': 'image/png', 'path': A}}, {'type': 'media', 'url': 'https://tool/a'}]
+    )
+
+    _, answer, _ = _run(_generate_then_reply(1, reply), results=[result])
+
+    assert [item.value.path for item in answer.media()] == [A, A]
+
+
+def test_a_reply_that_is_not_the_list_is_one_text_item_as_written():
+    for reply in ('A tiger, as asked.', '[{"company": "Acme"}]', '[]', '{"type": "image", "path": "x"}'):
+        _, answer, _ = _run(_generate_then_reply(1, reply), results=[_image_result(A)])
+
+        assert [item.type for item in answer.items()] == ['text']
+        assert answer.getText() == reply
+
+
+def test_without_a_media_tool_a_list_is_text_as_written():
+    """The list is read only when the base asked for it."""
+    reply = json.dumps([{'type': 'text', 'text': 'hi'}])
+    ii = _IInstance(_Tools((PLAIN_TOOL,)))
+
+    _driver(lambda d, c, q: (reply, None)).run_agent(ii, _question())
+
+    assert ii.instance.written[0].getText() == reply
+
+
+@pytest.mark.parametrize(
+    'reply',
+    [
+        '```json\n[{"type": "text", "text": "fenced"}]\n```',
+        '<think>plan</think>[{"type": "text", "text": "fenced"}]',
+        '[{{"type": "text", "text": "fenced"}}]',
+    ],
+)
+def test_the_list_is_read_in_a_fence_after_reasoning_and_with_doubled_braces(reply):
+    assert items_reply(reply) == [{'type': 'text', 'text': 'fenced'}]
+
+
+def test_a_text_or_json_entry_with_nothing_usable_is_dropped():
+    items, dropped = reply_items(
+        [
+            {'type': 'text', 'text': ''},
+            {'type': 'json', 'value': 5},
+            {'type': 'json', 'value': {'a': 1}},
+            {'type': 'text', 'value': 'kept'},
+        ],
+        MediaRegistry(),
+    )
+
+    assert items == [{'type': 'json', 'value': {'a': 1}}, {'type': 'text', 'value': 'kept'}]
+    assert len(dropped) == 2
+
+
+# ---------------------------------------------------------------------------
+# JSON questions
+# ---------------------------------------------------------------------------
+
+
+def test_a_json_question_is_answered_with_one_json_item():
+    ii = _IInstance(_Tools((MEDIA_TOOL,)))
+
+    _driver(lambda d, c, q: ('```json\n{"animal": "tiger"}\n```', None)).run_agent(ii, _question(expect_json=True))
+
+    answer = ii.instance.written[0]
+    assert [item.type for item in answer.items()] == ['json']
+    assert answer.getJson() == {'animal': 'tiger'}
+    assert answer.expectJson is True and answer.stopReason == 'end_turn'
+
+
+def test_a_json_question_whose_reply_is_not_json_fails():
+    ii = _IInstance(_Tools())
+
+    payload = _driver(lambda d, c, q: ('A tiger.', None)).run_agent(ii, _question(expect_json=True))
+
+    answer = ii.instance.written[0]
+    assert answer.error is not None and answer.error.code == 'provider_error'
+    assert 'not valid JSON' in answer.error.message
+    assert answer.items() == []
+    assert payload['meta']['stop_reason'] == 'error'
+
+
+@pytest.mark.parametrize('reply', ['5', '"text"', 'null'])
+def test_a_json_reply_must_be_an_object_or_an_array(reply):
+    with pytest.raises(ValueError):
+        json_reply(reply)
+
+
+# ---------------------------------------------------------------------------
+# A question that carries tools
+# ---------------------------------------------------------------------------
+
+
+class _NoHostInstance:
+    """An instance whose host was never built: building it would query the tool nodes."""
+
+    def __init__(self) -> None:
+        self._agent_host = None
+        self.instance = _Lane()
+        self.settings: Dict[str, Any] = {}
+
+    def __getattr__(self, name: str) -> Any:
+        raise AssertionError(f'the refused run touched {name}')
+
+
+def test_a_question_with_tools_is_refused_before_anything_runs():
+    ran: List[bool] = []
+    question = Question(tools=[Tool(name='weather.get')])
+    question.addQuestion('What is the weather?')
+    ii = _NoHostInstance()
+
+    payload = _driver(lambda d, c, q: ran.append(True) or ('x', None)).run_agent(ii, question)
+
+    assert ran == []
+    answer = ii.instance.written[0]
+    assert answer.error.code == 'invalid_request'
+    assert 'does not take tools in the question' in answer.error.message
+    assert answer.items() == [] and answer.stopReason is None
+    assert payload['meta']['stop_reason'] == 'error'
+    assert ii.instance.sse[-1][1]['stop_reason'] == 'error'
+
+
+def test_a_sub_agent_refusal_writes_nothing():
+    question = Question(tools=[Tool(name='weather.get')])
+    ii = _NoHostInstance()
+
+    payload = _driver(lambda d, c, q: ('x', None)).run_agent(ii, question, emit_answers_lane=False)
+
+    assert ii.instance.written == [] and ii.instance.sse == []
+    assert payload['stack'][0]['name'] == 'invalid_request'
+
+
+# ---------------------------------------------------------------------------
+# The stop reason, and failures
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ('trace', 'stop'),
+    [
+        (None, 'end_turn'),
+        ({'stop_reason': 'done'}, 'end_turn'),
+        ({'stop_reason': 'empty_plan'}, 'end_turn'),
+        ({'stop_reason': 'max_waves'}, 'max_tokens'),
+        ({'stop_reason': 'max_iterations'}, 'max_tokens'),
+        ({'stop_reason': 'something new'}, 'end_turn'),
+    ],
+)
+def test_the_stop_reason_is_mapped_once(trace, stop):
+    ii = _IInstance(_Tools())
+
+    _driver(lambda d, c, q: ('answer', trace)).run_agent(ii, _question())
+
+    assert ii.instance.written[0].stopReason == stop
+
+
+def test_a_run_whose_trace_says_error_is_a_failure_with_no_content():
+    """agent_rocketride answers from what it gathered when planning failed; the failure stands."""
+    ii = _IInstance(_Tools())
+    trace = {'stop_reason': 'error', 'error': 'RuntimeError: rate limited'}
+
+    payload = _driver(lambda d, c, q: ('Best effort answer.', trace)).run_agent(ii, _question())
+
+    answer = ii.instance.written[0]
+    assert answer.error.code == 'provider_error' and 'rate limited' in answer.error.message
+    assert answer.items() == [] and answer.stopReason is None
+    # A parent agent still reads what the run produced
+    assert payload['content'] == 'Best effort answer.'
+
+
+def test_a_run_that_raises_is_a_failure_with_no_content():
+    def boom(_d, _c, _q):
+        raise RuntimeError('provider said no')
+
+    ii = _IInstance(_Tools())
+    _driver(boom).run_agent(ii, _question())
+
+    answer = ii.instance.written[0]
+    assert answer.error.code == 'provider_error'
+    assert answer.error.message == 'RuntimeError: provider said no'
+    assert answer.items() == []
+
+
+def test_the_tool_call_guard_is_a_failure_with_no_content():
+    ii = _IInstance(_Tools(), require_tool_call=True)
+
+    _driver(lambda d, c, q: ('narrated', None)).run_agent(ii, _question())
+
+    answer = ii.instance.written[0]
+    assert answer.error is not None and 'require_tool_call' in answer.error.message
+    assert answer.items() == []
+
+
+# ---------------------------------------------------------------------------
+# The question's own media
+# ---------------------------------------------------------------------------
+
+
+def test_the_questions_files_are_named_by_path_for_the_tools():
+    seen: List[Question] = []
+    question = _question('What is in this picture?')
+    question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/cat.png')))
+    question.addItem(ImageItem(value=MediaValue(mimeType='image/png', url='https://only/a/link.png')))
+
+    _driver(_record_question(seen)).run_agent(_IInstance(_Tools((PLAIN_TOOL,))), question)
+
+    assert seen[0].context == [
+        'Files given with this question. A tool that takes a file takes its path:\n- image (image/png): .tmp/cat.png'
+    ]
+    assert question.context == []
+
+
+def test_every_prompt_to_the_model_passes_through_the_question_media_hook():
+    """A driver's hook (``attach_question_media``) sees each prompt with the run's question media, and the model is sent what it returns."""
+    from types import SimpleNamespace
+
+    hooked: List[Tuple[Any, List[Any]]] = []
+    sent: List[Any] = []
+
+    class _Hooked(AgentBase):
+        FRAMEWORK = 'stub'
+
+        def attach_question_media(self, context, prompt):
+            hooked.append((prompt, context.question_media.take()))
+            return prompt
+
+        def _run(self, *, context, question):
+            return self.call_llm(context, 'hello'), None
+
+    class _LLM:
+        def invoke(self, param):
+            sent.append(param.question)
+            return SimpleNamespace(getText=lambda: 'hi there')
+
+    question = _question()
+    question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/q.png')))
+    ii = _IInstance(_Tools((PLAIN_TOOL,)))
+    ii._agent_host.llm = _LLM()
+
+    _Hooked.__new__(_Hooked).run_agent(ii, question)
+
+    assert len(hooked) == 1 and [item.value.path for item in hooked[0][1]] == ['.tmp/q.png']
+    assert sent == [hooked[0][0]]
+    assert ii.instance.written[0].getText() == 'hi there'

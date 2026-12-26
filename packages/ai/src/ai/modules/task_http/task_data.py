@@ -10,7 +10,9 @@ from rocketlib import Entry, getObject
 from rocketlib.config import coerce
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.handshake_gate import handshake_gate
-from ai.constants import CONST_HTTP_UNPACK_WRITE_BYTES
+from ai.common.schema import AudioItem, ImageItem, MediaValue, Question, VideoItem
+from ai.constants import CONST_HTTP_KEPT_MAX_BYTES, CONST_HTTP_UNPACK_WRITE_BYTES
+from ai.modules.data.data_conn import STREAM_VALUE_MAX_BYTES
 from ai.web import WebServer, response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
 from ai.modules.task import refusal_log
@@ -19,6 +21,13 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
+from rocketride.mixins.chat import (
+    ATTACHMENT_FOLDER,
+    MEDIA_EXTENSIONS,
+    QUESTION_MIMETYPE,
+    file_extension,
+    tmp_file_name,
+)
 from .body import (
     BodyTooLarge,
     FormField,
@@ -51,6 +60,12 @@ OPEN_REFUSED_CODES = frozenset(
         OutOfCreditsError.code,
     }
 )
+
+# The item a file beside a form's question part is attached as, by the kind its media type names
+_MEDIA_ITEMS = {'image': ImageItem, 'audio': AudioItem, 'video': VideoItem}
+
+# The most bytes one file attached to a question may be: what the server keeps of a body it cannot stream
+ATTACHMENT_MAX_BYTES = CONST_HTTP_KEPT_MAX_BYTES
 
 
 def _error_envelope(e: Exception) -> Dict[str, Any]:
@@ -615,9 +630,272 @@ class RequestProcessing:
         # part holds Python's lock, so a part of the full 1 MiB can still hold them up for a moment
         return await asyncio.to_thread(typed_field, declared, field.content, field.form_charset)
 
+    def _is_question_part(self, value: Any) -> bool:
+        """
+        Whether a form part is marked as the question (``application/rocketride-question``), with a filename or without.
+
+        Args:
+            value: The part: a ``FormField``, an ``UploadFile``, or a string.
+
+        Returns:
+            True for a part whose own Content-Type is the question type; a field's name or text never makes one.
+        """
+        if isinstance(value, FormField):
+            content_type = value.content_type
+        elif isinstance(value, UploadFile):
+            content_type = value.content_type or ''
+        else:
+            return False
+        return self._getMimeType(content_type).startswith(QUESTION_MIMETYPE)
+
+    async def _question_part_bytes(self, unique_key: str, value: Any) -> bytes:
+        """
+        The question part's JSON: a field's bytes, or a file part read whole up to the most one question may be.
+
+        Args:
+            unique_key: The part's key, for the refusal.
+            value: The part (``_is_question_part``).
+
+        Returns:
+            Its bytes.
+
+        Raises:
+            BodyTooLarge: A file part larger than ``STREAM_VALUE_MAX_BYTES``.
+        """
+        if isinstance(value, FormField):
+            return value.content
+        content = await value.read(STREAM_VALUE_MAX_BYTES + 1)
+        if len(content) > STREAM_VALUE_MAX_BYTES:
+            raise BodyTooLarge(
+                f'The question part "{unique_key}" is larger than the {STREAM_VALUE_MAX_BYTES} bytes a question may be'
+            )
+        return content
+
+    def _attachment_of(self, unique_key: str, value: Any) -> Optional[Tuple[str, str]]:
+        """
+        What a form part beside the question is attached as: the item kind and the media type.
+
+        Only an image, audio or video file attaches. Its type is the part's own,
+        or, when the part names none (or ``application/octet-stream``), the one
+        its filename's extension names in the SDKs' table (``MEDIA_EXTENSIONS``).
+
+        Args:
+            unique_key: The part's key, for a refusal.
+            value: The part.
+
+        Returns:
+            ``(kind, mime type)``; None for a file input left empty (no filename, no bytes), which a browser sends.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` for a part that is not a file, or a file that is not media.
+        """
+        # Step 1: text is text, never an attachment: it belongs in the question itself
+        if not isinstance(value, UploadFile):
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'The form part "{unique_key}" is not a file: beside a part marked {QUESTION_MIMETYPE} a form takes '
+                'image, audio and video files only; put text in the question itself',
+                field=unique_key,
+            )
+        if not value.filename and not value.size:
+            return None
+
+        # Step 2: the part's own type; else the one its extension names
+        mime_type = self._getMimeType(value.content_type or '')
+        if mime_type in ('', 'application/octet-stream'):
+            extension = file_extension(value.filename)
+            mime_type = next(
+                (name for name, ext in MEDIA_EXTENSIONS.items() if extension and ext == extension), mime_type
+            )
+
+        # Step 3: only media attaches to a question
+        kind = mime_type.split('/', 1)[0]
+        if kind not in _MEDIA_ITEMS:
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'The file "{value.filename or unique_key}" is {mime_type or "of no type"}: only image, audio and '
+                f'video files attach to a question ({QUESTION_MIMETYPE}); send other files in a form without a '
+                'question part, where each is its own object',
+                field=unique_key,
+            )
+        return kind, mime_type
+
+    async def _store_attachment(self, unique_key: str, upload: UploadFile, mime_type: str) -> str:
+        """
+        Store one attached file in the caller's ``.tmp``, written in chunks through one write handle as it is read.
+
+        The part was spooled by the form parser (in memory up to 1 MiB, on disk
+        past it), so it is never held whole here. A write that fails partway is
+        discarded, never committed.
+
+        Args:
+            unique_key: The part's key, for a refusal.
+            upload: The part.
+            mime_type: Its media type (``_attachment_of``), which names the extension.
+
+        Returns:
+            The client path it was stored at: ``.tmp/<unique id><extension>``.
+
+        Raises:
+            BodyTooLarge: The file is larger than ``ATTACHMENT_MAX_BYTES``.
+            Exception: The store refused or failed.
+        """
+        # Step 1: too large by the size the parser counted, before anything is opened
+        too_large = BodyTooLarge(
+            f'The file "{upload.filename or unique_key}" is larger than the {ATTACHMENT_MAX_BYTES} bytes a file '
+            'attached to a question may be'
+        )
+        if (upload.size or 0) > ATTACHMENT_MAX_BYTES:
+            raise too_large
+
+        # Step 2: a name of its own in .tmp's one layout, its extension the one its type names, else the file's own
+        path = f'{ATTACHMENT_FOLDER}/{tmp_file_name(mime_type, upload.filename or "")}'
+
+        # Step 3: written piece by piece on one handle; the close commits it
+        handle = (await self._client.fs_open(path, 'w'))['handle']
+        written = 0
+        try:
+            await upload.seek(0)
+            while piece := await upload.read(CONST_HTTP_UNPACK_WRITE_BYTES):
+                written += len(piece)
+                if written > ATTACHMENT_MAX_BYTES:
+                    raise too_large
+                await self._client.fs_write(handle, piece)
+            await self._client.fs_close(handle, 'w')
+        except BaseException:
+            # Discarded, so the file is never created; the server discards a handle left open when the connection ends
+            with contextlib.suppress(Exception):
+                await self._client.fs_close(handle, 'w', discard=True)
+            raise
+        self._client.debug_message(f'Stored {written} bytes of "{upload.filename or unique_key}" at {path}')
+        return path
+
+    async def _remove_attachments(self, paths: List[str]) -> None:
+        """
+        Delete the files this request stored for its question, which never ran: best effort.
+
+        Args:
+            paths: Their client paths.
+        """
+        for path in paths:
+            try:
+                await self._client.fs_delete(path)
+            except Exception as e:
+                self._client.debug_message(f'Could not remove {path}, stored for a question that never ran: {e}')
+
+    async def _processQuestionForm(
+        self, request: Request, keyed: List[Tuple[str, Any]], question_key: str
+    ) -> DataResult:
+        """
+        Run a form with one question part as ONE question: every other part is a file attached to it.
+
+        Each image, audio or video file is stored in the caller's ``.tmp`` and
+        attached to the question as a media item by its path, in the order the
+        parts were sent, before the pipe is opened. Then the question
+        goes as one object on one pipe, and the request has one result, under
+        the question part's key. Every part is checked before anything is
+        stored: a part that is not a media file refuses the whole form, so
+        nothing runs apart from the question and nothing is silently dropped.
+        A request that fails before its pipe opens (a later file too large, a
+        store that fails, the open refused, the caller gone) leaves none of
+        its files behind.
+
+        Args:
+            request: The request, its form read whole.
+            keyed: Every part, ``(unique key, value)``, in the order sent.
+            question_key: The key of the one question part.
+
+        Returns:
+            The result of the one object.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` for a question that does not parse, a part that does not attach,
+                files with a turn-mode question (``messages``), or a caller with no user (and so no ``.tmp``).
+            BodyTooLarge: The question part, or a file, is too large.
+        """
+        dataResults = DataResult(objectsRequested=1)
+        parts = dict(keyed)
+        question_part = parts[question_key]
+
+        # Step 1: the question, parsed before anything is stored
+        content = await self._question_part_bytes(question_key, question_part)
+        try:
+            question = Question.model_validate_json(content)
+        except Exception as e:
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'The form part "{question_key}" is marked {QUESTION_MIMETYPE} and is not a question: {e}',
+                field=question_key,
+            ) from None
+
+        # Step 2: every other part attaches, or the form is refused; in the order sent
+        attachments = []
+        for unique_key, value in keyed:
+            if unique_key == question_key:
+                continue
+            attachment = self._attachment_of(unique_key, value)
+            if attachment is not None:
+                attachments.append((unique_key, value, *attachment))
+
+        if attachments:
+            # Step 3: media items cannot ride a turn-mode question, as Question.addItem refuses them
+            if question.isTurn():
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    f'The question in "{question_key}" carries messages, and files attach to a question as items, '
+                    'which cannot be used with messages: send the conversation in history',
+                    field=question_key,
+                )
+
+            # Step 4: the files go to the caller's own .tmp, which a credential that names no user does not have
+            account = getattr(request.state, 'account', None)
+            if account is not None and not getattr(account, 'userId', ''):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "Files attached to a question are stored in the caller's .tmp, and this credential names no "
+                    'user, so it has no .tmp: use a key that belongs to a user, or send the files without a question part',
+                    field=question_key,
+                )
+
+        # The pipe's type: the question part's own, without its parameters
+        mime_type = self._getMimeType(question_part.content_type or QUESTION_MIMETYPE)
+        stored: List[str] = []
+        try:
+            # The form has been read whole: from here a caller who leaves aborts the request
+            async with self._abort_on_disconnect(request):
+                # Step 5: each file stored and attached, in the order sent
+                for unique_key, upload, kind, media_type in attachments:
+                    path = await self._store_attachment(unique_key, upload, media_type)
+                    stored.append(path)
+                    question.addItem(_MEDIA_ITEMS[kind](value=MediaValue(mimeType=media_type, path=path)))
+
+                # A caller who left while the files were stored opens nothing
+                if self._abandoned:
+                    raise ClientDisconnect()
+
+                # Step 6: the question, with its files, as one object on one pipe
+                filename = f'{question_key}-{str(uuid.uuid4())}'
+                body = question.model_dump_json().encode('utf-8')
+                unique_key, result, obj = await self._send_bytes(body, mime_type, filename, question_key)
+        except BaseException:
+            await self._remove_attachments(stored)
+            raise
+
+        # Step 7: an open the server refused ran nothing, so nothing it was given is kept
+        if self._refused:
+            await self._remove_attachments(stored)
+        self._processSingleResult(result, obj, dataResults, unique_key)
+        return dataResults
+
     async def _processMultipart(self, request: Request) -> DataResult:
         """
         Process all form data fields using concurrent streaming, handling both files and strings.
+
+        A form with exactly one part marked ``application/rocketride-question``
+        and other parts is that one question, its files attached
+        (``_processQuestionForm``); a form with more than one is refused. Any
+        other form, a question part alone among them, runs each part as its
+        own object.
 
         Args:
             request: The incoming HTTP request containing form data
@@ -648,9 +926,9 @@ class RequestProcessing:
             for key in all_keys:
                 key_counts[key] = key_counts.get(key, 0) + 1
 
-            # Second pass: create unique keys and form items in submission order
+            # Second pass: create unique keys in submission order
             key_counters = {}  # Track current counter for each key
-            form_items = []
+            keyed: List[Tuple[str, Any]] = []
 
             for key, value in all_items:
                 # Determine unique key based on whether this key appears multiple times
@@ -664,7 +942,25 @@ class RequestProcessing:
                 else:
                     # Key is unique, use as-is
                     unique_key = key
+                keyed.append((unique_key, value))
 
+            # A form with ONE part marked as a question and other parts is that question, its files attached to
+            # it: one object, one run. More than one cannot say which the files belong to. A question
+            # part alone has nothing to attach: it is its own object below, its bytes as sent, as before
+            question_keys = [unique_key for unique_key, value in keyed if self._is_question_part(value)]
+            if len(question_keys) > 1:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    f'A form may hold one part marked {QUESTION_MIMETYPE}, the question its files are attached to; '
+                    f'this one holds {len(question_keys)} ({", ".join(question_keys)}): send each question on its own',
+                    field=question_keys[1],
+                )
+            if question_keys and len(keyed) > 1:
+                return await self._processQuestionForm(request, keyed, question_keys[0])
+
+            # No question part: every part is its own object, on its own pipe
+            form_items = []
+            for unique_key, value in keyed:
                 if isinstance(value, UploadFile):  # It's a file upload
                     form_items.append(('file', unique_key, value))
                 elif isinstance(value, FormField):  # It's a part without a filename, with the type it names
@@ -1009,8 +1305,15 @@ async def task_Data(
     ``endpoints``, and the caller is who pays.
 
     This endpoint handles two types of uploads:
-    1. Multipart form data with files and text fields
+    1. Multipart form data with files and text fields: each part its own
+       object; but a form with one part marked ``application/rocketride-question``
+       is ONE question, its image, audio and video files stored in the
+       caller's ``.tmp`` and attached to it by path, in the order sent
     2. Raw request body streams (PUT/POST with direct content)
+
+    A question's inline media (base64 ``data`` in an item or a history entry)
+    is stored in the caller's ``.tmp`` on arrival and passed on by path
+    (``ai.modules.data.question_media``).
 
     Query-string parameters are per-call parameters (the reserved names
     ``teamId``/``runKind``/``auth``/``token`` are refused), each converted
@@ -1026,6 +1329,9 @@ async def task_Data(
     Example Usage:
         # Multipart form upload
         curl -X POST "http://localhost:8000/webhook/acme.docBrain.parsePDF"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -F "file=@document.pdf"              -F "question=What is this about?"
+
+        # One question with two pictures attached, in this order
+        curl -X POST "http://localhost:8000/webhook/acme.vision.chat"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -F 'question={"questions":[{"text":"What changed?"}]};type=application/rocketride-question'              -F "before=@before.png"              -F "after=@after.png"
 
         # Raw stream upload (PUT or POST)
         curl -X PUT "http://localhost:8000/task/data/acme.docBrain.parsePDF"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: application/pdf"              -H "Content-Disposition: attachment; filename=document.pdf"              --data-binary @document.pdf

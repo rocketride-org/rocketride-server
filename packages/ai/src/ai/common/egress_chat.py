@@ -625,9 +625,12 @@ def _provider_message(error: Any) -> Optional[str]:
     return _folded(sanitize_provider_message(text))
 
 
-def _caused_by_tls(error: BaseException) -> bool:
+def caused_by_tls(error: BaseException) -> bool:
     """
     Whether a TLS handshake or certificate failure lies anywhere in an error's chain.
+
+    Public: a sentence that names a refused connection says "TLS refused" when this holds
+    (``provider_errors.first_use_error``).
 
     Follows ``__cause__``, else ``__context__``, and stops at an error it has
     already seen, so a chain that loops back on itself ends.

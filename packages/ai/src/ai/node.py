@@ -1127,6 +1127,15 @@ def run():
     # bring another version of a package they load, and this run must import that one
     _prepare_environment()
 
+    # Every certificate this run checks is checked against the operating system's trust store from here on
+    # (ai.common.ssl). Right after the run's packages are resolved, so what the switch imports is the run's own
+    # version, and before the rest of the run's imports, so no library this run loads can keep a reference to the
+    # ssl.SSLContext class the switch replaces (botocore and pymongo do, and recurse without end when they build
+    # a context on it after the switch)
+    from ai.common.ssl import ensure as use_os_trust_store
+
+    use_os_trust_store()
+
     # The engine's metrics next, before any node code is loaded: importing
     # them hands the engine its snapshot and task hooks once, and an
     # engine whose C++ and Python halves do not match fails here, at its start

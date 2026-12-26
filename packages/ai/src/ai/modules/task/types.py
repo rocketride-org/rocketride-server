@@ -195,8 +195,9 @@ class TaskError(RuntimeError):
       7.2): no event from the subprocess for ``CONST_MAX_READY_TIME``, a
       spec that cannot be keyed; ``engineKey``
     - TASK_PARAM_REJECTED: per-call ``params`` named a public name the
-      pipeline's ``parameters`` map does not expose (plan 5.4 item 5);
-      ``errors`` lists ``{name, reason}`` per rejected key
+      pipeline's ``parameters`` map does not expose, or a value its setting
+      refuses (plan 5.4 item 5); ``errors`` rides the error packet, one
+      ``{name, reason}`` per rejected key, by its public name
     - TASK_VERSION_MISMATCH: a login named a wire protocol this server does
       not speak (plan 3.8, 11.2), or named none while protocol 1 is no
       longer accepted; ``serverProtocol`` and ``clientProtocol``
@@ -260,6 +261,12 @@ class TaskError(RuntimeError):
         # argument a refusal names when it names several (T1: each field an
         # update moved), ``field`` the first
         INVALID_ARGUMENT: ('field', 'fields', 'requires'),
+        # Each refused parameter as ``{name, reason}``: the PUBLIC name the call
+        # gave it and why, in a sentence that names settings by their public
+        # names, the choices or bounds the leaf allows and the type it expects,
+        # never a component, a schema path or the value sent
+        # (``parameters.resolve_call_params``, ``TaskControl.check_params``)
+        PARAM_REJECTED: ('errors',),
         # True when an engine may have had the request: it may have run in part, and cost money
         STOPPED: ('mayHaveRun',),
         ENGINE_UNAVAILABLE: ('mayHaveRun',),

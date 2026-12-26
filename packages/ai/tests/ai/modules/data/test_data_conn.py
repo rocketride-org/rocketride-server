@@ -3207,7 +3207,7 @@ def _make_process_conn(monkeypatch, pipe):
     Build a DataConn whose target hands out ``pipe``, with the steps after the open recorded, not run.
 
     The open is the real one (``_open_sync``); ``_write_sync``, ``_flush_text``, ``_close_sync``,
-    ``_fail_unfinished`` and ``_cleanup_pipe`` append their names to ``conn.steps``.
+    ``_close_cancelled``, ``_fail_unfinished`` and ``_cleanup_pipe`` append their names to ``conn.steps``.
 
     Args:
         monkeypatch: pytest fixture.
@@ -3225,6 +3225,8 @@ def _make_process_conn(monkeypatch, pipe):
     conn._thread_count = 2
     conn._pipe_map = {}
     conn._processing = set()
+    conn._one_frame = {}
+    conn._one_frame_lock = threading.Lock()
     conn._pipe_timeout = 60
     conn._ensure_pipe_sem = AsyncMock(return_value=conn._pipe_sem)
     conn._determine_lane = lambda mime, p: 'text' if mime == 'text/plain' else 'raw'
@@ -3244,6 +3246,13 @@ def _make_process_conn(monkeypatch, pipe):
     conn._close_sync = lambda conn_pipe: conn.steps.append(('close',)) or {'objectId': 'obj-1'}
     conn._fail_unfinished = lambda conn_pipe, error: conn.steps.append(('fail', str(error)))
     conn._cleanup_pipe = lambda conn_pipe: conn.steps.append(('cleanup', conn_pipe.has_failed))
+
+    def close_cancelled(conn_pipe):
+        """Release a cancelled request's object, as the real one ends with the binding closed."""
+        conn.steps.append(('released',))
+        conn_pipe.is_open = False
+
+    conn._close_cancelled = close_cancelled
     return conn, target
 
 
@@ -3427,6 +3436,300 @@ async def test_a_one_frame_request_missing_a_part_is_refused_before_any_pipe_is_
 
     target.getPipe.assert_not_called()
     assert conn._pipe_sem._value == 2
+
+
+# =============================================================================
+# ONE-FRAME REQUESTS: CANCELLED BY THEIR REQUEST ID
+# =============================================================================
+
+
+def _cancel_frame(binding):
+    """A cancel frame for a one-frame request as the server forwards it: no pipeId, the request's id in the stamp."""
+    return {'subcommand': 'cancel', '_caller': {'correlationId': binding}}
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_is_cancelled_while_its_node_waits(monkeypatch):
+    """
+    A cancel naming the request reaches its pipe while the node waits: the request answers TASK_CANCELLED.
+
+    The node is inside its write when the cancel lands; the engine accepts it, the binder refuses the
+    write, and the object is released without its close: no END framing, no flush, the pipe back failed.
+    """
+    from ai.constants import CONST_TASK_CANCELLED_CODE
+    from ai.modules.data.data_conn import RequestCancelled
+
+    pipe = MagicMock(pipeId=7, traceId=40)
+    flagged = threading.Event()
+    pipe.cancel.side_effect = _accepts(flagged)
+    conn, _target = _make_process_conn(monkeypatch, pipe)
+    binding = 'a' * 32
+    inside = threading.Event()
+
+    def write(conn_pipe, data):
+        # The node waits, as for a provider, until its request is cancelled; then the binder refuses the lane
+        conn.steps.append(('write', data))
+        inside.set()
+        flagged.wait(10)
+        raise _cancelled_code()
+
+    conn._write_sync = write
+    try:
+        running = asyncio.ensure_future(
+            conn._process(
+                {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+                _process_arguments(correlationId=binding, _caller={'correlationId': binding}),
+            )
+        )
+        await asyncio.to_thread(inside.wait, 10)
+
+        answer = await conn._cancel({}, _cancel_frame(binding))
+        with pytest.raises(RequestCancelled) as err:
+            await running
+    finally:
+        flagged.set()
+        data_conn._TRACE_BINDINGS.pop(40, None)
+
+    # The cancel was the engine's, on this request's pipe, and the answer is the request's own code
+    assert answer == {'cancelled': True}
+    pipe.cancel.assert_called_once_with()
+    assert err.value.code == CONST_TASK_CANCELLED_CODE
+
+    # Released, not finished: the engine's close never ran, nothing failed it twice, the pipe went back failed
+    assert conn.steps == [('write', b'hello'), ('released',), ('cleanup', True)]
+    assert conn._one_frame == {} and conn._processing == set() and conn._pipe_sem._value == 2
+
+
+@pytest.mark.asyncio
+async def test_a_one_frame_request_cancelled_while_it_waits_for_a_slot_never_takes_a_pipe(monkeypatch):
+    """A cancel that lands before the request has a pipe is accepted, and the request never runs."""
+    from ai.modules.data.data_conn import RequestCancelled
+
+    conn, target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=41))
+    binding = 'b' * 32
+
+    # Every slot is taken: the request waits for one
+    for _ in range(2):
+        await conn._pipe_sem.acquire()
+    running = asyncio.ensure_future(
+        conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(correlationId=binding, _caller={'correlationId': binding}),
+        )
+    )
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert not running.done()
+
+    assert await conn._cancel({}, _cancel_frame(binding)) == {'cancelled': True}
+
+    # A slot frees: the request takes it, sees the cancel and gives it back without taking a pipe
+    conn._pipe_sem.release()
+    with pytest.raises(RequestCancelled, match='before it ran'):
+        await running
+    conn._pipe_sem.release()
+
+    target.getPipe.assert_not_called()
+    assert conn.steps == []
+    assert conn._one_frame == {} and conn._processing == set() and conn._pipe_sem._value == 2
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_accepted_during_the_engines_flush_answers_cancelled(monkeypatch):
+    """Once the object is in the engine's close, a cancel the engine still accepts (its flush pass) answers TASK_CANCELLED."""
+    from ai.modules.data.data_conn import RequestCancelled
+
+    pipe = MagicMock(pipeId=7, traceId=42)
+    flagged = threading.Event()
+    pipe.cancel.side_effect = _accepts(flagged)
+    conn, _target = _make_process_conn(monkeypatch, pipe)
+    binding = 'c' * 32
+    closing = threading.Event()
+
+    def close(conn_pipe):
+        # The engine's close, its flush pass taking the cancel; the result it returns is not the answer
+        conn.steps.append(('close',))
+        closing.set()
+        flagged.wait(10)
+        return {'objectId': 'obj-1', 'error': 'Pipeline request cancelled'}
+
+    conn._close_sync = close
+    try:
+        running = asyncio.ensure_future(
+            conn._process(
+                {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+                _process_arguments(correlationId=binding, _caller={'correlationId': binding}),
+            )
+        )
+        await asyncio.to_thread(closing.wait, 10)
+        assert await conn._cancel({}, _cancel_frame(binding)) == {'cancelled': True}
+        with pytest.raises(RequestCancelled):
+            await running
+    finally:
+        flagged.set()
+        data_conn._TRACE_BINDINGS.pop(42, None)
+
+    # Handed to the engine's close, so nothing here released it again; the pipe went back failed
+    assert conn.steps == [('write', b'hello'), ('close',), ('cleanup', True)]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_after_the_close_pass_began_is_too_late_and_the_result_stands(monkeypatch):
+    """The engine refuses a cancel once its close pass has begun: the cancel is told so and the request answers its result."""
+    pipe = MagicMock(pipeId=7, traceId=43)
+    pipe.cancel.return_value = False
+    conn, _target = _make_process_conn(monkeypatch, pipe)
+    binding = 'd' * 32
+    closing, release = threading.Event(), threading.Event()
+
+    def close(conn_pipe):
+        conn.steps.append(('close',))
+        closing.set()
+        release.wait(10)
+        return {'objectId': 'obj-1'}
+
+    conn._close_sync = close
+    try:
+        running = asyncio.ensure_future(
+            conn._process(
+                {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+                _process_arguments(correlationId=binding, _caller={'correlationId': binding}),
+            )
+        )
+        await asyncio.to_thread(closing.wait, 10)
+        with pytest.raises(ValueError, match='too late'):
+            await conn._cancel({}, _cancel_frame(binding))
+        release.set()
+        body = await running
+    finally:
+        release.set()
+        data_conn._TRACE_BINDINGS.pop(43, None)
+
+    assert body == {'objectId': 'obj-1', 'traceId': 43}
+    assert conn.steps == [('write', b'hello'), ('close',), ('cleanup', False)]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_once_the_request_has_answered_touches_nothing_of_it(monkeypatch):
+    """A one-frame request that answered is past its cancel: its result stood, and its pipe is not touched."""
+    pipe = MagicMock(pipeId=7, traceId=44)
+    conn, _target = _make_process_conn(monkeypatch, pipe)
+    binding = 'e' * 32
+    try:
+        body = await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(correlationId=binding, _caller={'correlationId': binding}),
+        )
+    finally:
+        data_conn._TRACE_BINDINGS.pop(44, None)
+
+    # Nothing runs under the id any more: the cancel is refused, and the answer the request gave stands
+    with pytest.raises(ValueError, match='names no request running here'):
+        await conn._cancel({}, _cancel_frame(binding))
+    pipe.cancel.assert_not_called()
+    assert body == {'objectId': 'obj-1', 'traceId': 44}
+    assert conn._one_frame == {}
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_for_an_id_that_never_arrived_is_refused_and_keeps_nothing(monkeypatch):
+    """The server writes a cancel only after its request's frame: an id nothing runs under is refused, never kept."""
+    conn, target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=46))
+    binding = '1' * 32
+
+    with pytest.raises(ValueError, match='names no request running here'):
+        await conn._cancel({}, _cancel_frame(binding))
+    assert conn._one_frame == {}
+
+    # A request under that id that comes after it runs as any other: nothing of the refused cancel was kept
+    try:
+        body = await conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(correlationId=binding, _caller={'correlationId': binding}),
+        )
+    finally:
+        data_conn._TRACE_BINDINGS.pop(46, None)
+    target.getPipe.assert_called_once()
+    assert body == {'objectId': 'obj-1', 'traceId': 46}
+    assert conn.steps == [('write', b'hello'), ('close',), ('cleanup', False)]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_taken_right_after_its_request_frame_finds_the_request(monkeypatch):
+    """
+    The request is in the table from the first step its frame is taken in: a cancel taken next always reaches it.
+
+    The connection takes each frame in a task of its own, in arrival order. The request's task registers it before
+    its first wait (for a slot, none free here), so the cancel's task, started after it, finds it and is accepted.
+    """
+    from ai.modules.data.data_conn import RequestCancelled
+
+    conn, target = _make_process_conn(monkeypatch, MagicMock(pipeId=7, traceId=47))
+    binding = '2' * 32
+    for _ in range(2):
+        await conn._pipe_sem.acquire()
+
+    # The two frames as the transport takes them: one task each, the request's first
+    running = asyncio.ensure_future(
+        conn._process(
+            {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+            _process_arguments(correlationId=binding, _caller={'correlationId': binding}),
+        )
+    )
+    cancelling = asyncio.ensure_future(conn._cancel({}, _cancel_frame(binding)))
+    assert await cancelling == {'cancelled': True}
+
+    conn._pipe_sem.release()
+    with pytest.raises(RequestCancelled, match='before it ran'):
+        await running
+    conn._pipe_sem.release()
+    target.getPipe.assert_not_called()
+    assert conn._one_frame == {} and conn._processing == set() and conn._pipe_sem._value == 2
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_names_only_its_own_request(monkeypatch):
+    """A cancel stamped with another request's id leaves the running request alone; it completes."""
+    pipe = MagicMock(pipeId=7, traceId=45)
+    conn, _target = _make_process_conn(monkeypatch, pipe)
+    binding = 'f' * 32
+    inside, release = threading.Event(), threading.Event()
+
+    def write(conn_pipe, data):
+        conn.steps.append(('write', data))
+        inside.set()
+        release.wait(10)
+
+    conn._write_sync = write
+    try:
+        running = asyncio.ensure_future(
+            conn._process(
+                {'command': 'rrext_process', 'seq': 1, 'arguments': {}},
+                _process_arguments(correlationId=binding, _caller={'correlationId': binding}),
+            )
+        )
+        await asyncio.to_thread(inside.wait, 10)
+        with pytest.raises(ValueError, match='names no request running here'):
+            await conn._cancel({}, _cancel_frame('0' * 32))
+        release.set()
+        body = await running
+    finally:
+        release.set()
+        data_conn._TRACE_BINDINGS.pop(45, None)
+
+    pipe.cancel.assert_not_called()
+    assert body == {'objectId': 'obj-1', 'traceId': 45}
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_naming_no_pipe_and_no_request_names_nothing():
+    """A cancel frame with neither a pipeId nor the server's request id is refused."""
+    conn = _make_conn()
+    conn._one_frame = {}
+    with pytest.raises(ValueError, match='No pipe_id specified'):
+        await conn._cancel({}, {'subcommand': 'cancel'})
+    with pytest.raises(ValueError, match='No pipe_id specified'):
+        await conn._cancel({}, {'subcommand': 'cancel', '_caller': {}})
 
 
 # =============================================================================

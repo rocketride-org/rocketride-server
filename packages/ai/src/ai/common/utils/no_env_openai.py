@@ -48,7 +48,12 @@ project, and only the headers the node passed.
 
 from typing import Any, Mapping, Optional
 
-__all__ = ['openai_ignores_the_environment']
+__all__ = ['OPENAI_API_BASE_URL', 'openai_ignores_the_environment']
+
+#: The base URL of OpenAI's own API: what a node passes as ``base_url`` when its connection names no other
+#: server. Passing it explicitly, never ``None``, keeps the SDK from reading ``OPENAI_BASE_URL`` from the
+#: engine's environment, the same rule as the headers above.
+OPENAI_API_BASE_URL = 'https://api.openai.com/v1'
 
 #: Where LangChain's OpenAI classes (ChatOpenAI, ChatXAI, OpenAIEmbeddings) keep the SDK clients they build.
 _LANGCHAIN_CLIENTS = ('root_client', 'root_async_client', 'client', 'async_client')

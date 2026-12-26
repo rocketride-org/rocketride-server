@@ -374,7 +374,11 @@ def resolve_call_params(
 
     Returns:
         ``(per_node, errors)``: ``{nodeId: {path: value}}`` keyed by the leaf's
-        schema path, and ``[{name, reason}]`` for every refused value.
+        schema path, and ``[{name, reason}]`` for every refused value. Both go
+        to the caller (``TASK_PARAM_REJECTED``'s ``errors``): ``name`` is the
+        public name, and a reason names settings by their public names, the
+        choices or bounds the leaf allows and the type it expects, never a
+        component, a schema path or the value sent.
     """
     from rocketlib import ConfigError
 
@@ -404,12 +408,14 @@ def resolve_call_params(
             component = components.get(node_id)
             views[node_id] = _view_of(component) if component is not None else None
         view = views[node_id]
+        # A reason names the parameter, never its target: the component and the
+        # config key are the pipeline's interior (describe_parameters)
         if view is None:
-            errors.append({'name': str(name), 'reason': f'component {node_id!r} does not resolve'})
+            errors.append({'name': str(name), 'reason': 'the setting it targets does not resolve in this pipeline'})
             continue
         path = view.leaf_path(key)
         if path is None:
-            errors.append({'name': str(name), 'reason': f'{node_id!r} has no config key {key!r}'})
+            errors.append({'name': str(name), 'reason': 'the setting it targets is not one its node has'})
             continue
         # Two names for one leaf would leave only the last value to validate
         other = names.get((node_id, path))
@@ -420,10 +426,13 @@ def resolve_call_params(
         names[(node_id, path)] = str(name)
 
     # Step 2: one overlay per node, the node's settings in miniature, so the
-    # data path and the node can never disagree about what is admissible
+    # data path and the node can never disagree about what is admissible. Its
+    # reasons call each setting by the public name the call gave it, never by
+    # its schema path (reference.linkValidity is the node's; linkValidity is
+    # the caller's)
     for node_id, values in by_node.items():
         try:
-            views[node_id].overlay(values)
+            views[node_id].overlay(values, {path: names[(node_id, path)] for path in values})
         except ConfigError as e:
             problems = e.problems or {path: str(e) for path in values}
             errors.extend(

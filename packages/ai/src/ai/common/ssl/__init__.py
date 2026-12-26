@@ -3,18 +3,19 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 """
-SSL trust store integration.
+The operating system's trust store, for every certificate an engine process checks.
 
 Embedded Python on Windows ships a default SSL context that loads only a
 narrow subset of the Windows ROOT store (often <30 CAs in practice on
-locked-down corporate machines). That breaks any model loader that
-downloads weights from a public CDN — TLS validation fails with
-"unable to get local issuer certificate" because the CA that signed the
-server's chain isn't in the loaded subset.
+locked-down corporate machines). Any HTTPS connection whose chain ends at a
+root outside that subset fails with "unable to get local issuer
+certificate": a model download from a public CDN, a provider's API, a
+customer's own server.
 
-This module installs `truststore` and patches Python's default SSL context
-to use the OS trust store directly (SChannel on Windows, SecureTransport on
-macOS, OpenSSL system roots on Linux). Effects:
+:func:`ensure` patches Python's ``ssl`` module with ``truststore`` so
+certificates are checked against the OS trust store directly (SChannel on
+Windows, the Security framework on macOS, OpenSSL's system roots on Linux).
+Effects:
   - All public CAs in the OS store are trusted, not just the subset
     `load_default_certs()` exposes.
   - Corporate root CAs deployed via Group Policy / MDM are picked up
@@ -22,73 +23,46 @@ macOS, OpenSSL system roots on Linux). Effects:
     (Zscaler, Netskope, BlueCoat, etc.).
   - urllib, requests, httpx, and anything using a default SSL context all
     benefit from the same patch — no per-callsite changes needed.
+  - Certificates loaded into a context (``load_verify_locations``, the
+    operator's ``RR_OUTBOUND_CA_FILE``) are trusted beside the OS store. A
+    context trusts the OS store whatever is loaded into it, and lists no CA
+    certificates (its ``get_ca_certs()`` raises ``NotImplementedError``).
 
-Scope: this patches the Python `ssl` layer. Downloads that shell out to pip
-(e.g. a `pip install <url>` inside a loader) use pip's own bundled CA store
-and are NOT covered here.
+When: once, as the process starts, by each process entry point, before it
+imports anything that could keep a reference to ``ssl.SSLContext``: the
+server's ``ai/eaas.py`` first thing, a task's ``ai/node.py`` right after
+its packages are resolved (``_prepare_environment``). The order is what makes
+the patch safe. A library that copies the class as it is imported
+(``botocore.httpsession``, ``pymongo.ssl_context``) and builds a context after
+the patch gets the original class, whose property setters look
+``SSLContext`` up in the ``ssl`` module again, find truststore's subclass of
+it, and recurse until the process dies of a stack overflow.
 
-Usage:
-    from ai.common.ssl import ensure
-    ensure()  # idempotent; performs the injection once per process
+truststore and certifi are packages the engine always has
+(``ai/requirements.txt``), so nothing is installed here.
 
-Injection is process-global, so `ensure()` is called from
-``BaseLoader._ensure_dependencies`` — the local-mode chokepoint every
-``load()`` passes through — rather than at package import. Remote-mode
-dispatch processes never load ML libraries or download weights, so they no
-longer pay for an injection they don't use.
+Scope: this patches the Python `ssl` layer of this process. A child process
+(a `pip install <url>` inside a loader, which uses pip's own bundled CA
+store) is NOT covered here.
 
-If truststore can't be installed or injected (e.g. very old Python), this
-falls back to pointing OpenSSL at certifi's bundle — better than the partial
-Windows store, but won't pick up corporate CAs.
+If truststore can't be imported or injected, this falls back to pointing
+OpenSSL at certifi's bundle — better than the partial Windows store, but
+won't pick up corporate CAs — and the process starts all the same.
 """
 
 import os
-import threading
 
-from depends import depends
 from engLib import debug
-
-# Process-global one-shot guard: injection mutates the default SSL context for
-# the whole interpreter, so it must run exactly once per process. The lock makes
-# a concurrent caller wait for the first injection to finish instead of racing
-# ahead and downloading weights through a context that is not patched yet.
-_lock = threading.Lock()
-_attempted = False
 
 
 def ensure() -> None:
-    """Patch Python's default SSL context to use the OS trust store.
+    """Check every certificate this process checks against the OS trust store, or against certifi's bundle.
 
-    Idempotent and safe to call on every model load: the work runs once per
-    process. Callers arriving while the first injection is still in flight block
-    until it completes, so none of them proceeds on a half-patched context.
+    Called once, by a process entry point, as the process starts (see the
+    module docstring for why there). Never raises: a trust store that cannot be
+    switched must not stop the process from starting.
     """
-    global _attempted
-    if _attempted:
-        return
-
-    with _lock:
-        # Re-check under the lock: another thread may have finished the
-        # injection while this one was waiting for it.
-        if _attempted:
-            return
-        try:
-            _install_and_inject()
-        finally:
-            # Record the attempt even when it failed, so a broken environment
-            # is not re-run through the install lock on every later load().
-            _attempted = True
-
-
-def _install_and_inject() -> None:
-    """Install truststore and patch the SSL context, or fall back to certifi."""
-    requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
-
     try:
-        # Inside the guarded block on purpose: a failed install has to reach the
-        # certifi fallback below rather than propagate out of ensure().
-        depends(requirements)
-
         import truststore
 
         truststore.inject_into_ssl()
@@ -101,8 +75,10 @@ def _install_and_inject() -> None:
 
             os.environ.setdefault('SSL_CERT_FILE', certifi.where())
             os.environ.setdefault('REQUESTS_CA_BUNDLE', certifi.where())
-        except Exception:
+        except Exception as fallback_exc:
             # Both truststore and certifi fallback failed. Leave the default SSL
             # context untouched — downstream HTTPS calls will surface their own
             # error with a real traceback if validation fails.
-            debug(f'ai.common.ssl: trust store injection unavailable: {exc}')
+            debug(f'ai.common.ssl: OS trust store unavailable ({exc}), and certifi too ({fallback_exc})')
+            return
+        debug(f"ai.common.ssl: OS trust store unavailable ({exc}); certificates are checked against certifi's bundle")

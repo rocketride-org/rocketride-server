@@ -87,11 +87,15 @@ class AgentAnswer(TypedDict, total=False):
         content: Final user-facing answer text.
         meta: Run metadata.
         stack: Trace entries (tool calls, raw framework output, errors).
+        items: The answer's items in wire form, present only when the answer
+            holds media: a parent agent's ``call_tool`` registers those files,
+            so its own model can list them.
     """
 
     content: str
     meta: AgentMeta
     stack: List[AgentStackEntry]
+    items: List[Dict[str, Any]]
 
 
 AgentRunResult = tuple[str, Any]
@@ -140,6 +144,11 @@ AGENT_TOOL_OUTPUT_SCHEMA: Dict[str, Any] = {
             'required': ['framework', 'agent_id', 'run_id', 'started_at', 'ended_at'],
         },
         'stack': {'type': 'array', 'items': {'type': 'object'}, 'description': 'Run trace stack'},
+        'items': {
+            'type': 'array',
+            'items': {'type': 'object'},
+            'description': "The answer's items, present only when it holds files (each file by its path)",
+        },
     },
     'required': ['content', 'meta', 'stack'],
 }

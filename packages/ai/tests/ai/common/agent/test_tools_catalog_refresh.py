@@ -12,81 +12,24 @@ namespaced name), swaps that node's entries into the catalog atomically, and
 only then raises ``ToolNotFoundError`` (a ``ValueError`` subclass, so existing
 handlers still match) if the tool is still unknown.
 
-``host.py`` is loaded from its file so the tests also run without a built
-engine (the same approach as ``nodes/test/tool_mcp_client/test_mcp_agent_catalog.py``);
-inside the engine the real ``rocketlib`` is used untouched.
+``host.py`` is imported through its package: it imports its siblings
+(``answer.py``) and ``ai.common.schema``, so it no longer loads as a lone
+file with stand-ins for ``rocketlib``; the tests run in the engine, with the
+real ``rocketlib``.
 """
 
 from __future__ import annotations
 
-import importlib.util
-import sys
-import types
-from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
+from rocketlib import Ec
+from rocketlib.types import IInvokeTool
 
-_HOST_PY = Path(__file__).resolve().parents[4] / 'src' / 'ai' / 'common' / 'agent' / '_internal' / 'host.py'
-
-
-def _ensure_rocketlib_stubs() -> None:
-    """Provide the two rocketlib imports host.py needs when the engine is absent."""
-    try:
-        import rocketlib.types  # noqa: F401
-
-        return
-    except Exception:
-        pass
-
-    class IInvokeOp:
-        pass
-
-    class IInvokeTool(IInvokeOp):
-        class Query(IInvokeOp):
-            def __init__(self) -> None:
-                self.tools: List[Any] = []
-
-        class Invoke(IInvokeOp):
-            def __init__(self, *, tool_name: str, input: Any) -> None:
-                self.tool_name = tool_name
-                self.input = input
-                self.output = None
-
-        class Validate(IInvokeOp):
-            def __init__(self, *, tool_name: str, input: Any) -> None:
-                self.tool_name = tool_name
-                self.input = input
-
-    class IInvokeMemory(IInvokeTool):
-        pass
-
-    rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
-    if not hasattr(rocketlib, 'ToolDescriptor'):
-        rocketlib.ToolDescriptor = dict
-    if not hasattr(rocketlib, 'Ec'):
-        # The engine's error codes, as far as the host reads them
-        rocketlib.Ec = types.SimpleNamespace(PreventDefault=67, Exception=12)
-    rl_types = types.ModuleType('rocketlib.types')
-    rl_types.IInvokeOp = IInvokeOp
-    rl_types.IInvokeTool = IInvokeTool
-    rl_types.IInvokeMemory = IInvokeMemory
-    rocketlib.types = rl_types
-    sys.modules['rocketlib'] = rocketlib
-    sys.modules['rocketlib.types'] = rl_types
-
-
-_ensure_rocketlib_stubs()
-
-_spec = importlib.util.spec_from_file_location('_rr_agent_host_under_test', _HOST_PY)
-host = importlib.util.module_from_spec(_spec)
-sys.modules[_spec.name] = host
-_spec.loader.exec_module(host)
+from ai.common.agent._internal import host
 
 Tools = host.AgentHostServices.Tools
 ToolNotFoundError = host.ToolNotFoundError
-IInvokeTool = host.IInvokeTool
-Ec = sys.modules['rocketlib'].Ec
 
 
 def _engine_error(code: Any, message: str) -> Exception:

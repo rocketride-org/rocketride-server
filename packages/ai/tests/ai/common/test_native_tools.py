@@ -13,31 +13,57 @@ assertions read. The turn path runs the real drivers over mocked HTTP transports
 from __future__ import annotations
 
 import ast
+import base64
 import contextlib
 import importlib.util
 import json
 import re
+from collections import ChainMap
 from pathlib import Path
 
 import pytest
 import rocketlib
 from rocketlib.config import resolveConfig
+from rocketlib.doors import FILES_READ_MAX_SIZE, DoorError
 
 from ai.common.chat import ChatCall
 from ai.common.llm_base import LLMBase
 
 from ai.common.llm_tools import (
+    InvalidRequest,
     InvalidTurn,
+    MediaBlock,
+    MediaInputUnsupported,
+    MediaUserMessage,
     ToolNames,
     ToolsUnsupported,
+    conversation,
     from_langchain,
+    gemini_stop_reason,
     model_origin,
+    needs_native_tools,
     provider_tool_name,
     stop_reason,
     to_langchain,
     tool_specs,
+    turn_message,
 )
-from ai.common.schema import AssistantMessage, Question, ReasoningBlock, TextBlock, Tool, ToolCallBlock, UserMessage
+from ai.common.schema import (
+    AssistantMessage,
+    AudioItem,
+    ImageItem,
+    MediaValue,
+    Question,
+    QuestionHistory,
+    ReasoningBlock,
+    TextBlock,
+    TextItem,
+    Tool,
+    ToolCallBlock,
+    ToolResultItem,
+    ToolResultValue,
+    UserMessage,
+)
 
 langchain_anthropic = pytest.importorskip('langchain_anthropic')
 from langchain_core.messages import AIMessage, AIMessageChunk  # noqa: E402
@@ -124,10 +150,38 @@ def test_provider_names_are_legal_distinct_and_map_back():
         ('stop_sequence', False, 'stop_sequence'),
         ('tool_use', False, 'end_turn'),
         (None, False, 'end_turn'),
+        # Mistral: the model's own context length
+        ('model_length', False, 'max_tokens'),
+        # Gemini's upper-case FinishReason
+        ('STOP', False, 'end_turn'),
+        ('STOP', True, 'tool_use'),
+        ('MAX_TOKENS', False, 'max_tokens'),
+        ('CONTINUATION', False, 'max_tokens'),
+        ('SAFETY', False, 'refusal'),
+        ('RECITATION', False, 'refusal'),
+        ('PROHIBITED_CONTENT', False, 'refusal'),
+        ('IMAGE_SAFETY', False, 'refusal'),
+        ('OTHER', False, 'end_turn'),
     ],
 )
 def test_stop_reasons_normalize_and_agree_with_the_calls(raw, has_calls, expected):
     assert stop_reason(raw, has_calls) == expected
+
+
+def test_a_gemini_response_names_its_stop_reason_on_its_first_candidate():
+    import enum
+    from types import SimpleNamespace
+
+    # google-genai's FinishReason is an enum whose values are the API's names
+    FinishReason = enum.Enum('FinishReason', {'MAX_TOKENS': 'MAX_TOKENS', 'SAFETY': 'SAFETY'})
+
+    def response(*reasons):
+        return SimpleNamespace(candidates=[SimpleNamespace(finish_reason=reason) for reason in reasons])
+
+    assert gemini_stop_reason(response(FinishReason.MAX_TOKENS)) == 'max_tokens'
+    assert gemini_stop_reason(response(FinishReason.SAFETY, FinishReason.MAX_TOKENS)) == 'refusal'
+    assert gemini_stop_reason(response(None)) == 'end_turn'
+    assert gemini_stop_reason(SimpleNamespace(candidates=None)) == 'end_turn'
 
 
 def test_anthropic_wire_carries_signed_thinking_calls_results_and_cache_marks():
@@ -194,14 +248,40 @@ def test_a_model_message_decodes_with_caller_names_and_its_reasoning_kept_whole(
         response_metadata={'stop_reason': 'tool_use'},
     )
 
-    message, stop = from_langchain(reply, names, 'ChatAnthropic')
+    items, stop = from_langchain(reply, names, 'ChatAnthropic')
 
     assert stop == 'tool_use'
-    reasoning, text, call, bad = message.content
-    assert (reasoning.text, reasoning.state) == ('Label it.', {'origin': 'ChatAnthropic', 'block': thinking})
-    assert text.text == 'Labelling.'
-    assert (call.id, call.name, call.args) == ('call_3', 'tool_github_1.create_issue', {'labels': ['bug']})
-    assert (bad.id, bad.name, bad.args) == ('call_4', 'memory.peek', '{oops')
+    reasoning, text, call, bad = items
+    assert (reasoning.value.text, reasoning.value.state) == (
+        'Label it.',
+        {'origin': 'ChatAnthropic', 'block': thinking},
+    )
+    assert text.value == 'Labelling.'
+    assert (call.value.id, call.value.name, call.value.args) == (
+        'call_3',
+        'tool_github_1.create_issue',
+        {'labels': ['bug']},
+    )
+    assert (bad.value.id, bad.value.name, bad.value.args) == ('call_4', 'memory.peek', '{oops')
+
+
+def test_a_reply_keeps_the_providers_order_and_a_turn_message_regroups_it():
+    """A call written between two texts is an item between them; the turn's message keeps reasoning, text, calls."""
+    names = ToolNames.build([Tool(name='memory.peek')], [])
+    reply = AIMessage(
+        content=[
+            {'type': 'text', 'text': 'Looking.'},
+            {'type': 'tool_use', 'id': 'toolu_1', 'name': 'memory__peek', 'input': {}},
+            {'type': 'text', 'text': 'Then this.'},
+        ],
+        tool_calls=[{'id': 'toolu_1', 'name': 'memory__peek', 'args': {}}],
+    )
+
+    items, stop = from_langchain(reply, names, 'ChatAnthropic')
+
+    assert [item.type for item in items] == ['text', 'toolCall', 'text']
+    assert stop == 'tool_use'
+    assert [block.type for block in turn_message(items).content] == ['text', 'text', 'tool_call']
 
 
 def test_a_streamed_call_without_an_id_gets_a_unique_one_and_a_call_without_a_name_is_dropped():
@@ -212,18 +292,22 @@ def test_a_streamed_call_without_an_id_gets_a_unique_one_and_a_call_without_a_na
     ]
     names = ToolNames.build([Tool(name='memory.peek')], [])
 
-    message, stop = from_langchain(AIMessageChunk(content='', tool_call_chunks=chunks), names, 'ChatAnthropic')
+    items, stop = from_langchain(AIMessageChunk(content='', tool_call_chunks=chunks), names, 'ChatAnthropic')
 
-    first, second = message.content
-    assert (first.name, first.args, second.args) == ('memory.peek', {'key': 'a'}, {'key': 'b'})
-    assert first.id and second.id and first.id != second.id
+    first, second = items
+    assert (first.value.name, first.value.args, second.value.args) == ('memory.peek', {'key': 'a'}, {'key': 'b'})
+    assert first.value.id and second.value.id and first.value.id != second.value.id
     assert stop == 'tool_use'
 
 
 def test_think_tags_in_plain_text_become_reasoning_not_text():
-    message, stop = from_langchain(AIMessage(content='<think>plan</think>Done.'), ToolNames({}), 'ChatOpenAI')
+    items, stop = from_langchain(AIMessage(content='<think>plan</think>Done.'), ToolNames({}), 'ChatOpenAI')
 
-    assert [(type(b).__name__, getattr(b, 'text', None)) for b in message.content] == [
+    assert [(item.type, getattr(item.value, 'text', item.value)) for item in items] == [
+        ('reasoning', 'plan'),
+        ('text', 'Done.'),
+    ]
+    assert [(type(b).__name__, b.text) for b in turn_message(items).content] == [
         ('ReasoningBlock', 'plan'),
         ('TextBlock', 'Done.'),
     ]
@@ -438,6 +522,8 @@ def test_a_streamed_anthropic_tool_loop_with_thinking(monkeypatch):
     assert sent['tools'][0]['name'] == 'tool_github_1__create_issue'
     assert sent['system'][0]['cache_control'] == {'type': 'ephemeral'}
     assert 'Plan the call.' in ''.join(thinking)
+    # A turn's answer is the model's message, not items
+    assert isinstance(first.message, AssistantMessage) and first.answer == []
     assert first.stopReason == 'tool_use'
     assert first.getText() == 'Filing it.'
     assert [(c.id, c.name, c.args) for c in first.toolCalls()] == [
@@ -455,20 +541,25 @@ def test_a_streamed_anthropic_tool_loop_with_thinking(monkeypatch):
     assert (second.stopReason, second.getText(), second.toolCalls()) == ('end_turn', 'Filed #42.', [])
 
 
-def test_a_failed_stream_falls_back_to_one_invoke(monkeypatch):
+def _anthropic_reply(text):
+    """One Messages API reply, as a request that is not streamed receives it."""
     reply = {
         'id': 'msg_2',
         'type': 'message',
         'role': 'assistant',
         'model': 'claude-sonnet-4-6',
-        'content': [{'type': 'text', 'text': 'Done.'}],
+        'content': [{'type': 'text', 'text': text}],
         'stop_reason': 'end_turn',
         'stop_sequence': None,
         'usage': {'input_tokens': 10, 'output_tokens': 2},
     }
+    return 200, 'application/json', json.dumps(reply).encode()
+
+
+def test_a_failed_stream_falls_back_to_one_invoke(monkeypatch):
     error = {'type': 'error', 'error': {'type': 'invalid_request_error', 'message': 'bad stream'}}
     rejected = (400, 'application/json', json.dumps(error).encode())
-    transport = _Transport(rejected, rejected, (200, 'application/json', json.dumps(reply).encode()))
+    transport = _Transport(rejected, rejected, _anthropic_reply('Done.'))
     chat = _anthropic_driver(monkeypatch, transport, thinking=False)
     finished = []
 
@@ -587,6 +678,397 @@ def test_an_openai_reasoning_turn_round_trips_encrypted_reasoning(monkeypatch):
     assert replayed[kinds.index('reasoning')]['encrypted_content'] == 'gAAAAenc=='
 
 
+# ---------------------------------------------------------------------------
+# The structured path: tools and items in history, no messages
+# ---------------------------------------------------------------------------
+
+
+def _items_question() -> Question:
+    """A question with tools and no messages: the structured path."""
+    q = Question(
+        role='You are the Rocket agent.',
+        tools=[{'name': 'tool_github_1.create_issue', 'description': 'File an issue.'}],
+    )
+    q.addQuestion('File an issue about the flaky test.')
+    return q
+
+
+def test_a_question_with_tools_and_no_messages_gets_tool_call_items_and_a_result_round_trips_through_history(
+    monkeypatch,
+):
+    transport = _Transport(
+        _anthropic_stream('Filing it.', tool='tool_github_1__create_issue'), _anthropic_stream('Filed #42.')
+    )
+    chat = _anthropic_driver(monkeypatch, transport)
+    q = _items_question()
+
+    first = chat.chat(q, on_chunk=lambda _t: None)
+
+    sent = transport.bodies[0]
+    assert sent['tools'][0]['name'] == 'tool_github_1__create_issue'
+    assert [m['role'] for m in sent['messages']] == ['user']
+    assert sent['messages'][0]['content'][0]['text'] == 'File an issue about the flaky test.'
+    assert first.message is None and first.stopReason == 'tool_use'
+    assert [item.type for item in first.items()] == ['reasoning', 'text', 'toolCall']
+    call = first.items()[-1].value
+    assert (call.id, call.name, call.args) == ('toolu_1', 'tool_github_1.create_issue', {'title': 'Flaky'})
+
+    # The caller's loop: the answer's items as the assistant's entry, the result in the next user entry
+    follow = Question(role=q.role, tools=q.tools)
+    follow.addHistory(QuestionHistory(role='user', content='File an issue about the flaky test.'))
+    follow.addHistory(QuestionHistory(role='assistant', content=first.items()))
+    follow.addHistory(
+        QuestionHistory(role='user', content=[ToolResultItem(value=ToolResultValue(callId='toolu_1', content='#42'))])
+    )
+    second = chat.chat(follow, on_chunk=lambda _t: None)
+
+    body = transport.bodies[1]
+    assert [m['role'] for m in body['messages']] == ['user', 'assistant', 'user']
+    replayed = body['messages'][1]['content']
+    assert replayed[0] == {'type': 'thinking', 'thinking': 'Plan the call.', 'signature': SIG}
+    assert replayed[-1]['type'] == 'tool_use' and replayed[-1]['id'] == 'toolu_1'
+    assert body['messages'][2]['content'][0]['tool_use_id'] == 'toolu_1'
+    assert (second.stopReason, second.getText(), second.toolCalls()) == ('end_turn', 'Filed #42.', [])
+    assert [item.type for item in second.items()] == ['reasoning', 'text']
+
+
+def test_a_tool_result_that_answers_no_call_is_an_invalid_request_before_any_request(monkeypatch):
+    transport = _Transport()
+    chat = _anthropic_driver(monkeypatch, transport)
+    node = _node(chat)
+    q = _items_question()
+    q.addHistory(
+        QuestionHistory(role='user', content=[ToolResultItem(value=ToolResultValue(callId='c9', content='x'))])
+    )
+
+    with pytest.raises(InvalidRequest, match="'c9' has no matching tool call"):
+        chat.chat(q)
+    node.writeQuestions(q)
+
+    assert node.instance.written[0].error.code == 'invalid_request'
+    assert transport.bodies == []
+
+
+def _items_history() -> Question:
+    """A question whose whole conversation is its history, ending on a user entry, as the Rocket Builder sends one."""
+    q = Question(tools=[Tool(name='memory.peek')])
+    q.addHistory(QuestionHistory(role='user', content=[TextItem(value='Draw a cat.')]))
+    q.addHistory(QuestionHistory(role='assistant', content=[TextItem(value='Drawn.')]))
+    q.addHistory(QuestionHistory(role='user', content=[TextItem(value='Now a dog.')]))
+    return q
+
+
+def test_a_history_ending_on_a_user_entry_and_no_question_text_ends_on_that_entry_alone():
+    messages = conversation(_items_history())
+
+    assert [message.role for message in messages] == ['user', 'assistant', 'user']
+    assert messages[-1].content == [TextBlock(text='Now a dog.')]
+
+
+def test_question_text_after_a_history_ending_on_a_user_entry_follows_that_entry_in_its_message():
+    q = _items_history()
+    q.addQuestion('Make it brown.')
+
+    messages = conversation(q)
+
+    assert [message.role for message in messages] == ['user', 'assistant', 'user']
+    assert messages[-1].content == [TextBlock(text='Now a dog.'), TextBlock(text='Make it brown.')]
+
+
+# ---------------------------------------------------------------------------
+# Media in a question: read from the caller's .tmp, sent as bytes
+# ---------------------------------------------------------------------------
+
+#: A file's bytes, as a client uploaded it to its .tmp
+PNG = b'\x89PNG\r\n\x1a\n' + bytes(range(64))
+PNG_B64 = base64.b64encode(PNG).decode('ascii')
+
+
+class _TmpDoor:
+    """
+    One scope's ``.tmp`` as the files door serves it: ``stat`` and ``read`` (``rocketlib.doors.NodeFiles``), each read kept.
+
+    ``at`` reaches the scopes it was given; any other is refused as the door refuses a
+    scope the caller cannot reach (another person's or team's files).
+    """
+
+    def __init__(self, files, scopes=None):
+        self.files = dict(files)
+        self.scopes = dict(scopes or {})
+        self.reads = []
+
+    def at(self, scope):
+        if scope not in self.scopes:
+            raise DoorError(f'fs_stat: the caller cannot reach {scope}')
+        return self.scopes[scope]
+
+    def stat(self, path):
+        if path not in self.files:
+            return {'exists': False}
+        return {'exists': True, 'type': 'file', 'size': len(self.files[path])}
+
+    def read(self, path, max_size=FILES_READ_MAX_SIZE):
+        self.reads.append(path)
+        data = self.files[path]
+        if len(data) > max_size:
+            raise DoorError(f'{path} is {len(data)} bytes, more than the {max_size} allowed')
+        return data
+
+
+class _Files:
+    """A node's ``self.files``: only its ``.tmp`` door is read for media."""
+
+    def __init__(self, tmp):
+        self.tmp = tmp
+
+
+def _taking(chat, *kinds):
+    """
+    The driver's chat serving calls whose settings name `kinds` as the model branch's ``mediaInput`` constant.
+
+    The real ``resolve_call`` reads the constant from the call's settings: here they are
+    the node's resolved view with the constant laid over it, so the conversion is tested
+    whatever schema the engine has loaded (``test_every_media_input_constant_names_known_kinds``
+    pins the constants in the services files). No kinds names none: the model takes text only.
+
+    Returns:
+        A new serving chat over the same driver; `chat` is left as it was.
+    """
+    return _Serving(chat._chat, ChainMap({'mediaInput': list(kinds) or None}, chat.view))
+
+
+def _picture_question(path='.tmp/2026-12/cat.png') -> Question:
+    q = Question()
+    q.addQuestion('What is in this picture?')
+    q.addItem(ImageItem(value=MediaValue(mimeType='image/png', path=path)))
+    return q
+
+
+def test_an_image_in_a_question_reaches_anthropic_as_its_base64_block_read_once_from_tmp(monkeypatch):
+    transport = _Transport(_anthropic_reply('A cat.'))
+    chat = _taking(_anthropic_driver(monkeypatch, transport, thinking=False), 'image')
+    tmp = _TmpDoor({'2026-12/cat.png': PNG})
+    node = _node(chat, _Files(tmp))
+
+    node.writeQuestions(_picture_question())
+
+    (body,) = transport.bodies
+    assert body['messages'] == [
+        {
+            'role': 'user',
+            'content': [
+                {'type': 'text', 'text': 'What is in this picture?'},
+                {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': PNG_B64}},
+            ],
+        }
+    ]
+    assert tmp.reads == ['2026-12/cat.png']
+    answer = node.instance.written[0]
+    assert (answer.error, answer.getText(), answer.stopReason) == (None, 'A cat.', 'end_turn')
+
+
+def test_an_image_in_a_user_history_entry_is_sent_and_one_in_an_assistant_entry_is_not(monkeypatch):
+    transport = _Transport(_anthropic_reply('Grey.'))
+    chat = _taking(_anthropic_driver(monkeypatch, transport, thinking=False), 'image')
+    tmp = _TmpDoor({'a/cat.png': PNG, 'a/drawn.png': b'not sent'})
+    node = _node(chat, _Files(tmp))
+    q = Question()
+    q.addHistory(
+        QuestionHistory(
+            role='user',
+            content=[
+                TextItem(value='Look at this.'),
+                ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/a/cat.png')),
+            ],
+        )
+    )
+    q.addHistory(
+        QuestionHistory(
+            role='assistant',
+            content=[
+                TextItem(value='A cat. I drew one too.'),
+                ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/a/drawn.png')),
+            ],
+        )
+    )
+    q.addQuestion('What colour is it?')
+
+    node.writeQuestions(q)
+
+    (body,) = transport.bodies
+    user, assistant, asked = body['messages']
+    assert user['content'][1] == {
+        'type': 'image',
+        'source': {'type': 'base64', 'media_type': 'image/png', 'data': PNG_B64},
+    }
+    assert [block['type'] for block in assistant['content']] == ['text']
+    assert asked['content'] == [{'type': 'text', 'text': 'What colour is it?'}]
+    assert tmp.reads == ['a/cat.png']
+    assert node.instance.written[0].getText() == 'Grey.'
+
+
+def test_an_image_reaches_openai_as_a_data_url():
+    langchain_openai = pytest.importorskip('langchain_openai')
+    llm = langchain_openai.ChatOpenAI(model='gpt-4.1', api_key='sk-test')
+    message = MediaUserMessage(
+        content=[TextBlock(text='What is it?'), MediaBlock(kind='image', mimeType='image/png', data=PNG_B64)]
+    )
+
+    payload = llm._get_request_payload(to_langchain('', [message], model_origin(llm), False))
+
+    assert payload['messages'][0]['content'] == [
+        {'type': 'text', 'text': 'What is it?'},
+        {'type': 'image_url', 'image_url': {'url': f'data:image/png;base64,{PNG_B64}'}},
+    ]
+
+
+def test_a_kind_the_model_does_not_take_is_refused_naming_it_and_the_model_with_nothing_read_or_sent(monkeypatch):
+    transport = _Transport()
+    driver = _anthropic_driver(monkeypatch, transport, thinking=False)
+    text_only, images = _taking(driver), _taking(driver, 'image')
+    tmp = _TmpDoor({'2026-12/cat.png': PNG, 'q/talk.wav': b'RIFF'})
+    text_node, image_node = _node(text_only, _Files(tmp)), _node(images, _Files(tmp))
+    spoken = Question()
+    spoken.addQuestion('What does it say?')
+    spoken.addItem(AudioItem(value=MediaValue(mimeType='audio/wav', path='.tmp/q/talk.wav')))
+
+    text_node.writeQuestions(_picture_question())
+    image_node.writeQuestions(spoken)
+    with pytest.raises(MediaInputUnsupported, match="'claude-sonnet-4-6' does not take audio"):
+        images.chat(spoken)
+
+    (image_refused,) = text_node.instance.written
+    (audio_refused,) = image_node.instance.written
+    assert image_refused.error.code == 'invalid_request'
+    assert "'claude-sonnet-4-6' does not take image" in image_refused.error.message
+    assert audio_refused.error.code == 'invalid_request' and 'audio' in audio_refused.error.message
+    assert transport.bodies == [] and tmp.reads == []
+
+
+@pytest.mark.parametrize(
+    'path, why',
+    [
+        ('.tmp/2026-12/gone.png', 'no such file'),
+        ('@Other Team/.tmp/2026-12/cat.png', 'cannot reach @Other Team'),
+        ('photos/cat.png', "path in the caller's .tmp"),
+    ],
+)
+def test_a_media_file_that_cannot_be_read_is_an_invalid_request_before_any_request(monkeypatch, path, why):
+    transport = _Transport()
+    chat = _taking(_anthropic_driver(monkeypatch, transport, thinking=False), 'image')
+    tmp = _TmpDoor({'2026-12/cat.png': PNG})
+    node = _node(chat, _Files(tmp))
+
+    node.writeQuestions(_picture_question(path))
+
+    error = node.instance.written[0].error
+    assert error.code == 'invalid_request' and 'cannot be read' in error.message and why in error.message
+    assert transport.bodies == [] and tmp.reads == []
+
+
+def test_an_image_over_the_providers_inline_limit_is_refused_before_it_is_read(monkeypatch):
+    transport = _Transport()
+    chat = _taking(_anthropic_driver(monkeypatch, transport, thinking=False), 'image')
+    # The Claude API's limit: 10 MB base64-encoded, 7,500,000 bytes of file
+    limit = chat.media_input_limit('image')
+    tmp = _TmpDoor({'2026-12/cat.png': bytes(limit + 1)})
+    node = _node(chat, _Files(tmp))
+
+    node.writeQuestions(_picture_question())
+
+    error = node.instance.written[0].error
+    assert limit == 7_500_000
+    assert error.code == 'invalid_request' and f'{limit + 1} bytes' in error.message and str(limit) in error.message
+    assert transport.bodies == [] and tmp.reads == []
+
+
+def test_no_byte_of_the_media_is_in_the_answer_the_question_or_the_log(monkeypatch):
+    import ai.common.chat as chat_module
+    import ai.common.llm_base as llm_base_module
+
+    logged = []
+    for module in (chat_module, llm_base_module):
+        monkeypatch.setattr(module, 'debug', lambda text: logged.append(str(text)))
+        monkeypatch.setattr(module, 'warning', lambda text: logged.append(str(text)))
+    transport = _Transport(_anthropic_reply('A cat.'))
+    chat = _taking(_anthropic_driver(monkeypatch, transport, thinking=False), 'image')
+    node = _node(chat, _Files(_TmpDoor({'2026-12/cat.png': PNG})))
+    q = _picture_question()
+
+    node.writeQuestions(q)
+
+    # What the trace records of the call: the question on its lane, the answer on the answers lane
+    answer = node.instance.written[0]
+    assert answer.getText() == 'A cat.'
+    for traced in (answer.model_dump_json(), q.model_dump_json()):
+        assert PNG_B64 not in traced and PNG_B64[:16] not in traced
+    assert q.items[0].value.data is None and q.items[0].value.path == '.tmp/2026-12/cat.png'
+    # The read is logged by its MIME type and size alone
+    assert f'image/png, {len(PNG)} bytes' in ' '.join(logged)
+    assert not any(PNG_B64[:16] in line for line in logged)
+
+
+def test_a_media_block_keeps_its_bytes_out_of_its_repr():
+    block = MediaBlock(kind='image', mimeType='image/png', data=PNG_B64)
+
+    assert PNG_B64 not in repr(block) and 'image/png' in repr(block)
+
+
+def test_media_without_tools_needs_no_native_tool_calling_and_a_tool_item_does():
+    pictured = _picture_question()
+    called = Question()
+    called.addQuestion('Next?')
+    called.addHistory(
+        QuestionHistory(role='user', content=[ToolResultItem(value=ToolResultValue(callId='c1', content='ok'))])
+    )
+
+    assert needs_native_tools(pictured) is False
+    assert needs_native_tools(called) is True
+    assert needs_native_tools(_items_question()) is True
+    assert needs_native_tools(_turn()) is True
+
+
+def test_a_model_branch_constant_names_the_kinds_its_model_takes():
+    from ai.common.chat import ChatBase
+
+    chat = ChatBase.__new__(ChatBase)
+
+    assert chat.resolve_call({'model': 'm', 'mediaInput': ['image', 'video']}).media_input == {'image', 'video'}
+    assert chat.resolve_call({'model': 'm'}).media_input == frozenset()
+    with pytest.raises(ValueError, match='mediaInput'):
+        chat.resolve_call({'model': 'm', 'mediaInput': ['picture']})
+
+
+def _model_branches(services: Path):
+    """Each model branch of a node's services.json source, by model id, with its constants."""
+    import json5
+
+    definition = json5.loads(services.read_text(encoding='utf-8'))
+    for prop in definition.get('properties', []):
+        if isinstance(prop, dict) and prop.get('name') == 'model' and isinstance(prop.get('enum'), dict):
+            for model, branch in prop['enum'].items():
+                constants = {
+                    entry['name']: entry.get('default')
+                    for entry in branch.get('properties', [])
+                    if isinstance(entry, dict) and entry.get('type') == 'constant'
+                }
+                yield model, constants
+
+
+def test_every_media_input_constant_names_known_kinds():
+    declared = {}
+    for services in sorted(NODES.glob('llm_*/services*.json')):
+        for model, constants in _model_branches(services):
+            if 'mediaInput' in constants:
+                declared[(services.parent.name, model)] = constants['mediaInput']
+
+    assert declared, 'no model branch names the media its model takes'
+    for where, kinds in declared.items():
+        assert isinstance(kinds, list) and kinds and set(kinds) <= {'image', 'audio', 'video'}, where
+    assert declared[('llm_anthropic', 'claude-sonnet-4-6')] == ['image']
+    assert ('llm_openai', 'gpt-oss-120b') not in declared and ('llm_anthropic', 'custom') not in declared
+
+
 class _Inner:
     def __init__(self):
         self.written = []
@@ -616,13 +1098,25 @@ class _Untouchable(_CallingChat):
         raise AssertionError('the provider must not be called')
 
 
-def _node(chat) -> LLMBase:
+def _node(chat, files=None) -> LLMBase:
     ig = type('G', (), {'_chat': chat})()
-    # A node of the real base: its settings resolve the call (a driver built by _driver carries its view)
-    cls = type('Node', (LLMBase,), {'IGlobal': ig, 'settings': getattr(chat, 'view', {})})
+    # A node of the real base: its settings resolve the call (a driver built by _driver carries its view);
+    # its files door, when given, stands in for the server's (``self.files``)
+    attributes = {'IGlobal': ig, 'settings': getattr(chat, 'view', {})}
+    if files is not None:
+        attributes['files'] = files
+    cls = type('Node', (LLMBase,), attributes)
     node = cls.__new__(cls)
     node.instance = _Inner()
     return node
+
+
+def test_a_structured_question_to_a_driver_without_native_tools_is_refused_before_any_request():
+    node = _node(_Untouchable())
+
+    node.writeQuestions(_items_question())
+
+    assert node.instance.written[0].error.code == 'tools_unsupported'
 
 
 def test_a_turn_to_a_driver_without_native_tools_is_refused_before_any_request():
@@ -636,7 +1130,7 @@ def test_a_turn_to_a_driver_without_native_tools_is_refused_before_any_request()
         node.ask(type('Ask', (), {'question': _turn(), 'stop': None})())
 
 
-def test_a_failed_turn_is_a_typed_error_and_a_text_question_keeps_its_text_error():
+def test_a_failed_call_is_a_typed_error_with_no_text_for_a_turn_and_a_text_question_alike():
     class _Failing(_CallingChat):
         supports_tools = True
 
@@ -653,7 +1147,8 @@ def test_a_failed_turn_is_a_typed_error_and_a_text_question_keeps_its_text_error
     turn_answer, text_answer = node.instance.written
     assert (turn_answer.error.code, turn_answer.message) == ('provider_error', None)
     assert 'RuntimeError' in turn_answer.error.message and 'provider down' not in turn_answer.error.message
-    assert text_answer.getText().startswith('**LLM error**') and text_answer.error is None
+    assert text_answer.error == turn_answer.error
+    assert (text_answer.getText(), text_answer.items(), text_answer.stopReason) == ('', [], None)
 
 
 def test_chat_refuses_a_turn_on_a_driver_without_native_tools():

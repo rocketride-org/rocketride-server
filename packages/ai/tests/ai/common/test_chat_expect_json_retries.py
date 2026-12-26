@@ -80,8 +80,8 @@ class TestTruncatedThinkBlock:
         """The whole point of the diagnosis: it is still readable at the top.
 
         Swallowed into the retry loop, it became ``Failed to get valid JSON response
-        after N attempts``, which names nothing. ``LLMBase.writeQuestions`` renders
-        whatever escapes here as ``**LLM error** — {type}: {message}``, so this is the
+        after N attempts``, which names nothing. ``LLMBase.writeQuestions`` answers
+        it with an ``error`` carrying this message (``_answer_error``), so this is the
         text a user ends up seeing.
         """
         chat, _ = _chat_returning(TRUNCATED)

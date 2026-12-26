@@ -51,7 +51,7 @@ from ai.modules.task.types import TaskError, TaskPermissionDenied
 
 from . import test_task_engine_sharing as sharing
 from .test_security_matrix_identity import _account, _control, _server
-from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _resolve
+from .test_task_engine_sharing import ADDRESS, _caller, _pipeline, _resolve, frame_written
 
 # The runtime-model fixtures, shared with the engine-sharing tests
 catalog = sharing.catalog
@@ -2124,7 +2124,8 @@ def rungs(catalog, engines, deployments, ticking, monkeypatch):
 
     world = _Rungs(deployments)
 
-    async def send(self, request, **_):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         arguments = request['arguments']
         world.sent.append(self)
         if arguments['subcommand'] == 'open':

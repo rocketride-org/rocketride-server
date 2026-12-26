@@ -58,8 +58,12 @@ it (``ai.doors.authorize``), and audited there; the unscoped door and
   operations, with the same arguments ``rrext_store`` takes from a client,
   plus ``fs_discard``, a write handle closed uncommitted (the node's write
   failed partway, so the file keeps its old content),
-  inside the ``.node-storage`` folder of the resolved scope's file space and
-  nowhere else. A path may begin with a scope word (``@team/x``) on the
+  inside the ``.node-storage`` folder of the resolved scope's file space, or
+  its ``.tmp`` folder for a request that names ``folder: ".tmp"``, and
+  nowhere else. ``.tmp`` is the folder a client's own ``.tmp/...`` path
+  names (``file_store.node_tmp_root``), so a node reads what its caller
+  uploaded and writes what the caller reads back. A path may begin with a
+  scope word (``@team/x``) on the
   unscoped door; every other root, ``..`` and every escape is refused here
   and again by the file store. Handles belong to (engine, control, binding):
   no other call can use one, and each closes when its binding ends (DA-6).
@@ -76,7 +80,7 @@ import json
 import secrets
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set, Tuple
 
-from ai.account.file_store import NODE_STORAGE, normalize_path
+from ai.account.file_store import NODE_FOLDERS, NODE_STORAGE, TMP, normalize_path
 from ai.account.state_store import StateError, encode_value, state_key, state_scope, state_store
 from ai.account.store import StorageError, Store
 from ai.constants import (
@@ -510,7 +514,51 @@ async def _state_unlock(task: 'TaskEngine', arguments: Dict[str, Any], data: Opt
 # ==== fs_* =======================================================================
 
 
-def _path(arguments: Dict[str, Any], name: str, command: str, required: bool) -> Tuple[str, str]:
+def _folder(arguments: Dict[str, Any], command: str) -> str:
+    """
+    The node folder a request names: ``.node-storage`` when it names none, or ``.tmp``.
+
+    Args:
+        arguments: The request; ``folder`` is read.
+        command: The command, named in a refusal.
+
+    Returns:
+        ``.node-storage`` or ``.tmp``.
+
+    Raises:
+        ChannelRefused: Any other value: a node reaches these two folders of its scope and nothing else.
+    """
+    folder = arguments.get('folder')
+    if folder is None:
+        return NODE_STORAGE
+    if not isinstance(folder, str) or folder not in NODE_FOLDERS:
+        raise ChannelRefused(f'{command}: folder is {NODE_STORAGE} or {TMP}, got {folder!r}')
+    return folder
+
+
+def _node_store(scope: DoorScope, conn_id: str, folder: str) -> 'FileStore':
+    """
+    The engine-context FileStore over one node folder of a resolved scope.
+
+    Args:
+        scope: The scope the request resolved to.
+        conn_id: The handle owner (engine, control, binding).
+        folder: ``.node-storage`` or ``.tmp`` (``_folder``).
+
+    Returns:
+        A FileStore rooted at ``node_storage_root(owner, org_id)`` or ``node_tmp_root(owner)``.
+
+    Raises:
+        ValueError: The owner is not a kind-qualified identity with a path-safe id.
+    """
+    if folder == NODE_STORAGE:
+        return Store.node_file_store(scope.owner, conn_id, scope.org_id)
+    return Store.node_tmp_file_store(scope.owner, conn_id)
+
+
+def _path(
+    arguments: Dict[str, Any], name: str, command: str, required: bool, folder: str = NODE_STORAGE
+) -> Tuple[str, str]:
     """
     A path argument, normalized, split into the scope word it begins with and the rest.
 
@@ -520,10 +568,11 @@ def _path(arguments: Dict[str, Any], name: str, command: str, required: bool) ->
         command: The command, named in a refusal.
         required: True when the operation needs a file or folder below the
             folder's root (every one but a listing and a stat).
+        folder: The node folder the path is inside (``_folder``), for a refusal's words.
 
     Returns:
         ``(word, rest)``: the scope word (``''`` for none) and the path inside
-        ``.node-storage``.
+        the folder.
 
     Raises:
         ChannelRefused: Not a string, a ``..`` or an invalid character, or no
@@ -541,12 +590,12 @@ def _path(arguments: Dict[str, Any], name: str, command: str, required: bool) ->
     try:
         normalized = normalize_path(value)
     except ValueError as e:
-        raise ChannelRefused(f'{command}: {value!r} is not a path inside {NODE_STORAGE}: {e}') from None
+        raise ChannelRefused(f'{command}: {value!r} is not a path inside {folder}: {e}') from None
 
     # Step 3: the scope word it begins with, and a path below the folder where one is needed
     word, rest = split_scope_word(normalized)
     if required and not rest:
-        raise ChannelRefused(f'{command}: "{name}" names a file or folder inside {NODE_STORAGE}')
+        raise ChannelRefused(f'{command}: "{name}" names a file or folder inside {folder}')
     return word, rest
 
 
@@ -554,11 +603,13 @@ async def _files(
     task: 'TaskEngine', arguments: Dict[str, Any], command: str, *paths: Tuple[str, bool]
 ) -> Tuple['FileStore', List[str]]:
     """
-    The file store of the request's scope, and its paths inside that scope's ``.node-storage``.
+    The file store of the request's scope, and its paths inside that scope's ``.node-storage`` or ``.tmp``.
 
     The scope is the door's word (``scope``) or the word a path begins with,
     never both: one request names its scope once. Every path of one request
-    resolves to one scope (a rename stays inside one folder).
+    resolves to one scope (a rename stays inside one folder). The folder is
+    ``.node-storage`` unless the request names ``folder: ".tmp"``; every path
+    of one request is inside that one folder.
 
     Args:
         task: The engine the request came from.
@@ -568,17 +619,19 @@ async def _files(
 
     Returns:
         ``(store, rests)``: an engine-context FileStore rooted at the scope's
-        ``.node-storage``, its handles owned by (engine, control, binding), and each
-        path with its scope word removed, in order.
+        ``.node-storage`` or ``.tmp``, its handles owned by (engine, control,
+        binding), and each path with its scope word removed, in order.
 
     Raises:
-        ChannelRefused: No owner, a path or word the door refuses, two
+        ChannelRefused: No owner, a folder, path or word the door refuses, two
             scopes in one request, or a scope this binding does not have.
     """
     # Step 1: the binding, and the scope word the door is bound to: None and '' are the unscoped door, and any
     # other value that is not a word is refused here in the words the state commands answer it with, before a
-    # path's own word could stand in for it. Control and caller are read together, before any await
+    # path's own word could stand in for it. Control and caller are read together, before any await. The folder
+    # is read with no await too, and a folder that is neither node folder is refused before anything is resolved
     control, caller = _binding(task, arguments, command)
+    folder = _folder(arguments, command)
     bound = arguments.get('scope')
     if bound is None:
         bound = ''
@@ -588,7 +641,7 @@ async def _files(
     # Step 2: each path's own word; a word on a path of a bound door is a second scope
     words, rests = [], []
     for name, required in paths:
-        word, rest = _path(arguments, name, command, required)
+        word, rest = _path(arguments, name, command, required, folder)
         if word and bound:
             raise ChannelRefused(
                 f'{command}: this door is bound to {bound} and "{name}" names {word}; name a scope once'
@@ -633,10 +686,11 @@ async def _files(
     # Step 5: the store over that scope's folder. Handles belong to (engine,
     # control, binding): FileStore authorizes a handle by its connection id, so
     # a handle opened in one binding is never usable from another, of the same
-    # control or not (DA-6), and closes with its binding (release_binding)
+    # control or not (DA-6), and closes with its binding (release_binding),
+    # whichever folder it was opened in
     conn_id = _binding_conn(task, control, correlation_id)
     try:
-        store = Store.node_file_store(scope.owner, conn_id, scope.org_id)
+        store = _node_store(scope, conn_id, folder)
     except ValueError as e:
         raise ChannelRefused(f'{command}: {e}') from None
     return store, rests
@@ -785,8 +839,8 @@ async def _fs_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 
 
 async def _fs_list_dir(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
-    """List a folder (the scope's ``.node-storage`` itself for an empty path): ``{entries, count}``."""
-    # Step 1: the scope's store and the folder ('' is .node-storage itself)
+    """List a folder (the scope's ``.node-storage`` or ``.tmp`` itself for an empty path): ``{entries, count}``."""
+    # Step 1: the scope's store and the folder ('' is the node folder itself)
     store, (path,) = await _files(task, arguments, 'fs_list_dir', ('path', False))
 
     # Step 2: the listing; a folder nothing was written to yet lists empty
@@ -811,7 +865,7 @@ async def _fs_mkdir(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
 
 async def _fs_stat(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Describe a path: ``{exists, type, size, ...}``."""
-    # Step 1: the scope's store and the path ('' is .node-storage itself)
+    # Step 1: the scope's store and the path ('' is the node folder itself)
     store, (path,) = await _files(task, arguments, 'fs_stat', ('path', False))
 
     # Step 2: what is there

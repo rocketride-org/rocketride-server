@@ -16,14 +16,25 @@ rebuilding its IGlobal.
 import inspect
 from typing import Callable, List, Optional
 
-from rocketlib import IInstanceBase, IJson, getServiceDefinition, invoke_function, warning
+from rocketlib import IInstanceBase, IJson, debug, getServiceDefinition, invoke_function, warning
+from rocketlib.doors import DoorError
 from ai.common.chat import ChatCall, SettingMissing
 from ai.common.egress_chat import sanitize_provider_message
-from ai.common.schema import Question, Answer, AnswerError
+from ai.common.schema import Question, Answer, AnswerError, MediaValue
 from ai.common.scopes import setting_words
 from ai.common.llm_native_stream import STOP_SEQUENCES_VAR
 from ai.common.llm_adapter import turn_usage
-from ai.common.llm_tools import InvalidTurn, ToolsUnsupported, is_turn
+from ai.common.llm_tools import (
+    MEDIA_READER_VAR,
+    InvalidRequest,
+    MediaTooLarge,
+    MediaUnreadable,
+    ToolsUnsupported,
+    check_media_input,
+    needs_native_tools,
+    tmp_location,
+)
+from ai.common.util import ExplainedError
 
 
 def _missing_text(e: SettingMissing, node: str) -> str:
@@ -31,40 +42,22 @@ def _missing_text(e: SettingMissing, node: str) -> str:
     return f"{node} has no {setting_words(e.setting)}. Set it in the node's settings."
 
 
-def _failure_text(e: Exception, node: str) -> str:
-    """
-    A failed call as a person reads it after ``**LLM error** —``.
+def _answer_error(e: Exception, node: str) -> AnswerError:
+    """Type a failed call, so a client can tell its own mistake from the provider failing.
 
-    A setting the node lacks names the node and the setting; a refusal of the node's connection
-    (``Credential.require``) is its own sentence; any other failure keeps its kind beside its
-    words, sanitized, since the provider's text can echo the key it refused.
-
-    Args:
-        e: The failure.
-        node: The node's title.
-
-    Returns:
-        The words.
-    """
-    from rocketlib import CredentialRefused
-
-    if isinstance(e, SettingMissing):
-        return _missing_text(e, node)
-    said = sanitize_provider_message(str(e))
-    if isinstance(e, CredentialRefused):
-        return said
-    return f'{type(e).__name__}: {said}'
-
-
-def _turn_error(e: Exception, node: str) -> AnswerError:
-    """Type a failed turn, so a client can tell its own mistake from the provider failing.
-
+    Every failed question is answered this way: the Answer carries the error and no content.
     Only our own messages go back. The provider's text can hold URLs, request ids and org
     names, so a provider error names just the exception type; the full text is logged. A
-    value the node's connection does not allow (``Credential.require``) is answered
+    failure our own code explains (``ExplainedError``: a refused key, a rate limit, a model the
+    provider lacks, each as the node words it; a reply the model spent its whole output budget
+    on before answering) is answered with its code and its sentence as written. A value the
+    node's connection does not allow (``Credential.require``) is answered
     ``invalid_request`` with the reason ``not_allowed`` and the server's own sentence, which
     names the connection, never a secret. A setting the node lacks is answered
-    ``invalid_request`` with the sentence naming the node (``node``) and the setting.
+    ``invalid_request`` with the sentence naming the node (``node``) and the setting. A
+    question the caller must fix (``InvalidRequest``: a broken turn rule, colliding tool
+    names, a tool result with no call, media its model does not take, a media file that
+    cannot be read or is too large) is ``invalid_request`` in its own words.
     """
     from rocketlib import CredentialRefused
 
@@ -74,8 +67,10 @@ def _turn_error(e: Exception, node: str) -> AnswerError:
         return AnswerError(code='invalid_request', message=_missing_text(e, node))
     if isinstance(e, ToolsUnsupported):
         return AnswerError(code='tools_unsupported', message=str(e))
-    if isinstance(e, InvalidTurn):
+    if isinstance(e, InvalidRequest):
         return AnswerError(code='invalid_request', message=str(e))
+    if isinstance(e, ExplainedError):
+        return AnswerError(code=e.code, message=str(e))
     return AnswerError(code='provider_error', message=f'the model provider call failed ({type(e).__name__})')
 
 
@@ -121,18 +116,24 @@ class LLMBase(IInstanceBase):
         stop: Optional[List[str]] = None,
     ) -> Answer:
         chat = self.IGlobal._chat
-        # Every driver passes here, including those that override chat(), so the refusal
-        # happens before any provider call and costs no tokens.
-        if is_turn(question) and not getattr(chat, 'supports_tools', False):
-            raise ToolsUnsupported(self._call().model or type(chat).__name__)
+        call = self._call()
+        # Every driver passes here, including those that override chat(), so the refusals
+        # happen before any file is read or any provider called, and cost no tokens: media
+        # the call's model does not take, and a question only native tool calling can send
+        # (a turn, tools, a tool call or result in the history) to a driver without it.
+        check_media_input(question, call.media_input, call.model)
+        if needs_native_tools(question) and not getattr(chat, 'supports_tools', False):
+            raise ToolsUnsupported(call.model or type(chat).__name__)
         # Publish the stop sequences on the per-call contextvar so ChatBase's model sinks
         # forward them to the provider API. A contextvar (not a chat() kwarg) leaves the
         # many chat()/_chat() provider overrides untouched. Reset in finally so a stop from
-        # one request never bleeds into the next on a reused chat instance.
+        # one request never bleeds into the next on a reused chat instance. The media
+        # reader is published the same way: the chat reads the caller's files through it.
         token = STOP_SEQUENCES_VAR.set(stop or None)
+        reader_token = MEDIA_READER_VAR.set(self._read_media)
         try:
             # Every request the chat sends for this question reads this call's values
-            with chat.calling(self._call()):
+            with chat.calling(call):
                 # Legacy drivers override chat(self, question) without streaming callbacks.
                 try:
                     accepts_stream = 'on_chunk' in inspect.signature(chat.chat).parameters
@@ -147,7 +148,56 @@ class LLMBase(IInstanceBase):
                     on_reasoning_chunk=on_reasoning_chunk,
                 )
         finally:
+            MEDIA_READER_VAR.reset(reader_token)
             STOP_SEQUENCES_VAR.reset(token)
+
+    def _read_media(self, value: MediaValue, max_size: int) -> bytes:
+        """
+        Read the file of one media item of the question being served, from the caller's ``.tmp``.
+
+        The ``MediaReader`` this node publishes for each request (``MEDIA_READER_VAR``): the
+        chat reads the files through the node's door, which is the caller's, so a path to
+        another person's ``.tmp`` (or a scope the caller cannot reach) is refused by the
+        files door. Only the file's MIME type and size are logged, never its bytes.
+
+        Args:
+            value: The item's value; its ``path`` names the file (``.tmp/<rest>``,
+                ``@<word>/.tmp/<rest>`` or ``=team/<id>/.tmp/<rest>``).
+            max_size: The most bytes the item may hold.
+
+        Returns:
+            The file's bytes.
+
+        Raises:
+            MediaUnreadable: Not a ``.tmp`` path, no such file (a file in ``.tmp`` is kept for a
+                limited time), or the files door refused it.
+            MediaTooLarge: The file holds more than ``max_size`` bytes.
+        """
+        kind = value.mimeType.split('/', 1)[0]
+        path = value.path or ''
+        location = tmp_location(path)
+        if location is None:
+            raise MediaUnreadable(kind, path, "it is not a path in the caller's .tmp")
+        scope, rest = location
+        try:
+            door = self.files.tmp.at(scope) if scope else self.files.tmp
+            info = door.stat(rest)
+        except DoorError as e:
+            raise MediaUnreadable(kind, path, str(e)) from e
+        if not info.get('exists'):
+            raise MediaUnreadable(
+                kind, path, 'there is no such file (a file in .tmp is kept for a limited time): attach it again'
+            )
+        size = int(info.get('size') or 0)
+        if size > max_size:
+            raise MediaTooLarge(kind, path, size, max_size)
+        try:
+            data = door.read(rest, max_size=max_size)
+        except DoorError as e:
+            # The size check above passed: a file that grew past the limit while it was read is refused by the door
+            raise MediaUnreadable(kind, path, str(e)) from e
+        debug(f'    Media input: {value.mimeType}, {len(data)} bytes')
+        return data
 
     def writeQuestions(self, question: Question):
         # Stream the model's reasoning live, one line at a time, on the chat
@@ -194,15 +244,11 @@ class LLMBase(IInstanceBase):
                     on_reasoning_chunk=on_reasoning_chunk,
                 )
             except Exception as e:
-                # The provider's raw text can echo the key it refused: what is shown is sanitized
+                # The provider's raw text can echo the key it refused: what is logged is sanitized
                 said = sanitize_provider_message(str(e))
                 warning(f'writeQuestions: LLM call failed: {type(e).__name__}: {said}')
-                if is_turn(question):
-                    answer = Answer(error=_turn_error(e, self._node_title()))
-                else:
-                    err_msg = f'**LLM error** — {_failure_text(e, self._node_title())}'
-                    answer = Answer()
-                    answer.setAnswer(err_msg)
+                # Every failure is the Answer's error, with no content, whatever the question
+                answer = Answer(error=_answer_error(e, self._node_title()))
                 # A turn that failed after burning tokens still spent them: the adapters
                 # report from their own finally, so the scope holds what was billed —
                 # hang it on the error answer or the Trace shows nothing for exactly the

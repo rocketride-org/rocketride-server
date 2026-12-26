@@ -49,7 +49,7 @@ from ai.modules.task.task_server import TaskServer
 from ai.modules.task.trace_owner import TraceOwners
 
 from . import test_task_engine_sharing as sharing
-from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start
+from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start, frame_written
 
 catalog = sharing.catalog
 engines = sharing.engines
@@ -729,7 +729,8 @@ def engine_log(monkeypatch):
     """An engine whose open answers tree 7 on slot 1."""
     sent = []
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         sent.append(request['arguments'])
         if request['arguments'].get('subcommand') == 'open':
             return {'body': {'pipeId': 1, 'traceId': '1.1.7'}}
@@ -798,8 +799,9 @@ async def test_a_one_frame_requests_tree_is_its_controls_before_the_frame_goes_o
     conn = _data_conn(ts, control)
     during = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
         """The engine: the tree runs under the number the server's ``_caller`` named."""
+        frame_written(on_send)
         arguments = request['arguments']
         tree = self.trace_ref(arguments['_caller']['traceId'])
         owner = ts.trace_owners.owner(tree)
@@ -850,7 +852,8 @@ async def test_a_one_frame_request_that_ran_under_another_id_than_the_one_claime
     conn = _data_conn(ts, control)
     seen = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         seen['claimed'] = self.trace_ref(request['arguments']['_caller']['traceId'])
         return {'body': {'objects': 1, 'traceId': '1.999.1'}}
 
@@ -873,7 +876,9 @@ async def test_a_one_frame_request_the_engine_fails_counts_failed_and_releases_i
     conn = _data_conn(ts, control)
     seen = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        # Written, and the engine failed it
+        frame_written(on_send)
         seen['tree'] = self.trace_ref(request['arguments']['_caller']['traceId'])
         raise RuntimeError('gone')
 

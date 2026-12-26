@@ -1,0 +1,122 @@
+# =============================================================================
+# MIT License
+# Copyright (c) 2026 Aparavi Software AG
+# =============================================================================
+
+"""A driver whose provider limits a request's media in all refuses a question over that total, before it is sent.
+
+Some providers document a limit for the whole request (Google's inline data, about 20 MB) besides
+any per item: two files each under the item limit can be over it together. A driver declares the
+total (``ChatBase.media_request_limit``, none by default); it is checked where each item's own
+limit is, from the file's size before the file is read (``LLMBase`` stats each file first), and a
+question over it is answered ``invalid_request`` naming the total reached and the limit.
+
+The question goes through ``LLMBase.writeQuestions`` as the engine sends it, its files served by
+a stand-in for the node's ``.tmp`` door; only the request to the provider (``reply_items``) is
+stood in for.
+"""
+
+from __future__ import annotations
+
+from ai.common.chat import ChatBase
+from ai.common.llm_base import LLMBase
+from ai.common.schema import ImageItem, MediaValue, Question, TextItem
+
+#: The model's limits in this test: one image, and a request's media in all.
+ITEM_LIMIT = 80
+REQUEST_LIMIT = 100
+
+
+class _TmpDoor:
+    """The caller's ``.tmp`` as the files door serves it: ``stat`` and ``read``, each read kept."""
+
+    def __init__(self, files):
+        self.files = dict(files)
+        self.reads = []
+
+    def stat(self, path):
+        if path not in self.files:
+            return {'exists': False}
+        return {'exists': True, 'type': 'file', 'size': len(self.files[path])}
+
+    def read(self, path, max_size):
+        self.reads.append(path)
+        return self.files[path]
+
+
+class _Chat(ChatBase):
+    """A driver whose provider takes ``ITEM_LIMIT`` bytes an image and ``REQUEST_LIMIT`` a request; it answers 'Two cats.'."""
+
+    def __init__(self):
+        super().__init__('test', {'model': 'test-model'}, {})
+        self.sent = []
+
+    def media_input_limit(self, kind):
+        return ITEM_LIMIT
+
+    def media_request_limit(self):
+        return REQUEST_LIMIT
+
+    def reply_items(self, question, system, messages, on_chunk, on_reasoning_chunk):
+        self.sent.append(messages)
+        return [TextItem(value='Two cats.')], 'end_turn'
+
+
+class _Inner:
+    """The instance a node writes its answers to."""
+
+    def __init__(self):
+        self.written = []
+
+    def writeAnswers(self, answer):
+        self.written.append(answer)
+
+    def sendSSE(self, *args, **kwargs):
+        pass
+
+
+def _ask(sizes):
+    """Ask about one image of each size through LLMBase; return the answer, the chat and the door."""
+    chat = _Chat()
+    door = _TmpDoor({f'a/{i}.png': bytes(size) for i, size in enumerate(sizes)})
+    attributes = {
+        'IGlobal': type('G', (), {'_chat': chat})(),
+        'settings': {'model': 'test-model', 'mediaInput': ['image']},
+        'files': type('Files', (), {'tmp': door})(),
+    }
+    cls = type('Node', (LLMBase,), attributes)
+    node = cls.__new__(cls)
+    node.instance = _Inner()
+    question = Question()
+    question.addQuestion('How many cats?')
+    for i in range(len(sizes)):
+        question.addItem(ImageItem(value=MediaValue(mimeType='image/png', path=f'.tmp/a/{i}.png')))
+    node.writeQuestions(question)
+    (answer,) = node.instance.written
+    return answer, chat, door
+
+
+def test_images_within_the_request_total_are_sent():
+    answer, chat, door = _ask([40, 60])
+
+    assert answer.error is None and answer.getText() == 'Two cats.'
+    assert door.reads == ['a/0.png', 'a/1.png'] and len(chat.sent) == 1
+
+
+def test_images_each_within_their_limit_but_over_the_total_are_refused_before_the_last_is_read():
+    answer, chat, door = _ask([60, 60])
+
+    assert (answer.error.code, answer.error.message) == (
+        'invalid_request',
+        "the question's media comes to at least 120 bytes; this model node sends at most 100 bytes of media in "
+        'one request: send fewer or smaller files',
+    )
+    assert door.reads == ['a/0.png'] and chat.sent == []
+
+
+def test_an_image_over_its_own_limit_is_named_by_that_limit():
+    answer, chat, door = _ask([81])
+
+    assert answer.error.code == 'invalid_request'
+    assert 'is 81 bytes; this model node sends at most 80 bytes of image in one item' in answer.error.message
+    assert door.reads == [] and chat.sent == []

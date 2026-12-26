@@ -41,6 +41,7 @@ from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from ai.common.close_body import object_failed
 
 from . import identity
+from .answers import answer_failure, failure_text, linked_result
 from .errors import HardError, ToolError, normalize_error
 from .functions import encode, run_signals
 from .registry import RUN_KEEP_SECONDS, TaskRegistry
@@ -288,7 +289,12 @@ class Runs:
         files: List[str],
         params: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Send each input to the started run, save what the pipe answered to the store, and return it."""
+        """Send each input to the started run, save what the pipe answered to the store, and return it.
+
+        Each input's result holds its answers as items, media by link and never by bytes
+        (``answers.linked_result``), in the store as in the tool result. An input whose close
+        carries an error, or whose answer does, fails the run.
+        """
         outputs: List[Dict[str, Any]] = []
         result = {
             'pipe': run.target,
@@ -302,10 +308,12 @@ class Runs:
             if text is not None:
                 data = text.encode('utf-8')
                 answer = await send_once(sdk, run.token, data, None, 'text/plain', params)
-                outputs.append({'input': 'text', 'result': answer})
+                outputs.append({'input': 'text', 'result': linked_result(answer)})
             for path in files:
-                outputs.append({'input': path, 'result': await _send_file(sdk, run.token, path, params)})
-            failed = next((out for out in outputs if object_failed(out['result'])), None)
+                outputs.append({'input': path, 'result': linked_result(await _send_file(sdk, run.token, path, params))})
+            failed = next(
+                (out for out in outputs if object_failed(out['result']) or answer_failure(out['result'])), None
+            )
             if failed is None:
                 payload = {'ok': True, 'result': encode({'status': 'completed', **result})}
             else:
@@ -423,15 +431,22 @@ async def _once(data: bytes) -> AsyncIterator[bytes]:
 
 
 def _pipeline_failed(output: Dict[str, Any]) -> Dict[str, Any]:
-    """The failure for an input the pipe failed: the engine answers its close normally, with the error on it."""
-    error = output['result']['error']
-    message = error.get('message') if isinstance(error, dict) else error
+    """The failure for an input the pipe failed: the engine answers its close normally, with the error on it.
+
+    The close's own error comes first; otherwise the error of the answer that has one.
+    """
+    if object_failed(output['result']):
+        error = output['result']['error']
+        message = error.get('message') if isinstance(error, dict) else error
+    else:
+        message = failure_text(answer_failure(output['result']))
     where = 'the text' if output['input'] == 'text' else output['input']
     return {
         'ok': False,
         'error_type': 'PipelineFailed',
         'message': f'The pipe failed {where}: {message or "no reason given"}',
-        'hint': 'The run is saved at output_path: the result.error of each output names the cause. '
+        'hint': 'The run is saved at output_path: the result.error of each output, or the error of an answer '
+        'in its result.answers, names the cause. '
         'execute_read log_traces shows the node that raised it when the run was traced.',
     }
 

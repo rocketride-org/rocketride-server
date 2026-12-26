@@ -1116,10 +1116,12 @@ class DatabaseInstanceBase(IInstanceBase, ABC):
 
         result = self.instance.invoke(IInvokeLLM.Ask(question=question))
 
-        if not result or not result.answer:
+        # The reply is the Answer's JSON item (the question expects JSON); an error answer has none
+        reply = result.getJson() if result and not result.error else None
+        if not reply:
             raise ValueError('LLM failed to return a SQL query.')
 
-        return result.answer
+        return reply
 
     def _executeSQLQuery(self, query: str, max_rows: int | None = None) -> list[dict] | None:
         """Execute a generated SELECT on this pipe's session, read-only and time-limited, and return its rows.

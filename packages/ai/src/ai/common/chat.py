@@ -26,18 +26,17 @@ request (``ChatBase.bound_llm``).
 import re
 import ssl
 import time
-import json
 import threading
 import contextlib
 import contextvars
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Dict, Any, Callable, Hashable, Iterator, Mapping, Optional, Tuple
+from typing import Dict, Any, Callable, FrozenSet, Hashable, Iterator, List, Mapping, Optional, Tuple
 from rocketlib import debug, warning
-from ai.common.schema import Answer, Question
+from ai.common.schema import Answer, Item, JsonItem, Question, StopReason, TextItem, Tool, is_tool_call_item
 from ai.common.egress_chat import sanitize_provider_message
 from ai.common.scopes import setting_words
-from ai.common.util import EmptyResponseError, ThinkTruncatedError, parseJson
+from ai.common.util import EmptyResponseError, ExplainedError, parseJson
 from ai.common.utils import no_cookies
 from ai.common.validation import (
     validate_model_name,
@@ -47,15 +46,27 @@ from ai.common.validation import (
 )
 from ai.common.llm_native_stream import PROMPT_CACHE_PREFIX_VAR, STOP_SEQUENCES_VAR, dispatch_native_chat_stream
 from ai.common.llm_adapter import LangChainAdapter, NativeOpenAIResponsesAdapter, drive_adapter, usage_provider_name
+from ai.common.media import MEDIA_KINDS
 from ai.common.llm_tools import (
+    MEDIA_INPUT_MAX_BYTES,
+    MEDIA_READER_VAR,
+    ConversationMessage,
     InvalidTurn,
+    MediaInput,
     ToolNames,
     ToolsUnsupported,
+    check_media_input,
+    conversation,
     from_langchain,
+    is_structured,
     is_turn,
     model_origin,
+    needs_native_tools,
+    raw_stop_reason,
+    stop_reason,
     to_langchain,
     tool_specs,
+    turn_message,
 )
 
 
@@ -63,11 +74,39 @@ from ai.common.llm_tools import (
 # (max_output_tokens) and Chat Completions (length) report them.
 _OUTPUT_LIMIT_REASONS = ('length', 'max_output_tokens')
 
+#: How many replies an expectJson question is given to be JSON, on the text path and the
+#: structured path alike (``ChatBase._json_reply``): the first, then a repair for each other.
+JSON_ATTEMPTS = 3
+
 # True while ChatBase.chat runs a JSON-expecting question. A per-call context
 # variable rather than an attribute, because one chat instance serves concurrent
 # calls: only JSON calls skip the Responses fallback when the output limit is hit,
 # since chat() then fails fast with EmptyResponseError; plain-text calls keep it.
 _EXPECT_JSON_VAR: contextvars.ContextVar[bool] = contextvars.ContextVar('rocketride_chat_expect_json', default=False)
+
+# The provider's finish reason of the request ChatBase.chat's text path is waiting on, as the
+# provider named it: a one-slot list set per call (one chat serves concurrent calls), written
+# where the shared code reads a reason (the on_finish of each stream, the default _chat), and
+# None outside such a call. A driver whose own _chat reads none leaves it empty: end_turn.
+_FINISH_VAR: contextvars.ContextVar[Optional[List[Optional[str]]]] = contextvars.ContextVar(
+    'rocketride_chat_finish', default=None
+)
+
+
+def note_finish(reason: Optional[str]) -> None:
+    """
+    Keep the provider's finish reason for the text call being served, if one is and a reason was read.
+
+    The shared text path reads it where it can (the default ``_chat``, each stream's
+    on_finish); a driver whose own ``_chat`` reads the reply calls this with the reason
+    the provider wrote, and ``ChatBase.chat`` makes it the answer's ``stopReason``.
+
+    Args:
+        reason: The provider's finish reason, as the provider named it; None or '' keeps nothing.
+    """
+    slot = _FINISH_VAR.get()
+    if slot is not None and reason:
+        slot[0] = reason
 
 
 # ==== The call ===================================================================
@@ -110,6 +149,10 @@ class ChatCall:
         fixed_temperature: The model branch's ``fixedTemperature`` constant:
             the provider fixes the model's sampling temperature, so a request
             sends none (``ChatBase.temperature_kwargs``).
+        media_input: The model branch's ``mediaInput`` constant: the media
+            kinds (``image``, ``audio``, ``video``) the model takes as input.
+            Empty for a model whose branch names none: it takes text only, and
+            a question with media is refused before it is sent.
     """
 
     settings: Mapping[str, Any]
@@ -118,6 +161,7 @@ class ChatCall:
     output_tokens: int
     reasoning: bool
     fixed_temperature: bool = False
+    media_input: FrozenSet[str] = frozenset()
 
 
 #: The call a chat is serving on this thread, with the chat it belongs to. A
@@ -168,6 +212,27 @@ def _count_tokens(llm: Any, model: str, value: str) -> int:
     if hasattr(llm, 'tiktoken_model_name') and getattr(llm, 'custom_get_token_ids', None) is None:
         llm = llm.model_copy(update={'tiktoken_model_name': model})
     return llm.get_num_tokens(value)
+
+
+def _media_kinds(value: Any) -> FrozenSet[str]:
+    """
+    Read a model branch's ``mediaInput`` constant: the media kinds its model takes.
+
+    Args:
+        value: The constant as the settings hold it: a list of kinds, or None for a
+            branch that names none.
+
+    Returns:
+        The kinds; empty for None (the model takes text only).
+
+    Raises:
+        ValueError: A value that is not a list of known kinds (a mistake in the node's services.json).
+    """
+    if value is None:
+        return frozenset()
+    if not isinstance(value, (list, tuple)) or any(kind not in MEDIA_KINDS for kind in value):
+        raise ValueError(f'mediaInput must list media kinds out of {", ".join(MEDIA_KINDS)}, got {value!r}')
+    return frozenset(value)
 
 
 def _stop_kwargs() -> dict:
@@ -228,8 +293,11 @@ class ChatBase:
     SUPPORTS_PROMPT_CACHE_PREFIX: bool = False
 
     # Opt-in: a driver sets True when its model takes a turn-mode Question natively
-    # through chat_turn. LLMBase refuses turns to every other driver before any request;
-    # nothing is emulated. A flagged driver must not override chat(), which routes turns.
+    # through chat_turn, and a structured one with tools (tools, or a tool call or result
+    # in its history) through chat_items. LLMBase refuses both to every other driver before
+    # any request; nothing is emulated. A structured Question with no tools (media, or
+    # reasoning, in its items or history) goes to chat_items on every driver. A flagged
+    # driver must not override chat(), which routes them.
     SUPPORTS_NATIVE_TOOLS: bool = False
 
     # The driver's LangChain object, built from the environment; None for a
@@ -331,8 +399,9 @@ class ChatBase:
         if output < 1024:
             raise ValueError(f'Model output tokens ({output}) must be at least 1024')
 
-        # Step 3: reasoning is the model branch's constant (stamped by the model sync), and so is
-        # a temperature the provider fixes (pinned by hand; the sync keeps it)
+        # Step 3: reasoning is the model branch's constant (stamped by the model sync), and so are
+        # a temperature the provider fixes and the media kinds the model takes (pinned by hand from
+        # the provider's documentation; the sync keeps them)
         return ChatCall(
             settings=settings,
             model=model,
@@ -340,6 +409,7 @@ class ChatBase:
             output_tokens=output,
             reasoning=bool(settings.get('reasoning')),
             fixed_temperature=bool(settings.get('fixedTemperature')),
+            media_input=_media_kinds(settings.get('mediaInput')),
         )
 
     @contextlib.contextmanager
@@ -418,6 +488,52 @@ class ChatBase:
             dict: ``{'temperature': temperature}``, or ``{}`` for a model with a fixed temperature.
         """
         return {} if self.call.fixed_temperature else {'temperature': temperature}
+
+    def media_input_limit(self, kind: str) -> int:
+        """
+        Return the most bytes one media item of `kind` may hold, as this driver's provider takes it inline.
+
+        ``MEDIA_INPUT_MAX_BYTES`` by default; a driver whose provider documents a smaller
+        limit for media sent inline returns that.
+
+        Args:
+            kind: ``image``, ``audio`` or ``video``.
+
+        Returns:
+            The limit in bytes of the file (before base64).
+        """
+        return MEDIA_INPUT_MAX_BYTES
+
+    def media_request_limit(self) -> Optional[int]:
+        """
+        Return the most bytes of media one request may carry in all, as this driver's provider takes it inline.
+
+        None by default: the provider documents no total, and only each item's limit
+        (``media_input_limit``) applies. A driver whose provider limits the whole request
+        returns that total.
+
+        Returns:
+            The total in bytes of the files (before base64), or None.
+        """
+        return None
+
+    def media_input(self) -> MediaInput:
+        """
+        Return what this call may send of a question's media: its model's kinds, the limits, and the request's reader.
+
+        The reader is the one ``LLMBase`` publishes for the request (``MEDIA_READER_VAR``);
+        a chat used outside it has none, and a question with media is then refused when
+        its conversation is built. One is built for each request: it counts the bytes
+        that request has read.
+        """
+        call = self.call
+        return MediaInput(
+            model=call.model,
+            kinds=call.media_input,
+            limit=self.media_input_limit,
+            total=self.media_request_limit(),
+            read=MEDIA_READER_VAR.get(),
+        )
 
     def _llm_for(self) -> Any:
         """
@@ -583,9 +699,10 @@ class ChatBase:
         """
         # Non-streaming: invoke through the adapter — same shared normalization as streaming,
         # but a genuinely different mechanism, so the streaming fallback can still recover.
-        text, _items = LangChainAdapter(
-            self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider
-        ).collect(prompt)
+        adapter = LangChainAdapter(self.bound_llm(), stream_kwargs=_stop_kwargs(), provider=self.usage_provider)
+        text, _items = adapter.collect(prompt)
+        # Why the model stopped, for the Answer's stopReason (ChatBase.chat)
+        note_finish(raw_stop_reason(adapter.message))
         return text
 
     def getTokens(self, value: str) -> int:
@@ -831,10 +948,22 @@ class ChatBase:
                 )
 
                 # Wait before retrying
-                time.sleep(delay)
+                self.retry_wait(delay)
 
         # This should never be reached due to the raise in the loop
         raise Exception('Unexpected exit from retry loop')
+
+    def retry_wait(self, seconds: float) -> None:
+        """
+        Wait between two attempts of the shared retry loop (``_with_retries``).
+
+        Sleeps the thread by default. It is the one place the loop waits, so a chat that
+        must not block on the backoff (a test of a driver's retries) replaces it on itself.
+
+        Args:
+            seconds: The backoff before the next attempt.
+        """
+        time.sleep(seconds)
 
     def _chat_string_responses(
         self,
@@ -1005,7 +1134,7 @@ class ChatBase:
 
     @property
     def supports_tools(self) -> bool:
-        """True when this driver takes turn-mode Questions (native tool calling)."""
+        """True when this driver takes turn-mode and structured Questions (native tool calling)."""
         return self.SUPPORTS_NATIVE_TOOLS
 
     def _turn_llm(self) -> Any:
@@ -1049,8 +1178,206 @@ class ChatBase:
         origin = model_origin(llm)
         cache = bool(self.SUPPORTS_PROMPT_CACHE_PREFIX and question.cachePrefix)
         history = to_langchain(question.getSystemPrompt(), question.getTurnMessages(), origin, cache)
-        if question.tools:
-            llm = llm.bind_tools(tool_specs(question.tools))
+        message = self._converse(llm, history, question.tools, on_chunk, on_reasoning_chunk)
+
+        items, stop = from_langchain(message, names, origin)
+        if on_finish is not None:
+            on_finish(stop)
+        return Answer(message=turn_message(items), stopReason=stop)
+
+    def chat_items(
+        self,
+        question: Question,
+        on_chunk: Optional[Callable[[str], None]] = None,
+        on_finish: Optional[Callable[[Optional[str]], None]] = None,
+        on_reasoning_chunk: Optional[Callable[[str], None]] = None,
+    ) -> Answer:
+        """
+        Send a structured Question (``is_structured``: tools, or non-text items) and return the reply as items.
+
+        The conversation is the question's ``history`` with the question itself as the last
+        user message (``conversation``), each media item's file read once through the
+        request's reader (``media_input``), and is sent by ``reply_items``. The reply's
+        text, tool calls and reasoning come back as items in the provider's order, with its
+        stop reason. A question with ``expectJson`` whose reply makes no call has its text
+        read as one JSON item; a reply whose text is not JSON is repaired as on the text
+        path (``_json_reply``): the same conversation, its media already read, is sent
+        again with the repair instruction in the system prompt, up to ``JSON_ATTEMPTS``
+        replies in all. A reply that calls a tool is never repaired. Streams as
+        ``chat_turn`` does, but not with ``expectJson``, as the text path: a repair
+        would paint a bad first reply.
+
+        Args:
+            question: The question.
+            on_chunk: Receives each visible text delta.
+            on_finish: Receives the stop reason once the reply is complete.
+            on_reasoning_chunk: Receives each reasoning delta.
+
+        Returns:
+            Answer: The reply's items and stop reason.
+
+        Raises:
+            InvalidRequest: The conversation breaks a rule the caller must fix (``conversation``),
+                a media item cannot be sent (its kind, its file, its size), or two tool
+                names become one provider name.
+            EmptyResponseError: An ``expectJson`` reply with no text.
+            ValueError: The last ``expectJson`` reply's text is still not a JSON object or list.
+        """
+        messages = conversation(question, self.media_input())
+        expect_json = bool(question.expectJson)
+        stream, reasoning = (None, None) if expect_json else (on_chunk, on_reasoning_chunk)
+
+        def send(repair: bool) -> Tuple[List[Item], StopReason]:
+            system = question.getSystemPrompt(has_previous_json_failed=repair)
+            return self.reply_items(question, system, messages, stream, reasoning)
+
+        def read(reply: Tuple[List[Item], StopReason]) -> Answer:
+            items, stop = reply
+            if expect_json and not any(is_tool_call_item(item) for item in items):
+                items = self._json_items(items)
+            answer = Answer(expectJson=expect_json)
+            # The provider's reason first: content settles only an unset one
+            answer.stopReason = stop
+            answer.setItems(items)
+            return answer
+
+        answer = self._json_reply(send, read) if expect_json else read(send(False))
+        if on_finish is not None:
+            on_finish(answer.stopReason)
+        return answer
+
+    def reply_items(
+        self,
+        question: Question,
+        system: str,
+        messages: List[ConversationMessage],
+        on_chunk: Optional[Callable[[str], None]],
+        on_reasoning_chunk: Optional[Callable[[str], None]],
+    ) -> Tuple[List[Item], StopReason]:
+        """
+        Send a structured conversation to the model and return its reply as items, with the stop reason.
+
+        LangChain by default: the conversation becomes the provider's messages
+        (``to_langchain``, media as langchain-core's standard data blocks) on the turn's
+        model (``_turn_llm``), sent with the question's tools (``_converse``), and the
+        model's tool names are mapped back to the caller's (``ToolNames``). A driver
+        that talks to its provider's SDK directly overrides this with its own encoding.
+
+        Args:
+            question: The question: its tools and ``cachePrefix``.
+            system: The system prompt to send (``Question.getSystemPrompt``, with the JSON
+                repair instruction when a reply is being repaired).
+            messages: Its conversation (``conversation``), media already read.
+            on_chunk: Receives each visible text delta.
+            on_reasoning_chunk: Receives each reasoning delta.
+
+        Returns:
+            The reply's items in the provider's order, and its stop reason.
+
+        Raises:
+            InvalidTurn: Two tool names become one provider name.
+        """
+        names = ToolNames.build(question.tools, messages)
+        llm = self._turn_llm()
+        origin = model_origin(llm)
+        cache = bool(self.SUPPORTS_PROMPT_CACHE_PREFIX and question.cachePrefix)
+        history = to_langchain(system, messages, origin, cache)
+        message = self._converse(llm, history, question.tools, on_chunk, on_reasoning_chunk)
+        return from_langchain(message, names, origin)
+
+    def _json_reply(self, send: Callable[[bool], Any], read: Callable[[Any], Answer]) -> Answer:
+        """
+        Send an expectJson question until its reply reads as JSON: the one repair loop of the text and structured paths.
+
+        The first reply is sent as asked (``send(False)``). A reply ``read`` refuses as not
+        JSON (a ``ValueError``) is sent again with the repair instruction in the system
+        prompt (``send(True)``), up to ``JSON_ATTEMPTS`` replies in all. A failure our own
+        code explains (``ExplainedError``: no text at all, a reply cut off mid-reasoning) is
+        no formatting mistake: a repair cannot fit a budget that already overflowed, so it
+        is raised at once.
+
+        Args:
+            send: Sends the question and returns the model's reply; True sends the repair.
+            read: Reads one reply as the Answer, raising ``ValueError`` for one that is not JSON.
+
+        Returns:
+            The Answer of the first reply that reads as JSON.
+
+        Raises:
+            ExplainedError: As ``read`` raised it.
+            ValueError: The last reply is still not JSON; its parse failure is the cause.
+        """
+        reply = send(False)
+        attempt = 1
+        while True:
+            try:
+                return read(reply)
+            except ExplainedError as e:
+                debug(f'Error: {e}')
+                raise
+            except ValueError as e:
+                if attempt == JSON_ATTEMPTS:
+                    message = f'Failed to get valid JSON response after {JSON_ATTEMPTS} attempts. Cause: {e}.'
+                    debug(f'Error: {message}')
+                    raise ValueError(message) from e
+                debug(f'JSON validation failed on attempt {attempt}, retrying...')
+            attempt += 1
+            reply = send(True)
+
+    def _no_text(self) -> EmptyResponseError:
+        """Return the failure of an ``expectJson`` reply with no text at all, naming the setting to raise."""
+        return EmptyResponseError(
+            'model returned no text; it most likely used its whole output budget before '
+            f'replying. Raise modelOutputTokens (now {self.getOutputTokens()}), or disable '
+            'reasoning for this call'
+        )
+
+    def _json_items(self, items: List[Item]) -> List[Item]:
+        """
+        Read the text of a structured reply to an ``expectJson`` question as one JSON item, in the first text's place.
+
+        Raises:
+            EmptyResponseError: The reply has no text.
+            ThinkTruncatedError: The text is a ``<think>`` block cut off before any JSON.
+            ValueError: The text is not a JSON object or list.
+        """
+        texts = [item for item in items if isinstance(item, TextItem)]
+        text = ''.join(item.value for item in texts)
+        if not text.strip():
+            raise self._no_text()
+        value = parseJson(text)
+        if not isinstance(value, (dict, list)):
+            raise ValueError('Expected a JSON-compatible answer (dict or list).')
+        first = items.index(texts[0])
+        rest = [item for item in items if not isinstance(item, TextItem)]
+        return [*rest[:first], JsonItem(value=value), *rest[first:]]
+
+    def _converse(
+        self,
+        llm: Any,
+        history: List[Any],
+        tools: List[Tool],
+        on_chunk: Optional[Callable[[str], None]],
+        on_reasoning_chunk: Optional[Callable[[str], None]],
+    ) -> Any:
+        """
+        Send a conversation of LangChain messages with its tools and return the model's whole message.
+
+        Streams when on_chunk is given, falling back to one invoke with retries if the stream
+        fails before any text reached the caller. Reasoning goes to on_reasoning_chunk.
+
+        Args:
+            llm: The LangChain chat model (``_turn_llm``), nothing of the call bound.
+            history: The conversation (``to_langchain``).
+            tools: The tools the model may call.
+            on_chunk: Receives each visible text delta.
+            on_reasoning_chunk: Receives each reasoning delta.
+
+        Returns:
+            The model's AIMessage (aggregated from the stream's chunks when streamed).
+        """
+        if tools:
+            llm = llm.bind_tools(tool_specs(tools))
         # The call's model and limits, bound AFTER the tools: bind_tools is the
         # model's own method, so called on a binding it would drop what was bound
         llm = llm.bind(**self.turn_kwargs())
@@ -1090,11 +1417,7 @@ class ChatBase:
             message = adapter.message
             if adapter.reasoning and on_reasoning_chunk is not None:
                 on_reasoning_chunk(adapter.reasoning)
-
-        turn, stop = from_langchain(message, names, origin)
-        if on_finish is not None:
-            on_finish(stop)
-        return Answer(message=turn, stopReason=stop)
+        return message
 
     def _prompt_cache_prefix(self, question: Question) -> Optional[str]:
         """Return the start of *question*'s prompt that stays the same between calls.
@@ -1117,8 +1440,14 @@ class ChatBase:
         on_finish: Optional[Callable[[Optional[str]], None]] = None,
         on_reasoning_chunk: Optional[Callable[[str], None]] = None,
     ) -> Answer:
-        """Chat with Question/Answer objects (JSON validation + retry); forwards the
-        streaming callbacks unless expectJson, which needs the validated final answer.
+        """Chat with Question/Answer objects; every Answer is items with a stop reason.
+
+        A turn-mode Question (``messages``) goes to ``chat_turn``; a structured one
+        (``is_structured``: tools, or media, tool or reasoning items) to ``chat_items``;
+        every other question is sent as its prompt text, its reply one text item, or with
+        expectJson one JSON item (validated, with repair retries). The text path forwards
+        the streaming callbacks unless expectJson, which needs the validated final answer.
+        Media the call's model does not take is refused before anything is read or sent.
         """
         if is_turn(question):
             # Here as well as in LLMBase, so a caller holding the chat object gets the same refusal.
@@ -1126,91 +1455,95 @@ class ChatBase:
                 raise ToolsUnsupported(self.call.model)
             return self.chat_turn(question, on_chunk, on_finish, on_reasoning_chunk)
 
-        # No streaming for expectJson: repair retries would paint a bad first attempt.
-        stream_cbs = (None, None, None) if question.expectJson else (on_chunk, on_finish, on_reasoning_chunk)
+        if is_structured(question):
+            # Here as well as in LLMBase, so a caller holding the chat object gets the same refusals.
+            call = self.call
+            check_media_input(question, call.media_input, call.model)
+            if needs_native_tools(question) and not self.supports_tools:
+                raise ToolsUnsupported(call.model)
+            return self.chat_items(question, on_chunk, on_finish, on_reasoning_chunk)
 
-        # Use chat_string which already handles network retries and token management.
-        # Only this first call may mark a cacheable prefix: a JSON repair prompt below
-        # inserts an instruction near the top, so its start differs and a cache write
-        # there would never be read back.
-        json_token = _EXPECT_JSON_VAR.set(bool(question.expectJson))
-        token = PROMPT_CACHE_PREFIX_VAR.set(self._prompt_cache_prefix(question))
+        # The provider's finish reason of the text call, read where the shared code can read one
+        slot: List[Optional[str]] = [None]
+        finish_token = _FINISH_VAR.set(slot)
         try:
-            response = self.chat_string(
-                question.getPrompt(),
-                on_chunk=stream_cbs[0],
-                on_finish=stream_cbs[1],
-                on_reasoning_chunk=stream_cbs[2],
-            )
+            answer = self._chat_text(question, on_chunk, on_finish, on_reasoning_chunk)
         finally:
-            PROMPT_CACHE_PREFIX_VAR.reset(token)
-            _EXPECT_JSON_VAR.reset(json_token)
+            _FINISH_VAR.reset(finish_token)
+        answer.stopReason = stop_reason(slot[0], False)
+        return answer
 
-        # If JSON output is expected, validate the response and retry if needed.
-        # Store the parsed result so setAnswer receives a dict/list directly —
-        # avoiding a second parse through Answer.parseJson with the raw fenced string.
-        parsed_response = None
-        if question.expectJson:
-            max_retries = 3
+    def _chat_text(
+        self,
+        question: Question,
+        on_chunk: Optional[Callable[[str], None]],
+        on_finish: Optional[Callable[[Optional[str]], None]],
+        on_reasoning_chunk: Optional[Callable[[str], None]],
+    ) -> Answer:
+        """
+        Send a question as its prompt text and return one text item, or with expectJson one JSON item.
 
-            for retry_count in range(max_retries):
-                if not response.strip():
-                    # Nothing to repair: the model wrote no text at all. A reasoning
-                    # model does this when its output budget runs out mid-thought, and
-                    # resending the same prompt cannot fit a budget that overflowed.
-                    raise EmptyResponseError(
-                        'model returned no text; it most likely used its whole output budget before '
-                        f'replying. Raise modelOutputTokens (now {self.getOutputTokens()}), or disable '
-                        'reasoning for this call'
-                    )
+        Each request's finish reason is kept for ``chat`` (``note_finish``), the last one
+        winning; the caller's on_finish still hears it on the streaming path.
+        """
+
+        def finish(reason: Optional[str]) -> None:
+            note_finish(reason)
+            if on_finish is not None:
+                on_finish(reason)
+
+        # No streaming for expectJson: repair retries would paint a bad first attempt.
+        # Its finish reason is kept for the answer; the caller's on_finish is not called.
+        stream_cbs = (None, note_finish, None) if question.expectJson else (on_chunk, finish, on_reasoning_chunk)
+
+        def send(repair: bool) -> str:
+            # chat_string handles network retries and token management. Only the first request
+            # may mark a cacheable prefix: the repair prompt inserts an instruction near the top,
+            # so its start differs and a cache write there would never be read back.
+            if repair:
+                # The reason this answer carries is the repair request's
+                slot = _FINISH_VAR.get()
+                if slot is not None:
+                    slot[0] = None
+                json_token = _EXPECT_JSON_VAR.set(True)
                 try:
-                    # Parse (and strip any markdown fences) — reuse the result below
-                    parsed_response = parseJson(response)
+                    return self.chat_string(question.getPrompt(has_previous_json_failed=True), on_finish=note_finish)
+                finally:
+                    _EXPECT_JSON_VAR.reset(json_token)
+            json_token = _EXPECT_JSON_VAR.set(bool(question.expectJson))
+            token = PROMPT_CACHE_PREFIX_VAR.set(self._prompt_cache_prefix(question))
+            try:
+                return self.chat_string(
+                    question.getPrompt(),
+                    on_chunk=stream_cbs[0],
+                    on_finish=stream_cbs[1],
+                    on_reasoning_chunk=stream_cbs[2],
+                )
+            finally:
+                PROMPT_CACHE_PREFIX_VAR.reset(token)
+                _EXPECT_JSON_VAR.reset(json_token)
 
-                    # Create the json answer and return it
-                    answer = Answer(expectJson=True)
-                    answer.setAnswer(parsed_response)
-                    return answer
-
-                # Listed before the generic arm below, which would otherwise swallow it —
-                # ThinkTruncatedError IS a ValueError.
-                except ThinkTruncatedError as e:
-                    # Not a formatting mistake: the model never reached the JSON because it
-                    # ran out of output budget mid-reasoning. The repair prompt tells it to
-                    # "examine your JSON", which is the wrong instruction, and a resample
-                    # rarely fits a budget that has already overflowed. So surface the cause
-                    # now instead of buying two more model calls to arrive at a message that
-                    # no longer names it.
-                    debug(f'Error: {e}')
-                    raise
-
-                except (json.JSONDecodeError, ValueError) as e:
-                    # JSON parsing failed
-                    if retry_count < max_retries - 1:
-                        debug(f'JSON validation failed on attempt {retry_count + 1}, retrying...')
-
-                        # Retry the chat with the additional instruction
-                        # This will again use chat_string with full network retry logic
-                        json_token = _EXPECT_JSON_VAR.set(True)
-                        try:
-                            response = self.chat_string(question.getPrompt(has_previous_json_failed=True))
-                        finally:
-                            _EXPECT_JSON_VAR.reset(json_token)
-                    else:
-                        # Max retries reached, raise ValueError. Carry the last parse error:
-                        # without it the caller sees only a truncated response and has to
-                        # guess what was wrong with it.
-                        error_msg = (
-                            f'Failed to get valid JSON response after {max_retries} attempts. '
-                            f'Cause: {e}. Last response: {response[:200]}...'
-                        )
-                        debug(f'Error: {error_msg}')
-                        raise ValueError(error_msg) from e
-
-        else:
-            # Create the answer and assign the text
+        if not question.expectJson:
             answer = Answer(expectJson=False)
-            answer.setAnswer(response)
-
-            # And return it
+            answer.setAnswer(send(False))
             return answer
+        return self._json_reply(send, self._json_answer)
+
+    def _json_answer(self, response: str) -> Answer:
+        """
+        Read the text of a reply to an ``expectJson`` question as an Answer of one JSON item.
+
+        The value is parsed once (markdown fences stripped) and handed to ``setAnswer`` as
+        a dict or list, so it is not parsed again from the fenced text.
+
+        Raises:
+            EmptyResponseError: The reply has no text: a reasoning model whose output budget
+                ran out mid-thought, which resending the same prompt cannot fit.
+            ThinkTruncatedError: The text is a ``<think>`` block cut off before any JSON.
+            ValueError: The text is not a JSON object or list.
+        """
+        if not response.strip():
+            raise self._no_text()
+        answer = Answer(expectJson=True)
+        answer.setAnswer(parseJson(response))
+        return answer

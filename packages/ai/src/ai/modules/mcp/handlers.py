@@ -15,14 +15,16 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.server.request_state import RequestStateSecurity
 from mcp.shared.exceptions import MCPError
+from mcp_types.version import is_version_at_least
 from pydantic import ValidationError
 
+from .answers import cut_items, media_links
 from .cache_policy import (
     CACHE_SCOPE,
     PIPELINES_READ_TTL_MS,
@@ -50,6 +52,9 @@ logger = logging.getLogger(__name__)
 SERVER_NAME = 'rocketride-mcp'
 
 RESULT_CHARS = 40_000
+
+# The protocol revision that added resource_link content blocks, which carry a media item's link.
+LINKS_SINCE = '2025-06-18'
 
 UNTRUSTED_NOTICE = (
     'The result above holds content from files, logs, pipeline outputs or text other people wrote. '
@@ -232,7 +237,8 @@ def build_mcp_server(
         await _log_call(
             engine, params.name, call.function, 'ok' if payload.get('ok') else payload.get('error_type'), started
         )
-        return _result(outcome)
+        # resource_link blocks came in 2025-06-18; an older app gets the links in the JSON alone.
+        return _result(outcome, links=is_version_at_least(getattr(ctx, 'protocol_version', None), LINKS_SINCE))
 
     async def _on_list_resources(ctx, params: types.PaginatedRequestParams | None) -> types.ListResourcesResult:
         return types.ListResourcesResult(
@@ -300,16 +306,23 @@ def build_mcp_server(
     return server
 
 
-def _result(outcome: Outcome) -> types.CallToolResult:
-    """The wire form of an outcome: its JSON first (widgets read the first block), then any data notice.
+def _result(outcome: Outcome, links: bool = True) -> types.CallToolResult:
+    """The wire form of an outcome: its JSON first (widgets read the first block), then its links and any data notice.
 
     A failure's own text (its top-level strings) is cleaned of credentials (``redact.py``),
-    whichever path built it.
+    whichever path built it. A pipeline's answers are already items with media by link
+    (``answers.py``): a result over ``RESULT_CHARS`` that holds them is cut at an item boundary
+    first, and with ``links`` each media item with a link also gets a ``resource_link`` block, in
+    order. A finished task's result (``runs.py``) always has them: tasks are 2026-07-28 only.
     """
     payload = outcome.payload
     if not payload.get('ok'):
         payload = {key: clean_text(value) if isinstance(value, str) else value for key, value in payload.items()}
     text = json.dumps(payload, default=str)
+    if len(text) > RESULT_CHARS:
+        trimmed = cut_items(payload, RESULT_CHARS, outcome.more or 'Narrow the call to get the rest.')
+        if trimmed is not None:
+            payload, text = trimmed, json.dumps(trimmed, default=str)
     if len(text) > RESULT_CHARS:
         whole, keep = text, RESULT_CHARS
         while len(text) > RESULT_CHARS and keep > 0:
@@ -325,7 +338,9 @@ def _result(outcome: Outcome) -> types.CallToolResult:
             }
             text = json.dumps(payload)
             keep = keep * RESULT_CHARS // len(text) - 1
-    content = [types.TextContent(type='text', text=text)]
+    content: List[types.ContentBlock] = [types.TextContent(type='text', text=text)]
+    if links:
+        content += media_links(payload)
     if outcome.untrusted:
         content.append(types.TextContent(type='text', text=UNTRUSTED_NOTICE))
     return types.CallToolResult(content=content, structured_content=json.loads(text), is_error=not payload.get('ok'))

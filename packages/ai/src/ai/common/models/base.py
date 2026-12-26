@@ -138,6 +138,9 @@ class BaseLoader:
     - _DEFAULTS: dict - default values for identity params (applied before hashing)
     - _SERVER_PARAMS: set - params to exclude from identity hash
 
+    Subclasses may define:
+    - MAX_BATCH_SIZE: int - the most items one inference() call may take on a model server
+
     Subclasses should implement:
     - load(): Load model and return (model, metadata, gpu_index)
     - preprocess(): Prepare inputs for inference
@@ -150,6 +153,8 @@ class BaseLoader:
     _dependencies_loaded: bool = False
     _SERVER_PARAMS = {'allocate_gpu', 'exclude_gpus', 'device'}
     _DEFAULTS: dict = {}
+    #: The most items one ``inference`` call may take on a model server; None means the server's default.
+    MAX_BATCH_SIZE: Optional[int] = None
 
     @classmethod
     def _ensure_dependencies(cls) -> None:
@@ -163,15 +168,6 @@ class BaseLoader:
         This is only needed for local mode; remote mode never imports
         the actual ML libraries.
         """
-        # Patch the default SSL context to use the OS trust store before any
-        # HTTPS weight download. Idempotent and process-global, so it runs on
-        # every local-mode load() regardless of this loader's requirements, and
-        # before the per-class guard below. Remote-mode dispatch never reaches
-        # here, so it no longer pays for an injection it doesn't use.
-        from ai.common.ssl import ensure as _ensure_ssl
-
-        _ensure_ssl()
-
         if cls._dependencies_loaded or not cls._REQUIREMENTS_FILE:
             return
 
