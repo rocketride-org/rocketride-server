@@ -25,6 +25,7 @@ from typing import Any, Dict, List, Optional
 import math
 import os
 import base64
+import hashlib
 
 from rocketlib import IInstanceBase, IJson, warning
 from rocketlib.doors import DoorError
@@ -32,7 +33,7 @@ from rocketride.mixins.chat import tmp_file_name
 from ai.common.schema import Doc, Question, Answer
 from ai.common.avi.descriptor import description_from_payload, nested_source
 from ai.common.media import INLINE_MAX_BYTES, TMP_PREFIX
-from ai.common.media.router import link_expiry
+from ai.common.media.router import link_expiry, stored_copy
 from rocketlib import AVI_ACTION, Entry
 
 from .IValidator import TOKENS_RESULT_KEY, configured_keys, reserved_key_error
@@ -169,7 +170,8 @@ class IInstance(IInstanceBase):
         self._media_descriptors = {}
         # Per-lane open writes to .tmp of the streams returned by reference: {handle, name}
         self._media_writes = {}
-        # Per-lane streams whose producer already stored them (see _stored_name): {name, size, received}
+        # Per-lane streams whose producer already stored them (see _stored_name, stored_copy):
+        # {name, size, received, copy, digest}
         self._media_stored = {}
         # Lanes whose by-value stream stays by value past the limit: the caller's .tmp refused the switch
         self._media_inline = set()
@@ -457,7 +459,8 @@ class IInstance(IInstanceBase):
         ``INLINE_MAX_BYTES`` is switched to by reference at that chunk, so no more than
         the limit is ever held; when the caller's ``.tmp`` refuses the switch, it
         stays by value, as it always was. By reference, a stream whose BEGIN says
-        its producer already stored it (:func:`_stored_name`) is neither written
+        its producer already stored it (:func:`_stored_name`), in a file the media
+        base of this process stored (``stored_copy``), is neither written
         again nor held, only counted: that file is returned, or the object fails
         when it is not this stream (:meth:`_emit_stored_reference`).
 
@@ -481,16 +484,25 @@ class IInstance(IInstanceBase):
             # BEGIN carries the stream descriptor, not media bytes.
             self._media_buffers[lane] = bytearray()
             self._media_descriptors[lane] = description_from_payload(data)
-            # By reference, a stream its producer stored from the start is returned from that file
+            # By reference, a stream the media base of this process stored from the start is returned from that
+            # file; a path any other producer names is not trusted, and the stream gets a file of its own
             name = _stored_name(self._media_descriptors[lane]) if self._by_reference else None
-            if name is not None:
+            copy = stored_copy(name) if name is not None else None
+            if copy is not None:
                 size = self._media_descriptors[lane]['size']
-                self._media_stored[lane] = {'name': name, 'size': size, 'received': 0}
+                self._media_stored[lane] = {
+                    'name': name,
+                    'size': size,
+                    'received': 0,
+                    'copy': copy,
+                    'digest': hashlib.sha256(),
+                }
 
         elif action == AVI_ACTION.WRITE:
             if lane in self._media_stored:
-                # Counted for the check at END; nothing of it is held or written
+                # Counted and hashed for the check at END; nothing of it is held or written
                 self._media_stored[lane]['received'] += len(data)
+                self._media_stored[lane]['digest'].update(data)
             else:
                 self._take_media_chunk(lane, mimeType, data)
 
@@ -579,18 +591,19 @@ class IInstance(IInstanceBase):
     def _emit_stored_reference(self, lane: str, mimeType: str) -> None:
         """Return the file a stream's producer stored, after checking it is this stream.
 
-        The file is this stream when every byte its description declared arrived and the file holds exactly
-        that many (``stat``: present, a file, that size). Nothing of the stream was held or written, so when
-        the check fails there is nothing else to return: the object fails, rather than return a file that is
-        not the stream.
+        The file is this stream when every byte its description declared arrived, the file holds exactly
+        that many (``stat``: present, a file, that size), and the stream's bytes are the ones the media base
+        stored in it (their SHA-256 is the one it recorded, ``stored_copy``). Nothing of the stream was held
+        or written, so when the check fails there is nothing else to return: the object fails, rather than
+        return a file that is not the stream.
 
         Args:
             lane (str): The media lane, whose stream was counted.
             mimeType (str): The media MIME type.
 
         Raises:
-            RuntimeError: The stored file is not this stream: the lengths differ, it is not there, or this run
-                cannot open it.
+            RuntimeError: The stored file is not this stream: the lengths differ, it is not there, this run
+                cannot open it, or its bytes are not the stream's.
         """
         # Step 1: the stream and the file agree on their length
         stored = self._media_stored.pop(lane)
@@ -608,6 +621,8 @@ class IInstance(IInstanceBase):
                     problem = 'it is not there'
                 elif info.get('size') != received:
                     problem = f'it holds {info.get("size")} bytes and the stream {received}'
+                elif stored['copy'].digest != stored['digest'].hexdigest():
+                    problem = 'its bytes are not the ones the media base stored'
         if problem is not None:
             raise RuntimeError(
                 f'response: the {lane} stream names the stored file {path}, which is not this stream: {problem}'

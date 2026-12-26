@@ -31,6 +31,7 @@ the node's ``self.files.tmp``, through a subclass that replaces the base's read-
 
 import base64
 import datetime
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -39,6 +40,7 @@ import pytest
 from rocketlib import AVI_ACTION
 from rocketlib.doors import DoorError
 from ai.common.avi.descriptor import description_to_payload
+from ai.common.media import router
 
 NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
 # Move to the front rather than "insert only if absent": another test dir already on
@@ -487,6 +489,17 @@ def test_a_cut_off_stream_followed_by_another_is_discarded_and_the_next_returned
 _STORED = '0123456789abcdef0123456789abcdef.png'
 
 
+def _register(content, name=_STORED):
+    """Record `name` as the media base of this process does for a part it stores from the start: its bytes' SHA-256."""
+    router.storing(name).digest = hashlib.sha256(content).hexdigest()
+
+
+def _stored(content, name=_STORED):
+    """The caller's .tmp holding `content` as `name`, a file the media base of this process stored."""
+    _register(content, name)
+    return _Tmp(files={name: content})
+
+
 def _generated(size, path='.tmp/' + _STORED, **extra):
     """The BEGIN description the media base sends for a part it is storing from the start."""
     return description_to_payload(
@@ -512,7 +525,7 @@ def _send(node, payload, chunks, mime='image/png', end=True):
 
 @pytest.mark.parametrize('link', [300, 3600])
 def test_a_stored_stream_is_returned_from_its_file_with_no_second_copy(link):
-    door = _Tmp(files={_STORED: b'AAAABBBB'})
+    door = _stored(b'AAAABBBB')
     node = _node(door, by_reference=True, link=link)
 
     _send(node, _generated(8), [b'AAAA', b'BBBB'])
@@ -570,13 +583,14 @@ def _fails_and_writes_nothing(node, door, payload, chunks, words):
 
 def test_a_changed_stream_under_its_producers_description_fails_and_writes_nothing():
     """A node that rewrote the bytes but forwarded the BEGIN verbatim: the length differs, and the object fails."""
-    door = _Tmp(files={_STORED: b'AAAABBBB'})
+    door = _stored(b'AAAABBBB')
     node = _node(door, by_reference=True)
 
     _fails_and_writes_nothing(node, door, _generated(8), [b'changed'], '7 bytes arrived of the 8')
 
 
 def test_a_stored_file_of_another_length_fails_and_writes_nothing():
+    _register(b'AAAABBBB')
     door = _Tmp(files={_STORED: b'AAAABBBBCC'})
     node = _node(door, by_reference=True)
 
@@ -589,6 +603,7 @@ def test_a_stored_file_of_another_length_fails_and_writes_nothing():
     ids=['missing', 'refused'],
 )
 def test_a_stored_path_this_run_cannot_open_fails_and_writes_nothing(door, words):
+    _register(b'AAAA')
     node = _node(door, by_reference=True)
 
     _fails_and_writes_nothing(node, door, _generated(4), [b'AAAA'], words)
@@ -622,7 +637,7 @@ def test_the_trusted_form_names_the_file_inside_tmp(name):
 
 
 def test_a_stored_stream_is_returned_without_holding_any_of_it():
-    door = _Tmp(files={_STORED: b'AAAABBBBCCCC'})
+    door = _stored(b'AAAABBBBCCCC')
     node = _node(door, by_reference=True)
 
     node.writeImage(AVI_ACTION.BEGIN, 'image/png', _generated(12))
@@ -636,7 +651,7 @@ def test_a_stored_stream_is_returned_without_holding_any_of_it():
 
 
 def test_a_stored_stream_cut_off_writes_and_discards_nothing():
-    door = _Tmp(files={_STORED: b'AAAABBBB'})
+    door = _stored(b'AAAABBBB')
     node = _node(door, by_reference=True)
 
     _send(node, _generated(8), [b'AAAA'], end=False)
@@ -644,6 +659,29 @@ def test_a_stored_stream_cut_off_writes_and_discards_nothing():
 
     assert door.opens == 0 and door.discarded == []
     assert 'image' not in node.instance.currentObject.response
+
+
+def test_a_path_no_media_node_of_this_run_stored_gets_the_stream_its_own_file():
+    """A producer naming an earlier file of the caller's of the same size: that file is never handed back."""
+    earlier = 'fedcba9876543210fedcba9876543210.png'
+    door = _Tmp(files={earlier: b'AAAA'})
+    node = _node(door, by_reference=True)
+
+    _send(node, _generated(4, path='.tmp/' + earlier), [b'WXYZ'])
+
+    assert node.instance.currentObject.response['image'][0]['path'] != '.tmp/' + earlier
+    (own,) = [name for name in door.committed if name != earlier]
+    assert door.committed[own] == b'WXYZ' and door.committed[earlier] == b'AAAA'
+    assert node.instance.currentObject.response['image'][0]['path'] == f'.tmp/{own}'
+    assert [name for name, _ in door.links] == [own]
+
+
+def test_a_stream_of_the_stored_files_size_but_other_bytes_fails_and_writes_nothing():
+    """A node that changed the bytes in place and forwarded the BEGIN verbatim: never the stored original."""
+    door = _stored(b'AAAA')
+    node = _node(door, by_reference=True)
+
+    _fails_and_writes_nothing(node, door, _generated(4), [b'WXYZ'], 'its bytes are not the ones the media base stored')
 
 
 # ---------------------------------------------------------------------------
