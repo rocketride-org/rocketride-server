@@ -264,6 +264,11 @@ class TestMapResults:
         }
         assert [r['url'] for r in _bd.map_results(data, 10)] == ['https://ok.example/']
 
+    @pytest.mark.parametrize('link', ['https://[invalid.example', 'https:///missing-host', 'https://:443/'])
+    def test_a_link_that_is_no_url_is_dropped_and_the_rest_are_kept(self, link):
+        data = {'organic': [{'link': link}, {'link': 'https://ok.example/'}]}
+        assert [r['url'] for r in _bd.map_results(data, 10)] == ['https://ok.example/']
+
     def test_limit_caps_the_list(self):
         data = {'organic': [{'link': f'https://a.example/{i}'} for i in range(10)]}
         assert len(_bd.map_results(data, 3)) == 3
@@ -487,11 +492,21 @@ class TestRequest:
         assert isinstance(info.value.__cause__, requests.exceptions.ConnectionError)
         assert mock_requests.post.call_count == 1
 
-    def test_the_api_key_never_appears_in_an_error(self, mock_requests):
-        mock_requests.post.return_value = _resp(400, text='bad request')
+    @pytest.mark.parametrize(
+        'status, text, headers',
+        [
+            (400, 'invalid key SECRET-KEY-123', {}),
+            (403, '', {'x-brd-err-msg': 'token SECRET-KEY-123 is not allowed'}),
+            (502, 'upstream refused SECRET-KEY-123', {}),
+            # The key straddles the length cap
+            (400, 'x' * (_bd.MAX_ERROR_LENGTH - 6) + 'SECRET-KEY-123', {}),
+        ],
+    )
+    def test_the_api_key_never_appears_in_an_error(self, status, text, headers, mock_requests):
+        mock_requests.post.return_value = _resp(status, text=text, headers=headers)
         with pytest.raises(_bd.BrightDataAPIError) as info:
             _bd.request(session=mock_requests, api_key='SECRET-KEY-123', zone='z', url='u')
-        assert 'SECRET-KEY-123' not in str(info.value)
+        assert 'SECRET' not in str(info.value)
 
 
 # ---------------------------------------------------------------------------

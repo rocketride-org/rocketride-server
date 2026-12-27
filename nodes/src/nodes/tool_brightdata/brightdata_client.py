@@ -72,14 +72,17 @@ class BrightDataAPIError(ValueError):
 # ---------------------------------------------------------------------------
 
 
-def _error_message(resp) -> str:
-    """Bright Data's own wording for a failed request: its error header, else the body."""
+def _error_message(resp, api_key: str) -> str:
+    """Bright Data's own wording for a failed request: its error header, else the body, without the API key."""
     header = ''
     try:
         header = (resp.headers.get('x-brd-err-msg') or '').strip()
     except AttributeError:
         pass
     text = header or (getattr(resp, 'text', '') or '').strip() or getattr(resp, 'reason', '') or 'unknown error'
+    # Before the cut, so that no part of an echoed key survives at the end of the message
+    if api_key:
+        text = text.replace(api_key, '[api key]')
     return text[:MAX_ERROR_LENGTH]
 
 
@@ -126,14 +129,18 @@ def request(
             raise BrightDataAPIError(0, f'Bright Data request failed: {type(exc).__name__}') from exc
 
         if 500 <= resp.status_code < 600:
-            last = BrightDataAPIError(resp.status_code, f'Bright Data {resp.status_code}: {_error_message(resp)}')
+            last = BrightDataAPIError(
+                resp.status_code, f'Bright Data {resp.status_code}: {_error_message(resp, api_key)}'
+            )
             continue
         if resp.status_code == 401:
             raise BrightDataAPIError(
                 401, 'Bright Data rejected the API key (HTTP 401): check the key in the Bright Data connection'
             )
         if resp.status_code >= 400:
-            raise BrightDataAPIError(resp.status_code, f'Bright Data {resp.status_code}: {_error_message(resp)}')
+            raise BrightDataAPIError(
+                resp.status_code, f'Bright Data {resp.status_code}: {_error_message(resp, api_key)}'
+            )
         return resp
 
     raise last or BrightDataAPIError(0, 'Bright Data request failed')
@@ -202,6 +209,15 @@ def parse_search_body(text: str) -> Dict[str, Any]:
     return data
 
 
+def _is_web_url(url: str) -> bool:
+    """Whether ``url`` is an http(s) URL with a host; one that does not parse is not."""
+    try:
+        parts = urlsplit(url)
+        return parts.scheme in ('http', 'https') and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
 def map_results(data: Dict[str, Any], limit: int) -> List[Dict[str, Any]]:
     """Map the parsed ``organic`` results to ``{position, title, url, description}``."""
     organic = data.get('organic')
@@ -212,7 +228,7 @@ def map_results(data: Dict[str, Any], limit: int) -> List[Dict[str, Any]]:
         if not isinstance(item, dict):
             continue
         link = item.get('link') or item.get('url')
-        if not isinstance(link, str) or urlsplit(link).scheme not in ('http', 'https'):
+        if not isinstance(link, str) or not _is_web_url(link):
             continue
         position = item.get('rank') or item.get('global_rank')
         results.append(
