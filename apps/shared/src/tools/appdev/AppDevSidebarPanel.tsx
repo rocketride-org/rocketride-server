@@ -32,7 +32,7 @@
 
 import React, { useState } from 'react';
 import type { CSSProperties } from 'react';
-import { BxDesktop, BxGridAlt, BxNote, BxPlus } from 'shell';
+import { BxGridAlt, BxNote, BxPlus } from 'shell';
 import { SidebarMenu } from 'shell';
 import type { ViewMenu } from 'shell';
 import { PANEL_HOVER_BG, panelStyles } from '../core/chrome/panelStyles';
@@ -45,20 +45,18 @@ export interface IAppDevSidebarPanelProps {
 	appBuilder: AppBuilderSidebar;
 	/** Open the embedded Introduction page. */
 	onShowIntro?: (mode: IntroMode) => void;
-	/** Open the shared Desktop page (hosts that have one). */
-	onShowDesktop?: () => void;
 }
 
 /**
  * The App Builder tool's sidebar body: nav + the MY APPS list.
  */
-export const AppDevSidebarPanel: React.FC<IAppDevSidebarPanelProps> = ({ appBuilder, onShowIntro, onShowDesktop }) => {
+export const AppDevSidebarPanel: React.FC<IAppDevSidebarPanelProps> = ({ appBuilder, onShowIntro }) => {
 	const [hoveredRow, setHoveredRow] = useState<string | null>(null);
 	const hoverBg = (id: string): CSSProperties => (hoveredRow === id ? { background: PANEL_HOVER_BG } : {});
 
-	// "+ New app" with the optional Desktop / Introduction rows above it.
+	// "+ New app" with the optional Introduction row above it.
 	const navMenu: ViewMenu = {
-		entries: [...(onShowDesktop ? [{ id: 'desktop', label: 'Desktop', icon: <BxDesktop size={16} /> }] : []), ...(onShowIntro ? [{ id: 'intro', label: 'Introduction to Apps', icon: <BxNote size={16} /> }] : []), { id: 'newApp', label: 'New app', icon: <BxPlus size={16} /> }],
+		entries: [...(onShowIntro ? [{ id: 'intro', label: 'Introduction to Apps', icon: <BxNote size={16} /> }] : []), { id: 'newApp', label: 'New app', icon: <BxPlus size={16} /> }],
 	};
 
 	return (
@@ -70,7 +68,6 @@ export const AppDevSidebarPanel: React.FC<IAppDevSidebarPanelProps> = ({ appBuil
 					onSelect={(id) => {
 						if (id === 'newApp') appBuilder.onNewApp();
 						if (id === 'intro') onShowIntro?.('apps');
-						if (id === 'desktop') onShowDesktop?.();
 					}}
 				/>
 			</div>

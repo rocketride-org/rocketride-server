@@ -247,3 +247,197 @@ TEST_CASE("python::an error code outside Ec fails only the call") {
         return {};
     }));
 }
+
+TEST_CASE("python::stripRetiredPythonOpts") {
+    SECTION("strips --node_path=<dir> and --node_path= before script") {
+        bool warn = false;
+        const auto out = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--node_path=/tmp/custom", "./ai/eaas.py", "--help"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(out ==
+                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+
+        const auto emptyVal = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--node_path=", "./ai/eaas.py", "--help"}, warn);
+        REQUIRE(warn);
+        REQUIRE(emptyVal ==
+                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+    }
+
+    SECTION("strips space-separated --node_path <dir> before script and -c") {
+        bool warn = false;
+        const auto out = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--node_path", "/tmp/custom", "./ai/eaas.py",
+             "--help"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(out ==
+                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+
+        const auto withC = engine::python::stripRetiredPythonOpts(
+            {"./engine", "-W", "ignore", "--node_path", "/tmp/custom", "-c",
+             "print(1)"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(withC == std::vector<Text>{"./engine", "-W", "ignore", "-c",
+                                           "print(1)"});
+    }
+
+    SECTION("preserves --check-hash-based-pycs value while stripping --node_path") {
+        bool warn = false;
+        const auto spaced = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--check-hash-based-pycs", "always",
+             "--node_path=/tmp/custom", "script.py"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(spaced == std::vector<Text>{"./engine",
+                                            "--check-hash-based-pycs", "always",
+                                            "script.py"});
+
+        const auto equals = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--check-hash-based-pycs=always",
+             "--node_path=/tmp/custom", "script.py"},
+            warn);
+        REQUIRE(warn);
+        REQUIRE(equals == std::vector<Text>{"./engine",
+                                            "--check-hash-based-pycs=always",
+                                            "script.py"});
+
+        const auto dangling = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--check-hash-based-pycs"}, warn);
+        REQUIRE_FALSE(warn);
+        REQUIRE(dangling ==
+                std::vector<Text>{"./engine", "--check-hash-based-pycs"});
+    }
+
+    SECTION("does not swallow script if --node_path has no value") {
+        bool warn = false;
+        const auto out = engine::python::stripRetiredPythonOpts(
+            {"./engine", "--node_path", "./ai/eaas.py", "--help"}, warn);
+        REQUIRE(warn);
+        REQUIRE(out ==
+                std::vector<Text>{"./engine", "./ai/eaas.py", "--help"});
+    }
+
+    SECTION("preserves --node_path verbatim after script or -c") {
+        bool warn = false;
+        const std::vector<Text> afterScript{"./engine", "./ai/eaas.py",
+                                            "--node_path=/tmp/custom",
+                                            "--help"};
+        REQUIRE(engine::python::stripRetiredPythonOpts(afterScript, warn) ==
+                afterScript);
+        REQUIRE_FALSE(warn);
+
+        const std::vector<Text> afterC{"./engine", "-c", "import sys",
+                                       "--node_path=/tmp/custom"};
+        REQUIRE(engine::python::stripRetiredPythonOpts(afterC, warn) == afterC);
+        REQUIRE_FALSE(warn);
+    }
+}
+
+TEST_CASE("python::nodesSourceDirNotNamedNodes") {
+    const auto base = testPath() / "nodes-nonstandard-dir";
+    const auto mySources = base / "mysources";
+    const auto siblingNodes = base / "nodes";
+    const auto myNode = mySources / "fx_ns_probe";
+    const auto siblingNode = siblingNodes / "fx_ns_probe";
+    const auto siblingOnly = siblingNodes / "fx_sibling_only";
+
+    REQUIRE_NO_ERROR(file::mkdir(myNode));
+    REQUIRE_NO_ERROR(file::mkdir(siblingNode));
+    REQUIRE_NO_ERROR(file::mkdir(siblingOnly));
+    REQUIRE_NO_ERROR(file::put(myNode / "__init__.py", ""_tv));
+    REQUIRE_NO_ERROR(
+        file::put(myNode / "IInstance.py", "WHO = 'mysources'\n"_tv));
+    REQUIRE_NO_ERROR(file::put(siblingNode / "__init__.py", ""_tv));
+    REQUIRE_NO_ERROR(
+        file::put(siblingNode / "IInstance.py", "WHO = 'sibling'\n"_tv));
+    REQUIRE_NO_ERROR(file::put(siblingOnly / "__init__.py", ""_tv));
+
+    // Save sys.meta_path, sys.path, and any existing nodes* entries inside
+    // util::Guard enter/exit so teardown always releases handles under the GIL
+    py::object savedMetaPath;
+    py::object savedPath;
+    py::object savedModules;
+    util::Guard restorePython{
+        [&] {
+            engine::python::LockPython lock;
+            auto sys = py::module_::import("sys");
+            savedMetaPath = sys.attr("meta_path").attr("copy")();
+            savedPath = sys.attr("path").attr("copy")();
+            py::dict modsCopy;
+            auto mods = sys.attr("modules");
+            py::list keys = py::list(mods.attr("keys")());
+            for (auto key : keys) {
+                const auto name = py::cast<std::string>(key);
+                if (name == "nodes" || name.rfind("nodes.", 0) == 0) {
+                    modsCopy[key] = mods.attr("pop")(key);
+                }
+            }
+            savedModules = modsCopy;
+        },
+        [&] {
+            engine::python::LockPython lock;
+            auto sys = py::module_::import("sys");
+            if (savedMetaPath) {
+                sys.attr("meta_path").attr("clear")();
+                sys.attr("meta_path").attr("extend")(savedMetaPath);
+            }
+            if (savedPath) {
+                sys.attr("path").attr("clear")();
+                sys.attr("path").attr("extend")(savedPath);
+            }
+            if (savedModules) {
+                auto mods = sys.attr("modules");
+                py::list keys = py::list(mods.attr("keys")());
+                for (auto key : keys) {
+                    const auto name = py::cast<std::string>(key);
+                    if (name == "nodes" || name.rfind("nodes.", 0) == 0)
+                        mods.attr("pop")(key);
+                }
+                for (auto item : py::cast<py::dict>(savedModules))
+                    mods[item.first] = item.second;
+            }
+            savedMetaPath = {};
+            savedPath = {};
+            savedModules = {};
+            py::module_::import("importlib").attr("invalidate_caches")();
+        }};
+
+    REQUIRE_NO_ERROR(engine::python::registerNodesSourceFinder(mySources));
+
+    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+        auto importlib = py::module_::import("importlib");
+        auto importlibUtil = py::module_::import("importlib.util");
+        importlib.attr("invalidate_caches")();
+
+        // Imports from mysources, never from the sibling nodes/ folder
+        auto mod = importlib.attr("import_module")("nodes.fx_ns_probe.IInstance");
+        REQUIRE(py::cast<std::string>(mod.attr("WHO")) == "mysources");
+
+        // A node that exists ONLY in the sibling nodes/ folder is not visible
+        REQUIRE(importlibUtil.attr("find_spec")("nodes.fx_sibling_only")
+                    .is_none());
+
+        // importlib.resources.files('nodes') works with _NodesNamespacePath
+        auto resFiles =
+            py::module_::import("importlib.resources").attr("files")("nodes");
+        REQUIRE_FALSE(resFiles.is_none());
+
+        // Parent directory (<base>) was NOT added to sys.path
+        auto sys = py::module_::import("sys");
+        auto pathlib = py::module_::import("pathlib");
+        const auto resolvedBase = py::cast<std::string>(
+            py::str(pathlib.attr("Path")(base.str().c_str()).attr("resolve")()));
+        for (auto entry : sys.attr("path")) {
+            const auto s = py::cast<std::string>(entry);
+            REQUIRE(s != resolvedBase);
+        }
+
+        // Still falls back to installed nodes on sys.path (e.g. nodes.webhook)
+        auto webhookSpec = importlibUtil.attr("find_spec")("nodes.webhook");
+        REQUIRE_FALSE(webhookSpec.is_none());
+        return {};
+    }));
+}

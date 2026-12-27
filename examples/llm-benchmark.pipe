@@ -51,7 +51,7 @@
 		{
 			"id": "llm_gemini_1",
 			"provider": "rocketride.llm_gemini",
-			"config": { "connection": "Google Gemini", "model": "models/gemini-helium" },
+			"config": { "connection": "Google API key", "model": "models/gemini-helium" },
 			"control": [
 				{ "classType": "llm", "from": "agent_langchain_1" }
 			],

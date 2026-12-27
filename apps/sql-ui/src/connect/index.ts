@@ -56,4 +56,4 @@ export {
 	resolveEndpoint, endpointForDatabase, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForDatabase, isDirectEndpointKey, watchLevelChange,
 } from './resolver';
 export type { LevelChange, MissingConnection, OpenRefusal, RunConnection } from './resolver';
-export { databaseSettingOf, directNodeConfig, directNodeId, setDirectAppId } from './directPipe';
+export { databaseOnConnection, databaseSettingOf, directNodeConfig, directNodeId, setDirectAppId } from './directPipe';

@@ -58,7 +58,7 @@ const styles = {
 
 	// The row shows the focus ring on behalf of the visually hidden input.
 	rowFocused: {
-		outline: '2px solid var(--rr-color-primary)',
+		outline: '2px solid var(--rr-border-focus)',
 		outlineOffset: 2,
 	} as CSSProperties,
 

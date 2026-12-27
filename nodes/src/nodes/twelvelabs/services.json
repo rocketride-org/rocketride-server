@@ -2,6 +2,7 @@
 	"title": "TwelveLabs",
 	"version": "1.0.0",
 	"protocol": "rocketride.twelvelabs://",
+	"permission": "read",
 	"classType": ["video"],
 	"capabilities": [],
 	"register": "filter",

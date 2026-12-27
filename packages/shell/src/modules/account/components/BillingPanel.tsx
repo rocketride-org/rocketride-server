@@ -51,7 +51,6 @@ import { formatCount, owedTokens } from './billingReads';
 import type { IBillingReads } from './billingReads';
 import { TokenLotsCard } from './TokenLotsCard';
 import { EarningsPanel } from './EarningsPanel';
-import { SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
 import { setSettingsDeep } from '../../../components/settings/settingsDeep';
 import { InvoicesCard, PlanCard, TokensCard } from './BillingCards';
 import { choosePlatformPlan } from '../../billing/components/PlanTokensCard';
@@ -661,15 +660,15 @@ export const BillingPanel: React.FC<BillingPanelProps> = ({ isConnected, subscri
 
 			{/* What the org's publications earned (a publisher's org admin only) */}
 			{showEarnings && (
-				<SettingsCard>
+				<Card>
 					<div className="rr-set-row">
 						<div className="rr-set-row-main">
 							<b>Earnings</b>
 							<span>What your published apps and agents earned, and your payouts.</span>
 						</div>
-						<SettingsButton onClick={() => setEarningsOpen(true)}>Open</SettingsButton>
+						<Button variant="secondary" onClick={() => setEarningsOpen(true)}>Open</Button>
 					</div>
-				</SettingsCard>
+				</Card>
 			)}
 
 			{/* Your tokens: one row per grant, with what was paid and the order used (the Tokens card stands for it under a plan) */}

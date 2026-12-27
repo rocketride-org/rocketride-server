@@ -42,7 +42,7 @@ const styles: Record<string, CSSProperties> = {
 		display: 'flex',
 		flexDirection: 'column',
 		overflow: 'hidden',
-		boxShadow: '0 8px 32px rgba(0, 0, 0, 0.3)',
+		boxShadow: '0 8px 32px var(--rr-shadow-widget)',
 	},
 
 	header: {
@@ -92,18 +92,18 @@ const styles: Record<string, CSSProperties> = {
 		fontWeight: 700,
 		padding: '2px 6px',
 		borderRadius: '10px',
-		backgroundColor: 'rgba(255, 193, 7, 0.15)',
+		backgroundColor: 'color-mix(in srgb, var(--rr-color-warning) 15%, transparent)',
 		color: 'var(--rr-color-warning)',
-		border: '1px solid rgba(255, 193, 7, 0.35)',
+		border: '1px solid color-mix(in srgb, var(--rr-color-warning) 35%, transparent)',
 	},
 	envBadgeProd: {
 		fontSize: '10px',
 		fontWeight: 700,
 		padding: '2px 6px',
 		borderRadius: '10px',
-		backgroundColor: 'rgba(78, 201, 176, 0.15)',
-		color: 'var(--rr-success)',
-		border: '1px solid rgba(78, 201, 176, 0.35)',
+		backgroundColor: 'color-mix(in srgb, var(--rr-color-success) 15%, transparent)',
+		color: 'var(--rr-color-success)',
+		border: '1px solid color-mix(in srgb, var(--rr-color-success) 35%, transparent)',
 	},
 	envHint: {
 		fontSize: '11px',
@@ -202,7 +202,7 @@ const styles: Record<string, CSSProperties> = {
 	securityNote: {
 		marginTop: '16px',
 		padding: '10px 12px',
-		background: 'rgba(255, 152, 0, 0.1)',
+		background: 'color-mix(in srgb, var(--rr-color-warning) 10%, transparent)',
 		borderLeft: '3px solid var(--rr-color-warning)',
 		borderRadius: '4px',
 		fontSize: '11px',

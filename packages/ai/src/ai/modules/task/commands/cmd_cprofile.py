@@ -56,6 +56,7 @@ Architecture:
   server process's own session (``release_profiler``)
 """
 
+import asyncio
 from typing import TYPE_CHECKING, Dict, Any, Optional
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
@@ -79,6 +80,23 @@ PROFILE_REQUIRED = 'private engine or sys.admin'
 # =============================================================================
 # CPROFILE COMMANDS MIXIN
 # =============================================================================
+
+
+def _refused_on_session(response: Optional[Dict[str, Any]]) -> bool:
+    """
+    Whether the engine refused a stop because another session is active.
+
+    The engine names the session that runs on (``session``) only when the stop
+    asked for a different one; a stop with nothing to end names none.
+
+    Args:
+        response: The engine's answer, or None when the stop failed on the way.
+
+    Returns:
+        True when the engine's session keeps running after the stop.
+    """
+    body = response.get('body') if isinstance(response, dict) else None
+    return isinstance(body, dict) and body.get('status') == 'error' and bool(body.get('session'))
 
 
 class CProfileCommands(DAPConn):
@@ -127,7 +145,8 @@ class CProfileCommands(DAPConn):
         Refuse to profile an engine whose profile would expose other holders' work.
 
         An engine profile is engine-level signal (plan 7.5): ``sys.admin`` and
-        ``internal`` may profile any control on any engine. Anyone else may
+        ``internal`` may profile the server process itself (direct mode, no
+        engine: ``key`` None) or any control on any engine. Anyone else may
         profile only a private engine whose key names them (``hash...:userId``,
         not shared): their isolated run's, or the engine of a self-driven
         source they own. An engine keyed by a team or an org serves more than
@@ -138,10 +157,11 @@ class CProfileCommands(DAPConn):
             shared: True when that engine is shared.
 
         Raises:
-            PermissionError: The engine is shared, or its key names someone
-                else; ``required`` names what was needed.
+            PermissionError: There is no engine (direct server-process
+                profiling without ``sys.admin`` / ``internal``), the engine is
+                shared, or its key names someone else; ``required`` names what was needed.
         """
-        # Step 1: operators may profile any engine
+        # Step 1: operators may profile any engine (including the server process)
         sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
         if 'sys.admin' in sys_perms or 'internal' in sys_perms:
             return
@@ -173,8 +193,9 @@ class CProfileCommands(DAPConn):
         The engine records who profiles it (``TaskEngine.profiling``): a start
         the engine answered ``started`` records the requesting user, and a
         stop through any connection, answered or not, clears the record, since
-        the engine holds one session and any stop ends it. The connection's
-        close leaves the session open.
+        the engine holds one session and any stop ends it; except a stop the
+        engine refused because it named a session other than the active one,
+        which keeps running. The connection's close leaves the session open.
 
         Args:
             request: The original inbound DAP request from the client.
@@ -212,20 +233,29 @@ class CProfileCommands(DAPConn):
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
         control.begin_request()
+        subprocess_response: Optional[Dict[str, Any]] = None
         try:
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
 
             # Forward the command — _send_data builds a fresh DAP envelope
             # with its own seq for the eaas→subprocess hop
-            subprocess_response = await task._send_data(request)
+            # Forward without the server-to-engine control keys: a client may
+            # not name the engine-side owner or ask for a release, so every
+            # engine session belongs to the data link and any stop ends it
+            proxied_args = dict(request.get('arguments') or {})
+            for private_key in ('_owner', '_release', 'detached'):
+                proxied_args.pop(private_key, None)
+            subprocess_response = await task._send_data({**request, 'arguments': proxied_args})
         finally:
             control.end_request()
 
             # A stop ends the engine's one session, whoever opened it (the
             # engine's profiler belongs to its data channel): nobody profiles
-            # it any more, also when the stop failed on the way
-            if stops:
+            # it any more, also when the stop failed on the way. Not when the
+            # engine refused it for naming another session: that one runs on,
+            # and the engine must not stop on its inactivity timer mid-profile
+            if stops and not _refused_on_session(subprocess_response):
                 task.profiling = None
 
         # A session the engine opened is its user's until a stop, from any connection
@@ -265,6 +295,7 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target, starts=True)
 
         # Direct mode — profile the local process
+        self._check_profile_access(None, True)
         session = args.get('session', None)
         result = profiler.start(self._owner_id(), session)
         return self.build_response(request, body=result)
@@ -275,7 +306,8 @@ class CProfileCommands(DAPConn):
 
         If target is None, stops profiling on the local process.
         If target is a control id, proxies to the engine subprocess.
-        Only the connection that started the session can stop it.
+        A local session stops only for the connection that started it; an
+        engine session stops for any authorized caller.
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -288,7 +320,7 @@ class CProfileCommands(DAPConn):
         { "command": "rrext_cprofile_stop" }
         """
         self.verify_permission('task.control')
-        args = request.get('arguments', {})
+        args = request.get('arguments') or {}
         target = args.get('target', None)
 
         # Proxy mode
@@ -296,7 +328,9 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target, stops=True)
 
         # Direct mode
-        result = profiler.stop(self._owner_id())
+        self._check_profile_access(None, True)
+        expected_session = args.get('session') or None
+        result = profiler.stop(self._owner_id(), expected_session=expected_session)
         return self.build_response(request, body=result)
 
     async def on_rrext_cprofile_status(self, request: Dict[str, Any]) -> Dict[str, Any]:
@@ -311,22 +345,35 @@ class CProfileCommands(DAPConn):
                 - arguments.target (str, optional): Control id, or None for local
 
         Returns:
-            Dict[str, Any]: DAP response with active, owner, session, runtime
+            Dict[str, Any]: DAP response with active, owner, session, runtime,
+            and owned: whether this caller can stop the session. A local
+            session stops only for the connection that started it; an
+            engine's stops for any authorized caller, so there owned is active.
 
         Usage Example:
         { "command": "rrext_cprofile_status" }
         """
         self.verify_permission('task.control')
-        args = request.get('arguments', {})
+        args = request.get('arguments') or {}
         target = args.get('target', None)
 
         # Proxy mode
         if target:
-            return await self._proxy_to_task(request, target)
+            response = await self._proxy_to_task(request, target)
+            body = response.get('body')
+            if isinstance(body, dict):
+                # An engine's session stops for any authorized caller: owned (can stop) is active
+                response = {
+                    **response,
+                    'body': {**body, 'owned': bool(body.get('active'))},
+                }
+            return response
 
         # Direct mode
+        self._check_profile_access(None, True)
         result = profiler.status()
-        return self.build_response(request, body=result)
+        body = {**result, 'owned': bool(result.get('active') and result.get('owner') == self._owner_id())}
+        return self.build_response(request, body=body)
 
     async def on_rrext_cprofile_report(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -354,6 +401,7 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target)
 
         # Direct mode
+        self._check_profile_access(None, True)
         result = profiler.report()
         return self.build_response(request, body=result)
 
@@ -388,10 +436,12 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target)
 
         # Direct mode — build the tree from the local profiler's stored stats
+        self._check_profile_access(None, True)
         max_depth = args.get('max_depth', 50)
         min_pct = args.get('min_pct', 0.1)
         include_system = args.get('include_system', True)
-        result = profiler.report_tree(
+        result = await asyncio.to_thread(
+            profiler.report_tree,
             max_depth=max_depth,
             min_pct=min_pct,
             include_system=include_system,
@@ -426,6 +476,7 @@ class CProfileCommands(DAPConn):
             return await self._proxy_to_task(request, target)
 
         # Direct mode
+        self._check_profile_access(None, True)
         result = profiler.threads()
         return self.build_response(request, body=result)
 

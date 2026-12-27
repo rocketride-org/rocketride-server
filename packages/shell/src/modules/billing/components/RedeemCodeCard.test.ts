@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import type { ReactElement } from 'react';
 import { ConnectionManager } from '../../../connection/connection';
 import { find, shallow } from '../../../util/testShallow';
+import { InputField } from '../../../components/input-field/InputField';
 import { DISCOUNT_HINT, RedeemCodeCard, redeemCode } from './RedeemCodeCard';
 
 afterEach(() => {
@@ -51,7 +52,7 @@ test('a code typed while another is redeemed stays in the field', async () => {
 	mock.method(cm, 'getAccountInfo', () => ({ userId: 'u1', organization: { id: 'o1' } }) as never);
 
 	const card = shallow(RedeemCodeCard as (props: object) => ReactElement, {});
-	const input = () => find(card.render(), (element) => element.type === 'input')?.props as { value: string; onChange: (e: { target: { value: string } }) => void };
+	const input = () => find(card.render(), (element) => element.type === InputField)?.props as { value: string; onChange: (e: { target: { value: string } }) => void };
 	const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 	// Redeem A; while it is out, type B

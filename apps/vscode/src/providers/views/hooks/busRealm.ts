@@ -32,6 +32,7 @@
 import { ConnectionManager, attachRealmToRoot } from 'shell';
 import type { IBusEndpoint } from 'shell';
 import { getVsCodeApi } from './useMessaging';
+import { isWebviewHostMessage } from './webviewHostMessage';
 
 /** The bus envelope key (must match shell busBridge.ts). */
 const BUS_ENVELOPE = '__rrbus';
@@ -63,6 +64,7 @@ function attachBusRealmUnsafe(): void {
 		post: (m) => api.postMessage(m),
 		subscribe: (cb) => {
 			const listener = (event: MessageEvent): void => {
+				if (!isWebviewHostMessage(event.origin, event.source, window)) return;
 				const m = event.data as Record<string, unknown> | null;
 				if (m && typeof m === 'object' && typeof m[BUS_ENVELOPE] === 'string') cb(m);
 			};

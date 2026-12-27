@@ -25,8 +25,9 @@
 // =============================================================================
 //
 // SnakeViz icicle mode: top-down stacked rectangles.
-// Width = cumulative time.  Color = D3 ordinal scale by function name.
-// Hover = magenta highlight + all same-name rects highlighted.
+// Width = cumulative time.  Color = D3 ordinal scale by function name over
+// the theme's chart series.
+// Hover = every rect of the same function outlined, the others faded.
 // Click rect = re-root to that function.
 // =============================================================================
 
@@ -36,7 +37,7 @@ import * as d3 from 'd3';
 import type { HierarchyRectangularNode } from 'd3';
 import { commonStyles } from 'shell';
 import type { ProfileTreeNode, OnRootChange } from './types';
-import { pruneTree, limitDepth } from './treeUtils';
+import { pruneTree, limitDepth, SERIES_COLORS, HOVER_OUTLINE } from './treeUtils';
 
 // =============================================================================
 // CONSTANTS
@@ -53,21 +54,6 @@ const MIN_RENDER_WIDTH = 2;
 
 /** Padding inside each rect for the label text. */
 const TEXT_PADDING = 4;
-
-/** Magenta highlight colour for hovered nodes (same as sunburst). */
-const HOVER_COLOR = '#ff00ff';
-
-/**
- * D3 category20c palette — same 20-colour ordinal scale as snakeviz.
- * Hardcoded to avoid dependency on d3-scale-chromatic type exports.
- */
-const CATEGORY20C = [
-	'#3182bd', '#6baed6', '#9ecae1', '#c6dbef',
-	'#e6550d', '#fd8d3c', '#fdae6b', '#fdd0a2',
-	'#31a354', '#74c476', '#a1d99b', '#c7e9c0',
-	'#756bb1', '#9e9ac8', '#bcbddc', '#dadaeb',
-	'#636363', '#969696', '#bdbdbd', '#d9d9d9',
-];
 
 // =============================================================================
 // STYLES
@@ -172,8 +158,8 @@ const FlameGraph: React.FC<FlameGraphProps> = ({
 		// weighs whole subtrees, so it must see the levels the limit drops
 		const processedRoot = limitDepth(pruneTree(vizRoot, cutoff), maxDepthProp);
 
-		// D3 ordinal colour scale by function name (matches sunburst)
-		const color = d3.scaleOrdinal(CATEGORY20C);
+		// D3 ordinal colour scale by function name over the theme's chart series (matches sunburst)
+		const color = d3.scaleOrdinal<string, string>(SERIES_COLORS);
 
 		// Build d3 hierarchy — partition value = cumtime (snakeviz icicle mode)
 		const root = d3.hierarchy(processedRoot, (d) => d.children)
@@ -213,7 +199,8 @@ const FlameGraph: React.FC<FlameGraphProps> = ({
 			.attr('width', (d) => Math.max(0, d.x1 - d.x0))
 			.attr('height', (d) => Math.max(0, d.y1 - d.y0 - 1))
 			.attr('rx', 2)
-			.attr('fill', (d) => color(d.data.name))
+			// A style, not the fill attribute: the series are var() values
+			.style('fill', (d) => color(d.data.name))
 			.attr('opacity', 0.85)
 			.attr('stroke', 'none')
 			.style('cursor', 'pointer');
@@ -223,7 +210,8 @@ const FlameGraph: React.FC<FlameGraphProps> = ({
 			.attr('x', TEXT_PADDING)
 			.attr('y', ROW_HEIGHT / 2 + 1)
 			.attr('dy', '0.35em')
-			.attr('fill', '#fff')
+			// Label ink: the page background, which every chart series value contrasts with at 4.5:1 or more
+			.style('fill', 'var(--rr-bg-default)')
 			.attr('font-size', 11)
 			.attr('font-family', 'var(--rr-font-mono, monospace)')
 			.attr('pointer-events', 'none')
@@ -247,17 +235,17 @@ const FlameGraph: React.FC<FlameGraphProps> = ({
 		});
 
 		// =====================================================================
-		// HOVER — Magenta highlight + same-function highlighting (snakeviz)
+		// HOVER — Outline + same-function highlighting (snakeviz)
 		// =====================================================================
 
 		g.on('mouseenter', (event, d) => {
 			const hoveredName = d.data.name;
 
-			// Highlight all rects with the same function name
+			// Outline all rects with the same function name; they keep their own fill
 			rects.each(function (dd) {
 				const el = d3.select(this);
 				if (dd.data.name === hoveredName) {
-					el.attr('fill', HOVER_COLOR).attr('opacity', 1);
+					el.attr('opacity', 1).style('stroke', HOVER_OUTLINE).style('stroke-width', 1.5);
 				} else {
 					el.attr('opacity', 0.4);
 				}
@@ -278,8 +266,8 @@ const FlameGraph: React.FC<FlameGraphProps> = ({
 		});
 
 		g.on('mouseleave', () => {
-			// Restore original colours
-			rects.attr('fill', (d) => color(d.data.name)).attr('opacity', 0.85);
+			// Restore: no outline, the resting opacity
+			rects.attr('opacity', 0.85).style('stroke', null).style('stroke-width', null);
 			setTooltip(null);
 		});
 

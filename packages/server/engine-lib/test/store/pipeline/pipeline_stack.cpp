@@ -295,6 +295,26 @@ TEST_CASE("store::pipelineStack") {
         REQUIRE(first->hash != second->hash);
     }
 
+    // Direct callers passing out-of-int-range integers must never throw inside noexcept
+    SECTION("avoidMocks handles out-of-int-range integers without throwing") {
+        auto mockedBool = CHAIN;
+        mockedBool["avoidMocks"] = true;
+        auto expected = computePipelineStack(mockedBool, "hook");
+        REQUIRE_NO_ERROR(expected);
+
+        auto largeUint = CHAIN;
+        largeUint["avoidMocks"] = R"(4294967298)"_json;
+        auto uintStack = computePipelineStack(largeUint, "hook");
+        REQUIRE_NO_ERROR(uintStack);
+        REQUIRE(uintStack->hash == expected->hash);
+
+        auto largeNeg = CHAIN;
+        largeNeg["avoidMocks"] = R"(-4294967298)"_json;
+        auto negStack = computePipelineStack(largeNeg, "hook");
+        REQUIRE_NO_ERROR(negStack);
+        REQUIRE(negStack->hash == expected->hash);
+    }
+
     // Two components with one id cannot be walked
     SECTION("duplicate ids are refused") {
         auto duplicated = CHAIN;
@@ -356,5 +376,245 @@ TEST_CASE("store::pipelineStack") {
         // The agent's own input from the source is kept
         REQUIRE(second->components[1].inputs ==
                 std::vector<std::pair<int, std::string>>{{0, "questions"}});
+    }
+
+    SECTION("5000-node chain scales sub-quadratically and is invariant to shuffle") {
+        constexpr int N = 5000;
+        auto makeChain = [](bool shuffled) {
+            json::Value pipe(json::objectValue);
+            pipe["schema"] = 2;
+            const std::string srcId = shuffled ? "z_src" : "chat_1";
+            pipe["source"] = srcId.c_str();
+            json::Value comps(json::arrayValue);
+
+            std::vector<json::Value> items;
+            items.reserve(N);
+            {
+                json::Value c(json::objectValue);
+                c["id"] = srcId.c_str();
+                c["provider"] = "rocketride.chat";
+                items.push_back(_mv(c));
+            }
+            std::string prev = srcId;
+            for (int i = 1; i < N; ++i) {
+                std::string cid = (shuffled ? "n_" : "prompt_") +
+                                  std::to_string(shuffled ? (N - i) : i);
+                json::Value c(json::objectValue);
+                c["id"] = cid.c_str();
+                c["provider"] = "rocketride.prompt";
+                json::Value inArr(json::arrayValue);
+                json::Value edge(json::objectValue);
+                edge["lane"] = "questions";
+                edge["from"] = prev.c_str();
+                inArr.append(_mv(edge));
+                c["input"] = _mv(inArr);
+                items.push_back(_mv(c));
+                prev = _mv(cid);
+            }
+            if (shuffled) std::reverse(items.begin(), items.end());
+            for (auto &it : items) comps.append(_mv(it));
+            pipe["components"] = _mv(comps);
+            return pipe;
+        };
+
+        auto p1 = makeChain(false);
+        auto p2 = makeChain(true);
+
+        auto start = std::chrono::steady_clock::now();
+        auto s1 = computePipelineStack(p1, "chat_1");
+        auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - start)
+                             .count();
+        auto s2 = computePipelineStack(p2, "z_src");
+
+        REQUIRE_NO_ERROR(s1);
+        REQUIRE_NO_ERROR(s2);
+        REQUIRE(s1->components.size() == static_cast<size_t>(N));
+        REQUIRE(s2->components.size() == static_cast<size_t>(N));
+        REQUIRE(s1->components[0].id == "chat_1");
+        REQUIRE(s1->components[N - 1].id == "prompt_4999");
+        REQUIRE(s1->hash == s2->hash);
+        REQUIRE(providersOf(*s1) == providersOf(*s2));
+        // Previously ~6,400 ms due to O(N^2) WL + walkData; now ~10 ms
+        REQUIRE(elapsedMs < 1500);
+    }
+
+    SECTION("1000-node control fan-out orders canonically") {
+        constexpr int K = 1000;
+        auto makeFanout = [](bool reverseOrder) {
+            json::Value pipe(json::objectValue);
+            pipe["schema"] = 2;
+            pipe["source"] = "chat";
+            std::vector<json::Value> items;
+            items.reserve(K + 2);
+            {
+                json::Value src(json::objectValue);
+                src["id"] = "chat";
+                src["provider"] = "rocketride.chat";
+                items.push_back(_mv(src));
+            }
+            {
+                json::Value agent(json::objectValue);
+                agent["id"] = "agent";
+                agent["provider"] = "rocketride.agent_crewai";
+                json::Value inArr(json::arrayValue);
+                json::Value edge(json::objectValue);
+                edge["lane"] = "questions";
+                edge["from"] = "chat";
+                inArr.append(_mv(edge));
+                agent["input"] = _mv(inArr);
+                items.push_back(_mv(agent));
+            }
+            for (int i = 0; i < K; ++i) {
+                json::Value tool(json::objectValue);
+                std::string cid = "c_" + std::to_string(i);
+                tool["id"] = cid.c_str();
+                tool["provider"] =
+                    (i % 2 == 0) ? "rocketride.tool_http" : "rocketride.llm_openai";
+                json::Value ctrlArr(json::arrayValue);
+                json::Value edge(json::objectValue);
+                edge["classType"] = (i % 2 == 0) ? "tool" : "llm";
+                edge["from"] = "agent";
+                ctrlArr.append(_mv(edge));
+                tool["control"] = _mv(ctrlArr);
+                items.push_back(_mv(tool));
+            }
+            if (reverseOrder) std::reverse(items.begin(), items.end());
+            json::Value comps(json::arrayValue);
+            for (auto &it : items) comps.append(_mv(it));
+            pipe["components"] = _mv(comps);
+            return pipe;
+        };
+
+        auto s1 = computePipelineStack(makeFanout(false), "chat");
+        auto s2 = computePipelineStack(makeFanout(true), "chat");
+        REQUIRE_NO_ERROR(s1);
+        REQUIRE_NO_ERROR(s2);
+        REQUIRE(s1->components.size() == static_cast<size_t>(K + 2));
+        REQUIRE(s1->hash == s2->hash);
+        REQUIRE(providersOf(*s1) == providersOf(*s2));
+        // All "llm" controls precede all "tool" controls
+        for (int i = 2; i < 2 + K / 2; ++i)
+            REQUIRE(s1->components[i].provider == "rocketride.llm_openai");
+        for (int i = 2 + K / 2; i < K + 2; ++i)
+            REQUIRE(s1->components[i].provider == "rocketride.tool_http");
+    }
+
+    SECTION("chain with missing source component walks cleanly") {
+        const auto missingSrc = R"({ "schema": 2,
+            "source": "ghost_src",
+            "components": [
+                { "id": "p1", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "questions", "from": "ghost_src" } ] },
+                { "id": "p2", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "questions", "from": "p1" } ] }
+            ]
+        })"_json;
+        auto stack = computePipelineStack(missingSrc, "ghost_src");
+        REQUIRE_NO_ERROR(stack);
+        REQUIRE(stack->components.size() == 3u);
+        REQUIRE(stack->components[0].id == "ghost_src");
+        REQUIRE(stack->components[0].provider.empty());
+        REQUIRE(stack->components[1].id == "p1");
+        REQUIRE(stack->components[2].id == "p2");
+    }
+
+    SECTION("multi-edges, self-loops, and cycles are invariant to shuffle") {
+        const auto cyclicA = R"({ "schema": 2,
+            "source": "s",
+            "components": [
+                { "id": "s", "provider": "rocketride.chat" },
+                { "id": "a", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "questions", "from": "s" },
+                             { "lane": "text", "from": "b" },
+                             { "lane": "loop", "from": "a" } ] },
+                { "id": "b", "provider": "rocketride.llm_openai",
+                  "input": [ { "lane": "questions", "from": "a" },
+                             { "lane": "text", "from": "a" } ] }
+            ]
+        })"_json;
+        const auto cyclicB = R"({ "schema": 2,
+            "source": "src",
+            "components": [
+                { "id": "n2", "provider": "rocketride.llm_openai",
+                  "input": [ { "lane": "text", "from": "n1" },
+                             { "lane": "questions", "from": "n1" } ] },
+                { "id": "n1", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "loop", "from": "n1" },
+                             { "lane": "text", "from": "n2" },
+                             { "lane": "questions", "from": "src" } ] },
+                { "id": "src", "provider": "rocketride.chat" }
+            ]
+        })"_json;
+        auto s1 = computePipelineStack(cyclicA, "s");
+        auto s2 = computePipelineStack(cyclicB, "src");
+        REQUIRE_NO_ERROR(s1);
+        REQUIRE_NO_ERROR(s2);
+        REQUIRE(s1->components.size() == 3u);
+        REQUIRE(s1->hash == s2->hash);
+        REQUIRE(providersOf(*s1) == providersOf(*s2));
+        REQUIRE(s1->components[2].inputs == s2->components[2].inputs);
+    }
+
+    SECTION("same-provider 1-WL splits cover majority-touched and self-splitting classes") {
+        // Five same-provider nodes: p0/p1/p2 read from source (3 touched > 2
+        // untouched p3/p4, hitting keepSub > 0 with hasUntouched == true), and
+        // edges inside the same provider class (self-loop, multi-edge, cycle)
+        // trigger oldColor == popped self-splitting.
+        const auto graphA = R"({ "schema": 2,
+            "source": "s",
+            "components": [
+                { "id": "s", "provider": "rocketride.chat" },
+                { "id": "p0", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "questions", "from": "s" } ] },
+                { "id": "p1", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "questions", "from": "s" } ] },
+                { "id": "p2", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "questions", "from": "s" },
+                             { "lane": "loop", "from": "p2" } ] },
+                { "id": "p3", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "a", "from": "p0" },
+                             { "lane": "x", "from": "p0" },
+                             { "lane": "c", "from": "p4" } ] },
+                { "id": "p4", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "b", "from": "p1" },
+                             { "lane": "c", "from": "p3" } ] }
+            ]
+        })"_json;
+        const auto graphB = R"({ "schema": 2,
+            "source": "src",
+            "components": [
+                { "id": "n4", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "c", "from": "n3" },
+                             { "lane": "b", "from": "n1" } ] },
+                { "id": "n3", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "c", "from": "n4" },
+                             { "lane": "x", "from": "n0" },
+                             { "lane": "a", "from": "n0" } ] },
+                { "id": "n2", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "loop", "from": "n2" },
+                             { "lane": "questions", "from": "src" } ] },
+                { "id": "n1", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "questions", "from": "src" } ] },
+                { "id": "n0", "provider": "rocketride.prompt",
+                  "input": [ { "lane": "questions", "from": "src" } ] },
+                { "id": "src", "provider": "rocketride.chat" }
+            ]
+        })"_json;
+
+        auto s1 = computePipelineStack(graphA, "s");
+        auto s2 = computePipelineStack(graphB, "src");
+        REQUIRE_NO_ERROR(s1);
+        REQUIRE_NO_ERROR(s2);
+        REQUIRE(s1->components.size() == 6u);
+        REQUIRE(s1->hash == s2->hash);
+        REQUIRE(providersOf(*s1) == providersOf(*s2));
+        for (size_t i = 0; i < s1->components.size(); ++i)
+            REQUIRE(s1->components[i].inputs == s2->components[i].inputs);
+        REQUIRE(indexOf(*s1, "p0") == indexOf(*s2, "n0"));
+        REQUIRE(indexOf(*s1, "p1") == indexOf(*s2, "n1"));
+        REQUIRE(indexOf(*s1, "p2") == indexOf(*s2, "n2"));
+        REQUIRE(indexOf(*s1, "p3") == indexOf(*s2, "n3"));
+        REQUIRE(indexOf(*s1, "p4") == indexOf(*s2, "n4"));
     }
 }

@@ -356,6 +356,9 @@ export default function Canvas({ cloudPromptDismissed, onDismissCloudPrompt, onD
 	// Ctrl+A / Cmd+A — select all nodes and suppress browser text selection
 	useEffect(() => {
 		const handler = (e: KeyboardEvent) => {
+			// text being edited keeps its own Select all
+			const target = e.target as HTMLElement | null;
+			if (target?.isContentEditable || target?.matches?.('textarea, input:not([type=color]):not([type=checkbox]):not([type=radio]):not([type=range])')) return;
 			if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
 				e.preventDefault();
 				e.stopPropagation();
@@ -516,7 +519,7 @@ export default function Canvas({ cloudPromptDismissed, onDismissCloudPrompt, onD
 						border: '1px solid var(--rr-border)',
 						borderRadius: 8,
 						padding: '8px 16px',
-						boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+						boxShadow: '0 4px 12px var(--rr-shadow-widget)',
 						display: 'flex',
 						alignItems: 'center',
 						gap: 8,

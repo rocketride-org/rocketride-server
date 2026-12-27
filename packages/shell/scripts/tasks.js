@@ -256,10 +256,18 @@ function makeTestRunAction() {
 function makeContractTestAction() {
 	return {
 		run: async (ctx, task) => {
-			await execCommand('node', ['--test', path.join(__dirname, 'freeze-shell-api.test.js')], {
-				task,
-				cwd: APP_ROOT,
-			});
+			await execCommand(
+				'node',
+				[
+					'--test',
+					path.join(__dirname, 'freeze-shell-api.test.js'),
+					path.join(__dirname, 'pack-shell.test.js'),
+				],
+				{
+					task,
+					cwd: APP_ROOT,
+				}
+			);
 		},
 	};
 }

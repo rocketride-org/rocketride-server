@@ -72,6 +72,12 @@ import type { CSSProperties } from 'react';
 import { ArrowLeft, Search, X } from 'lucide-react';
 import { ContentHeader } from '../components/content-header/ContentHeader';
 import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
+import { Button } from '../components/button/Button';
+import { Card } from '../components/card/Card';
+import { Checkbox } from '../components/checkbox/Checkbox';
+import { InputField } from '../components/input-field/InputField';
+import { SelectMenu } from '../components/select-menu/SelectMenu';
+import type { ISelectMenuOption } from '../components/select-menu/SelectMenu';
 import { useShellLook, useWorkspace } from '../components/workspace/WorkspaceContext';
 import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged } from '../components/workspace/settingsSections';
 import { useShellConnection } from '../connection/ConnectionContext';
@@ -80,10 +86,10 @@ import { PLATFORM_APP_ID, PLATFORM_APP_NAME } from '../modules/billing/platform'
 import { ThemeCard } from '../components/settings/AppearanceCards';
 import { labelFromKey, settingStoreOf } from '../components/workspace/settingsRegistry';
 import type { RegistryEntry, RegistrySection, SettingsRegistry } from '../components/workspace/settingsRegistry';
-import type { SettingValue, ShellLook } from '../components/workspace/types';
+import type { SettingValue } from '../components/workspace/types';
 import { SettingsNav } from '../components/settings/SettingsNav';
 import { SettingsCloseContext } from '../components/settings/SettingsCloseContext';
-import { RowMenu, SettingsButton, SettingsCard } from '../components/settings/SettingsParts';
+import { RowMenu } from '../components/settings/SettingsParts';
 import { injectSettingsStyles } from '../components/settings/settingsStyles';
 import { mergeSettingsSections } from '../components/settings/settingsMerge';
 import { getSettingsDeep, onSettingsDeep, setSettingsDeep } from '../components/settings/settingsDeep';
@@ -137,7 +143,7 @@ const styles = {
 		maxWidth: 640,
 	} as CSSProperties,
 	rowDefaultHint: {
-		color: 'var(--rr-set-faint)',
+		color: 'var(--rr-text-disabled)',
 	} as CSSProperties,
 	requiredBadge: {
 		marginLeft: 6,
@@ -232,8 +238,8 @@ const SettingRow: React.FC<{
 		// Boolean: checkbox with the description inline (VSCode-style)
 		control = (
 			<div style={styles.checkRow}>
-				<input type="checkbox" checked={Boolean(value)} onChange={(e) => onChange(key, e.target.checked)} style={{ margin: '3px 8px 0 0', accentColor: 'var(--rr-set-ink)' }} />
-				<p style={{ ...styles.rowDesc, margin: 0 }}>
+				<Checkbox checked={Boolean(value)} onChange={(on) => onChange(key, on)} aria-label={label} />
+				<p style={{ ...styles.rowDesc, margin: '0 0 0 8px' }}>
 					{description}
 					{defaultHint}
 				</p>
@@ -244,14 +250,11 @@ const SettingRow: React.FC<{
 		// enumDescriptions entry (friendly label) over the raw value. Numeric
 		// schemas store the selected value as a number, not its string form.
 		const coerceEnum = (raw: string): SettingValue => (schema.type === 'integer' || schema.type === 'number' ? Number(raw) : raw);
+		const options: ISelectMenuOption[] = schema.enum.map((opt, i) => ({ id: String(opt), label: schema.enumDescriptions?.[i] ?? String(opt), selected: String(opt) === String(value ?? '') }));
 		control = (
-			<select value={String(value ?? '')} onChange={(e) => onChange(key, coerceEnum(e.target.value))} className="rr-set-input" style={styles.control}>
-				{schema.enum.map((opt, i) => (
-					<option key={String(opt)} value={String(opt)}>
-						{schema.enumDescriptions?.[i] ?? String(opt)}
-					</option>
-				))}
-			</select>
+			<div style={styles.control}>
+				<SelectMenu value={options.find((o) => o.selected)?.label} options={options} onSelect={(id) => onChange(key, coerceEnum(id))} />
+			</div>
 		);
 	} else if (schema.format === 'rocketride.service') {
 		// Service: dropdown from the cached service catalog, filtered by classType
@@ -260,20 +263,18 @@ const SettingRow: React.FC<{
 			const ct = (svc as { classType?: string | string[] })?.classType;
 			return Array.isArray(ct) ? ct.includes(schema.classType) : ct === schema.classType;
 		});
+		const options: ISelectMenuOption[] = filtered.length
+			? filtered.map(([svcKey, svc]) => ({ id: svcKey, label: (svc as { title?: string })?.title ?? svcKey, selected: svcKey === String(value ?? '') }))
+			: [{ id: '', label: 'No services available', disabled: true }];
 		control = (
-			<select value={String(value ?? '')} onChange={(e) => onChange(key, e.target.value)} className="rr-set-input" style={styles.control}>
-				{filtered.length === 0 && <option value="">No services available</option>}
-				{filtered.map(([svcKey, svc]) => (
-					<option key={svcKey} value={svcKey}>
-						{(svc as { title?: string })?.title ?? svcKey}
-					</option>
-				))}
-			</select>
+			<div style={styles.control}>
+				<SelectMenu value={options.find((o) => o.selected)?.label} placeholder={filtered.length ? undefined : 'No services available'} options={options} onSelect={(id) => onChange(key, id)} />
+			</div>
 		);
 	} else if (schema.type === 'number' || schema.type === 'integer') {
 		// Number: numeric input; clearing the field resets to default
 		control = (
-			<input
+			<InputField
 				type="number"
 				value={value === undefined ? '' : String(value)}
 				onChange={(e) => {
@@ -285,13 +286,12 @@ const SettingRow: React.FC<{
 					const num = Number(raw);
 					if (!Number.isNaN(num)) onChange(key, num);
 				}}
-				className="rr-set-input"
 				style={{ ...styles.control, maxWidth: 140 }}
 			/>
 		);
 	} else {
 		// String (default): plain text input
-		control = <input type="text" value={String(value ?? '')} onChange={(e) => onChange(key, e.target.value)} placeholder={schema.placeholder} className="rr-set-input" style={styles.control} />;
+		control = <InputField type="text" value={String(value ?? '')} onChange={(e) => onChange(key, e.target.value)} placeholder={schema.placeholder} style={styles.control} />;
 	}
 
 	return (
@@ -395,8 +395,6 @@ export interface SettingsPageProps {
 	/** Host notice rendered under the page heading (the cloud passes its
 	 *  signed-out warning here; absent = no banner row). */
 	banner?: React.ReactNode;
-	/** @deprecated Not read: the look comes from the active app (useShellLook). Kept so the published contract is unchanged. */
-	look?: ShellLook;
 }
 
 /**
@@ -730,28 +728,33 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 	};
 	const closeButton = (className = '') =>
 		closeDialog ? (
-			<button type="button" className={`rr-set-icon-btn ${className}`.trim()} onClick={() => mayClose() && closeDialog()} aria-label="Close settings" title="Close">
-				<X size={18} />
-			</button>
+			// The span carries only the layout class that shows or hides it (narrow, nav)
+			<span className={className || undefined}>
+				<Button variant="ghost" onClick={() => mayClose() && closeDialog()} ariaLabel="Close settings" title="Close">
+					<X size={18} />
+				</Button>
+			</span>
 		) : null;
 	// One level up from a section's own page; in the narrow list, back to the list
 	const backButton = (
-		<button
-			type="button"
-			className="rr-set-icon-btn rr-set-back"
-			onClick={() => {
-				if (deepStep && !query) {
-					deepStep.back();
-					return;
-				}
-				setSearch('');
-				setListOpen(true);
-			}}
-			aria-label={deepStep && !query ? deepStep.label : 'All settings'}
-			title={deepStep && !query ? deepStep.label : 'All settings'}
-		>
-			<ArrowLeft size={18} />
-		</button>
+		// The span carries only the layout class that shows it (a deep page, narrow)
+		<span className="rr-set-back">
+			<Button
+				variant="ghost"
+				onClick={() => {
+					if (deepStep && !query) {
+						deepStep.back();
+						return;
+					}
+					setSearch('');
+					setListOpen(true);
+				}}
+				ariaLabel={deepStep && !query ? deepStep.label : 'All settings'}
+				title={deepStep && !query ? deepStep.label : 'All settings'}
+			>
+				<ArrowLeft size={18} />
+			</Button>
+		</span>
 	);
 
 	// ── The section: the same in both looks ─────────────────────────────────
@@ -770,14 +773,16 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 
 				{/* Subscribe prompt: data-driven off the section's app rows */}
 				{bannerApp && (
-					<SettingsCard className="is-top">
-						<div className="rr-set-row">
-							<div className="rr-set-row-main">{bannerApp.name ?? bannerApp.id} requires a subscription. These settings apply once it is active.</div>
-							<SettingsButton variant="primary" onClick={() => handleSubscribe(bannerApp)}>
-								Subscribe to {bannerApp.name ?? 'RocketRide'}
-							</SettingsButton>
-						</div>
-					</SettingsCard>
+					<div className="rr-set-top">
+						<Card>
+							<div className="rr-set-row">
+								<div className="rr-set-row-main">{bannerApp.name ?? bannerApp.id} requires a subscription. These settings apply once it is active.</div>
+								<Button variant="primary" onClick={() => handleSubscribe(bannerApp)}>
+									Subscribe to {bannerApp.name ?? 'RocketRide'}
+								</Button>
+							</div>
+						</Card>
+					</div>
 				)}
 
 				{!hasAny && <div style={styles.noResults}>{query ? 'No settings matched your search.' : 'No settings defined.'}</div>}
@@ -793,16 +798,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 
 				{/* Rich sections matching a search: one row each, to open it. */}
 				{richMatches.length > 0 && (
-					<SettingsCard className="is-top">
-						{richMatches.map((rich) => (
-							<div key={rich.id} className="rr-set-row">
-								<div className="rr-set-row-main">
-									<b>{rich.title}</b>
+					<div className="rr-set-top">
+						<Card>
+							{richMatches.map((rich) => (
+								<div key={rich.id} className="rr-set-row">
+									<div className="rr-set-row-main">
+										<b>{rich.title}</b>
+									</div>
+									<Button variant="secondary" onClick={() => handleNavSelect(rich.id)}>
+										Open
+									</Button>
 								</div>
-								<SettingsButton onClick={() => handleNavSelect(rich.id)}>Open</SettingsButton>
-							</div>
-						))}
-					</SettingsCard>
+							))}
+						</Card>
+					</div>
 				)}
 
 				{visibleSections.map((sec) => (
@@ -814,11 +823,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 								<span>{sec.appIds.join(', ')}</span>
 							</div>
 						)}
-						<div className={desk ? 'rr-set-card' : undefined}>
-							{sec.entries.map((entry) => (
-								<SettingRow key={entry.key} category={sec.title} entry={entry} value={effectiveValue(entry.key)} modified={entry.key in draft} services={services} onChange={handleDraftChange} />
-							))}
-						</div>
+						{desk ? (
+							<Card>
+								{sec.entries.map((entry) => (
+									<SettingRow key={entry.key} category={sec.title} entry={entry} value={effectiveValue(entry.key)} modified={entry.key in draft} services={services} onChange={handleDraftChange} />
+								))}
+							</Card>
+						) : (
+							sec.entries.map((entry) => <SettingRow key={entry.key} category={sec.title} entry={entry} value={effectiveValue(entry.key)} modified={entry.key in draft} services={services} onChange={handleDraftChange} />)
+						)}
 					</section>
 				))}
 			</div>
@@ -827,12 +840,12 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 
 	const footer = dirty && (
 		<div className="rr-set-foot">
-			<SettingsButton variant={desk ? 'ghost' : 'secondary'} onClick={handleCancel}>
+			<Button variant="secondary" onClick={handleCancel}>
 				Cancel
-			</SettingsButton>
-			<SettingsButton variant="primary" onClick={handleSave}>
+			</Button>
+			<Button variant="primary" onClick={handleSave}>
 				Save
-			</SettingsButton>
+			</Button>
 		</div>
 	);
 
@@ -847,7 +860,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 					actions={closeButton()}
 				/>
 				<div className="rr-set-bar">
-					<input type="text" className="rr-set-input" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search settings" aria-label="Search settings" />
+					<InputField type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search settings" aria-label="Search settings" style={{ maxWidth: 480 }} />
 					{query && <span className="rr-set-count">{matchCount} Settings Found</span>}
 				</div>
 				<div className="rr-set-split">
@@ -870,7 +883,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 					{closeButton('rr-set-nav-x')}
 					<div className="rr-set-search">
 						<Search size={14} aria-hidden="true" />
-						<input type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search settings" aria-label="Search settings" />
+						<InputField type="text" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search settings" aria-label="Search settings" style={{ width: '100%', paddingLeft: 30 }} />
 					</div>
 					{query && <p className="rr-set-count">{`${matchCount} ${matchCount === 1 ? 'setting' : 'settings'} found`}</p>}
 				</div>
@@ -901,8 +914,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ registry, overrides,
 export interface ISettingsProviderProps {
 	/** The nav section to open at (from shell:openOverlay's `section`). */
 	initialSectionId?: string;
-	/** @deprecated Not read: the look comes from the active app (useShellLook). Kept so the published contract is unchanged. */
-	look?: ShellLook;
 }
 
 /**

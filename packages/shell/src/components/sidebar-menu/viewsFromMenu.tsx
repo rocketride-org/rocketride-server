@@ -48,7 +48,7 @@
  */
 
 import React from 'react';
-import type { ViewMenu, ViewMenuEntry } from '../../types/viewMenu';
+import type { ViewMenu } from '../../types/viewMenu';
 import type { SidebarViewContainer } from '../../types/sidebarChrome';
 
 // =============================================================================
@@ -107,17 +107,4 @@ export function viewsFromMenu(menu: ViewMenu, options: ViewsFromMenuOptions = {}
 		});
 	}
 	return out;
-}
-
-/**
- * The active section's child entries, for panel bodies that render "the
- * current section's menu" — the usual companion to {@link viewsFromMenu}.
- *
- * @param menu - The same menu passed to viewsFromMenu.
- * @param activeViewId - The rail selection (from `useSidebarActiveView`).
- * @returns The active section's children ([] for loose entries — they ARE
- *          the destination, nothing nests beneath them).
- */
-export function menuSectionEntries(menu: ViewMenu, activeViewId: string): ViewMenuEntry[] {
-	return menu.entries.find((e) => e.id === activeViewId)?.children ?? [];
 }

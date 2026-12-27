@@ -63,7 +63,7 @@ const styles: Record<string, CSSProperties> = {
 		background: 'var(--rr-bg-paper)',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 6,
-		boxShadow: '0 4px 14px rgba(0,0,0,0.18)',
+		boxShadow: '0 4px 14px var(--rr-shadow-widget)',
 	},
 	check: { display: 'flex', flexShrink: 0, width: 14 },
 	title: { ...commonStyles.textEllipsis, flex: 1, minWidth: 0 },

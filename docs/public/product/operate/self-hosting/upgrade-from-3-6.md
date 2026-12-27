@@ -199,15 +199,18 @@ naming the component and the field.
   gone: a secret goes in a connection the node names, and any other value is
   entered again in the node. A required setting that is missing refuses the
   start with the node's own "is required".
-- **The Microsoft 365 app's credentials.** The Excel, OneDrive, Outlook
-  Calendar, Outlook Mail and Word nodes in app mode keep only the Acting User
-  (`userPrincipalName`). The tenant ID, client ID and client secret are no
-  settings of the node, so a pipeline that still stores them is refused at
-  validate: remove them, make a **Microsoft 365 users (app)** connection from
-  their values, list the Acting User in it spelled exactly as in the node, and
-  name it in the node (its standard name is `Microsoft 365 users app`). The user
-  mode runs on a **Microsoft 365** connection you sign in to on the connection
-  screen.
+- **The Microsoft 365 app's credentials.** App mode is now the **Microsoft 365**
+  connection's **App registration** mode: the connection holds the tenant ID,
+  client ID and client secret and the user the app acts for (**Act as user**,
+  `userPrincipalName`). The OneDrive, Outlook Calendar, Outlook Mail and Word
+  nodes take a connection in either mode; Excel takes the sign-in mode alone,
+  since Microsoft Graph refuses app-only Excel access. None of these is a
+  setting of the node, so a pipeline that still stores `tenantId`,
+  `clientId`, `clientSecret` or `userPrincipalName` is refused at validate:
+  remove them, make a Microsoft 365 connection in its App registration mode from
+  their values, with the user in Act as user, and name it in the node. The
+  sign-in mode is the same connection's **Sign in as a user** mode, which you
+  sign in to on the connection screen.
 - **The GitHub token stored in the node.** A GitHub node reaches GitHub on its
   **GitHub** connection, which holds the personal access token or the GitHub App's
   fields; the node holds no token. Make a GitHub connection with that token and

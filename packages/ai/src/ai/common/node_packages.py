@@ -85,7 +85,7 @@ def digest_of(node_dir: str) -> Optional[str]:
     try:
         with open(os.path.join(node_dir, DIGEST_FILE), encoding='utf-8') as file:
             return file.read().strip()
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -119,9 +119,31 @@ def is_requirement_file(path: str) -> bool:
     return base == 'overrides.txt' or fnmatch.fnmatchcase(base, 'requirement*.txt')
 
 
+def zip_content_digest(archive: zipfile.ZipFile, name: str) -> str:
+    """Streaming equivalent of ``content_digest(node_files(archive, name))``.
+
+    Hashes each entry under ``<name>/`` in 64 KiB chunks so an archive with
+    large unpacked entries never materializes all unpacked bytes in RAM.
+    """
+    prefix = f'{name}/'
+    by_path = {
+        entry.filename[len(prefix) :]: entry
+        for entry in archive.infolist()
+        if entry.filename.startswith(prefix) and not entry.is_dir()
+    }
+    digest = hashlib.sha256()
+    for path in sorted(by_path):
+        file_hash = hashlib.sha256()
+        with archive.open(by_path[path]) as stream:
+            while chunk := stream.read(65536):
+                file_hash.update(chunk)
+        digest.update(f'{path}\0{file_hash.hexdigest()}\n'.encode('utf-8'))
+    return digest.hexdigest()
+
+
 def _zip_digest(package: zipfile.ZipFile, name: str) -> str:
     """content_digest of <name>/ in a zip: the same files read_package packs."""
-    return content_digest(node_files(package, name))
+    return zip_content_digest(package, name)
 
 
 def node_files(archive: zipfile.ZipFile, name: str) -> dict:
@@ -143,7 +165,7 @@ def pack(name: str, files: dict) -> bytes:
     return buffer.getvalue()
 
 
-def unpack(name: str, data: bytes, sha256: str, nodes_dir: str) -> str:
+def unpack(name: str, data: bytes, sha256: str, nodes_dir: str, *, replace_unmarked: bool = False) -> str:
     """Unpack a package into nodes_dir/<name>, replacing another digest's copy, and return the node's folder.
 
     The copy being replaced is moved aside first. When the new copy then cannot be moved in, the previous
@@ -151,9 +173,10 @@ def unpack(name: str, data: bytes, sha256: str, nodes_dir: str) -> str:
     a later unpack sweeps once it is an hour old, like any staging folder left behind).
     """
     node_dir = os.path.join(nodes_dir, name)
-    if digest_of(node_dir) == sha256:
+    current_digest = digest_of(node_dir)
+    if current_digest == sha256:
         return node_dir
-    if os.path.isdir(node_dir) and digest_of(node_dir) is None:
+    if not replace_unmarked and os.path.isdir(node_dir) and current_digest is None:
         # A node the server carries is never replaced by a package
         return node_dir
     try:

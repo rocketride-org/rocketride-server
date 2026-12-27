@@ -495,6 +495,7 @@ module.exports = {
 					'shell:build',
 					'client-docs:agent',
 					'shared:check-gallery-tokens',
+					'shared:check-agent-files',
 					'vscode:build-webview',
 					'vscode:compile-typescript',
 					'vscode:bundle-extension',

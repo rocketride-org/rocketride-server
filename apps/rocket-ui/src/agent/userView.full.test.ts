@@ -76,7 +76,7 @@ test("a builder restored from a by-folder key with no hold in memory (a page rel
 	const restored = mount();
 	assert.deepEqual([restored.session.agentOpened, restored.session.adoptsExternalChanges], [true, false]);
 	await restored.inner.queueBuild();
-	assert.deepEqual(restored.statuses[restored.statuses.length - 1], { state: 'error', reason: HELD_MESSAGE });
+	assert.deepEqual(restored.statuses[restored.statuses.length - 1], { state: 'held', reason: HELD_MESSAGE });
 	assert.equal(HELD_MESSAGE, 'Rocket changed this app. Reload preview to run it.');
 	assert.equal(restored.session.awaitingApproval, true, 'the preview area offers Reload preview');
 	assert.deepEqual(restored.linked, [], 'nothing was linked');
@@ -174,7 +174,7 @@ test("D8: a builder the user opened adopts the user's own change live, holds a c
 
 	// step: the agent's change is held: nothing built, and the preview area says so with Reload preview
 	assert.equal(await change(AGENT_ORIGIN), false, "the agent's change built nothing");
-	assert.deepEqual(last(), { state: 'error', reason: HELD_MESSAGE });
+	assert.deepEqual(last(), { state: 'held', reason: HELD_MESSAGE });
 	assert.deepEqual([session.agentOpened, session.adoptsExternalChanges, session.holdsAgentChanges, session.awaitingApproval], [false, false, true, true]);
 
 	// step: held, the user's next change builds nothing either (a build would read the agent's change with it),
@@ -183,7 +183,7 @@ test("D8: a builder the user opened adopts the user's own change live, holds a c
 	await session.catchUp({ force: true, confirm: async () => undefined });
 	await session.settled({ limitMs: 2_000 });
 	await session.attachPreview(fakePreview().win);
-	assert.deepEqual(last(), { state: 'error', reason: HELD_MESSAGE });
+	assert.deepEqual(last(), { state: 'held', reason: HELD_MESSAGE });
 	assert.equal(session.holdsAgentChanges, true);
 
 	// step: the user's Reload preview lets the agent's changes in: the reloaded preview builds the files, and the

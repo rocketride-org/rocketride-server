@@ -54,7 +54,6 @@ import { ToolHostProvider } from 'shared/tools/core';
 import type { BuiltinToolServices } from 'shared/tools/core';
 import { appdevFrames } from './surfaces/preview/session/appdevFrames';
 import HtmlPageProvider from './surfaces/pages/HtmlPageProvider';
-import DesktopProvider from './surfaces/pages/DesktopProvider';
 import { BuilderTour } from './surfaces/tour/BuilderTour';
 import { useDeveloperIdGate } from 'shared/tools/pipelines/components/DeveloperIdGate';
 import { rocketAppViewOf } from './rocketAppView';
@@ -74,10 +73,12 @@ import { registerRocketHostOps } from './ops/hostOps';
 import { registerRocketFsOps } from './ops/fsOps';
 import { registerRocketAppDevOps } from './ops/appdevOps';
 import { ModeSlider } from './surfaces/mode/ModeSlider';
-import { useRocketMode } from './surfaces/mode/rocketMode';
+import { useBuilderLayout, useRocketMode } from './surfaces/mode/rocketMode';
 import { builderStartScreen } from './surfaces/start/BuilderStart';
 import { appPrefsStore } from './surfaces/devtools/devToolPins';
 import { openSessionInGroup, openStartupSession } from './surfaces/startup/startupSession';
+import { BuilderStage, NothingOpen, liftedStyle, useBuilderStage } from './surfaces/mode/builderStage';
+import { isAppDocument } from './surfaces/mode/stagePlace';
 
 // This app IS the cloud host: its `host.*` implementations register once at
 // module scope on the root realm's bus (idempotent across remounts).
@@ -99,6 +100,8 @@ const styles = {
 		height: '100%',
 		overflow: 'hidden',
 	} as CSSProperties,
+	// Builder's stage: the split layout keeps its box and its editors but is not shown (builderStage.tsx)
+	containerStage: { position: 'relative', isolation: 'isolate', visibility: 'hidden' } as CSSProperties,
 	groupPane: {
 		...commonStyles.columnFill,
 		minWidth: 0,
@@ -144,18 +147,7 @@ const styles = {
 	} as CSSProperties,
 	statusPendingError: { color: 'var(--rr-color-error)', marginLeft: 10 } as CSSProperties,
 	statusError: {
-		color: 'var(--rr-error-color, #d9534f)',
-	} as CSSProperties,
-	// Builder's empty pane: a grid, since flexbox gap needs Chrome 84 / Safari 14.1
-	welcomeBuilder: {
-		display: 'grid',
-		flex: 1,
-		alignContent: 'center',
-		justifyItems: 'center',
-		rowGap: 12,
-		color: 'var(--rr-text-secondary)',
-		fontFamily: 'var(--rr-font-family)',
-		fontSize: 14,
+		color: 'var(--rr-color-error)',
 	} as CSSProperties,
 	welcome: {
 		display: 'flex',
@@ -365,11 +357,11 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 			for (const editor of Object.values(state.editors)) {
 				const uri = editor?.documentUri;
 				if (!uri) continue;
-				// Live bare forms: the desktop page, and plain VFS paths (the
-				// pipeline editor's content documents — path-shaped, no scheme).
+				// Live bare forms: plain VFS paths (the pipeline editor's
+				// content documents — path-shaped, no scheme).
 				const live = /^[a-z][a-zA-Z]*:/.test(uri)
 					? LIVE_PREFIXES.some((p) => uri.startsWith(p))
-					: uri === 'desktop' || uri.includes('/') || uri.includes('.');
+					: uri.includes('/') || uri.includes('.');
 				if (!live) docs.discardDocument(uri);
 			}
 		}
@@ -459,6 +451,8 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 	// Coder mode returns with every module in place.
 	const { mode, ready: modeReady } = useRocketMode();
 	const builder = mode === 'builder';
+	// No views declared draws the shell's one-column sidebar, which SidebarProvider then fills itself
+	const stageLayout = useBuilderLayout();
 	// Coder mode saves the list as read once the workspace file has loaded
 	// (the mode shares its partition, so it is ready then): an empty or absent
 	// list becomes the default, a stored one gains Files or Modules if it
@@ -518,7 +512,7 @@ const RocketApp: React.FC<ShellAppProps> = (_props) => {
 		);
 	}
 	return (
-		<AppLayout sidebar={sidebar} sidebarMode="vscode" sidebarViews={sidebarViews} showStatus status={statusNode} statusCenter={MODE_SWITCH}>
+		<AppLayout sidebar={sidebar} sidebarMode="vscode" {...(stageLayout ? {} : { sidebarViews })} showStatus status={statusNode} statusCenter={MODE_SWITCH}>
 			<RocketAppReady docs={getDocs()!} />
 			{/* First visit: the guided tour of this app (nothing once it has been seen) */}
 			<BuilderTour />
@@ -564,6 +558,9 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	const state = docs.useStore();
 	// Builder hides the Explorer, so its empty pane points at a new Agent session instead
 	const builderMode = useRocketMode().mode === 'builder';
+	const stageOn = useBuilderLayout();
+	const editorsRoot = useRef<HTMLDivElement>(null);
+	const stage = useBuilderStage(docs, state, stageOn, editorsRoot);
 
 	/** Opens a fresh Agent conversation in an empty pane's group: in Builder mode its empty view is the start screen. */
 	const openNewSession = useCallback((groupId: string) => openSessionInGroup(docs, groupId, () => AgentSession.newSession()), [docs]);
@@ -599,6 +596,8 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	// --- Split keyboard shortcuts ---------------------------------------------
 
 	useEffect(() => {
+		// The stage shows no splits, so it makes none
+		if (stageOn) return;
 		/**
 		 * Handles split keyboard shortcuts:
 		 *   Ctrl+\        — split right with current document
@@ -614,7 +613,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 		};
 		window.addEventListener('keydown', handler);
 		return () => window.removeEventListener('keydown', handler);
-	}, []);
+	}, [stageOn]);
 
 	// --- Derived state --------------------------------------------------------
 
@@ -624,7 +623,8 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 	// --- Render editor groups layout ------------------------------------------
 
 	return (
-		<div data-rr-tour="editors" style={styles.container}>
+		<div ref={editorsRoot} data-rr-tour="editors" style={stageOn ? { ...styles.container, ...styles.containerStage } : styles.container}>
+			{stageOn && <BuilderStage stage={stage} onNewSession={() => openNewSession(state.activeGroupId)} />}
 			<DocSplitLayout
 				docs={docs}
 				renderPane={(groupId: string) => {
@@ -632,7 +632,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 					if (!group) return null;
 
 					return (
-						<div style={styles.groupPane} onClick={() => docs.setActiveGroup(groupId)}>
+						<div style={styles.groupPane} onClick={stageOn ? undefined : () => docs.setActiveGroup(groupId)}>
 							{/* Tab bar for this group */}
 							<DocTabs docs={docs} groupId={groupId} isActive={state.activeGroupId === groupId} canClose={canCloseGroups} onSplit={(gid, dir) => docs.splitGroupWithDocument(gid, dir)} onCloseGroup={(gid) => { void docs.requestCloseGroup(gid); }} />
 
@@ -643,13 +643,7 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 							<div style={styles.content}>
 								{group.editorIds.length === 0 ? (
 									builderMode ? (
-										<div style={styles.welcomeBuilder}>
-											<div style={{ fontSize: 16, fontWeight: 600, color: 'var(--rr-text-primary)' }}>Nothing open</div>
-											<div>Start a new session to build something.</div>
-											<Button variant="primary" onClick={() => openNewSession(groupId)}>
-												New session
-											</Button>
-										</div>
+										<NothingOpen onNewSession={() => openNewSession(groupId)} />
 									) : (
 										<div style={styles.welcome}>
 											<div style={{ fontSize: 16, fontWeight: 600 }}>RocketRide</div>
@@ -661,10 +655,16 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 										const editor = state.editors[editorId];
 										if (!editor) return null;
 										const isActive = idx === group.activeEditorIndex;
+										const lifted = stage.lift[editorId];
+										// On the stage a press or the keyboard makes its editor the active one, as a press on its tab does in Coder
+										const activate = lifted && !(isActive && state.activeGroupId === groupId) ? () => docs.setActiveEditor(groupId, idx) : undefined;
 										return (
 											<div
 												key={editorId}
-												style={{
+												data-rr-editor={editorId}
+												onMouseDownCapture={activate}
+												onFocusCapture={activate}
+												style={lifted ? liftedStyle(lifted, editorId === stage.pick.beside?.id) : {
 													display: isActive ? 'flex' : 'none',
 													flex: 1,
 													minHeight: 0,
@@ -675,6 +675,9 @@ const RocketAppReady: React.FC<{ docs: import('shell').Documents }> = ({ docs })
 													// clips off-screen.
 													minWidth: 0,
 													flexDirection: 'column',
+													// Off the stage a canvas would still show the parts of it that set their own visibility. An app keeps
+													// its layout: the agent may be reading it
+													...(stageOn && !isAppDocument(editor.documentUri) ? { contentVisibility: 'hidden' } : {}),
 												}}
 											>
 												<GroupEditorPane uri={editor.documentUri} editorId={editorId} />
@@ -795,8 +798,6 @@ const RocketEditorContent: React.FC<{
 	const handleProjectContentChanged = useCallback((updatedPipeline: any) => onContentChanged(uri, updatedPipeline), [onContentChanged, uri]);
 
 	// Static document routes — not backed by VFS.
-	// The shared desktop page (shell's DesktopView) as a document tab.
-	if (uri === 'desktop') return <DesktopProvider />;
 	// Static HTML content pages — the framework's generic loader. 'intro:'
 	// is the builtin tools' catalog-resolved page key; 'html:' carries its
 	// own content.

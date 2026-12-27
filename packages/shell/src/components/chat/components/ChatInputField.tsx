@@ -22,7 +22,7 @@
  * has always been.
  */
 
-import { CHAT_COLUMN_MAX_WIDTH, type ChatTurnView } from '../types';
+import { CHAT_COLUMN_MAX_WIDTH, type ChatTurnView, type ChatVariant } from '../types';
 import React, { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { commonStyles } from '../../../themes/styles';
 import { Button } from '../../button/Button';
@@ -41,6 +41,15 @@ const styles = {
 		padding: '12px 16px',
 		backgroundColor: 'var(--rr-bg-paper)',
 	} as CSSProperties,
+
+	// The transcript's: no band of its own, the box stands on the page under the thread.
+	containerOpen: {
+		flexShrink: 0,
+		padding: '4px 16px 16px',
+	} as CSSProperties,
+
+	// The transcript's box, a card.
+	boxOpen: { borderRadius: 12, background: 'var(--rr-bg-card)' } as CSSProperties,
 
 	inner: {
 		display: 'flex',
@@ -163,6 +172,8 @@ export interface ChatInputFieldProps {
 	turn?: ChatTurnView;
 	/** When true, Send is enabled with no text (e.g. files are attached) and sends ''. */
 	allowEmpty?: boolean;
+	/** `transcript` (with a `controlsRow`) draws the box as a card on the page, without the band behind it. */
+	variant?: ChatVariant;
 	/** Optional one-line hint under the row (e.g. what the agent takes). */
 	hint?: ReactNode;
 	/**
@@ -180,7 +191,7 @@ export interface ChatInputFieldProps {
  * @param props - {@link ChatInputFieldProps}.
  * @returns The composer element.
  */
-export const ChatInputField: React.FC<ChatInputFieldProps> = ({ onSend, disabled = false, placeholder = 'Ask anything…', leadingInputSlot, controlsRow, turn, allowEmpty = false, hint, autoFocus = false }) => {
+export const ChatInputField: React.FC<ChatInputFieldProps> = ({ onSend, disabled = false, placeholder = 'Ask anything…', leadingInputSlot, controlsRow, turn, allowEmpty = false, variant, hint, autoFocus = false }) => {
 	const draft = turn?.draft;
 	// Starts from the chat's held draft, so a composer drawn again keeps a half-typed message.
 	const [value, setValue] = useState(() => draft?.get() ?? '');
@@ -248,18 +259,22 @@ export const ChatInputField: React.FC<ChatInputFieldProps> = ({ onSend, disabled
 	};
 
 	if (controlsRow) {
+		const open = variant === 'transcript';
 		// A press on the bar's empty space (not on a control) puts the cursor in the input.
 		const focusInput = (e: React.MouseEvent<HTMLDivElement>) => {
 			const target = e.target as Node;
 			if (disabled || (target !== e.currentTarget && target.parentNode !== e.currentTarget)) return;
 			e.preventDefault();
+			// focus() alone can't pull the keyboard out of an iframe (an app preview beside the chat): release it first
+			const held = textareaRef.current?.ownerDocument?.activeElement as (Element & { blur?: () => void }) | null | undefined;
+			if (held?.tagName === 'IFRAME') held.blur?.();
 			textareaRef.current?.focus();
 		};
 		// The input stays the box's only textarea, ahead of the controls: the
 		// agent chat hands the focus to the last textarea in the conversation.
 		return (
-			<div style={styles.container}>
-				<div style={styles.box(focused, disabled)}>
+			<div style={open ? styles.containerOpen : styles.container}>
+				<div style={{ ...styles.box(focused, disabled), ...(open ? styles.boxOpen : {}) }}>
 					<textarea ref={textareaRef} rows={1} style={styles.boxText(disabled)} {...textareaProps} />
 					<div style={styles.bar} onMouseDown={focusInput}>
 						<div style={styles.barStart}>
