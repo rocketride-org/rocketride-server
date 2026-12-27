@@ -11,7 +11,11 @@
 // tasks a filtered Engines page matches, which cells a capped list draws
 // while a filter is on, and when a list's filter box stays shown.
 //
-// Run with: node --import tsx --test src/monitor/engineMap/model.test.ts
+// Run by `./builder monitor-ui:test` from the repo root. By hand, from
+// apps/shared (where tsx is installed):
+//   node --require ./scripts/stub-css.cjs --import tsx --test ../monitor-ui/src/monitor/engineMap/model.test.ts
+// The preload stubs the shell's stylesheets for the files whose module
+// imports the shell barrel; this one's does not, and one command serves all.
 // =============================================================================
 
 import assert from 'node:assert/strict';

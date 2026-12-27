@@ -10,14 +10,19 @@
 // out and signs in again without reloading the page: a sample taken for one
 // account must never be handed to the next. Driven through the store's own
 // reader registration and the shell's real connection manager, whose events
-// the test emits.
+// the test emits. Each test signs in and samples for itself, and signs out
+// when it ends (the store's own reset: a sign-out empties the history), so
+// any one of them runs alone.
 //
-// Run with: node --import tsx --test ../monitor-ui/src/monitor/components/overview/history.test.ts
-// (from apps/shared, where tsx resolves)
+// Run by `./builder monitor-ui:test` from the repo root. By hand, from
+// apps/shared (where tsx is installed):
+//   node --require ./scripts/stub-css.cjs --import tsx --test ../monitor-ui/src/monitor/components/overview/history.test.ts
+// The module under test imports the shell barrel, which pulls the shell's
+// stylesheets; the preload stubs those, and the shell itself is the real one.
 // =============================================================================
 
 import assert from 'node:assert/strict';
-import { afterEach, test, mock } from 'node:test';
+import { afterEach, beforeEach, test, mock } from 'node:test';
 import type { ConnectResult } from 'rocketride';
 import { ConnectionManager } from 'shell';
 
@@ -68,7 +73,24 @@ function delivered(): Promise<void> {
 /** Whose account the stand-in getAccountInfo answers with. */
 let current: ConnectResult | undefined;
 
-afterEach(() => mock.restoreAll());
+/** Sign `who` in, with no sign-out before it: with someone already signed in, an account changed in place. */
+async function signIn(who: ConnectResult): Promise<void> {
+	current = who;
+	ConnectionManager.getInstance().emit('shell:connected', {});
+	await delivered();
+}
+
+beforeEach(() => {
+	mock.method(ConnectionManager.getInstance(), 'getAccountInfo', () => current);
+});
+
+afterEach(async () => {
+	// A sign-out empties the history: the next test starts from nothing, whatever ran before it
+	current = undefined;
+	ConnectionManager.getInstance().emit('shell:logout', {});
+	await delivered();
+	mock.restoreAll();
+});
 
 // =============================================================================
 // TESTS
@@ -76,8 +98,7 @@ afterEach(() => mock.restoreAll());
 
 test('a sample taken for one account is not shown to the next after a sign-out', async () => {
 	const cm = ConnectionManager.getInstance();
-	mock.method(cm, 'getAccountInfo', () => current);
-	current = account('user-a', 'org-1');
+	await signIn(account('user-a', 'org-1'));
 	sampleOnce(91);
 	assert.deepEqual(
 		overviewSamples().map((sample) => sample.cpu),
@@ -88,9 +109,7 @@ test('a sample taken for one account is not shown to the next after a sign-out',
 	current = undefined;
 	cm.emit('shell:logout', {});
 	await delivered();
-	current = account('user-b', 'org-1');
-	cm.emit('shell:connected', {});
-	await delivered();
+	await signIn(account('user-b', 'org-1'));
 	sampleOnce(5);
 	assert.deepEqual(
 		overviewSamples().map((sample) => sample.cpu),
@@ -101,7 +120,8 @@ test('a sample taken for one account is not shown to the next after a sign-out',
 
 test('another account signed in in place (an API-key sign-in, no sign-out) gets none of the samples either', async () => {
 	const cm = ConnectionManager.getInstance();
-	mock.method(cm, 'getAccountInfo', () => current);
+	await signIn(account('user-b', 'org-1'));
+	sampleOnce(5);
 	assert.equal(overviewSamples().length, 1, "B's sample is kept");
 	current = account('user-c', 'org-1');
 	cm.emit('shell:accountUpdate', current);
@@ -111,8 +131,7 @@ test('another account signed in in place (an API-key sign-in, no sign-out) gets 
 
 test('the same account reconnecting keeps its history', async () => {
 	const cm = ConnectionManager.getInstance();
-	mock.method(cm, 'getAccountInfo', () => current);
-	current = account('user-c', 'org-1');
+	await signIn(account('user-c', 'org-1'));
 	sampleOnce(40);
 	const kept = overviewSamples();
 	assert.equal(kept.length, 1);

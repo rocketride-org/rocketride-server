@@ -8,10 +8,11 @@
 // page, and the unit the CPU figure is shown in
 // =============================================================================
 //
-// Run by `./builder monitor-ui:test` (Node's runner through tsx, from apps/shared,
-// where tsx is installed). The module under test imports the shell barrel, which
-// pulls the shell's stylesheets; those are stubbed (apps/shared/scripts/stub-css.cjs)
-// and the shell itself is the real one.
+// Run by `./builder monitor-ui:test` from the repo root. By hand, from
+// apps/shared (where tsx is installed):
+//   node --require ./scripts/stub-css.cjs --import tsx --test ../monitor-ui/src/monitor/components/overview/common.test.ts
+// The module under test imports the shell barrel, which pulls the shell's
+// stylesheets; the preload stubs those, and the shell itself is the real one.
 // =============================================================================
 
 import { test } from 'node:test';

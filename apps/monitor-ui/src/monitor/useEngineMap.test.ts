@@ -10,18 +10,22 @@
 // the connection is gone (the client keeps its monitor registry and replays
 // it on the next login); that an answer arriving after its subscription was
 // given back changes neither the count nor the error of the one that
-// followed; and when kept history must go because the signed-in account
-// changed.
+// followed; when kept history must go because the signed-in account
+// changed; and that such a change clears the map and, while the feed runs,
+// asks for the new account's snapshot.
 //
-// Run with: node --import tsx --test ../monitor-ui/src/monitor/useEngineMap.test.ts (from apps/shared,
-// where tsx resolves)
+// Run by `./builder monitor-ui:test` from the repo root. By hand, from
+// apps/shared (where tsx is installed):
+//   node --require ./scripts/stub-css.cjs --import tsx --test ../monitor-ui/src/monitor/useEngineMap.test.ts
+// The module under test imports the shell barrel, which pulls the shell's
+// stylesheets; the preload stubs those, and the shell itself is the real one.
 // =============================================================================
 
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { afterEach, mock, test } from 'node:test';
 import { ConnectionManager } from 'shell';
 
-import { MapSubscriptionRefs, accountKey, watchAccount } from './useEngineMap';
+import { MapSubscriptionRefs, accountKey, engineMapSnapshot, retainEngineMap, setEngineMapConnected, watchAccount } from './useEngineMap';
 import type { IAccountEvents, IAccountIdentity, IMapSubscriptionAnswer, MapSubscriber } from './useEngineMap';
 
 // =============================================================================
@@ -257,4 +261,127 @@ test('watchAccount: unsubscribing stops the watch', () => {
 	off();
 	manager.emit('shell:logout');
 	assert.equal(drops, 0);
+});
+
+// =============================================================================
+// THE FEED ACROSS AN ACCOUNT CHANGE
+// =============================================================================
+//
+// Driven through the module's own store (retainEngineMap, as a mounted hook
+// counts itself in) and the shell's real connection manager, whose account,
+// client and connection state the test stands in for and whose events it
+// emits. Each test signs out when it ends, which empties the store, so every
+// test starts from nothing whatever ran before it.
+
+/** Whose account the stand-in getAccountInfo answers with. */
+let current: IAccountIdentity | undefined;
+
+/** Stops the feed the running test started. */
+let stopFeed: (() => void) | null = null;
+
+/** Let the connection manager deliver what was emitted (it dispatches on a microtask). */
+function delivered(): Promise<void> {
+	return new Promise((resolve) => setImmediate(resolve));
+}
+
+/** Sign `who` in, with no sign-out before it: with someone already signed in, an account changed in place (an API-key sign-in). */
+async function signIn(who: IAccountIdentity): Promise<void> {
+	current = who;
+	ConnectionManager.getInstance().emit('shell:connected', {});
+	await delivered();
+}
+
+/** Sign `who` in, mount one consumer and connect: the feed subscribes on the returned client. */
+async function startFeed(who: IAccountIdentity): Promise<StandInClient> {
+	const cm = ConnectionManager.getInstance();
+	const client = new StandInClient();
+	mock.method(cm, 'getAccountInfo', () => current);
+	mock.method(cm, 'isConnected', () => true);
+	mock.method(cm, 'getClient', () => client);
+	await signIn(who);
+	const release = retainEngineMap();
+	setEngineMapConnected(true);
+	stopFeed = () => {
+		release();
+		setEngineMapConnected(false);
+	};
+	return client;
+}
+
+/** Deliver a snapshot holding one engine, as the server sends it on the DASHBOARD stream. */
+async function deliverSnapshot(engineId: string): Promise<void> {
+	const body = {
+		action: 'engine_map',
+		timestamp: 1_800_000_000,
+		seq: 0,
+		controls: [],
+		engines: [{ id: engineId, kind: 'private', shape: ['rocketride.chat'], state: 'running', startTime: 1_800_000_000 }],
+		globalSets: [],
+	};
+	ConnectionManager.getInstance().emit('shell:event', { event: { type: 'event', seq: 1, event: 'apaevt_dashboard', body } });
+	await delivered();
+}
+
+/** The engine ids on the map the hook would draw. */
+function enginesShown(): string[] {
+	return Object.keys(engineMapSnapshot().state.engines);
+}
+
+afterEach(async () => {
+	stopFeed?.();
+	stopFeed = null;
+	// A sign-out empties every kept thing, so the next test starts from nothing
+	current = undefined;
+	ConnectionManager.getInstance().emit('shell:logout', {});
+	await delivered();
+	mock.restoreAll();
+});
+
+test("an account changed in place while the feed runs: the last account's map is cleared and the new one's snapshot asked for", async () => {
+	const client = await startFeed(A);
+	assert.equal(client.adds.length, 1, 'the feed subscribed');
+	client.adds[0].resolve();
+	await settle();
+	await deliverSnapshot('engine-a');
+	assert.deepEqual(enginesShown(), ['engine-a'], "A's map is shown to A");
+
+	await signIn(B);
+	assert.equal(engineMapSnapshot().state.ready, false, "A's map must not be shown to B");
+	assert.deepEqual(enginesShown(), []);
+	assert.equal(client.adds.length, 2, "subscribed again, so B's own snapshot comes");
+	assert.equal(client.removes, 1, "A's reference went back first: one subscription is held, not two");
+
+	client.adds[1].resolve();
+	await settle();
+	await deliverSnapshot('engine-b');
+	assert.deepEqual(enginesShown(), ['engine-b'], "B's snapshot is drawn");
+});
+
+test("a late answer to the last account's subscribe is not the new account's", async () => {
+	const client = await startFeed(A);
+	await signIn(B);
+	client.adds[0].reject(new Error('permission denied'));
+	await settle();
+	assert.equal(engineMapSnapshot().error, null, "A's refusal must not show as B's error");
+	assert.equal(client.adds.length, 2, "B's subscription was asked for");
+	client.adds[1].resolve();
+	await settle();
+	assert.equal(engineMapSnapshot().error, null);
+});
+
+test('an account change while the feed is stopped empties the map and does not start the feed', async () => {
+	const client = await startFeed(A);
+	client.adds[0].resolve();
+	await settle();
+	await deliverSnapshot('engine-a');
+
+	// Every consumer unmounted, the shell still connected
+	stopFeed?.();
+	stopFeed = () => setEngineMapConnected(false);
+	assert.equal(client.removes, 1, 'the stop gave the reference back');
+
+	await signIn(B);
+	assert.deepEqual(enginesShown(), []);
+	assert.equal(client.adds.length, 1, 'no subscription while no one is mounted');
+	assert.equal(client.removes, 1);
 });

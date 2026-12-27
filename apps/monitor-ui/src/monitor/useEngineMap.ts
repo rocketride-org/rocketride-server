@@ -30,12 +30,14 @@
 //
 // Module-level state, as useDashboardData keeps it: the first consumer
 // subscribes, the last one to unmount unsubscribes, and the map survives
-// page switches. The engine and IGlobal changes survive them too, but not a
-// change of the signed-in account (watchAccount).
+// page switches. The engine and IGlobal changes survive them too. Neither
+// survives a change of the signed-in account (watchAccount): both are
+// emptied, and a running feed subscribes again for the new account.
 //
 // A new snapshot is asked for by subscribing again (the server answers every
 // wildcard DASHBOARD subscription with one): when an update was lost (a gap
-// in `seq`), and by the client library itself after a reconnect.
+// in `seq`), when the signed-in account changes, and by the client library
+// itself after a reconnect.
 // =============================================================================
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
@@ -63,7 +65,7 @@ const CLOCK_TICK_MS = 30000;
 // =============================================================================
 
 /** What the hook's consumers read. */
-interface IEngineMapSnapshot {
+export interface IEngineMapSnapshot {
 	/** The map. */
 	state: EngineMapState;
 	/** Engine and IGlobal changes, newest first. */
@@ -334,16 +336,36 @@ function _onEvent(raw: unknown): void {
 	_emit();
 }
 
+/**
+ * The signed-in account changed: nothing kept for the last one is shown to the next.
+ *
+ * The map and its error go with the changes. A running feed subscribes again,
+ * so a snapshot for the new account follows the clear: the client's login
+ * replay re-subscribes before the shell announces the account, so the
+ * snapshot it brings may have landed already and been cleared here, and an
+ * identity pushed in place (`apaext_account`) brings none at all. Its
+ * references go back first, which ends their generation: one subscription is
+ * held, not two, and a late answer to the last account's subscribe changes
+ * nothing. A stopped feed stays stopped.
+ */
+function _accountChanged(): void {
+	_state = EMPTY_ENGINE_MAP;
+	_changes = [];
+	_error = null;
+	if (_started) {
+		_refs.releaseAll();
+		_subscribe();
+	}
+	_emit();
+}
+
 /** Listen and subscribe. */
 function _start(): void {
 	const cm = ConnectionManager.getInstance();
 	if (!_watchingAccount) {
 		_watchingAccount = true;
-		// The changes are kept across page switches, not across accounts: the next one is never shown the last one's
-		watchAccount(cm, () => {
-			_changes = [];
-			_emit();
-		});
+		// Kept across page switches, not across accounts: the next one is never shown the last one's
+		watchAccount(cm, _accountChanged);
 	}
 	_eventUnsub = cm.on('shell:event', ({ event }) => _onEvent(event));
 	_subscribe();
@@ -371,6 +393,41 @@ function _reconcile(): void {
 	}
 }
 
+/**
+ * Count one consumer in, as a mounted {@link useEngineMap} does; exported so
+ * the store can be driven without rendering.
+ *
+ * @returns Counts it out again.
+ */
+export function retainEngineMap(): () => void {
+	_refCount += 1;
+	_reconcile();
+	return () => {
+		_refCount = Math.max(0, _refCount - 1);
+		_reconcile();
+	};
+}
+
+/**
+ * Mirror the shell connection, as {@link useEngineMap} does: subscribe on
+ * connect, stop on disconnect.
+ *
+ * @param connected - Whether the shell is connected.
+ */
+export function setEngineMapConnected(connected: boolean): void {
+	_connected = connected;
+	_reconcile();
+}
+
+/**
+ * The state {@link useEngineMap} reads.
+ *
+ * @returns The map, the changes and the subscription error.
+ */
+export function engineMapSnapshot(): IEngineMapSnapshot {
+	return _snapshot;
+}
+
 // =============================================================================
 // HOOK
 // =============================================================================
@@ -394,29 +451,16 @@ export interface IEngineMapData {
 export function useEngineMap(): IEngineMapData {
 	const { isConnected } = useShellConnection();
 
-	const snapshot = useSyncExternalStore(
-		(cb) => {
-			_listeners.add(cb);
-			return () => _listeners.delete(cb);
-		},
-		() => _snapshot
-	);
+	const snapshot = useSyncExternalStore((cb) => {
+		_listeners.add(cb);
+		return () => _listeners.delete(cb);
+	}, engineMapSnapshot);
 
 	// Ref-count consumers, and reconcile on every mount and unmount (as useDashboardData does)
-	useEffect(() => {
-		_refCount += 1;
-		_reconcile();
-		return () => {
-			_refCount = Math.max(0, _refCount - 1);
-			_reconcile();
-		};
-	}, []);
+	useEffect(() => retainEngineMap(), []);
 
 	// Follow the shell connection: subscribe on connect, stop on disconnect
-	useEffect(() => {
-		_connected = isConnected;
-		_reconcile();
-	}, [isConnected]);
+	useEffect(() => setEngineMapConnected(isConnected), [isConnected]);
 
 	// The clock: a local tick that asks the server for nothing. It only rebuilds the view, so a drain or a
 	// release that has gone on too long shows as needing attention without any row changing

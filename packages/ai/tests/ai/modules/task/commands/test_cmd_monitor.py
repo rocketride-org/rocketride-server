@@ -1705,9 +1705,16 @@ def _map_server():
 
 
 async def _subscribe_dashboard(conn, prev=EVENT_TYPE.NONE):
-    """Run the catch-up of a DASHBOARD subscription on ``conn``, then end the feed's timer."""
+    """
+    Run the catch-up of a DASHBOARD subscription on ``conn``, then end the feed's timer.
+
+    The connection is set up as ``set_monitor`` leaves it before its catch-up: open on its server, with the
+    wildcard subscription registered (the feed judges the snapshot by both).
+    """
     from ai.modules.task.engine_map import feed_of
 
+    conn._server._connections[conn.get_connection_id()] = conn
+    conn._monitors['*'] = EVENT_TYPE.DASHBOARD
     try:
         await MonitorCommands._send_updates(conn, None, prev, EVENT_TYPE.DASHBOARD, wildcard=True)
     finally:

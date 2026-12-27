@@ -535,27 +535,83 @@ async def test_a_run_the_viewer_stops_seeing_is_removed_from_its_map():
 
 
 @pytest.mark.asyncio
-async def test_a_viewer_whose_permission_lapsed_or_who_unsubscribed_is_fed_nothing_more():
-    """No scope, no DASHBOARD bit, another session or a closed connection: the feed forgets the viewer."""
+async def test_a_viewer_who_unsubscribed_changed_session_or_left_is_fed_nothing_more():
+    """No DASHBOARD bit, another session or a closed connection: the feed forgets the viewer."""
     engine = _engine('shape-hash', shared=True)
     control = _control(1, engine)
-    lapsed, unsubscribed, resigned, closed = (_viewer(n) for n in (1, 2, 3, 4))
-    server = _server([control], [lapsed, unsubscribed, resigned, closed])
+    unsubscribed, resigned, closed = (_viewer(n) for n in (1, 2, 3))
+    server = _server([control], [unsubscribed, resigned, closed])
     feed = EngineMapFeed(server)
     try:
-        for conn in (lapsed, unsubscribed, resigned, closed):
+        for conn in (unsubscribed, resigned, closed):
             await feed.attach(conn)
-        lapsed.scope = None
         unsubscribed._monitors = {'*': EVENT_TYPE.SUMMARY}
         resigned._session_epoch = 2
-        del server._connections[4]
+        del server._connections[3]
         control.stats.totalCount += 1
         await feed.tick()
         assert feed.viewers == 0
     finally:
         feed.stop()
 
-    assert [len(_bodies(conn)) for conn in (lapsed, unsubscribed, resigned, closed)] == [1, 1, 1, 1]
+    assert [len(_bodies(conn)) for conn in (unsubscribed, resigned, closed)] == [1, 1, 1]
+
+
+def _sent(conn):
+    """Each event ``conn`` was sent, as its action, its seq and the ids of the controls it carries."""
+    return [(body['action'], body['seq'], [row['controlId'] for row in body['controls']]) for body in _bodies(conn)]
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_whose_permission_lapsed_is_cleared_kept_and_sent_the_whole_map_when_it_returns():
+    """The subscription stands while the permission is away: one empty map, nothing more, then the whole map."""
+    engine = _engine('shape-hash:user-1')
+    control = _control(1, engine)
+    conn = _viewer(1, visible={control.key}, operator=False)
+    feed = EngineMapFeed(_server([control], [conn]))
+    try:
+        await feed.attach(conn)
+        conn.scope = None
+        await feed.tick()
+        control.stats.totalCount += 1
+        await feed.tick()
+        kept = feed.viewers
+        conn.scope = ({control.key}, False)
+        await feed.tick()
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    assert kept == 1
+    assert _sent(conn) == [
+        ('engine_map', 0, [control.control_id]),
+        ('engine_map', 0, []),
+        ('engine_map', 0, [control.control_id]),
+    ]
+    cleared = _bodies(conn)[1]
+    assert (cleared['engines'], cleared['globalSets']) == ([], [])
+    assert _bodies(conn)[2]['controls'][0]['stats']['total'] == control.stats.totalCount
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_made_while_the_permission_is_away_is_sent_the_map_when_it_returns():
+    """The scope lapsed before the subscription's snapshot was sent: nothing is sent, and the map follows the permission back."""
+    engine = _engine('shape-hash:user-1')
+    control = _control(1, engine)
+    conn = _viewer(1, visible={control.key}, operator=False)
+    conn.scope = None
+    feed = EngineMapFeed(_server([control], [conn]))
+    try:
+        await feed.attach(conn)
+        await feed.tick()
+        kept, sent_while_away = feed.viewers, len(_bodies(conn))
+        conn.scope = ({control.key}, False)
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    assert (kept, sent_while_away) == (1, 0)
+    assert _sent(conn) == [('engine_map', 0, [control.control_id])]
 
 
 @pytest.mark.asyncio
@@ -707,6 +763,104 @@ async def test_a_viewer_that_stopped_reading_holds_back_no_other():
     # The healthy viewer had its update while the stalled one had still only its snapshot
     assert (healthy_sent, stalled_sent) == (2, 1)
     assert len(delivered) == 2
+
+
+async def _settle():
+    """Give the feed's concurrent sends ``_LOOP_TURNS`` turns of the event loop."""
+    for _ in range(_LOOP_TURNS):
+        await asyncio.sleep(0)
+
+
+async def _cancel(*tasks):
+    """Cancel and await each task still running (the end of a test that failed while they waited)."""
+    for task in tasks:
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_snapshot_that_stalls_holds_back_no_tick():
+    """One viewer's own snapshot blocks in its transport: every tick still ends and feeds the others, and it catches up after."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    blocked, healthy = _viewer(1), _viewer(2)
+    gate, delivered = asyncio.Event(), []
+    blocked.send_event = AsyncMock(side_effect=_stalls_until(gate, delivered))
+    feed = EngineMapFeed(_server([control], [blocked, healthy]))
+    before = control.stats.totalCount
+    attaching = ticking = None
+    try:
+        await feed.attach(healthy)
+
+        # The blocked viewer subscribes: its snapshot holds the viewer's lock while its client takes nothing
+        attaching = asyncio.ensure_future(feed.attach(blocked))
+        await _settle()
+        assert blocked.send_event.await_count == 1 and not attaching.done()
+
+        # Two ticks while it is blocked: each one ends, and the healthy viewer is sent each change
+        for n in (1, 2):
+            control.stats.totalCount += 1
+            ticking = asyncio.ensure_future(feed.tick())
+            await _settle()
+            assert ticking.done(), f'tick {n} is waiting for the blocked viewer'
+            await ticking
+        healthy_seqs = [body['seq'] for body in _bodies(healthy)]
+        blocked_sends = blocked.send_event.await_count
+
+        # The snapshot goes out at last; the next tick sends that viewer the changes the snapshot did not hold
+        gate.set()
+        await attaching
+        await feed.tick()
+    finally:
+        gate.set()
+        await _cancel(ticking, attaching)
+        feed.stop()
+
+    assert healthy_seqs == [0, 1, 2]
+    assert blocked_sends == 1
+    assert [(body['action'], body['seq'], body['controls'][0]['stats']['total']) for body in delivered] == [
+        ('engine_map', 0, before),
+        ('engine_map_update', 1, before + 2),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_snapshot_is_not_sent_once_the_client_unsubscribed():
+    """The client subscribes again while an update is being sent, then unsubscribes: the snapshot that waited is not sent."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    conn = _viewer(1)
+    gate, delivered = asyncio.Event(), []
+    gate.set()
+    conn.send_event = AsyncMock(side_effect=_stalls_until(gate, delivered))
+    feed = EngineMapFeed(_server([control], [conn]))
+    attaching = ticking = None
+    try:
+        await feed.attach(conn)
+
+        # A tick's update is being sent when the client subscribes again: that snapshot waits behind it
+        gate.clear()
+        control.stats.totalCount += 1
+        ticking = asyncio.ensure_future(feed.tick())
+        await _settle()
+        attaching = asyncio.ensure_future(feed.attach(conn))
+        await _settle()
+
+        # The client drops the subscription before the update's send ends
+        conn._monitors = {}
+        gate.set()
+        await ticking
+        await attaching
+        left = feed.viewers
+    finally:
+        gate.set()
+        await _cancel(ticking, attaching)
+        feed.stop()
+
+    assert [body['action'] for body in delivered] == ['engine_map', 'engine_map_update']
+    assert left == 0
 
 
 def test_a_server_has_one_feed():
