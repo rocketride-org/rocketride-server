@@ -41,7 +41,7 @@ import { commonStyles } from 'shell';
 import MonitorView from './monitor';
 import type { DashboardConnection, ListPageRequest, ListPageResponse, MonitorPageId } from './monitor';
 import { createMonitorOpsClient } from './ops';
-import type { IDashboardSnapshot, MonitorEventMap, MonitorStateMap } from './ops';
+import type { MonitorEventMap, MonitorStateMap } from './ops';
 import { MonitorSidebar } from './MonitorSidebar';
 
 // =============================================================================
