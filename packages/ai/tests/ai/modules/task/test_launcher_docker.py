@@ -1411,11 +1411,14 @@ async def test_an_address_error_names_the_last_refusal(monkeypatch, stderr, name
 
 
 @pytest.mark.parametrize(
-    'refused, why',
-    [(200, ': docker inspect failed: Error response from daemon: permission denied'), (1, '')],
+    'refused, why, told',
+    [
+        (200, ': docker inspect failed: Error response from daemon: permission denied', TOLD_NOT_REACHED),
+        (1, '', TOLD_TOO_SLOW),
+    ],
     ids=['every-look', 'first-look'],
 )
-async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch, refused, why):
+async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch, refused, why, told):
     """A daemon that refuses every state inspect is named in the error; one refusal a later answer follows is not (#4537)."""
     patch_module_sleep(monkeypatch, dk, instantly())
     cli = FakeCli()
@@ -1433,7 +1436,7 @@ async def test_a_state_inspect_that_fails_says_why_the_start_failed(monkeypatch,
     with pytest.raises(DockerError) as raised:
         await _launcher(cli).start(_spec())
     assert str(raised.value) == f'Container c0ffee did not start{why}'
-    assert raised.value.told == TOLD_TOO_SLOW
+    assert raised.value.told == told
 
 
 @pytest.mark.parametrize('said, detail', [(START_REFUSAL, START_REFUSAL), ('', 'no message')], ids=['said', 'silent'])

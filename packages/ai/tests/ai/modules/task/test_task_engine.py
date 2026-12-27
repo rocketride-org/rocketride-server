@@ -3485,11 +3485,13 @@ async def test_a_stop_while_the_start_builds_the_environment_ends_the_start(monk
 
 
 @pytest.mark.asyncio
-async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
+@pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
+async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch, saas):
     """A stop that lands while the runtime starts the task finds no launch
     yet; the start then ends the task it was given and goes through
     _terminated() instead of leaving it running.
     """
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
     launch = MagicMock()
 
     async def start_while_stopping(spec):
@@ -3506,12 +3508,14 @@ async def test_a_stop_while_the_runtime_starts_the_task_ends_it(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(monkeypatch):
+@pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
+async def test_a_start_cancelled_while_the_runtime_starts_the_task_ends_its_run(monkeypatch, saas):
     """A start withdrawn part way (the server stopping) still goes through _terminated() before it ends cancelled.
 
     Nothing else would end it: it would stay STARTING for good, and a stop that arrived meanwhile would wait for
     an end that never comes.
     """
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
     # A start whose runtime never comes back with the task
     reached = asyncio.Event()
 
@@ -3818,10 +3822,12 @@ async def _stop_while_rolling_back(start, removal, failure, match=None):
 
 
 @pytest.mark.asyncio
-async def test_a_later_stop_leaves_a_cancelled_start_to_remove_what_it_made(monkeypatch):
+@pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
+async def test_a_later_stop_leaves_a_cancelled_start_to_remove_what_it_made(monkeypatch, saas):
     """The first stop gave up while the runtime still removes what its cancelled start made: a later stop waits for
     that again and does not cancel it a second time, which would leave a container or a Job behind.
     """
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
     monkeypatch.setattr('ai.modules.task.task_engine.CONST_STOP_WAIT_TIMEOUT', 0.05)
     monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
     reached, removing, removal = asyncio.Event(), asyncio.Event(), []
@@ -7295,6 +7301,18 @@ async def test_a_hosted_engine_logs_a_refused_launch_masked_and_cut(monkeypatch)
         credential_scrub.release_control('ctl-held')
 
 
+async def test_a_hosted_engine_has_logged_a_refused_launch_when_its_teardown_is_cancelled(monkeypatch):
+    """The server stops while the refused start is torn down: the log has the runtime's error all the same."""
+    error = LauncherError(CLUSTER_REFUSAL, TOLD_NOT_CREATED)
+    t, logged = _refused_start(monkeypatch, error, saas=True)
+    t._terminated = AsyncMock(side_effect=asyncio.CancelledError)
+
+    with pytest.raises(asyncio.CancelledError):
+        await TaskEngine.start_task(t)
+
+    assert logged == [f'Engine "{t.engine_key}" failed to launch: {error!r}']
+
+
 async def test_a_hosted_engine_raises_an_error_of_its_own_as_it_is(monkeypatch):
     """Only the runtime's refusals are withheld: what the engine itself finds wrong before the launch is the client's."""
     t, logged = _refused_start(monkeypatch, LauncherError(CLUSTER_REFUSAL), saas=True)
@@ -7310,7 +7328,7 @@ async def test_a_hosted_engine_raises_an_error_of_its_own_as_it_is(monkeypatch):
 @pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
 def test_a_runtime_whose_settings_are_wrong_is_told_as_a_refused_launch(monkeypatch, saas):
     """The error names the operator's settings: a hosted engine's client reads the general reason, the log the rest."""
-    error = ValueError("k8s.reach is 'nodeport' (RR_K8S_REACH)")
+    error = ValueError(f"k8s.reach is 'nodeport{'x' * CONST_STARTUP_FAILURE_KEPT}' (RR_K8S_REACH)")
     monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
     logged = []
     monkeypatch.setattr('ai.modules.task.task_engine.warning', logged.append)
@@ -7329,7 +7347,7 @@ def test_a_runtime_whose_settings_are_wrong_is_told_as_a_refused_launch(monkeypa
     if saas:
         assert raised.value.code == TaskError.ENGINE_START_FAILED
         assert str(raised.value) == f"The engine 'enginehash:u-1' could not be launched ({TOLD_NOT_STARTED})"
-        assert logged == [f'Engine "enginehash:u-1" failed to launch: {error!r}']
+        assert logged == [f'Engine "enginehash:u-1" failed to launch: {repr(error)[:CONST_STARTUP_FAILURE_KEPT]}']
     else:
         assert raised.value is error
         assert logged == []

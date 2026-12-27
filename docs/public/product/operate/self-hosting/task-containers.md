@@ -266,11 +266,15 @@ docker CLI, `kubectl` or the cluster said, which can name the image, the
 network, the namespace or the account in use. A hosted engine (`--saas`) serves
 clients who do not run it, so there the client gets `TASK_ENGINE_START_FAILED`
 with the kind of failure only, and the runtime's error is in the engine's log,
-its credentials masked:
+with the credentials the pipeline uses masked:
 
 ```text
 The engine '...' could not be launched (its container could not be created)
 ```
+
+An error of the operating system that the runtime passes on as it is gives that
+code on every engine, with the system's reason in the brackets, such as
+`Permission denied`.
 
 ## When a task ends without reporting it
 

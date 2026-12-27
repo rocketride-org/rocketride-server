@@ -2665,7 +2665,8 @@ class TaskEngine(DAPBase):
             # The error quotes the runtime's settings, which are the operator's: told as start_task tells a refused launch
             if not _is_saas_engine():
                 raise
-            warning(f'Engine "{self.engine_key}" failed to launch: {e!r}')
+            # Cut but not masked: no control holds the engine yet, so there is no value to mask
+            warning(f'Engine "{self.engine_key}" failed to launch: {repr(e)[:CONST_STARTUP_FAILURE_KEPT]}')
             raise self._launch_failure(TOLD_NOT_STARTED) from e
 
         # Store configuration
@@ -7891,10 +7892,12 @@ class TaskEngine(DAPBase):
                 # A refusal that names no kind (a port pool used up) is told as the general one, never in its own words
                 launch_line = f'Engine "{self.engine_key}" failed to launch: {said}'
                 reason = e.told if isinstance(e, LauncherError) else TOLD_NOT_STARTED
+            if launch_line:
+                # Before the teardown, which a cancel can cut short: a hosted client is not told what this line says
+                warning(launch_line)
             await self._terminated()
             self.debug_message(failure)
             if launch_line:
-                warning(launch_line)
                 raise self._launch_failure(reason) from e
             raise
 

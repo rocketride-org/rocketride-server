@@ -1760,7 +1760,9 @@ class DockerLauncher(Launcher):
                     TOLD_NOT_RUNNING,
                 )
             await asyncio.sleep(0.05)
-        raise DockerError(f'Container {container_id[:12]} did not start{last_inspect.suffix()}', TOLD_TOO_SLOW)
+        # Refused looks say nothing of the container, which may be running
+        told = TOLD_NOT_REACHED if last_inspect.failed else TOLD_TOO_SLOW
+        raise DockerError(f'Container {container_id[:12]} did not start{last_inspect.suffix()}', told)
 
     async def _container_address(
         self, container_id: str, process: asyncio.subprocess.Process, last_inspect: _LastInspect
