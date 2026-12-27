@@ -2819,35 +2819,26 @@ async def test_the_servers_stop_of_a_start_lasts_until_its_teardown_is_through(c
 
 
 @pytest.mark.asyncio
-async def test_a_start_another_stop_is_ending_is_waited_for_and_keeps_that_stops_reason(catalog, pending, monkeypatch):
-    """A user stopped the start just before the server stops: its Job is still being removed, and the exit waits."""
+async def test_a_start_another_stop_ended_is_waited_for_and_keeps_that_stops_reason(catalog, pending, monkeypatch):
+    """A user stopped the start just before the server stops: the exit waits until it is undone and its log closed."""
     ts = _server()
     running = await _start(ts, _pipeline(), user='user-a')
     pending.slow = True
     start = asyncio.ensure_future(_start(ts, _listener(), user='user-a'))
     await _until_starting(pending, 1)
     (engine,) = pending.starting
-    removed = asyncio.Event()
+    undone = asyncio.Event()
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', lambda self: undone.wait())
 
-    async def stop_waits_for_the_removal(self, reason='user', graceful=False):
-        pending.stopped.append((self, reason))
-        self.state = EngineState.STOPPING
-        await removed.wait()
-        if self is engine:
-            self.stop_came.set()
-
-    monkeypatch.setattr(TaskEngine, 'stop_task', stop_waits_for_the_removal)
-    monkeypatch.setattr(TaskEngine, 'wait_terminated', lambda self: removed.wait())
-    # As while the runtime removes what its cancelled start made; the engine that ran has no start to undo
-    engine._launching = start
-    others = [asyncio.ensure_future(ts._stop_engine_now(stopped, 'user')) for stopped in (engine, running.task)]
-    await asyncio.sleep(0)
+    # Both stops are through, the teardowns are not; the engine that ran has no start to undo
+    await ts._stop_engine_now(engine, 'user')
+    await ts._stop_engine_now(running.task, 'user')
 
     (waited,) = ts.stop_starts()
     await asyncio.sleep(0)
-    assert not waited.done()
-    removed.set()
-    await asyncio.wait_for(asyncio.gather(waited, start, *others, return_exceptions=True), timeout=5)
+    assert not waited.done() and waited not in ts._release_tasks
+    undone.set()
+    await asyncio.wait_for(asyncio.gather(waited, start, return_exceptions=True), timeout=5)
     assert pending.stopped == [(engine, 'user'), (running.task, 'user')]
 
 

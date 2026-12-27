@@ -155,7 +155,7 @@ from .task_home import (
     task_home_env,
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
-from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, wait_through_cancels
+from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, finish_through_cancels, wait_through_cancels
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -6906,11 +6906,6 @@ class TaskEngine(DAPBase):
         return self.state in (EngineState.STARTING, EngineState.RUNNING)
 
     @property
-    def launching(self) -> bool:
-        """True while the runtime starts the task, or removes what a cancelled start made."""
-        return self._launching is not None
-
-    @property
     def accepting_holds(self) -> bool:
         """True while a control may take a hold: built, starting or running; never once a stop began."""
         return self.state in (EngineState.NEW, EngineState.STARTING, EngineState.RUNNING)
@@ -7871,7 +7866,8 @@ class TaskEngine(DAPBase):
             os_error = isinstance(e, OSError) and not isinstance(e, TaskError)
             # Masked before the teardown, as said is; str(e) keeps the path that repr(e) drops
             launch_line = self.masked_log_line(f'Engine "{self.engine_key}" failed to launch: {e}') if os_error else ''
-            await self._terminated()
+            # A cancel that comes meanwhile (a server stop cancels a listener restart) would leave the run log open
+            await finish_through_cancels(self._terminated())
             self.debug_message(failure)
             if os_error:
                 warning(launch_line)

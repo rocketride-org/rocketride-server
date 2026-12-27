@@ -1335,7 +1335,7 @@ class TaskServer(DAPBase):
         self._restart_tasks: Set[asyncio.Task] = set()  # Pending automatic listener restarts
         self._release_tasks: Set[asyncio.Task] = set()  # Background work: IGlobal releases, hold bookkeeping
         self._ttl_stops: Set[asyncio.Task] = set()  # TTL stops still running (_ttl_stop)
-        self._start_stops: Set[asyncio.Task] = set()  # Stops of starts, as the server stops (stop_starts)
+        self._start_stops: Set[asyncio.Task] = set()  # Stops of starts still running (stop_starts)
         self._connections: Dict[int, TaskConn] = {}  # Active client connections
         self._connection_id = 0  # Monotonic connection identifier generator
         self._unauthed_by_ip: Dict[str, int] = {}  # Count of unauthenticated connections per client IP
@@ -1861,20 +1861,27 @@ class TaskServer(DAPBase):
         stops. Engines that run are left to the shutdown hook.
 
         Returns:
-            The stops still running, those of an earlier call included. ``shutdown`` does not cancel them: a stop
-            cut short can leave the Job or the container behind.
+            The stops of starts still running, whoever asked for them (``_stop_engine_now``). ``shutdown`` does not
+            cancel them: a stop cut short can leave the Job or the container behind.
         """
-        starting = [engine for engine in self._engines.values() if engine.state is EngineState.STARTING]
-        steps = {engine: self._stop_start(engine) for engine in starting}
-        # A start that another stop is ending already is only waited for: the run keeps that stop's reason
-        steps.update({engine: engine.wait_terminated() for engine in self._stopping_engines() if engine.launching})
-        for engine, step in steps.items():
-            stop = self._in_background(step, f'Stopping the start of engine "{engine.engine_key}"')
-            self._release_tasks.discard(stop)
-            self._start_stops.add(stop)
-            stop.add_done_callback(self._start_stops.discard)
+        for engine in list(self._engines.values()):
+            if engine.state is EngineState.STARTING:
+                self._keep_start_stop(engine, self._stop_start(engine))
         self.stop_listener_restarts()
         return list(self._start_stops)
+
+    def _keep_start_stop(self, engine: TaskEngine, work: Awaitable[None]) -> None:
+        """
+        Run the stop of a start in the background, where the server's exit waits for it and ``shutdown`` leaves it.
+
+        Args:
+            engine: The engine that was starting.
+            work: What ends with that start.
+        """
+        stop = self._in_background(work, f'Stopping the start of engine "{engine.engine_key}"')
+        self._release_tasks.discard(stop)
+        self._start_stops.add(stop)
+        stop.add_done_callback(self._start_stops.discard)
 
     async def _stop_start(self, engine: TaskEngine) -> None:
         """
@@ -5218,6 +5225,9 @@ class TaskServer(DAPBase):
             engine: The engine to stop.
             reason: Why ('user', 'ttl', 'ops', 'unpublished', 'shutdown').
         """
+        if engine.state is EngineState.STARTING:
+            # A server stop meanwhile waits until the start is undone and its run log closed (stop_starts)
+            self._keep_start_stop(engine, engine.wait_terminated())
         self._engines_stopping.add(engine)
         self._drop_engine(engine)
         await engine.stop_task(reason, graceful=graceful)

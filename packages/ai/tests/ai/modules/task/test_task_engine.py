@@ -3665,6 +3665,30 @@ def _running_start(t, let_end=None):
 
 
 @pytest.mark.asyncio
+async def test_a_start_cancelled_while_its_failed_run_tears_down_lets_the_teardown_finish():
+    """The server's stop cancels a listener restart whose run a user's stop is ending: its run log still closes (#4532)."""
+    tearing_down, let_end, teardown = asyncio.Event(), asyncio.Event(), []
+
+    async def tear_down():
+        """The run's teardown, held until the test lets it end."""
+        tearing_down.set()
+        await _until_let(let_end, teardown)
+
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=AsyncMock(side_effect=RuntimeError('no image'))))
+    t._terminated = tear_down
+    async with _running_start(t, let_end) as start:
+        await _reach_or_join(tearing_down, start)
+        start.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert not start.done() and teardown == []
+        let_end.set()
+        with pytest.raises(RuntimeError, match='no image'):
+            await asyncio.wait_for(start, timeout=5)
+    assert teardown == ['done']
+
+
+@pytest.mark.asyncio
 async def test_a_start_cancelled_while_a_stop_has_the_runtime_remove_what_it_made_lets_that_finish(monkeypatch):
     """A stop cancelled the runtime's start, and the server then cancels the start itself (#3503).
 
