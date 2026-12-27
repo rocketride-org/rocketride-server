@@ -89,6 +89,7 @@ from ai.constants import (
     CONST_ISOLATED_ARG,
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
     CONST_STOP_WAIT_TIMEOUT,
+    CONST_SHUTDOWN_REASON,
     CONST_STATUS_UPDATE_FREQ,
     CONST_MAX_READY_TIME,
     CONST_METRICS_SIGNAL_WAIT,
@@ -4717,12 +4718,14 @@ class TaskEngine(DAPBase):
         # is recorded; a real termination completes the chapter with its
         # outcome. Best-effort — never blocks or breaks teardown.
         # A ttl-window expiry is SUCCESS: the run stayed up exactly as
-        # configured, then shut down. Only a real stop (or abnormal exit)
-        # reads as cancelled; a crash, or a start that failed, is an error.
+        # configured, then shut down. A run the server's own stop ended was
+        # interrupted, as end_live_runs records the running ones. Only a real
+        # stop (or abnormal exit) reads as cancelled; a crash, or a start that
+        # failed, is an error.
         if (self._crash or start_failed) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
-            outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
+            outcome = {'ttl': 'ok', CONST_SHUTDOWN_REASON: 'interrupted'}.get(stop_reason, 'cancelled')
         elif self._status.exitCode == 0:
             outcome = 'ok'
         else:
@@ -6903,6 +6906,11 @@ class TaskEngine(DAPBase):
         return self.state in (EngineState.STARTING, EngineState.RUNNING)
 
     @property
+    def launching(self) -> bool:
+        """True while the runtime starts the task, or removes what a cancelled start made."""
+        return self._launching is not None
+
+    @property
     def accepting_holds(self) -> bool:
         """True while a control may take a hold: built, starting or running; never once a stop began."""
         return self.state in (EngineState.NEW, EngineState.STARTING, EngineState.RUNNING)
@@ -7931,9 +7939,10 @@ class TaskEngine(DAPBase):
         removes what it made, and the start ends the run.
 
         Args:
-            reason: WHY the stop happens — 'user' (explicit request) or
-                'ttl' (the run window elapsed). Drives the recorded run
-                outcome: a ttl expiry is a successful run, not a cancel.
+            reason: WHY the stop happens — 'user' (explicit request),
+                'ttl' (the run window elapsed) or 'shutdown' (the server
+                stops). Drives the recorded run outcome: a ttl expiry is a
+                successful run, not a cancel.
             graceful: When True, wait up to ``CONST_CANCEL_WAIT_TIMEOUT_SECONDS``
                 for in-flight requests to finish before signalling the subprocess.
         """

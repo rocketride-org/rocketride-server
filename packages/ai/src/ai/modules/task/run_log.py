@@ -78,6 +78,7 @@ from ai.constants import (
     CONST_LOG_HISTORY_SECONDS,
     CONST_LOG_STATUS_SAMPLE_SECONDS,
     CONST_LOG_STOP_SEAL_SECONDS,
+    CONST_SHUTDOWN_REASON,
     CONST_LOG_READ_MAX_EVENTS,
     CONST_LOG_READ_MAX_BYTES,
     CONST_LOG_SEGMENT_FETCH_BYTES,
@@ -905,7 +906,7 @@ async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, d
             # end_run takes the writer's lock, so an end already in flight is
             # waited for here, and finds the writer closed (or retries a pending flush)
             if stored is None or writer.has_pending_flush:
-                stored = await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
+                stored = await writer.end_run('interrupted', 'the server stopped', reason=CONST_SHUTDOWN_REASON)
             if not stored:
                 if writer.has_pending_flush:
                     await writer._tear_down()

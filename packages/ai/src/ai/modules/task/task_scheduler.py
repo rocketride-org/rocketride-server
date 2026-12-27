@@ -60,8 +60,10 @@ from croniter import croniter
 from rocketlib import debug, error, warning
 
 from ai.account import account
+from ai.account.base import OutOfCreditsError
 from ai.account.deployment_backend import DeploymentMoved
 from ai.account.pipe_deploy import incomplete_build_of, incomplete_build_refusal, listing_of, version_deploy_failed
+from ai.constants import CONST_SHUTDOWN_REASON
 from . import deployment_failures, services_catalog
 from .deploy_events import broadcast_deploy_changed
 from .interfaces import schedule_refusal
@@ -519,8 +521,7 @@ class TaskScheduler:
                 return
             except TaskError as e:
                 if e.code != TaskError.AUTH_REQUIRED:
-                    error(f'[SCHEDULER] {entry.key}: dispatch failed: {e}')
-                    await self._record_refusal(entry.key, org_id, dep, str(e))
+                    await self._start_failed(entry.key, org_id, dep, e, str(e))
                     return
                 # A run refused for credentials (the unattended run's own
                 # connections) refuses the same way every tick until a person
@@ -531,9 +532,8 @@ class TaskScheduler:
                 await self._pause_unfit(org_id, entry.key, str(e))
                 return
             except Exception as e:
-                error(f'[SCHEDULER] {entry.key}: dispatch failed: {e}')
                 # An exception no refusal names may carry the server's internals: the record says only that it failed
-                await self._record_refusal(entry.key, org_id, dep, 'The run could not be started')
+                await self._start_failed(entry.key, org_id, dep, e, 'The run could not be started')
                 return
 
             self._active_tokens[entry.key] = control_id
@@ -546,6 +546,30 @@ class TaskScheduler:
             # the guard reopens for the next tick.
             if self._active_tokens.get(entry.key) == _DISPATCHING:
                 self._active_tokens.pop(entry.key, None)
+
+    async def _start_failed(self, key: RunKey, org_id: str, dep: Dict[str, Any], exc: Exception, text: str) -> None:
+        """
+        Log a fire whose start failed, and record it for the publishing team.
+
+        A start that the server's own stop refused or cut short is no refusal of the deployment: it is only logged.
+
+        Args:
+            key: The schedule's (team, project, source).
+            org_id: The deployment's organisation.
+            dep: The deployment record (its ``version``).
+            exc: What the start raised, for the server's log.
+            text: What the record says.
+        """
+        if isinstance(exc, TaskError):
+            by_the_stop = exc.code == TaskError.STOPPED or getattr(exc, 'reason', None) == CONST_SHUTDOWN_REASON
+        else:
+            # A pipeline that cannot run and a paying org out of credits are refused at any time
+            by_the_stop = not isinstance(exc, (OutOfCreditsError, ValueError))
+        if by_the_stop and self._server.is_stopping() is True:
+            warning(f'[SCHEDULER] {key}: not run this time, the server is stopping: {exc}')
+            return
+        error(f'[SCHEDULER] {key}: dispatch failed: {exc}')
+        await self._record_refusal(key, org_id, dep, text)
 
     async def _record_refusal(self, key: RunKey, org_id: str, dep: Dict[str, Any], text: str) -> None:
         """

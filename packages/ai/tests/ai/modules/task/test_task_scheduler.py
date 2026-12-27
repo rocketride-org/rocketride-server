@@ -41,8 +41,10 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import ai.modules.task.task_scheduler as sched_mod
+from ai.account.base import OutOfCreditsError
 from ai.modules.task.task_scheduler import TaskScheduler
 from ai.modules.task.task_server import ControlRegistry
+from ai.modules.task.types import TaskError
 from tests.loop_sleep import break_after, patch_module_sleep
 
 
@@ -925,6 +927,40 @@ async def test_a_refused_fire_is_recorded_for_the_team_that_publishes_it(
     args, kwargs = recorded.await_args.args, recorded.await_args.kwargs
     assert args[1:5] == ('org-1', 'proj-1', _dep()['version'], 'schedule_refused')
     assert kwargs == {'text': text, 'source': 'src-1', 'audience': '=team/team-1'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'raised, by_the_stop',
+    [
+        (TaskError(TaskError.ENGINE_UNAVAILABLE, 'The server is stopping', reason='shutdown'), True),
+        (TaskError(TaskError.STOPPED, 'Task was stopped'), True),
+        (RuntimeError('the task was stopped before it started'), True),
+        (TaskError(TaskError.ENGINE_UNAVAILABLE, 'the limit of active runs', reason='concurrency_limit'), False),
+        (TaskError(TaskError.ENGINE_START_FAILED, 'the engine did not start'), False),
+        (OutOfCreditsError('the organization is out of credits'), False),
+        (ValueError('the pipeline has no source'), False),
+    ],
+    ids=['refused by the stop', 'stopped', 'cut short', 'over the limit', 'did not start', 'no credits', 'invalid'],
+)
+@pytest.mark.parametrize('stopping', [True, False], ids=['stopping', 'running'])
+async def test_a_fire_the_servers_stop_ends_is_no_refusal(
+    scheduler, account_stub, dispatch, monkeypatch, raised, by_the_stop, stopping
+):
+    """The team that publishes the deployment reads no failure for a run the server's own stop ended (#4532).
+
+    A refusal the deployment would get at any time is recorded, the server's stop or not.
+    """
+    recorded = AsyncMock(return_value=True)
+    monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
+    dispatch.side_effect = raised
+    scheduler._server.is_stopping = lambda: stopping
+
+    await scheduler._start_run(_entry(scheduler))
+
+    assert recorded.await_count == (0 if stopping and by_the_stop else 1)
+    account_stub.deployments_mark_run.assert_not_awaited()
+    assert scheduler._active_tokens == {}
 
 
 @pytest.mark.asyncio

@@ -185,7 +185,8 @@ class TaskError(RuntimeError):
       on its rung, ``reason='stopping'`` while an engine of the same pipeline
       still runs a self-driven source after a stop its runtime did not take,
       ``reason='concurrency_limit'`` (with ``limit``) while the paying org
-      already has as many controls as its limit on active controls allows.
+      already has as many controls as its limit on active controls allows,
+      ``reason='shutdown'`` while the server stops (call it once it is back).
       It also says that the engine stopped before it took a request (nothing
       of it ran: send it again), and, with ``mayHaveRun`` true, that the
       run was withdrawn (unpublished, disabled, a consent revoked, its

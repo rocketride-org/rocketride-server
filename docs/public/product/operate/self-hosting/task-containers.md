@@ -322,6 +322,16 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   (`TASK_ENGINE_UNAVAILABLE`, reason `stopping`), and a later stop signals it
   again. Under k8s a kill also closes the task's input, so a task ends without
   the `delete` right on pods.
+- When the engine itself is told to stop (`SIGTERM`, Ctrl+C), it cancels the
+  starts still under way and removes their containers, or under k8s their Jobs,
+  so a pod in `Pending` does not hold the stop for `RR_K8S_START_TIMEOUT`. It
+  starts no more tasks, waits up to 15 s for the other open calls, then cancels
+  them, and takes up to about 10 s to store the ends of the live runs' logs.
+  Give it 30 s before a kill: Kubernetes does by default
+  (`terminationGracePeriodSeconds`), Docker waits only 10 s unless told
+  otherwise (`docker stop -t 30`, `stop_grace_period: 30s` in a compose file).
+  An engine killed sooner can leave a container or a Job behind, and logs
+  without their last lines.
 - Task containers can reach whatever the Docker network allows. Restrict
   egress on the host if tasks must not reach your internal network. On Docker
   Desktop they can also reach services on the host's loopback, the engine's

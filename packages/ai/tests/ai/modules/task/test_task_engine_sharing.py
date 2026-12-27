@@ -265,6 +265,7 @@ def _server() -> TaskServer:
     ts._restart_tasks = set()
     ts._release_tasks = set()
     ts._ttl_stops = set()
+    ts._start_stops = set()
     ts._connections = {}
     ts._connection_id = 0
     ts._unauthed_by_ip = {}
@@ -2725,6 +2726,194 @@ async def _stop_left_running(ts, control) -> TaskEngine:
     await asyncio.wait_for(ts.stop_task(control.key), timeout=5)
     assert engine.left_running and engine._launch.kill.call_count == 1
     return engine
+
+
+# =============================================================================
+# THE SERVER'S STOP (#4532)
+# =============================================================================
+
+
+@pytest.fixture
+def pending(engines, monkeypatch):
+    """Engines whose start waits, as for a pod in Pending, until a stop ends it; ``slow`` turns that on."""
+    state = SimpleNamespace(slow=False, starting=[], stopped=engines, reached=asyncio.Event())
+    start_at_once, record_stop = TaskEngine.start_task, TaskEngine.stop_task
+
+    async def start(self):
+        if not state.slow:
+            return await start_at_once(self)
+        self.state = EngineState.STARTING
+        self.stop_came = asyncio.Event()
+        state.starting.append(self)
+        state.reached.set()
+        await self.stop_came.wait()
+        raise RuntimeError('the task was stopped before it started')
+
+    async def stop(self, reason='user', graceful=False):
+        await record_stop(self, reason, graceful)
+        if self in state.starting:
+            self.stop_came.set()
+
+    monkeypatch.setattr(TaskEngine, 'start_task', start)
+    monkeypatch.setattr(TaskEngine, 'stop_task', stop)
+    return state
+
+
+async def _until_starting(state, count) -> None:
+    """Wait until ``count`` engines are starting."""
+    while len(state.starting) < count:
+        state.reached.clear()
+        await asyncio.wait_for(state.reached.wait(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_the_servers_stop_ends_every_start_in_flight_and_leaves_running_engines(catalog, pending):
+    """Two starts wait for their pods as the server's stop begins: both end at once; the engine that runs is left."""
+    ts = _server()
+    running = await _start(ts, _pipeline(), user='user-a')
+    pending.slow = True
+    starts = [
+        asyncio.ensure_future(_start(ts, _listener(project_id=f'listener{n}'), user=f'user-{n}')) for n in range(2)
+    ]
+    await _until_starting(pending, 2)
+    assert len(ts._engines) == 3
+
+    stops = ts.stop_starts()
+    # The server waits for these before it exits, and its shutdown cancels none of them
+    assert len(stops) == 2 and not ts._release_tasks & set(stops)
+    # The hook asks again: no engine is stopped twice
+    await asyncio.sleep(0)
+    ts.stop_starts()
+    ended = await asyncio.wait_for(asyncio.gather(*starts, return_exceptions=True), timeout=5)
+
+    assert [str(error) for error in ended] == ['the task was stopped before it started'] * 2
+    assert sorted(pending.stopped, key=lambda stop: stop[0].engine_key) == sorted(
+        ((engine, 'shutdown') for engine in pending.starting), key=lambda stop: stop[0].engine_key
+    )
+    assert list(ts._engines.values()) == [running.task] and running.engine_state == 'running'
+
+
+@pytest.mark.asyncio
+async def test_the_servers_stop_of_a_start_lasts_until_the_runs_end_is_stored(catalog, pending, monkeypatch):
+    """A second Ctrl+C exits once these stops are done: the run log is closed after the engine reads stopped."""
+    ts = _server()
+    closing, closed = asyncio.Event(), asyncio.Event()
+
+    async def close_the_log(self):
+        closing.set()
+        await closed.wait()
+
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', close_the_log)
+    pending.slow = True
+    start = asyncio.ensure_future(_start(ts, _listener(), user='user-a'))
+    await _until_starting(pending, 1)
+
+    (stop,) = ts.stop_starts()
+    waited = asyncio.ensure_future(closing.wait())
+    await asyncio.wait({stop, waited}, timeout=5, return_when=asyncio.FIRST_COMPLETED)
+    assert waited.done() and not stop.done()
+
+    closed.set()
+    await asyncio.wait_for(asyncio.gather(stop, start, return_exceptions=True), timeout=5)
+    assert stop.done() and stop.exception() is None
+
+
+@pytest.mark.asyncio
+async def test_a_start_another_stop_is_ending_is_waited_for_and_keeps_that_stops_reason(catalog, pending, monkeypatch):
+    """A user stopped the start just before the server stops: its Job is still being removed, and the exit waits."""
+    ts = _server()
+    running = await _start(ts, _pipeline(), user='user-a')
+    pending.slow = True
+    start = asyncio.ensure_future(_start(ts, _listener(), user='user-a'))
+    await _until_starting(pending, 1)
+    (engine,) = pending.starting
+    removed = asyncio.Event()
+
+    async def stop_waits_for_the_removal(self, reason='user', graceful=False):
+        pending.stopped.append((self, reason))
+        self.state = EngineState.STOPPING
+        await removed.wait()
+        if self is engine:
+            self.stop_came.set()
+
+    monkeypatch.setattr(TaskEngine, 'stop_task', stop_waits_for_the_removal)
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', lambda self: removed.wait())
+    # As while the runtime removes what its cancelled start made; the engine that ran has no start to undo
+    engine._launching = start
+    others = [asyncio.ensure_future(ts._stop_engine_now(stopped, 'user')) for stopped in (engine, running.task)]
+    await asyncio.sleep(0)
+
+    (waited,) = ts.stop_starts()
+    await asyncio.sleep(0)
+    assert not waited.done()
+    removed.set()
+    await asyncio.wait_for(asyncio.gather(waited, start, *others, return_exceptions=True), timeout=5)
+    assert pending.stopped == [(engine, 'user'), (running.task, 'user')]
+
+
+@pytest.mark.asyncio
+async def test_the_servers_stop_cancels_a_pending_listener_restart(catalog, engines):
+    """A listener restart still waiting out its backoff would be one more start for the stop to wait for."""
+    ts = _server()
+    restart = asyncio.ensure_future(asyncio.Event().wait())
+    ts._restart_tasks.add(restart)
+
+    ts.stop_starts()
+    assert restart.cancelling() == 1
+
+    # The hook and the shutdown ask again: a second cancel would cut short the teardown the first one began
+    ts.stop_listener_restarts()
+    assert restart.cancelling() == 1
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(restart, timeout=5)
+    assert ts.is_stopping()
+
+
+@pytest.mark.asyncio
+async def test_a_stopping_server_starts_no_engine(catalog, engines):
+    """A start that arrives once the server was told to exit builds nothing; one that needs no engine is served."""
+    ts = _server()
+    ts._server.server = SimpleNamespace(should_exit=False)
+    running = await _start(ts, _pipeline(), user='user-a')
+    ts._server.server.should_exit = True
+
+    with pytest.raises(TaskError) as refused:
+        await _start(ts, _listener(), user='user-a')
+    assert (refused.value.code, refused.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'shutdown')
+    assert 'server is stopping' in str(refused.value) and refused.value.address
+    assert list(ts._engines.values()) == [running.task] and list(ts._task_control) == [running.key]
+
+    # The same shape for another caller: the engine that runs is shared, as before
+    joined = await _start(ts, _copy(), user='user-b')
+    assert joined.task is running.task
+
+
+@pytest.mark.asyncio
+async def test_a_start_behind_one_the_servers_stop_ended_starts_nothing(catalog, pending):
+    """Two callers start one shape, the second waiting for the first's start: the stop ends the first, and the second
+    does not start the engine again.
+    """
+    ts = _server()
+    ts._server.server = SimpleNamespace(should_exit=False)
+    pending.slow = True
+    first = asyncio.ensure_future(_start(ts, _pipeline(), user='user-a'))
+    await _until_starting(pending, 1)
+    second = asyncio.ensure_future(_start(ts, _copy(), user='user-b'))
+    (gate,) = ts._engines._starts.values()
+
+    async def until_second_waits():
+        while gate.users < 2:
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(until_second_waits(), timeout=5)
+
+    ts._server.server.should_exit = True
+    ts.stop_starts()
+    ended, refused = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), timeout=5)
+
+    assert str(ended) == 'the task was stopped before it started'
+    assert (refused.code, refused.reason) == (TaskError.ENGINE_UNAVAILABLE, 'shutdown')
+    assert len(pending.starting) == 1 and dict(ts._engines) == {}
 
 
 def _listener(**kwargs):

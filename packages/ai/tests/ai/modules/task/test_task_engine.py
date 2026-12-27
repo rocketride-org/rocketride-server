@@ -3456,6 +3456,26 @@ def _starting_task(launcher):
 
 
 @pytest.mark.asyncio
+async def test_a_start_reads_starting_before_it_waits_for_anything():
+    """The server's stop sweeps the engines that read STARTING, so a start may not wait for anything before (#4532)."""
+    reached = asyncio.Event()
+
+    async def start_that_never_returns(spec):
+        reached.set()
+        await asyncio.Event().wait()
+
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_that_never_returns))
+    t.state = EngineState.NEW
+    states = []
+    async with _running_start(t) as start:
+        # One turn of the loop: the start runs up to the first thing it waits for
+        await asyncio.sleep(0)
+        states.append(t.state)
+        await _reach_or_join(reached, start)
+    assert states == [EngineState.STARTING]
+
+
+@pytest.mark.asyncio
 async def test_a_stop_while_the_start_builds_the_environment_ends_the_start(monkeypatch):
     """A stop that lands while start_task builds the child's environment finds no
     process yet; the start then ends through _terminated() instead of
@@ -5912,6 +5932,25 @@ async def test_a_stop_that_ends_a_process_still_alive_at_the_teardown_is_why_it_
     t._server.engine_crashed.assert_not_called()
     assert run_log.end_run.await_args.args[0] == 'ok'
     assert run_log.end_run.await_args.kwargs['reason'] == 'ttl'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'reason, outcome',
+    [('user', 'cancelled'), ('unpublished', 'cancelled'), ('ttl', 'ok'), ('shutdown', 'interrupted')],
+)
+async def test_a_stops_reason_decides_the_recorded_outcome(reason, outcome):
+    """A start the server's own stop ended is recorded as end_live_runs records a running one: interrupted (#4532)."""
+    t = _ending_task(-15, was_running=False)
+    t._stop_reason = reason
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    run_log.end_run.assert_awaited_once()
+    assert run_log.end_run.await_args.args[0] == outcome
+    assert run_log.end_run.await_args.kwargs['reason'] == reason
 
 
 def _console(t):

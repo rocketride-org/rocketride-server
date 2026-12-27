@@ -279,6 +279,7 @@ services:
       - rocketride-home:/home/rocketride
     env_file: .env # the engine's own settings: RR_APIKEY=<key>, and any other RR_* setting
     restart: unless-stopped
+    stop_grace_period: 30s # a stopping engine ends its calls and stores the run logs first; the default is 10 s
 
 volumes:
   rocketride-data:
