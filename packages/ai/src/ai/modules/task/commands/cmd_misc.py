@@ -36,6 +36,8 @@ Primary Responsibilities:
 4. Handles DAP 'rrext_dashboard' for the full monitoring snapshot, plus
    'rrext_list_connections' / 'rrext_list_tasks' — paginated views of the
    same caller-scoped rows following the platform list-API convention
+5. Handles DAP 'rrext_search_reindex', the operator's rebuild of the MCP
+   search index (``search_index``)
 
 Architecture:
 -------------
@@ -50,6 +52,7 @@ from rocketride import EVENT_TYPE
 from rocketlib import ConfigError, resolveConfig, validatePipeline
 from rocketlib.config import deprecation_warnings
 from ai.common.dap import DAPConn, TransportBase
+from ai.common.utils.string_utils import reject_lone_surrogates
 from ai.common.node_config import node_schema, resolve_node_config
 from ai.common.parameters import validate_parameters
 from ai.common.list_rows import paginate_rows
@@ -60,9 +63,13 @@ from ..component_checks import (
     no_source_problem,
     chain_depth_problems,
     component_problems,
+    lifecycle_region_problems,
+    declared_problems,
+    named_source,
     node_rule_problems,
     reached_ids,
     start_sources,
+    with_configs,
 )
 from ..app_pipe import APP_ARGUMENT, resolve_app_pipe
 from ..task_credentials import CredentialCheck, check_credentials
@@ -75,6 +82,7 @@ from ..pipeline import (
     without_notes,
 )
 from .. import node_store, services_catalog
+from ..task_control import STATUS_AWAITING_REQUEST_AFTER_RESTART
 from .cmd_monitor import control_key, owner_key, owner_wildcard_key
 
 # Only import for type checking to avoid circular import errors
@@ -154,6 +162,22 @@ def _no_source_warning(pipeline: Dict[str, Any]) -> str:
     if refused is None:
         return _NO_SOURCE_WARNING
     return f'{refused}. {_PUBLISH_REFUSES} {NO_SOURCE_NODE_RULES}'
+
+
+def _marks_a_source(pipeline: Dict[str, Any]) -> bool:
+    """
+    Whether a component is marked as the source, whatever its id.
+
+    One whose id is no text (or empty) cannot be the source, and the engine's error is about that id: to say as
+    well that no component is marked would be wrong.
+
+    Args:
+        pipeline: A pipeline whose components and configs are objects, as ``resolve_implied_source`` found them.
+
+    Returns:
+        True when a component's config has the mode ``Source``.
+    """
+    return any((component.get('config') or {}).get('mode') == 'Source' for component in pipeline.get('components', []))
 
 
 def _deprecation_warnings(components: Any) -> List[Dict[str, Any]]:
@@ -389,6 +413,7 @@ class MiscCommands(DAPConn):
         """
         try:
             args = request.get('arguments', {})
+            reject_lone_surrogates(args)
             pipeline = args.get('pipeline', {})
 
             # Whose session this validation is, read before the first await:
@@ -424,6 +449,16 @@ class MiscCommands(DAPConn):
             if isinstance(pipeline.get('pipeline'), dict):
                 pipeline = pipeline['pipeline']
 
+            # A whole pipeline carries its format marker, or nothing reads it; an app's
+            # pipe is a registry version, whose refusal says to publish again. The
+            # single-component form is no pipeline and carries none. Checked BEFORE
+            # without_notes and node_store.resolve so unmarked pipelines fail in O(1)
+            # without store/DB lookups or PermissionError on dotted providers.
+            if 'components' in pipeline or 'component' not in pipeline:
+                problem = format_marker_problem(pipeline, version=by_reference, source=args.get('source'))
+                if problem is not None:
+                    raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
+
             # A note is no node: everything below reads the pipeline without its
             # notes. The reply's pipeline is the caller's own, notes and all
             written = pipeline
@@ -432,15 +467,6 @@ class MiscCommands(DAPConn):
             # The nodes it names, seeded and published, as the rail serves them to the caller: every lookup below
             # sees their definitions
             node_store.use(await node_store.resolve(self._account_info, pipeline))
-
-            # A whole pipeline carries its format marker, or nothing reads it; an app's
-            # pipe is a registry version, whose refusal says to publish again. The
-            # single-component form is no pipeline and carries none. The source
-            # checked is the one the request names, as a run of it would use
-            if 'components' in pipeline or 'component' not in pipeline:
-                problem = format_marker_problem(pipeline, version=by_reference, source=args.get('source'))
-                if problem is not None:
-                    raise TaskError(TaskError.INVALID_ARGUMENT, problem, field='pipeline')
 
             # The node config panel validates one component at a time and sends
             # {version, component} — the IComponentValidatePayload shape the
@@ -454,9 +480,11 @@ class MiscCommands(DAPConn):
             if 'component' in pipeline and 'components' not in pipeline:
                 # This payload is the validator's root, where it writes its own
                 # errors and warnings, so ones the caller sent are not passed in.
-                data = validatePipeline(
-                    {k: v for k, v in pipeline.items() if k not in _DIAGNOSTICS}, node_store.custom()
-                )
+                # One without a config gets the empty one a start gives it, as a whole pipeline's do.
+                declared = []
+                sent = {k: v for k, v in pipeline.items() if k not in _DIAGNOSTICS}
+                sent['component'] = with_configs([pipeline['component']])[0]
+                data = validatePipeline(sent, node_store.custom())
                 components = [pipeline['component']]
                 # The reply's component is the one the caller sent, never the
                 # engine's echo of it (the echo is the engine's working copy:
@@ -467,10 +495,14 @@ class MiscCommands(DAPConn):
                     data = {**data, 'component': pipeline['component']}
             else:
                 # Resolve source: explicit arg > pipeline field > implied from components
-                source = args.get('source', None) or pipeline.get('source', None)
-                if not source:
+                source, source_problem = named_source(pipeline, args.get('source'))
+                if not source and not source_problem:
+                    # A marked component whose id is no text names none: the engine says what is wrong with the id
                     source = resolve_implied_source(pipeline)
+                    source = source if isinstance(source, str) else None
                 no_source = not source
+                # What publish refuses in what the pipeline says of itself: its source and its roots
+                declared = declared_problems(pipeline, source, source_problem)
 
                 # Build the C++ payload with resolved source and default version.
                 # The engine's config loader requires the FILE-form root
@@ -478,9 +510,15 @@ class MiscCommands(DAPConn):
                 # every wire-correct client with "'pipeline' is missing or
                 # invalid". Clients send the flat config per the DAP contract
                 # above; the wrap happens HERE.
+                # A component without a config goes with the empty one a start gives it.
                 inner = {**pipeline, 'version': pipeline.get('version', 1)}
+                if 'components' in pipeline:
+                    inner['components'] = with_configs(pipeline['components'])
                 if source:
                     inner['source'] = source
+                elif source_problem:
+                    # Named on the errors list below, in the engine's words; the rest is checked without it
+                    inner.pop('source', None)
 
                 # Same envelope pipe_Validate (modules/pipe) builds — the version
                 # rides INSIDE the wrapped config (see the FILE-form note above).
@@ -498,14 +536,14 @@ class MiscCommands(DAPConn):
                 # Start refuses a pipeline with no resolvable source. This is a
                 # warning, not an error: validate also runs on partial pipelines
                 # while editing, and a source can still be passed when starting.
-                if no_source:
+                if no_source and not source_problem and not _marks_a_source(pipeline):
                     data['warnings'] = [*(data.get('warnings') or []), {'message': _no_source_warning(pipeline)}]
 
             # What a start refuses in each component (an id its address cannot
             # hold, a config its node's schema refuses), by the check publish runs
             # too, on the engine's own errors list. A missing or unknown provider
             # is the engine's structural error, already on that list.
-            config_errors = component_problems(components, structural=False)
+            config_errors = component_problems(components, structural=False) + declared
             # The parameters map (plan 5.4 item 3): the same rules the start
             # and publish doors enforce, on the same errors list
             if 'components' in pipeline:
@@ -518,7 +556,11 @@ class MiscCommands(DAPConn):
                 # and publish refuses it from any of its sources. With no source resolved, an address naming a
                 # source node still starts it, so it is measured from those nodes, as publish measures it
                 measured = [source] if source else start_sources(pipeline)
-                config_errors = config_errors + chain_depth_problems(pipeline, measured)
+                config_errors = (
+                    config_errors
+                    + chain_depth_problems(pipeline, measured)
+                    + lifecycle_region_problems(pipeline, measured)
+                )
             if config_errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + config_errors
@@ -565,9 +607,12 @@ class MiscCommands(DAPConn):
             if credentials.errors:
                 data = dict(data)
                 data['errors'] = list(data.get('errors') or []) + credentials.errors
-            if credentials.warnings:
+            from ..task_engine import engine_env_warnings
+
+            env_warnings = engine_env_warnings(as_pipeline)
+            if credentials.warnings or env_warnings:
                 data = dict(data)
-                data['warnings'] = list(data.get('warnings') or []) + credentials.warnings
+                data['warnings'] = list(data.get('warnings') or []) + list(credentials.warnings or []) + env_warnings
             # Each node that needs a connection, for this caller: bound (with
             # the connection and its level), unbound (and why), insufficient,
             # or not looked up (and why). A keyring lookup only, the one
@@ -749,6 +794,26 @@ class MiscCommands(DAPConn):
             self.debug_message(f'Config resolution failed for {request.get("arguments", {}).get("provider")}: {str(e)}')
             raise
 
+    async def on_rrext_search_reindex(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Rebuild the MCP search index: the function rows, and every pipe's rows from what it serves now.
+
+        The first backfill, and the repair after index updates that kept
+        failing (``search_index.reindex``). Platform operators only.
+
+        Returns:
+            DAP response with ``{functions, pipes, rows, removed, failed}``, or
+            the refusal (not an operator, no index on this engine).
+        """
+        from ..search_index import index_pipe, reindex
+
+        perms = getattr(getattr(self, '_account_info', None), 'sysPermissions', None) or []
+        if 'sys.admin' not in perms and 'internal' not in perms:
+            return self.build_error(request, 'Re-indexing search needs sys.admin')
+        if not index_pipe():
+            return self.build_error(request, 'This engine has no search index')
+        return self.build_response(request, body=await reindex())
+
     async def on_rrext_dashboard(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
         Handle DAP 'rrext_dashboard' command to retrieve server dashboard data.
@@ -777,12 +842,20 @@ class MiscCommands(DAPConn):
             task_controls, conn_items = self._scoped_state(own_only=not monitor)
 
             # Materialize the connection and task row lists via the shared builders
-            connections = self._build_connection_rows(task_controls, conn_items, current_time)
-            tasks = self._build_task_rows(task_controls, current_time)
+            # Snapshot each control's status view once so neither builder re-projects it
+            status_by_control = self._snapshot_control_statuses(task_controls)
+            connections = self._build_connection_rows(
+                task_controls, conn_items, current_time, status_by_control=status_by_control
+            )
+            tasks = self._build_task_rows(task_controls, current_time, status_by_control=status_by_control)
 
             # Build overview — derive from sanitized tasks list to avoid
-            # re-calling get_status() on potentially torn-down controls
-            active_count = sum(1 for task in tasks if not task['completed'])
+            # re-calling get_status() on potentially torn-down controls.
+            # Controls awaiting a request after restart are live and still
+            # serve requests even though their status carries completed=True.
+            active_count = sum(
+                1 for task in tasks if not task['completed'] or task.get(STATUS_AWAITING_REQUEST_AFTER_RESTART)
+            )
             start_time = getattr(self._server._server, '_startTime', None) or current_time
             overview = {
                 'totalConnections': len(conn_items),
@@ -903,13 +976,16 @@ class MiscCommands(DAPConn):
                 rows,
                 args,
                 # Name-ish/text fields of a task row
-                searchable_keys=('id', 'name', 'source', 'provider', 'projectId'),
+                searchable_keys=('id', 'controlId', 'name', 'source', 'provider', 'projectId'),
+                # Sparse row markers omitted from ordinary rows stay filterable/sortable regardless of row order.
+                extra_fields=(STATUS_AWAITING_REQUEST_AFTER_RESTART,),
                 # Default sort mirrors the dashboard's display order: the
                 # task registry iterates in creation order (oldest first),
                 # i.e. ascending 'startTime' (the row's launch timestamp);
-                # the 'id' row key is the deterministic tiebreak.
+                # 'controlId' is unique per control even when two controls
+                # share an address, so it gives a deterministic tiebreak.
                 default_sort=('startTime', 'asc'),
-                tiebreak_key='id',
+                tiebreak_key='controlId',
             )
             return self.build_response(request, body=body)
 
@@ -985,11 +1061,22 @@ class MiscCommands(DAPConn):
 
         return task_controls, conn_items
 
+    def _snapshot_control_statuses(self, task_controls: List[Any]) -> Dict[int, Dict[str, Any]]:
+        """Read status_view() once per control so shared builders do not re-project."""
+        statuses: Dict[int, Dict[str, Any]] = {}
+        for control in task_controls:
+            try:
+                statuses[id(control)] = control.status_view()
+            except Exception as e:
+                self.debug_message(f'Error reading task status for "{control.id}": {e}')
+        return statuses
+
     def _build_connection_rows(
         self,
         task_controls: List[Any],
         conn_items: List[Tuple[int, Any]],
         current_time: float,
+        status_by_control: Optional[Dict[int, Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Build the wire row dicts for a list of active connections.
@@ -1007,24 +1094,69 @@ class MiscCommands(DAPConn):
                 resolve monitor labels and attached-task names).
             conn_items (List[Tuple[int, Any]]): Caller-visible (id, conn) pairs.
             current_time (float): Timestamp used for fallback values.
+            status_by_control (Optional[Dict[int, Dict[str, Any]]]): Pre-snapshotted
+                status_view() map keyed by id(control) to avoid redundant projections.
 
         Returns:
             List[Dict[str, Any]]: One wire row per connection.
         """
-        # Build connection-to-task mapping by scanning task controls
+        if not conn_items:
+            return []
+
+        # Pre-index each connection's monitor subscriptions once in O(C * M) so
+        # matching each control is O(1 + matches) instead of scanning every
+        # connection's monitors per control (O(N * C * M)).
+        # A pipe-scoped key matches by ADDRESS EQUALITY of its prefix
+        # (everything before the last dot), never by startswith.
+        wildcard_cids: List[int] = []
+        project_wildcard_cids: Dict[str, List[int]] = {}
+        project_match_cids: Dict[str, List[int]] = {}
+        for cid, conn in conn_items:
+            monitors = getattr(conn, '_monitors', None)
+            if not monitors:
+                continue
+            if '*' in monitors:
+                wildcard_cids.append(cid)
+                continue
+            seen_project: set[str] = set()
+            for k in monitors:
+                if k.endswith('.*'):
+                    project_wildcard_cids.setdefault(k, []).append(cid)
+                if k not in seen_project:
+                    seen_project.add(k)
+                    project_match_cids.setdefault(k, []).append(cid)
+                prefix = k.rsplit('.', 1)[0]
+                if prefix not in seen_project:
+                    seen_project.add(prefix)
+                    project_match_cids.setdefault(prefix, []).append(cid)
+
+        # Single pass over task controls to build both attached-task lists and
+        # project/source display name maps, reading status_view() at most once.
         conn_tasks: Dict[int, List[str]] = {}
+        project_names: Dict[str, str] = {}
+        source_names: Dict[str, str] = {}
         for control in task_controls:
             if control.task is None:
                 continue
-            try:
-                status = control.status_view()
-            except Exception as e:
-                # Control torn down between snapshot and row build — skip it, the
-                # same defensive stance _build_task_rows takes, so one dead task
-                # never fails the whole connections/dashboard response.
-                self.debug_message(f'Error reading task status for connection map "{control.id}": {e}')
-                continue
+            if status_by_control is not None:
+                status = status_by_control.get(id(control))
+                if status is None:
+                    continue
+            else:
+                try:
+                    status = control.status_view()
+                except Exception as e:
+                    # Control torn down between snapshot and row build — skip it, the
+                    # same defensive stance _build_task_rows takes, so one dead task
+                    # never fails the whole connections/dashboard response.
+                    self.debug_message(f'Error reading task status for connection map "{control.id}": {e}')
+                    continue
             task_name = status.get('name') or control.source
+            name_parts = task_name.split('.', 1)
+            project_names.setdefault(control.project_id, name_parts[0])
+            source_names.setdefault(
+                f'{control.project_id}.{control.source}', name_parts[-1] if len(name_parts) > 1 else control.source
+            )
             # Monitor keys are owner-scoped — build from the control's owner
             # (once per control; they do not vary per connection).
             project_key = owner_key(
@@ -1033,40 +1165,18 @@ class MiscCommands(DAPConn):
             project_wildcard_key = owner_wildcard_key(control.run_kind, control.owner_id, control.project_id)
             # A subscription by token is held under the control's own key
             token_key = control_key(control)
-            for cid, conn in conn_items:
-                if not hasattr(conn, '_monitors'):
-                    continue
-                # A pipe-scoped key matches by ADDRESS EQUALITY of its prefix
-                # (everything before the last dot), never by startswith.
-                if (
-                    project_key in conn._monitors
-                    or project_wildcard_key in conn._monitors
-                    or '*' in conn._monitors
-                    or token_key in conn._monitors
-                    or any(k.rsplit('.', 1)[0] in (project_key, token_key) for k in conn._monitors)
-                ):
-                    conn_tasks.setdefault(cid, []).append(task_name)
-
-        # Build project ID → friendly name map from task controls
-        # so monitor keys like p.{uuid}.{source} can be displayed readably
-        project_names: Dict[str, str] = {}
-        source_names: Dict[str, str] = {}
-        for control in task_controls:
-            if control.task is None:
-                continue
-            try:
-                status = control.status_view()
-            except Exception as e:
-                # Control torn down mid-snapshot — skip it (matches _build_task_rows).
-                self.debug_message(f'Error reading task status for project map "{control.id}": {e}')
-                continue
-            task_name = status.get('name') or control.source
-            # Use the task_name prefix (before the dot) as project label
-            name_parts = task_name.split('.', 1)
-            project_names.setdefault(control.project_id, name_parts[0])
-            source_names.setdefault(
-                f'{control.project_id}.{control.source}', name_parts[-1] if len(name_parts) > 1 else control.source
-            )
+            for cid in wildcard_cids:
+                conn_tasks.setdefault(cid, []).append(task_name)
+            seen_cids: set[int] = set()
+            for matched in (
+                project_match_cids.get(project_key),
+                project_wildcard_cids.get(project_wildcard_key),
+                project_match_cids.get(token_key),
+            ):
+                for cid in matched or ():
+                    if cid not in seen_cids:
+                        seen_cids.add(cid)
+                        conn_tasks.setdefault(cid, []).append(task_name)
 
         # Build connections list
         connections = []
@@ -1114,6 +1224,7 @@ class MiscCommands(DAPConn):
         self,
         task_controls: List[Any],
         current_time: float,
+        status_by_control: Optional[Dict[int, Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Build the wire row dicts for a list of task controls.
@@ -1126,6 +1237,8 @@ class MiscCommands(DAPConn):
         Args:
             task_controls (List[Any]): Caller-visible task controls.
             current_time (float): Timestamp used to compute running elapsed time.
+            status_by_control (Optional[Dict[int, Dict[str, Any]]]): Pre-snapshotted
+                status_view() map keyed by id(control) to avoid redundant projections.
 
         Returns:
             List[Dict[str, Any]]: One wire row per readable task control.
@@ -1136,7 +1249,12 @@ class MiscCommands(DAPConn):
             try:
                 # The control's own view: on a shared engine its own counts,
                 # its own name and no engine totals (plan 7.5)
-                task_status = control.status_view()
+                if status_by_control is not None:
+                    task_status = status_by_control.get(id(control))
+                    if task_status is None:
+                        continue
+                else:
+                    task_status = control.status_view()
                 start = task_status.get('startTime', 0) or 0
                 end = task_status.get('endTime', 0) or 0
                 completed = task_status.get('completed', False)
@@ -1147,43 +1265,46 @@ class MiscCommands(DAPConn):
                 else:
                     elapsed = 0
 
-                tasks.append(
-                    {
-                        'id': control.id,
-                        'name': task_status.get('name', control.source),
-                        # The control's address: what a front end hands to
-                        # tool()/interfaces to reach this run (plan 3.6)
-                        'address': control.address,
-                        'projectId': control.project_id,
-                        'source': control.source,
-                        # Run classification stamp: dashboards and sidebars
-                        # filter deploy runs out of dev views by this field.
-                        'runKind': control.run_kind,
-                        'provider': control.provider,
-                        'launchType': control.launch_type.value,
-                        'startTime': start,
-                        'elapsedTime': elapsed,
-                        'completed': completed,
-                        'status': task_status.get('status') if not completed else None,
-                        'exitCode': task_status.get('exitCode') if completed else None,
-                        'endTime': end if completed else None,
-                        'state': task_status.get('state', 0),
-                        # The CONTROL's idle time: each holder ages on its own
-                        'idleTime': int(control.idle_seconds()),
-                        # Its engine: 'running', 'starting' or 'stopped' (a
-                        # dormant control reads 'stopped'), the same value the
-                        # status body carries as engine.availability (plan 7.5)
-                        'engineState': control.engine_state,
-                        'ttl': getattr(control, 'ttl', 0),
-                        'metrics': task_status.get('metrics'),
-                        'totalCount': task_status.get('totalCount', 0),
-                        'completedCount': task_status.get('completedCount', 0),
-                        'rateCount': task_status.get('rateCount', 0),
-                        'rateSize': task_status.get('rateSize', 0),
-                        # The requests not answered yet (this control's own on a shared engine)
-                        'requestsInFlight': task_status.get('requestsInFlight', 0),
-                    }
-                )
+                control_id = getattr(control, 'control_id', None) or getattr(control, 'key', None) or control.id
+                row: Dict[str, Any] = {
+                    'id': control.id,
+                    'controlId': control_id,
+                    'name': task_status.get('name', control.source),
+                    # The control's address: what a front end hands to
+                    # tool()/interfaces to reach this run (plan 3.6)
+                    'address': control.address,
+                    'projectId': control.project_id,
+                    'source': control.source,
+                    # Run classification stamp: dashboards and sidebars
+                    # filter deploy runs out of dev views by this field.
+                    'runKind': control.run_kind,
+                    'provider': control.provider,
+                    'launchType': control.launch_type.value,
+                    'startTime': start,
+                    'elapsedTime': elapsed,
+                    'completed': completed,
+                    'status': task_status.get('status') if not completed else None,
+                    'exitCode': task_status.get('exitCode') if completed else None,
+                    'endTime': end if completed else None,
+                    'state': task_status.get('state', 0),
+                    # The CONTROL's idle time: each holder ages on its own
+                    'idleTime': int(control.idle_seconds()),
+                    # Its engine: 'running', 'starting' or 'stopped' (a
+                    # dormant control reads 'stopped'), the same value the
+                    # status body carries as engine.availability (plan 7.5)
+                    'engineState': control.engine_state,
+                    'ttl': getattr(control, 'ttl', 0),
+                    'metrics': task_status.get('metrics'),
+                    'totalCount': task_status.get('totalCount', 0),
+                    'completedCount': task_status.get('completedCount', 0),
+                    'rateCount': task_status.get('rateCount', 0),
+                    'rateSize': task_status.get('rateSize', 0),
+                    # The requests not answered yet (this control's own on a shared engine)
+                    'requestsInFlight': task_status.get('requestsInFlight', 0),
+                }
+                if task_status.get(STATUS_AWAITING_REQUEST_AFTER_RESTART):
+                    row[STATUS_AWAITING_REQUEST_AFTER_RESTART] = True
+                tasks.append(row)
             except Exception as e:
                 self.debug_message(f'Error building task info for "{control.id}": {e}')
                 continue

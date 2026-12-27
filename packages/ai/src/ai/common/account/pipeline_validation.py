@@ -36,15 +36,23 @@ class AccountPipelineValidation:
         absent attribute (OSS/standalone) therefore means plan gating does
         not apply and the pipeline validates.
         """
+        # Absent attribute = no plan concept (OSS) -> allow without building a BFS graph
+        # or calling getServiceDefinition N times. An empty list on SaaS is a real
+        # "holds no plans" and still denies.
+        plans = getattr(account_info, 'plans', None)
+        if plans is None:
+            return True
+
+        # Unmarked pipes are refused immediately on their format marker; skip BFS + lookups
+        from ai.modules.task.pipeline import is_format_marker
+
+        if not is_format_marker(pipeline.get('schema')):
+            return True
+
         required_plans = self._get_pipeline_required_plans(pipeline)
 
         # Check if user has required plan for pipeline
         if len(required_plans):
-            # Absent attribute = no plan concept (OSS) -> allow. An empty
-            # list on SaaS is a real "holds no plans" and still denies.
-            plans = getattr(account_info, 'plans', None)
-            if plans is None:
-                return True
             account_plans = set(plans)
             for required_plan in required_plans:
                 if required_plan not in account_plans:

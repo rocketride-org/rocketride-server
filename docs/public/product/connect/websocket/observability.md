@@ -258,6 +258,7 @@ component's entry and exit with its lane data and any error.
   pipes: string[],                         // current component stack for this pipe
   component?: string,                      // component this op refers to (on "leave", the leaving one) — pair enter/leave by identity, not stack position
   traceId: string,                         // the request tree (never reused; opaque)
+  traceLevel?: string,                     // the level this request ran at
   trace: { lane?: string, data?: object, result?: string, error?: string },
   result?: PIPELINE_RESULT,                // on op === "end", level >= summary
   controlId: string,                       // the receiving control
@@ -271,6 +272,15 @@ component's entry and exit with its lane data and any error.
 flatten it. Group frames by `traceId`, not `id`: a slot serves many requests in
 turn. The trace level is per control, so on an engine several controls hold,
 each receives flow only for its own requests and at its own level.
+
+Three places name a trace level, and each says something else:
+
+- `traceLevel` on the `run-begin` event: the level the run was started with. It never changes.
+- `traceLevel` on an event that carries a `traceId`: the level that one request ran at, its own or else the
+  run's. It is left out when the server cannot tell the request: more than five seconds after it closed, or, until
+  it is answered, when its engine was started again just before it was sent.
+- `traceLevel` of a chapter: the level the run was started with, or a higher one that a request in it was recorded
+  at. It rises while the run is live and never falls.
 
 The lifecycle lanes (`open`, `closing`, `close`) are dispatched from the pipe head in
 dependency order — `closing`/`close` upstream-first, `open` downstream-first — so their
@@ -290,7 +300,7 @@ repeats once per invocation, each invocation being its own pass).
 
 Nodes call `self.instance.sendSSE(type, **data)` to send custom updates
 ("thinking", "tool_call", progress, …) to the caller. The body is
-`{ pipeId, traceId, type, data }`, delivered to the control whose request
+`{ pipeId, traceId, traceLevel?, type, data }`, delivered to the control whose request
 produced it and to no other; correlate by `traceId`. The schema of `data` is
 intentionally open: interpret it per node type.
 

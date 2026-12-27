@@ -387,15 +387,15 @@ class IInstance(IInstanceBase):
     # -----------------------------------------------------------------------
 
     def _call(self, token: str, method: str, path: str, **kwargs):
-        """One authenticated call, on the session this control opened at start.
+        """One authenticated call, on the session this control opened at start, to the connection's GitHub.
 
         Every tool in this file goes through here rather than reaching for the client directly, so
-        the control's session is named once. Passing it at each call site would be the same thing
-        said forty times, and the fortieth would be the one that forgot: a tool that forgot would
-        still work -- the client builds a session for the call -- so nothing would fail, and the
-        tool would quietly be reading the environment again.
+        the control's session and its GitHub are named once. Passing them at each call site would
+        be the same thing said forty times, and the fortieth would be the one that forgot: a tool
+        that forgot the session would still work -- the client builds a session for the call -- so
+        nothing would fail, and the tool would quietly be reading the environment again.
         """
-        return github_client.call(token, method, path, session=self.IGlobal.session, **kwargs)
+        return github_client.call(token, method, path, session=self.IGlobal.session, api=self.IGlobal.api, **kwargs)
 
     def _token(self, repo: str | None, ctx: _ToolCall | None) -> str:
         """The connection's token for a call on ``repo``: its PAT, or its GitHub App's installation token."""
@@ -538,10 +538,11 @@ class IInstance(IInstanceBase):
                 raise github_client.AuthenticationFailed() from None
 
         # The tool wrapper redacts the result, once, with every credential this call used.
-        # The provider carries this control's pattern store and its session: every client
-        # function is given it, so neither has to be threaded through a signature of its own
+        # The provider carries this control's pattern store, its session and its connection's
+        # GitHub: every client function is given it, so none has to be threaded through a
+        # signature of its own
         return send(
-            github_client.Handed(credential, self.IGlobal.redactor, self.IGlobal.session),
+            github_client.Handed(credential, self.IGlobal.redactor, self.IGlobal.session, self.IGlobal.api),
             self.IGlobal.secrets(),
         )
 
@@ -1491,7 +1492,7 @@ class IInstance(IInstanceBase):
                 'query': {
                     'type': 'string',
                     'description': (
-                        'GraphQL document for https://api.github.com/graphql. Page with first/after and '
+                        "GraphQL document for the GitHub GraphQL API (the connection's GitHub). Page with first/after and "
                         'pageInfo { hasNextPage endCursor }. Select rateLimit { cost remaining resetAt } '
                         'to see what the query spends.'
                     ),
@@ -2096,9 +2097,12 @@ class IInstance(IInstanceBase):
                 params['q'] = relaxed
                 data = self._call(self._token(repo, ctx), 'GET', '/search/issues', params=params)
         results = []
+        # GitHub names each item's repository by its REST URL, under the connection's API base; compared in one
+        # normal form, so a base written with upper case or its default port still matches
+        api = self.IGlobal.api
         for i in data.get('items') or []:
             cleaned = clean_issue(i)
-            cleaned['repository'] = i.get('repository_url', '').removeprefix('https://api.github.com/repos/')
+            cleaned['repository'] = api.repository(i.get('repository_url') or '')
             cleaned['is_pull_request'] = 'pull_request' in i
             results.append(cleaned)
         return results

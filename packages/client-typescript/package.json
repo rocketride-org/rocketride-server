@@ -3,6 +3,9 @@
 	"version": "2.0.0",
 	"author": "RocketRide, Inc.",
 	"license": "MIT",
+	"engines": {
+		"node": ">=20.0.0"
+	},
 	"description": "RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale. TypeScript SDK and CLI.",
 	"type": "commonjs",
 	"main": "./dist/cjs/client/index.js",

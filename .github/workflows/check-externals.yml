@@ -30,6 +30,9 @@ run-name: check-externals ${{ github.event_name == 'schedule' && '(nightly)' || 
 on:
   pull_request:
     branches: [develop, stage, main, 'release/**']
+    # ready_for_review beside the default three: a draft is not checked (see
+    # the `pr` job), so marking it ready starts the check.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'packages/**'
       - 'nodes/**'
@@ -67,7 +70,10 @@ jobs:
   # ===========================================================================
   pr:
     name: check-externals (PR)
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    # Not on a draft: like the build in ci.yml, it waits for Ready for review.
+    if: >-
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      github.event_name == 'merge_group'
     runs-on: ubuntu-22.04
     # NON-BLOCKING during stabilization. Flip to false in PR3 to make it a
     # required check (and add it to the CI OK aggregator's needs:).

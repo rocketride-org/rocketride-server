@@ -180,3 +180,309 @@ assert nested.toDict() == {'k': []}, nested.toDict()
         return {};
     }));
 }
+
+TEST_CASE("python::IJson remove and insert refuse wrapped or out-of-range indices") {
+    REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+        py::exec(R"(
+from engLib import IJson
+
+def assert_oob(fn):
+    try:
+        fn()
+    except ValueError as e:
+        assert 'list index out of range' in str(e), str(e)
+    else:
+        raise AssertionError('expected ValueError: list index out of range')
+
+for bad in (-1, -(2**64), 3, 2**32 - 1, 2**32, 2**32 + 1, 2**33 + 2, 2**64 - 1, 2**64):
+    j = IJson([10, 20, 30])
+    assert_oob(lambda b=bad: j.remove(b))
+    assert j.toDict() == [10, 20, 30], (bad, j.toDict())
+
+for bad in (-1, -(2**64), 3, 2**32 - 1, 2**32, 2**32 + 1, 2**33 + 2, 2**64 - 1, 2**64):
+    j = IJson([10, 20])
+    assert_oob(lambda b=bad: j.insert(b, 'y'))
+    assert j.toDict() == [10, 20], (bad, j.toDict())
+
+# Valid insert at 0 and size() still work
+j = IJson([10, 20])
+j.insert(0, 5)
+j.insert(3, 30)
+assert j.toDict() == [5, 10, 20, 30], j.toDict()
+
+# contains must not truncate or leak OverflowError on large ints
+c = IJson([1])
+assert 1 in c
+for big in (2**32 + 1, 2**100, -(2**100)):
+    assert big not in c, big
+)");
+
+        // Null stays null when insert index is out of range; 0 promotes it to an array
+        json::Value nullVal;
+        py::object wrapped = py::cast(engine::python::IJson(&nullVal));
+        REQUIRE_THROWS_AS(wrapped.attr("insert")(py::int_(uint64_t{1} << 32), "y"),
+                          py::error_already_set);
+        REQUIRE(nullVal.isNull());
+        wrapped.attr("insert")(0, "ok");
+        REQUIRE(nullVal.isArray());
+        REQUIRE(nullVal.size() == 1u);
+        return {};
+    }));
+}
+
+TEST_CASE("python::pyjson nested lists convert without quadratic deep-copy") {
+    engine::python::LockPython lock;
+
+    constexpr size_t depth = 800;
+    constexpr json::ArrayIndex leafSize = 20000;
+
+    py::list leaf;
+    for (json::ArrayIndex i = 0; i < leafSize; ++i) leaf.append("x");
+
+    py::object nestedList = leaf;
+    py::object nestedDict = leaf;
+    for (size_t d = 0; d < depth; ++d) {
+        py::list listWrap;
+        listWrap.append(nestedList);
+        nestedList = listWrap;
+
+        py::dict dictWrap;
+        dictWrap["a"] = nestedDict;
+        nestedDict = dictWrap;
+    }
+
+    auto dictStart = std::chrono::steady_clock::now();
+    json::Value dictJson = engine::python::pyjson::dictToJson(nestedDict);
+    auto dictUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now() - dictStart)
+                      .count();
+
+    auto listStart = std::chrono::steady_clock::now();
+    json::Value converted = engine::python::pyjson::dictToJson(nestedList);
+    auto listUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now() - listStart)
+                      .count();
+
+    REQUIRE(dictJson.isObject());
+    const json::Value *node = &converted;
+    for (size_t d = 0; d < depth; ++d) {
+        REQUIRE(node->isArray());
+        REQUIRE(node->size() == 1u);
+        node = &(*node)[0u];
+    }
+    REQUIRE(node->isArray());
+    REQUIRE(node->size() == leafSize);
+    REQUIRE((*node)[0u].asString() == "x");
+    REQUIRE((*node)[leafSize - 1].asString() == "x");
+    // Buggy O(D*L) deep-copy was >60x slower than nested dicts; fixed is ~1x
+    REQUIRE(listUs < std::max<int64_t>(dictUs * 10, 50000));
+}
+
+TEST_CASE("python::pyjson and IJson handle integers across int64, uint64, and double") {
+    engine::python::LockPython lock;
+    py::module_::import("engLib");
+
+    const auto evalPy = [](const char *expr) { return py::eval(expr); };
+
+    SECTION("pyjson::dictToJson and jsonToDict cover boundaries and double fallback") {
+        // Signed int64 range stays intValue
+        for (const char *expr : {"-1", "-(2**63)", "2**63 - 1"}) {
+            py::object src = evalPy(expr);
+            json::Value j = engine::python::pyjson::dictToJson(src);
+            REQUIRE(j.type() == json::intValue);
+            py::object back = engine::python::pyjson::jsonToDict(j);
+            REQUIRE(py::isinstance<py::int_>(back));
+            REQUIRE(back.equal(src));
+        }
+
+        // Unsigned top half [2^63, 2^64 - 1] stays uintValue
+        for (const char *expr : {"2**63", "10**19", "2**64 - 1"}) {
+            py::object src = evalPy(expr);
+            json::Value j = engine::python::pyjson::dictToJson(src);
+            REQUIRE(j.type() == json::uintValue);
+            py::object back = engine::python::pyjson::jsonToDict(j);
+            REQUIRE(py::isinstance<py::int_>(back));
+            REQUIRE(back.equal(src));
+        }
+
+        // Outside 64-bit integer range falls back to realValue (double)
+        for (const char *expr : {"10**20", "-10**20", "-(2**63) - 1", "2**64"}) {
+            py::object src = evalPy(expr);
+            json::Value j = engine::python::pyjson::dictToJson(src);
+            REQUIRE(j.type() == json::realValue);
+            REQUIRE(j.asDouble() == py::float_(src).cast<double>());
+        }
+
+        // Beyond IEEE-754 double raises Python OverflowError (not raw cast error)
+        py::object huge = evalPy("10**400");
+        bool raisedOverflow = false;
+        try {
+            (void)engine::python::pyjson::dictToJson(huge);
+        } catch (py::error_already_set &e) {
+            raisedOverflow = e.matches(PyExc_OverflowError);
+        }
+        REQUIRE(raisedOverflow);
+    }
+
+    SECTION("pyjson::updateJsonValues accepts uint64 and double-fallback ints") {
+        json::Value doc(json::objectValue);
+        doc["u"] = 0;
+        doc["big"] = 0;
+        py::dict patch;
+        patch["u"] = evalPy("10**19");
+        patch["big"] = evalPy("10**20");
+        engine::python::pyjson::updateJsonValues(doc, patch);
+        REQUIRE(doc["u"].type() == json::uintValue);
+        REQUIRE(doc["u"].asUInt64() == 10000000000000000000ULL);
+        REQUIRE(doc["big"].type() == json::realValue);
+        REQUIRE(doc["big"].asDouble() == 1e20);
+    }
+
+    SECTION("IJson matches pyjson across int64, uint64, double fallback, and overflow") {
+        const auto build = [](const py::object &from) {
+            return py::type::of<engine::python::IJson>()(from);
+        };
+        const auto stored = [](py::object &wrapped) -> json::Value & {
+            return *wrapped.cast<engine::python::IJson &>().getJsonValue();
+        };
+
+        py::dict d;
+        d["neg1"] = evalPy("-1");
+        d["i64_min"] = evalPy("-(2**63)");
+        d["i64_max"] = evalPy("2**63 - 1");
+        d["u64_min"] = evalPy("2**63");
+        d["u64_1e19"] = evalPy("10**19");
+        d["u64_max"] = evalPy("2**64 - 1");
+        d["big_pos"] = evalPy("10**20");
+        d["big_neg"] = evalPy("-10**20");
+        d["below_i64"] = evalPy("-(2**63) - 1");
+
+        py::object wrapped = build(d);
+        json::Value &val = stored(wrapped);
+        REQUIRE(val["neg1"].type() == json::intValue);
+        REQUIRE(val["neg1"].asInt64() == -1);
+        REQUIRE(val["i64_min"].type() == json::intValue);
+        REQUIRE(val["i64_max"].type() == json::intValue);
+        REQUIRE(val["u64_min"].type() == json::uintValue);
+        REQUIRE(val["u64_1e19"].type() == json::uintValue);
+        REQUIRE(val["u64_max"].type() == json::uintValue);
+        REQUIRE(val["big_pos"].type() == json::realValue);
+        REQUIRE(val["big_pos"].asDouble() == 1e20);
+        REQUIRE(val["big_neg"].type() == json::realValue);
+        REQUIRE(val["big_neg"].asDouble() == -1e20);
+        REQUIRE(val["below_i64"].type() == json::realValue);
+
+        py::dict hugeDict;
+        hugeDict["huge"] = evalPy("10**400");
+        bool raisedOverflow = false;
+        try {
+            (void)build(hugeDict);
+        } catch (py::error_already_set &e) {
+            raisedOverflow = e.matches(PyExc_OverflowError);
+        }
+        REQUIRE(raisedOverflow);
+    }
+}
+
+TEST_CASE("python::pyjson and IJson preserve embedded NUL bytes") {
+    engine::python::LockPython lock;
+    py::module_::import("engLib");
+
+    const std::string multiNul("a\0b\0\0c", 6);
+    const std::string onlyNul("\0", 1);
+    const std::string nulKey("k\0ey", 4);
+
+    SECTION("pyjson::dictToJson, jsonToDict, and updateJsonValues") {
+        py::dict src;
+        src[py::str(nulKey.data(), nulKey.size())] =
+            py::str(multiNul.data(), multiNul.size());
+        src["only"] = py::str(onlyNul.data(), onlyNul.size());
+
+        json::Value j = engine::python::pyjson::dictToJson(src);
+        REQUIRE(j.isObject());
+        REQUIRE(j[Text(nulKey)].asString().size() == multiNul.size());
+        REQUIRE(std::memcmp(j[Text(nulKey)].asString().data(), multiNul.data(),
+                            multiNul.size()) == 0);
+        REQUIRE(j["only"].asString().size() == 1u);
+        REQUIRE(j["only"].asString()[0] == '\0');
+
+        py::object back = engine::python::pyjson::jsonToDict(j);
+        REQUIRE(py::isinstance<py::dict>(back));
+        py::dict backDict = back.cast<py::dict>();
+        py::str pyNulKey(nulKey.data(), nulKey.size());
+        REQUIRE(backDict.contains(pyNulKey));
+        REQUIRE(backDict[pyNulKey].cast<std::string>() == multiNul);
+        REQUIRE(backDict["only"].cast<std::string>() == onlyNul);
+
+        json::Value target(json::objectValue);
+        target["s"] = "";
+        py::dict patch;
+        patch["s"] = py::str(multiNul.data(), multiNul.size());
+        engine::python::pyjson::updateJsonValues(target, patch);
+        REQUIRE(target["s"].asString().size() == multiNul.size());
+        REQUIRE(std::memcmp(target["s"].asString().data(), multiNul.data(),
+                            multiNul.size()) == 0);
+    }
+
+    SECTION("IJson and Text caster preserve embedded NUL bytes") {
+        py::str pyMulti(multiNul.data(), multiNul.size());
+        py::str pyOnly(onlyNul.data(), onlyNul.size());
+        py::str pyKey(nulKey.data(), nulKey.size());
+
+        py::dict d;
+        d["k"] = "prefix";
+        d[pyKey] = pyMulti;
+        d["only"] = pyOnly;
+        py::list arr;
+        arr.append(pyMulti);
+        d["arr"] = arr;
+
+        py::object wrapped = py::type::of<engine::python::IJson>()(d);
+        REQUIRE(wrapped[pyKey].cast<std::string>() == multiNul);
+        REQUIRE(wrapped["only"].cast<std::string>() == onlyNul);
+
+        py::dict asDict = wrapped.attr("toDict")().cast<py::dict>();
+        REQUIRE(asDict[pyKey].cast<std::string>() == multiNul);
+        REQUIRE(asDict["only"].cast<std::string>() == onlyNul);
+
+        // keys(), values(), items(), dir(), iter(), and array `in` must preserve NULs
+        py::list keys = wrapped.attr("keys")();
+        REQUIRE(keys.contains(pyKey));
+        py::list vals = wrapped.attr("values")();
+        REQUIRE(vals.contains(pyMulti));
+        REQUIRE(vals.contains(py::str("prefix")));
+        py::list iterKeys(py::iter(wrapped));
+        REQUIRE(iterKeys.contains(pyKey));
+        py::list dirKeys = wrapped.attr("__dir__")();
+        std::string quotedNulKey = "'" + nulKey + "'";
+        REQUIRE(dirKeys.contains(
+            py::str(quotedNulKey.data(), quotedNulKey.size())));
+        py::list items = wrapped.attr("items")();
+        bool foundNulItem = false;
+        for (const auto &entry : items) {
+            py::tuple tup = entry.cast<py::tuple>();
+            if (tup[0].cast<std::string>() == nulKey) {
+                REQUIRE(tup[1].cast<std::string>() == multiNul);
+                foundNulItem = true;
+            }
+        }
+        REQUIRE(foundNulItem);
+        REQUIRE(wrapped["arr"].contains(pyMulti));
+        REQUIRE_FALSE(wrapped["arr"].contains(py::str("a")));
+
+        // Deleting a NUL-containing key must remove only that key, not prefix "k"
+        wrapped.attr("__delitem__")(pyKey);
+        REQUIRE_FALSE(wrapped.contains(pyKey));
+        REQUIRE(wrapped.contains(py::str("k")));
+        REQUIRE(wrapped["k"].cast<std::string>() == "prefix");
+
+        // type_caster<Text> preserves NULs in both directions
+        Text txt(multiNul);
+        py::object castPy = py::cast(txt);
+        REQUIRE(castPy.cast<std::string>() == multiNul);
+        Text roundTripped = castPy.cast<Text>();
+        REQUIRE(roundTripped.size() == multiNul.size());
+        REQUIRE(std::memcmp(roundTripped.data(), multiNul.data(),
+                            multiNul.size()) == 0);
+    }
+}

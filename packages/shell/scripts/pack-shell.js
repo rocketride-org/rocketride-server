@@ -13,7 +13,8 @@
  *   shell.tgz
  *     package.json   — name 'shell', version, exports map (barrel + the
  *                      sanctioned CSS entries — the enforcement travels)
- *     shell.d.ts     — the NEWEST FROZEN contract, verbatim (types entry)
+ *     shell.d.ts     — the NEWEST FROZEN contract, with non-runtime type-only
+ *                      value declarations demoted to `export type` (types entry)
  *     tokens.css     — the --rr-* design-token vocabulary
  *     dist/**        — per-file esbuild-transpiled ESM of src/** plus its
  *                      css/svg/asset files (consumers' bundlers resolve
@@ -67,6 +68,273 @@ const TGZ_DIR = path.join(DIST_ROOT, 'server', 'static', 'clients', 'shell');
 // esbuild is a devDependency of the shell package itself, so it resolves
 // through the normal module chain from this script's location.
 const esbuild = require('esbuild');
+
+/**
+ * Resolve TypeScript across both standalone rocketride-server and wrapper
+ * workspaces (e.g. rocketride-saas, where `typescript` is not hoisted to the
+ * wrapper root but rides under `dts-bundle-generator` or `client-typescript`).
+ *
+ * @returns {typeof import('typescript')}
+ */
+function loadTypeScript() {
+	const paths = [APP_ROOT, REPO_ROOT];
+	try {
+		const dbgPkg = require.resolve('dts-bundle-generator/package.json', { paths: [APP_ROOT, REPO_ROOT] });
+		paths.push(path.dirname(dbgPkg));
+	} catch {
+		// Fall through to remaining candidates.
+	}
+	paths.push(path.join(REPO_ROOT, 'packages', 'client-typescript'));
+	return require(require.resolve('typescript', { paths }));
+}
+
+const ts = loadTypeScript();
+
+/**
+ * Resolve a relative TypeScript/JavaScript module specifier on disk.
+ *
+ * @param {string} fromFile - Importing file path.
+ * @param {string} specifier - Relative module specifier.
+ * @returns {string|null} Resolved file path, or null if not found.
+ */
+function resolveRelativeModule(fromFile, specifier) {
+	const base = path.resolve(path.dirname(fromFile), specifier);
+	const stripped = base.replace(/\.m?js$/, '');
+	const candidates = [
+		base,
+		`${stripped}.ts`,
+		`${stripped}.tsx`,
+		`${stripped}.js`,
+		`${base}.ts`,
+		`${base}.tsx`,
+		`${base}.js`,
+		path.join(base, 'index.ts'),
+		path.join(base, 'index.tsx'),
+		path.join(base, 'index.js'),
+	];
+	for (const cand of candidates) {
+		if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
+	}
+	return null;
+}
+
+/**
+ * Recursively collects the runtime VALUE export names of a TypeScript module
+ * (ignoring `export type` and type-only imports), following non-type
+ * `export * from './...'` and `export { ... } from './...'` re-exports.
+ *
+ * @param {string} filePath - Entry TypeScript file (e.g. `src/index.ts`).
+ * @param {Set<string>} [seen] - Visited paths to guard cycles.
+ * @returns {Set<string>} Runtime value export names.
+ */
+function collectValueExports(filePath, seen = new Set()) {
+	const real = path.resolve(filePath);
+	if (seen.has(real)) return new Set();
+	seen.add(real);
+	const sf = ts.createSourceFile(real, fs.readFileSync(real, 'utf8'), ts.ScriptTarget.Latest, true);
+	const typeOnlyLocal = new Set();
+	for (const st of sf.statements) {
+		if (!ts.isImportDeclaration(st) || !st.importClause) continue;
+		const ic = st.importClause;
+		if (ic.isTypeOnly) {
+			if (ic.name) typeOnlyLocal.add(ic.name.text);
+			if (ic.namedBindings) {
+				if (ts.isNamespaceImport(ic.namedBindings)) typeOnlyLocal.add(ic.namedBindings.name.text);
+				else if (ts.isNamedImports(ic.namedBindings)) {
+					for (const el of ic.namedBindings.elements) typeOnlyLocal.add(el.name.text);
+				}
+			}
+		} else if (ic.namedBindings && ts.isNamedImports(ic.namedBindings)) {
+			for (const el of ic.namedBindings.elements) {
+				if (el.isTypeOnly) typeOnlyLocal.add(el.name.text);
+			}
+		}
+	}
+	const vals = new Set();
+	for (const st of sf.statements) {
+		const exp = (ts.getCombinedModifierFlags(st) & ts.ModifierFlags.Export) !== 0;
+		if (ts.isExportDeclaration(st)) {
+			if (st.isTypeOnly) continue;
+			const target =
+				st.moduleSpecifier && ts.isStringLiteral(st.moduleSpecifier) && st.moduleSpecifier.text.startsWith('.')
+					? resolveRelativeModule(real, st.moduleSpecifier.text)
+					: null;
+			if (st.exportClause && ts.isNamedExports(st.exportClause)) {
+				const targetVals = target ? collectValueExports(target, new Set(seen)) : null;
+				for (const el of st.exportClause.elements) {
+					if (el.isTypeOnly) continue;
+					const orig = el.propertyName ? el.propertyName.text : el.name.text;
+					if (!st.moduleSpecifier && typeOnlyLocal.has(orig)) continue;
+					if (targetVals && !targetVals.has(orig)) continue;
+					vals.add(el.name.text);
+				}
+			} else if (st.exportClause && ts.isNamespaceExport(st.exportClause)) {
+				vals.add(st.exportClause.name.text);
+			} else if (!st.exportClause && target) {
+				for (const v of collectValueExports(target, seen)) vals.add(v);
+			}
+		} else if (exp && ts.isVariableStatement(st)) {
+			for (const d of st.declarationList.declarations) if (ts.isIdentifier(d.name)) vals.add(d.name.text);
+		} else if (
+			exp &&
+			(ts.isFunctionDeclaration(st) ||
+				ts.isClassDeclaration(st) ||
+				ts.isEnumDeclaration(st) ||
+				ts.isModuleDeclaration(st)) &&
+			st.name &&
+			ts.isIdentifier(st.name)
+		) {
+			vals.add(st.name.text);
+		}
+	}
+	return vals;
+}
+
+/**
+ * Demotes bundled value declarations (`export declare class/enum/const/function/namespace`)
+ * that are NOT runtime exports of `shell` into local declarations re-exported
+ * via `export type { ... }`. dts-bundle-generator drops the `type` modifier when
+ * inlining `export type * from 'rocketride'`, which otherwise lets consumers
+ * value-import symbols absent from `dist/api.js`.
+ *
+ * @param {string} dtsText - The frozen contract declaration text.
+ * @param {Set<string>} runtimeValues - Runtime value export names of `src/index.ts`.
+ * @returns {string} The declaration text with non-runtime value exports demoted.
+ */
+function demoteTypeOnlyValueExports(dtsText, runtimeValues) {
+	const sf = ts.createSourceFile('shell.d.ts', dtsText, ts.ScriptTarget.Latest, true);
+	const valueDecls = new Set();
+	const demotedNames = new Set();
+	for (const st of sf.statements) {
+		const mods = ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined;
+		const hasExport = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+		const hasDefault = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
+		if (ts.isVariableStatement(st)) {
+			for (const d of st.declarationList.declarations) {
+				if (!ts.isIdentifier(d.name)) continue;
+				valueDecls.add(d.name.text);
+				if (hasExport && !hasDefault && !runtimeValues.has(d.name.text)) demotedNames.add(d.name.text);
+			}
+		} else if (
+			(ts.isFunctionDeclaration(st) ||
+				ts.isClassDeclaration(st) ||
+				ts.isEnumDeclaration(st) ||
+				ts.isModuleDeclaration(st)) &&
+			st.name &&
+			ts.isIdentifier(st.name)
+		) {
+			valueDecls.add(st.name.text);
+			if (hasExport && !hasDefault && !runtimeValues.has(st.name.text)) demotedNames.add(st.name.text);
+		}
+	}
+
+	const splices = [];
+	const typeExports = new Set();
+	const valueExports = new Set();
+
+	function stripExportModifier(mods, needsDeclare) {
+		const exportMod = mods.find((m) => m.kind === ts.SyntaxKind.ExportKeyword);
+		const hasDeclare = mods.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword);
+		if (needsDeclare && !hasDeclare) {
+			splices.push([exportMod.getStart(sf), exportMod.getEnd(), 'declare']);
+		} else {
+			const end = exportMod.getEnd() + (dtsText[exportMod.getEnd()] === ' ' ? 1 : 0);
+			splices.push([exportMod.getStart(sf), end, '']);
+		}
+	}
+
+	for (const st of sf.statements) {
+		const mods = ts.canHaveModifiers(st) ? ts.getModifiers(st) : undefined;
+		const hasExport = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+		const hasDefault = Boolean(mods && mods.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
+		if (ts.isVariableStatement(st)) {
+			const names = st.declarationList.declarations
+				.filter((d) => ts.isIdentifier(d.name))
+				.map((d) => d.name.text);
+			if (hasExport && !hasDefault && names.some((n) => !runtimeValues.has(n))) {
+				stripExportModifier(mods, true);
+				for (const n of names) {
+					if (runtimeValues.has(n)) valueExports.add(n);
+					else typeExports.add(n);
+				}
+			}
+		} else if (
+			(ts.isFunctionDeclaration(st) ||
+				ts.isClassDeclaration(st) ||
+				ts.isEnumDeclaration(st) ||
+				ts.isModuleDeclaration(st)) &&
+			st.name &&
+			ts.isIdentifier(st.name)
+		) {
+			if (hasExport && !hasDefault && !runtimeValues.has(st.name.text)) {
+				stripExportModifier(mods, true);
+				typeExports.add(st.name.text);
+			}
+		} else if ((ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) && st.name) {
+			// Merged declaration sharing a name with a demoted value (e.g. class + interface):
+			// strip `export` so the single trailing `export type { Name }` covers both cleanly.
+			if (hasExport && !hasDefault && demotedNames.has(st.name.text)) {
+				stripExportModifier(mods, false);
+				typeExports.add(st.name.text);
+			}
+		} else if (
+			ts.isExportDeclaration(st) &&
+			!st.isTypeOnly &&
+			st.exportClause &&
+			ts.isNamedExports(st.exportClause)
+		) {
+			for (const el of st.exportClause.elements) {
+				if (el.isTypeOnly) continue;
+				const orig = el.propertyName ? el.propertyName.text : el.name.text;
+				if (valueDecls.has(orig) && !runtimeValues.has(el.name.text)) {
+					splices.push([el.getStart(sf), el.getStart(sf), 'type ']);
+				}
+			}
+		}
+	}
+
+	splices.sort((a, b) => b[0] - a[0]);
+	let out = dtsText;
+	for (const [start, end, rep] of splices) {
+		out = out.slice(0, start) + rep + out.slice(end);
+	}
+	if (valueExports.size > 0) {
+		out = `${out.trimEnd()}\nexport { ${[...valueExports].join(', ')} };\n`;
+	}
+	if (typeExports.size > 0) {
+		out = `${out.trimEnd()}\nexport type { ${[...typeExports].join(', ')} };\n`;
+	}
+	return out;
+}
+
+/**
+ * Builds the published `shell.d.ts` from a frozen contract snapshot and the
+ * runtime value exports of `src/index.ts`: demotes non-runtime inlined value
+ * declarations to `export type` and appends `SHELL_API_VERSION` (which lives
+ * outside `api.ts` so freezes never self-invalidate, yet ships at runtime in
+ * `dist/index.js`).
+ *
+ * @param {string} frozenText - Frozen contract snapshot (`vN.d.ts`).
+ * @param {Set<string>} runtimeValues - Runtime value export names of `src/index.ts`.
+ * @returns {string} The published `shell.d.ts` text.
+ */
+function buildShellDts(frozenText, runtimeValues) {
+	let out = demoteTypeOnlyValueExports(frozenText, runtimeValues);
+	if (runtimeValues.has('SHELL_API_VERSION')) {
+		const sf = ts.createSourceFile('shell.d.ts', out, ts.ScriptTarget.Latest, false);
+		const alreadyDeclared = sf.statements.some(
+			(st) =>
+				ts.isVariableStatement(st) &&
+				st.declarationList.declarations.some(
+					(d) => ts.isIdentifier(d.name) && d.name.text === 'SHELL_API_VERSION'
+				)
+		);
+		if (!alreadyDeclared) {
+			out = `${out.trimEnd()}\nexport declare const SHELL_API_VERSION: number;\n`;
+		}
+	}
+	return out;
+}
 
 /**
  * Finds the newest frozen shell-api snapshot (vN.d.ts with the highest N).
@@ -125,6 +393,78 @@ function walk(dir, out = []) {
 // =============================================================================
 
 /**
+ * Builds the published `package.json` manifest for `shell.tgz`, propagating
+ * runtime, optional, and peer dependencies from the workspace shell manifest
+ * and the vendored `rocketride` SDK manifest.
+ *
+ * @param {object} workspacePkg - Parsed `packages/shell/package.json`.
+ * @param {object} sdkPkg - Parsed `packages/client-typescript/package.json`.
+ * @param {number} frozenVersion - Newest frozen shell contract version.
+ * @returns {object} Manifest object ready to serialize into `shell.tgz`.
+ */
+function buildManifest(workspacePkg, sdkPkg, frozenVersion) {
+	const dependencies = {};
+	for (const [name, spec] of Object.entries(workspacePkg.dependencies ?? {})) {
+		if (name === 'rocketride' || name === 'shared') continue;
+		dependencies[name] = spec;
+	}
+	// The rocketride SDK ships BUNDLED — the exact in-repo build vendored
+	// above rides inside the tgz, so the shell's own compiled code can
+	// never drift from the serving server. This copy is PRIVATE to the
+	// shell: apps import the SDK from their own 'rocketride' dependency
+	// (types at compile time; the host-served singleton at runtime).
+	dependencies['rocketride'] = sdkPkg.version;
+	// The vendored SDK rides as a plain directory, so npm/pnpm never read
+	// ITS manifest to install its runtime/peer deps — carry them here as deps
+	// of the package instead. Without this, Node consumers (the vscode
+	// extension host) lose ws, and shell.d.ts imports like 'sequelize' have no
+	// declared peerDependency in the tarball manifest. Each section keeps its
+	// tier (dependencies, optionalDependencies, peerDependencies + meta).
+	for (const [name, spec] of Object.entries(sdkPkg.dependencies ?? {})) {
+		if (!dependencies[name]) dependencies[name] = spec;
+	}
+	const optionalDependencies = { ...(sdkPkg.optionalDependencies ?? {}) };
+	const peerDependencies = { ...(workspacePkg.peerDependencies ?? {}) };
+	const sdkAddedPeers = new Set();
+	for (const [name, spec] of Object.entries(sdkPkg.peerDependencies ?? {})) {
+		if (!peerDependencies[name] && !dependencies[name]) {
+			peerDependencies[name] = spec;
+			sdkAddedPeers.add(name);
+		}
+	}
+	const peerDependenciesMeta = {};
+	for (const [name, meta] of Object.entries(sdkPkg.peerDependenciesMeta ?? {})) {
+		if (sdkAddedPeers.has(name)) peerDependenciesMeta[name] = { ...meta };
+	}
+	for (const [name, meta] of Object.entries(workspacePkg.peerDependenciesMeta ?? {})) {
+		if (peerDependencies[name]) peerDependenciesMeta[name] = { ...meta };
+	}
+	return {
+		name: 'shell',
+		version: workspacePkg.version,
+		description: 'RocketRide shell — the frozen platform contract (types) + compiled stock library (static hosts)',
+		license: 'MIT',
+		main: './dist/index.js',
+		module: './dist/index.js',
+		types: './shell.d.ts',
+		exports: {
+			'.': { types: './shell.d.ts', default: './dist/index.js' },
+			'./themes/rocketride-default.css': './dist/themes/rocketride-default.css',
+			'./tokens.css': './tokens.css',
+			'./package.json': './package.json',
+		},
+		dependencies,
+		...(Object.keys(optionalDependencies).length ? { optionalDependencies } : {}),
+		...(Object.keys(peerDependencies).length ? { peerDependencies } : {}),
+		...(Object.keys(peerDependenciesMeta).length ? { peerDependenciesMeta } : {}),
+		bundleDependencies: ['rocketride'],
+		rocketride: {
+			shellApiVersion: frozenVersion,
+			generated: new Date().toISOString(),
+		},
+	};
+}
+/**
  * Builds and emits the installable shell package.
  *
  * Importable entry point — the builder calls this in-process (shell:bundle
@@ -170,9 +510,13 @@ async function packShell(options = {}) {
 	}
 
 	// step: the frozen contract IS the package's type surface; tokens.css is
-	// its visual counterpart
+	// its visual counterpart. Demote value declarations inlined from type-only
+	// re-exports (e.g. `export type * from 'rocketride'`) so shell.d.ts matches
+	// the runtime exports of dist/index.js.
 	const frozen = newestFrozenContract();
-	fs.copyFileSync(frozen.file, path.join(STAGE_DIR, 'shell.d.ts'));
+	const runtimeValues = collectValueExports(path.join(SRC_DIR, 'index.ts'));
+	const frozenText = fs.readFileSync(frozen.file, 'utf8');
+	fs.writeFileSync(path.join(STAGE_DIR, 'shell.d.ts'), buildShellDts(frozenText, runtimeValues));
 	fs.copyFileSync(path.join(SRC_DIR, 'themes', 'rocketride-default.css'), path.join(STAGE_DIR, 'tokens.css'));
 
 	// step: vendor the in-repo SDK at node_modules/rocketride — its publish
@@ -193,50 +537,7 @@ async function packShell(options = {}) {
 	// and version, real deps only, exports locked to the barrel + sanctioned
 	// CSS entries so barrel-only enforcement travels with the package
 	const workspacePkg = JSON.parse(fs.readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8'));
-	const dependencies = {};
-	for (const [name, spec] of Object.entries(workspacePkg.dependencies ?? {})) {
-		if (name === 'rocketride' || name === 'shared') continue;
-		dependencies[name] = spec;
-	}
-	// The rocketride SDK ships BUNDLED — the exact in-repo build vendored
-	// above rides inside the tgz, so the shell's own compiled code can
-	// never drift from the serving server. This copy is PRIVATE to the
-	// shell: apps import the SDK from their own 'rocketride' dependency
-	// (types at compile time; the host-served singleton at runtime).
-	dependencies['rocketride'] = sdkPkg.version;
-	// The vendored SDK rides as a plain directory, so npm/pnpm never read
-	// ITS manifest to install its runtime deps — carry them here as deps
-	// of the package instead. Without this, Node consumers (the vscode
-	// extension host) lose ws: the SDK's dynamic import('ws') then fails
-	// at runtime and no WebSocket connection can ever open. ws lives in
-	// the SDK's optionalDependencies (browsers must install cleanly
-	// without it), so both sections are carried, each keeping its tier.
-	for (const [name, spec] of Object.entries(sdkPkg.dependencies ?? {})) {
-		if (!dependencies[name]) dependencies[name] = spec;
-	}
-	const optionalDependencies = { ...(sdkPkg.optionalDependencies ?? {}) };
-	const manifest = {
-		name: 'shell',
-		version: workspacePkg.version,
-		description: 'RocketRide shell — the frozen platform contract (types) + compiled stock library (static hosts)',
-		license: 'MIT',
-		main: './dist/index.js',
-		module: './dist/index.js',
-		types: './shell.d.ts',
-		exports: {
-			'.': { types: './shell.d.ts', default: './dist/index.js' },
-			'./themes/rocketride-default.css': './dist/themes/rocketride-default.css',
-			'./tokens.css': './tokens.css',
-			'./package.json': './package.json',
-		},
-		dependencies,
-		...(Object.keys(optionalDependencies).length ? { optionalDependencies } : {}),
-		bundleDependencies: ['rocketride'],
-		rocketride: {
-			shellApiVersion: frozen.version,
-			generated: new Date().toISOString(),
-		},
-	};
+	const manifest = buildManifest(workspacePkg, sdkPkg, frozen.version);
 	fs.writeFileSync(path.join(STAGE_DIR, 'package.json'), `${JSON.stringify(manifest, null, '\t')}\n`);
 
 	// step: pack under the STABLE name into the server's static clients
@@ -289,7 +590,14 @@ async function packShell(options = {}) {
 	log('pack-shell: workspace relinked');
 }
 
-module.exports = { packShell };
+module.exports = {
+	packShell,
+	loadTypeScript,
+	collectValueExports,
+	demoteTypeOnlyValueExports,
+	buildShellDts,
+	buildManifest,
+};
 
 // Direct invocation (node pack-shell.js) still works for ad-hoc runs.
 if (require.main === module) {

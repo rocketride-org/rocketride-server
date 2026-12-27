@@ -281,3 +281,17 @@ test('saveDocument leaves typing that lands while its write is in flight unsaved
 		assert.equal(doc?.dirty, true, reopen ? 'the new document keeps its typing unsaved' : 'the typing was not written');
 	}
 });
+
+test('closing an earlier tab keeps the active one active, whichever way it closes', async () => {
+	for (const close of ['editor', 'document'] as const) {
+		const { docs } = withPolicy('discard', { 'a.txt': '', 'b.txt': '', 'c.txt': '' });
+		for (const uri of ['a.txt', 'b.txt', 'c.txt']) await docs.openDocument(uri);
+		const [first] = editorIds(docs);
+		docs.setActiveEditor(docs.getState().activeGroupId, 2);
+		if (close === 'editor') docs.closeEditor(first!);
+		else docs.discardDocument('a.txt');
+		const s = docs.getState();
+		const group = s.groups[s.activeGroupId]!;
+		assert.equal(s.editors[group.editorIds[group.activeEditorIndex]!]?.documentUri, 'c.txt', close);
+	}
+});

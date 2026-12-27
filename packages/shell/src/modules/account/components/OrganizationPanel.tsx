@@ -12,9 +12,12 @@
 
 import React, { useState } from 'react';
 import { Check, Plus } from 'lucide-react';
-import { Ask, type IRowMenuItem, RowMenu, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
+import { Ask, type IRowMenuItem, RowMenu } from '../../../components/settings/SettingsParts';
 import type { ConnectResult } from '../types';
 import { CHANGE_FAILED } from './shared';
+import { InputField } from '../../../components/input-field/InputField';
+import { Button } from '../../../components/button/Button';
+import { Card } from '../../../components/card/Card';
 
 // =============================================================================
 // HELPERS
@@ -118,7 +121,7 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 				</p>
 			)}
 
-			<SettingsCard>
+			<Card>
 				{list.map((w) => {
 					const admin = w.permissions?.includes('org.admin') ?? false;
 					const isCurrent = w.id === currentId;
@@ -137,13 +140,13 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 										});
 								}}
 							>
-								<input className="rr-set-input" value={renaming.name} onChange={(e) => setRenaming({ id: w.id, name: e.target.value })} aria-label="Workspace name" autoFocus />
-								<SettingsButton onClick={() => setRenaming(null)} disabled={busy}>
+								<InputField value={renaming.name} onChange={(e) => setRenaming({ id: w.id, name: e.target.value })} aria-label="Workspace name" autoFocus />
+								<Button variant="secondary" onClick={() => setRenaming(null)} disabled={busy}>
 									Cancel
-								</SettingsButton>
-								<SettingsButton type="submit" variant="primary" disabled={busy || !renaming.name.trim()}>
+								</Button>
+								<Button type="submit" variant="primary" disabled={busy || !renaming.name.trim()}>
 									Save
-								</SettingsButton>
+								</Button>
 							</form>
 						);
 					}
@@ -165,9 +168,9 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 									{isCurrent ? (
 										<CurrentMark />
 									) : (
-										<SettingsButton disabled={busy} onClick={() => void run(() => onSwitch(w.id))}>
+										<Button variant="secondary" disabled={busy} onClick={() => void run(() => onSwitch(w.id))}>
 											Switch
-										</SettingsButton>
+										</Button>
 									)}
 									<RowMenu label={`More for ${w.name}`} items={items} />
 								</div>
@@ -189,19 +192,19 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 						</React.Fragment>
 					);
 				})}
-			</SettingsCard>
+			</Card>
 
 			{/* Add workspace: unfolds a name field under the list */}
 			{onCreate &&
 				(adding === null ? (
 					<div className="rr-set-actions">
-						<SettingsButton variant="primary" onClick={() => setAdding('')}>
+						<Button variant="primary" onClick={() => setAdding('')}>
 							<Plus size={14} />
 							Add workspace
-						</SettingsButton>
+						</Button>
 					</div>
 				) : (
-					<SettingsCard>
+					<Card>
 						<form
 							className="rr-set-form"
 							noValidate
@@ -217,18 +220,18 @@ export const OrganizationPanel: React.FC<OrganizationPanelProps> = ({ profile, a
 						>
 							<label className="rr-set-field">
 								<span>Workspace name</span>
-								<input className="rr-set-input" value={adding} onChange={(e) => setAdding(e.target.value)} autoFocus />
+								<InputField value={adding} onChange={(e) => setAdding(e.target.value)} autoFocus />
 							</label>
 							<div className="rr-set-actions">
-								<SettingsButton onClick={() => setAdding(null)} disabled={busy}>
+								<Button variant="secondary" onClick={() => setAdding(null)} disabled={busy}>
 									Cancel
-								</SettingsButton>
-								<SettingsButton type="submit" variant="primary" disabled={busy || !adding.trim()}>
+								</Button>
+								<Button type="submit" variant="primary" disabled={busy || !adding.trim()}>
 									Add workspace
-								</SettingsButton>
+								</Button>
 							</div>
 						</form>
-					</SettingsCard>
+					</Card>
 				))}
 		</div>
 	);

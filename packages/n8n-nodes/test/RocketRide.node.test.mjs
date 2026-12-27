@@ -125,4 +125,25 @@ describe('RocketRide.execute — Run Pipeline', () => {
 		const result = await RocketRide.prototype.execute.call(ctx);
 		expect(result[0][0].json.error).toBe('boom');
 	});
+
+	it('disables redirect following on every operation so Authorization never follows a redirect', async () => {
+		const cases = [
+			{ operation: 'run', payloadMode: 'text', text: 'x' },
+			{ operation: 'run', payloadMode: 'json', jsonBody: { a: 1 } },
+			{ operation: 'run', payloadMode: 'structured', text: 'x', 'documents.document': [] },
+			{ operation: 'chat', question: 'q' },
+			{ operation: 'uploadFiles', inputDataFieldName: 'data' },
+		];
+		for (const params of cases) {
+			const ctx = makeContext({
+				params,
+				credentials: { baseUrl: 'http://127.0.0.1:5567', apiKey: 'rr_secret', ignoreSslIssues: false },
+				httpMock: () => ({ status: 'OK', data: {} }),
+			});
+			ctx.helpers.assertBinaryData = () => ({ fileName: 'a.txt', mimeType: 'text/plain' });
+			ctx.helpers.getBinaryDataBuffer = async () => Buffer.from('a');
+			await RocketRide.prototype.execute.call(ctx);
+			expect(ctx.calls[0].disableFollowRedirect).toBe(true);
+		}
+	});
 });

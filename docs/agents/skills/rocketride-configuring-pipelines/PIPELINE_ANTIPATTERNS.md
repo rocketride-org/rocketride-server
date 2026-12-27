@@ -36,7 +36,7 @@ The real, observed mistakes when building RocketRide pipelines (condensed from t
 - **Missing LLM model.** LLM nodes select their model with `model`:
   `{ "connection": "OpenAI", "model": "gpt-5" }` (omitted, the schema's default model runs, when
   the connection allows it). Their key is not config but a field of the connection the config
-  names (`list_integrations` over MCP). Read the schema's `model` field for the models it offers.
+  names (`describe_component` over MCP gives the setup steps). Read the schema's `model` field for the models it offers.
 - **No connection name.** A node that takes a connection and names none is refused at validate
   (`no_connection_name`), at start and at publish. Write `"connection": "<name>"` first in its
   config; validate's `credentials[]` must say `bound` for each such node.

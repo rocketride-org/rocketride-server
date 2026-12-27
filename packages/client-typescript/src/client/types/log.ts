@@ -81,8 +81,9 @@ export interface LogChapter {
 	endTime?: number | null;
 	/** 'ok' | 'error' | 'cancelled'; null while the run is live. */
 	outcome?: string | null;
-	/** The run's trace level (null/'none' = tracing off; absent on
-	    chapters recorded before the stamp existed). */
+	/** The trace level the run was started with, or a higher one that a
+	    request in it was recorded at (null/'none' = nothing traced; absent
+	    on chapters recorded before the stamp existed). */
 	traceLevel?: string | null;
 }
 
@@ -202,6 +203,8 @@ export interface LogReadResult {
 	nextSeq?: number;
 	/** Present when the request reached below the retention horizon. */
 	truncatedAtSeq?: number;
+	/** Lines of the segment that could not be decoded and were skipped. */
+	corruptLines?: number;
 }
 
 /** Response of `client.log.delete()`. */

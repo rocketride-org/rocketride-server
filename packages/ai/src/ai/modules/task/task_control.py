@@ -715,6 +715,11 @@ class ControlStats:
     completedSize: int = 0
     failedSize: int = 0
 
+    @property
+    def in_flight(self) -> int:
+        """Bindings opened and not yet closed: the control's requests still in progress."""
+        return max(0, self.totalCount - self.completedCount - self.failedCount)
+
 
 # ==== The open-pipe record =======================================================
 
@@ -995,6 +1000,11 @@ class TaskControl:
             attached to one, tells the control's ``begin``, so a later move's
             ``end`` never overtakes it. Only whoever set it clears it: a later
             restart of the control waits for it before setting its own.
+        restart_seq: Monotonic arrival counter bumped before a restart's first
+            await so an earlier restart whose checks finish after a newer one
+            already applied can tell it was superseded (``restart_applied``).
+        restart_applied: Highest ``restart_seq`` whose spec was applied to this
+            control.
         stopping: How many stops are ending the control
             (``TaskServer.stop_task``), set before a stop's first await. While
             it is nonzero a restart, or a submit's values, is refused
@@ -1021,6 +1031,12 @@ class TaskControl:
             that began there ends there, even once a request moved the hold
             to a successor. A successor's ``begin`` reaching a control whose
             run there was never told ended tells that ``end`` first.
+        run_version: The version that run was told with, by its ``begin`` or
+            a ``restart``, recorded under ``lifecycle``: what its ``end``
+            names (``ended_body``), since a move puts the new version on the
+            control before its listeners hear that the old run ended.
+        unlogged_moves: The version moves not yet written to the run's log,
+            which was not open when they were made (``run_log.record_moves``).
     """
 
     # Display id: the address
@@ -1205,6 +1221,8 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+    restart_seq: int = field(default=0, repr=False, compare=False)
+    restart_applied: int = field(default=0, repr=False, compare=False)
 
     # How many stops (a terminate, an idle expiry) are ending this control:
     # while any is, a restart or a submit's values are refused
@@ -1220,6 +1238,12 @@ class TaskControl:
 
     # The engine whose run the control's listeners last heard begin
     run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
+
+    # The version of the run the control's listeners last heard begin or restart
+    run_version: Optional[int] = field(default=None, repr=False, compare=False)
+
+    # The version moves its run log was not open to take (``run_log.record_moves`` writes them when it next opens)
+    unlogged_moves: List[Dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
 
     @property
     def run_kind(self) -> str:
@@ -1684,6 +1708,37 @@ class TaskControl:
                 identity['pinned'] = True
         return identity
 
+    @property
+    def place(self) -> str:
+        """
+        Which copy answers through this run, for a sentence a caller reads.
+
+        A publication's run names its rung and version (``@team team-1, version 3``); the caller's own sent
+        pipeline, which answers their calls by name on ``@me`` too, says it is that.
+        """
+        if self.deployment is None:
+            return 'your sent pipeline on @me'
+        team = f' {self.teamId}' if self.rung == 'team' and self.teamId else ''
+        version = f', version {self.version}' if self.version is not None else ''
+        return f'@{self.rung}{team}{version}'
+
+    def ended_body(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        An ``end`` body naming the version whose run ended, not the one the control has moved to since.
+
+        A move puts the new version on the control before its listeners hear
+        that the old run ended, and an engine's own end can arrive later still.
+
+        Args:
+            body: The ``apaevt_task`` ``end`` body.
+
+        Returns:
+            The body; a copy when it named another version.
+        """
+        if self.run_version is None or body.get('version', self.run_version) == self.run_version:
+            return body
+        return {**body, 'version': self.run_version}
+
     def connections(self) -> Dict[str, Dict[str, str]]:
         """
         The connection each credentialed node of the run resolved, by node id: its id, name and level, never a secret.
@@ -1791,7 +1846,7 @@ class TaskControl:
         if not isinstance(params, Mapping):
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                'params must be a mapping of public name to value',
+                f'params rejected on {self.address!r} ({self.place}): params must be a mapping of public name to value',
                 address=self.address,
                 errors=[{'name': '', 'reason': 'params is not a mapping'}],
             )
@@ -1805,7 +1860,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1847,7 +1902,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1883,6 +1938,7 @@ class TaskControl:
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
         in_flight: Optional[int] = None,
+        notes: Optional[List[Any]] = None,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1898,10 +1954,13 @@ class TaskControl:
         engine-level diagnostics (warnings, errors, component stats, slowest
         documents, metrics, the status message, the exit text) are scrubbed,
         the body names this control, and no holder count rides anywhere
-        (``pipeflow`` is empty).
+        (``pipeflow`` is empty). A crashed listener's restart notice
+        (``TaskEngine.listener_restart_notice``) names no holder's data, so
+        it stays the status message (and at the cap the exit text).
 
-        On every engine, private or shared, ``advisoryUsage`` is this
-        control's own measured counts (R520): the engine keeps no engine-wide
+        On every engine, private or shared, ``inFlightCount`` is how many of
+        this control's own requests are still open (``ControlStats.in_flight``),
+        and ``advisoryUsage`` is this control's own measured counts (R520): the engine keeps no engine-wide
         map, because a shared engine serves callers of other orgs and nothing
         crosses an org. On a shared engine, where the holder does not own the
         pipe, the counts are per provider (``llm.<kind>:<provider>``), the
@@ -1920,6 +1979,8 @@ class TaskControl:
                 (``TaskEngine.control_in_flight``). The engine passes its own
                 when it emits a status, because the control may have moved to
                 another engine since; None reads the control's current engine.
+            notes: Pre-merged notes list for this control on a private engine;
+                None merges this control's per-control notes from its current engine.
 
         Returns:
             The projected status body.
@@ -1927,6 +1988,9 @@ class TaskControl:
         body = dict(status)
         # Step 1: the availability projection every holder is entitled to
         body['engine'] = {'availability': self.engine_state}
+        # Step 1e: this control's own requests still open on its engine, so a holder can tell a run
+        # with nothing in progress from one that is working, on a shared engine too
+        body['inFlightCount'] = self.stats.in_flight
         # Step 1c: this control's own measured counts, never another's (R520)
         body['advisoryUsage'] = dict(advisory) if isinstance(advisory, dict) else {}
         # Step 1a: the engine aggregates by STACK INDEX; this control's user
@@ -1937,7 +2001,14 @@ class TaskControl:
         # controls of one owner may hold one private engine under different
         # addresses; each sees its own door, never the first holder's.
         if isinstance(body.get('notes'), list):
-            body['notes'] = [expand_note(note, self.address, self.project_id) for note in body['notes']]
+            raw_notes = notes
+            if raw_notes is None:
+                raw_notes = body['notes']
+                if not shared and not self.moved:
+                    merge_fn = getattr(self.task, 'notes_for_control', None)
+                    if callable(merge_fn):
+                        raw_notes = merge_fn(self.key, raw_notes)
+            body['notes'] = [expand_note(note, self.address, self.project_id) for note in raw_notes]
         # Step 1d: the body names THIS control's pipeline on every engine. A
         # private engine's own name is the control that started it, and
         # another control of the owner may hold it under its own pipeline
@@ -1990,6 +2061,14 @@ class TaskControl:
         ):
             if key in body:
                 body[key] = empty
+        # Step 3a: a crashed listener's automatic restart, scheduled or given up at the cap, names only the
+        # engine's restart delay or count: every holder reads it; a private engine's own status says it only at the cap
+        notice = getattr(self.task, 'listener_restart_notice', None)
+        if isinstance(notice, dict) and isinstance(notice.get('message'), str) and notice['message']:
+            if 'status' in body:
+                body['status'] = notice['message']
+            if notice.get('capped') and 'exitMessage' in body:
+                body['exitMessage'] = notice['message']
         # Step 4: the tokens this control was charged, never the engine's sum (R107)
         if 'tokens' in body and isinstance(tokens, dict):
             body['tokens'] = tokens

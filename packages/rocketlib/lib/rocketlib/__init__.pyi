@@ -698,7 +698,7 @@ class IServiceFilterPipe(Protocol):
         """Cancel the request: True when it is cancelled, False once the close pass has begun (too late)."""
         ...
 
-    def sendSSE(self, type: str, **data: Any) -> None:
+    def sendSSE(self, type: str, /, **data: Any) -> None:
         """Send a real-time SSE event for the binding this pipe serves; the engine stamps its slot and request tree."""
         ...
     def emitTrace(self, op: str, component: str, trace: Optional[Dict[str, Any]] = None) -> None:
@@ -717,7 +717,7 @@ class IBindingStamp:
     pipeId: int
     traceId: int
 
-    def sendSSE(self, type: str, **data: Any) -> None: ...
+    def sendSSE(self, type: str, /, **data: Any) -> None: ...
 
 class IEndpointBase:
     """Base class for all Python endpoint implementations."""
@@ -953,8 +953,9 @@ class NodeVector:
         metric: str = 'cosine',
         model: str = '',
         index: Optional[Dict[str, Any]] = None,
+        keywords: bool = False,
     ) -> Dict[str, Any]:
-        """{created, dims, metric, model}; refuses an existing collection whose dims or model differ."""
+        """{created, dims, metric, model}; refuses an existing collection whose dims or model differ, or that lacks the keyword index keywords=True asks for."""
         ...
     def info(self, collection: str, *, count: bool = False) -> Dict[str, Any]:
         """{exists, dims, model, setupRows}, and count (COUNT(*)) when count=True."""
@@ -976,6 +977,22 @@ class NodeVector:
         with_embeddings: bool = False,
     ) -> List[Dict[str, Any]]:
         """The nearest chunks, each with its score; embeddings only with with_embeddings=True."""
+        ...
+    def hybrid(
+        self,
+        collection: str,
+        text: str,
+        embedding: Iterable[float],
+        *,
+        limit: Optional[int] = 10,
+        filter: Optional[Dict[str, Any]] = None,
+        min_score: Optional[float] = None,
+        ef_search: Optional[int] = None,
+        metric: Optional[str] = None,
+        with_embeddings: bool = False,
+        ranking: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Keyword matches and nearest chunks merged by rank, each with score, keywordRank, meaningRank and meaningScore; needs a collection made with keywords=True."""
         ...
     def keyword(
         self,
@@ -1246,7 +1263,7 @@ class BindingLogger:
     def debug(self, *args: Any) -> None: ...
     def warning(self, *args: Any) -> None: ...
     def error(self, *args: Any) -> None: ...
-    def sendSSE(self, type: str, **data: Any) -> None: ...
+    def sendSSE(self, type: str, /, **data: Any) -> None: ...
 
 class Caller(NamedTuple):
     """Who a binding serves: the server-set caller context, frozen and read-only (plan 4.1 rule 7)."""

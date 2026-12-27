@@ -57,6 +57,9 @@ Transport security:
 """
 
 import logging
+import os
+import re
+import traceback
 from typing import Any, Callable, Dict, Optional, Tuple
 
 # InsecureTransportError is re-exported here: build_providers raises it, so
@@ -71,6 +74,170 @@ _GRPC_INSTALL_HINT = 'pip install opentelemetry-exporter-otlp-proto-grpc'
 
 # Instrumentation scope name for tracer/meter lookups.
 SCOPE_NAME = 'rocketride.otelbridge'
+
+# Logger prefixes whose emitted records may carry OTLP collector URLs.
+_OTEL_LOGGER_PREFIXES = ('opentelemetry', 'urllib3', 'requests', 'rocketride.otelbridge')
+
+# Known exporter loggers to attach the filter to even before lazy import.
+_KNOWN_OTEL_LOGGERS = (
+    'opentelemetry',
+    'opentelemetry.exporter',
+    'opentelemetry.exporter.otlp.proto.http.trace_exporter',
+    'opentelemetry.exporter.otlp.proto.http.metric_exporter',
+    'opentelemetry.exporter.otlp.proto.http._client',
+    'opentelemetry.exporter.otlp.proto.grpc.trace_exporter',
+    'opentelemetry.exporter.otlp.proto.grpc.metric_exporter',
+    'urllib3',
+    'requests',
+    'rocketride.otelbridge',
+)
+
+# Strip query strings (including relative paths logged by urllib3, e.g.
+# "url: /otel?sig=secret/v1/traces") BEFORE userinfo redaction so a pathless
+# URL with '@' in its query string (e.g. "https://host:4318?user=a@b.com")
+# never has its host/query misread as userinfo.
+_URL_QUERY_RE = re.compile(r'\?[^\s\'"<>#]+')
+
+# Maximum URL scheme length scanned backward from '://' (RFC 3986 scheme grammar).
+_MAX_SCHEME_LEN = 64
+_SCHEME_TAIL_CHARS = frozenset('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-')
+_AUTH_STOP_CHARS = frozenset('/?# "<>\t\r\n\v\f')
+
+
+def _replace_query(match: re.Match[str]) -> str:
+    """Redact one URL query match while keeping trailing unbalanced closing delimiters from log prose."""
+    raw = match.group(0)[1:]
+    end = len(raw)
+    if end > 0 and raw[end - 1] in ')]':
+        open_paren = raw.count('(')
+        close_paren = raw.count(')')
+        open_bracket = raw.count('[')
+        close_bracket = raw.count(']')
+        while end > 0:
+            ch = raw[end - 1]
+            if ch == ')':
+                if open_paren >= close_paren:
+                    break
+                close_paren -= 1
+            elif ch == ']':
+                if open_bracket >= close_bracket:
+                    break
+                close_bracket -= 1
+            else:
+                break
+            end -= 1
+    if end == 0:
+        return match.group(0)
+    return '?<redacted>' + raw[end:]
+
+
+def _redact_userinfo(text: str) -> str:
+    """Redact authority userinfo after ``<scheme>://`` in linear time, handling apostrophes in userinfo."""
+    out: list[str] = []
+    copied = 0
+    pos = 0
+    n = len(text)
+    while pos < n:
+        sep = text.find('://', pos)
+        if sep == -1:
+            break
+        scheme_start = sep
+        limit = max(0, sep - _MAX_SCHEME_LEN)
+        while scheme_start > limit and text[scheme_start - 1] in _SCHEME_TAIL_CHARS:
+            scheme_start -= 1
+        if scheme_start == sep or not (text[scheme_start].isascii() and text[scheme_start].isalpha()):
+            pos = sep + 3
+            continue
+
+        auth_start = sep + 3
+        single_quoted = scheme_start > 0 and text[scheme_start - 1] == "'"
+        auth_end = auth_start
+        while auth_end < n:
+            ch = text[auth_end]
+            if ch in _AUTH_STOP_CHARS or ch.isspace():
+                break
+            if ch == "'" and single_quoted and (auth_end == auth_start or text[auth_end - 1] != '\\'):
+                break
+            auth_end += 1
+
+        at = text.rfind('@', auth_start, auth_end)
+        if at > auth_start:
+            out.append(text[copied:auth_start])
+            out.append('<redacted>')
+            copied = at
+        pos = auth_end
+    if not out:
+        return text
+    out.append(text[copied:])
+    return ''.join(out)
+
+
+def scrub_urls(text: str) -> str:
+    """Redact URL query strings and userinfo credentials from a log or error line."""
+    if '?' in text:
+        text = _URL_QUERY_RE.sub(_replace_query, text)
+    if '://' in text and '@' in text:
+        text = _redact_userinfo(text)
+    return text
+
+
+def _is_otel_logger(name: str) -> bool:
+    """True when ``name`` is one of the OTel/HTTP loggers whose records may carry collector URLs."""
+    return any(name == prefix or name.startswith(prefix + '.') for prefix in _OTEL_LOGGER_PREFIXES)
+
+
+class _OtelUrlRedactionFilter(logging.Filter):
+    """Scrub collector query strings and userinfo from OTel/HTTP export error logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not _is_otel_logger(record.name):
+            return True
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        scrubbed = scrub_urls(rendered)
+        if scrubbed != rendered:
+            record.msg = scrubbed
+            record.args = None
+
+        if record.exc_text:
+            record.exc_text = scrub_urls(record.exc_text)
+        elif isinstance(record.exc_info, tuple) and len(record.exc_info) == 3 and record.exc_info[1] is not None:
+            formatted = ''.join(traceback.format_exception(*record.exc_info)).rstrip('\n')
+            scrubbed_exc = scrub_urls(formatted)
+            if scrubbed_exc != formatted:
+                record.exc_text = scrubbed_exc
+        return True
+
+
+_OTEL_LOG_FILTER = _OtelUrlRedactionFilter()
+
+
+def _attach_filter_once(target: Any) -> None:
+    """Attach :data:`_OTEL_LOG_FILTER` to a logger or handler if not already present."""
+    if _OTEL_LOG_FILTER not in getattr(target, 'filters', ()):
+        target.addFilter(_OTEL_LOG_FILTER)
+
+
+def install_otel_log_redaction() -> None:
+    """
+    Idempotently install URL redaction on OTel/HTTP exporter loggers and handlers.
+
+    Python's ``logging`` does not invoke filters on ancestor loggers during
+    propagation, so the filter is attached to each matching registered logger
+    (as well as known exporter logger names) AND to root/``lastResort``
+    handlers (scoped by logger-name prefix so unrelated logs stay untouched).
+    """
+    for name in _KNOWN_OTEL_LOGGERS:
+        _attach_filter_once(logging.getLogger(name))
+    for name, obj in list(logging.Logger.manager.loggerDict.items()):
+        if isinstance(obj, logging.Logger) and _is_otel_logger(name):
+            _attach_filter_once(obj)
+    for handler in list(logging.getLogger().handlers):
+        _attach_filter_once(handler)
+    if isinstance(logging.lastResort, logging.Handler):
+        _attach_filter_once(logging.lastResort)
 
 
 class OtelNotInstalledError(RuntimeError):
@@ -112,9 +279,9 @@ def _build_resource(config: Any) -> Any:
 
 
 def _exporter_headers(config: Any) -> Optional[Dict[str, str]]:
-    """Return explicit headers, or None so OTEL_EXPORTER_OTLP_HEADERS applies."""
+    """Return explicit headers with lowercase keys, or None so OTEL_EXPORTER_OTLP_HEADERS applies."""
     headers = getattr(config, 'headers', None)
-    return dict(headers) if headers else None
+    return {k.lower(): v for k, v in headers.items()} if headers else None
 
 
 def _no_redirect_session() -> Any:
@@ -140,6 +307,83 @@ def _no_redirect_session() -> Any:
             return super().send(request, **kwargs)
 
     return _NoRedirectSession()
+
+
+def _compression_header(exporter: Any) -> Optional[str]:
+    """Return the exporter's active compression encoding, or None when uncompressed."""
+    compression = getattr(exporter, '_compression', None)
+    comp_val = getattr(compression, 'value', None)
+    if isinstance(comp_val, str) and comp_val != 'none':
+        return comp_val
+    return None
+
+
+def _default_http_headers(exporter: Any) -> Dict[str, str]:
+    """Return the OTLP/HTTP exporter's built-in transport headers (without env-var headers)."""
+    try:
+        from opentelemetry.exporter.otlp.proto.http import _OTLP_HTTP_HEADERS  # type: ignore[attr-defined]
+
+        defaults = {k.lower(): v for k, v in _OTLP_HTTP_HEADERS.items()}
+    except ImportError:
+        defaults = {'content-type': 'application/x-protobuf'}
+    comp_val = _compression_header(exporter)
+    if comp_val is not None:
+        defaults['content-encoding'] = comp_val
+    return defaults
+
+
+def _replace_http_headers(exporter: Any, explicit_headers: Dict[str, str]) -> None:
+    """Drop ambient OTEL_EXPORTER_OTLP_*HEADERS merged by OTLP/HTTP exporters.
+
+    ``opentelemetry-exporter-otlp-proto-http`` merges constructor ``headers`` on
+    top of ``OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS`` / ``OTEL_EXPORTER_OTLP_HEADERS``,
+    whereas ``opentelemetry-exporter-otlp-proto-grpc`` replaces them and
+    ``validate_transport_security`` assumes replacement. Rebuild the exporter's
+    headers from OTLP's default transport headers plus ``explicit_headers`` only,
+    without mutating ``os.environ``.
+    """
+    client = getattr(exporter, '_client', None)
+    target = getattr(client, '_headers', None) if client is not None else getattr(exporter, '_headers', None)
+    if not isinstance(target, dict):
+        from .config import ENV_OTLP_HEADERS, ENV_OTLP_METRICS_HEADERS, ENV_OTLP_TRACES_HEADERS
+
+        ambient = [
+            v for v in (ENV_OTLP_HEADERS, ENV_OTLP_TRACES_HEADERS, ENV_OTLP_METRICS_HEADERS) if os.environ.get(v)
+        ]
+        if ambient:
+            raise RuntimeError(
+                f'Cannot strip ambient OTLP header env vars ({", ".join(ambient)}) from {type(exporter).__name__}: '
+                'unrecognized header storage layout'
+            )
+        logger.warning('Cannot replace HTTP headers on %s: unrecognized header storage layout', type(exporter).__name__)
+        return
+
+    rebuilt = _default_http_headers(exporter)
+    for key, value in explicit_headers.items():
+        for existing in [ek for ek in rebuilt if ek.lower() == key.lower()]:
+            del rebuilt[existing]
+        rebuilt[key] = value
+    # Preserve the exporter's selected compression encoding: the HTTP exporter
+    # compresses the payload independently of the header, so explicit headers
+    # must not overwrite Content-Encoding and mislabel compressed bytes.
+    comp_val = _compression_header(exporter)
+    if comp_val is not None:
+        for existing in [ek for ek in rebuilt if ek.lower() == 'content-encoding']:
+            del rebuilt[existing]
+        rebuilt['content-encoding'] = comp_val
+
+    old_keys = set(target.keys())
+    target.clear()
+    target.update(rebuilt)
+
+    # Older OTLP/HTTP exporters (< 1.45) also copy merged headers onto exporter._session.headers.
+    if client is None:
+        session = getattr(exporter, '_session', None)
+        session_headers = getattr(session, 'headers', None)
+        if session_headers is not None:
+            for k in old_keys:
+                session_headers.pop(k, None)
+            session_headers.update(rebuilt)
 
 
 def _http_exporter_kwargs(exporter_cls: Any) -> Dict[str, Any]:
@@ -181,8 +425,12 @@ def _build_span_exporter(config: Any) -> Any:
 
     extra = _http_exporter_kwargs(OTLPSpanExporter)
     if config.endpoint:
-        return OTLPSpanExporter(endpoint=_resolve_endpoint(config.endpoint, 'v1/traces'), headers=headers, **extra)
-    return OTLPSpanExporter(headers=headers, **extra)
+        exporter = OTLPSpanExporter(endpoint=_resolve_endpoint(config.endpoint, 'v1/traces'), headers=headers, **extra)
+    else:
+        exporter = OTLPSpanExporter(headers=headers, **extra)
+    if headers:
+        _replace_http_headers(exporter, headers)
+    return exporter
 
 
 def _build_metric_exporter(config: Any) -> Any:
@@ -207,8 +455,14 @@ def _build_metric_exporter(config: Any) -> Any:
 
     extra = _http_exporter_kwargs(OTLPMetricExporter)
     if config.endpoint:
-        return OTLPMetricExporter(endpoint=_resolve_endpoint(config.endpoint, 'v1/metrics'), headers=headers, **extra)
-    return OTLPMetricExporter(headers=headers, **extra)
+        exporter = OTLPMetricExporter(
+            endpoint=_resolve_endpoint(config.endpoint, 'v1/metrics'), headers=headers, **extra
+        )
+    else:
+        exporter = OTLPMetricExporter(headers=headers, **extra)
+    if headers:
+        _replace_http_headers(exporter, headers)
+    return exporter
 
 
 def build_providers(
@@ -254,6 +508,7 @@ def build_providers(
     # unsafe to export with must not become acceptable just because the
     # caller brought its own mapper.
     validate_transport_security(config)
+    install_otel_log_redaction()
 
     try:
         from opentelemetry.sdk.metrics import MeterProvider
@@ -287,6 +542,9 @@ def build_providers(
                 reader = PeriodicExportingMetricReader(_build_metric_exporter(config))
                 meter_provider = MeterProvider(resource=resource, metric_readers=[reader])
             meter = meter_provider.get_meter(SCOPE_NAME)
+        # Re-run after lazy exporter imports so every newly created child logger
+        # under opentelemetry.exporter.* / urllib3.* also gets the filter directly.
+        install_otel_log_redaction()
     except BaseException:
         if tracer_provider is not None:
             try:

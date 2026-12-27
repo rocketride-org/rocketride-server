@@ -56,6 +56,7 @@ template <typename... DebugInfo>
     // Crashpad's); a crash or a second fatality keeps it
     [[maybe_unused]] bool keepAbort = true;
     if (!_exch(fatalityExecuting(), true)) {
+        drainOutputForCrash();
         log::write(location, Color::Red,
                    "Fatal:", std::forward<DebugInfo>(info)..., '\n',
                    Backtrace());
@@ -92,6 +93,7 @@ template <typename... DebugInfo>
     // existing platform-safe quickExit).
     if (async::cancelled(location, true) || !keepAbort)
         application::quickExit(1);
+    fatalityFinished().store(true, std::memory_order_release);
     std::abort();
 #else
     std::quick_exit(1);

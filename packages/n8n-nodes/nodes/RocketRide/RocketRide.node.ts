@@ -342,6 +342,10 @@ export class RocketRide implements INodeType {
 					);
 				}
 
+				// Refuse redirects: n8n-core 1.94–2.0 re-attaches Authorization across
+				// redirected origins, leaking the rr_ key, and the gateway never redirects.
+				requestOptions.disableFollowRedirect = true;
+
 				const raw = await this.helpers.httpRequestWithAuthentication.call(
 					this,
 					'rocketRideApi',
@@ -353,9 +357,15 @@ export class RocketRide implements INodeType {
 					pairedItem: { item: i },
 				});
 			} catch (error) {
-				const message = isConnectionError(error)
-					? reachabilityMessage(baseUrl, (error as Error).message || 'connection error')
-					: (error as Error).message;
+				let message = (error as Error).message;
+				// n8n gives every refused call a general message ("Bad request - please check
+				// your parameters"); what the server said is in the error's description
+				const { description } = error as { description?: unknown };
+				if (isConnectionError(error)) {
+					message = reachabilityMessage(baseUrl, message || 'connection error');
+				} else if (typeof description === 'string' && description && !message.includes(description)) {
+					message = `${message}: ${description}`;
+				}
 
 				if (this.continueOnFail()) {
 					returnData.push({ json: { error: message }, pairedItem: { item: i } });

@@ -32,7 +32,6 @@
 
 import React, { CSSProperties, ReactNode, useEffect, useId, useRef } from 'react';
 import { commonStyles } from '../../themes/styles';
-import { injectLookStyles } from '../../themes/lookStyles';
 import { useShellLook } from '../workspace/WorkspaceContext';
 
 // =============================================================================
@@ -263,9 +262,9 @@ export function Modal({
 	// `title` is a React node and no explicit ariaLabel was given — otherwise the
 	// dialog would end up unnamed for assistive tech.
 	const titleId = useId();
-	// The look it is drawn in: on the backdrop, so the shared pieces inside switch
+	// The look it is drawn in, as data-rr-look on the backdrop. No stylesheet
+	// reads it any more; kept until the ShellLook plumbing is removed.
 	const look = useShellLook();
-	injectLookStyles();
 	const labelledByTitle = ariaLabel == null && title != null && typeof title !== 'string';
 
 	// Ref to the dialog box, for focus placement and the Tab focus trap.

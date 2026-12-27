@@ -22,6 +22,7 @@ const {
 	makeFullTestAction,
 	makeTestAction,
 	makeContainerRuntimeTestAction,
+	nodeSelectionArgs,
 } = require('./tasks');
 
 // What every test node declares in each of its services files, and no seeded node may declare
@@ -142,9 +143,10 @@ test('the server keeps core and the plain files of the nodes folder; nothing of 
 	// Not llm_x, not the C++ node, not their requirement files, and not an older build's index.json
 	assert.deepStrictEqual(listed('dist/server/nodes'), ['__init__.py', 'core']);
 	// A seeded node's requirement files are in its seed folder
-	assert.deepStrictEqual(listed('dist/server/seed/nodes/llm_x').filter((file) => file.startsWith('requirement')), [
-		'requirements.txt',
-	]);
+	assert.deepStrictEqual(
+		listed('dist/server/seed/nodes/llm_x').filter((file) => file.startsWith('requirement')),
+		['requirements.txt']
+	);
 	// No node archive beside the server
 	assert.ok(!fs.existsSync(path.join(root, 'dist', 'nodes')));
 });
@@ -226,7 +228,10 @@ test('the seed manifest has one entry per definition file, shaped like an apps.j
 
 test('two definitions of one logical type are refused', async () => {
 	const { root, sync } = makeTree();
-	fs.writeFileSync(path.join(root, 'src', 'embed_y', 'services.again.json'), '{"protocol": "rocketride.provider_x://"}');
+	fs.writeFileSync(
+		path.join(root, 'src', 'embed_y', 'services.again.json'),
+		'{"protocol": "rocketride.provider_x://"}'
+	);
 
 	await assert.rejects(
 		syncNodes({}, sync),
@@ -415,13 +420,39 @@ test('nodes:test-full runs the full node tests, the doors tests, then nodes:test
 });
 
 test('nodes:test-full leaves the doors tests out of a run the caller selects', () => {
-	for (const options of [{ pytest: ['-k question'] }, { pytestPattern: 'llm' }, { markers: 'skip_node' }]) {
+	const selections = [
+		{ pytest: ['-k question'] },
+		{ pytestPattern: 'llm' },
+		{ markers: 'skip_node' },
+		{ nodes: 'chunker' },
+	];
+	for (const options of selections) {
 		const { steps } = makeFullTestAction(options);
 		assert.deepStrictEqual(
 			steps.map((step) => (typeof step === 'string' ? step : step.name)),
 			['nodes:test-full:long', 'nodes:test']
 		);
 	}
+});
+
+test('nodes:test --nodes takes node folders, all or none, and turns them into pytest --only-nodes arguments', () => {
+	const known = new Set(['chunker', 'parse', 'llm_openai']);
+	assert.deepStrictEqual(nodeSelectionArgs(undefined, known), []);
+	assert.deepStrictEqual(nodeSelectionArgs('all', known), []);
+	assert.deepStrictEqual(nodeSelectionArgs('none', known), ['--only-nodes=none']);
+	assert.deepStrictEqual(nodeSelectionArgs(' all ', known), []);
+	assert.deepStrictEqual(nodeSelectionArgs(' none ', known), ['--only-nodes=none']);
+	assert.deepStrictEqual(nodeSelectionArgs('parse, chunker,,parse', known), ['--only-nodes=chunker,parse']);
+	for (const value of ['', ',', 'chunkr', 'chunker,nosuch', 'none,chunker', 'all,parse', 'core', 'chunker;x']) {
+		assert.throws(() => nodeSelectionArgs(value, known), /^Error: --nodes=/, value);
+	}
+});
+
+test("nodes:test --nodes knows this tree's node folders, and refuses another before anything is built", () => {
+	assert.deepStrictEqual(nodeSelectionArgs('chunker,parse'), ['--only-nodes=chunker,parse']);
+	assert.throws(() => nodeSelectionArgs('core'), /no node folder core/);
+	assert.throws(() => makeTestAction({ test_full: false, nodes: 'nosuch' }), /no node folder nosuch/);
+	assert.throws(() => makeFullTestAction({ nodes: 'nosuch' }), /no node folder nosuch/);
 });
 
 test('nodes:test-full keeps its report-only runs in one listing', () => {

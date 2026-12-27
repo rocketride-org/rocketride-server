@@ -190,7 +190,7 @@ const styles = {
 		alignItems: 'center',
 		padding: '0 12px',
 		fontSize: 12,
-		color: 'var(--rr-text-tertiary, #888)',
+		color: 'var(--rr-text-caption)',
 		fontFamily: 'var(--rr-font-family)',
 	} as CSSProperties,
 	toolbarBtn: {
@@ -201,7 +201,7 @@ const styles = {
 		height: '100%',
 		border: 'none',
 		background: 'transparent',
-		color: 'var(--rr-text-tertiary)',
+		color: 'var(--rr-text-caption)',
 		cursor: 'pointer',
 		fontSize: 14,
 		flexShrink: 0,

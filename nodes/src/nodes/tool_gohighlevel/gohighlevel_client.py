@@ -553,8 +553,8 @@ def _guidance(status_code: int, message: str) -> str:
     if status_code == 403:
         if 'does not have access to this location' in lowered:
             return (
-                "the token is probably fine and locationId is missing or mismatched: set the node's "
-                "Location ID to the sub-account the connection's Private Integration Token belongs to"
+                "the token is probably fine and locationId is missing or mismatched: set the connection's "
+                'Location ID to the sub-account its Private Integration Token belongs to'
             )
         if 'forbidden resource' in lowered:
             return (

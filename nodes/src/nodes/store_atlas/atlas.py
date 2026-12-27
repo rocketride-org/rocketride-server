@@ -33,7 +33,6 @@ depends(requirements)
 
 from typing import List, Callable, Dict, Any, Mapping, Optional
 from uuid import uuid4
-import sys
 import numpy as np
 
 from pymongo import MongoClient
@@ -331,22 +330,24 @@ class Store(DocumentStoreBase):
             if chunk.embedding is None:
                 raise Exception('No embedding in document')
 
+            meta = chunk.metadata.__dict__
             doc = {
                 '_id': str(uuid4()),
                 'embedding': chunk.embedding,
                 'content': chunk.page_content,
-                'meta': chunk.metadata.__dict__,
+                'meta': meta,
             }
 
-            doc_size = sys.getsizeof(doc)
-            sum_size += doc_size
-            documents.append(doc)
+            doc_size = self.estimatePayloadBytes(chunk.page_content, meta, chunk.embedding)
 
-            # Flush when batch size or payload limit is reached
-            if len(documents) >= 500 or sum_size > self.payload_limit:
+            # Flush before exceeding batch count or payload limit
+            if documents and (len(documents) >= 500 or sum_size + doc_size > self.payload_limit):
                 self.collection.insert_many(documents)
                 documents = []
                 sum_size = 0
+
+            documents.append(doc)
+            sum_size += doc_size
 
         # Insert remaining documents
         if documents:
