@@ -143,6 +143,13 @@ CONST_WATCH_SETTLE = 2.0
 # The values behind the labels, which Kubernetes cuts to 63 plain characters
 ANNOTATION_TASK = 'rocketride.task-id'
 ANNOTATION_EAS = 'rocketride.eas-instance'
+# On the pod: the seconds its engine waits for it to run (start_timeout), for the sweep of any engine
+ANNOTATION_START_TIMEOUT = 'rocketride.start-timeout'
+
+# Seconds a pod may stay Pending past its own start_timeout before the sweep deletes it
+CONST_ABANDONED_GRACE = 300.0
+# The most pods one kubectl delete names: they go on one command line
+CONST_ABANDONED_PER_DELETE = 100
 
 # A task's pod is never replaced (backoffLimit 0), so node autoscalers are asked to leave its node alone while it runs
 DEFAULT_POD_ANNOTATIONS: Dict[str, str] = {
@@ -310,6 +317,20 @@ def pod_annotations(text: str) -> Dict[str, str]:
         # Without the text: each task's start raises this to the client that asked for it
         raise ValueError('k8s.pod_annotations must be a JSON object whose values are strings')
     return {**DEFAULT_POD_ANNOTATIONS, **value}
+
+
+def start_limit(metadata: Mapping[str, Any]) -> Optional[float]:
+    """
+    How long the engine that made a pod waits for it to run, as that engine wrote on it.
+
+    Args:
+        metadata: The pod's metadata as the API gives it.
+
+    Returns:
+        The seconds; None when the pod does not say, as one an older engine made.
+    """
+    text = (metadata.get('annotations') or {}).get(ANNOTATION_START_TIMEOUT, '')
+    return float(text) if re.fullmatch(r'[0-9]{1,9}', text) else None
 
 
 def label_value(text: str) -> str:
@@ -1764,6 +1785,10 @@ class K8sLauncher(Launcher):
         self._cli = cli or KubectlCli(context=self.config['context'], namespace=self.config['namespace'])
         # The Jobs a cleanup, a rollback or the startup sweep could not delete
         self._leftovers = Leftovers()
+        # The task pods the last sweep saw Pending, by uid, and when this engine first did, by the loop's clock
+        self._pending: Dict[str, float] = {}
+        # prepare() found a cluster tasks can run in: only that one is swept
+        self._ready = False
         self._prepared: Optional[asyncio.Future] = None
         # Which pods and Jobs are this engine instance's
         self._selector = f'{LABEL_EAS}={label_value(self.config["instance"])}'
@@ -1795,8 +1820,11 @@ class K8sLauncher(Launcher):
         return not self._environ.get('KUBERNETES_SERVICE_HOST')
 
     def cleanup_leftovers(self) -> None:
-        """Delete, in the background, the Jobs an earlier delete could not."""
-        self._leftovers.look()
+        """
+        Delete, in the background, the Jobs an earlier delete could not, and now and then the abandoned pods
+        (``_sweep_abandoned``).
+        """
+        self._leftovers.look(self._sweep_abandoned if self._ready else None)
 
     async def prepare(self) -> None:
         """
@@ -1828,6 +1856,7 @@ class K8sLauncher(Launcher):
             await self._watcher.start()
         except OSError as e:
             raise K8sError(f'No usable kubectl for --runtime=k8s: {e}') from e
+        self._ready = True
         debug(
             f'[k8s] namespace {self.config["namespace"]}, context {self.config["context"] or "(current)"}; '
             f'tasks dialled at {"a forwarded port" if self.forwarded else "the pod IP"}'
@@ -1920,6 +1949,54 @@ class K8sLauncher(Launcher):
                 self._hold(name.rpartition('/')[2], K8sError(f'left by an earlier run: {why}'))
         elif names:
             debug(f'[k8s] removed {len(names)} job(s) left by an earlier run of {self.config["instance"]}')
+
+    async def _sweep_abandoned(self) -> None:
+        """
+        Delete the task pods no start waits for any more, of any engine instance.
+
+        The API server may make a Job after the start that asked for it gave up looking, and the instance it is
+        labelled with may never start again. A pod of it that runs ends by itself, as nobody sends it a task; one
+        that waits for room stays Pending for good and holds its place in the namespace's quota.
+
+        A pod is deleted by its own name, never the Job its labels name: who may create pods can write any Job there.
+        Its Job, which makes no second pod, fails with it and goes after its TTL (measured on k3s 1.33). How long a pod
+        has been Pending is counted from when this engine first saw it, so the cluster's clock does not matter.
+
+        Raises:
+            K8sError: If the cluster refused any of it, or kubectl did not end in time.
+        """
+        # The metadata alone, not each pod's whole spec; as JSON, since an annotation can hold any text, a newline too
+        listed = await self._cli.run(
+            [
+                'get',
+                'pods',
+                '-l',
+                LABEL_TASK,
+                '--field-selector=status.phase=Pending',
+                '-o',
+                'jsonpath-as-json={.items[*].metadata}',
+            ]
+        )
+        now = asyncio.get_running_loop().time()
+        # One already being deleted stays Pending while a finalizer or a lost node holds it: it is asked for no more
+        pods = {pod['uid']: pod for pod in json.loads(listed.stdout) if not pod.get('deletionTimestamp')}
+        self._pending = {uid: self._pending.get(uid, now) for uid in pods}
+        abandoned = []
+        for uid, pod in pods.items():
+            limit = start_limit(pod)
+            if limit is not None and now - self._pending[uid] > limit + CONST_ABANDONED_GRACE:
+                abandoned.append(pod['name'])
+        refused = []
+        # A refusal does not end the sweep: those the cluster keeps must not stand before the others
+        for i in range(0, len(abandoned), CONST_ABANDONED_PER_DELETE):
+            names = abandoned[i : i + CONST_ABANDONED_PER_DELETE]
+            deleted = await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'], check=False)
+            if deleted.returncode != 0:
+                refused.append(deleted.stderr.strip())
+            else:
+                debug(f'[k8s] deleted {len(names)} pod(s) that no start waited for any more: {", ".join(names)}')
+        if refused:
+            raise K8sError(f'kubectl delete pod failed: {"; ".join(refused)[:1000]}')
 
     async def _roll_back(
         self, job: str, port: Optional[int], process: Optional[asyncio.subprocess.Process], create: str
@@ -2169,7 +2246,14 @@ class K8sLauncher(Launcher):
                 'backoffLimit': 0,
                 'ttlSecondsAfterFinished': int(cfg['ttl']),
                 'template': {
-                    'metadata': {'labels': labels, 'annotations': pod_annotations(cfg['pod_annotations'])},
+                    'metadata': {
+                        'labels': labels,
+                        # Last, so no setting replaces it: the sweep of any engine reads it
+                        'annotations': {
+                            **pod_annotations(cfg['pod_annotations']),
+                            ANNOTATION_START_TIMEOUT: cfg['start_timeout'],
+                        },
+                    },
                     'spec': pod,
                 },
             },

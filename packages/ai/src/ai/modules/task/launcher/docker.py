@@ -95,6 +95,10 @@ STATS_LIMIT = 256 * 1024
 CONST_LATE_CREATE_WINDOW = CONST_CLI_TIMEOUT
 CONST_LATE_CREATE_POLL = 2.0
 
+# A container still not started this many seconds after its create has no start waiting for it: from the create to
+# docker start and its look, a start takes at most four commands of CONST_CLI_TIMEOUT each
+CONST_ABANDONED_AFTER = 600
+
 # Bytes of what a CLI attached to a starting task passed on that are masked; 4000 characters take at most 16000 bytes
 CONST_SAID_KEPT = 16000
 
@@ -392,9 +396,9 @@ def container_name(task_id: str) -> str:
     while the daemon may make the container all the same, and the rollback
     removes it by this name, looking for it for one more CLI timeout
     (``remove_made_late``). One the daemon makes later still is never
-    started, and stays until the engine's next start sweeps it. The id is cut
-    to what a name allows; the suffix tells two runs of one task, and two
-    engines on one daemon, apart.
+    started, and the sweep of abandoned starts removes it
+    (``_sweep_abandoned``). The id is cut to what a name allows; the suffix
+    tells two runs of one task, and two engines on one daemon, apart.
 
     Args:
         task_id: The task's id.
@@ -473,7 +477,7 @@ async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]
     comes after it. ``remove`` is tried every ``CONST_LATE_CREATE_POLL``
     seconds until it removes something or the window ends, each try given
     what is left of the window; what the runtime makes later still is left to
-    the sweep of the engine's next start. Failed tries are
+    the sweep of abandoned starts (``cleanup_leftovers``). Failed tries are
     logged once, at the end. When the last one failed, nobody knows whether
     the thing is there, and the leftovers go on trying.
 
@@ -1398,6 +1402,8 @@ class DockerLauncher(Launcher):
         self._cli = cli or DockerCli()
         # The containers a cleanup, a rollback or the startup sweep could not remove
         self._leftovers = Leftovers()
+        # prepare() found a daemon tasks can run on: only that one is swept
+        self._ready = False
         self._prepared: Optional[asyncio.Future] = None
         # Decided by prepare(): dial a published port (True) or the container IP (False)
         self.published: Optional[bool] = None
@@ -1410,8 +1416,11 @@ class DockerLauncher(Launcher):
         return CONST_CONTAINER_DATA_PATH
 
     def cleanup_leftovers(self) -> None:
-        """Remove, in the background, the containers an earlier removal could not."""
-        self._leftovers.look()
+        """
+        Remove, in the background, the containers an earlier removal could not, and now and then the abandoned ones
+        (``_sweep_abandoned``).
+        """
+        self._leftovers.look(self._sweep_abandoned if self._ready else None)
 
     async def prepare(self) -> None:
         """
@@ -1460,6 +1469,7 @@ class DockerLauncher(Launcher):
             f'tasks dialled at {"a published port" if self.published else "the container IP"}, running as {who}'
         )
         await self._sweep()
+        self._ready = True
 
     async def daemon_endpoint(self) -> str:
         """
@@ -1586,6 +1596,41 @@ class DockerLauncher(Launcher):
             why,
             gone,
         )
+
+    async def _sweep_abandoned(self) -> None:
+        """
+        Remove the old task containers that do not run, of any engine instance.
+
+        The daemon may make a container after the start that asked for it gave up looking, or make it and lose the
+        answer: nobody will start it, and the instance it is labelled with may never start again. ``prune`` takes no
+        container that runs, and the daemon tells the age by its own clock. One that ran and was not removed as it
+        ended (``--rm``) goes the same way. The daemon does one prune at a time: while another engine's runs, this one
+        has nothing to do.
+
+        Raises:
+            DockerError: If the daemon refused, or the CLI did not end in time.
+        """
+        result = await self._cli.run(
+            [
+                'container',
+                'prune',
+                '--force',
+                '--filter',
+                f'label={LABEL_TASK}',
+                '--filter',
+                f'until={CONST_ABANDONED_AFTER}s',
+            ],
+            check=False,
+        )
+        if result.returncode != 0:
+            if 'prune operation is already running' in result.stderr.lower():
+                debug('[docker] the sweep of abandoned containers is left to a prune that runs already')
+                return
+            raise DockerError(f'docker container prune failed (exit {result.returncode}): {result.stderr.strip()}')
+        # One id a line, after a heading and before the space reclaimed
+        removed = [line for line in result.stdout.split() if re.fullmatch(r'[0-9a-f]{64}', line)]
+        if removed:
+            debug(f'[docker] removed {len(removed)} abandoned task container(s) that did not run')
 
     @staticmethod
     def task_args(spec: LaunchSpec, modelserver: Optional[str]) -> List[str]:

@@ -2114,6 +2114,80 @@ async def test_a_create_the_daemon_refuses_leaves_nothing_to_remove():
     assert cli.commands()[-1] == 'create'
 
 
+PRUNE = ['container', 'prune', '--force', '--filter', 'label=rocketride.task', '--filter', 'until=600s']
+
+
+async def test_the_cleanup_passes_remove_abandoned_containers(monkeypatch):
+    """A container the daemon made once nobody looked for it any more (#4518) is removed by a later pass, whichever
+    instance it is labelled with: asked of the daemon by the task label and by its age, never by the instance.
+    """
+    said = []
+    monkeypatch.setattr(dk, 'debug', said.append)
+    ids = ['a' * 64, 'b' * 64]
+    cli = FakeCli(container=CliResult(0, f'Deleted Containers:\n{ids[0]}\n{ids[1]}\n\nTotal reclaimed space: 0B\n', ''))
+    launcher = _launcher(cli)
+    # Not before the daemon is known to be one tasks run on
+    await _cleanup_pass(launcher)
+    assert cli.calls == []
+    await launcher.prepare()
+    await _cleanup_pass(launcher)
+    assert cli.calls[-1].args == PRUNE
+    assert [line for line in said if 'removed 2 abandoned task container(s) that did not run' in line]
+    # Once in five minutes, not at every pass
+    await _cleanup_pass(launcher)
+    assert cli.commands().count('container') == 1
+
+
+@pytest.mark.parametrize(
+    'refusal, warned',
+    [('a prune operation is already running', 0), ('permission denied', 1)],
+    ids=['another engine sweeps', 'refused'],
+)
+async def test_a_prune_that_runs_already_is_no_failed_sweep(refusal, warned, monkeypatch):
+    """The daemon does one prune at a time, so two engines that sweep together meet: that is no failure to tell."""
+    said = []
+    monkeypatch.setattr(base, 'warning', said.append)
+    launcher = _launcher(FakeCli(container=CliResult(1, '', f'Error response from daemon: {refusal}\n')))
+    await launcher.prepare()
+    await _cleanup_pass(launcher)
+    assert len(said) == warned
+    assert all(refusal in line for line in said)
+
+
+async def test_a_remote_daemon_is_never_pruned():
+    """prepare() refuses a daemon on another host: the passes that follow remove nothing there."""
+    cli = FakeCli(context=CliResult(0, 'tcp://10.0.0.5:2376\n', ''))
+    launcher = _launcher(cli)
+    with pytest.raises(DockerError, match='another host'):
+        await launcher.prepare()
+    await _cleanup_pass(launcher)
+    assert 'container' not in cli.commands()
+
+
+async def test_an_abandoned_container_is_older_than_any_start(monkeypatch):
+    """A container that a start still works on must be younger than what the sweep takes: from its create on, a start
+    may take as long as all its commands and waits together, each to its own timeout. The sweep waits twice that.
+    """
+    waits = []
+
+    async def wait_for(work, timeout, real=asyncio.wait_for):
+        """Asyncio's own, and how long it was to wait."""
+        waits.append(timeout)
+        return await real(work, timeout)
+
+    cli = FakeCli()
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    cli.calls.clear()
+    monkeypatch.setattr(dk.asyncio, 'wait_for', wait_for)
+    await launcher.start(_spec())
+    commands = [call.args[0] for call in cli.calls]
+    before = [call.timeout for call in cli.calls if call.args[0] != 'inspect']
+    # The looks (inspect) are made inside the two waits: for the container to run, and for its address
+    assert commands[:2] == ['create', 'cp'] and set(commands[2:]) == {'inspect'} and len(waits) == 2
+    assert dk.CONST_ABANDONED_AFTER >= 2 * sum(before + waits)
+
+
 async def test_the_late_look_logs_its_failed_tries_once(monkeypatch):
     """A look that fails every time (the daemon gone) is tried until the window ends, each try given what is left of
     it, and logged once at the end, not once a try. Nobody knows then whether the container is there: the leftovers go

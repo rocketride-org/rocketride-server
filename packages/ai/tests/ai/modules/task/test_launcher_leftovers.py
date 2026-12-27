@@ -31,17 +31,29 @@ the log tells an operator once what stays.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 from ai.modules.task.launcher import base
 from ai.modules.task.launcher.base import Leftovers
+from tests.loop_sleep import instantly, patch_module_sleep
 
 
 async def _settle():
     """Let what a pass started run to its end: no fake here waits for a clock."""
     for _ in range(100):
         await asyncio.sleep(0)
+
+
+class _Clock:
+    """The time the leftovers read; it moves when the test moves it."""
+
+    def __init__(self, monkeypatch):
+        """Put it in the place of the loop's clock, in the module under test alone."""
+        self.now = 1000.0
+        patch_module_sleep(monkeypatch, base, instantly())
+        monkeypatch.setattr(base.asyncio, 'get_running_loop', lambda: SimpleNamespace(time=lambda: self.now))
 
 
 async def _pass(leftovers):
@@ -190,3 +202,68 @@ async def test_a_look_with_nothing_held_starts_no_pass(said):
     leftovers.look()
     assert asyncio.all_tasks() == running
     assert said == {'warning': [], 'debug': []}
+
+
+async def test_a_sweep_runs_at_the_first_look_then_once_every_five_minutes(monkeypatch, said):
+    """The server looks every minute; the sweep of abandoned starts is due at the first look and 300 s after it."""
+    clock = _Clock(monkeypatch)
+    leftovers, swept = Leftovers(), []
+
+    async def sweep():
+        """A sweep, by the time it ran."""
+        swept.append(clock.now)
+
+    for minute in range(12):
+        clock.now = 1000.0 + 60 * minute
+        leftovers.look(sweep)
+        await _settle()
+    assert swept == [1000.0, 1300.0, 1600.0]
+
+
+async def test_a_sweep_waits_until_the_runtime_is_ready(monkeypatch, said):
+    """Looks without a sweep use up no turn: the first one that brings it runs it."""
+    _Clock(monkeypatch)
+    leftovers, swept = Leftovers(), []
+
+    async def sweep():
+        """A sweep."""
+        swept.append('swept')
+
+    leftovers.look()
+    await _settle()
+    leftovers.look(sweep)
+    await _settle()
+    assert swept == ['swept']
+
+
+async def test_a_sweep_that_fails_is_a_warning_once_and_what_is_held_goes_first(monkeypatch, said):
+    """An operator is told that the sweep does not work, once until it works again; the removals before it are done all
+    the same, and the next sweep comes in its turn.
+    """
+    clock = _Clock(monkeypatch)
+    leftovers, things = Leftovers(), _Things()
+    answers = ['refused', 'refused', 'works', 'refused']
+
+    async def sweep():
+        """A sweep the runtime refuses, or not."""
+        assert things.gone == ['a']
+        if answers.pop(0) == 'refused':
+            raise RuntimeError('prune is not allowed')
+
+    things.hold(leftovers, 'a')
+    said['warning'].clear()
+    told = []
+    while answers:
+        left = len(answers)
+        leftovers.look(sweep)
+        await _settle()
+        assert len(answers) == left - 1
+        told.append((len(said['warning']), sum('prune is not allowed' in line for line in said['debug'])))
+        # Not due yet
+        clock.now += 60
+        leftovers.look(sweep)
+        await _settle()
+        assert len(answers) == left - 1
+        clock.now += 240
+    assert told == [(1, 0), (1, 1), (1, 1), (2, 1)]
+    assert all('sweep of abandoned task starts failed' in line for line in said['warning'])

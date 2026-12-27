@@ -259,7 +259,10 @@ left behind.
 
 A container Docker does not remove, or does not remove in time, is named in a
 warning, and the engine keeps trying, about once a minute, until it is gone. A
-port the container was published on stays taken until then.
+port the container was published on stays taken until then. Every five minutes
+the engine also removes the task containers on its Docker host, its own and
+those of other engines, that were created more than ten minutes ago and do not
+run: Docker can create one after the start that asked for it has already failed.
 
 ## When a task ends without reporting it
 
@@ -384,7 +387,7 @@ enforces the `restricted` Pod Security Standard.
 | Resource                  | Verbs                            | For                                                                                                                    |
 | ------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `jobs` (`batch`)          | `create`, `list`, `delete`       | A Job per task.                                                                                                        |
-| `pods`                    | `get`, `list`, `watch`, `delete` | Following a task's pod, and stopping it.                                                                               |
+| `pods`                    | `get`, `list`, `watch`, `delete` | Following a task's pod, stopping it, and removing abandoned ones.                                                      |
 | `pods/attach`             | `create`, `get`                  | The task's input and output.                                                                                           |
 | `pods/exec`               | `create`, `get`                  | Optional, and a strong right (see the readings below): the task's own CPU total, for billing its last seconds.         |
 | `pods/portforward`        | `create`, `get`                  | Tasks dialled through a forwarded port: `RR_K8S_REACH=forward`, or `auto` with the engine outside the cluster (below). |
@@ -413,7 +416,7 @@ Everything else is set in the engine's environment or its `.env` file:
 | `RR_K8S_INSTANCE`                             | `<hostname>-<engine port>`                         | Labels the engine's Jobs. It must stay the same across restarts so the engine can remove Jobs an earlier run left behind.                                                                                                                                                                               |
 | `RR_K8S_NODE_SELECTOR`                        | none                                               | `key=value[,key=value]`: the node labels a task's pod asks for.                                                                                                                                                                                                                                         |
 | `RR_K8S_TOLERATIONS`                          | none                                               | A JSON list of tolerations, as a pod spec holds them.                                                                                                                                                                                                                                                   |
-| `RR_K8S_POD_ANNOTATIONS`                      | the two [below](#node-autoscaling)                 | A JSON object of strings: annotations for each task's pod, added to the default ones; a default one named here takes the value given here.                                                                                                                                                              |
+| `RR_K8S_POD_ANNOTATIONS`                      | the two [below](#node-autoscaling)                 | A JSON object of strings: annotations for each task's pod, added to the default ones; a default one named here takes the value given here. `rocketride.start-timeout` is always the engine's own.                                                                                                       |
 | `RR_K8S_NODE`                                 | none                                               | The node tasks run on; `same` is the engine's own, read from `NODE_NAME`.                                                                                                                                                                                                                               |
 | `RR_K8S_RUNTIME_CLASS`                        | none                                               | The pods' runtime class.                                                                                                                                                                                                                                                                                |
 | `RR_K8S_START_TIMEOUT`                        | `120`                                              | Seconds a task's pod may take to run before the start fails.                                                                                                                                                                                                                                            |
@@ -557,7 +560,11 @@ An engine that runs as a pod needs the same annotations on its own pod
   that an earlier run left behind. A finished Job it never got to is removed
   by the cluster after `RR_K8S_TTL`. A Job the cluster does not delete is named
   in a warning, and the engine keeps trying, about once a minute, until it is
-  gone.
+  gone. Every five minutes the engine also deletes task pods in its namespace,
+  whichever `RR_K8S_INSTANCE` they carry, that have stayed `Pending` five
+  minutes longer than the `RR_K8S_START_TIMEOUT` they were started with: no
+  start waits for them any more, and they would hold their place in the
+  namespace's quota.
 
 The other [known limits](#known-limits) above hold here too: no GPU, no files
 of the engine host, no custom node the image lacks, a

@@ -96,6 +96,9 @@ CONST_LEFTOVERS_REFUSED_PER_PASS = 10
 #: The most leftovers held at once: a runtime that never removes anything must not fill the engine's memory
 CONST_LEFTOVERS_HELD = 1000
 
+#: Seconds between two sweeps of the starts nobody waits for any more, whichever engine made them
+CONST_ABANDONED_SWEEP_EVERY = 300.0
+
 # The launch line's format; the engine refuses any other version
 LAUNCH_LINE_VERSION = 1
 
@@ -442,8 +445,8 @@ class Leftovers:
 
     The run it was made for is over, so nothing else asks for it again before the engine's next start, whose sweep
     looks under that engine's own instance id only. ``TaskServer``'s cleanup loop asks for a pass once a minute
-    (``Launcher.cleanup_leftovers``). All is held in
-    memory: an engine that ends lets go of it.
+    (``Launcher.cleanup_leftovers``). A pass also runs the runtime's sweep of abandoned starts, when it is due. All
+    is held in memory: an engine that ends lets go of it.
     """
 
     def __init__(self) -> None:
@@ -452,6 +455,10 @@ class Leftovers:
         self._held: Dict[str, Tuple[Callable[[], Awaitable[Any]], Optional[Callable[[], None]]]] = {}
         # The pass that runs, or the last one (a reference keeps it alive)
         self._pass: Optional[asyncio.Task] = None
+        # When the next sweep of abandoned starts is due, by the loop's clock; None before the first
+        self._sweep_due: Optional[float] = None
+        # The last sweep failed, and the log has said so
+        self._sweep_failed = False
 
     def hold(
         self,
@@ -485,12 +492,40 @@ class Leftovers:
             f'{name} was not removed ({reason}); it may still run, and the engine keeps trying, about once a minute'
         )
 
-    def look(self) -> None:
-        """Start a pass in the background, unless there is nothing to do or the last pass still runs."""
+    def look(self, sweep: Optional[Callable[[], Awaitable[None]]] = None) -> None:
+        """
+        Start a pass in the background, unless there is nothing to do or the last pass still runs.
+
+        Args:
+            sweep: Removes the starts nobody waits for any more; run after what is held, once every
+                ``CONST_ABANDONED_SWEEP_EVERY`` seconds. None: the runtime is not ready for it.
+        """
         if self._pass is not None and not self._pass.done():
             return
-        if self._held:
-            self._pass = asyncio.ensure_future(self._try_again())
+        now = asyncio.get_running_loop().time()
+        if sweep is not None and (self._sweep_due is None or now >= self._sweep_due):
+            self._sweep_due = now + CONST_ABANDONED_SWEEP_EVERY
+        else:
+            sweep = None
+        if self._held or sweep is not None:
+            self._pass = asyncio.ensure_future(self._run(sweep))
+
+    async def _run(self, sweep: Optional[Callable[[], Awaitable[None]]]) -> None:
+        """One pass: what is held, then the sweep if one is due; of sweeps that fail in a row the first is a warning."""
+        await self._try_again()
+        if sweep is None:
+            return
+        try:
+            await sweep()
+        except Exception as e:
+            said = f'The sweep of abandoned task starts failed, and the engine keeps trying: {e}'
+            if self._sweep_failed:
+                debug(said)
+            else:
+                warning(said)
+            self._sweep_failed = True
+        else:
+            self._sweep_failed = False
 
     async def _try_again(self) -> None:
         """Try to remove everything held, those not reached by the last pass first."""

@@ -80,6 +80,7 @@ from ai.modules.task.launcher.k8s import (
 )
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
+from tests.loop_sleep import instantly, patch_module_sleep
 
 from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cleanup_pass, _cut_through_the_secret, _masked
@@ -1109,16 +1110,20 @@ async def test_manifest_pod_asks_node_autoscalers_to_leave_it():
     assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
         'karpenter.sh/do-not-disrupt': 'true',
         'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+        'rocketride.start-timeout': '120',
     }
 
 
 async def test_manifest_pod_annotations_add_to_the_defaults_and_replace_them():
+    """The operator's annotations win over the defaults, but not over the start timeout every engine's sweep reads."""
     cli = FakeKubectl()
-    await _launcher(cli, pod_annotations='{"karpenter.sh/do-not-disrupt": "8h", "team": "ingest"}').start(_spec())
+    annotations = {'karpenter.sh/do-not-disrupt': '8h', 'team': 'ingest', 'rocketride.start-timeout': '1'}
+    await _launcher(cli, pod_annotations=json.dumps(annotations), start_timeout='45').start(_spec())
     assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
         'karpenter.sh/do-not-disrupt': '8h',
         'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
         'team': 'ingest',
+        'rocketride.start-timeout': '45',
     }
 
 
@@ -2653,6 +2658,141 @@ async def test_a_late_job_no_look_could_delete_is_deleted_by_a_later_pass(monkey
     await _cleanup_pass(launcher)
     await _cleanup_pass(launcher)
     assert [args[2] for args in cli.deletes('job')] == [cli.job]
+
+
+def _pending_pod(name, uid=None, annotations=None, **more):
+    """A task pod's metadata as the API gives it."""
+    metadata = {'name': name, 'uid': uid or f'uid-{name}', 'labels': {'job-name': 'rr-victim-0123456789ab'}, **more}
+    if annotations is not None:
+        metadata['annotations'] = annotations
+    return metadata
+
+
+class _Pending:
+    """The namespace's Pending pods under a launcher whose cleanup passes the test times."""
+
+    LIST = ['get', 'pods', '-l', 'rocketride.task', '--field-selector=status.phase=Pending', '-o']
+    LIST += ['jsonpath-as-json={.items[*].metadata}']
+
+    def __init__(self, monkeypatch, cli):
+        """No pod is Pending, and the clock stands."""
+        self.now = 1000.0
+        self.pods = []
+        self.cli = cli
+        cli.responses['get pods'] = lambda args, stdin: CliResult(0, json.dumps(self.pods), '')
+        # The clock the passes and the sweep read, in the two modules alone
+        for module in (launcher_base, k8):
+            patch_module_sleep(monkeypatch, module, instantly())
+            monkeypatch.setattr(module.asyncio, 'get_running_loop', lambda: SimpleNamespace(time=lambda: self.now))
+
+    async def passes(self, launcher, seconds):
+        """The server's passes, one a minute, for ``seconds``."""
+        for _ in range(seconds // 60):
+            self.now += 60
+            await _cleanup_pass(launcher)
+
+
+async def test_the_cleanup_passes_delete_a_pod_no_start_waits_for(monkeypatch):
+    """A Job made once nobody looked for it any more leaves its pod Pending for good (#4518): it is deleted once it has
+    been so for its own start timeout and five minutes more, whichever instance it is labelled with.
+    """
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli, start_timeout='5')
+    await launcher.prepare()
+    # Another engine's: its start may take 600 s, and this engine's own 5 s do not count
+    cluster.pods = [_pending_pod('rr-late-x7k2p', annotations={'rocketride.start-timeout': '600'})]
+    await cluster.passes(launcher, 900)
+    assert cli.calls[-1].args == cluster.LIST
+    assert cli.deletes('pod') == []
+    await cluster.passes(launcher, 360)
+    # The pod itself, not the Job its label names: a label is written by whoever makes the pod
+    assert cli.deletes('pod') == [['delete', 'pod', 'rr-late-x7k2p', '--ignore-not-found', '--wait=false']]
+    assert cli.deletes('job') == []
+
+
+@pytest.mark.parametrize(
+    'annotations',
+    [None, {}]
+    + [{'rocketride.start-timeout': text} for text in ('', 'soon', '-1', '1.5', 'nan', '1e3', '\u0661', '9' * 5000)],
+    ids=lambda value: str(value)[:40].encode('ascii', 'replace').decode(),
+)
+async def test_a_pod_that_does_not_say_how_long_its_start_waits_is_left_alone(annotations, monkeypatch):
+    """One an older engine made, or not an engine: nothing says its start is over. The others are swept all the same."""
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    cluster.pods = [
+        _pending_pod('rr-unsaid', annotations=annotations),
+        _pending_pod('rr-late', annotations={'rocketride.start-timeout': '60'}),
+    ]
+    await cluster.passes(launcher, 1200)
+    assert {name for call in cli.deletes('pod') for name in call[2:-2]} == {'rr-late'}
+
+
+async def test_a_pod_that_runs_or_is_another_starts_anew(monkeypatch):
+    """The time counts for one pod while it is Pending: one that ran meanwhile, or a new one of its name, has its own."""
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    said = {'rocketride.start-timeout': '120'}
+    cluster.pods = [_pending_pod('rr-a', 'uid-1', said), _pending_pod('rr-b', 'uid-2', said)]
+    await cluster.passes(launcher, 360)
+    # rr-a runs; rr-b went and another pod has its name
+    cluster.pods = [_pending_pod('rr-b', 'uid-3', said)]
+    await cluster.passes(launcher, 300)
+    assert cli.deletes('pod') == []
+    assert set(launcher._pending) == {'uid-3'}
+
+
+async def test_the_pods_are_not_swept_before_the_cluster_is_known(monkeypatch):
+    """No pass asks a cluster prepare() has not found usable."""
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli)
+    await cluster.passes(launcher, 600)
+    assert cli.calls == []
+
+
+async def test_pods_the_cluster_keeps_do_not_stand_before_the_others(monkeypatch):
+    """The names go on several command lines, and one the cluster refuses ends none of the others: a sweep asks for
+    every abandoned pod, or as many as fit one line would hide all the later ones for good.
+    """
+    monkeypatch.setattr(k8, 'CONST_ABANDONED_PER_DELETE', 2)
+    said = []
+    monkeypatch.setattr(launcher_base, 'warning', said.append)
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+
+    def delete(args, stdin):
+        """The cluster refuses rr-0 and rr-1, and deletes the others."""
+        cluster.pods = [pod for pod in cluster.pods if pod['name'] not in args or pod['name'] in ('rr-0', 'rr-1')]
+        return CliResult(1, '', 'denied by policy') if 'rr-0' in args else CliResult(0, '', '')
+
+    cli.responses['delete pod'] = delete
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    cluster.pods = [_pending_pod(f'rr-{i}', annotations={'rocketride.start-timeout': '1'}) for i in range(5)]
+    await cluster.passes(launcher, 660)
+    assert [call[2:-2] for call in cli.deletes('pod')] == [['rr-0', 'rr-1'], ['rr-2', 'rr-3'], ['rr-4']]
+    assert len(said) == 1 and 'kubectl delete pod failed: denied by policy' in said[0]
+
+
+async def test_a_pod_already_being_deleted_is_not_asked_for_again(monkeypatch):
+    """A finalizer, or a node that is gone, keeps a deleted pod Pending (measured on k3s 1.33): the sweep leaves it."""
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    said = {'rocketride.start-timeout': '1'}
+    cluster.pods = [
+        _pending_pod('rr-going', annotations=said, deletionTimestamp='2026-12-27T11:37:59Z'),
+        _pending_pod('rr-late', annotations=said),
+    ]
+    await cluster.passes(launcher, 660)
+    assert {name for call in cli.deletes('pod') for name in call[2:-2]} == {'rr-late'}
 
 
 async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():
