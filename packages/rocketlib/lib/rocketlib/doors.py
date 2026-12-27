@@ -83,7 +83,12 @@ door bound with ``at()`` refuses a path that names a second one.
   node reaches any path inside the folder and nothing outside it. The folder
   is created by the first write. ``get_url`` defaults to a short expiry.
   ``create_json`` adds an atomic create-if-absent: of racing first writers of
-  one path, exactly one creates it.
+  one path, exactly one creates it. ``self.files.tmp`` is the same door on
+  the scope's ``.tmp`` folder instead, at the top of its file space: the
+  folder a client's own ``.tmp/...`` path names, so a node reads what its
+  caller uploaded before asking and writes what the caller fetches back
+  (``self.files.team.tmp``, ``self.files.tmp.org``: a scope and a folder in
+  either order).
 
 - ``NodeDatabase``: SQL on the scope's own database (``execute``, ``read``,
   ``explain``, ``schema``, ``begin``/``commit``/``rollback``), ``$1..$n``
@@ -132,6 +137,13 @@ STATE_LOCK_BACKOFF = (0.02, 0.25)
 #: Seconds a ``NodeFiles.get_url`` link lives when the node names no expiry.
 FILES_URL_EXPIRES_IN = 300
 
+#: The folder of a scope's file space a ``NodeFiles`` door reaches by default: the nodes' own.
+FILES_NODE_STORAGE = '.node-storage'
+
+#: The short-lived folder at the top of a scope's file space (``NodeFiles.tmp``): the one a client's own
+#: ``.tmp/...`` path names, where a client puts what it attaches to a question and a node puts what it generates.
+FILES_TMP = '.tmp'
+
 #: Bytes a whole-file ``NodeFiles.read`` returns at most unless the node names
 #: another limit (the account FileStore's own ``read`` default).
 FILES_READ_MAX_SIZE = 100 * 1024 * 1024
@@ -174,7 +186,7 @@ class DoorQueryError(DoorError):
     - ``no_transaction_work``: a commit or rollback with no transaction open,
       where work of the last one may already be in the database;
     - ``generated_in_transaction``: a generated query while a transaction is open;
-    - ``overflow``: a result over ``max_rows`` or 1 MiB, its unit rolled back;
+    - ``overflow``: a result over ``max_rows`` or 16 MiB, its unit rolled back;
     - ``timeout``: a statement over its timeout, its unit rolled back;
 
     ``cursor_gone`` and ``busy`` were kinds of the doors before they moved
@@ -207,7 +219,7 @@ class DoorMemoryError(DoorQueryError):
 
     The doors kept a memory budget for results before they moved onto the task's
     connection, and a statement that budget held back was answered with
-    this class. There is no budget now: a reply is 1 MiB at most, and a
+    this class. There is no budget now: a reply is 16 MiB at most, and a
     result that does not fit is a ``DoorQueryError`` of kind ``overflow``.
     It stays a ``DoorQueryError``, so every ``except`` that names either
     class reads as before.
@@ -646,9 +658,27 @@ class NodeState(_ScopeWords):
 # ==== self.files =============================================================
 
 
+def _files_folder(name: Any) -> str:
+    """
+    Check the folder a files door is put on; the server refuses any other one again.
+
+    Args:
+        name: ``.node-storage`` or ``.tmp``.
+
+    Returns:
+        The folder as written.
+
+    Raises:
+        DoorError: Anything else: a node reaches those two folders of its scope and nothing outside them.
+    """
+    if not isinstance(name, str) or name not in (FILES_NODE_STORAGE, FILES_TMP):
+        raise DoorError(f'a files folder is {FILES_NODE_STORAGE} or {FILES_TMP}, got {name!r}')
+    return name
+
+
 class NodeFiles(_ScopeWords):
     """
-    ``self.files``: the ``.node-storage`` folder of the scope the server resolves for the binding (plan 5.7).
+    ``self.files``: the ``.node-storage`` (or ``.tmp``) folder of the scope the server resolves for the binding (plan 5.7).
 
     Paths are relative to that folder; the server refuses ``..`` and every
     root, so nothing outside the folder is reachable, and the folder is shared
@@ -656,11 +686,18 @@ class NodeFiles(_ScopeWords):
     The scope is the default one, or the word a door is bound to
     (``at('@team')``, ``team``, ``org``, ``scope(word)``), or the word a path
     begins with (``'@team/x.txt'``), never two of them.
+
+    The folder is ``.node-storage`` by default; ``tmp`` (``folder('.tmp')``)
+    is this binding's door to the same scope's ``.tmp`` folder, with the same
+    methods, and ``folder('.node-storage')`` the way back. ``.tmp`` sits at
+    the top of the scope's file space, where a client's own paths reach it
+    (a person's ``.tmp/x``, a team's ``@<team>/.tmp/x``, the org's
+    ``@org/.tmp/x``); nothing deletes what is left there yet.
     """
 
-    def __init__(self, binding: Binding, *, scope: str = ''):
+    def __init__(self, binding: Binding, *, scope: str = '', folder: str = FILES_NODE_STORAGE):
         """
-        Bind the door to one binding and one scope word.
+        Bind the door to one binding, one scope word and one folder.
 
         Args:
             binding: The binding's ``correlationId`` from its frozen caller
@@ -670,22 +707,37 @@ class NodeFiles(_ScopeWords):
                 constructor, before the engine binds the caller.
             scope: The scope word this door is bound to (``''`` for the
                 default scope); ``at()`` is how a node gets one.
+            folder: ``.node-storage`` (the default) or ``.tmp``; ``tmp`` and
+                ``folder()`` are how a node gets the other.
+
+        Raises:
+            DoorError: Not a scope word, or not one of the two folders.
         """
-        # Step 1: the binding (read at each request) and the word every request of this door carries
+        # Step 1: the binding (read at each request), and the word and folder every request of this door carries
         self._binding_source = binding
         self._scope = _scope_word(scope)
+        self._folder = _files_folder(folder)
 
-        # Step 2: the binding's door per scope word, shared by all of them
-        self._scoped: Dict[str, 'NodeFiles'] = {self._scope: self}
+        # Step 2: the binding's door per (scope word, folder), shared by all of them
+        self._scoped: Dict[Tuple[str, str], 'NodeFiles'] = {(self._scope, self._folder): self}
 
     @property
     def _binding(self) -> str:
         """The ``correlationId`` this door's requests carry now."""
         return _binding_of(self._binding_source)
 
+    def _door(self, word: str, folder: str) -> 'NodeFiles':
+        """This binding's one door for a checked scope word and folder, from the table every door of it shares."""
+        door = self._scoped.get((word, folder))
+        if door is None:
+            door = NodeFiles(self._binding_source, scope=word, folder=folder)
+            door._scoped = self._scoped
+            door = self._scoped.setdefault((word, folder), door)
+        return door
+
     def at(self, scope: Optional[str]) -> 'NodeFiles':
         """
-        This binding's door to another scope's ``.node-storage``.
+        This binding's door to another scope's folder: the folder this door is on (``.node-storage`` or ``.tmp``).
 
         Args:
             scope: ``@me``, ``@team`` (the caller's default team), ``@org``,
@@ -699,23 +751,40 @@ class NodeFiles(_ScopeWords):
         Raises:
             DoorError: Not a scope word.
         """
-        # Step 1: the word, checked here so a typo fails at the line that wrote it
-        word = _scope_word(scope)
+        # The word, checked here so a typo fails at the line that wrote it; one door per word and folder
+        return self._door(_scope_word(scope), self._folder)
 
-        # Step 2: one door per word, sharing the binding's table
-        door = self._scoped.get(word)
-        if door is None:
-            door = NodeFiles(self._binding_source, scope=word)
-            door._scoped = self._scoped
-            door = self._scoped.setdefault(word, door)
-        return door
+    def folder(self, name: str) -> 'NodeFiles':
+        """
+        This binding's door to another folder of this door's scope.
+
+        Args:
+            name: ``.node-storage`` (the nodes' own folder, the default door's)
+                or ``.tmp`` (the short-lived folder a client's ``.tmp/...``
+                path names).
+
+        Returns:
+            The door; the same one for the same scope and folder every time.
+
+        Raises:
+            DoorError: Not one of the two folders (checked before anything is sent).
+        """
+        return self._door(self._scope, _files_folder(name))
+
+    @property
+    def tmp(self) -> 'NodeFiles':
+        """This binding's door to this scope's ``.tmp`` folder: ``folder('.tmp')``."""
+        return self.folder(FILES_TMP)
 
     def _call(self, command: str, data: Optional[bytes] = None, **arguments: Any) -> Tuple[Dict[str, Any], Any]:
-        """One request carrying this door's binding, and its scope word on a scoped door."""
-        # Step 1: the binding, and the word only where the door is bound to one
+        """One request carrying this door's binding, its scope word on a scoped door, its folder on a ``.tmp`` door."""
+        # Step 1: the binding, and the word and the folder only where the door is not the default's, so a
+        # default door's requests carry neither key
         request: Dict[str, Any] = {'correlationId': self._binding, **arguments}
         if self._scope:
             request['scope'] = self._scope
+        if self._folder != FILES_NODE_STORAGE:
+            request['folder'] = self._folder
 
         # Step 2: the request
         return _send(command, request, data)
@@ -727,7 +796,7 @@ class NodeFiles(_ScopeWords):
         Return a file's bytes.
 
         Args:
-            path: The file inside the scope's .node-storage (it may begin with a scope word).
+            path: The file inside the door's folder of its scope, .node-storage or .tmp (it may begin with a scope word).
             max_size: Refuse a file larger than this many bytes (default
                 ``FILES_READ_MAX_SIZE``); checked on the size the server
                 reports and again on the bytes received, so a file that grows
@@ -764,7 +833,7 @@ class NodeFiles(_ScopeWords):
         content, and the failure is raised as it was.
 
         Args:
-            path: The file inside the scope's .node-storage (it may begin with a scope word).
+            path: The file inside the door's folder of its scope, .node-storage or .tmp (it may begin with a scope word).
             data: Its bytes.
         """
         handle = self.open_write(path)
@@ -1796,7 +1865,7 @@ class NodeDatabase(_TransactionDoor):
         Raises:
             DoorRefused: The scope or its target was refused.
             DoorQueryError: The database refused the statement, or the result
-                was over ``max_rows`` or 1 MiB (``overflow``) or the statement
+                was over ``max_rows`` or 16 MiB (``overflow``) or the statement
                 over its timeout (``timeout``); a unit of its own is rolled back.
         """
         body = self._call(
@@ -1944,7 +2013,7 @@ class NodeVector(_TransactionDoor):
 
     The calls that return chunks (``search``, ``keyword``, ``get``) leave each
     chunk's embedding out unless ``with_embeddings=True`` asks for it:
-    the reply's 1 MiB cap is spent on what the node reads.
+    the reply's 16 MiB cap is spent on what the node reads.
 
     Every operation is a transaction of its own, unless ``begin`` opened one
     (an upsert sliced into several calls): then the operations run in it
@@ -1966,6 +2035,7 @@ class NodeVector(_TransactionDoor):
         metric: str = 'cosine',
         model: str = '',
         index: Optional[Dict[str, Any]] = None,
+        keywords: bool = False,
     ) -> Dict[str, Any]:
         """
         Create a collection unless it exists.
@@ -1976,14 +2046,24 @@ class NodeVector(_TransactionDoor):
             metric: The distance metric.
             model: The embedding model's name.
             index: The index's parameters, ``{m, ef_construction}``.
+            keywords: Make a new collection with a keyword index, for ``hybrid`` (PostgreSQL only).
 
         Returns:
             ``{created, dims, metric, model}``.
 
         Raises:
-            DoorRefused: The collection exists with other dims or another model.
+            DoorRefused: The collection exists with other dims or another model, or without the keyword index
+                ``keywords`` asks for.
         """
-        return self._call('ensure', collection=collection, dims=int(dims), metric=metric, model=model, index=index)
+        return self._call(
+            'ensure',
+            collection=collection,
+            dims=int(dims),
+            metric=metric,
+            model=model,
+            index=index,
+            keywords=bool(keywords),
+        )
 
     def info(self, collection: str, *, count: bool = False) -> Dict[str, Any]:
         """
@@ -2061,6 +2141,60 @@ class NodeVector(_TransactionDoor):
             metric=metric,
             exactRetryBelow=exact_retry_below,
             withEmbeddings=bool(with_embeddings),
+        )
+        return [_chunk_in(chunk) for chunk in _rows(body)]
+
+    def hybrid(
+        self,
+        collection: str,
+        text: str,
+        embedding: Iterable[float],
+        *,
+        limit: Optional[int] = 10,
+        filter: Optional[Dict[str, Any]] = None,
+        min_score: Optional[float] = None,
+        ef_search: Optional[int] = None,
+        metric: Optional[str] = None,
+        with_embeddings: bool = False,
+        ranking: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        The chunks holding the text's words and the chunks nearest the embedding, ranked as one list.
+
+        Each list is ranked, then the two are merged by rank. The collection
+        must have been made with ``ensure(..., keywords=True)``.
+
+        Args:
+            collection: The collection.
+            text: The words to match.
+            embedding: The query embedding.
+            limit: The most chunks returned; None for 10.
+            filter: A ``DocFilter`` as JSON (``model_dump(mode='json')``, None values kept).
+            min_score: The lowest similarity score of the nearest chunks (never under 0.20); a keyword match
+                needs none.
+            ef_search: The index's search breadth.
+            metric: ``cosine``, ``l2`` or ``inner_product`` for this call; None for the collection's own.
+            with_embeddings: Return each chunk's embedding too (left out by default).
+            ranking: How the two lists are merged: ``standard`` (None) or ``catalog``, for short catalog
+                entries (the door's ``HYBRID_RANKINGS``).
+
+        Returns:
+            The chunks, best first, each with its merged ``score``, its ``keywordRank`` and ``meaningRank``
+            (None for a list that does not hold it), and its ``meaningScore``, the similarity score a ``search``
+            gives it (None when the meaning list does not hold it).
+        """
+        body = self._call(
+            'hybrid',
+            collection=collection,
+            text=text,
+            embedding=_pack_embedding(embedding),
+            limit=_limit(limit),
+            filter=filter,
+            minScore=min_score,
+            efSearch=ef_search,
+            metric=metric,
+            withEmbeddings=bool(with_embeddings),
+            ranking=ranking,
         )
         return [_chunk_in(chunk) for chunk in _rows(body)]
 

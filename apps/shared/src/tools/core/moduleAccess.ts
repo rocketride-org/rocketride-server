@@ -17,6 +17,14 @@
 import { awaitsSubscription, holdsPlatformPlan, isPlatformAppId } from 'shell';
 import type { PlatformPlan } from 'shell';
 
+/**
+ * The manifest category that frees one of RocketRide's own dev tools from the
+ * platform plan (the server's `app_rows.CATEGORY_FREE_ON_EVERY_PLAN`). Matched
+ * exactly, case included; another publisher's tag changes nothing. Meant for
+ * free-mode tools: the server still gates a subscription-mode one.
+ */
+export const FREE_ON_EVERY_PLAN = 'freeOnEveryPlan';
+
 /** The fields of an app entry the lock reads: a sign-in reply's app (`AppManifestEntry`) has them all. */
 export interface ModuleAccessEntry {
 	/** The app's id; its first part is its publisher's developer id. */
@@ -47,6 +55,8 @@ export interface ModuleAccessTarget {
 	id: string;
 	/** True when the module is a dev tool (manifest category `devTool`, or a tool pinned from the Modules list). */
 	devTool: boolean;
+	/** The module's manifest categories, when the caller has them: the exact tag `freeOnEveryPlan` frees a RocketRide dev tool from the plan when the server has not stated its status. */
+	categories?: readonly string[];
 }
 
 /**
@@ -66,9 +76,11 @@ export interface ModuleAccessTarget {
  * plan and the publisher exemption), and it decides. Otherwise the rule is
  * read from the reply's plan and the org's developer id. The catalog and the
  * app list are not asked: they list a public dev tool as free whether or not
- * the org holds a plan.
+ * the org holds a plan. A RocketRide dev tool whose categories carry the exact
+ * tag `freeOnEveryPlan` (Playground) needs no plan, as on the server; the tag
+ * is read only here, never over a status the server stated.
  *
- * @param module - The module's id, and whether it is a dev tool.
+ * @param module - The module's id, whether it is a dev tool, and its categories when known.
  * @param account - The sign-in reply (or its mirror); null or undefined when there is none.
  * @returns True when the module may be used.
  */
@@ -80,6 +92,9 @@ export function isModuleUsableOnPlan(module: ModuleAccessTarget, account: Module
 	// The server's own answer, when the sign-in reply lists the app: its status, read by the shell's serving rule
 	const served = account?.apps?.find((app) => app.id === module.id);
 	if (served?.appStatus) return !awaitsSubscription({ id: module.id, mode: served.mode, appStatus: served.appStatus, categories: ['devTool'] });
+
+	// A RocketRide dev tool tagged free on every plan needs no plan (exact tag, as the server reads it)
+	if (module.categories?.includes(FREE_ON_EVERY_PLAN)) return true;
 
 	// The publisher is always served its own tools (nobody subscribes to their own app)
 	const developerId = account?.organization?.developerId;

@@ -57,6 +57,7 @@ def test_hosted_shared_host_and_an_empty_model_server_do_nothing(monkeypatch, fl
 @pytest.mark.parametrize(
     'packages',
     [
+        [],  # no plan yet: a run's joint resolve asks with none
         ['requests', 'numpy'],  # not resolved yet: pre-excluded as a race guard
         ['sentence-transformers', 'torch', 'nvidia-cublas-cu12'],  # already resolved: refused
         ['TorchVision', 'numpy'],  # name casing is normalised before matching

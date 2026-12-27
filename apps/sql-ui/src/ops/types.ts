@@ -37,24 +37,26 @@
 // =============================================================================
 
 import type { ToolOpMap, ToolOpSpec, ToolStateMap, ToolEventMap } from 'shell';
-import type { SqlEndpoint, SavedSqlConnection } from '../connect';
+import type { OpenRefusal, SavedDatabasesSnapshot, SqlEndpoint, SavedDatabase } from '../connect';
 
 /**
  * What `sql.resolveEndpoint` answers: the endpoint, or the refusal that
  * stopped it. Only an error's message crosses the tool channel, so a
- * refusal comes back as a value carrying the server's code too (a run
- * refused with `TASK_AUTH_REQUIRED` is offered as "Choose connections").
+ * refusal comes back as a value carrying its code and what the frame needs
+ * to act on it: the database node's entry of a `TASK_AUTH_REQUIRED`
+ * refusal, the consent question of one that waits only for its uses'
+ * answers, or whose connection the record's name finds now.
  */
-export type SqlResolveReply = { endpoint: SqlEndpoint } | { refused: { message: string; code?: string } };
+export type SqlResolveReply = { endpoint: SqlEndpoint } | { refused: OpenRefusal };
 
 /** The sql tool's op map — private to this tool. */
 export interface SqlOps extends ToolOpMap {
-	// ── Connection lifecycle (refcounted — must live in ONE realm) ──────────
-	/** Resolve a saved connection to a live endpoint (direct mode starts or
+	// ── Database lifecycle (refcounted — must live in ONE realm) ──────────
+	/** Resolve a saved database to a live endpoint (direct mode starts or
 	 *  reattaches its temp tool pipeline — the controller owns the revival).
 	 *  A refusal answers as a value, so its code survives the channel. */
-	'sql.resolveEndpoint': ToolOpSpec<{ connId: string }, SqlResolveReply>;
-	/** Stop a direct connection's temp pipeline, best effort (no-op for
+	'sql.resolveEndpoint': ToolOpSpec<{ databaseId: string }, SqlResolveReply>;
+	/** Stop a direct database's temp pipeline, best effort (no-op for
 	 *  non-direct keys). Fire-and-forget callers may ignore the result. */
 	'sql.releaseEndpoint': ToolOpSpec<{ key: string }, void>;
 
@@ -62,22 +64,20 @@ export interface SqlOps extends ToolOpMap {
 	/** Commit an editor document's save: answers once the store write landed,
 	 *  and rejects with the write's error when it failed, so the editor
 	 *  reports a save only once it is durable. */
-	'sql.saveConnection': ToolOpSpec<{ conn: SavedSqlConnection }, void>;
+	'sql.saveDatabase': ToolOpSpec<{ db: SavedDatabase }, void>;
 }
 
 /** The sql tool's state topics (controller → documents). */
 export interface SqlStateMap extends ToolStateMap {
-	/** The saved-connection list, replicated to every document realm. */
-	connections: SavedSqlConnection[];
+	/** The saved-database list, replicated to every document realm. */
+	databases: SavedDatabasesSnapshot;
 }
 
 /** The sql tool's events. */
 export interface SqlEventMap extends ToolEventMap {
-	/** Open/resolve failure message, surfaced to the sidebar. */
-	openError: string;
 	/** The frame realm's active endpoint key (activeDocKey fallback). */
 	active: string | null;
 }
 
 // Re-exported so op consumers get arg types without reaching into connect/.
-export type { SavedSqlConnection };
+export type { SavedDatabase };

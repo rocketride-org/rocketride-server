@@ -26,12 +26,10 @@
  * The keyring connection a live e2e suite's `db_postgres` node logs in with.
  *
  * The node holds no host, user or password: its service declares a `postgres`
- * credential, so a run is refused until a connection is chosen for the node.
- * A suite adds a `postgres` connection with the test database's address and
- * login, chooses it for the node at the person's own level under the key the
- * pipeline's dev run reads its choices under (`dev:<project_id>`), runs, then
- * deletes it, as the node test framework does for every node that declares a
- * credential (nodes/test/framework/runner.py).
+ * credential, so a run is refused until the node names a connection the
+ * caller has. A suite adds a `postgres` connection of its own, with a name of
+ * its own, holding the test database's address and login; its pipeline's node
+ * names it (`"connection": "<name>"`); the suite runs, then deletes it.
  *
  * Environment (read when a suite runs with ROCKETRIDE_E2E=1):
  *   ROCKETRIDE_PG_HOST     - Postgres host (default: localhost)
@@ -53,46 +51,42 @@ export const PG_CONFIG = {
 	database: process.env.ROCKETRIDE_PG_DATABASE || 'postgres',
 };
 
-/**
- * Adds a `postgres` connection to the test database and chooses it for one node of a pipeline.
- *
- * The connection allows the write tier and the test database, which the node
- * names in its config.
- *
- * @param client - A connected client, signed in as the person the run is for.
- * @param projectId - The pipeline's `project_id`: its dev run reads its choices under `dev:<project_id>`.
- * @param nodeId - The `db_postgres` component's id.
- * @param prefix - What the connection's name starts with, so a leftover is easy to find.
- * @returns The connection's id, for {@link removePostgresConnection}.
- * @throws Error when ROCKETRIDE_PG_PASSWORD is not set, or the error of a refused
- *   choice, after the connection it would have chosen is deleted.
- */
-export async function addPostgresConnection(client: RocketRideClient, projectId: string, nodeId: string, prefix: string): Promise<string> {
-	// Step 1: the connection; its password is a secret field, which may not be empty
-	if (!PG_CONFIG.password) {
-		throw new Error('Set ROCKETRIDE_PG_PASSWORD: the db_postgres node logs in with a keyring connection, whose password may not be empty');
-	}
-	const created = await client.credentials.create({
-		type: 'postgres',
-		scope: 'user',
-		name: `${prefix}-${randomUUID().slice(0, 12)}`,
-		fields: { host: PG_CONFIG.host, port: PG_CONFIG.port, user: PG_CONFIG.user, scopes: ['write', PG_CONFIG.database] },
-		secretFields: { password: PG_CONFIG.password },
-	});
-
-	// Step 2: chosen for the node at the person's own level; a refused choice
-	// deletes the connection, since the caller never receives its id to remove it
-	try {
-		await client.credentials.choose(`dev:${projectId}`, nodeId, [{ level: { kind: 'user' }, connectionId: created.id }]);
-	} catch (error) {
-		await removePostgresConnection(client, created.id);
-		throw error;
-	}
-	return created.id;
+/** A connection {@link addPostgresConnection} added: its id, to delete it, and its name, for the node's config. */
+export interface PostgresConnection {
+	id: string;
+	name: string;
 }
 
 /**
- * Deletes a connection {@link addPostgresConnection} added, and every choice of it; best effort.
+ * Adds a `postgres` connection of the caller's own to the test database, under a name of its own.
+ *
+ * The connection may write and allows the test database, which the node names
+ * in its config beside the connection's name.
+ *
+ * @param client - A connected client, signed in as the person the run is for.
+ * @param prefix - What the connection's name starts with, so a leftover is easy to find.
+ * @returns The connection's id, for {@link removePostgresConnection}, and its name, for the node's `connection`.
+ * @throws Error when ROCKETRIDE_PG_PASSWORD is not set.
+ */
+export async function addPostgresConnection(client: RocketRideClient, prefix: string): Promise<PostgresConnection> {
+	// The password is a secret field, which may not be empty
+	if (!PG_CONFIG.password) {
+		throw new Error('Set ROCKETRIDE_PG_PASSWORD: the db_postgres node logs in with a keyring connection, whose password may not be empty');
+	}
+	const name = `${prefix}-${randomUUID().slice(0, 12)}`;
+	const created = await client.credentials.create({
+		type: 'postgres',
+		scope: 'user',
+		name,
+		fields: { host: PG_CONFIG.host, port: PG_CONFIG.port, user: PG_CONFIG.user, mayWrite: true },
+		secretFields: { password: PG_CONFIG.password },
+		scopes: { database: [PG_CONFIG.database] },
+	});
+	return { id: created.id, name };
+}
+
+/**
+ * Deletes a connection {@link addPostgresConnection} added; best effort.
  *
  * @param client - The client that added it.
  * @param connectionId - Its id, or undefined when none was added.

@@ -84,6 +84,13 @@ def test_the_block_is_returned_with_its_paths_normalised():
     assert block['billing'] == STORE['billing'] and block['mode'] == 'subscription'
 
 
+def test_a_declared_path_loses_the_characters_around_it_that_the_packers_cut():
+    """The SDKs look up the file under the name the server cuts to: the same set, U+FEFF not in it."""
+    for around in ('\x1c', '\x1f', '\x85', '\u3000', ' \t'):
+        assert validate_store_block({'store': {'readme': f'{around}README.md{around}'}})['readme'] == 'README.md'
+    assert validate_store_block({'store': {'readme': '\ufeffREADME.md'}})['readme'] == '\ufeffREADME.md'
+
+
 def test_a_pipe_without_a_block_validates_to_none():
     assert validate_store_block(PIPE) is None
 
@@ -176,6 +183,13 @@ def test_a_bundle_without_a_block_still_reads():
 def test_a_malformed_bundle_is_refused_by_name(files, message):
     with pytest.raises(ValueError, match=message):
         read_pipe_bundle(_zip(files))
+
+
+@pytest.mark.parametrize('readme', [b'caf\xe9', 'caf\u00e9'.encode('utf-16'), b'a\0b'])
+def test_a_readme_that_is_not_utf8_is_taken_from_a_client_that_packed_it(readme):
+    """The packers refuse it; a client installed before they did deploys as it always has."""
+    pipe = json.dumps({**PIPE, 'store': {'readme': 'README.md'}})
+    assert 'README.md' in read_pipe_bundle(_zip({'docBrain.pipe': pipe, 'README.md': readme})).entries
 
 
 def test_not_a_zip_is_refused():
@@ -287,6 +301,64 @@ def test_without_a_readme_only_the_declared_icon_is_stored(monkeypatch):
     written = asyncio.run(write_pipe_content('org-1', 'user-1', ENTRY, bundle, validate_store_block(pipe)))
     assert written == [f'{store_home_of("org-1", ENTRY)}/icon.svg']
     assert [call.args[0] for call in fs.write.await_args_list] == written
+
+
+def test_with_a_readme_only_declared_and_referenced_entries_are_stored(monkeypatch):
+    """A hand-made zip beside a README must not ship unreferenced entries (R01-C06-05-b1)."""
+    fs = _fs(monkeypatch)
+    readme = '\n'.join(
+        [
+            '# Doc Brain',
+            '![flow](../images/flow.png?v=1#top)',
+            '<img src="./shot%201.png">',
+            'See [guide][g].',
+            '`![inline](../in-code.png)`',
+            '```',
+            '![fenced](../in-fence.png)',
+            '```',
+            '![missing](../not-in-zip.png)',
+            '[g]: guide.md',
+        ]
+    )
+    bundle = read_pipe_bundle(
+        _zip(
+            {
+                'docBrain.pipe': json.dumps(LISTED_PIPE),
+                'icon.svg': '<svg/>',
+                'docs/README.md': readme,
+                'images/flow.png': b'png',
+                'docs/shot 1.png': b'png',
+                'docs/guide.md': '# guide',
+                'in-code.png': b'no',
+                'in-fence.png': b'no',
+                'id_rsa': b'PRIVATE',
+                '.aws/credentials': b'SECRET',
+                'notes.txt': b'private',
+                'other/secret.pipe': b'{}',
+            }
+        )
+    )
+    written = asyncio.run(write_pipe_content('org-1', 'user-1', ENTRY, bundle, validate_store_block(LISTED_PIPE)))
+    home = store_home_of('org-1', ENTRY)
+    assert written == [
+        f'{home}/icon.svg',
+        f'{home}/docs/README.md',
+        f'{home}/images/flow.png',
+        f'{home}/docs/shot 1.png',
+        f'{home}/docs/guide.md',
+    ]
+    assert [call.args[0] for call in fs.write.await_args_list] == written
+
+
+def test_an_oversized_readme_stream_fails_before_any_write(monkeypatch):
+    fs = _fs(monkeypatch)
+    bundle = SimpleNamespace(
+        entries=['icon.svg', 'docs/README.md'],
+        archive=SimpleNamespace(open=lambda _name: io.BytesIO(b'x' * (MAX_PIPE_README_BYTES + 1))),
+    )
+    with pytest.raises(ValueError, match=f'exceeds {MAX_PIPE_README_BYTES} bytes'):
+        asyncio.run(write_pipe_content('org-1', 'user-1', ENTRY, bundle, validate_store_block(LISTED_PIPE)))
+    fs.write.assert_not_awaited()
 
 
 def test_a_failed_write_rolls_back_what_landed(monkeypatch):

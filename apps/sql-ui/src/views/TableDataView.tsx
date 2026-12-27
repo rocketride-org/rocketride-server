@@ -42,7 +42,7 @@ import { DatabaseIcon } from '../icons';
 
 /** Props for the {@link TableDataView} component. */
 export interface TableDataViewProps {
-	/** The connection the table lives on. */
+	/** The database the table lives on. */
 	endpoint: SqlEndpoint;
 	/** The table to browse. */
 	table: string;
@@ -103,7 +103,7 @@ function dataCellEl(value: unknown): HTMLElement {
  * Server-paged browser for one table: a REMOTE-mode DataGrid whose fetchPage
  * turns each page request into SELECT + COUNT statements (LIMIT/OFFSET,
  * ORDER BY from the grid's sorters, WHERE from search + column filters) and
- * executes them through the connection's session.
+ * executes them through the database's session.
  */
 export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table }) => {
 	const env = useSqlEnv();
@@ -227,7 +227,7 @@ export const TableDataView: React.FC<TableDataViewProps> = ({ endpoint, table })
 				<ContentHeader title={table} subtitle="data" />
 				<div style={styles.body}>
 					<Banner variant="warning">
-						Table {table} is not in the current schema snapshot. Refresh the schema from the connection overview.
+						Table {table} is not in the current schema snapshot. Refresh the schema from the database overview.
 					</Banner>
 				</div>
 			</div>

@@ -31,8 +31,6 @@
 // registration. The same split as toolSettings.ts.
 // =============================================================================
 
-import { BUILTIN_PIN_PREFIX } from 'shell/core';
-
 /** The builtin tools' ids, in registration order. */
 export const BUILTIN_TOOL_IDS = {
 	agent: 'agent',
@@ -40,6 +38,3 @@ export const BUILTIN_TOOL_IDS = {
 	nodes: 'nodes',
 	pipelines: 'pipelines',
 } as const;
-
-/** The Agent's module-list entry. */
-export const AGENT_PIN_ID = `${BUILTIN_PIN_PREFIX}${BUILTIN_TOOL_IDS.agent}`;

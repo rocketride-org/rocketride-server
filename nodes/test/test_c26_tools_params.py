@@ -43,6 +43,10 @@ from .framework.controls import assert_config_refuses, assert_params, control_co
 
 _RESPONSE = ['laneName']
 
+#: The Return Image, Audio and Video services' settings: the key, then how the stream is returned (by value or by
+#: reference) and, in the by-reference branch, how long its link opens the file. Each is the caller's, never an LLM's.
+_RESPONSE_MEDIA = ['laneName', 'returnBy', 'reference.linkValidity']
+
 #: The scan_cropper scan types, each with its own detection branch.
 _SCANS = ('album', 'detail', 'loose', 'textured')
 
@@ -112,7 +116,7 @@ SCHEMAS = {
     ),
     'rocketride.landing_ai_extract': (['strict'], [], {}),
     'rocketride.landing_ai_parse': (['model'], ['model'], {}),
-    'rocketride.tool_daytona': (['exec_timeout_secs', 'max_output_chars'], [], {'apikey': 'k1'}),
+    'rocketride.tool_daytona': (['exec_timeout_secs', 'max_output_chars'], [], {}),
     'rocketride.prompt': (['instructions'], [], {}),
     'rocketride.video_composer': (['profile', 'fps', 'high.crf', 'standard.crf'], [], {}),
     'rocketride.extract_facts': (['fields', 'validate', 'include_provenance'], [], {}),
@@ -122,20 +126,8 @@ SCHEMAS = {
         {},
     ),
     'rocketride.memory_persistent': (
-        [
-            'max_history',
-            'auto_summarize',
-            'memory.session_ttl_hours',
-            'redis.session_ttl_hours',
-            'connection.session_ttl_hours',
-        ],
-        [
-            'max_history',
-            'auto_summarize',
-            'memory.session_ttl_hours',
-            'redis.session_ttl_hours',
-            'connection.session_ttl_hours',
-        ],
+        ['max_history', 'auto_summarize', 'memory.session_ttl_hours', 'redis.session_ttl_hours'],
+        ['max_history', 'auto_summarize', 'memory.session_ttl_hours', 'redis.session_ttl_hours'],
         {},
     ),
     'rocketride.local_text_output': (['exclude'], ['exclude'], {}),
@@ -143,14 +135,10 @@ SCHEMAS = {
     'rocketride.preprocessor_llm': (['numberOfTokens'], [], {}),
     'rocketride.twelvelabs': (['instructions'], [], {}),
     'rocketride.tool_crustdata': (['defaultLimit'], [], {}),
-    'rocketride.aparavi_aql': (['db_description'], ['db_description'], {'url': 'https://aql.example'}),
+    'rocketride.aparavi_aql': (['db_description'], ['db_description'], {}),
     'rocketride.tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
-    'rocketride.mcp_client': (
-        ['serverName', 'allowedTools'],
-        ['serverName', 'allowedTools'],
-        {'streamable-http': {'endpoint': 'https://mcp.example'}},
-    ),
-    'rocketride.tool_butterbase': (['serverName'], ['serverName'], {'bearer': 'k1'}),
+    'rocketride.mcp_client': (['serverName', 'allowedTools'], ['serverName', 'allowedTools'], {}),
+    'rocketride.tool_butterbase': (['serverName'], ['serverName'], {}),
     'rocketride.tool_skills': (['skills', 'folder'], ['skills', 'folder'], {}),
     'rocketride.media_inspect': (
         ['request', 'event_type', 'chunk_kb', 'max_input_mb', 'silence_db', 'silence_ms', 'peak_ms', 'scene_threshold'],
@@ -166,11 +154,7 @@ SCHEMAS = {
         {},
     ),
     'rocketride.tool_python': (['timeout', 'allowedModules'], ['timeout', 'allowedModules'], {}),
-    'rocketride.tool_guild': (
-        ['agent', 'resultMode', 'timeout'],
-        [],
-        {'apiKeyId': 'k1', 'apiKeySecret': 'k2', 'owner': 'acme', 'workspace': 'ws'},
-    ),
+    'rocketride.tool_guild': (['agent', 'resultMode', 'timeout'], [], {}),
     'rocketride.authoritative_overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
     'rocketride.chunker': (
         ['strategy', 'sentence.chunk_size', 'sentence.chunk_overlap']
@@ -257,13 +241,13 @@ SCHEMAS = {
     'rocketride.tool_laserdata_memory': (
         ['namespace', 'allow_namespace_override', 'folded', 'recall_limit', 'op_timeout'],
         ['allow_namespace_override', 'op_timeout'],
-        {'local': {'connection_string': 'u:p@h:1'}},
+        {},
     ),
-    'rocketride.tool_masky': (_MASKY_PARAMS, _MASKY_CALLER_ONLY, {'apikey': 'k1'}),
+    'rocketride.tool_masky': (_MASKY_PARAMS, _MASKY_CALLER_ONLY, {}),
     'rocketride.tool_mem0': (
         ['user_id', 'agent_id', 'run_id', 'app_id', 'infer', 'wait', 'ingest_timeout', 'search_limit'],
         ['agent_id', 'app_id', 'wait', 'ingest_timeout'],
-        {'api_key': 'k1'},
+        {},
     ),
     'rocketride.tool_n8n': (
         ['workflow', 'payloadMode', 'mode', 'sync.syncTimeout', 'async.asyncTimeout', 'readOnly'],
@@ -283,8 +267,9 @@ SCHEMAS = {
     ),
     **{
         f'rocketride.response_{lane}': (_RESPONSE, _RESPONSE, {})
-        for lane in ('answers', 'audio', 'documents', 'hash', 'image', 'json', 'questions', 'table', 'text', 'video')
+        for lane in ('answers', 'documents', 'hash', 'json', 'questions', 'table', 'text')
     },
+    **{f'rocketride.response_{lane}': (_RESPONSE_MEDIA, _RESPONSE_MEDIA, {}) for lane in ('audio', 'image', 'video')},
 }
 
 

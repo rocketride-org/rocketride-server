@@ -76,8 +76,9 @@ def control_plane_rpc(*, auth_token: str, base_url: str, timeout: float) -> Grpc
     control-plane call, the API key with each, through this one (luxor-ai 1.5.2).
 
     Args:
-        auth_token: The node's API key; the SDK refuses one without lx_ or tk_ here, as ``Client`` would.
-        base_url: The node's effective API URL.
+        auth_token: The Luxor Sandbox connection's API key; the SDK refuses one without lx_ or tk_ here, as
+            ``Client`` would.
+        base_url: The connection's effective API URL.
         timeout: The deadline of every unary control-plane call, in seconds.
     """
     # Step 1: imported here rather than at module scope, so the node's tests that fake the SDK can still load this

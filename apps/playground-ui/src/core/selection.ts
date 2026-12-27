@@ -5,13 +5,14 @@
 
 /**
  * What is open on the right, shared by the browser app and the dev tool:
- * the connection, the conversation (null = a new one), and a counter that
+ * the agent, the conversation (null = a new one), and a counter that
  * makes every New conversation a fresh pane. Plus the view choice (Simple /
  * Advanced), kept per surface in the shell's app state.
  */
 
 import { useCallback, useState } from 'react';
 import { useAppState } from 'shell';
+import { openedFromRow } from './recentAgentRules';
 
 // =============================================================================
 // TYPES
@@ -19,11 +20,11 @@ import { useAppState } from 'shell';
 
 /** What the right side shows. */
 export interface Selection {
-	/** The open connection, or null for the picker. */
-	connectionId: string | null;
+	/** The open agent, or null for the picker. */
+	agentId: string | null;
 	/** The conversation to open, or null for a new one. */
 	sessionId: string | null;
-	/** Bumped by New conversation, so the pane starts fresh. */
+	/** Bumped by New conversation and by an agent's row clicked, so the pane starts fresh. */
 	fresh: number;
 }
 
@@ -59,16 +60,19 @@ export function useViewChoice(fallback: 'simple' | 'advanced'): { simple: boolea
 /**
  * The selection and its moves.
  *
- * @param initial - The connection to open first (a deep link), if any.
+ * @param initial - The agent to open first (a deep link), if any.
  * @returns The selection and its setters.
  */
 export function useSelection(initial: string | null): {
 	selection: Selection;
-	open: (connectionId: string | null, sessionId: string | null) => void;
-	startNew: (connectionId: string) => void;
+	open: (agentId: string | null, sessionId: string | null) => void;
+	startNew: (agentId: string) => void;
+	openRow: (agentId: string, sessionId: string | null) => void;
 } {
-	const [selection, setSelection] = useState<Selection>({ connectionId: initial, sessionId: null, fresh: 0 });
-	const open = useCallback((connectionId: string | null, sessionId: string | null) => setSelection((cur) => ({ connectionId, sessionId, fresh: cur.fresh })), []);
-	const startNew = useCallback((connectionId: string) => setSelection((cur) => ({ connectionId, sessionId: null, fresh: cur.fresh + 1 })), []);
-	return { selection, open, startNew };
+	const [selection, setSelection] = useState<Selection>({ agentId: initial, sessionId: null, fresh: 0 });
+	const open = useCallback((agentId: string | null, sessionId: string | null) => setSelection((cur) => ({ agentId, sessionId, fresh: cur.fresh })), []);
+	const startNew = useCallback((agentId: string) => setSelection((cur) => ({ agentId, sessionId: null, fresh: cur.fresh + 1 })), []);
+	// An agent's row clicked: opened in a new pane, the shown agent too (openedFromRow)
+	const openRow = useCallback((agentId: string, sessionId: string | null) => setSelection((cur) => openedFromRow(cur, agentId, sessionId)), []);
+	return { selection, open, startNew, openRow };
 }

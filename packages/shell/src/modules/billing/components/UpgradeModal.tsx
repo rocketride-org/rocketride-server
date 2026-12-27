@@ -20,10 +20,11 @@
  */
 
 import React, { useState, useMemo, type CSSProperties } from 'react';
-import { commonStyles } from '../../../themes/styles';
 import { Modal } from '../../../components/modal/Modal';
 import { PlanPicker, planAmount } from '../../checkout/PlanPicker';
 import type { CheckoutPlan } from '../../checkout/types';
+import { useShellLook } from '../../../components/workspace/WorkspaceContext';
+import { injectCheckoutStyles, lookClass } from '../../checkout/checkoutStyles';
 
 // =============================================================================
 // STYLES
@@ -96,8 +97,8 @@ const S = {
 	error: {
 		marginTop: 8,
 		padding: 10,
-		background: 'var(--rr-bg-error, #ffe5e5)',
-		color: 'var(--rr-color-error, #c62828)',
+		background: 'var(--rr-bg-surface-alt)',
+		color: 'var(--rr-color-error)',
 		borderRadius: 8,
 		fontSize: 13,
 	} as CSSProperties,
@@ -231,12 +232,10 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
 		return `${verb} to ${selectedPlan.nickname} (${planAmount(selectedPlan)})`;
 	};
 
-	// Confirm button style: primary, dimmed and non-interactive unless a valid
-	// selection exists and no plan change is in flight.
-	const confirmStyle: CSSProperties = {
-		...commonStyles.buttonPrimary,
-		...(isValidSelection && !upgrading ? null : { opacity: 0.5, cursor: 'default' }),
-	};
+	// The active app picks the look, as it does for Settings (checkoutStyles)
+	const desk = useShellLook() === 'desktop';
+	injectCheckoutStyles();
+
 
 	return (
 		/* Stock Modal: inert backdrop (clicking outside never closes), Escape
@@ -250,13 +249,14 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
 			onClose={onClose}
 			width={600}
 			showClose={false}
+			className={lookClass(desk, 'rr-co-dlg')}
 			closeOnEscape={!upgrading}
 			footer={success ? undefined : (
 				<>
 					{/* Cancel — the dialog's explicit dismiss control. */}
 					<button
 						type="button"
-						style={commonStyles.buttonSecondary}
+						className="rr-co-btn"
 						onClick={onClose}
 						disabled={upgrading}
 					>
@@ -265,7 +265,7 @@ export const UpgradeModal: React.FC<UpgradeModalProps> = ({
 					{/* Confirm — label reflects selection and in-flight state. */}
 					<button
 						type="button"
-						style={confirmStyle}
+						className={isValidSelection && !upgrading ? 'rr-co-btn is-primary' : 'rr-co-btn is-primary is-wait'}
 						onClick={handleConfirm}
 						disabled={!isValidSelection || upgrading}
 					>

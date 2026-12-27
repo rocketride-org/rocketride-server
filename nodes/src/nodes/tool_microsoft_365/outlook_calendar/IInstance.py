@@ -63,6 +63,7 @@ from ai.common.utils import (
     require_str,
     require_str_list,
 )
+from ai.common.utils.url_path import path_segment
 
 from .. import graph_client
 from ..IInstance import MicrosoftToolInstanceBase
@@ -71,7 +72,6 @@ from .client import (
     EVENT_SELECT,
     MAX_TOP,
     SERVICE,
-    _seg,
     attendee_list,
     clean_calendar,
     clean_event,
@@ -95,14 +95,14 @@ class IInstance(MicrosoftToolInstanceBase):
     # -----------------------------------------------------------------------
 
     def _base(self) -> str:
-        return graph_client.user_base(self.IGlobal.cfg)
+        return graph_client.user_base(self.IGlobal.acting, self.IGlobal.signed_in)
 
     def _event(self, event_id: str) -> str:
-        return f'{self._base()}/events/{_seg(event_id)}'
+        return f'{self._base()}/events/{path_segment(event_id)}'
 
     def _calendar_events_base(self, calendar: str) -> str:
         """Return the events-container path: the default calendar, or a specific one by id."""
-        return f'{self._base()}/calendars/{_seg(calendar)}' if calendar else self._base()
+        return f'{self._base()}/calendars/{path_segment(calendar)}' if calendar else self._base()
 
     def _delta_link(self, link: str, op: str) -> str:
         """
@@ -112,7 +112,7 @@ class IInstance(MicrosoftToolInstanceBase):
         would read: https on a Graph host with no user, password or port, the node's Graph
         version, and the path ``/<version>/me/calendarView/delta`` when the node acts as the
         signed-in user (its first call builds ``/me``), or ``/<version>/users/<id>/calendarView/delta``
-        in the app mode, where ``<id>`` must be the node's own acting user, the one user its first
+        in the connection's app mode, where ``<id>`` must be the user the connection acts for, the one user its first
         call reads (compared without regard to case, as Graph compares names). The query (Graph's delta or
         skip token) is Graph's own. The literal segments compare without regard to case, as
         Graph routes them.
@@ -169,11 +169,10 @@ class IInstance(MicrosoftToolInstanceBase):
             raise ValueError(refusal)
 
         # The name Graph will read from the segment is the segment decoded once, as Graph decodes it.
-        # It must be the node's own acting user: the connection may admit others, but the node's first
-        # call reads only this one, so a link naming another admitted user would read that user's
-        # calendar with the app's token.
+        # It must be the node's own acting user, the one its connection names: the app's token reaches
+        # every user of its tenant, so a link naming another user would read that user's calendar.
         name = urllib.parse.unquote(user)
-        acting = graph_client.acting_user(self.IGlobal.cfg)
+        acting = graph_client.acting_user(self.IGlobal.acting)
         if not acting or name.casefold() != acting.casefold():
             raise ValueError(refusal)
         return checked

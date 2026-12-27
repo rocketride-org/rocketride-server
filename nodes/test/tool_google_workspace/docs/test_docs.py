@@ -32,6 +32,12 @@ if str(_NODES_SRC) not in sys.path:
 _SERVICES_JSON = _NODES_SRC / 'nodes' / 'tool_google_workspace' / 'services.docs.json'
 
 
+def _services_json() -> dict:
+    """The service's services file as the product reads it: JSON with ``//`` comment lines."""
+    lines = _SERVICES_JSON.read_text(encoding='utf-8').splitlines()
+    return json.loads('\n'.join(line for line in lines if not line.strip().startswith('//')))
+
+
 def _require_str(args, key, *, tool_name=''):
     value = args.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -172,10 +178,12 @@ class FakeDocs:
 def _make(tier='write', results=None):
     """Build an IInstance wired to a FakeDocs and a real resolved GoogleAccess."""
     inst = docs_iinstance.IInstance()
-    access = ga.resolve_google_access({'access': tier}, ga.DOCS)
+    access = ga.resolve_google_access({'docsAccess': tier}, ga.DOCS)
     service = FakeDocs(results or {})
     # The control serves the service of a tier; the binding resolved its access once
-    inst.IGlobal = types.SimpleNamespace(service=service, service_for=lambda tier: service)
+    inst.IGlobal = types.SimpleNamespace(
+        service=service, service_for=lambda tier: service, renew=lambda server: None, server=None, credential=None
+    )
     inst.__dict__['_google_access'] = access
     return inst
 
@@ -307,13 +315,9 @@ def test_check_connection_reports_probe_failure():
     assert out['errorReason'] == 'accessNotConfigured'
 
 
-def test_check_connection_reports_missing_user_auth_scopes(monkeypatch):
-    settings = {
-        'authType': 'user',
-        'userAuth': json.dumps({'scope': 'https://www.googleapis.com/auth/drive.file'}),
-    }
-    monkeypatch.setattr(docs_iinstance.IInstance, 'settings', property(lambda self: settings))
+def test_check_connection_reports_scopes_the_sign_in_does_not_grant():
     inst = _make()
+    inst.IGlobal.credential = types.SimpleNamespace(scopes=frozenset({'https://www.googleapis.com/auth/drive.file'}))
 
     out = inst.check_connection({})
 
@@ -322,7 +326,7 @@ def test_check_connection_reports_missing_user_auth_scopes(monkeypatch):
 
 
 def test_services_json_shape():
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
+    data = _services_json()
     assert data['title'] == 'Google Docs'
     assert data['protocol'] == 'rocketride.tool_docs://'
     assert data['classType'] == ['tool']
@@ -330,16 +334,17 @@ def test_services_json_shape():
     assert data['lanes'] == {}  # tool node: no data lanes
     assert data['path'] == 'nodes.tool_google_workspace.docs'
     assert data['icon'] == 'docs.svg'
-    assert data['propertyDefinitions']['access']['default'] == 'write'
-    assert [row[0] for row in data['propertyDefinitions']['access']['enum']] == ['readonly', 'write']
-    assert data['properties'] == ['type', 'google.authType', 'access']
-    # OAuth node: the framework can't drive it without live creds, so no dynamic test block.
+    assert data['propertyDefinitions']['docsAccess']['default'] == 'write'
+    assert [row[0] for row in data['propertyDefinitions']['docsAccess']['enum']] == ['readonly', 'write']
+    assert data['properties'] == ['type', 'docsAccess']
+    assert data['credentials']['type'] == 'google'
+    # Sign-in node: the framework can't drive it without live creds, so no dynamic test block.
     assert 'test' not in data
 
 
 def test_services_json_no_secret_defaults():
     """Secrets must never carry a real default (gitleaks scans services*.json)."""
-    data = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))
+    data = _services_json()
     # Credentials come from the shared google.* definitions; the node declares none of its own.
     assert 'preconfig' not in data
     for name, prop in data['propertyDefinitions'].items():
@@ -644,17 +649,15 @@ def test_all_eight_tools_present():
 # ---------------------------------------------------------------------------
 
 
-def test_token_scope_report_covered_missing_absent_and_malformed():
+def test_scope_report_covered_missing_and_absent():
     required = ['https://www.googleapis.com/auth/documents']
-    assert workspace_client.token_scope_report(docs_client.SERVICE, {}, required) == (set(), True, [])
-    covered_cfg = {'userAuth': '{"scope": "https://www.googleapis.com/auth/documents"}'}
-    granted, covered, missing = workspace_client.token_scope_report(docs_client.SERVICE, covered_cfg, required)
-    assert covered is True and missing == []
-    other_cfg = {'userAuth': '{"scope": "https://www.googleapis.com/auth/unrelated"}'}
-    granted, covered, missing = workspace_client.token_scope_report(docs_client.SERVICE, other_cfg, required)
-    assert covered is False and missing == required
-    with pytest.raises(ValueError):
-        workspace_client.token_scope_report(docs_client.SERVICE, {'userAuth': '{bad'}, required)
+    assert workspace_client.scope_report(docs_client.SERVICE, set(), required) == (True, [])
+    assert workspace_client.scope_report(
+        docs_client.SERVICE, {'https://www.googleapis.com/auth/documents'}, required
+    ) == (True, [])
+    assert workspace_client.scope_report(
+        docs_client.SERVICE, {'https://www.googleapis.com/auth/unrelated'}, required
+    ) == (False, required)
 
 
 def test_document_create_seed_failure_returns_id_with_warning():
@@ -709,22 +712,3 @@ def test_text_replace_preserves_replacement_whitespace():
     inst.text_replace({'documentId': 'd1', 'containsText': 'x', 'text': 'x '})
     body = inst.IGlobal.service.call_for('batchUpdate')['body']
     assert body['requests'][0]['replaceAllText']['replaceText'] == 'x '
-
-
-def test_check_connection_reports_malformed_token(monkeypatch):
-    settings = {'authType': 'user', 'userAuth': '{bad json'}
-    monkeypatch.setattr(docs_iinstance.IInstance, 'settings', property(lambda self: settings))
-    inst = _make()
-    out = inst.check_connection({})
-    assert out['connection_ok'] is False
-    assert 'invalid user token' in out['scopeError']
-
-
-def test_validate_config_warns_for_malformed_user_token(monkeypatch):
-    warnings = []
-    config = {'authType': 'user', 'userAuth': '{bad json'}
-    monkeypatch.setattr(workspace_ivalidator, 'warning', warnings.append)
-    monkeypatch.setattr(docs_ivalidator.IValidator, 'config', property(lambda self: config))
-    monkeypatch.setattr(docs_ivalidator.IValidator, '_resolved', lambda self: config, raising=False)
-    docs_ivalidator.IValidator().validateConfig()
-    assert any('invalid' in message.lower() for message in warnings)

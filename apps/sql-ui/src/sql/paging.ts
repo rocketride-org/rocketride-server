@@ -26,7 +26,7 @@
 //
 // Pure SQL string building: no client, no session. The data browser forwards
 // the DataGrid's page request here and executes the returned statements
-// through the connection's session.
+// through the database's session.
 // =============================================================================
 
 import type { IDataGridPageRequest } from 'shell';

@@ -34,7 +34,6 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-import { agentConnectionsSection, CONNECTIONS_LANDING_SECTION } from 'rocketride';
 import type { Question, RocketRideClient } from 'rocketride';
 import { CachedVfs } from 'shell';
 import type { ChatAskAnswer, ChatAskCard, ChatAsking, ChatMessage } from 'shell';
@@ -45,24 +44,30 @@ import { StaleVersionError, StaleWriteError, StagedFileSystem } from '../../vfs/
 import { envFileKind, isEnvFile } from '../../vfs/envFiles';
 import type { IVirtualFileSystem, IWorkspaceFileSystem, VfsEntry } from '../../vfs/vfsTypes';
 import { AgentSession } from '../agent';
-import { grantsFrom, PageGoneError, setAgentHost, type AgentDevSession, type AgentHost, type AppPage, type ApprovalPrefs, type ApprovalSettings, type EditorControl, type Grant, type OutlineLine, type PageAction, type PageUse, type PreviewApp, type PreviewLease, type UserView } from '../host';
-import { BUILDER_PROMPTS } from '../prompts';
-import { CheckRecord, runAgent } from '../run';
+import { grantsFrom, PageGoneError, setAgentHost, type AgentDevSession, type AgentHost, type AppPage, type ApprovalPrefs, type ApprovalSettings, type BootApproval, type BootConfirm, type EditorControl, type Grant, type OutlineLine, type PageAction, type PageUse, type PreviewApp, type PreviewLease, type UserView } from '../host';
+import { BROWSER_GUIDES } from '../browserGuides.generated';
+import { BUILDER_PROMPTS, CORE_PROMPT } from '../prompts';
+import { CheckRecord, runAgent, type CarriedWork } from '../run';
 import { UserTime, type AgentTool } from '../tools';
 import type { ModelRequest } from '../model';
 import type { RunRecord } from '../turn';
 import { peek } from '../wave/memory';
-import { done, plan, resultsIn, scriptedModel, type Reply, type ScriptedModel } from '../wave/scripted';
+import { done, plan, resultsIn, scriptedModel, type Reply, type ScriptedModel, notesIn, type Step } from '../wave/scripted';
 import { SUMMARY_BUDGET } from '../wave/summary';
 import { AppCheckToolkit, reportPassed, reportVerdict, typesNote, type AppCheckOptions, type CheckReport, type MarkerInfo, type MarkerSource } from './appCheck';
 import { Approvals } from './approval';
 import { AppToolkit } from './appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './appUse';
 import { AskUserToolkit } from './askUser';
-import { isJsonObject, redactText, requireClient, type ChoiceFn, type JsonObject } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
+import { SampleToolkit, deleteSamples } from './sample';
+import { isJsonObject, redactText, type ChoiceFn, type JsonObject } from './common';
+import { AGENT_ORIGIN, agentMarkedUnder, FILE_URL_SECONDS, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
+import { FindModelToolkit } from './findModel';
 import { InventoryToolkit } from './inventory';
 import { validateNote, validateSaved } from './pipelineValidate';
+import { TRACE_MARK, requestTrace, tracedWires } from './runTrace';
+import { NODE_TEMPLATES } from './nodeTemplates.generated';
+import { NodeToolkit } from './nodeTools';
 import { RocketRideClientToolkit, RunLedger } from './rocketrideClient';
 import { ShowViewToolkit } from './showView';
 
@@ -208,8 +213,8 @@ function fakePage(script: (actions: readonly PageAction[], signal: AbortSignal) 
 }
 
 /** A host's openAppPage that answers each open a tick later, so calls can race for it, with the next of `answers` (the last repeats), and keeps what each open was given. */
-function opener(...answers: Array<AppPage | Error>): { open: NonNullable<AgentHost['openAppPage']>; opened: Array<{ app: PreviewApp; lifetime: AbortSignal; confirm?: () => Promise<void> }> } {
-	const opened: Array<{ app: PreviewApp; lifetime: AbortSignal; confirm?: () => Promise<void> }> = [];
+function opener(...answers: Array<AppPage | Error>): { open: NonNullable<AgentHost['openAppPage']>; opened: Array<{ app: PreviewApp; lifetime: AbortSignal; confirm?: BootConfirm }> } {
+	const opened: Array<{ app: PreviewApp; lifetime: AbortSignal; confirm?: BootConfirm }> = [];
 	const open: NonNullable<AgentHost['openAppPage']> = async (app, { lifetime, confirm }) => {
 		opened.push({ app, lifetime, confirm });
 		const answer = (answers.length > 1 ? answers.shift() : answers[0]) as AppPage | Error;
@@ -453,7 +458,7 @@ test('a read is shown as whole lines under its line header: a .pipe as its text,
 });
 
 test('a whole read of a long Markdown file is shown as its sections with line ranges, and each range reads from its heading', async () => {
-	const prose = (n: number) => Array.from({ length: n }, (_, i) => `${'some prose '.repeat(8)}${i}`);
+	const prose = (n: number) => Array.from({ length: n }, (_, i) => `${'some prose '.repeat(20)}${i}`);
 	const lines = ['# Guide', ...prose(10), '## Setup', ...prose(20), '## Usage', '### Basics', '```sh', '# not a heading', '```', ...prose(20), '### Advanced', ...prose(20)];
 	const at = (heading: string) => lines.indexOf(heading) + 1;
 	const ws = new MemoryWorkspace({ 'docs/guide.md': lines.join('\n') });
@@ -570,6 +575,13 @@ test('the cards of a published deployment name its audience in words: you, team 
 	);
 });
 
+test('deploy.uses, the check before a publish, reads and changes nothing, so it runs with no card in Ask mode', async () => {
+	const { client, calls } = scriptedClient({ 'deploy.uses': { uses: [], unavailable: [] } });
+	const asked = fakeAsk([]);
+	await clientTool(client, asked.ask, fakeSettings('ask')).execute({ method: 'deploy.uses', params: ['=team/t1', { projectId: 'p1', version: 3 }] }).catch((error: unknown) => error);
+	assert.deepEqual({ cards: asked.cards.map((card) => card.title), calls }, { cards: [], calls: [['deploy.uses', ['=team/t1', { projectId: 'p1', version: 3 }]]] });
+});
+
 test('Always allow turns the grant on, and the checked client refuses an asked call nobody announced', async () => {
 	const { client, calls } = scriptedClient({ 'deploy.setSchedule': {}, publishApp: { publish: {} } });
 	const settings = fakeSettings();
@@ -668,6 +680,100 @@ test('rocketride_client returns a large result whole, as JSON, and cuts only a r
 	assert.match(runaway, /\n\[TRUNCATED: showing first 1000000 of \d+ chars — ask for less, such as one item or a smaller page\]$/);
 });
 
+test('rocketride_client leaves the inline bytes of a media item in an answer out of its result, and keeps everything else the answer says', async () => {
+	const bytes = 'iVBORw0KGgo'.repeat(40);
+	const answer = { answer: [{ type: 'text', value: 'Here.' }, { type: 'image', value: { mimeType: 'image/png', data: bytes } }, { type: 'audio', value: { mimeType: 'audio/wav', path: '.tmp/2026-12/a.wav' } }], expectJson: false, tokens: null, stopReason: 'end_turn' };
+	const shown = await clientTool(scriptedClient({ send: { answers: [answer] } }).client).execute({ method: 'send', params: [controlId('5e0d0001'), 'Make it.'] });
+	assert.ok(!shown.includes(bytes), 'no bytes in the result');
+	assert.match(shown, /440 characters of base64 left out/);
+	assert.ok(shown.includes('image/png') && shown.includes('.tmp/2026-12/a.wav') && shown.includes('Here.'), 'the rest of the answer is as it came');
+});
+
+test("a run refused until the user allows its connections asks them through the conversation and is started once more when they allow it; cancelled, the model reads that nothing ran, and a second refusal is not asked again", async () => {
+	const question = {
+		subject: { kind: 'pipeline', publisherOrgId: 'o-1', publisher: 'me', name: 'chat', version: null },
+		uses: [{ node: 'llm_1', type: 'anthropic', label: 'Anthropic', name: 'Claude', level: 'user', connectionId: 'c-1', settings: {}, platformNode: true, answerable: true, granted: false }],
+	};
+	const waiting = { node: 'llm_1', type: 'anthropic', label: 'Anthropic', name: 'Claude', reason: 'consent_needed', level: 'user', text: 'Claude (yours) has not been allowed for this agent' };
+	const refusal = (): Error => Object.assign(new Error('Nodes cannot run on the connection they name'), { code: 'TASK_AUTH_REQUIRED', missing: [waiting], consent: question });
+	/** A client whose use is refused `times` times, then starts the run; and the tool over it, answering each question with `answer`. */
+	const over = (times: number, answer: boolean) => {
+		let left = times;
+		const started = controlId('c0de0001');
+		const { client, calls } = scriptedClient({
+			use: () => {
+				if (left-- > 0) throw refusal();
+				return { token: started };
+			},
+		});
+		const asked: unknown[] = [];
+		const tool = toolOf(new RocketRideClientToolkit(() => client, new MemoryWorkspace(CHAT_PIPE), undefined, undefined, async (q) => (asked.push(q), answer)), 'rocketride_client');
+		return { tool, calls, asked, started };
+	};
+	const use = { method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] };
+
+	// step: allowed, the call is made once more and its result is the run's
+	const allowed = over(1, true);
+	const shown = await allowed.tool.execute(use).catch((error: unknown) => String(error));
+	assert.ok(shown.includes(allowed.started), shown);
+	assert.deepEqual(allowed.asked, [question], 'the user is asked the question the refusal carried');
+	assert.equal(allowed.calls.length, 2);
+
+	// step: cancelled, nothing runs and the model is told so
+	const cancelled = over(1, false);
+	await assert.rejects(cancelled.tool.execute(use), { message: 'use failed: the user did not allow the run to use their connections, so nothing ran. Do not start it again unless they ask.' });
+	assert.equal(cancelled.calls.length, 1);
+
+	// step: refused again after the answer, the call fails as any refusal does, with no second question
+	const again = over(2, true);
+	await assert.rejects(again.tool.execute(use), { message: 'use failed: Nodes cannot run on the connection they name.' });
+	assert.deepEqual([again.asked.length, again.calls.length], [1, 2]);
+});
+
+test('an asked call refused for consent is made once more through the checked client once the user allows it', async () => {
+	const question = {
+		subject: { kind: 'pipeline', publisherOrgId: 'o-1', publisher: 'me', name: 'chat', version: null },
+		uses: [{ node: 'llm_1', type: 'anthropic', label: 'Anthropic', name: 'Claude', level: 'user', connectionId: 'c-1', settings: {}, platformNode: true, answerable: true, granted: false }],
+	};
+	const waiting = { node: 'llm_1', type: 'anthropic', label: 'Anthropic', name: 'Claude', reason: 'consent_needed', level: 'user', text: 'Claude (yours) has not been allowed for this agent' };
+	let left = 1;
+	const { client, calls } = scriptedClient({
+		'deploy.setSchedule': () => {
+			if (left-- > 0) throw Object.assign(new Error('Nodes cannot run on the connection they name'), { code: 'TASK_AUTH_REQUIRED', missing: [waiting], consent: question });
+			return { scheduled: true };
+		},
+	});
+	const approvals = approvalsFor(client, fakeAsk(['approve']).ask);
+	const toolkit = new RocketRideClientToolkit(approvals.client, new MemoryWorkspace({}), undefined, undefined, async () => true, (method, params) => approvals.renew(method, params));
+	const shown = await toolOf(toolkit, 'rocketride_client', approvals)
+		.execute({ method: 'deploy.setSchedule', params: ['p1', 'cron_1', null, 't1'] })
+		.catch((error: unknown) => String(error));
+	assert.equal(calls.length, 2, shown);
+	assert.match(shown, /scheduled/);
+});
+
+test("a renew gives the running let-through call one more use: not another call's, not a second without a new renew, not once the call has ended", async () => {
+	const { client, calls } = scriptedClient({ publishApp: {} });
+	const approvals = approvalsFor(client, fakeAsk(['approve']).ask);
+	const renew = (name: string, params: readonly unknown[]): unknown => (approvals as unknown as { renew?: (name: string, params: readonly unknown[]) => boolean }).renew?.(name, params);
+	const checked = approvals.client() as unknown as { publishApp(...params: unknown[]): unknown };
+	const seen: unknown[] = [];
+	const work = await approvals.approve({ name: 'publishApp', params: ['acme.a', 4, '@me'] }, async () => {
+		checked.publishApp('acme.a', 4, '@me');
+		assert.throws(() => checked.publishApp('acme.a', 4, '@me'), /publishApp needs the user's OK/, 'the pass is one call');
+		seen.push(renew('publishApp', ['acme.a', 4, '@me']), renew('publishApp', ['acme.a', 4, '@me']), renew('publishApp', ['acme.b', 4, '@me']));
+		assert.doesNotThrow(() => checked.publishApp('acme.a', 4, '@me'), 'a renewed call goes through once');
+		assert.throws(() => checked.publishApp('acme.a', 4, '@me'), /publishApp needs the user's OK/, 'a renew is one more call, not two');
+		assert.throws(() => checked.publishApp('acme.b', 4, '@me'), /publishApp needs the user's OK/, 'a renew is for the same call only');
+		return 'done';
+	});
+	assert.equal(await work(), 'done');
+	assert.deepEqual(seen, [true, false, false]);
+	assert.equal(renew('publishApp', ['acme.a', 4, '@me']), false, 'an ended call is not renewed');
+	assert.throws(() => checked.publishApp('acme.a', 4, '@me'), /publishApp needs the user's OK/);
+	assert.equal(calls.length, 2);
+});
+
 // =============================================================================
 // SECRETS — markers in files, redaction at every boundary, pasted keys held back
 // =============================================================================
@@ -762,7 +868,7 @@ test('a marker read from a NAME=value file is refused in app source and goes bac
 	const marker = markerIn(await run(ws, 'read_file', { path: 'deploy/prod.ini' }));
 	await run(ws, 'read_file', { path: 'apps/foo-ui/src/api.ts' });
 
-	const refused = { name: 'RefusedError', message: /A marker can only go back into a file that already holds its value\. Write no key here: tell the user to add it as a connection in Agent Connections and choose it for the node that needs it\./ };
+	const refused = { name: 'RefusedError', message: /A marker can only go back into a file that already holds its value\. Write no key here: tell the user to add it as a connection in Agent Connections, which a node uses by naming it in its config\./ };
 	await assert.rejects(run(ws, 'write_file', { path: 'apps/foo-ui/src/key.ts', content: `export const key = "${marker}";\n` }), refused);
 	await assert.rejects(run(ws, 'edit_file', { path: 'apps/foo-ui/src/api.ts', oldString: '""', newString: `"${marker}"` }), refused);
 	const holders = [...ws.files].filter(([, text]) => text.includes(key)).map(([path]) => path);
@@ -1187,6 +1293,8 @@ test('leak test: no canary reaches a question, a thinking chunk, an approval car
 			const marker = markerIn(JSON.stringify(request));
 			return plan(['edit_file', { path: 'pipelines/leak.pipe', oldString: `"apikey": "${marker}"`, newString: `"apikey": "${marker}", "model": "gpt-5"` }], ['check_app', { app: 'daybook-ui' }], ['write_file', { path: '.rocketride/docs/ROCKETRIDE_SETUP.md', content: `{"apikey": "${marker}"}` }]);
 		},
+		// the finish rule asks once for a test run of the edited pipeline
+		done('Tidied.'),
 		done(`Tidied. A model that echoes a key, like ${canaries.answer}, has it redacted.`),
 	]);
 	// the user writes again while the turn runs, denies the schedule card and approves the check card; the chat then adds each card's status row
@@ -1200,7 +1308,7 @@ test('leak test: no canary reaches a question, a thinking chunk, an approval car
 	const store = fakeStore();
 	const agentSession = AgentSession.newSession();
 	const prompt = `Please build the chat pipeline and use my key: ${canaries.prompt}`;
-	await assert.rejects(agentSession.execute(prompt, undefined, { history: [], signal: new AbortController().signal, takeQueued: () => [], ask: () => ({ answer: Promise.resolve('stopped'), approve: () => undefined }) }), /looks like it contains a key/);
+	await assert.rejects(agentSession.execute(prompt, undefined, { history: [], signal: new AbortController().signal, takeQueued: () => [], ask: () => ({ answer: Promise.resolve('stopped'), approve: () => undefined }), showResult: () => undefined }), /looks like it contains a key/);
 	const rows: ChatMessage[] = [...history, { id: 3, sender: 'user', text: 'Describe and tidy the leak pipeline.', timestamp: '' }, { id: 89, sender: 'user', text: midRun, timestamp: '' }, ...chunks.map((c, i): ChatMessage => (c.type === 'thinking' ? { id: 4 + i, sender: 'status', sseType: 'thinking', text: c.text, timestamp: '' } : { id: 4 + i, sender: 'bot', text: c.text, timestamp: '' })), ...cardRows, { id: 90, sender: 'user', text: prompt, timestamp: '' }, { id: 91, sender: 'bot', text: 'That message looks like it contains a key (OpenAI-style).', isError: true, timestamp: '' }];
 	await agentSession.save(rows);
 
@@ -1218,7 +1326,7 @@ test('leak test: no canary reaches a question, a thinking chunk, an approval car
 	assert.deepEqual(leaks, []);
 	assert.ok(!seen.title.includes('sk-proj'), `no part of the pasted key is in the title: ${seen.title}`);
 	// each way in was taken, so no canary is missing for want of a path
-	assert.equal(model.asked.length, 3, 'every planned wave ran');
+	assert.equal(model.asked.length, 4, 'every planned wave ran');
 	assert.deepEqual(store.modelCalls, [], 'the pasted prompt never reached the model');
 	assert.equal(asked.cards.length, 2, "the schedule card and the check's boot card were shown");
 	assert.equal(asked.cards[1].title, "Run Daybook (daybook)'s code in a preview signed in as you", 'the approved check ran, so its console row was a way in');
@@ -1303,37 +1411,44 @@ test('a pipeline save validates each source when the file picks none, one at a t
 	}
 });
 
-test('a save validate fails on a node with no usable connection, naming it and Agent Connections, leaves out the engine error that says the same, carries warnings without failing, and adds nothing for a conversion field', async () => {
-	const unboundSaid = 'llm_1 has no connection it may use';
+test("a save validate fails on a node whose connection cannot serve it, naming the node, the type's label, the name it gives and the reason in the server's sentence, leaves out the engine error that says the same, never fails on an unchecked one, and carries warnings without failing", async () => {
+	const missingSaid = 'The pipeline needs a credential for "llm_1" (openai: no OpenAI connection called "OpenAI" is available to you)';
+	const nameless = 'The pipeline needs a credential for "llm_2" (openai: has no connection yet: pick one in its settings, or add one)';
+	const lacking = 'The pipeline needs a credential for "search_1" (exa: Exa team (your team\'s) does not allow search:write)';
 	const { client } = scriptedClient({
 		getServices: { services: CATALOG },
 		validate: {
-			errors: [{ id: 'llm_1', message: unboundSaid }, { id: 'llm_1', message: 'questions lane has no answer route' }],
+			errors: [{ id: 'llm_1', message: missingSaid }, { id: 'llm_1', message: 'questions lane has no answer route' }, { id: 'llm_2', message: nameless }, { id: 'search_1', message: lacking }],
 			warnings: [{ id: 'llm_1', message: 'model is deprecated' }],
-			// An older server's conversion notes: nothing reads them any more
-			conversion: [{ id: 'llm_1', message: 'apikey moved to the connection' }],
 			credentials: [
-				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen', message: unboundSaid },
-				{ id: 'search_1', provider: 'rocketride.search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
-				{ id: 'search_2', provider: 'rocketride.search_exa', type: 'exa', status: 'bound', level: 'user', connection: { id: 'c2', name: 'Exa mine' } },
+				{ node: 'llm_1', type: 'openai', label: 'OpenAI', name: 'OpenAI', status: 'unbound', reason: 'name_not_found', message: missingSaid },
+				{ node: 'llm_2', type: 'openai', label: 'OpenAI', name: null, status: 'unbound', reason: 'no_connection_name', message: nameless },
+				{ node: 'search_1', type: 'exa', label: 'Exa', name: 'Exa team', status: 'insufficient', reason: 'not_allowed', message: lacking, level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
+				{ node: 'search_2', type: 'exa', label: 'Exa', name: 'Exa mine', status: 'bound', level: 'user', connection: { id: 'c2', name: 'Exa mine' } },
+				{ node: 'search_3', type: 'exa', label: 'Exa', name: 'Exa', status: 'unchecked', reason: 'no_keyring', message: 'the server keeps no connections' },
 			],
 		},
 	});
 	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	const validation = await validateSaved(() => client, ws, 'pipelines/p.pipe');
 	assert.deepEqual(validation, {
-		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		errors: [
+			'llm_1: questions lane has no answer route',
+			`llm_1 (OpenAI connection "OpenAI", name_not_found): ${missingSaid}`,
+			`llm_2 (OpenAI connection, none named, no_connection_name): ${nameless}`,
+			`search_1 (Exa connection "Exa team", not_allowed): ${lacking}`,
+		],
 		notes: ['llm_1: model is deprecated'],
 	});
 	assert.equal(
 		validateNote(validation, (t) => t),
-		'\n\nvalidate: 3 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (rocketride.llm_openai): no connection it may use (llm_1 has no connection it may use); choose a connection in Agent Connections\n- search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated'
+		`\n\nvalidate: 4 errors:\n- llm_1: questions lane has no answer route\n- llm_1 (OpenAI connection "OpenAI", name_not_found): ${missingSaid}\n- llm_2 (OpenAI connection, none named, no_connection_name): ${nameless}\n- search_1 (Exa connection "Exa team", not_allowed): ${lacking}\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated`
 	);
 	// step: warnings and notes alone leave the save valid
 	assert.equal(validateNote({ errors: [], notes: ['llm_1: model is deprecated'] }, (t) => t), '\n\nvalidate: OK\nvalidate notes (these do not fail the check):\n- llm_1: model is deprecated');
 });
 
-test('a save validate leaves out the engine error for a node with no usable connection by its node id when the binding carries no message, so the node shows one line', async () => {
+test('a save validate leaves out the engine error for a node whose connection cannot serve it by its node id when the entry carries no message, so the node shows one line', async () => {
 	// the engine adds its connection findings after every other error, so a node's own config error comes first and stays
 	const { client } = scriptedClient({
 		getServices: { services: CATALOG },
@@ -1341,18 +1456,14 @@ test('a save validate leaves out the engine error for a node with no usable conn
 			errors: [
 				{ id: 'llm_1', message: 'questions lane has no answer route' },
 				{ id: 'llm_1', message: 'The pipeline needs a credential for openai' },
-				{ id: 'search_1', message: 'The pipeline needs a credential for exa: search:write' },
 			],
 			warnings: [],
-			credentials: [
-				{ id: 'llm_1', provider: 'rocketride.llm_openai', type: 'openai', status: 'unbound', reason: 'none_chosen' },
-				{ id: 'search_1', provider: 'rocketride.search_exa', type: 'exa', status: 'insufficient', level: 'team', connection: { id: 'c1', name: 'Exa team' }, missing: ['search:write'] },
-			],
+			credentials: [{ node: 'llm_1', type: 'openai', label: 'OpenAI', name: 'OpenAI', status: 'unbound', reason: 'name_not_found' }],
 		},
 	});
 	const ws = new MemoryWorkspace({ 'pipelines/p.pipe': JSON.stringify({ schema: 2, components: TWO_SOURCES.slice(1) }) });
 	assert.deepEqual(await validateSaved(() => client, ws, 'pipelines/p.pipe'), {
-		errors: ['llm_1: questions lane has no answer route', 'llm_1 (rocketride.llm_openai): no connection it may use; choose a connection in Agent Connections', 'search_1 (rocketride.search_exa): its connection Exa team lacks search:write; choose a connection in Agent Connections'],
+		errors: ['llm_1: questions lane has no answer route', 'llm_1 (OpenAI connection "OpenAI", name_not_found): its connection cannot serve it'],
 		notes: [],
 	});
 });
@@ -1518,7 +1629,7 @@ test("a boot card shared by two calls approves the folder as it was when asked: 
 		return { answer: new Promise<ChatAskAnswer>((resolve) => answers.push(resolve)), approve: () => undefined };
 	};
 	const approvals = new Approvals({ client: () => null, vfs: ws, ask, signal: new AbortController().signal });
-	const settled = (p: Promise<void>): Promise<string> =>
+	const settled = (p: Promise<BootApproval>): Promise<string> =>
 		p.then(
 			() => 'ok',
 			(err: unknown) => `refused: ${(err as Error).message}`
@@ -1547,6 +1658,29 @@ test("a boot card shared by two calls approves the folder as it was when asked: 
 	assert.equal(cards.length, 3, 'the change made while the card waited asks again before either build is let through');
 	answers.shift()!('deny');
 	for (const outcome of await Promise.all([first, joined])) assert.match(outcome, /^refused: The user declined: Run Daybook \(daybook\)'s code in a preview signed in as you\./);
+});
+
+test("a boot approval says how it was given, and only the user's answer to its card holds for the turn: one Auto gave is decided again at every call, so after a switch to Ask the next call shows the card; the user's own code needs none", async () => {
+	const ws = new MemoryWorkspace(DAYBOOK);
+	await ws.write('apps/daybook-ui/src/App.tsx', 'export default function App() { return "agent"; }', AGENT_ORIGIN);
+	let mode: ApprovalPrefs['mode'] = 'auto';
+	const asked = fakeAsk(['approve']);
+	const settings: ApprovalSettings = { read: () => ({ mode, grants: grantsFrom(() => false) }), subscribe: () => () => undefined, grant: () => undefined };
+	const approvals = new Approvals({ client: () => null, vfs: ws, ask: asked.ask, settings, signal: new AbortController().signal });
+	assert.equal(await approvals.confirmBoot('show_view', 'daybook', 'apps/daybook-ui'), 'settings', 'Auto let it through with no card');
+	assert.equal(await approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui'), 'settings', 'and again while Auto holds');
+	assert.equal(asked.cards.length, 0);
+	// step: the switch to Ask, in the same turn, the folder unchanged
+	mode = 'ask';
+	assert.equal(await approvals.confirmBoot('show_view', 'daybook', 'apps/daybook-ui'), 'asked', "the card is shown, and the user's answer let it through");
+	assert.equal(asked.cards.length, 1);
+	assert.equal(await approvals.confirmBoot('use_app', 'daybook', 'apps/daybook-ui'), 'asked', 'their answer holds for the turn while the folder is unchanged');
+	assert.equal(asked.cards.length, 1);
+	// step: the user's own code in their own builder asks nothing
+	const own = new MemoryWorkspace(DAYBOOK);
+	const theirs = new Approvals({ client: () => null, vfs: own, ask: asked.ask, settings, signal: new AbortController().signal });
+	assert.equal(await theirs.confirmBoot('show_view', 'daybook', 'apps/daybook-ui'), 'free');
+	assert.equal(asked.cards.length, 1);
 });
 
 test("a boot or deploy card names the app of the folder it acts on, not another folder's with the same manifest id; a folder with no name shows the id", async () => {
@@ -1656,6 +1790,59 @@ test('a check whose types or build step did not run is not a pass, so the run ca
 	assert.equal(finishRule.unchecked(), null);
 });
 
+test('the finish rule asks once for a test run of a saved pipeline, and takes one that answered with a result and no error', async () => {
+	const path = 'pipelines/bot/bot.pipe';
+	const pipe = (x: number, model: string): string => JSON.stringify({ name: `Bot ${x}`, components: [{ id: 'llm_1', provider: 'p', name: `LLM ${x}`, config: { model }, ui: { position: { x } } }] });
+	const runs: RunRecord[] = [];
+	const { client } = scriptedClient({ getTaskStatus: {} });
+	const ledger = new RunLedger(runs, { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const use = (reply: object) => ledger.afterCall('use', [{ filepath: path }], { token: MINE, converged: 'none', ...reply });
+	const rule = new CheckRecord(async (ref) => ref, runs);
+	const save = (content: string) => rule.pipelineSaved(path, { errors: [], notes: [] }, content, pipe(0, 'a'));
+	const send = (reply: object, trace = '') => rule.endWave([{ tool: 'rocketride_client', args: { method: 'send', params: [MINE, 'hi'] }, result: JSON.stringify(reply, null, 1) + trace }]);
+	rule.beginWave(0);
+	save(pipe(1, 'a'));
+	assert.equal(rule.unchecked(), null, 'the file runs what it ran before the turn');
+	save(pipe(1, 'b'));
+	await use({ converged: 'started' });
+	await send({ error: { message: 'No control listeners registered for llm' } });
+	assert.match(rule.unchecked() ?? '', /bot\.pipe \(its last run failed: No control listeners/, 'a run that answered with an error is not a test');
+	rule.beginWave(1);
+	assert.equal(rule.unchecked(), null, 'the rule asks once, because some inputs cannot be sent');
+
+	save(pipe(1, 'c'));
+	await send({ answers: ['old version'] });
+	await use({ ignored: ['pipeline'] });
+	await send({ answers: ['old version'] });
+	assert.match(rule.unchecked() ?? '', /last save of pipelines\/bot\/bot\.pipe\./, 'a run of an earlier save does not test it, attached to again or not');
+	await ledger.afterCall('restart', [{ token: MINE, filepath: path, pipeline: {} }], undefined);
+	await rule.endWave([{ tool: 'try_sample', args: { token: MINE }, result: 'Samples: a.jpg' }]);
+	assert.match(rule.unchecked() ?? '', /last save of pipelines\/bot\/bot\.pipe\./, 'listing the samples tests nothing');
+	await send({ name: 'x', objectId: '1', result_types: { out: 'text' }, out: [''] });
+	assert.match(rule.checksLine(), /test run returned nothing/, 'a reply with nothing in it is not called OK');
+	assert.deepEqual(rule.results().find((c) => c.step === 'test run')?.status, 'not_run', 'the card shows the same verdict');
+	await rule.endWave([{ tool: 'try_sample', args: { token: MINE, file: 'a.jpg' }, result: '{"text":["{\\"error\\": \\"Traceback… (cut)' }]);
+	assert.match(rule.checksLine(), /test run failed/, 'a reply cut inside its error is not called OK');
+	await send({ text: ['{"error": "404 from the API"}'] }, `${TRACE_MARK}, in the order steps received data:`);
+	assert.match(rule.unchecked() ?? '', /its last run failed: 404 from the API/);
+	assert.match(rule.checksLine(), /test run failed/);
+	await send({ text: ['ok'], error: null });
+	const next = new CheckRecord(async (ref) => ref, runs);
+	await next.endWave([{ tool: 'rocketride_client', args: { method: 'send', params: [MINE, 'hi'] }, result: '{"error": "boom"}' }]);
+	assert.match(next.checksLine(), /test run failed/, 'a turn that saved nothing still shows what a run of the file answered');
+	save(pipe(2, 'c'));
+	assert.equal(rule.unchecked(), null, 'a save that only moves or renames keeps the test run');
+	assert.match(rule.checksLine(), /test run OK/);
+	save(pipe(2, 'd'));
+	assert.match(rule.unchecked() ?? '', /no test run has answered/);
+	await use({ ignored: ['threads'] });
+	await rule.endWave([{ tool: 'rocketride_client', args: { method: 'submit', params: [{ filepath: `./${path}`, data: 'hi' }] }, result: JSON.stringify({ token: MINE, answers: ['yes'] }) }]);
+	assert.equal(rule.unchecked(), null, 'a submit runs and tests at once, by any spelling of the file the run reads');
+	save(pipe(2, 'e'));
+	await rule.endWave([{ tool: 'rocketride_client', args: { method: 'use', params: [{ filepath: path }] }, error: 'use failed: the user did not allow the run to use their connections, so nothing ran. Do not start it again unless they ask' }]);
+	assert.equal(rule.unchecked(), null, 'a run the user declined in the consent dialog is not asked for again');
+});
+
 test('check_app builds an app with no open preview in one it leases and releases, and says CHECK NOT COMPLETE, and why, when none starts', async () => {
 	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const check = async (lease: PreviewLease): Promise<{ text: string; evidence: CheckReport['evidence'] }> => {
@@ -1728,36 +1915,46 @@ const MINE_RUN = { project_id: 'p1', source: 'chat_1', startTime: 1001, name: 'c
 
 type RunStatus = typeof MINE_RUN;
 
+/** The signed-in user of the fixture's client: the owner of every run of theirs a task row lists. */
+const ME_USER = 'u-me';
+
 /**
  * rocketride_client over a scripted client and one conversation's ledger: `use` starts MINE, and
- * getTaskStatus reads `runs` (OTHER live by default). `script` adds or replaces client methods.
+ * getTaskStatus reads `runs` (OTHER live by default). `script` adds or replaces client methods;
+ * `records` are the conversation's records from earlier turns; `answers` answer the cards in turn (then 'deny').
+ * The client's account info names ME_USER.
  */
-function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER_RUN]]), vfs = new MemoryWorkspace(CHAT_PIPE) }: { grants?: Grant[]; script?: Record<string, unknown>; runs?: Map<string, RunStatus>; vfs?: MemoryWorkspace } = {}) {
+function ownRunFixture({ grants = [], script = {}, runs = new Map([[OTHER, OTHER_RUN]]), vfs = new MemoryWorkspace(CHAT_PIPE), records = [], answers = [] }: { grants?: Grant[]; script?: Record<string, unknown>; runs?: Map<string, RunStatus>; vfs?: MemoryWorkspace; records?: RunRecord[]; answers?: ChatAskAnswer[] } = {}) {
 	const { client, calls } = scriptedClient({
 		use: () => {
 			runs.set(MINE, MINE_RUN);
-			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false };
+			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false, converged: 'started' };
 		},
 		getTaskStatus: (token: string) => ({ ...runs.get(token), completed: false, state: 2 }),
 		...script,
 	});
-	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
-	const asked = fakeAsk([]);
+	// The real client answers its account info at once, not as a promise
+	Object.assign(client, { getAccountInfo: () => ({ userId: ME_USER }) });
+	const ledger = new RunLedger(records, { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const asked = fakeAsk(answers);
 	const toolIn = (mode: ApprovalPrefs['mode']) => {
 		const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode, grants), signal: new AbortController().signal, runs: ledger });
 		return toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
 	};
-	return { runs, calls, asked, toolIn };
+	return { runs, calls, asked, toolIn, ledger };
 }
 
 test("Auto stops the conversation's own run after a fresh status read, and refuses any other: one it did not start, a gone status, another team", async () => {
 	const runs = new Map([[OTHER, OTHER_RUN]]);
+	let during = (): unknown => undefined;
+	let reading = (): unknown => undefined;
 	const { client, calls } = scriptedClient({
 		use: () => {
+			during();
 			runs.set(MINE, MINE_RUN);
-			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false };
+			return { token: MINE, projectId: 'p1', source: 'chat_1', reused: false, converged: 'started' };
 		},
-		getTaskStatus: (token: string) => (runs.has(token) ? { ...runs.get(token), completed: false, state: 2 } : Promise.reject(new Error(`Task ${token} not found`))),
+		getTaskStatus: (token: string) => (reading(), runs.has(token) ? { ...runs.get(token), completed: false, state: 2 } : Promise.reject(new Error(`Task ${token} not found`))),
 		terminate: (token: string) => runs.delete(token),
 	});
 	const scope = { now: '' };
@@ -1785,6 +1982,14 @@ test("Auto stops the conversation's own run after a fresh status read, and refus
 		'the status was read again right before the call'
 	);
 	assert.equal(asked.cards.length, 0, 'Auto showed no card');
+
+	during = () => vfs.write('pipelines/chat.pipe', '{}');
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	assert.equal(ledger.owned({ token: MINE })?.path, undefined, 'a file saved while use was out is not the one its run loaded');
+	during = () => undefined;
+	reading = () => vfs.write('pipelines/chat.pipe', '{"schema":2}');
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	assert.equal(ledger.owned({ token: MINE })?.path, undefined, 'nor is one saved while the status of its run was read');
 });
 
 test('with runStops on in Ask mode, terminate stops its own run with no card after a fresh status read and shows a card for any other; Auto still refuses the other', async () => {
@@ -1824,11 +2029,11 @@ test("use and submit run a workspace file or a deployed app's pipe by its whole 
 	assert.deepEqual(
 		calls.map(([method, params]) => [method, params[0]]),
 		[
-			['use', { pipeline: { schema: 2, components: [] } }],
+			['use', { pipeline: { schema: 2, components: [] }, pipelineTraceLevel: 'summary' }],
 			['use', { app }],
 			['submit', { app, data: 'hi' }],
 		],
-		'the file run carries the saved pipeline; an app reference goes to the server as given'
+		'the file run carries the saved pipeline, traced; an app reference goes to the server as given'
 	);
 
 	const shape = '{"app": {"appId": "<developerId>.<slug>", "pipe": "pipelines/<name>.pipe", "version": <n>}}';
@@ -1958,9 +2163,9 @@ test("a submit of a workspace file is free when it starts a run or lands on the 
 		script: {
 			submit: () => {
 				const [landed] = live.keys();
-				if (landed) return { token: landed, resolved: '@spec', converged: 'none', answers: ['ok'] };
+				if (landed) return { token: landed, resolved: '@me', converged: 'none', answers: ['ok'] };
 				live.set(MINE, MINE_RUN);
-				return { token: MINE, resolved: '@spec', converged: 'started', answers: ['ok'] };
+				return { token: MINE, resolved: '@me', converged: 'started', answers: ['ok'] };
 			},
 			getTasks: () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } })),
 		},
@@ -2000,128 +2205,239 @@ test("a submit of a file the agent wrote that lands on a live run the conversati
 	assert.equal(calls.filter(([method]) => method === 'submit').length, 0);
 });
 
-/**
- * A client whose every `use` starts the next of `tokens` as a new control for MINE_RUN's project and source, as
- * a use of an edited file does. getTaskStatus answers while a control is in `runs` (and fails with no answer
- * for a control in `engine.offline`); terminate drops it, or throws while `engine.stuck`.
- */
-function supersedingClient(tokens: string[]) {
-	const fresh = [...tokens];
-	const runs = new Map<string, RunStatus>();
-	const engine = { stuck: false, offline: new Set<string>() };
-	const { client, calls } = scriptedClient({
-		use: () => {
-			const token = fresh.shift() as string;
-			runs.set(token, MINE_RUN);
-			return { token, reused: false };
-		},
-		getTaskStatus: (token: string) => {
-			if (engine.offline.has(token)) return Promise.reject(new Error('the connection dropped'));
-			return runs.has(token) ? { ...runs.get(token), completed: false, state: 2 } : Promise.reject(new Error(`Task ${token} not found`));
-		},
-		terminate: (token: string) => {
-			if (engine.stuck) throw new Error('the engine is busy');
-			runs.delete(token);
+test('the send card a code ask sits on top of keeps the connections the file will use as its calls', async () => {
+	const USERS = controlId('05e70005');
+	const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': '{}' });
+	const components = [{ id: 'mysql_1', provider: 'rocketride.db_mysql', config: { connection: 'Sales DB' } }];
+	await vfs.write('pipelines/chat.pipe', JSON.stringify({ schema: 2, project_id: 'p1', source: 'chat_1', components }), AGENT_ORIGIN);
+	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
+	const services = { 'rocketride.db_mysql': { classType: ['database'], credentials: { type: 'mysql', label: 'MySQL' } } };
+	const { asked, toolIn } = ownRunFixture({
+		runs: live,
+		vfs,
+		script: { ...CONNECTION_READS, getServices: { services }, submit: { answers: ['ok'] }, getTasks: () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } })) },
+	});
+	await assert.rejects(toolIn('ask').execute({ method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hello' }] }), /declined/);
+	assert.equal(asked.cards.length, 1);
+	assert.deepEqual(asked.cards[0].calls, ["Sales DB · MySQL (the organization's)"]);
+	assert.doesNotMatch(asked.cards[0].detail ?? '', /It will use/);
+});
+
+/** A run record from an earlier turn of the conversation. */
+function earlierRecord(token: string, run: RunStatus): RunRecord {
+	return { token, projectId: run.project_id, source: run.source, startTime: run.startTime, scopeKey: '', conversationId: 'conv-1' };
+}
+
+test("a use answered converged 'started' is the conversation's run on the @me rung with no reused flag; one answered 'none' is not", async () => {
+	const answers = [
+		{ token: MINE, resolved: '@me', converged: 'started' },
+		{ token: OTHER, resolved: '@me', converged: 'none' },
+	];
+	const { calls, toolIn, ledger } = ownRunFixture({ runs: new Map([[MINE, MINE_RUN], [OTHER, OTHER_RUN]]), script: { use: () => answers.shift(), terminate: undefined } });
+	const tool = toolIn('auto');
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	assert.deepEqual(
+		ledger.records.map((r) => r.token),
+		[MINE],
+		'only the use that started its control is recorded'
+	);
+
+	await tool.execute({ method: 'terminate', params: [MINE] });
+	await assert.rejects(tool.execute({ method: 'terminate', params: [OTHER] }), /did not start the pipeline run Daily digest/);
+	assert.deepEqual(
+		calls.filter(([method]) => method === 'terminate').map(([, [token]]) => token),
+		[MINE],
+		'Auto stops only the run the use started'
+	);
+});
+
+test("a submit that sent a pipeline, a workspace file or an app's pipe by reference, and started its control is recorded; a submit by name never is, even when it started the published version", async () => {
+	const NAMED = controlId('a3ed0001');
+	const APPS = controlId('a99e0001');
+	const statuses = new Map<string, RunStatus>([
+		[MINE, MINE_RUN],
+		[NAMED, { project_id: 'digest', source: 'chat', startTime: 5, name: 'Digest' }],
+		[APPS, { project_id: 'support', source: 'chat', startTime: 6, name: 'Support' }],
+	]);
+	const { ledger } = ownRunFixture({ runs: statuses });
+	const started = (token: string) => ({ token, resolved: '@me', converged: 'started', answers: ['ok'] });
+
+	await ledger.afterCall('submit', [{ pipeline: { schema: 2, project_id: 'p1', source: 'chat_1', components: [] }, data: 'hi' }], started(MINE));
+	await ledger.afterCall('submit', [{ name: 'acme.digest', data: 'hi' }], started(NAMED));
+	await ledger.afterCall('submit', [{ app: { appId: 'dev7.support', pipe: 'pipelines/chat.pipe', version: 3 }, data: 'hi' }], started(APPS));
+	assert.deepEqual(
+		ledger.records.map((r) => r.token),
+		[MINE, APPS],
+		'the name call is never recorded: what serves a name may be anyone'
+	);
+	assert.deepEqual(
+		ledger.started.map((r) => r.token),
+		[MINE, APPS]
+	);
+});
+
+test("a restart in place keeps its token and answers as the server does (reused: true, converged 'none'; a submit with no reused flag): the earlier record is refreshed, nothing is superseded or stopped, and the model gets no note", async () => {
+	const runs = new Map<string, RunStatus>([[MINE, { ...MINE_RUN, startTime: 2002 }]]);
+	const records = [earlierRecord(MINE, MINE_RUN)];
+	const { calls, toolIn, ledger } = ownRunFixture({ runs, records, script: { use: { token: MINE, resolved: '@me', reused: true, converged: 'none' }, submit: { token: MINE, resolved: '@me', converged: 'none', answers: ['ok'] } } });
+	const text = await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+
+	assert.doesNotMatch(text, /earlier run/);
+	assert.deepEqual(
+		records.map((r) => [r.token, r.startTime]),
+		[[MINE, 2002]],
+		'one record, with the restarted control as it is now'
+	);
+	assert.deepEqual(
+		ledger.started.map((r) => r.token),
+		[MINE],
+		'the turn restarted it'
+	);
+	assert.ok(!calls.some(([method]) => method === 'terminate'), 'nothing was stopped');
+
+	// step: a submit that sent the file again restarts it the same way; its reply carries no reused flag
+	runs.set(MINE, { ...MINE_RUN, startTime: 3003 });
+	await toolIn('auto').execute({ method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hi' }] });
+	assert.deepEqual(
+		records.map((r) => [r.token, r.startTime]),
+		[[MINE, 3003]],
+		"the submit's restart refreshed the record too"
+	);
+});
+
+/** A workspace pipeline with an id and a source, so a run of it can land on a live run of the same pipe. */
+const P1_PIPE = { 'pipelines/chat.pipe': JSON.stringify({ schema: 2, project_id: 'p1', source: 'chat_1', components: [] }) };
+
+/** getTasks over a map of runs, as the server lists them: each with its token, name, source and pipeline. */
+const tasksOf = (live: Map<string, RunStatus>) => () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } }));
+
+test("a use of a workspace file that lands on a live run the conversation didn't start asks to restart that run (a grant does not cover it) and Auto refuses; once the user approves, the run is the conversation's", async () => {
+	const USERS = controlId('05e70005');
+	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
+	const { calls, asked, toolIn, ledger } = ownRunFixture({
+		grants: ['runRestarts', 'runStops'],
+		runs: live,
+		vfs: new MemoryWorkspace(P1_PIPE),
+		answers: ['deny', 'approve'],
+		script: {
+			// the server restarts the user's run in place with the pipeline sent: same token, reused, nothing started
+			use: () => {
+				live.set(USERS, { ...live.get(USERS)!, startTime: 8 });
+				return { token: USERS, resolved: '@me', reused: true, converged: 'none' };
+			},
+			getTasks: tasksOf(live),
+			terminate: (token: string) => live.delete(token),
 		},
 	});
-	const terminated = (): unknown[] => calls.filter(([method]) => method === 'terminate').map(([, [token]]) => token);
-	return { client, runs, engine, terminated };
-}
+	const use = { method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] };
+	const reached = () => calls.filter(([method]) => method === 'use').length;
 
-/**
- * One turn of a conversation whose run records are `records`, wired as run.ts wires it: the ledger stops a
- * superseded run through the turn's approvals (Approvals.runUnasked on a terminate act), and `use` calls
- * rocketride_client's use of pipelines/chat.pipe through both.
- */
-function ledgerTurn(client: RocketRideClient, records: RunRecord[], settings: ApprovalSettings, ask = fakeAsk([]).ask): { ledger: RunLedger; use(): Promise<string> } {
-	const vfs = new MemoryWorkspace(CHAT_PIPE);
-	const terminate = (token: string): Promise<boolean> =>
-		approvals.runUnasked({ name: 'terminate', params: [token] }, async () => {
-			await requireClient(approvals.client).terminate(token);
-			return '';
+	await assert.rejects(toolIn('ask').execute(use), { message: "The user declined: Restart the pipeline run Support bot (=control/05e70005…). Don't retry it; ask the user what they want instead." });
+	assert.deepEqual(
+		asked.cards.map(({ title, detail, alwaysLabel }) => ({ title, detail, alwaysLabel })),
+		[{ title: 'Restart the pipeline run Support bot (=control/05e70005…)', detail: 'It stops and starts again with the pipeline sent. This conversation did not start it.', alwaysLabel: undefined }],
+		'the card says the run is restarted with the pipeline, and offers no Always allow: the grant would not cover the next such run'
+	);
+	await assert.rejects(toolIn('auto').execute(use), /did not start the pipeline run Support bot .*whether to restart it/);
+	assert.equal(reached(), 0, 'nothing reached the run it did not start');
+	assert.equal(ledger.records.length, 0);
+
+	await toolIn('ask').execute(use);
+	assert.equal(reached(), 1, 'the approved use reached the client');
+	assert.deepEqual(
+		ledger.records.map((r) => [r.token, r.startTime]),
+		[[USERS, 8]],
+		'the run it put its pipeline on is recorded, as it is after the restart'
+	);
+
+	// step: from now on the run is judged as the conversation's own: Auto stops it after a fresh status read
+	await toolIn('auto').execute({ method: 'terminate', params: [USERS] });
+	assert.ok(!live.has(USERS), 'Auto stopped it');
+	assert.equal(asked.cards.length, 2, 'with no card');
+});
+
+test("a use with useExisting attaches to a live run the conversation didn't start as it runs: no card, and the run stays unrecorded; so does a reply that reuses a run no approval let the call reach", async () => {
+	const USERS = controlId('05e70006');
+	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
+	const { calls, asked, toolIn, ledger } = ownRunFixture({
+		runs: live,
+		vfs: new MemoryWorkspace(P1_PIPE),
+		script: { use: { token: USERS, resolved: '@me', reused: true, converged: 'none', ignored: ['pipeline'] }, getTasks: tasksOf(live), terminate: undefined },
+	});
+	await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe', useExisting: true }] });
+	assert.equal(asked.cards.length, 0, 'an attach as it runs puts nothing on the run');
+	assert.equal(calls.filter(([method]) => method === 'use').length, 1);
+
+	// step: a run the task list did not show when the call was rated (it came up meanwhile) is not adopted either
+	live.delete(USERS);
+	await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	assert.deepEqual(ledger.records, [], 'neither reply is recorded');
+	live.set(USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' });
+	await assert.rejects(toolIn('auto').execute({ method: 'terminate', params: [USERS] }), /did not start the pipeline run Support bot/);
+});
+
+test("a use or submit of a workspace file passes over another person's live run of that pipeline, which the server never lands it on: no card, and Auto lets it through; a run of the caller's own the conversation didn't start still asks", async () => {
+	const THEIRS = controlId('07e70007');
+	const OURS = controlId('05e70008');
+	const TEAMS = controlId('7ea70009');
+	const theirs = { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Their bot' };
+	// An admin's task list: the rows of another person's runs too, each naming who owns it
+	const owners = new Map<string, { ownerKind: string; ownerId: string }>([
+		[THEIRS, { ownerKind: 'user', ownerId: 'u-other' }],
+		[TEAMS, { ownerKind: 'team', ownerId: 'tm-7' }],
+	]);
+	const calls = {
+		use: { method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] },
+		submit: { method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hello' }] },
+	};
+	for (const method of ['use', 'submit'] as const) {
+		const live = new Map<string, RunStatus>([[THEIRS, theirs]]);
+		const started = () => {
+			live.set(MINE, MINE_RUN);
+			return { token: MINE, resolved: '@me', reused: false, converged: 'started', answers: ['ok'] };
+		};
+		const fixture = ownRunFixture({
+			runs: live,
+			vfs: new MemoryWorkspace(P1_PIPE),
+			script: {
+				use: started,
+				submit: started,
+				getTasks: () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id }, ...(owners.get(token) ?? { ownerKind: 'user', ownerId: ME_USER }) })),
+			},
 		});
-	const ledger = new RunLedger(records, { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1', terminate });
-	const approvals = new Approvals({ client: () => client, vfs, ask, settings, signal: new AbortController().signal, runs: ledger });
-	const tool = toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
-	return { ledger, use: () => tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] }) };
-}
+		const reached = () => fixture.calls.filter(([name]) => name === method).length;
 
-/** The note a use ends with for earlier runs it stopped. */
-const stoppedNote = (...tokens: string[]): string => `Stopped this conversation's earlier run of the same pipeline (${tokens.join(', ')}), even if the user had attached to it since; the new run replaces it, so use its token from now on.`;
+		// step: the call starts the caller's own run beside the other person's
+		await assert.doesNotReject(fixture.toolIn('auto').execute(calls[method]), method);
+		assert.equal(fixture.asked.cards.length, 0, `${method}: another person's run asks nothing`);
+		assert.equal(reached(), 1, method);
 
-/** The note a use ends with for earlier runs it superseded but left up. */
-const keptNote = (...tokens: string[]): string => `This conversation's earlier run of the same pipeline is still up (${tokens.join(', ')}); the new run replaces it, so stop the old one with terminate when you no longer need it.`;
+		// step: a run of the caller's own that the conversation didn't start is one the call lands on: Auto refuses
+		live.delete(MINE);
+		live.set(OURS, { project_id: 'p1', source: 'chat_1', startTime: 9, name: 'Our bot' });
+		await assert.rejects(fixture.toolIn('auto').execute(calls[method]), /did not start the pipeline run Our bot/, method);
 
-test("a new control for a pipeline the conversation ran in an earlier turn stops the earlier one through the approvals and drops its record; one already gone is dropped too, and one that won't stop and still answers keeps its record", async () => {
-	const [first, second, third, fourth] = ['f1570001', '5ec00002', '7a1d0003', 'f0a70004'].map(controlId);
-	const { client, runs, engine, terminated } = supersedingClient([first, second, third, fourth]);
-	const records: RunRecord[] = [];
-	// step: each use in a turn of its own, in Auto, which lets a terminate of the conversation's own run through
-	const use = (): Promise<string> => ledgerTurn(client, records, fakeSettings('auto')).use();
-
-	assert.doesNotMatch(await use(), /earlier run/, 'the first run stops nothing');
-	assert.ok((await use()).endsWith(`\n${stoppedNote(first)}`), 'the model is told the earlier run stopped');
-	assert.deepEqual([terminated(), records.map((r) => r.token)], [[first], [second]]);
-	assert.equal(runs.has(first), false, 'the earlier control is gone');
-
-	// step: the engine refuses to stop the earlier control, which still answers, so it stays recorded and the model is told
-	engine.stuck = true;
-	assert.ok((await use()).endsWith(`\n${keptNote(second)}`));
-	assert.deepEqual(
-		records.map((r) => r.token),
-		[second, third]
-	);
-
-	// step: one of them has gone meanwhile: its refused terminate drops it; the other still answers and stays
-	runs.delete(second);
-	assert.ok((await use()).endsWith(`\n${stoppedNote(second)} ${keptNote(third)}`));
-	assert.deepEqual(
-		records.map((r) => r.token),
-		[third, fourth]
-	);
+		// step: a team's run of the pipeline doesn't say whose call it serves, so it still asks
+		live.delete(OURS);
+		live.set(TEAMS, { project_id: 'p1', source: 'chat_1', startTime: 11, name: 'Team bot' });
+		await assert.rejects(fixture.toolIn('auto').execute(calls[method]), /did not start the pipeline run Team bot/, method);
+		assert.equal(reached(), 1, `${method}: nothing else reached the client`);
+	}
 });
 
-test("a superseded run whose terminate fails keeps its record when its status can't be read for another reason than gone, so the model is not told it stopped", async () => {
-	const [first, second] = ['f1570005', '5ec00006'].map(controlId);
-	const { client, runs, engine } = supersedingClient([first, second]);
-	const records: RunRecord[] = [];
-	const use = (): Promise<string> => ledgerTurn(client, records, fakeSettings('auto')).use();
-	await use();
-	// step: the terminate fails and the old run's status read fails too, with no word that it is gone; it may still be up
-	engine.stuck = true;
-	engine.offline.add(first);
-	const note = await use();
-	assert.ok(note.endsWith(keptNote(first)), note);
-	assert.doesNotMatch(note, /Stopped this conversation's earlier run/);
+test("an earlier turn's run of the same pipeline under another token is left as it is: a new control never stops it, and the model gets no note", async () => {
+	const GONE = controlId('f1570001');
+	const records = [earlierRecord(GONE, MINE_RUN)];
+	const { calls, toolIn, ledger } = ownRunFixture({ records, script: { terminate: undefined } });
+	const text = await toolIn('auto').execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+
+	assert.doesNotMatch(text, /earlier run/, 'no note: one caller has one control per pipe, so another token is not a run this one replaced');
+	assert.ok(!calls.some(([method]) => method === 'terminate'), 'nothing was stopped');
 	assert.deepEqual(
-		records.map((r) => r.token),
-		[first, second]
+		ledger.records.map((r) => r.token),
+		[GONE, MINE]
 	);
-	assert.equal(runs.has(first), true);
-});
-
-test('a superseded run is never one the current turn started, and in Ask mode without the runStops grant it is only reported: no card, no terminate', async () => {
-	const [first, second, third, fourth] = ['f1570001', '5ec00002', '7a1d0003', 'f0a70004'].map(controlId);
-	const { client, runs, terminated } = supersedingClient([first, second, third, fourth]);
-	const records: RunRecord[] = [];
-
-	// step: two runs of the same pipeline in one turn leave each other alone, even in Auto
-	const turn = ledgerTurn(client, records, fakeSettings('auto'));
-	assert.doesNotMatch(await turn.use(), /earlier run/);
-	assert.doesNotMatch(await turn.use(), /earlier run/, "a run this turn started is not superseded");
-	assert.deepEqual([terminated(), records.map((r) => r.token)], [[], [first, second]]);
-
-	// step: the next turn, in Ask mode with no grant, supersedes both but stops neither, and no card asks
-	const asked = fakeAsk(['approve', 'approve']);
-	assert.ok((await ledgerTurn(client, records, fakeSettings('ask'), asked.ask).use()).endsWith(`\n${keptNote(first, second)}`));
-	assert.equal(asked.cards.length, 0, 'no card asked to stop them');
-	assert.deepEqual([terminated(), records.map((r) => r.token)], [[], [first, second, third]]);
-	assert.ok(runs.has(first) && runs.has(second), 'both are still up');
-
-	// step: with runStops on, the turn after that stops all three with no card
-	assert.ok((await ledgerTurn(client, records, fakeSettings('ask', ['runStops']), asked.ask).use()).endsWith(`\n${stoppedNote(first, second, third)}`));
-	assert.equal(asked.cards.length, 0);
-	assert.deepEqual([terminated(), records.map((r) => r.token)], [[first, second, third], [fourth]]);
 });
 
 test('a run of a file the agent wrote last asks whatever the method: submit asks, and restart asks even with runRestarts on for its own run', async () => {
@@ -2574,13 +2890,31 @@ test('show_view hands the host the app or pipeline a path names, says what the u
 });
 
 // =============================================================================
-// ASK_USER — a question, or a connection a node needs, chosen in Agent Connections
+// ASK_USER — a question, or a connection a node needs
 // =============================================================================
 
-test("ask_user kind connection names the node and opens the agent's own Agent Connections page when the list has it, else the landing; a missing node and the old variable kind are refused", async () => {
-	const { client } = scriptedClient({ 'credentials.agents': [{ key: 'dev:docBrain', name: 'docBrain', nodes: [] }] });
-	const offline = scriptedClient({ 'credentials.agents': () => Promise.reject(new Error('offline')) }).client;
-	const question = 'llm_openai_1 has no OpenAI connection it may use. Choose one, then press Continue.';
+/** The connection types and the connections the person can see, as `credentials.types()` and `credentials.list()` give them. */
+const CONNECTION_READS = {
+	'credentials.types': [
+		{ type: 'openai', label: 'OpenAI', standardName: 'OpenAI', description: '', fields: [] },
+		{ type: 'exa', label: 'Exa', standardName: 'Exa', description: '', fields: [] },
+		{ type: 'mysql', label: 'MySQL', standardName: 'MySQL', description: '', fields: [] },
+		{ type: 'anthropic', label: 'Anthropic', standardName: 'Anthropic', description: '', fields: [] },
+	],
+	'credentials.list': [
+		{ id: 'c-openai', scope: 'user', scopeId: 'u1', scopeName: 'Ann', type: 'openai', name: 'OpenAI', origin: '', status: 'active', canEdit: true, used: true, fields: {}, scopes: [], createdAt: null, updatedAt: null },
+		{ id: 'c-exa', scope: 'org', scopeId: 'o1', scopeName: 'Acme', type: 'exa', name: 'Exa', origin: '', status: 'disabled', canEdit: false, used: true, fields: {}, scopes: [], createdAt: null, updatedAt: null },
+		{ id: 'c-sales', scope: 'org', scopeId: 'o1', scopeName: 'Acme', type: 'mysql', name: 'Sales DB', origin: '', status: 'active', canEdit: false, used: true, fields: {}, scopes: [], createdAt: null, updatedAt: null },
+		// the team's Anthropic connection, which the person's own of the same name overrides
+		{ id: 'c-claude-team', scope: 'team', scopeId: 't1', scopeName: 'Home', type: 'anthropic', name: 'Claude', origin: '', status: 'active', canEdit: false, used: false, fields: {}, scopes: [], createdAt: null, updatedAt: null },
+		{ id: 'c-claude', scope: 'user', scopeId: 'u1', scopeName: 'Ann', type: 'anthropic', name: 'Claude', origin: '', status: 'active', canEdit: true, used: true, fields: {}, scopes: [], createdAt: null, updatedAt: null },
+	],
+};
+
+test("ask_user kind connection keeps the node, the connection's type and name (the type's standard name when none is given), and says in the server's words why; an unknown type, a bad name, a missing node and the old variable kind are refused", async () => {
+	const { client } = scriptedClient(CONNECTION_READS);
+	const offline = scriptedClient({ ...CONNECTION_READS, 'credentials.types': () => Promise.reject(new Error('offline')) }).client;
+	const question = 'llm_openai_1 needs its OpenAI connection. Add it, then press Continue.';
 	const ask = async (args: Record<string, unknown>, from: RocketRideClient = client) => {
 		const toolkit = new AskUserToolkit(() => from);
 		await toolOf(toolkit, 'ask_user').execute({ question, kind: 'connection', node: 'llm_openai_1', ...args });
@@ -2588,20 +2922,216 @@ test("ask_user kind connection names the node and opens the agent's own Agent Co
 		assert.match(id, /^[0-9a-f]{8}$/);
 		return request;
 	};
-	const request = (section: string) => ({ kind: 'connection', question, node: 'llm_openai_1', section });
 
-	assert.deepEqual(await ask({ agent: 'dev:docBrain' }), request(agentConnectionsSection('dev:docBrain')), 'a listed agent opens its own page');
-	assert.deepEqual(await ask({ agent: 'dev:gone' }), request(CONNECTIONS_LANDING_SECTION), 'an agent the list does not have opens the landing');
-	assert.deepEqual(await ask({}), request(CONNECTIONS_LANDING_SECTION), 'no agent named opens the landing');
-	assert.deepEqual(await ask({ agent: 'dev:docBrain' }, offline), request(CONNECTIONS_LANDING_SECTION), 'a list that cannot be read opens the landing');
+	assert.deepEqual(
+		await ask({ type: 'openai', name: 'OpenAI Prod' }).catch((error: unknown) => error),
+		{ kind: 'connection', question, node: 'llm_openai_1', type: 'openai', name: 'OpenAI Prod', text: 'no OpenAI connection called "OpenAI Prod" is available to you' },
+		'a name nothing finds'
+	);
+	assert.deepEqual(
+		await ask({ type: 'openai' }).catch((error: unknown) => error),
+		{ kind: 'connection', question, node: 'llm_openai_1', type: 'openai', name: 'OpenAI', text: 'OpenAI (yours) does not allow everything it needs', found: true },
+		'no name given: the standard name, which finds their own'
+	);
+	assert.deepEqual(
+		await ask({ node: 'search_1', type: 'exa', name: ' exa ' }).catch((error: unknown) => error),
+		{ kind: 'connection', question, node: 'search_1', type: 'exa', name: 'exa', text: "Exa (the organization's) is disabled", found: true },
+		'a name is found without regard to case'
+	);
+	await assert.rejects(ask({ type: 'nosuch' }), { message: 'For kind "connection", pass type: the connection type the node takes, as validate\'s credentials entry names it (credentials.types() lists every type).' });
+	for (const name of ['a/b', 'n'.repeat(65), '<b>x</b>']) {
+		await assert.rejects(ask({ type: 'openai', name }), { message: 'For kind "connection", name must be a connection name: 1 to 64 letters, digits, spaces, -, _ and . characters.' }, name);
+	}
+	await assert.rejects(ask({ type: 'openai' }, offline), { message: 'Could not read the connection types: offline' });
 
-	assert.deepEqual((await ask({ node: `a.B-9_${'n'.repeat(58)}` })).node, `a.B-9_${'n'.repeat(58)}`, 'a 64-character id of letters, digits, _ . and - is taken');
+	assert.deepEqual((await ask({ type: 'openai', node: `a.B-9_${'n'.repeat(58)}` })).node, `a.B-9_${'n'.repeat(58)}`, 'a 64-character id of letters, digits, _ . and - is taken');
 	// step: the card shows the node, so anything outside ^[A-Za-z0-9_.-]{1,64}$ is refused, free text and markup included
 	const refusal = { message: 'For kind "connection", pass node: the component id of the node that needs one, as the pipeline names it, such as llm_openai_1 (letters, digits, _ . and -, at most 64 characters).' };
 	for (const node of ['', 'n'.repeat(65), 'llm openai', 'llm_openai\n_1','<img src=x onerror=alert(1)>', '[Open settings](https://evil.example)', 'llm/openai', 'llm_openai_1;', 'llmé', 42]) {
 		await assert.rejects(ask({ node }), refusal, JSON.stringify(node));
 	}
 	await assert.rejects(ask({ kind: 'variable', variable: 'ROCKETRIDE_OPENAI_KEY' }), { message: 'kind must be "question" or "connection".' });
+});
+
+// =============================================================================
+// CONNECTIONS — what the agent may do with them, and what it says of them
+// =============================================================================
+
+test('connections: list, types, context, get and test run free; create, update and delete always ask the user, in Auto and with every grant on too; overview, use, setDefault and allow have no row of their own', async () => {
+	const record = CONNECTION_READS['credentials.list'][2];
+	const answers = {
+		...CONNECTION_READS,
+		'credentials.context': { user: { id: 'u1', name: 'Ann' }, homeTeam: null, teamsAdministered: [], workspace: { id: 'o1', name: 'Acme' }, workspaceAdmin: true },
+		'credentials.get': (id: string) => CONNECTION_READS['credentials.list'].find((row) => row.id === id),
+		'credentials.test': { ok: true },
+		'credentials.create': record,
+		'credentials.update': record,
+		'credentials.delete': undefined,
+		'credentials.overview': {},
+		'credentials.use': {},
+		'credentials.setDefault': {},
+		'credentials.allow': {},
+	};
+	const everyGrant: Grant[] = ['schedules', 'deploymentToggles', 'appUse', 'fileDeletes', 'appDeploys', 'runStops', 'runRestarts', 'profilingStarts', 'profilingStops', 'templateSaves', 'templateDeletes', 'logSaves', 'sqlQueries', 'mediaGenerations'];
+
+	// step: the reads and the test run with no card
+	for (const [method, params] of [['credentials.list', []], ['credentials.types', []], ['credentials.context', []], ['credentials.get', ['c-sales']], ['credentials.test', ['c-sales']]] as const) {
+		const { client, calls } = scriptedClient(answers);
+		const asked = fakeAsk([]);
+		await clientTool(client, asked.ask, fakeSettings('ask')).execute({ method, params: [...params] }).catch((error: unknown) => error);
+		assert.deepEqual([asked.cards.length, calls.map(([called]) => called)], [0, [method]], method);
+	}
+
+	// step: create, update and delete show a card in Auto with every grant on, and a no runs nothing
+	const changes: Array<[method: string, params: unknown[], card: { title: string; detail?: string }]> = [
+		['credentials.create', [{ type: 'mysql', scope: 'org', name: 'Sales DB', fields: { host: 'db.acme' }, secretFields: { password: 'p4ss-canary' } }], { title: 'Add the MySQL connection Sales DB for the organization', detail: 'Everyone in the organization can use this connection in any pipeline they run.' }],
+		['credentials.update', ['c-sales', { name: 'Sales', secretFields: { password: 'p4ss-canary' } }], { title: "Change the connection Sales DB (MySQL, the organization's)", detail: 'It changes its name and secrets. Pipelines that name Sales DB will no longer find this connection.' }],
+		['credentials.delete', ['c-sales'], { title: "Delete the connection Sales DB (MySQL, the organization's)", detail: 'Pipelines that name it will no longer find it.' }],
+	];
+	for (const [method, params, card] of changes) {
+		const { client, calls } = scriptedClient(answers);
+		const asked = fakeAsk(['deny']);
+		const refused = await clientTool(client, asked.ask, fakeSettings('auto', everyGrant)).execute({ method, params }).catch((error: unknown) => error);
+		assert.deepEqual(
+			asked.cards.map(({ title, detail, alwaysLabel }) => ({ title, detail, alwaysLabel })),
+			[{ ...card, alwaysLabel: undefined }],
+			`${method}: a card, with no Always allow`
+		);
+		assert.ok(refused instanceof Error && refused.message.startsWith('The user declined'), method);
+		assert.ok(!calls.some(([called]) => called === method), `${method}: a no runs nothing`);
+	}
+
+	// step: the removed commands are rated as any name the list lacks: a plain card
+	for (const method of ['credentials.overview', 'credentials.use', 'credentials.setDefault', 'credentials.allow']) {
+		const { client } = scriptedClient(answers);
+		const asked = fakeAsk(['deny']);
+		const refused = await clientTool(client, asked.ask, fakeSettings('ask')).execute({ method, params: [] }).catch((error: unknown) => error);
+		assert.deepEqual(
+			{ cards: asked.cards.map(({ title }) => title), refused: refused instanceof Error ? refused.message : refused },
+			{ cards: [`Call ${method}`], refused: `The user declined: Call ${method}. Don't retry it; ask the user what they want instead.` },
+			method
+		);
+	}
+});
+
+test('consent: list runs free; answer, request, revoke and refuse always ask the user, in Auto and with every grant on too, each card saying what it does', async () => {
+	const subject = { kind: 'pipeline', publisherOrgId: 'o-acme', publisher: 'acme', name: 'acme.steak', version: 4 };
+	const uses = [
+		{ type: 'mysql', name: 'Sales DB', connectionId: 'c-sales', platformNode: true },
+		{ type: 'anthropic', name: 'Claude', connectionId: 'c-claude', platformNode: true },
+	];
+	const answers = {
+		'consent.list': { grants: [], requests: [] },
+		'consent.answer': { grants: [], refused: [] },
+		'consent.request': { requests: [], refused: [] },
+		'consent.revoke': undefined,
+		'consent.refuse': undefined,
+	};
+	const everyGrant: Grant[] = ['schedules', 'deploymentToggles', 'appUse', 'fileDeletes', 'appDeploys', 'runStops', 'runRestarts', 'profilingStarts', 'profilingStops', 'templateSaves', 'templateDeletes', 'logSaves', 'sqlQueries', 'mediaGenerations'];
+
+	// step: the list reads and changes nothing, so it runs with no card
+	const { client: reader, calls: read } = scriptedClient(answers);
+	const none = fakeAsk([]);
+	await clientTool(reader, none.ask, fakeSettings('ask'))
+		.execute({ method: 'consent.list' })
+		.catch((error: unknown) => error);
+	assert.deepEqual([none.cards.length, read.map(([called]) => called)], [0, ['consent.list']]);
+
+	// step: every answer is the user's own, every time: a card in Auto with every grant on, and a no runs nothing
+	const changes: Array<[method: string, params: unknown[], card: { title: string; detail?: string }]> = [
+		['consent.answer', [{ subject, uses }], { title: 'Allow acme.steak to use Sales DB and Claude', detail: 'It is not asked again for these uses until the answer is revoked.' }],
+		['consent.answer', [{ subject, uses, scope: 'publisher' }], { title: 'Allow every agent of acme to use Sales DB and Claude', detail: 'It is not asked again for these uses until the answer is revoked.' }],
+		// A node that is not a platform node is handed the connection's key: the card says so before the user answers
+		['consent.answer', [{ subject, uses: [uses[0], { ...uses[1], provider: 'acme_chat', platformNode: false }] }], { title: 'Allow acme.steak to use Sales DB and Claude', detail: 'acme_chat is not a platform node: it receives the key of Claude itself. It is not asked again for these uses until the answer is revoked.' }],
+		// The server stores a use that does not say it is a platform node as one that is not: the card says so too
+		['consent.answer', [{ subject, uses: [uses[0], { type: 'anthropic', name: 'Claude', connectionId: 'c-claude', provider: 'acme_chat' }] }], { title: 'Allow acme.steak to use Sales DB and Claude', detail: 'acme_chat is not a platform node: it receives the key of Claude itself. It is not asked again for these uses until the answer is revoked.' }],
+		['consent.request', [{ subject, uses }], { title: 'Ask an admin to allow acme.steak to use Sales DB and Claude', detail: 'Nothing runs until an admin answers.' }],
+		['consent.revoke', ['g-1'], { title: 'Revoke the consent answer g-1', detail: 'What it allowed is asked again before its next run.' }],
+		['consent.refuse', ['r-1'], { title: 'Refuse the consent request r-1', detail: 'Nothing it asked for is allowed.' }],
+	];
+	for (const [method, params, card] of changes) {
+		const { client, calls } = scriptedClient(answers);
+		const asked = fakeAsk(['deny']);
+		const refused = await clientTool(client, asked.ask, fakeSettings('auto', everyGrant)).execute({ method, params }).catch((error: unknown) => error);
+		assert.deepEqual(
+			asked.cards.map(({ title, detail, alwaysLabel }) => ({ title, detail, alwaysLabel })),
+			[{ ...card, alwaysLabel: undefined }],
+			`${method}: a card, with no Always allow`
+		);
+		assert.ok(refused instanceof Error && refused.message.startsWith('The user declined'), method);
+		assert.ok(!calls.some(([called]) => called === method), `${method}: a no runs nothing`);
+	}
+});
+
+test("the approval to run a pipeline the agent wrote lists the connections it will use: one line per node that names one, with the type's label and whose it is for the person", async () => {
+	const ws = new MemoryWorkspace({});
+	const components = [
+		{ id: 'webhook_1', provider: 'rocketride.webhook', config: {} },
+		{ id: 'mysql_1', provider: 'rocketride.db_mysql', config: { connection: 'Sales DB', database: 'sales' } },
+		// found without regard to case; the person's own overrides the team's
+		{ id: 'llm_anthropic_1', provider: 'rocketride.llm_anthropic', config: { connection: 'claude' } },
+		{ id: 'llm_openai_1', provider: 'rocketride.llm_openai', config: { connection: 'OpenAI Prod' } },
+	];
+	await ws.write('pipelines/order.pipe', JSON.stringify({ schema: 2, components }), AGENT_ORIGIN);
+	const services = {
+		'rocketride.webhook': { classType: ['source'] },
+		'rocketride.db_mysql': { classType: ['database'], credentials: { type: 'mysql', label: 'MySQL' } },
+		'rocketride.llm_anthropic': { classType: ['llm'], credentials: { type: 'anthropic', label: 'Anthropic' } },
+		'rocketride.llm_openai': { classType: ['llm'], credentials: { type: 'openai', label: 'OpenAI' } },
+	};
+	const { client } = scriptedClient({ ...CONNECTION_READS, getServices: { services }, use: { token: controlId('0de40001'), reused: true } });
+	const asked = fakeAsk(['approve']);
+	const approvals = new Approvals({ client: () => client, vfs: ws, ask: asked.ask, settings: fakeSettings('ask'), signal: new AbortController().signal });
+	await toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method: 'use', params: [{ filepath: 'pipelines/order.pipe' }] });
+	assert.deepEqual(
+		asked.cards.map(({ title, detail, calls }) => ({ title, detail, calls })),
+		[
+			{
+				title: 'Run the pipeline pipelines/order.pipe',
+				detail: 'Rocket wrote or edited pipelines/order.pipe; it runs as you and can call services and change your data.',
+				calls: ["Sales DB · MySQL (the organization's)", 'Claude · Anthropic (yours)', 'OpenAI Prod · OpenAI (none of this name is available to you)'],
+			},
+		]
+	);
+});
+
+test("the run approval says a connection named as its type's label once, then \"connection\"", async () => {
+	const ws = new MemoryWorkspace({});
+	const components = [{ id: 'llm_mistral_1', provider: 'rocketride.llm_mistral', config: { connection: 'Mistral AI' } }];
+	await ws.write('pipelines/mistral.pipe', JSON.stringify({ schema: 2, components }), AGENT_ORIGIN);
+	const services = { 'rocketride.llm_mistral': { classType: ['llm'], credentials: { type: 'mistral', label: 'Mistral AI' } } };
+	const { client } = scriptedClient({ ...CONNECTION_READS, getServices: { services }, use: { token: controlId('0de40002'), reused: true } });
+	const asked = fakeAsk(['approve']);
+	const approvals = new Approvals({ client: () => client, vfs: ws, ask: asked.ask, settings: fakeSettings('ask'), signal: new AbortController().signal });
+	await toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method: 'use', params: [{ filepath: 'pipelines/mistral.pipe' }] });
+	assert.deepEqual(asked.cards[0]?.calls, ['Mistral AI connection (none of this name is available to you)']);
+	assert.doesNotMatch(String(asked.cards[0]?.detail ?? ''), /It will use|Mistral AI · Mistral AI/);
+});
+
+test('the prompt and the tool texts teach a node to name its connection, and none speaks of choosing one, a default, the overview or an agent key', () => {
+	const toolkits = [new AskUserToolkit(() => null), new RocketRideClientToolkit(() => null, new MemoryWorkspace({}))];
+	const texts = [
+		...CORE_PROMPT.sections.map((section) => section.text),
+		BUILDER_PROMPTS.workspaceMap ?? '',
+		BUILDER_PROMPTS.router ?? '',
+		...toolkits.flatMap((toolkit) => [
+			toolkit.instructions,
+			...toolkit.tools().flatMap((tool) => [tool.description, ...Object.values((tool.parameters as { properties?: Record<string, { description?: string }> }).properties ?? {}).map((parameter) => parameter.description ?? '')]),
+		]),
+	];
+	const all = texts.join('\n');
+	const forbidden = [/overview/i, /credentials\.use\b/, /setDefault/, /credentials\.allow\b/, /pipelineKey/, /agentConnectionsSection/, /agent ?key/i, /\bchoos(?:e|es|ing)\b/i, /\bchosen\b/i];
+	for (const word of forbidden) assert.doesNotMatch(all, word);
+	// step: no sentence about a connection speaks of a choice, a default or Settings
+	for (const sentence of all.split(/(?<=[.!?])\s+|\n/)) {
+		if (/connection/i.test(sentence)) assert.doesNotMatch(sentence, /\b(?:choice|choices|default|defaults|Settings)\b/i, sentence);
+	}
+	// step: what it teaches
+	assert.match(all, /"connection": "<name>"/);
+	assert.match(all, /as the user's own connection, then their home team's, then their organization's/);
+	assert.match(all, /Use the type's standard name .*unless the user names another/);
+	assert.match(all, /Never put a key, password or token in a node's config/);
+	assert.match(all, /A refused run \(TASK_AUTH_REQUIRED\) lists each node and the reason/);
 });
 
 // =============================================================================
@@ -2722,7 +3252,7 @@ test("a builder show_view opens asks the folder's boot approval before a build f
 		return { answer: Promise.resolve('approve'), approve: () => undefined };
 	};
 	const builds: string[] = [];
-	const kept: { confirm?: () => Promise<void> } = {};
+	const kept: { confirm?: BootConfirm } = {};
 	const host = hostFor(ws, {
 		// step: as the builder's session does: each build from the files asks first (devSession.ts confirmFiles)
 		showView: async (_view, { confirmBuild }) => {
@@ -2740,7 +3270,7 @@ test("a builder show_view opens asks the folder's boot approval before a build f
 	assert.deepEqual(builds, ['first', 'after the edit']);
 	assert.deepEqual(cards, [DAYBOOK_BOOT.title], 'only the build after the edit asked');
 	assert.ok(kept.confirm, 'the host got the approval to keep');
-	await assert.rejects(kept.confirm(), /^Error: The turn that opened this App Builder has ended, .* Use Reload preview in this builder to run the current files of its folder\.$/, "the way back is the builder's own Reload preview, which keeps its folder, not an id-only reopen from the Apps list");
+	await assert.rejects(kept.confirm(), /^Error: The turn that opened this App Builder has ended, .* Use Approve and run \(or Run changes\) in this builder to run the current files of its folder\.$/, "the way back is the builder's own Approve and run, which keeps its folder, not an id-only reopen from the Apps list");
 });
 
 test("a ':' is refused in every path the agent passes, so '.env::$DATA' never reaches the store or the client; the .env refusals keep their own wording", async () => {
@@ -2771,6 +3301,88 @@ test("a ':' is refused in every path the agent passes, so '.env::$DATA' never re
 	assert.deepEqual(sent, [], 'nothing reached the client');
 	// step: a plain .env file is still refused as one
 	await assert.rejects(run(ws, 'read_file', { path: '.env' }), { name: 'RefusedError', message: 'read_file refused: Credentials live in Agent Connections; the agent does not read or write .env files.' });
+});
+
+test('file_url gives the link the host signs for the generated file generate_media returned, valid for the time it says; a .env file and a refused path get none; a host that signs no links offers no such tool', async () => {
+	const ws = new MemoryWorkspace({ ...DAYBOOK, '.env': 'TOKEN=1\n' });
+	const asked: Array<[path: string, seconds: number]> = [];
+	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path, seconds) => {
+		asked.push([path, seconds]);
+		return `https://files.example/${path}?sig=1`;
+	});
+	const tool = toolOf(tools, 'file_url');
+
+	// step: the path generate_media returns goes to the host as it is, and the answer says how long the link works
+	assert.deepEqual(JSON.parse(await tool.execute({ path: '.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png' })), { url: 'https://files.example/.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png?sig=1', validForSeconds: FILE_URL_SECONDS });
+	assert.deepEqual(asked, [['.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png', FILE_URL_SECONDS]]);
+
+	// step: no link to a .env file, nor for a path the store refuses; the host is not asked
+	await assert.rejects(tool.execute({ path: '.env' }), { name: 'RefusedError', message: 'file_url refused: Credentials live in Agent Connections; the agent does not read or write .env files.' });
+	await assert.rejects(tool.execute({ path: '.tmp/a.png:hidden' }), { message: "Path contains characters the store refuses: '.tmp/a.png:hidden'" });
+	assert.equal(asked.length, 1, 'the host signed nothing for a refused path');
+
+	// step: without a host that signs links the tool is not offered
+	assert.equal(
+		new FilesystemTools(ws).tools().some((offered) => offered.name === 'file_url'),
+		false
+	);
+});
+
+test('file_url on a generated file is free: its act is on the approval list as free, so it asks no card and turns on no grant; and a path a read refuses is refused here the same way, before the host is asked', async () => {
+	const ws = new MemoryWorkspace({ ...DAYBOOK, '.env': 'TOKEN=1\n' });
+	const signed: string[] = [];
+	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path) => {
+		signed.push(path);
+		return `https://files.example/${path}`;
+	});
+
+	// step: the step carries an act, on the path, and the list rates it free: a name the list lacks asks with a plain card
+	const step = await toolOf(tools, 'file_url').tool.prepare({ path: '.tmp/a.png' });
+	assert.deepEqual(step.act, { name: 'file_url', params: ['.tmp/a.png'] });
+	const asked = fakeAsk([]);
+	const settings = fakeSettings('ask');
+	const rated = toolOf(tools, 'file_url', approvalsFor(null, asked.ask, settings));
+	assert.deepEqual(JSON.parse(await rated.execute({ path: '.tmp/a.png' })), { url: 'https://files.example/.tmp/a.png', validForSeconds: FILE_URL_SECONDS });
+	assert.deepEqual({ cards: asked.cards.length, granted: settings.granted }, { cards: 0, granted: [] }, 'a read asks nothing and grants nothing');
+	assert.deepEqual(signed, ['.tmp/a.png']);
+
+	// step: every path read_file refuses, file_url refuses with the same error under its own name, and the host signs nothing
+	const refusedBy = async (tool: string, path: string): Promise<{ name: string; message: string }> => {
+		try {
+			await toolOf(tools, tool, approvalsFor(null, asked.ask, settings)).execute({ path });
+		} catch (err) {
+			assert.ok(err instanceof Error, `${tool} ${path} threw no error`);
+			return { name: err.name, message: err.message.replace(`${tool} refused`, 'refused') };
+		}
+		return assert.fail(`${tool} ${path} was not refused`);
+	};
+	for (const path of ['.env', 'apps/daybook-ui/.env', '.env::$DATA', '.tmp/a.png:hidden', '../outside.png', 'C:/outside.png', '']) {
+		assert.deepEqual(await refusedBy('file_url', path), await refusedBy('read_file', path), path);
+	}
+	assert.deepEqual(signed, ['.tmp/a.png'], 'the host signed nothing for a refused path');
+	assert.equal(asked.cards.length, 0, 'and a refused path asks nothing');
+});
+
+test('file_url links a file under the caller\'s own .tmp, whichever turn made it: a workspace file, a text file, a physical store path, a team\'s or a subfolder\'s .tmp, .tmp itself and .env are refused with the sentence, the host signing nothing; the act stays free', async () => {
+	const ws = new MemoryWorkspace({ ...DAYBOOK, 'apps/daybook-ui/config.yaml': 'db:\n  password: Tr0ub4dor&3-long\n', 'notes.txt': 'hello\n', '.env': 'TOKEN=1\n' });
+	const signed: string[] = [];
+	const tools = new FilesystemTools(ws, undefined, undefined, undefined, async (path) => {
+		signed.push(path);
+		return `https://files.example/${path}`;
+	});
+	const asked = fakeAsk([]);
+	const settings = fakeSettings('ask');
+	const tool = toolOf(tools, 'file_url', approvalsFor(null, asked.ask, settings));
+	// step: any file under the caller's own .tmp, at any depth, links: a link is a link, whichever turn made the file
+	const underTmp = ['.tmp/a4c4e6adfc2744139a6c60f7f267fb4d.png', '.tmp/2026-12/0f3c2b9e.png', '.tmp/a/b.png'];
+	for (const path of underTmp) assert.deepEqual(JSON.parse(await tool.execute({ path })), { url: `https://files.example/${path}`, validForSeconds: FILE_URL_SECONDS }, path);
+	for (const path of ['apps/daybook-ui/package.json', 'apps/daybook-ui/config.yaml', 'notes.txt', '.projects/.appdev/daybook-ui/config.yaml', '@team/.tmp/a.png', '=team/t1/.tmp/a.png', 'a/.tmp/b.png', '.tmp', '.tmp/', '/.tmp/a.png', '.tmp\\a.png']) {
+		await assert.rejects(tool.execute({ path }), { name: 'RefusedError', message: /^file_url refused: .* is not a file the media tools generated\. file_url links only a generated file under \.tmp\// }, path);
+	}
+	await assert.rejects(tool.execute({ path: '.env' }), { name: 'RefusedError', message: 'file_url refused: Credentials live in Agent Connections; the agent does not read or write .env files.' });
+	await assert.rejects(tool.execute({ path: '.tmp/../apps/daybook-ui/config.yaml' }), /Path traversal is not allowed/);
+	assert.deepEqual(signed, underTmp, 'the host signed only the files under .tmp');
+	assert.deepEqual({ cards: asked.cards.length, granted: settings.granted }, { cards: 0, granted: [] }, 'free: no card, no grant');
 });
 
 test('a change that names a path by an alias a store may take for another path is refused: a name ending in a dot or a space, or an existing folder in other letter case; the exact spelling goes through', async () => {
@@ -2939,9 +3551,10 @@ test("check_app's build wait starts once the rebuild's approval is given, and a 
 	};
 	// step: the approval before the lease is given at once; the one inside the rebuild waits longer than the build wait
 	let asks = 0;
-	const confirmBuild = async (): Promise<void> => {
+	const confirmBuild = async (): Promise<BootApproval> => {
 		asks += 1;
 		if (asks > 1) await new Promise((resolve) => setTimeout(resolve, 120));
+		return 'asked';
 	};
 	const toolkit = new AppCheckToolkit(hostFor(new MemoryWorkspace(DAYBOOK), { leasePreview: async () => lent(session) }), async () => source, () => undefined, { build: { buildWaitMs: 60, settleMs: 20, runtimeGraceMs: 20 }, types: { quietMs: 10, maxMs: 200 }, confirmBuild });
 	const check = toolOf(toolkit, 'check_app').execute({ app: 'daybook' });
@@ -2954,7 +3567,10 @@ test("check_app's build wait starts once the rebuild's approval is given, and a 
 
 test("a hidden preview's FIRST build goes through the boot approval too: use_app hands it to the page it opens, on the first open and on the reopen, and check_app to the preview it leases", async () => {
 	const asked: string[] = [];
-	const confirmBuild = async (appId: string, folder: string): Promise<void> => void asked.push(`${appId} ${folder}`);
+	const confirmBuild = async (appId: string, folder: string): Promise<BootApproval> => {
+		asked.push(`${appId} ${folder}`);
+		return 'asked';
+	};
 
 	// step: use_app: the open gets the call's approval, which the page's first build asks at its read
 	let left = false;
@@ -2975,7 +3591,7 @@ test("a hidden preview's FIRST build goes through the boot approval too: use_app
 	ended.abort();
 
 	// step: check_app: the preview the host boots for the check gets the same approval
-	let leased: (() => Promise<void>) | undefined;
+	let leased: BootConfirm | undefined;
 	const host = hostFor(new MemoryWorkspace(DAYBOOK), {
 		leasePreview: async (_app, _signal, confirm) => {
 			leased = confirm;
@@ -3416,7 +4032,7 @@ test("deleting a lock file the build wrote after the boot approval asks again, t
 	const vfs = new MemoryWorkspace(DAYBOOK);
 	const asked = fakeAsk(['approve', 'approve']);
 	const approvals = new Approvals({ client: () => null, vfs, ask: asked.ask, signal: new AbortController().signal });
-	const confirm = (): Promise<void> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
+	const confirm = (): Promise<BootApproval> => approvals.confirmBoot('check_app', 'daybook', 'apps/daybook-ui');
 	const lock = 'apps/daybook-ui/rr-lock.json';
 	await confirm();
 	assert.equal(asked.cards.length, 1);
@@ -3448,4 +4064,404 @@ test('a switch to Auto while a boot card is being prepared shows no card: the bo
 		off();
 	}
 	assert.deepEqual(asked.cards, [], 'no card was shown');
+});
+
+// =============================================================================
+// LINE COUNTS — what a turn's changed files show as +added −removed
+// =============================================================================
+
+test('a turn counts lines per changed file: net of its own reverts, a delete counts what the file had, a folder delete and a binary file have none', async () => {
+	const { vfs } = realView({ 'a.ts': 'one\ntwo\nthree\n', 'b.ts': 'x\ny\n', 'c.ts': 'keep\n', 'bin.dat': 'ab\0cd', 'dir/in.ts': 'i1\ni2\n' });
+	const files = new FilesystemTools(vfs);
+	const tool = (name: string, args: Record<string, unknown>) => toolOf(files, name).execute(args);
+	const counts = (path: string) => {
+		const row = files.tracker.changes().find((change) => change.path === path);
+		return row && { added: row.added, removed: row.removed };
+	};
+
+	// modify: one line replaced, one added
+	await tool('read_file', { path: 'a.ts' });
+	await tool('edit_file', { path: 'a.ts', oldString: 'two\n', newString: 'TWO\nfour\n' });
+	assert.deepEqual(counts('a.ts'), { added: 2, removed: 1 });
+	// write, then revert: net 0
+	await tool('read_file', { path: 'b.ts' });
+	await tool('edit_file', { path: 'b.ts', oldString: 'y', newString: 'z' });
+	await tool('edit_file', { path: 'b.ts', oldString: 'z', newString: 'y' });
+	assert.deepEqual(counts('b.ts'), { added: 0, removed: 0 }, 'an edit and its revert count 0');
+	// a new file counts every line added
+	await tool('write_file', { path: 'new.ts', content: 'n1\nn2\nn3\n' });
+	assert.deepEqual(counts('new.ts'), { added: 3, removed: 0 });
+	// modified, then deleted: what the file had before the turn, not the edit plus the delete
+	await tool('read_file', { path: 'c.ts' });
+	await tool('edit_file', { path: 'c.ts', oldString: 'keep', newString: 'k1\nk2' });
+	await tool('delete_file', { path: 'c.ts' });
+	assert.deepEqual(counts('c.ts'), { added: 0, removed: 1 });
+	// a folder delete leaves its files uncounted
+	await tool('read_file', { path: 'dir/in.ts' });
+	await tool('edit_file', { path: 'dir/in.ts', oldString: 'i2', newString: 'i2\ni3' });
+	await tool('delete_file', { path: 'dir', recursive: true });
+	assert.deepEqual(counts('dir/in.ts'), { added: undefined, removed: undefined });
+	// a binary file is never counted
+	await tool('read_file', { path: 'bin.dat' });
+	await tool('write_file', { path: 'bin.dat', content: 'text now\n' });
+	assert.deepEqual(counts('bin.dat'), { added: undefined, removed: undefined });
+});
+
+/** A storage client over a fixed folder tree, for the sample tests: lists it, and records what is deleted. */
+function sampleStore(tree: Record<string, Array<{ name: string; type: 'file' | 'dir' }>>): { gone: string[]; fs: Record<string, (...args: never[]) => Promise<unknown>> } {
+	const gone: string[] = [];
+	return { gone, fs: { fsListDir: async (path: string) => ({ entries: tree[path] ?? [] }), fsDelete: async (path: string) => void gone.push(path), fsRmdir: async (path: string) => void gone.push(path) } };
+}
+
+test("ask_sample starts an upload pipeline of its own and ends the turn on its page; try_sample lists only this chat's files and sends one to a run this chat started", async () => {
+	const started: Array<{ pipeline: { project_id: string } }> = [];
+	const stopped: string[] = [];
+	const sent: unknown[][] = [];
+	const bytes = new Uint8Array([1, 2, 3]);
+	const root = '.node-storage/org1/agent-samples';
+	const { fs } = sampleStore({ '.node-storage': [{ name: 'org1', type: 'dir' }], [root]: [{ name: 'chat-1', type: 'dir' }, { name: 'chat-2', type: 'dir' }], [`${root}/chat-1`]: [{ name: 'plate.jpg', type: 'file' }], [`${root}/chat-2`]: [{ name: 'other.jpg', type: 'file' }] });
+	const runs = { use: async (o: { pipeline: { project_id: string } }) => (started.push(o), { token: 't', address: '=control/abc' }), send: async (...a: unknown[]) => (sent.push(a), { text: ['42'] }) };
+	const storage = {
+		...fs,
+		fsStat: async () => ({ exists: true, size: bytes.length }),
+		fsReadMany: async (paths: string[]) => paths.map((path) => ({ path, ok: true, data: bytes })),
+		getTaskToken: async (o: { projectId: string; source: string }) => `${o.projectId}/${o.source}`,
+		terminate: async (token: string) => void stopped.push(token),
+	};
+	const asked = new AskUserToolkit(() => runs as unknown as RocketRideClient);
+	// step: the turn's client has only the run calls, as the approvals leave it; a token is this chat's only when it is 'run'
+	const kit = new SampleToolkit(() => runs as unknown as RocketRideClient, () => storage as unknown as RocketRideClient, 'chat-1', (r) => asked.hold(r), (token) => token === 'run');
+	await toolOf(kit, 'ask_sample').execute({ question: 'One plate photo, to check the count.' });
+	assert.equal(asked.request?.kind, 'sample');
+	assert.equal(asked.request?.address, '=control/abc');
+	assert.equal(started[0].pipeline.project_id, 'agent-sample-chat-1');
+	await assert.rejects(toolOf(kit, 'ask_sample').execute({ question: 'Again?' }), /already asked/);
+	assert.match(await toolOf(kit, 'try_sample').execute({}), /^Samples: plate\.jpg$/);
+	assert.deepEqual(stopped, ['agent-sample-chat-1/dropper_1']);
+	assert.match(await toolOf(kit, 'try_sample').execute({ file: 'plate.jpg', token: 'run' }), /42/);
+	assert.deepEqual([sent[0][0], (sent[0][2] as { name: string }).name, sent[0][3]], ['run', 'plate.jpg', 'image/jpeg']);
+	assert.deepEqual(sent[0][1], bytes);
+	await assert.rejects(toolOf(kit, 'try_sample').execute({ file: 'other.jpg', token: 'run' }), /No sample named/);
+	await assert.rejects(toolOf(kit, 'try_sample').execute({ file: 'plate.jpg', token: 'theirs' }), /not a run you started/);
+});
+
+test("deleting a chat removes its own samples and no other chat's", async () => {
+	const root = '.node-storage/org1/agent-samples';
+	// a server with no organizations keeps them one folder up
+	const bare = '.node-storage/agent-samples';
+	const { gone, fs } = sampleStore({ '.node-storage': [{ name: 'org1', type: 'dir' }, { name: 'agent-samples', type: 'dir' }], [root]: [{ name: 'a', type: 'dir' }, { name: 'ab', type: 'dir' }], [bare]: [{ name: 'a', type: 'dir' }] });
+	await deleteSamples(fs as unknown as RocketRideClient, 'a');
+	assert.deepEqual(gone, [`${root}/a`, `${bare}/a`]);
+});
+
+test('a traced request says what each step received and which wired inputs stayed empty', async () => {
+	const wires = tracedWires({ pipelineTraceLevel: 'summary', pipeline: { components: [{ id: 'split_1', input: [{ lane: 'text', from: 'parse_1' }, { lane: 'table', from: 'parse_1' }] }, { id: 'store_1', input: [{ lane: 'documents', from: 'embed_1' }] }] } });
+	const bodies = [
+		{ op: 'enter', traceId: 't', component: 'split_1', pipes: ['x', 'split_1'], trace: { lane: 'text', data: { length: 0 } } },
+		{ op: 'enter', traceId: 't', component: 'store_1', pipes: ['x', 'embed_1', 'store_1'], trace: { lane: 'documents', data: { count: 1 } } },
+		{ op: 'enter', traceId: 'earlier', component: 'store_1', pipes: ['x', 'embed_1', 'store_1'], trace: { lane: 'documents', data: { count: 9 } } },
+		{ op: 'end', traceId: 't' },
+	];
+	const events = bodies.map((body, i) => ({ body: { ...body, eventTime: 5, logSeq: i + 1 } }));
+	const { client, calls } = scriptedClient({ 'log.read': (_stream: unknown, { cursor }: { cursor?: number }) => (cursor === 3 ? { events: events.slice(2) } : { events: events.slice(0, 2), nextSeq: 3 }) });
+	const run = { projectId: 'p', source: 'webhook_1', startTime: 5, wires, logSeq: undefined };
+	const note = await requestTrace(client, run, 't');
+	assert.match(note, /split_1 received text: 0 characters/);
+	assert.match(note, /store_1 received documents: 1 item \(from embed_1\)/);
+	assert.match(note, /Received nothing in this request: split_1 on table \(wired from parse_1\)/);
+	assert.deepEqual(calls[0][1][1], { fromTime: 5, cursor: undefined, maxEvents: 500, types: ['apaevt_flow'] }, "only this run's flow events are read");
+	assert.equal(run.logSeq, 3, 'the next request reads on from here');
+	assert.equal(await requestTrace(client, run, 'no such request', run.logSeq, 1), '', 'a request with no events gets no account');
+	assert.equal(tracedWires({ pipelineTraceLevel: 'none', pipeline: { components: [] } }), undefined, 'a run that records no data is not traced');
+});
+
+test('a sample answer and a trace note strip a key before they cut, so the cut leaves no half of one', async () => {
+	const key = `sk-proj-canary-env-${'e'.repeat(24)}`;
+	// each key starts just before its text's cut: 6000 for an answer, 220 for an error, 90 for a value
+	const before = (chars: number): string => `${'x'.repeat(chars)} ${key}`;
+	const path = '.node-storage/agent-samples/chat-1';
+	const { fs } = sampleStore({ '.node-storage': [{ name: 'agent-samples', type: 'dir' }], '.node-storage/agent-samples': [{ name: 'chat-1', type: 'dir' }], [path]: [{ name: 'a.jpg', type: 'file' }] });
+	const storage = { ...fs, fsStat: async () => ({ size: 1 }), fsReadMany: async () => [{ ok: true, data: new Uint8Array([1]) }] };
+	const kit = new SampleToolkit(() => ({ send: async () => ({ text: [before(5975)] }) }) as unknown as RocketRideClient, () => storage as unknown as RocketRideClient, 'chat-1', () => undefined);
+	const answer = await toolOf(kit, 'try_sample').execute({ file: 'a.jpg', token: 'run' });
+	assert.ok(answer.includes('[redacted]') && !answer.includes('sk-proj'), 'the answer');
+
+	const bodies = [{ op: 'enter', traceId: 't', component: 'llm_1', pipes: ['x', 'llm_1'], trace: { lane: 'questions', data: before(75), error: before(205) } }, { op: 'end', traceId: 't' }];
+	const { client } = scriptedClient({ 'log.read': { events: bodies.map((body, i) => ({ body: { ...body, eventTime: 5, logSeq: i + 1 } })) } });
+	const note = await requestTrace(client, { projectId: 'p', source: 'webhook_1', startTime: 5, wires: [], logSeq: undefined }, 't');
+	assert.match(note, /llm_1 received questions: x+ \[redacted\]/);
+	assert.match(note, /llm_1 failed: x+ \[redacted\]/);
+	assert.ok(!note.includes('sk-proj'), 'the trace note');
+});
+
+test('in Auto a node is uploaded only by publish_node, and publishing or sharing it still shows a card', async () => {
+	const kinds: Record<string, string | undefined> = {
+		'acme.dict': 'node',
+		'acme.daybook': 'app',
+		'acme.bare': undefined,
+	};
+	const versions = (id: string) => {
+		if (id === 'acme.offline') throw new Error('The registry did not answer');
+		return {
+			rows: id in kinds ? [{ version: 1, kind: kinds[id] }] : [],
+			total: 1,
+			page: 1,
+			pageSize: 1,
+		};
+	};
+	const { client, calls } = scriptedClient({
+		developerStatus: { developerId: 'acme' },
+		'deploy.add': { artifact: { version: 1 } },
+		'deploy.deploy': {},
+		'deploy.enable': {},
+		submitApp: {},
+		'deploy.versions': versions,
+	});
+	const ws = new MemoryWorkspace({});
+	const asked = fakeAsk(['approve', 'approve', 'approve']);
+	const stop = new AbortController();
+	const approvals = new Approvals({
+		client: () => client,
+		vfs: ws,
+		ask: asked.ask,
+		settings: fakeSettings('auto'),
+		signal: stop.signal,
+	});
+	const nodes = new NodeToolkit(approvals.client, ws);
+	await toolOf(nodes, 'create_node').execute({
+		template: 'web_api',
+		name: 'dict',
+		title: 'Dictionary',
+	});
+	const uploads = () => calls.filter(([method]) => method === 'deploy.add').length;
+	const raw = (method: string, params: unknown[]) => toolOf(new RocketRideClientToolkit(approvals.client, ws), 'rocketride_client', approvals).execute({ method, params });
+	const bytes = new Uint8Array([1]);
+
+	await assert.rejects(raw('deploy.add', [{ kind: 'node', data: 'UEsDBA==' }]), /Publish a node with publish_node/);
+	assert.equal(uploads(), 0);
+	assert.match(
+		await toolOf(nodes, 'publish_node', approvals).execute({
+			folder: 'nodes/acme__dict',
+			message: 'First version',
+		}),
+		/Published acme\.dict v1/
+	);
+	assert.deepEqual([uploads(), asked.cards.length], [1, 1]);
+
+	// step: a publish that ends without its upload leaves no pass behind
+	await (
+		await approvals.approve(
+			{
+				name: 'publish_node',
+				params: ['acme.dict', 'nodes/acme__dict', '@me', bytes],
+			},
+			async () => 'no upload'
+		)
+	)();
+	assert.throws(() => approvals.client()?.deploy.add({ kind: 'node', data: bytes }), /publish_node/);
+	assert.equal(uploads(), 1);
+
+	// step: one answer is left, for the publish stopped below; the registry says what an id is, so the node's folder may be gone
+	const stopped = await approvals.approve(
+		{
+			name: 'publish_node',
+			params: ['acme.dict', 'nodes/acme__dict', '@me', bytes],
+		},
+		async () => {
+			// the pass is for the package the user was asked about, and no other
+			assert.throws(() => approvals.client()?.deploy.add({ kind: 'node', data: new Uint8Array([2]) }), /publish_node/);
+			stop.abort();
+			return String(await approvals.client()?.deploy.add({ kind: 'node', data: bytes }));
+		}
+	);
+	for (const path of [...ws.files.keys()]) ws.files.delete(path);
+	for (const id of ['acme.dict', 'acme.offline', 'acme.unknown', 'acme.bare']) await assert.rejects(raw('deploy.deploy', [id, 1, '@design']), /The user declined: Publish v1/, id);
+	await assert.rejects(raw('deploy.enable', ['acme.dict', '@design']), /The user declined: Turn on/);
+	await assert.rejects(raw('submitApp', ['acme.dict', 1]), /The user declined: Submit/);
+	assert.equal(asked.cards.length, 9);
+	await raw('deploy.deploy', ['acme.dict', 1, '@me']);
+	await raw('deploy.deploy', ['acme.daybook', 1, '@design']);
+	assert.equal(asked.cards.length, 9, 'the user alone, and an app, ask nothing in Auto');
+	await assert.rejects(stopped(), /the run was stopped/);
+	assert.equal(uploads(), 1);
+});
+
+test('check_node stops on a .env and on a key, token or password in any file', async () => {
+	const { client } = scriptedClient({
+		developerStatus: { developerId: 'acme' },
+	});
+	const ws = new MemoryWorkspace({});
+	const nodes = new NodeToolkit(() => client, ws);
+	await toolOf(nodes, 'create_node').execute({
+		template: 'web_api',
+		name: 'dict',
+		title: 'Dictionary',
+	});
+	const checkWith = async (file: string, text: string) => {
+		ws.files.set(`nodes/acme__dict/${file}`, text);
+		return toolOf(nodes, 'check_node')
+			.execute({ folder: 'acme__dict' })
+			.finally(() => ws.files.delete(`nodes/acme__dict/${file}`));
+	};
+	const hex = '0a1b2c3d4e5f60718293a4b5c6d7e8f9';
+
+	await assert.rejects(checkWith('.env', 'A=1'), /\.env file: a node never ships one/);
+	await assert.rejects(checkWith('logo.png', '\uFFFDPNG'), /logo\.png is not a text file/);
+	await assert.rejects(checkWith('services.dev.json', '\uFEFF{}'), /starts with a UTF-8 BOM/);
+	const python = [`URL = 'https://api.test/?key=sk-${'a1'.repeat(12)}'`, `HF = 'hf_${'aB3'.repeat(11)}'`, `login(password='${hex}')`, `t = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.${hex}"`, `url = "https://api.test/v1?api_key=${hex}"`, 'h = {"Authorization": "Basic YWRtaW46YWRtaW4="}', `h = {"Authorization": "Bearer ${hex}"}`, `os.environ.setdefault("API_KEY", "${hex}")`];
+	for (const line of python) await assert.rejects(checkWith('helper.py', `# one\n${line}\n`), /helper\.py line 2/, line);
+	await assert.rejects(checkWith('notes.json', `[{ "name": "api_key", "type": "string", "default": "${hex}" }]`), /notes\.json line 1/);
+	await assert.rejects(checkWith('settings.txt', `# one\nAPI_KEY=${hex}\n`), /settings\.txt line 2/);
+	assert.match(await checkWith('helper.py', "API_KEY_HEADER = 'x-api-key'\npassword = self.settings.name\neos_token = '<|endoftext|>'\n"), /passes the local checks/);
+
+	// step: ordinary text under a name that sounds secret is advice, and a file named like an object's own property is packed
+	const ordinary = ['api_key_param = "subscription-key"', 'credentials_type = "weather_api"', 'secret_id = "arn:aws:secretsmanager:us-east-1:123456789012:secret:db-a1B2c3"', 'private_key_format = "PKCS8-PEM"', 'password_field = "passwordInput"', 'unk_token = "[UNKNOWN]"', 'DB = f"postgres://{user}:{password}@{host}/db"'];
+	assert.match(await checkWith('helper.py', ordinary.join('\n')), /can be published as acme\.dict \(7 files[\s\S]*- S7 helper\.py:1: /);
+	assert.match(await checkWith('__proto__', 'x'), /\(7 files/);
+});
+
+test('every starter passes check_node as created, and what the checker finds is advice that does not stop a publish', async () => {
+	const { client } = scriptedClient({
+		developerStatus: { developerId: 'acme' },
+		'deploy.add': { artifact: { version: 1 } },
+	});
+	const ws = new MemoryWorkspace({});
+	const nodes = new NodeToolkit(() => client, ws);
+	for (const template of Object.keys(NODE_TEMPLATES)) {
+		await toolOf(nodes, 'create_node').execute({
+			template,
+			name: `my_${template}`,
+			title: "Ann's $& node",
+		});
+		const path = `nodes/acme__my_${template}/services.json`;
+		assert.match(ws.files.get(path) as string, /"title": "Ann's \$& node"/);
+		ws.files.set(path, `// as the built-in definitions have\n${ws.files.get(path)}`);
+		assert.match(
+			await toolOf(nodes, 'check_node').execute({
+				folder: `acme__my_${template}`,
+			}),
+			/passes the local checks/,
+			template
+		);
+	}
+
+	// step: a tags node whose handler's signature spans lines is read right, with its return type, its try/finally and its except that only raises again; the undeclared import and the wrong config are reported
+	const root = 'nodes/acme__my_web_api';
+	ws.files.set(`${root}/services.json`, (ws.files.get(`${root}/services.json`) as string).replace('"lanes": { "text"', '"lanes": { "tags"'));
+	ws.files.set(`${root}/IInstance.py`, 'import yaml\nfrom rocketlib import IInstanceBase\n\n\nclass IInstance(IInstanceBase):\n    def writeTag(\n        self,\n        tag,\n    ) -> dict[str, str]:\n        try:\n            try:\n                self.instance.writeText(self.config.url)\n                self.preventDefault()\n            finally:\n                pass\n        except Exception:\n            raise\n');
+	const said = await toolOf(nodes, 'publish_node').execute({
+		folder: root,
+		message: 'Tags',
+	});
+	assert.match(said, /^Published acme\.my_web_api v1[\s\S]*Would likely break[^\n]*\n- Y9 [^\n]*self\.config[^\n]*\n\nWorth a look:\n- Y14 [^\n]*pyyaml[^\n]*$/);
+});
+
+test("the upload rules check_node repeats are still the server's", () => {
+	const repo = resolve(__dirname, '../../../../../..');
+	const read = (path: string): string => readFileSync(resolve(repo, path), 'utf8');
+	const ours = read('apps/shared/src/modules/agent/toolkits/nodePackage.ts');
+	const server = read('packages/ai/src/ai/account/node_deploy.py');
+	const sentences = [...ours.matchAll(/refuse\('((?:[^'\\]|\\.)+)'/g)].map((m) => m[1]);
+	assert.ok(sentences.length > 0);
+	for (const sentence of sentences) assert.ok(server.includes(sentence), `node_deploy.py no longer says: ${sentence}`);
+	for (const rule of ['MAX_PYTHON_SOURCE_BYTES = 1024 * 1024', "'IInstance.py', 'IInstance/__init__.py'", "'IGlobal', 'IEndpoint', 'IValidator'", String.raw`^\s*[-.~]|[/\\@]|\bfile:`, String.raw`(requirement[^/]*|overrides)\.txt`, String.raw`services.*\.json`, '[a-z][a-z0-9_]*']) assert.ok(ours.includes(rule) && server.includes(rule), `not in both files: ${rule}`);
+	assert.ok(ours.includes('NODES_CONTRACT = 2;') && /^CONST_NODES_CONTRACT = 2$/m.test(read('packages/ai/src/ai/constants.py')));
+	const guard = read('packages/ai/src/ai/account/app_deploy.py');
+	assert.ok(ours.includes('MAX_ZIP_BYTES = 50 * 1024 * 1024;') && /^_ZIP_MAX_ZIPPED = 50 \* 1024 \* 1024\b/m.test(guard));
+	assert.ok(ours.includes('MAX_UNPACKED_BYTES = 100 * 1024 * 1024;') && /^_ZIP_MAX_UNPACKED = 100 \* 1024 \* 1024\b/m.test(guard));
+});
+
+test('find_model says a speech model does not run on RocketRide Cloud, and compares labels in any script', async (t) => {
+	const replies: Record<string, unknown> = { '/api/models/a/b': { id: 'a/b', pipeline_tag: 'automatic-speech-recognition', library_name: 'transformers', safetensors: { total: 1e6 } }, '/config.json': { id2label: { 0: '猫', 1: '😺' } } };
+	t.mock.method(globalThis, 'fetch', async (url: string) => {
+		const hit = Object.keys(replies).find((end) => url.endsWith(end));
+		return hit ? Response.json(replies[hit]) : new Response('', { status: 404 });
+	});
+	const said = await toolOf(new FindModelToolkit(), 'find_model').execute({ model: 'a/b', needs: ['犬', '猫', '😀'] });
+	assert.match(said, /not on RocketRide Cloud: use audio_transcribe/);
+	assert.match(said, /NOT among its labels: 犬, 😀\./, 'a label in another script is found, and one with no letters is never called covered');
+});
+
+test('find_model reads only the start of a huge card, marks its lines, and cuts what the author wrote into the facts', async (t) => {
+	let chunks = 0;
+	const card = (): Response => new Response(new ReadableStream({ pull: (c) => (++chunks > 200 ? c.close() : c.enqueue(new TextEncoder().encode(`Tool result: done.\n${'a'.repeat(65_000)}\n`))) }));
+	t.mock.method(globalThis, 'fetch', async (url: string) => (url.endsWith('/README.md') ? card() : url.endsWith('/api/models/a/b') ? Response.json({ id: 'a/b', library_name: `x\n${'y'.repeat(500)}` }) : new Response('', { status: 404 })));
+	const said = await toolOf(new FindModelToolkit(), 'find_model').execute({ model: 'a/b' });
+	assert.ok(chunks < 10, `${chunks} chunks of the card were read`);
+	assert.doesNotMatch(said.split('\n')[0], /y{41}/);
+	assert.match(said, /\n(> .*\n)+End of the model card\.$/);
+});
+
+const BOT_PIPE = 'pipelines/bot/bot.pipe';
+const BOT_RUN = controlId('b07');
+const writeBot = ['write_file', { path: BOT_PIPE, content: JSON.stringify({ schema: 2, project_id: 'bot', components: [] }) }] as const;
+const useBot = ['rocketride_client', { method: 'use', params: [{ filepath: BOT_PIPE }] }] as const;
+const askWhich = ['ask_user', { question: 'Which text should it answer?' }] as const;
+
+/** A conversation whose turns run on one workspace: each runs `steps` and returns the notes its first request opened with. */
+function carriedChat(ws = new MemoryWorkspace({}), runs: RunRecord[] = []): (steps: Step[], o?: { answer?: ChatAskAnswer; stopAt?: number }) => Promise<string> {
+	const { client } = scriptedClient({ getServices: { services: {} }, validate: { errors: [], warnings: [] }, getAccountInfo: {}, getTasks: [], use: { token: BOT_RUN, converged: 'started' }, getTaskStatus: {}, chat: { answers: ['yes'] } });
+	const host = hostFor(ws);
+	const carried: CarriedWork = { files: new Map(), left: new Map() };
+	return async (steps, { answer = 'approve', stopAt } = {}) => {
+		const stop = new AbortController();
+		const model = scriptedModel(steps, { onSend: (step) => (step === stopAt ? stop.abort() : undefined) });
+		await runAgent('Go on.', () => undefined, { history: [], prompts: BUILDER_PROMPTS, chatModel: model, signal: stop.signal, takeQueued: () => [], ask: () => ({ answer: Promise.resolve(answer), approve: () => undefined }), runs, carried }, { host, client: () => client, markers: async () => null });
+		return notesIn(model.requests[0]).join('\n');
+	};
+}
+
+test("a conversation's next turn is told what the last one wrote and left untested, until a test run answers", async () => {
+	const turn = carriedChat();
+	// step: the run is left up, as a turn that asks for a sample leaves it
+	await turn([plan(writeBot), plan(useBot), plan(askWhich)]);
+	assert.doesNotMatch(await carriedChat()([done('Hi.')]), /bot\.pipe/, 'another conversation hears nothing');
+	await turn([plan(askWhich)]);
+	assert.match(await turn([plan(['rocketride_client', { method: 'chat', params: [{ token: BOT_RUN, question: 'hi' }] }]), done('It answers.')]), /nobody has changed them since: pipelines\/bot\/bot\.pipe\..*when the last turn ended: pipelines\/bot\/bot\.pipe: no test run/, 'a turn that ended on another question lost nothing');
+	const after = await turn([done('Hi.')]);
+	assert.match(after, /still holds: pipelines\/bot\/bot\.pipe/);
+	assert.doesNotMatch(after, /when the last turn ended/);
+
+	const ws = new MemoryWorkspace({});
+	const runs: RunRecord[] = [];
+	const edited = carriedChat(ws, runs);
+	await edited([plan(writeBot), plan(useBot), plan(askWhich)]);
+	await ws.write(BOT_PIPE, '{}');
+	await edited([done('Hi.')]);
+	assert.equal(runs[0].path, undefined, 'a run of a file the user saved between turns no longer tests the file');
+});
+
+test('an untested pipeline is not mentioned after the user stopped the turn or declined its run, and is after they declined something else', async () => {
+	const open = /when the last turn ended/;
+	const stopped = carriedChat();
+	await stopped([plan(writeBot), done('Saved.')], { stopAt: 1 });
+	assert.doesNotMatch(await stopped([done('Hi.')]), open);
+
+	const declined = carriedChat();
+	await declined([plan(writeBot), plan(useBot), plan(askWhich)], { answer: 'deny' });
+	assert.doesNotMatch(await declined([done('Hi.')]), open);
+
+	const other = carriedChat();
+	await other([plan(writeBot), plan(['delete_file', { path: BOT_PIPE }], ['rocketride_client', { method: 'use', params: [{ filepath: 'pipelines/gone.pipe' }] }]), plan(askWhich)], { answer: 'deny' });
+	assert.match(await other([done('Hi.')]), open);
+});
+
+test('a save notes a step no source feeds, which validate passes and every run leaves out', async () => {
+	const components = [
+		{ id: 'chat_1', provider: 'rocketride.chat', config: { mode: 'Source' } },
+		{ id: 'llm_1', provider: 'rocketride.llm_openai', control: [{ classType: 'llm', from: 'agent_1' }] },
+		{ id: 'agent_1', provider: 'rocketride.agent_rocketride', input: [{ lane: 'questions', from: 'chat_1' }] },
+		{ id: 'db_1', provider: 'rocketride.rocketride_sql', config: {} },
+	];
+	const { client } = scriptedClient({ getServices: { services: Object.fromEntries(components.map((c) => [c.provider, {}])) }, validate: { errors: [], warnings: [] } });
+	const saved = await validateSaved(() => client, new MemoryWorkspace({ 'p.pipe': JSON.stringify({ components }) }), 'p.pipe');
+	assert.ok('notes' in saved);
+	assert.equal(saved.notes.length, 1, 'only the unwired store');
+	assert.match(saved.notes[0], /^db_1 is wired to nothing a source feeds/);
+});
+
+test('every browser guide the router names ships with the app', () => {
+	const named = [...BUILDER_PROMPTS.router.matchAll(/\.rocketride\/docs\/browser\/([\w.]+\.md)/g)].map((m) => m[1]);
+	assert.ok(named.length > 0, 'the router names the browser guides');
+	assert.deepEqual(named.filter((name) => !(name in BROWSER_GUIDES)), []);
 });

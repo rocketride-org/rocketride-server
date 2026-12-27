@@ -73,8 +73,8 @@ if TYPE_CHECKING:
 _REPO_DESC = 'Repository in "owner/repo" format (e.g. "acme/myapp"). Omit to use the configured default.'
 # For tools whose request names no repository: the repository only picks the credential.
 _CREDENTIAL_REPO_DESC = (
-    'Repository (owner/repo) whose credential to use: picks the credentialMap entry or the GitHub App '
-    'installation. Omit to use the configured default repository, else the default credential.'
+    'Repository (owner/repo) whose GitHub App installation to use, when the connection is a GitHub App that '
+    'finds it per repository. Omit to use the configured default repository.'
 )
 # user_get_repos filters for GET /user/repos.
 _AFFILIATIONS = ('owner', 'collaborator', 'organization_member')
@@ -303,8 +303,8 @@ class IInstance(IInstanceBase):
 
         Every tool the engine runs goes through this map, so the legacy tools, which
         raise GitHub's error text, are covered with the envelope tools. The secrets are
-        the node's: every configured token and private key, credentialMap ones included,
-        and every installation token minted so far.
+        the node's: its connection's token or private key, and every installation token
+        minted so far.
 
         When GitHub answers 401 (a result with status 401, or a raised 401) and the call
         used a cached installation token, that token is dropped and the tool runs once
@@ -387,25 +387,25 @@ class IInstance(IInstanceBase):
     # -----------------------------------------------------------------------
 
     def _call(self, token: str, method: str, path: str, **kwargs):
-        """One authenticated call, on the session this control opened at start.
+        """One authenticated call, on the session this control opened at start, to the connection's GitHub.
 
         Every tool in this file goes through here rather than reaching for the client directly, so
-        the control's session is named once. Passing it at each call site would be the same thing
-        said forty times, and the fortieth would be the one that forgot: a tool that forgot would
-        still work -- the client builds a session for the call -- so nothing would fail, and the
-        tool would quietly be reading the environment again.
+        the control's session and its GitHub are named once. Passing them at each call site would
+        be the same thing said forty times, and the fortieth would be the one that forgot: a tool
+        that forgot the session would still work -- the client builds a session for the call -- so
+        nothing would fail, and the tool would quietly be reading the environment again.
         """
-        return github_client.call(token, method, path, session=self.IGlobal.session, **kwargs)
+        return github_client.call(token, method, path, session=self.IGlobal.session, api=self.IGlobal.api, **kwargs)
 
     def _token(self, repo: str | None, ctx: _ToolCall | None) -> str:
-        """The token for a call on ``repo``, chosen by the credentialMap or the node credential."""
+        """The connection's token for a call on ``repo``: its PAT, or its GitHub App's installation token."""
         token = self.IGlobal.get_token(repo)
         if ctx is not None:
             ctx.used(repo, None, token)
         return token
 
     def _org_token(self, org: str, ctx: _ToolCall | None) -> str:
-        """The token for an organization call: the owner entry for ``org``, else the default."""
+        """The connection's token for an organization call on ``org``."""
         token = self.IGlobal.get_token(owner=org)
         if ctx is not None:
             ctx.used(None, org, token)
@@ -518,8 +518,8 @@ class IInstance(IInstanceBase):
         try:
             first = mint()
         except github_client.CredentialError as exc:
-            # No map entry, or no App installation, for this repository: the message names
-            # the repository and never a credential or the map.
+            # No App installation for this repository: the message names the repository
+            # and never a credential.
             return github_client.failure_result(str(exc))
         except Exception as exc:
             # Auth errors can carry the token endpoint's response or PEM parser details;
@@ -538,10 +538,11 @@ class IInstance(IInstanceBase):
                 raise github_client.AuthenticationFailed() from None
 
         # The tool wrapper redacts the result, once, with every credential this call used.
-        # The provider carries this control's pattern store and its session: every client
-        # function is given it, so neither has to be threaded through a signature of its own
+        # The provider carries this control's pattern store, its session and its connection's
+        # GitHub: every client function is given it, so none has to be threaded through a
+        # signature of its own
         return send(
-            github_client.Handed(credential, self.IGlobal.redactor, self.IGlobal.session),
+            github_client.Handed(credential, self.IGlobal.redactor, self.IGlobal.session, self.IGlobal.api),
             self.IGlobal.secrets(),
         )
 
@@ -1491,7 +1492,7 @@ class IInstance(IInstanceBase):
                 'query': {
                     'type': 'string',
                     'description': (
-                        'GraphQL document for https://api.github.com/graphql. Page with first/after and '
+                        "GraphQL document for the GitHub GraphQL API (the connection's GitHub). Page with first/after and "
                         'pageInfo { hasNextPage endCursor }. Select rateLimit { cost remaining resetAt } '
                         'to see what the query spends.'
                     ),
@@ -1924,9 +1925,9 @@ class IInstance(IInstanceBase):
                 'repo': {
                     'type': 'string',
                     'description': (
-                        'Repository (owner/repo) whose GitHub App installation to list: picks the credentialMap '
-                        'entry and, without an installation ID, the installation. Omit to use the configured '
-                        'default repository, else the configured installation.'
+                        'Repository (owner/repo) whose GitHub App installation to list, when the connection '
+                        'has no installation ID. Omit to use the configured default repository, else the '
+                        'configured installation.'
                     ),
                 },
                 'page': {'type': 'integer', 'minimum': 1, 'description': _PAGE_DESC},
@@ -2096,9 +2097,12 @@ class IInstance(IInstanceBase):
                 params['q'] = relaxed
                 data = self._call(self._token(repo, ctx), 'GET', '/search/issues', params=params)
         results = []
+        # GitHub names each item's repository by its REST URL, under the connection's API base; compared in one
+        # normal form, so a base written with upper case or its default port still matches
+        api = self.IGlobal.api
         for i in data.get('items') or []:
             cleaned = clean_issue(i)
-            cleaned['repository'] = i.get('repository_url', '').removeprefix('https://api.github.com/repos/')
+            cleaned['repository'] = api.repository(i.get('repository_url') or '')
             cleaned['is_pull_request'] = 'pull_request' in i
             results.append(cleaned)
         return results

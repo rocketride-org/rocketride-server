@@ -31,8 +31,8 @@
  */
 
 import type { RocketRideClient } from './client.js';
-import type { ConnectResult } from './types/client.js';
-import type { OrgDetail, DeleteOrgPrecheck, ApiKeyRecord, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, CreateKeyParams, InviteMemberParams, InvitedMember, TeamMemberParams } from './types/account.js';
+import type { ConnectResult, DesktopLayout } from './types/client.js';
+import type { OrgDetail, DeleteOrgPrecheck, ApiKeyRecord, MemberRecord, TeamRecord, TeamDetail, ProfileUpdate, CreateKeyParams, InviteMemberParams, InvitedMember, TeamMemberParams, AppRequestRecord, InboxReply } from './types/account.js';
 import { CommandException } from './exceptions/index.js';
 
 /** The refusal of every stored-environment call; the server words it the same way. */
@@ -78,12 +78,24 @@ export class AccountApi {
 	/**
 	 * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
 	 * The first team that publishes a name answers for it; the first team overall is the HOME
-	 * team — dev-mode runs bill to it. Teams left out follow in membership order.
+	 * team — runs of pipelines you send bill to it. Teams left out follow in membership order.
 	 *
 	 * @param order - Team IDs, the home team first (it must carry `task.control`).
 	 */
 	async setTeamOrder(order: string[]): Promise<void> {
 		await this.client.call('rrext_account_me', { subcommand: 'set_team_order', teamOrder: [...order] });
+	}
+
+	/**
+	 * Saves the person's Desktop groups for the active organization.
+	 *
+	 * @param layout - The groups to store (`rev` inside it is ignored).
+	 * @param rev - The `rev` this layout was built from; a stale one is refused with an error starting `desktop_stale`.
+	 * @returns The new `rev`.
+	 */
+	async setDesktop(layout: Pick<DesktopLayout, 'version' | 'groups'>, rev: number): Promise<{ rev: number }> {
+		const body = await this.client.call<{ updated: boolean; rev: number }>('rrext_account_me', { subcommand: 'set_desktop', layout, rev });
+		return { rev: body.rev };
 	}
 
 	/**
@@ -134,9 +146,13 @@ export class AccountApi {
 	 *
 	 * @param orgId - Organisation UUID.
 	 * @param name  - The new organization name.
+	 * @param options - Optional request settings.
+	 * @param options.timeout - Per-request timeout in ms; on expiry the request
+	 *   rejects and is dropped from the pending table (the rename may still land
+	 *   on the server, so callers should re-read the organization).
 	 */
-	async updateOrgName(orgId: string, name: string): Promise<void> {
-		await this.client.call('rrext_account_org', { subcommand: 'update', orgId, name });
+	async updateOrgName(orgId: string, name: string, options?: { timeout?: number }): Promise<void> {
+		await this.client.call('rrext_account_org', { subcommand: 'update', orgId, name }, options);
 	}
 
 	/**
@@ -300,6 +316,67 @@ export class AccountApi {
 	}
 
 	// =========================================================================
+	// APP REQUESTS
+	// =========================================================================
+
+	/**
+	 * Asks the workspace for a paid app that does not reach the caller yet.
+	 * Asking again while a request is open returns that request.
+	 *
+	 * @param orgId - Organisation UUID.
+	 * @param appId - The app's id.
+	 * @returns The open request.
+	 */
+	async askForApp(orgId: string, appId: string): Promise<AppRequestRecord> {
+		const body = await this.client.call('rrext_account_members', { subcommand: 'request_ask', orgId, appId });
+		return body.request;
+	}
+
+	/**
+	 * Cancels one of the caller's own open app requests.
+	 *
+	 * @param orgId     - Organisation UUID.
+	 * @param requestId - The request's id.
+	 */
+	async cancelAppRequest(orgId: string, requestId: string): Promise<void> {
+		await this.client.call('rrext_account_members', { subcommand: 'request_cancel', orgId, requestId });
+	}
+
+	/**
+	 * Fetches the caller's own open app requests in an organization.
+	 *
+	 * @param orgId - Organisation UUID.
+	 * @returns The caller's open requests (empty when requests are off).
+	 */
+	async listMyAppRequests(orgId: string): Promise<AppRequestRecord[]> {
+		const body = await this.client.call('rrext_account_members', { subcommand: 'request_list_mine', orgId });
+		return body.requests ?? [];
+	}
+
+	/**
+	 * Fetches every open app request in an organization. Only org admins can list them.
+	 *
+	 * @param orgId - Organisation UUID.
+	 * @returns The open requests, newest first (empty when requests are off).
+	 */
+	async listAppRequests(orgId: string): Promise<AppRequestRecord[]> {
+		const body = await this.client.call('rrext_account_members', { subcommand: 'request_list', orgId });
+		return body.requests ?? [];
+	}
+
+	/**
+	 * Declines an open app request. Only org admins can decline.
+	 *
+	 * @param orgId     - Organisation UUID.
+	 * @param requestId - The request's id.
+	 * @returns The closed request.
+	 */
+	async declineAppRequest(orgId: string, requestId: string): Promise<AppRequestRecord> {
+		const body = await this.client.call('rrext_account_members', { subcommand: 'request_decline', orgId, requestId });
+		return body.request;
+	}
+
+	// =========================================================================
 	// TEAMS
 	// =========================================================================
 
@@ -423,5 +500,20 @@ export class AccountApi {
 	 */
 	async setEnv(scope: 'org' | 'team' | 'user', env: Record<string, string | null>, scopeId?: string): Promise<void> {
 		throw new CommandException({ message: STORED_ENV_REMOVED });
+	}
+
+	// =========================================================================
+	// INBOX
+	// =========================================================================
+
+	/**
+	 * Read the signed-in person's inbox for one workspace: the lines the
+	 * bell shows. The server builds them when read; nothing is stored.
+	 *
+	 * @param orgId - The workspace to read lines for.
+	 * @returns The lines, standing ones first, then newest first.
+	 */
+	async getInbox(orgId: string): Promise<InboxReply> {
+		return this.client.call<InboxReply>('rrext_account_me', { subcommand: 'inbox', orgId });
 	}
 }

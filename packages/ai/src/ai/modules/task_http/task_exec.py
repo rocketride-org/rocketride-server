@@ -2,6 +2,7 @@ from typing import Any, Dict
 from ai.constants import CONST_DEFAULT_WEB_HOST
 from ai.web import WebServer, exception, Request, ResultBase, Header, Query, response
 from rocketride import RocketRideClient
+from .task_data import _connected_client
 
 
 async def task_Execute(
@@ -66,8 +67,6 @@ async def task_Execute(
             }
         }
     """
-    client = None
-
     try:
         # Get our server
         server: WebServer = request.app.state.server
@@ -92,38 +91,39 @@ async def task_Execute(
         )
 
         # Connect to the socket interface
-        await client.connect()
+        async with _connected_client(client):
+            # Add any trace flags. A trace that could spell the engine's $ENV[...] macro refuses the run in words on
+            # every engine, and on a hosted one so does a trace that is not the engine's own level names
+            # (task_engine.CONST_TRACE_LEVELS, comma-separated; task_engine.pipeline_arg_refusal). The engine's start
+            # asks again
+            args = []
+            if trace:
+                from ai.modules.task.task_engine import (
+                    _is_saas_engine,
+                    pipeline_arg_refusal,
+                    pipeline_args_macro_refusal,
+                )
 
-        # Add any trace flags. A trace that could spell the engine's $ENV[...] macro refuses the run in words on
-        # every engine, and on a hosted one so does a trace that is not the engine's own level names
-        # (task_engine.CONST_TRACE_LEVELS, comma-separated; task_engine.pipeline_arg_refusal). The engine's start
-        # asks again
-        args = []
-        if trace:
-            from ai.modules.task.task_engine import _is_saas_engine, pipeline_arg_refusal, pipeline_args_macro_refusal
+                args.append(f'--trace={trace}')
+                # args[-1] is the only token: the list is built empty just above and this is its one append, so
+                # the hosted check sees everything the self-hosted one does (which reads every token)
+                refusal = pipeline_arg_refusal(args[-1]) if _is_saas_engine() else pipeline_args_macro_refusal(args)
+                if refusal:
+                    raise ValueError(refusal)
 
-            args.append(f'--trace={trace}')
-            # args[-1] is the only token: the list is built empty just above and this is its one append, so
-            # the hosted check sees everything the self-hosted one does (which reads every token)
-            refusal = pipeline_arg_refusal(args[-1]) if _is_saas_engine() else pipeline_args_macro_refusal(args)
-            if refusal:
-                raise ValueError(refusal)
+            # Start the run as the caller; the control id comes back in 'token' and the run's address in 'address'
+            result = await client.use(
+                token=token,
+                pipeline=pipeline,
+                threads=threads,
+                args=args,
+            )
 
-        # Start the run as the caller; the address comes back in the token slot
-        result = await client.use(
-            token=token,
-            pipeline=pipeline,
-            threads=threads,
-            args=args,
-        )
-
-        # Return the address
-        return response({'token': result.get('token', '')})
+        # Return the control id and stable run address
+        data: Dict[str, Any] = {'token': result.get('token', '')}
+        if 'address' in result:
+            data['address'] = result['address']
+        return response(data)
 
     except Exception as e:
         return exception(e)
-
-    finally:
-        # Always disconnect the client to clean up resources
-        if client:
-            await client.disconnect()

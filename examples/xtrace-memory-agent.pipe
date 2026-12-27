@@ -71,6 +71,7 @@
       "provider": "rocketride.tool_xtrace_memory",
       "name": "xTrace Memory",
       "config": {
+        "connection": "xTrace",
         "type": "rocketride.tool_xtrace_memory",
         "agent_id": "assistant",
         "group_ids": "",
@@ -118,8 +119,9 @@
       "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
       "config": {
+        "connection": "Anthropic",
         "name": "Anthropic",
-        "model": "claude-sonnet-4-6"
+        "model": "claude-sonnet-5-5"
       },
       "ui": {
         "position": {

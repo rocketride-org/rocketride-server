@@ -197,7 +197,7 @@
 	cursor: pointer;
 }
 .rr-grid.tabulator .tabulator-footer .tabulator-page.active {
-	background: var(--rr-brand);        /* current page (old pgBtn on) */
+	background: var(--rr-brand); /* current page (old pgBtn on) */
 	border-color: var(--rr-brand);
 	color: var(--rr-fg-button);
 	font-weight: 700;

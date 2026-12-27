@@ -34,7 +34,9 @@ The IGlobal is one caller's, so its client is too: a node naming a credential
 type (``CREDENTIAL_TYPE``) has that caller's connection fetched in
 ``beginGlobal`` and builds the driver's client from it (``_build_client``),
 every store the caller opens is opened on that client (``_open_store``), and
-``endGlobal`` closes the stores and then the client.
+``endGlobal`` closes the stores and then the client. Every value the node or a
+call names for a setting its service scopes (``SCOPED_SETTINGS``) is checked
+against that connection before anything is built, opened or sent.
 
 The collection, the score threshold and the other values a store reads are
 parameters: one control serves calls that name different collections. The
@@ -61,11 +63,9 @@ import threading
 
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, Mapping, Optional, Tuple
 
 from rocketlib import IGlobalBase, warning
-
-from ai.common.targets import admit
 
 from .document_store import DocumentStoreBase
 
@@ -78,6 +78,24 @@ STORE_CACHE_MAX = 8
 # The settings the tool mixin reads per call. They shape the tool surface, not
 # the store, so two calls that differ only in them share one store.
 TOOL_SURFACE_KEYS = frozenset({'serverName', 'expose_tools', 'allow_write'})
+
+
+class _Allowed(Mapping):
+    """A call's settings with its scoped values in place, the connection's one value where the call names none."""
+
+    def __init__(self, settings: Mapping, allowed: Mapping[str, Any]) -> None:
+        self._settings = settings
+        self._allowed = allowed
+
+    def __getitem__(self, key: str) -> Any:
+        return self._allowed[key] if key in self._allowed else self._settings[key]
+
+    def __iter__(self) -> Iterator[str]:
+        yield from self._settings
+        yield from (key for key in self._allowed if key not in self._settings)
+
+    def __len__(self) -> int:
+        return sum(1 for _ in self)
 
 
 def _close_store(store: Any) -> None:
@@ -99,24 +117,30 @@ class StoreGlobalBase(IGlobalBase, ABC):
     it, and both closed in ``endGlobal``.
     """
 
-    # The credential type the node's service declares. Empty means the node's
-    # secret is a field of the pipeline's configuration, or its stores open
-    # their own connection: ``_build_client`` is then called with None.
+    # The credential type the base fetches for the node before ``_build_client``.
+    # Empty means the base fetches none and calls ``_build_client`` with None:
+    # a node that fetches its own connection there (MongoDB Atlas) leaves it so.
     CREDENTIAL_TYPE: str = ''
 
-    # The call setting holding what the connection's scopes list, where they list what a call names: the
-    # collection, for a type whose scopes are collections. A call naming one the connection does not
-    # list is refused before anything is sent, since nothing in front of the node judges that now.
-    # Empty for a node whose connection lists something its calls do not name (a tenant, a database).
-    CREDENTIAL_TARGET: str = ''
+    # The settings the node's service scopes (its credentials block's "scopes"): a collection, a tenant, a
+    # database. Every value the node's config or a call names for one is checked against the caller's
+    # connection before anything is sent, since nothing in front of the node judges that; one that neither
+    # names is the one value the connection allows (``Credential.only``). One the config decides is checked
+    # when the control starts, so the pipeline does not start rather than failing every call.
+    SCOPED_SETTINGS: Tuple[str, ...] = ()
 
-    # The node's own settings whose values the connection's list must admit: a tenant or a database the
-    # node names rather than a call. They are known when the control starts, so one the connection does
-    # not list fails the start instead of every call.
-    CREDENTIAL_CONFIG_TARGETS: Tuple[str, ...] = ()
+    # The caller's connection, as the server served it in beginGlobal; None for a node that names no type
+    connection: Any = None
 
-    # What the caller's connection lists, as the fetch reported it; empty for a type with no scopes
-    scopes: Tuple[str, ...] = ()
+    # The values of the scoped settings the node's own config decides (not a call's parameters), each one
+    # the connection allows, set in beginGlobal before the client is built: a client opened for a tenant or
+    # a database reads them here
+    scoped: Dict[str, Any] = {}
+
+    # Whether the caller's connection lets the node write. A node on a connection that hands it no write
+    # login (a database connection without May write) sets it False: every write is then refused before
+    # anything is sent
+    may_write: bool = True
 
     # The driver's default namespace prefix for agent-facing tool names
     # (``<serverName>.search`` ...); a call's ``serverName`` setting overrides it.
@@ -218,32 +242,39 @@ class StoreGlobalBase(IGlobalBase, ABC):
         creds = None
         if self.CREDENTIAL_TYPE:
             creds = self.server.credentials(self.CREDENTIAL_TYPE)
-            self.scopes = tuple(creds.fields.get('scopes') or ())
-            # What the node itself names must be covered, before anything is built on the connection
-            self._admit_config_targets()
+            self.connection = creds
+            # What the node itself names must be allowed, before anything is built on the connection; a call's
+            # parameter is checked on its call
+            params = getattr(self.config, 'param_keys', frozenset())
+            self.scoped = self._allowed(self.config, [name for name in self.SCOPED_SETTINGS if name not in params])
         self.client = self._build_client(creds)
 
-    def _admit_config_targets(self) -> None:
-        """Refuse at the start what the connection does not list among the node's own settings (a tenant, a database)."""
-        for setting in self.CREDENTIAL_CONFIG_TARGETS:
-            admit(self.scopes, setting, str(self.config[setting] or ''))
+    def _allowed(self, settings: Mapping, names: Iterable[str]) -> Dict[str, Any]:
+        """The values ``settings`` names for the scoped settings ``names``, each one the caller's connection allows.
 
-    def _admit_target(self, settings: Mapping) -> None:
-        """Refuse a call naming what the caller's connection does not list, before anything is sent.
-
-        Only for a node whose connection lists what its calls name
-        (``CREDENTIAL_TARGET``): a collection, for a type whose scopes are
-        collections.
+        A setting it leaves empty takes the one value the connection allows, when it allows exactly one.
 
         Args:
-            settings: The call's settings.
+            settings: The node's config or a call's settings.
+            names: The scoped settings to read.
+
+        Returns:
+            Each setting's value.
 
         Raises:
-            TargetRefused: The connection does not list what the call names.
+            CredentialRefused: The connection does not allow a value, or allows no one value for an empty
+                setting (code ``not_allowed``).
         """
-        if not self.CREDENTIAL_TYPE or not self.CREDENTIAL_TARGET:
-            return
-        admit(self.scopes, self.CREDENTIAL_TARGET, str(settings.get(self.CREDENTIAL_TARGET) or ''))
+        allowed: Dict[str, Any] = {}
+        for name in names:
+            value = settings.get(name)
+            if isinstance(value, str):
+                value = value.strip()
+            if value is None or value == '':
+                value = self.connection.only(name)
+            self.connection.require(name, value)
+            allowed[name] = value
+        return allowed
 
     def store_for(self, settings: Mapping) -> DocumentStoreBase:
         """Return the driver store for this call's settings, opening it on the caller's client on first use.
@@ -258,8 +289,10 @@ class StoreGlobalBase(IGlobalBase, ABC):
         Returns:
             DocumentStoreBase: The store for those settings.
         """
-        # Step 1: the call may only name what the caller's connection lists
-        self._admit_target(settings)
+        # Step 1: the call names only what the caller's connection allows; a scoped setting it leaves empty is
+        # the connection's one value, which the store is opened with
+        if self.connection is not None and self.SCOPED_SETTINGS:
+            settings = _Allowed(settings, self._allowed(settings, self.SCOPED_SETTINGS))
 
         # Step 2: the store-shaping settings, as one digest
         shape = {key: settings[key] for key in settings if key not in TOOL_SURFACE_KEYS}
@@ -286,6 +319,6 @@ class StoreGlobalBase(IGlobalBase, ABC):
         stores, self._stores = self._stores, None
         for store in list(stores.values()) if stores else []:
             _close_store(store)
-        client, self.client = self.client, None
+        client, self.client, self.connection = self.client, None, None
         if client is not None:
             self._close_client(client)

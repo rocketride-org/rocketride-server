@@ -50,30 +50,30 @@ from microsoft_access import (  # noqa: E402
 
 
 def test_hard_delete_gate_off_by_default_blocks():
-    acc = resolve_microsoft_access({'access': 'write'}, ONEDRIVE)
+    acc = resolve_microsoft_access({'onedriveAccess': 'write'}, ONEDRIVE)
     with pytest.raises(MicrosoftAccessError, match='allowHardDelete'):
         acc.require_flag('allowHardDelete', 'onedrive_permanently_delete')
 
 
 def test_hard_delete_gate_on_allows():
-    acc = resolve_microsoft_access({'access': 'write', 'allowHardDelete': True}, ONEDRIVE)
+    acc = resolve_microsoft_access({'onedriveAccess': 'write', 'allowHardDelete': True}, ONEDRIVE)
     acc.require_flag('allowHardDelete', 'onedrive_permanently_delete')  # must not raise
 
 
 def test_public_sharing_gate_off_by_default_blocks():
-    acc = resolve_microsoft_access({'access': 'write'}, ONEDRIVE)
+    acc = resolve_microsoft_access({'onedriveAccess': 'write'}, ONEDRIVE)
     with pytest.raises(MicrosoftAccessError, match='allowPublicSharing'):
         acc.require_flag('allowPublicSharing', 'onedrive_create_sharing_link (scope=anonymous)')
 
 
 def test_public_sharing_gate_on_allows():
-    acc = resolve_microsoft_access({'access': 'write', 'allowPublicSharing': True}, ONEDRIVE)
+    acc = resolve_microsoft_access({'onedriveAccess': 'write', 'allowPublicSharing': True}, ONEDRIVE)
     acc.require_flag('allowPublicSharing', 'onedrive_create_sharing_link (scope=anonymous)')  # must not raise
 
 
 def test_both_gates_independent():
     # Enabling one flag must not implicitly enable the other.
-    acc = resolve_microsoft_access({'access': 'write', 'allowHardDelete': True}, ONEDRIVE)
+    acc = resolve_microsoft_access({'onedriveAccess': 'write', 'allowHardDelete': True}, ONEDRIVE)
     acc.require_flag('allowHardDelete', 'x')  # must not raise
     with pytest.raises(MicrosoftAccessError, match='allowPublicSharing'):
         acc.require_flag('allowPublicSharing', 'y')
@@ -92,7 +92,7 @@ def test_gates_default_tier_is_write():
 def test_readonly_tier_gates_still_enforced():
     # A readonly node with the flags on: require_flag alone does not imply
     # write access — callers must also call require_write for write ops.
-    acc = resolve_microsoft_access({'access': 'readonly', 'allowHardDelete': True}, ONEDRIVE)
+    acc = resolve_microsoft_access({'onedriveAccess': 'readonly', 'allowHardDelete': True}, ONEDRIVE)
     assert not acc.can_write
     acc.require_flag('allowHardDelete', 'x')  # flag check passes independent of tier
     with pytest.raises(MicrosoftAccessError, match='read-only'):

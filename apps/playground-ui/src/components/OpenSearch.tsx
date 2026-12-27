@@ -94,11 +94,11 @@ const STORE_DEBOUNCE_MS = 250;
 export interface IOpenSearchProps {
 	/** Simple view: says "agent", and lists no Play runs. */
 	simple: boolean;
-	/** Show the lists even while the field is idle (the dev tool with no connections yet). */
+	/** Show the lists even while the field is idle (the dev tool with no recent agents yet). */
 	alwaysOpen: boolean;
 	/** Opens a row: the address it names, and its name. */
 	onOpen: (address: string, name: string) => void;
-	/** What shows while the lists do not (the connections tree). */
+	/** What shows while the lists do not (the recent agents list). */
 	children: ReactNode;
 }
 

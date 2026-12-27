@@ -609,8 +609,8 @@ const UsageLeaderboard: React.FC<{ usageByUser: UsageRollup[]; usageByTeam: Usag
 	const publicationColumns = useMemo<GridColumnDefinition[]>(
 		() => [
 			{ title: 'Publication', field: 'publication', rrType: 'string', rrDefault: true, rrDescription: 'Published pipe that served the requests, as developerId.pipeId.', headerSort: true },
-			{ title: 'Version', field: 'version', rrType: 'enum', rrDefault: true, rrDescription: 'Artifact version that answered; "--" for a development run, which serves through no publication.', headerSort: true },
-			{ title: 'Publishing team', field: 'team', rrType: 'enum', rrDefault: true, rrDescription: 'Team whose publication answered (its audience slot): the org\'s team name, "Only me" on @me, "Development run" for a dev run, "Public" for another org\'s public pipe.', headerSort: true },
+			{ title: 'Version', field: 'version', rrType: 'enum', rrDefault: true, rrDescription: 'Artifact version that answered; "--" for a pipeline a person sent, which serves through no publication.', headerSort: true },
+			{ title: 'Publishing team', field: 'team', rrType: 'enum', rrDefault: true, rrDescription: 'Team whose publication answered (its audience slot): the org\'s team name, "Only me" on @me (a personal publication, or a pipeline a person sent), "Public" for another org\'s public pipe.', headerSort: true },
 			{ title: 'Requests', field: 'requests', rrType: 'number', rrDefault: true, rrDescription: "This org's requests served by the publication in the period; other orgs' calls are never counted.", hozAlign: 'right', headerHozAlign: 'right', headerSort: true, sorter: 'number', formatter: (cell: CellComponent) => fmtInt(cell.getValue() as number) },
 			{
 				title: 'Tokens',

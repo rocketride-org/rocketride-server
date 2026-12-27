@@ -30,13 +30,11 @@ from __future__ import annotations
 import functools
 import html as _html
 import re as _re
-import urllib.parse
 
 from .. import graph_client
 
 SERVICE = graph_client.GraphService(product='Outlook Mail', superset_scopes=frozenset({'Mail.ReadWrite'}))
 
-token_scope_report = functools.partial(graph_client.token_scope_report, SERVICE)
 request = functools.partial(graph_client.request, SERVICE)
 
 # Graph's ceiling this node applies to list_messages' $top.
@@ -49,11 +47,6 @@ MAX_INLINE_ATTACHMENT_BYTES = 3 * 1024 * 1024
 # through as a raw $filter expression instead of being wrapped as a $search
 # term (e.g. "isRead eq false" or "startswith(subject,'Invoice')").
 _ODATA_FILTER_HINTS = (' eq ', ' ne ', ' gt ', ' lt ', ' ge ', ' le ', 'startswith(', 'contains(')
-
-
-def _seg(value: str) -> str:
-    """URL-encode a single path segment (message/folder/attachment ids may contain '!' etc.)."""
-    return urllib.parse.quote(value, safe='')
 
 
 def looks_like_odata_filter(query: str) -> bool:

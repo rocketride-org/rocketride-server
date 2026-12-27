@@ -80,7 +80,7 @@ def _chat(monkeypatch):
     monkeypatch.setitem(sys.modules, package, importlib.util.module_from_spec(spec))
     spec.loader.exec_module(sys.modules[package])
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'mistral': {'apikey': KEY}})
+    cls.server = StandInServer({'mistral': {'apikey': KEY}}, scopes={'mistral': {'model': '*'}})
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='llm_1', name='llm_1', logicalType=LOGICAL_TYPE, physicalType='python',

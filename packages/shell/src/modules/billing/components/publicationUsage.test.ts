@@ -37,7 +37,7 @@ test('monthPeriod rolls December into the next year', () => {
 
 test('publishingTeamLabel names the org team, and the rung where no team answers', () => {
 	assert.equal(publishingTeamLabel(usage({})), 'Production');
-	assert.equal(publishingTeamLabel(usage({ rung: 'dev', team: null, teamName: null, version: null })), 'Development run');
+	assert.equal(publishingTeamLabel(usage({ rung: 'me', team: null, teamName: null, version: null })), 'Only me');
 	assert.equal(publishingTeamLabel(usage({ rung: 'me', team: 'user-a', teamName: null })), 'Only me');
 	assert.equal(publishingTeamLabel(usage({ rung: 'public', team: 'other-org-team', teamName: null })), 'Public');
 	assert.equal(publishingTeamLabel(usage({ team: 'other-org-team', teamName: null })), '--');
@@ -53,13 +53,13 @@ test('publicationRows draws one row per publication: version, team, requests, su
 	]);
 });
 
-test('publicationRows shows a development run without a version and keeps ids distinct', () => {
-	const rows = publicationRows([usage({ rung: 'dev', team: null, teamName: null, version: null, requestCount: 3, credits: { tokens: 10 } }), usage({ credits: { tokens: 5 } })]);
+test('publicationRows shows a pipeline the person sent without a version and keeps ids distinct', () => {
+	const rows = publicationRows([usage({ rung: 'me', team: null, teamName: null, version: null, requestCount: 3, credits: { tokens: 10 } }), usage({ credits: { tokens: 5 } })]);
 
 	assert.deepEqual(
 		rows.map((r) => [r.id, r.version, r.team]),
 		[
-			['acme.docBrain:dev:-:-', '--', 'Development run'],
+			['acme.docBrain:me:-:-', '--', 'Only me'],
 			['acme.docBrain:team:team-prod:4', 'v4', 'Production'],
 		]
 	);

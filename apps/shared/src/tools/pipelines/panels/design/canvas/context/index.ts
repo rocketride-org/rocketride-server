@@ -15,5 +15,8 @@ export { NavigationMode, DEFAULT_PROJECT_LAYOUT, DEFAULT_CANVAS_PREFERENCES } fr
 export { FlowProjectProvider, useFlowProject } from './FlowProjectContext';
 export type { IFlowProjectContext } from './FlowProjectContext';
 
+export { FlowConnectionsProvider, useFlowConnections } from './FlowConnectionsContext';
+export type { IFlowConnectionsContext } from './FlowConnectionsContext';
+
 export { FlowGraphProvider, useFlowGraph } from './FlowGraphContext';
 export type { IFlowGraphContext } from './FlowGraphContext';

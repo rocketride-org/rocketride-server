@@ -97,7 +97,11 @@ from sqlalchemy.pool import NullPool
 
 from rocketlib import IGlobalBase, warning
 
+from ai.common.scopes import ALL
+
 from .db_connection import exec_as_written
+from .logins import Login, login_of, read_login_of
+from .sql_databases import UNREADABLE, Unreadable, databases_named
 
 DEFAULT_MAX_EXECUTE_ROWS = 25000
 
@@ -816,6 +820,20 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
     # Longest a generated query may run, in seconds (`read_only_connection`); a node or a test may lower it
     READ_QUERY_TIMEOUT: int = READ_QUERY_TIMEOUT
 
+    # The node's connection, for a node whose login is one (``_follow_connection``); None for a node that opens
+    # its own DSN
+    connection: Any = None
+
+    # Whether the node may write. A node on a connection without May write logs in as its read-only user, or its
+    # main user when it has none, and sets it False: every write of its own is then refused before anything is sent
+    may_write: bool = True
+
+    # The read-only login, on a connection that may write and gives one too (``_follow_connection``), and the
+    # engine on it (``beginGlobal``): the node's generated queries read as that user. None otherwise, and the
+    # generated queries run on ``engine``
+    read_login: Optional[Login] = None
+    read_engine: Optional[Engine] = None
+
     # ClickHouse only: the last warning about the time limit, so the same one is not written for every query
     _clickhouse_warning: Optional[str] = None
 
@@ -916,6 +934,80 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
                 when the request could not be made.
         """
         return self._create_engine(self._build_connection_url(params), **kwargs)
+
+    def _follow_connection(self, connection: Any, params: Dict[str, str]) -> Login:
+        """Take what a node whose login is a connection's may use: its database and its login.
+
+        The database is the one the node names, or the one its connection allows when it names none, and the
+        connection must allow it; ``params['database']`` is set to it, which is what the node then reads. The
+        login is the main login when the connection may write, else the read-only one, else the main one to
+        read with (``may_write`` says whether it writes, ``logins.login_of``). A connection that may write and
+        gives a read-only login too keeps that one for the node's generated queries (``read_login``). Called by a
+        node's :meth:`_open_engine` before any engine is created.
+
+        Args:
+            connection: The node's connection (the ``Credential`` it fetched).
+            params: The node's connection params (``_connection_params``).
+
+        Returns:
+            The login to open the engine with.
+
+        Raises:
+            CredentialRefused: The connection does not allow the database, allows no one database for a node
+                that names none, or hands no login (code ``not_allowed``).
+        """
+        database = params['database'] or connection.only('database')
+        connection.require('database', database)
+        params['database'] = database
+        login = login_of(connection)
+        self.connection = connection
+        self.may_write = login.may_write
+        self.read_login = read_login_of(connection) if login.may_write else None
+        return login
+
+    def _engine_on(self, login: Login, params: Dict[str, str], **kwargs: Any) -> Engine:
+        """Return an engine on one login of the node's connection (``self.connection``), for the read-only login.
+
+        A node whose login is a connection's implements it, as its :meth:`_open_engine` builds its engine;
+        :meth:`beginGlobal` calls it only when :meth:`_follow_connection` kept a read-only login.
+
+        Args:
+            login: The login.
+            params: The node's connection params, its database set.
+            **kwargs: Further ``create_engine`` arguments.
+
+        Returns:
+            The engine.
+        """
+        raise RuntimeError(NO_CONNECTION)
+
+    def check_databases(self, sql: str) -> None:
+        """Refuse a statement that names a database the node's connection does not allow, before it is sent.
+
+        The node's login may read every database on its server, so a statement that names another one (a
+        qualified table, ``USE``, see ``sql_databases``) is held to the connection's ``database`` list here. A
+        connection that allows every database, or a node with no connection, is not checked. While the list is
+        limited, a statement the node cannot read for its databases is refused. Only what the node already
+        holds is read: nothing is asked of the server or the database. The database user's own grants remain
+        the wall; this keeps the node to what its connection says.
+
+        Args:
+            sql: The statement about to be sent.
+
+        Raises:
+            CredentialRefused: Code ``not_allowed``: ``<connection> (<whose>) does not allow <database>``, or
+                ``... does not allow a statement whose databases cannot be told``.
+        """
+        connection = self.connection
+        held = connection.scopes.get('database') if connection is not None else ALL
+        if held == ALL or (isinstance(held, (list, tuple)) and ALL in held):
+            return
+        try:
+            named = databases_named(sql, self.engine.dialect.name)
+        except Unreadable:
+            raise connection.refusal(UNREADABLE) from None
+        for database in named:
+            connection.require('database', database)
 
     # ------------------------------------------------------------------
     # Validation helpers
@@ -1458,13 +1550,20 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
         # The raw-SQL gate and the row cap, read as every database node reads them
         self.allow_execute, self.max_execute_rows = execute_settings(raw)
 
-        self.database = params['database']
         self.table = params['table']
 
         # The engine, on the DSN the subclass builds (driver selection and any
         # URL-encoding are its own). It pools nothing: each pipe's instance
         # opens the connection it uses and closes it when the pipe ends.
         self.engine = self._open_engine(params)
+
+        # The node's generated queries read as the connection's read-only user when it gives one beside the write
+        # login; the writes, the raw statements and the reflection keep the engine above
+        if self.read_login is not None:
+            self.read_engine = self._engine_on(self.read_login, params)
+
+        # The database the engine opened: the node's own, or the one its connection allows when it names none
+        self.database = params['database']
 
         # Reflect the full database schema once at startup so LLM prompts have
         # complete context without per-query reflection overhead, on a
@@ -1488,7 +1587,9 @@ class DatabaseGlobalBase(IGlobalBase, ABC):
             self.schema = {}
 
     def endGlobal(self) -> None:
-        """Dispose of the engine beginGlobal opened; a node with files of its own to remove overrides this."""
+        """Dispose of the engines beginGlobal opened; a node with files of its own to remove overrides this."""
         engine, self.engine = self.engine, None
-        if engine is not None:
-            engine.dispose()
+        read_engine, self.read_engine = self.read_engine, None
+        for opened in (engine, read_engine):
+            if opened is not None:
+                opened.dispose()

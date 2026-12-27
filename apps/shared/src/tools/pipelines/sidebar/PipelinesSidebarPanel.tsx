@@ -45,14 +45,17 @@ import type { ActiveTaskState, ProjectEntry, TaskRunRef, UnknownTask } from './t
 import { collapseBundles, entryPathOfFile, fileOfEntry } from './bundles';
 import type { IntroMode } from '../../introCatalog';
 
-/** Default configuration for the pipeline Explorer panel. */
+/** Default configuration for the pipeline Explorer panel; the empty words point at the first start. */
 const PIPELINE_CONFIG: ExplorerConfig = {
 	title: 'My Pipelines',
 	extensions: ['.pipe'],
 	displayName: (name: string) => name.replace(/\.pipe$/, '') || name,
 	createPlaceholder: 'pipeline name',
-	emptyMessage: 'No pipeline files',
+	emptyMessage: 'No pipelines yet. New pipeline starts one: pick "Chat with a model" to talk to a model.',
 };
+
+/** The panel while the first listing is on its way: the tree's empty line says so, never "none". */
+const LOADING_CONFIG: ExplorerConfig = { ...PIPELINE_CONFIG, emptyMessage: 'Loading pipelines…' };
 
 /** Props for {@link PipelinesSidebarPanel}. */
 export interface IPipelinesSidebarPanelProps {
@@ -60,6 +63,8 @@ export interface IPipelinesSidebarPanelProps {
 	isConnected: boolean;
 	/** The discovered pipeline entries (the tool controller's state). */
 	entries: ProjectEntry[];
+	/** Whether the first listing has answered: until it has, no row means "still loading", not "none". */
+	loaded: boolean;
 	/** Live task state per `projectId.sourceId`. */
 	activeTasks: Map<string, ActiveTaskState>;
 	/** Running tasks with no matching local file. */
@@ -87,7 +92,7 @@ export interface IPipelinesSidebarPanelProps {
 /**
  * The Pipelines tool's sidebar body: nav, Explorer tree, ad-hoc tasks.
  */
-export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ isConnected, entries, activeTasks, unknownTasks, activeFilePath, onNavigate, onOpenFile, onFileManage, fileActions, onSourceAction, onRefresh, onOpenUnknownTask, onShowIntro }) => {
+export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ isConnected, entries, loaded, activeTasks, unknownTasks, activeFilePath, onNavigate, onOpenFile, onFileManage, fileActions, onSourceAction, onRefresh, onOpenUnknownTask, onShowIntro }) => {
 	const [hoveredRow, setHoveredRow] = useState<string | null>(null);
 	const [unknownExpanded, setUnknownExpanded] = useState(true);
 
@@ -164,7 +169,7 @@ export const PipelinesSidebarPanel: React.FC<IPipelinesSidebarPanelProps> = ({ i
 
 			{/* ── Explorer (file tree) — vfs is the typed no-op (frozen shell
 			    contract shape; unused here) ───────────────────────────────── */}
-			<Explorer vfs={NOOP_VFS} config={PIPELINE_CONFIG} entries={explorerEntries} statuses={activeTasks as Map<string, ExplorerStatus>} isConnected={isConnected} activeFilePath={activeFilePath ? entryPathOfFile(shown, activeFilePath) : activeFilePath} onOpenFile={handleOpenFile} onFileManage={onFileManage ? handleFileManage : undefined} fileActions={mappedFileActions} onChildAction={handleChildAction} onRefresh={onRefresh} />
+			<Explorer vfs={NOOP_VFS} config={loaded ? PIPELINE_CONFIG : LOADING_CONFIG} entries={explorerEntries} statuses={activeTasks as Map<string, ExplorerStatus>} isConnected={isConnected} activeFilePath={activeFilePath ? entryPathOfFile(shown, activeFilePath) : activeFilePath} onOpenFile={handleOpenFile} onFileManage={onFileManage ? handleFileManage : undefined} fileActions={mappedFileActions} onChildAction={handleChildAction} onRefresh={onRefresh} />
 
 			{/* ── Ad-hoc — server tasks with no local .pipe file ──────────── */}
 			{hasUnknown && (

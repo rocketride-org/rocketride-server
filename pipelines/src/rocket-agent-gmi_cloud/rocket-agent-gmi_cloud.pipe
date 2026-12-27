@@ -23,7 +23,9 @@
 			"id": "llm_gmi_cloud_1",
 			"name": "GMI Cloud",
 			"provider": "rocketride.llm_gmi_cloud",
-			"config": {},
+			"config": {
+				"connection": "GMI Cloud"
+			},
 			"input": [
 				{
 					"lane": "questions",

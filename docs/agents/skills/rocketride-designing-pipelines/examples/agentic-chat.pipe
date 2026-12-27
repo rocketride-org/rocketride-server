@@ -2,7 +2,7 @@
   "components": [
     { "id": "chat_1", "provider": "rocketride.chat", "config": { "hideForm": true, "mode": "Source", "type": "rocketride.chat" } },
     { "id": "agent_1", "provider": "rocketride.agent_rocketride", "config": { "instructions": [], "max_waves": 10 }, "input": [{ "lane": "questions", "from": "chat_1" }] },
-    { "id": "llm_1", "provider": "rocketride.llm_openai", "config": { "model": "gpt-4o" }, "control": [{ "classType": "llm", "from": "agent_1" }] },
+    { "id": "llm_1", "provider": "rocketride.llm_openai", "config": { "connection": "OpenAI", "model": "gpt-6.2-sol" }, "control": [{ "classType": "llm", "from": "agent_1" }] },
     { "id": "memory_1", "provider": "rocketride.memory_internal", "config": {}, "control": [{ "classType": "memory", "from": "agent_1" }] },
     { "id": "response_1", "provider": "rocketride.response_answers", "config": { "laneName": "answers" }, "input": [{ "lane": "answers", "from": "agent_1" }] }
   ],

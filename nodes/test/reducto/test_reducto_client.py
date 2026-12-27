@@ -326,7 +326,7 @@ def test_each_parse_builds_its_client_from_the_connections_key_with_the_sdks_one
         iglobal.parser.parse(b'%PDF-1.7 a', {'parse_mode': False}, 'a.pdf')
         iglobal.parser.parse(b'%PDF-1.7 b', {'parse_mode': False}, 'b.pdf')
 
-    assert iglobal.stand_in.fetches == [('reducto', ())], 'one fetch, in beginGlobal'
+    assert iglobal.stand_in.fetches == ['reducto'], 'one fetch, in beginGlobal'
     # A client per parse, every one on the control's one httpx client
     first, second = node.built
     assert (

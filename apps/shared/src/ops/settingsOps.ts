@@ -9,7 +9,8 @@
 //
 // The vocabulary the Welcome and Settings framework pages speak: extension
 // settings (read/save/clear), staged cloud auth (sign-in is transactional —
-// it commits only with the form it belongs to), engine lifecycle
+// it commits only with the form it belongs to), a connection's sign-in in
+// the system browser, engine lifecycle
 // (install/start/stop + status + version catalogs), and the unauthenticated
 // server probe. DECLARATIONS ONLY — the implementations live with the host
 // that owns the capability (apps/vscode/src/ops/settingsOps.ts; the cloud
@@ -73,6 +74,8 @@ export interface SettingsPayload {
 	settings: SettingsData;
 	/** Whether the account's subscription covers the host's premium app. */
 	isSubscribed: boolean;
+	/** Where the OAuth broker returns a connection sign-in (the cloud server's bounce page for this host's deep link). */
+	oauthReturnUrl: string;
 }
 
 /** Why the Settings page was opened — `host.settings.getOpenArgs` result and
@@ -197,6 +200,12 @@ export interface SettingsHostOpMap extends ShellOpMap {
 	'host.settings.getOpenArgs': ShellOpSpec<Record<string, never>, SettingsOpenArgs>;
 	/** PUSH — the open command fired again while the page is live. */
 	'host.settings.openArgs': ShellOpSpec<SettingsOpenArgs, void>;
+	/**
+	 * Starts a connection sign-in (Google, Microsoft) in the system browser:
+	 * `url` is the broker URL the page built. The return arrives on the host's
+	 * deep link and is published on the retained `settings:signIn` topic.
+	 */
+	'host.settings.oauthStart': ShellOpSpec<{ url: string }, void>;
 
 	// ── Cloud auth (staged) ─────────────────────────────────────────────────
 	/** The current (incl. staged) cloud auth state. */

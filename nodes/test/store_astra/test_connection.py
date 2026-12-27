@@ -184,12 +184,12 @@ def _begun_on_real_astrapy(monkeypatch):
 # =============================================================================
 
 
-def test_the_service_declares_an_astra_credential_scoped_by_its_collection_per_call():
-    """The collection is per call: the node is granted every collection its connection lists."""
+def test_the_service_declares_an_astra_credential_scoped_by_its_collection():
+    """The collection is scoped: each call's is checked against what the node's connection allows."""
     assert {k: v for k, v in _service()['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'astra',
-        'properties': ['astra.url', 'astra.applicationToken', 'astra.scopes'],
-        'scopes': [{'field': 'collection', 'perCall': True}],
+        'properties': ['astra.url', 'astra.applicationToken'],
+        'scopes': [{'field': 'collection', 'segment': True}],
     }
 
 
@@ -208,7 +208,7 @@ def test_begin_global_fetches_the_connection_once_and_opens_one_handle_from_its_
     with pytest.MonkeyPatch.context() as monkeypatch:
         iglobal, astrapy, _driver, server = _begun(monkeypatch)
 
-        assert server.fetches == [('astra', ())]
+        assert server.fetches == ['astra']
         assert astrapy.DataAPIClient.call_count == 1
         got_database = astrapy.DataAPIClient.return_value.get_database
         assert got_database.call_args.args[0] == FIELDS['url']

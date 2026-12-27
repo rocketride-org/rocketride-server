@@ -26,14 +26,14 @@
 
 /**
  * Saving a `.pipe` file returns what validate says, so the model fixes its own edit at once. A validate that
- * cannot run says why and never fails the save. Every save validates through `validatePipeline`. A node with
- * no usable connection fails the check like an error, since the pipeline cannot run until the user chooses
- * one; the engine's warnings ride along without failing it.
+ * cannot run says why and never fails the save. Every save validates through `validatePipeline`. A node whose
+ * connection cannot serve it fails the check like an error, since the pipeline cannot run until the
+ * connection its config names is there and allows what it asks; the engine's warnings ride along without
+ * failing it.
  */
 
 import type { CredentialBinding, RocketRideClient, ServiceSummary, ValidationResult } from 'rocketride';
 
-import { PER_CALL_SCOPE } from '../../../tools/pipelines/authRequired';
 import { getSourceComponents, type PipelineComponent } from '../../../tools/pipelines/utils/parse';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { ERRORS_MAX_CHARS, SAVE_CLIP_HINT } from './appCheck';
@@ -62,21 +62,16 @@ function entryText(entry: { message: string; id?: string }): string {
 }
 
 /**
- * A node validate found with no connection it may use, as an error line: unbound (none chosen or none
- * usable) or insufficient (the chosen one does not allow what the node needs). Null for a node that is
- * bound or was not looked up. The binding's `missing` is what the connection lacks only when it names the
- * connection; without `connection` it is everything the node needs, so the line says "needs", never "lacks".
+ * A node whose connection validate found cannot serve it, as an error line: unbound (no name, a name nothing
+ * finds, or one that finds a disabled or signed-out connection) or insufficient (the connection does not allow
+ * what the node asks). The line names the node, the type's label, the name its config gives and the reason
+ * code, then the server's sentence. Null for a node that is bound, or unchecked (the server keeps no
+ * connections), which never fails the save.
  */
 function credentialText(binding: CredentialBinding): string | null {
-	const node = `${binding.id} (${binding.provider})`;
-	if (binding.status === 'unbound') return `${node}: no connection it may use${binding.message ? ` (${binding.message})` : ''}; choose a connection in Agent Connections`;
-	if (binding.status === 'insufficient') {
-		// The per-call mark is no name to show (any target its connection lists), as nodeLine leaves it out
-		const scopes = (binding.missing ?? []).filter((scope) => scope !== PER_CALL_SCOPE).join(', ');
-		if (binding.connection) return `${node}: its connection ${binding.connection.name} lacks ${scopes || 'what it needs'}; choose a connection in Agent Connections`;
-		return `${node}: its connection does not allow everything it needs${scopes ? ` (it needs ${scopes})` : ''}; choose a connection in Agent Connections`;
-	}
-	return null;
+	if (binding.status !== 'unbound' && binding.status !== 'insufficient') return null;
+	const named = binding.name ? ` "${binding.name}"` : ', none named';
+	return `${binding.node} (${binding.label} connection${named}, ${binding.reason ?? binding.status}): ${binding.message ?? 'its connection cannot serve it'}`;
 }
 
 /**
@@ -88,7 +83,7 @@ function repeatedErrors(errors: ValidationResult['errors'], credentials: Credent
 	const repeated = new Set<number>();
 	for (const binding of credentials) {
 		if (credentialText(binding) === null) continue;
-		const named = errors.flatMap((e, index) => (e.id === binding.id && !repeated.has(index) ? [index] : []));
+		const named = errors.flatMap((e, index) => (e.id === binding.node && !repeated.has(index) ? [index] : []));
 		const said = named.find((index) => binding.message !== undefined && errors[index].message === binding.message);
 		const index = said ?? named[named.length - 1];
 		if (index !== undefined) repeated.add(index);
@@ -125,6 +120,33 @@ function bySource(found: Array<{ source: string; lines: string[] }>): string[] {
 	return [...sources].map(([line, seen]) => `${line} (${seen.length === 1 ? 'source' : 'sources'} ${seen.join(', ')})`);
 }
 
+/** The built-in stores an app reaches by node id, with database.query or a search, not through a lane. */
+const STORE = /^(rocketride\.)?rocketride_(sql|vector|graph)$/;
+
+/**
+ * A note for each node some run leaves out. A run holds only the nodes its source feeds, by lanes or
+ * control, and validate passes a node wired to nothing: an app then loses every record it sends that store.
+ */
+function leftOutNotes(components: JsonObject[], sources: unknown[], services: Record<string, ServiceSummary>): string[] {
+	const feeders = (c: JsonObject): unknown[] => [c.input, c.control].flatMap((edges) => (Array.isArray(edges) ? edges.filter(isJsonObject).map((edge) => edge.from) : []));
+	const runs = sources.map((source) => {
+		const nodes = new Set([source]);
+		for (let size = 0; size < nodes.size; ) {
+			size = nodes.size;
+			for (const c of components) if (!sources.includes(c.id) && feeders(c).some((id) => nodes.has(id))) nodes.add(c.id);
+		}
+		return { source, nodes };
+	});
+	return components.flatMap(({ id, provider }) => {
+		const from = runs.filter((run) => run.nodes.has(id)).map((run) => run.source);
+		// step: a provider the catalog does not list may be a source, so nothing is said of it
+		if (from.length === runs.length || sources.includes(id) || !services[String(provider)]) return [];
+		const store = STORE.test(String(provider));
+		if (from.length === 0) return [`${id} is wired to nothing a source feeds, so every run leaves it out${store ? `: database.query and searches on it fail with 'Node "${id}" not found in pipeline'` : ''}. Wire it to ${sources[0]}, or to a node that one feeds, on a lane both have.`];
+		return store ? [`${id} is only in runs started from ${from.join(' or ')}: for database.query on it, call use with "source": "${from[0]}" and pass that token.`] : [];
+	});
+}
+
 /**
  * Validates a pipeline against the engine's own rules. No errors means the pipeline is valid and every node
  * that needs a connection has one it may use.
@@ -138,10 +160,15 @@ async function validatePipeline(client: RocketRideClient, pipeline: JsonObject):
 	const components = Array.isArray(pipeline.components) ? pipeline.components.filter(isJsonObject) : [];
 	const services = components.length > 0 ? ((await client.getServices()).services ?? {}) : {};
 
+	const listed = sourceIds(components, services);
+	const leftOut = leftOutNotes(components, listed, services);
 	// The engine's reply also echoes the pipeline, which is the model's own
 	// input, so it is not passed on.
-	const sources = pipeline.source ? [] : sourceIds(components, services);
-	if (sources.length <= 1) return resultLines(await client.validate(sources.length === 1 ? { pipeline, source: sources[0] } : { pipeline }));
+	const sources = pipeline.source ? [] : listed;
+	if (sources.length <= 1) {
+		const lines = resultLines(await client.validate(sources.length === 1 ? { pipeline, source: sources[0] } : { pipeline }));
+		return { errors: lines.errors, notes: [...lines.notes, ...leftOut] };
+	}
 
 	const errors: Array<{ source: string; lines: string[] }> = [];
 	const notes: Array<{ source: string; lines: string[] }> = [];
@@ -153,7 +180,7 @@ async function validatePipeline(client: RocketRideClient, pipeline: JsonObject):
 		errors.push({ source, lines: lines.errors });
 		notes.push({ source, lines: lines.notes });
 	}
-	return { errors: bySource(errors), notes: bySource(notes) };
+	return { errors: bySource(errors), notes: [...bySource(notes), ...leftOut] };
 }
 
 // =============================================================================
@@ -162,7 +189,7 @@ async function validatePipeline(client: RocketRideClient, pipeline: JsonObject):
 
 /**
  * What the validate a save ran found: the errors, nodes without a usable connection among them (none means
- * valid), and the notes that never fail it (warnings); or why it could not run.
+ * valid), and the notes that never fail it (warnings, nodes a run leaves out); or why it could not run.
  */
 export type SaveValidation = { errors: string[]; notes: string[] } | { failed: string };
 

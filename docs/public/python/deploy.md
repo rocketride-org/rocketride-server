@@ -14,17 +14,29 @@ Persist pipelines server-side and run them on a schedule. Accessed via
 `deploy.add` snapshots a pipeline as an **immutable, sha256-locked artifact
 version** in the org registry; `deploy.deploy` points a **team** (the environment:
 Staging, Production, …) at a version. Promotion and rollback are the same pointer
-move. Deploy targets are always explicit; there is no default-team fallback. Every
+move. Deploy targets are always explicit; there is no default-team fallback. A deploy
+reads the version's stored artifact first, and is refused when it is missing, changed
+or cannot be read, or when another request moved the deployment to another version
+than this one, or removed it, between the deploy's look at it before that read and its
+last look after it. A change after that last look, in the moment before the registry
+writes the pointer, is overwritten.
+`add(..., deploy_to=)` makes these two checks only for `@public`: to any other target it
+deploys the version it has just stored without them. Every
 registry add and pointer change lands in an immutable audit history
 (`deploy.history`, rows carry `seq` as the stable append-order identity).
 
-`deploy.add` refuses a pipe that can never start, naming why: no format marker
+`deploy.add` refuses a pipe with any of these faults, naming it: no format marker
 (`"schema": 2`), a `$ENV[...]` macro, `nan` or an infinity, a component its node
 refuses, a shape the engine refuses at every start (two components with one id, an
-input, a control or a `source` naming no component), no source any address can
-start, lanes nested deeper than the engine's 64 calls, more than 2,000 components or
-10,000 lane inputs, or an invalid `parameters` map. A wiring fault only `validate`
-reports (a lane a node does not take, say) does not refuse it.
+input, a control or a `source` naming no component), a `source` that is a number,
+`true` or a non-empty list or object, or whose node is not a source (also when a
+call by the address of another source would start the pipe), a `roots` that is not a
+list of team or org paths (only its first 1,000 entries are checked: a bad entry after
+them is refused when the pipe starts), no source any address can start, lanes nested deeper than
+the engine's 64 calls (a response node makes one call itself, so at most 63 lanes
+lead to it), more than 2,000 components or 10,000 lane inputs, or an invalid
+`parameters` map. A wiring fault only `validate` reports (a lane a node does not
+take, say) does not refuse it.
 
 ```python
 result = await client.deploy.add(my_pipeline, comment='v2 prompt fix')
@@ -49,17 +61,22 @@ JSON, sha256-verified server-side.
 ## Failures
 
 `deploy.failures(project_id, version=None)` says why a deployment failed: its
-shared engine failed to start, stopped unexpectedly or exited with an error, or
-its schedule was refused. It returns the same envelope as `deploy.history`,
+shared engine failed to start, stopped unexpectedly or exited with an error, a
+node of it failed to start for a request, or its schedule was refused. It returns the same envelope as `deploy.history`,
 newest first, and takes the same paging and filter arguments. Each row is a
 history row with the action `engine_failed` and its record in `data`: `kind`,
 `sentence`, and when known `text`, `startedBy`, `audience`, `source` and
-`repeated` (how many more of the same kind were held back since the last row).
+`repeated` (how many more like it, of the same version, kind and sentence and with or
+without `text`, were held back since the last row; one row in ten minutes is
+written for each).
 
 `text` is the engine's own text of a failed start the publishing side
-started, or the server's own refusal of a scheduled run. `startedBy` stands in
-place of `text` on a failed start that a caller outside the publishing team
-started. A crash or an error exit carries neither.
+started, or the server's own refusal of a scheduled run. A node that failed to
+start for a request is a `failed_to_start` row with the sentence "A node failed
+to start for a request" and the node's error as `text`, for a request of the
+publishing side. `startedBy` stands in place of `text` on a failed start that a
+caller outside the publishing team started. A crash or an error exit carries
+neither. An engine that ends while the server stops is not listed.
 
 A version's rows are readable by an org admin. Any other caller needs
 `task.monitor` on at least one team, and then reads a version it published
@@ -88,7 +105,8 @@ dropper, tools) takes no schedule and no run-now: its callers start it, so
 a stored schedule is always allowed). A **listener** (Telegram, Discord) never
 ends by itself, so its schedule needs a run window (`ttl`); its run-now runs
 until stopped. A **scan** source (file system, object store, …) takes both, and
-so does a provider that declares no kind. A scan that finishes cleanly before
+so does a source that declares no kind. A component that is not a source (a
+parser, a response node) takes neither. A scan that finishes cleanly before
 it is seen running (a small folder) counts as a run that started, scheduled or
 run-now, not as a failure; a run that fails is reported as one.
 
@@ -143,15 +161,30 @@ The review state lives on the **deployment**, not the binding: an app deploys
 (`rejected`). A `@public` binding may only point at a `ready` deployment;
 `@me`/`@team` accept any non-`failed` deployment.
 
-App ids are partitioned by the caller org's **developer id**: every app is
-`<developerId>.<name>` (globally unique), so an org can only deploy/publish
-ids inside its own namespace (the platform holds `rocketride`). Deploying an app, or
-publishing one from your own namespace, requires the org to have claimed a
-developer id (pinning another organization's store app to `@me` or `@team`
-does not): an org admin claims it once, permanently, with `client.register_developer(id)`
-(RocketRide Cloud only), and `client.developer_status()` reads it back. A self-hosted
-server registers nothing: its namespace is `rocketride`, and `client.developer_status()`
-reports that.
+Pipeline deployment rows carry the composed audience (`=user/<uid>`,
+`=team/<tid>`, `=org/<oid>`, `@public`) in `teamId` (replacing the retired
+tilde-delimited spellings and bare team ids) alongside `audience`, `rung`, and
+`handle`; pass `teamId` or `audience` back unchanged, and read `rung` and
+`handle` instead of parsing `teamId`. App publication rows returned by
+`where_app` carry `audience`, `rung`, and `handle` with no `teamId` (pass
+`audience` back as the publish target), while `list_deployments` returns
+version-rail rows without audience fields. Team names are unique per org
+ignoring case, and `me`, `org`, `spec`, `public`, `team`, and `user` are
+reserved team names (case-insensitive).
+
+Apps, pipelines, and nodes share one namespace per **developer id**: every
+registry name is `<developerId>.<name>` (one short id per org, with a fixed
+kind), so publishing a pipe under an app's short id in the same org (or the
+reverse) is refused. Inside a `.pipe` file, `project_id` holds only the short
+`<name>` without the `<developerId>.` prefix (a dotted value is rejected on
+deploy).
+Deploying an app, or publishing one from your own namespace, requires the org to
+have claimed a developer id (pinning another organization's store app to `@me`
+or `@team` does not): an org admin claims it once, permanently, with
+`client.register_developer(id)` (RocketRide Cloud only), and
+`client.developer_status()` reads it back. A self-hosted server registers
+nothing: its namespace is `rocketride`, and `client.developer_status()` reports
+that.
 
 The lifecycle, verb by verb: scaffold with `deploy.create_app`, pre-check with
 `deploy.verify_app`, then pack and deploy with `deploy.add_app` (or the raw
@@ -175,7 +208,8 @@ to `null` counts as left out. `deploy.add_app` is refused with
 `Version <n> of <appId> cannot be published: ...`, each naming every field that
 does not fit. An entry already stored that the type cannot carry is left out of
 the sign-in of the users it reaches, with a server warning, rather than failing
-their sign-in: publish a corrected version.
+their sign-in: publish a corrected version. The 2.0 Python client drops
+`DevEntry` and removes `dev` and `devEntries` from `AppManifestEntry`.
 
 The four `deploy.`-prefixed verbs live on `client.deploy`; every other verb is a
 method on the client itself (`client.list_deployments(...)`,

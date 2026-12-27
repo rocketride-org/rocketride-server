@@ -39,7 +39,7 @@ import { APPS_TOOL_SETTINGS, PIPELINES_TOOL_SETTINGS, TOOL_SETTINGS_GROUP, TOOL_
  * `registerBuiltinTool()` derives from the manifests, spelled once so a realm
  * that does not mount the tools (the VS Code settings webview) registers the
  * SAME sections: same appIds (`builtin.<tool>` — the pin spelling), same
- * Rocket Builder group, same product storage partition. Registration order
+ * RocketRide group, same product storage partition. Registration order
  * here matches builtins.tsx registration order (Apps before Pipelines).
  */
 export const TOOL_SETTINGS_CONTRIBUTIONS: readonly SettingsContribution[] = [

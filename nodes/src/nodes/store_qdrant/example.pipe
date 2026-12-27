@@ -94,6 +94,7 @@
       "id": "qdrant_1",
       "provider": "rocketride.qdrant",
       "config": {
+        "connection": "Qdrant",
         "collection": "documents"
       },
       "input": [
@@ -163,6 +164,7 @@
       "id": "qdrant_2",
       "provider": "rocketride.qdrant",
       "config": {
+        "connection": "Qdrant",
         "collection": "documents"
       },
       "input": [
@@ -219,7 +221,8 @@
       "id": "llm_openai_1",
       "provider": "rocketride.llm_openai",
       "config": {
-        "model": "gpt-4o"
+        "connection": "OpenAI",
+        "model": "gpt-6.2-sol"
       },
       "input": [
         {

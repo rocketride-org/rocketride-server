@@ -27,8 +27,14 @@ import { commonStyles } from '../../themes/styles';
 /** Visual variant of a {@link Button}. */
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 
-/** Props for the {@link Button} component. */
-export interface IButtonProps {
+/**
+ * Props for the {@link Button} component. Every `aria-*` attribute is typed
+ * here and set on the element. Every `data-*` attribute is set on the element
+ * too: JSX accepts a hyphenated name on any component without a declared
+ * prop, so none is declared (an index signature would make older props types
+ * unassignable to this one).
+ */
+export interface IButtonProps extends React.AriaAttributes {
 	/** Visual variant. Defaults to `'primary'`. */
 	variant?: ButtonVariant;
 	/** Render the compact (26px tall) size. */
@@ -37,8 +43,12 @@ export interface IButtonProps {
 	mini?: boolean;
 	/** Disable the button — dimmed and non-interactive. */
 	disabled?: boolean;
-	/** Click handler. */
-	onClick?: () => void;
+	/** Click handler; it receives the mouse event (a handler that takes none is fine). */
+	onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+	/** A press of a mouse button other than the main one (the middle button opens in a new tab). */
+	onAuxClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+	/** A mouse button went down on it, before the click. */
+	onMouseDown?: (event: React.MouseEvent<HTMLButtonElement>) => void;
 	/** Button label / content. */
 	children: ReactNode;
 	/** Native tooltip text. */
@@ -53,6 +63,8 @@ export interface IButtonProps {
 	 * `aria-expanded` so assistive tech knows the popup's open state.
 	 */
 	ariaExpanded?: boolean;
+	/** The kind of popup the button opens, rendered as `aria-haspopup` (a menu). */
+	ariaHasPopup?: 'menu';
 	/**
 	 * Accessible name for an icon-only button (rendered as `aria-label`): a
 	 * glyph such as a close mark is not a name. Omit when the children are the
@@ -67,6 +79,18 @@ export interface IButtonProps {
 	 * one line.
 	 */
 	wrap?: boolean;
+	/**
+	 * A button that holds only an icon: drawn square, as wide as its size is
+	 * tall. Explicit, not guessed from the children (an icon and a short
+	 * label look alike to the code). Give it `ariaLabel`.
+	 */
+	iconOnly?: boolean;
+	/** The element's id. */
+	id?: string;
+	/** `'submit'` submits the form it sits in, `'reset'` resets it. Defaults to `'button'`. */
+	type?: 'button' | 'submit' | 'reset';
+	/** The id of the form it submits or resets when it does not sit inside that form. */
+	form?: string;
 }
 
 // =============================================================================
@@ -155,6 +179,11 @@ const styles = {
 		lineHeight: 1.35,
 	} as CSSProperties,
 
+	// Icon-only modifier: no side padding, so the width set beside it makes a square.
+	iconOnly: {
+		padding: 0,
+	} as CSSProperties,
+
 	// Disabled modifier — half opacity, no pointer interaction.
 	disabled: {
 		...commonStyles.buttonDisabled,
@@ -175,12 +204,15 @@ const VARIANT_STYLES: Record<ButtonVariant, CSSProperties> = {
 // =============================================================================
 
 /**
- * Renders a themed action button.
+ * Renders a themed action button. The ref reaches the `<button>` element (to
+ * focus it, or read its form).
  *
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export function Button({ variant = 'primary', small, mini, disabled, onClick, children, title, pressed, ariaExpanded, ariaLabel, wrap }: IButtonProps): React.ReactElement {
+export const Button = React.forwardRef<HTMLButtonElement, IButtonProps>(function Button({ variant = 'primary', small, mini, disabled, onClick, onAuxClick, onMouseDown, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap, iconOnly, type = 'button', ...attributes }, ref): React.ReactElement {
+	// The size's height: the floor of a wrapping button and the width of an icon-only one
+	const height = mini ? styles.mini.height : small ? styles.small.height : styles.base.height;
 	// Compose base + variant colour + optional size (mini wins over small) +
 	// the quiet ghost-small weight + optional disabled modifier.
 	const style: CSSProperties = {
@@ -189,14 +221,29 @@ export function Button({ variant = 'primary', small, mini, disabled, onClick, ch
 		...(small ? styles.small : null),
 		...(small && variant === 'ghost' ? styles.ghostSmall : null),
 		...(mini ? styles.mini : null),
-		// The size's fixed height becomes the floor of a wrapping button
-		...(wrap ? { ...styles.wrap, minHeight: mini ? styles.mini.height : small ? styles.small.height : styles.base.height } : null),
+		...(wrap ? { ...styles.wrap, minHeight: height } : null),
+		...(iconOnly ? { ...styles.iconOnly, width: height, flex: 'none' } : null),
 		...(disabled ? styles.disabled : null),
 	};
 
+	// The named props win over the same attribute passed by its aria-* name
 	return (
-		<button type="button" style={style} onClick={onClick} disabled={disabled} title={title} aria-pressed={pressed} aria-expanded={ariaExpanded} aria-label={ariaLabel}>
+		<button
+			{...attributes}
+			ref={ref}
+			type={type}
+			style={style}
+			onClick={onClick}
+			onAuxClick={onAuxClick}
+			onMouseDown={onMouseDown}
+			disabled={disabled}
+			title={title}
+			aria-pressed={pressed ?? attributes['aria-pressed']}
+			aria-expanded={ariaExpanded ?? attributes['aria-expanded']}
+			aria-haspopup={ariaHasPopup ?? attributes['aria-haspopup']}
+			aria-label={ariaLabel ?? attributes['aria-label']}
+		>
 			{children}
 		</button>
 	);
-}
+});

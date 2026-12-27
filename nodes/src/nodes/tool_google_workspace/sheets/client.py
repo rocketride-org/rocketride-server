@@ -44,7 +44,7 @@ SERVICE = google_client.GoogleService(
     ),
 )
 
-token_scope_report = functools.partial(google_client.token_scope_report, SERVICE)
+scope_report = functools.partial(google_client.scope_report, SERVICE)
 execute = functools.partial(google_client.execute, SERVICE)
 
 # ---------------------------------------------------------------------------

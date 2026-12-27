@@ -4,12 +4,11 @@
 # =============================================================================
 
 """
-Mem0 on a Mem0 connection: a node with no API key of its own runs on the key the server holds.
+Mem0 on its Mem0 connection: the node holds no API key or base URL of its own.
 
-A node whose key is absent, or empty once resolved, asks the server for its ``mem0`` connection when the control
-starts, keeps the connection's key and base URL (the hosted Mem0 Platform when it names none) on the IGlobal instance
-until the control ends, and sends the key only to that base URL. A base URL of the node's own beside a connection is
-refused. Every stored configuration with a key of its own asks for no connection and runs exactly as before.
+The node asks the server for its ``mem0`` connection when the control starts, keeps the connection's key and base
+URL (the hosted Mem0 Platform when it names none) on the IGlobal instance until the control ends, and sends the key
+only to that base URL.
 
 Pure-Python, on the stand-ins test_tools imports the node under, with rocketlib's stand-in server. Nothing reaches
 a network.
@@ -28,10 +27,10 @@ from .test_tools import IGlobalMod, IInstanceMod, _instance, captured  # noqa: F
 
 SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_mem0' / 'services.json'
 
-#: The key the server's connection holds in these tests: another account's than the node's own (OWN_KEY)
+#: The key the server's connection holds in these tests
 CONNECTION_KEY = 'm0-connection-key-placeholder-7'
 
-#: A key of the node's own, as a stored pipeline holds one
+#: A key of the node's own, written by hand: the node declares none
 OWN_KEY = 'm0-own-key-placeholder-3'
 
 #: The connection the server hands the node in these tests: a key, on the hosted Mem0 Platform
@@ -93,10 +92,10 @@ def _served(monkeypatch, fields=None) -> StandInServer:
     return served
 
 
-def _begin(api_key: str = '', base_url: str = 'https://api.mem0.ai'):
-    """An IGlobal started on a stored ``api_key`` (empty: the connection mode) and ``base_url``."""
+def _begin(**stored):
+    """An IGlobal started on a resolved config holding ``stored`` (none: the node names only its connection)."""
     glb = IGlobalMod.IGlobal()
-    glb.config = types.SimpleNamespace(api_key=api_key, base_url=base_url)
+    glb.config = types.SimpleNamespace(**stored)
     glb.beginGlobal()
     return glb
 
@@ -104,11 +103,11 @@ def _begin(api_key: str = '', base_url: str = 'https://api.mem0.ai'):
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_a_mem0_connection_for_a_node_with_no_key_only():
+def test_the_service_always_takes_a_mem0_connection():
     services = _services()
     block = services['credentials']
     assert block['type'] == 'mem0' and block['label'] == 'Mem0' and block['description']
-    assert block['when'] == {'api_key': [None]}
+    assert 'when' not in block
     assert block['properties'] == ['mem0_connection.api_key', 'mem0_connection.base_url']
     definitions = services['propertyDefinitions']
     key = definitions['mem0_connection.api_key']
@@ -116,23 +115,26 @@ def test_the_service_declares_a_mem0_connection_for_a_node_with_no_key_only():
     address = definitions['mem0_connection.base_url']
     assert address['format'] == 'url' and address['default'] == 'https://api.mem0.ai'
     assert 'required' not in address and not address.get('secret')
-    # The node keeps its own key, secret and optional now, so it can be left empty
-    own = definitions['mem0.api_key']
-    assert own['secret'] is True and own.get('optional') is True and 'required' not in own
+    # The key and base URL are the connection's only: the node declares none of its own, and no secret
+    for name in ('mem0.api_key', 'mem0.base_url'):
+        assert name not in definitions, name
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
     # The connection's fields are the connection's: none is in the node's own settings
     assert not set(block['properties']) & set(services['properties'])
 
 
-# ==== The connection mode ===============================================================
+# ==== The connection ======================================================================
 
 
-def test_a_node_with_no_key_asks_once_and_its_session_gets_the_connections_key(monkeypatch, sessions):
-    """Fails on a node with no connection: it stops with its missing-key error instead of asking."""
+def test_the_node_asks_once_and_its_session_gets_the_connections_key(monkeypatch, sessions):
     served = _served(monkeypatch)
 
     glb = _begin()
 
-    assert served.fetches == [('mem0', ())]
+    assert served.fetches == ['mem0']
     assert len(sessions) == 1 and glb.base_url == 'https://api.mem0.ai'
     assert IInstanceMod._headers(glb)['Authorization'] == f'Token {CONNECTION_KEY}'
     # The key is the instance's, not the class's, and the control's end lets it go
@@ -170,26 +172,41 @@ def test_a_login_in_the_base_url_never_reaches_a_request(monkeypatch, sessions, 
     glb.endGlobal()
 
 
-@pytest.mark.parametrize('same', ['https://api.mem0.ai/', 'HTTPS://API.Mem0.AI', 'https://api.mem0.ai:443', ''])
-def test_the_nodes_default_base_url_in_any_spelling_is_no_setting_of_its_own(monkeypatch, sessions, same):
-    served = _served(monkeypatch)
+@pytest.mark.parametrize('blank', ['', '   ', None])
+def test_a_connection_naming_no_base_url_goes_to_the_hosted_platform(monkeypatch, sessions, blank):
+    _served(monkeypatch, {**CONNECTION, 'base_url': blank})
 
-    glb = _begin(base_url=same)
+    glb = _begin()
 
-    assert served.fetches == [('mem0', ())]
-    assert glb.api_key == CONNECTION_KEY and glb.base_url == 'https://api.mem0.ai'
+    assert glb.base_url == 'https://api.mem0.ai'
     glb.endGlobal()
 
 
-@pytest.mark.parametrize('own', ['https://mem0.self.example', 'https://api.mem0.ai/v2', 'http://localhost:8888'])
-def test_a_base_url_of_the_nodes_own_beside_a_connection_is_refused(monkeypatch, sessions, own):
+# ==== No code path for a setting the node does not declare ===============================
+
+
+@pytest.mark.parametrize(
+    'stored',
+    [
+        {'api_key': OWN_KEY, 'base_url': 'https://api.mem0.ai'},
+        {'api_key': OWN_KEY, 'base_url': 'https://mem0.self.example/'},
+        {'api_key': '', 'base_url': 'https://mem0.self.example/'},
+    ],
+    ids=['key', 'key-and-url', 'url-only'],
+)
+def test_the_node_has_no_code_path_for_a_key_or_base_url_of_its_own(monkeypatch, sessions, stored):
+    """Red on the code that used the node's own key, or refused its own base URL, and asked for no connection."""
     served = _served(monkeypatch)
 
-    with pytest.raises(ValueError, match="its base URL is the connection's") as refused:
-        _begin(base_url=own)
+    try:
+        glb = _begin(**stored)
+    except Exception as refused:
+        pytest.fail(f'the start failed: {refused}')
 
-    assert served.fetches == [] and sessions == []
-    assert 'self.example' not in str(refused.value) and CONNECTION_KEY not in str(refused.value)
+    assert served.fetches == ['mem0']
+    assert glb.base_url == 'https://api.mem0.ai'
+    assert IInstanceMod._headers(glb)['Authorization'] == f'Token {CONNECTION_KEY}'
+    glb.endGlobal()
 
 
 # ==== A refused fetch ===================================================================
@@ -199,14 +216,14 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_no_session_
     served = _served(monkeypatch)
     served.refuse('mem0', 'unavailable', 'this node has no connection chosen')
     glb = IGlobalMod.IGlobal()
-    glb.config = types.SimpleNamespace(api_key='', base_url='https://api.mem0.ai')
+    glb.config = types.SimpleNamespace()
 
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
 
     message = str(refused.value)
     assert 'this node has no connection chosen' in message and 'Settings > Agent Connections' in message
-    assert served.fetches == [('mem0', ())]
+    assert served.fetches == ['mem0']
     assert sessions == [] and glb.session is None and glb.api_key == ''
 
 
@@ -217,71 +234,15 @@ def test_a_server_with_no_connection_for_the_node_is_refused_in_its_own_words(mo
     with pytest.raises(ValueError, match='the node has no connection of this type in this run'):
         _begin()
 
-    assert served.fetches == [('mem0', ())] and sessions == []
+    assert served.fetches == ['mem0'] and sessions == []
 
 
 @pytest.mark.parametrize('blank', ['', '   ', None])
 def test_a_connection_with_no_key_is_refused_before_a_session_opens(monkeypatch, sessions, blank):
     _served(monkeypatch, {'api_key': blank, 'base_url': 'https://api.mem0.ai'})
 
-    with pytest.raises(ValueError, match="connection's API key is empty"):
+    with pytest.raises(ValueError, match="connection's API key is empty") as refused:
         _begin()
 
-    assert sessions == []
-
-
-# ==== Every stored configuration with a key runs as before ================================
-
-
-def test_a_node_with_its_own_key_asks_for_no_connection_and_uses_its_own_settings(monkeypatch, sessions):
-    served = _served(monkeypatch)
-
-    glb = _begin(api_key=OWN_KEY, base_url='https://mem0.self.example/')
-
-    assert served.fetches == []
-    assert len(sessions) == 1 and glb.base_url == 'https://mem0.self.example'
-    assert IInstanceMod._headers(glb)['Authorization'] == f'Token {OWN_KEY}'
-    glb.endGlobal()
-
-
-@pytest.mark.parametrize('stored_key', ['', '   ', '\t', OWN_KEY], ids=['empty', 'spaces', 'tab', 'own-key'])
-def test_the_node_fetches_a_connection_exactly_when_the_servers_when_holds(monkeypatch, sessions, stored_key):
-    """
-    The node asks for a connection exactly when the server's "when" holds for its key, a whitespace-only one too.
-
-    Red on the code that decided on the key as stored: a whitespace-only key, which the server reads as empty (and so
-    holds a connection for), skipped the fetch and failed the start.
-    """
-    from ai.modules.task.task_credentials import _empty
-
-    served = _served(monkeypatch)
-
-    try:
-        glb = _begin(api_key=stored_key)
-    except ValueError as refused:
-        pytest.fail(f'the start failed: {refused}')
-
-    on_connection = served.fetches == [('mem0', ())]
-    assert on_connection is _empty(stored_key)
-    assert IInstanceMod._headers(glb)['Authorization'] == f'Token {CONNECTION_KEY if on_connection else OWN_KEY}'
-    glb.endGlobal()
-
-
-# ==== No error names a secret ===========================================================
-
-
-@pytest.mark.parametrize(
-    ('fields', 'node_base_url'),
-    [
-        (CONNECTION, 'https://mem0.self.example'),
-        ({'api_key': '  '}, 'https://api.mem0.ai'),
-    ],
-)
-def test_no_refusal_on_a_connection_quotes_its_key(monkeypatch, sessions, fields, node_base_url):
-    _served(monkeypatch, fields)
-
-    with pytest.raises(Exception) as refused:
-        _begin(base_url=node_base_url)
-
-    assert CONNECTION_KEY not in str(refused.value) and CONNECTION_KEY not in repr(refused.value)
+    assert CONNECTION_KEY not in str(refused.value)
     assert sessions == []

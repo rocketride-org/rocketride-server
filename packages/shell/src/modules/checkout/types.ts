@@ -194,6 +194,9 @@ export interface CheckoutModalBaseProps {
 	/** Short description shown below the app name. */
 	appDescription?: string;
 
+	/** The team the app goes to once paid (an admin approving a member's request); the checkout says so. */
+	team?: string;
+
 	/**
 	 * Id of the app being subscribed to. Optional. It picks the label of the
 	 * button shown after a grant or hackathon code is redeemed: the platform

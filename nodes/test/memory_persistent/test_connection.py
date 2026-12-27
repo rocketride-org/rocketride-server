@@ -4,13 +4,13 @@
 # =============================================================================
 
 """
-Persistent Memory on a Redis connection: the "connection" backend keeps sessions in the Redis the server holds.
+Persistent Memory on a Redis connection: the "redis" backend keeps sessions in the Redis the server holds.
 
-Such a node asks the server for its ``memory_redis`` connection when the control starts, holds it on the IGlobal
-instance, and opens its Redis pool with the connection's host, port, username, password and TLS only. The ``redis``
-backend (an empty password included: a server with no authentication) and the ``memory`` backend ask for no
-connection and run exactly as before. The control's config is the engine's resolution of the node's services file;
-the Redis pool is a recording stand-in, so nothing reaches a network.
+On the ``redis`` backend the node asks the server for its ``memory_redis`` connection when the control starts, holds
+it on the IGlobal instance, and opens its Redis pool with the connection's host, port, username, password and TLS
+only. The node has no code path for a Redis host, port or password of its own. The ``memory`` backend needs no
+secret and asks for no connection. The control's config is the engine's resolution of the node's services file,
+except where a test writes a config by hand; the Redis pool is a recording stand-in, so nothing reaches a network.
 """
 
 from __future__ import annotations
@@ -36,8 +36,23 @@ SECRET = 'conn-secret-placeholder'
 #: A Redis connection as the server serves it
 CONNECTION = {'host': 'cache.example.com', 'port': 6380, 'username': 'agent', 'password': SECRET, 'tls': True}
 
-#: The node's stored config on the connection backend: no host, port or password of its own
-ON_CONNECTION = {'backend': 'connection'}
+#: The node's stored config on the Redis backend: it names its connection, and holds no host, port or password
+ON_CONNECTION = {'connection': 'Persistent memory Redis', 'backend': 'redis'}
+
+
+class _Config(dict):
+    """
+    A control's resolved config as the node reads it (``config.backend``, ``config.get``), built by hand.
+
+    It stands a setting the services file no longer declares beside the backend, which the engine's resolution
+    cannot hold.
+    """
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
 
 
 def _services() -> dict:
@@ -50,6 +65,13 @@ def _node(stored: dict, served: StandInServer) -> IGlobal:
     """The real IGlobal on ``stored`` as the engine resolves it, served by ``served``: not yet started."""
     node = type('_Node', (IGlobal,), {'server': served})()
     node._config_restricted = control_config('rocketride.memory_persistent', stored)
+    return node
+
+
+def _node_on(resolved: dict, served: StandInServer) -> IGlobal:
+    """The real IGlobal on a resolved config written by hand, served by ``served``: not yet started."""
+    node = type('_Node', (IGlobal,), {'server': served})()
+    node._config_restricted = _Config(resolved)
     return node
 
 
@@ -67,11 +89,11 @@ def built(monkeypatch) -> list:
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_a_redis_connection_for_the_connection_backend_only():
+def test_the_service_declares_a_redis_connection_for_the_redis_backend_only():
     services = _services()
     block = services['credentials']
     assert block['type'] == 'memory_redis' and block['label'] == 'Persistent memory (Redis)' and block['description']
-    assert block['when'] == {'backend': ['connection']}
+    assert block['when'] == {'backend': ['redis']}
     assert block['properties'] == [
         'memory_persistent_connection.host',
         'memory_persistent_connection.port',
@@ -85,37 +107,41 @@ def test_the_service_declares_a_redis_connection_for_the_connection_backend_only
     assert definitions['memory_persistent_connection.host']['required'] is True
     # Redis with no password is a valid server: the password is never required
     assert not definitions['memory_persistent_connection.password'].get('required')
-    # The node keeps its own settings
+    # The Redis address and login are the connection's only: the node declares none of its own, and no secret
     for own in ('redis_host', 'redis_port', 'redis_password'):
-        assert f'memory_persistent.{own}' in definitions, own
+        assert f'memory_persistent.{own}' not in definitions, own
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
 
 
-def test_the_connection_backend_keeps_the_sessions_and_history_settings_where_they_were():
-    """A third branch lists the history settings too, so they stay hoisted at their stored root paths."""
+def test_the_backends_are_memory_and_redis_and_keep_the_session_and_history_settings_where_they_were():
+    """The history settings stay listed in every branch, so they stay hoisted at their stored root paths."""
     branches = _services()['properties'][0]['enum']
-    assert list(branches) == ['memory', 'redis', 'connection']
-    assert branches['connection']['properties'] == [
+    assert list(branches) == ['memory', 'redis']
+    assert branches['redis']['properties'] == [
         'memory_persistent.redis.session_ttl_hours',
         'memory_persistent.max_history',
         'memory_persistent.auto_summarize',
     ]
-    # The engine resolves it: the Redis TTL default, and a stored history setting read at its old root path
+    # The engine resolves it: the Redis TTL default, and a stored history setting read at its root path
     config = resolved_config('rocketride.memory_persistent', {**ON_CONNECTION, 'max_history': 7})
-    assert config.backend == 'connection'
+    assert config.backend == 'redis'
     assert config.session_ttl_hours == 24
     assert config.max_history == 7
 
 
-# ==== The connection backend ==========================================================
+# ==== The Redis backend ===============================================================
 
 
-def test_the_connection_backend_fetches_its_type_once_and_opens_the_pool_with_its_values(built):
-    """With no Redis settings of its own read, the node's pool is the connection's server and login."""
+def test_the_redis_backend_fetches_its_type_once_and_opens_the_pool_with_its_values(built):
+    """Red on the code whose redis backend read the node's own host, port and password and fetched nothing."""
     served = StandInServer({'memory_redis': CONNECTION})
     node = _node(ON_CONNECTION, served)
     node.beginGlobal()
 
-    assert served.fetches == [('memory_redis', ())]
+    assert served.fetches == ['memory_redis']
     assert built == [{'host': 'cache.example.com', 'port': 6380, 'password': SECRET, 'username': 'agent', 'ssl': True}]
     assert node.connection is not None
 
@@ -153,22 +179,28 @@ def test_a_tls_flag_saved_as_a_string_or_a_number_is_read_as_a_flag(built, tls, 
     assert built[0]['ssl'] is ssl
 
 
-# ==== The node's own settings =========================================================
+# ==== No code path for a setting the node does not declare ===============================
 
 
-def test_own_settings_with_a_password_fetch_nothing_and_connect_as_before(built):
+def test_the_node_has_no_code_path_for_a_redis_host_port_or_password_of_its_own(built):
+    """Red on the code that opened the pool on the node's own Redis host, port and password and fetched nothing."""
     served = StandInServer({'memory_redis': CONNECTION})
-    stored = {'backend': 'redis', 'redis': {'redis_host': 'own-cache', 'redis_port': 6390, 'redis_password': 'own'}}
-    _node(stored, served).beginGlobal()
-    assert served.fetches == []
-    assert built == [{'host': 'own-cache', 'port': 6390, 'password': 'own'}]
+    resolved = {
+        'backend': 'redis',
+        'redis_host': 'own-cache',
+        'redis_port': 6390,
+        'redis_password': 'own-password',
+        'session_ttl_hours': 24,
+        'max_history': 100,
+        'auto_summarize': True,
+    }
+    _node_on(resolved, served).beginGlobal()
+    assert served.fetches == ['memory_redis']
+    assert built == [{'host': 'cache.example.com', 'port': 6380, 'password': SECRET, 'username': 'agent', 'ssl': True}]
+    assert 'own-password' not in repr(built) and 'own-cache' not in repr(built)
 
 
-def test_own_settings_with_no_password_are_a_server_with_no_authentication_and_fetch_nothing(built):
-    served = StandInServer({'memory_redis': CONNECTION})
-    _node({'backend': 'redis'}, served).beginGlobal()
-    assert served.fetches == []
-    assert built == [{'host': 'localhost', 'port': 6379, 'password': None}]
+# ==== The memory backend ================================================================
 
 
 def test_the_memory_backend_fetches_nothing_and_opens_no_pool(built):
@@ -209,6 +241,8 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_opens_no_po
         ({'host': 'cache.example.com', 'port': 65536, 'password': SECRET}, 'not a port number'),
         ({'host': 'cache.example.com', 'port': 6379.5, 'password': SECRET}, 'not a port number'),
         ({'host': 'cache.example.com', 'port': True, 'password': SECRET}, 'not a port number'),
+        ({'host': f'agent:{SECRET}@cache.example.com', 'password': 'another'}, "Redis connection's host holds a login"),
+        ({'host': 'agent@cache.example.com', 'password': SECRET}, "Redis connection's host holds a login"),
     ],
     ids=[
         'no-host',
@@ -221,6 +255,8 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_opens_no_po
         'port-above-range',
         'port-fractional',
         'port-a-switch',
+        'login-in-host',
+        'user-in-host',
     ],
 )
 def test_an_unusable_connection_is_refused_without_quoting_its_password(built, fields, words):

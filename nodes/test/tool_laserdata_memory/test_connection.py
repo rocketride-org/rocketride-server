@@ -4,13 +4,12 @@
 # =============================================================================
 
 """
-LaserData memory on a LaserData connection: a node on the "connection" profile runs on the string the server holds.
+LaserData memory on its LaserData connection: the node always runs on the connection string the server holds.
 
-Such a node asks the server for its ``laserdata`` connection when the control starts, holds the connection's
+The node asks the server for its ``laserdata`` connection when the control starts, holds the connection's
 connection string on the IGlobal instance, and opens its Laser connection with it only; the namespace, stream and
-recall settings stay the node's. The local and cloud profiles, and a configuration stored before profiles existed,
-ask for no connection and run exactly as before. The node is loaded as test_tools loads it, its config resolved
-through the engine's schema; the Laser connect is a recording stand-in, so nothing reaches a network.
+recall settings stay the node's. The node has no code path for a connection string of its own. The node is loaded as test_tools loads it, its config resolved through the engine's schema except where
+a test stands a removed setting beside it; the Laser connect is a recording stand-in, so nothing reaches a network.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 from rocketlib.testing.credentials import StandInServer
 
-from .test_tools import _NODE_DIR, FakeLaser, IGlobal, IGlobalMod, _conn_config, _depends_stub, _instance
+from .test_tools import _NODE_DIR, FakeLaser, IGlobal, IGlobalMod, _depends_stub, _instance
 
 SERVICES = _NODE_DIR / 'services.json'
 
@@ -32,6 +31,9 @@ SECRET = 'conn-secret-placeholder'
 #: The connection the server hands the node in these tests
 CONNECTION = f'iggy:{SECRET}@acme.laserdata.cloud:8090'
 
+#: The node's stored config: it names its connection under the type's standard name
+ON_CONNECTION = {'connection': 'LaserData memory'}
+
 
 def _services() -> dict:
     """The node's services.json: JSON with ``//`` comment lines."""
@@ -39,17 +41,36 @@ def _services() -> dict:
     return json.loads('\n'.join(lines))
 
 
+class _Config(dict):
+    """
+    A control's resolved config as the node reads it (``config.stream``, ``config.get``), built by hand.
+
+    It stands a setting the services file no longer declares beside the node's own, which the engine's resolution
+    cannot hold.
+    """
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
 @pytest.fixture
 def node(monkeypatch):
     """Make a real IGlobal on a stored config, served by a stand-in server; every started one is torn down."""
     made = []
 
-    def make(cfg: dict, served: StandInServer) -> IGlobal:
+    def make(cfg: dict, served: StandInServer, *, resolved: bool = True) -> IGlobal:
         # The class answers self.server (a read-only property on the base), restored after the test
         monkeypatch.setattr(IGlobal, 'server', served)
         monkeypatch.setitem(sys.modules, 'depends', _depends_stub())
         glb = IGlobal()
-        glb.glb = SimpleNamespace(logicalType='rocketride.tool_laserdata_memory', connConfig=_conn_config(cfg))
+        if resolved:
+            glb.glb = SimpleNamespace(logicalType='rocketride.tool_laserdata_memory', connConfig=dict(cfg))
+        else:
+            # A resolved config written by hand
+            glb._config_restricted = _Config(cfg)
         made.append(glb)
         return glb
 
@@ -75,37 +96,45 @@ def connects(monkeypatch):
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_a_laserdata_connection_on_the_connection_profile_only():
+def test_the_service_always_takes_a_laserdata_connection():
     services = _services()
     block = services['credentials']
     assert block['type'] == 'laserdata' and block['label'] == 'LaserData memory' and block['description']
-    assert block['when'] == {'profile': ['connection']}
+    assert 'when' not in block
     assert block['properties'] == ['laserdata_connection.connection_string']
-    field = services['propertyDefinitions']['laserdata_connection.connection_string']
+    definitions = services['propertyDefinitions']
+    field = definitions['laserdata_connection.connection_string']
     assert field['secret'] is True and field['required'] is True
-    # The profile selector gains the choice; its branch lists no connection string of its own
-    profile = services['properties'][1]
-    assert profile['name'] == 'profile' and profile['default'] == 'local'
-    assert list(profile['enum']) == ['local', 'cloud', 'connection']
-    on_connection = profile['enum']['connection']['properties']
-    assert not [name for name in on_connection if 'connection_string' in name]
-    # The shared settings are listed in every branch, so they keep their stored place beside the selector
-    shared = set(profile['enum']['local']['properties']) - {'laserdata.local.connection_string'}
-    assert shared == set(on_connection)
-    # The node's own connection strings stay as they were
+    # The connection string is the connection's only: the node declares none of its own, and no secret
     for name in ('laserdata.local.connection_string', 'laserdata.cloud.connection_string'):
-        own = services['propertyDefinitions'][name]
-        assert own['secret'] is True and own['required'] is True
+        assert name not in definitions, name
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
 
 
-# ==== The connection mode ===============================================================
+def test_the_settings_are_the_shared_ones_at_the_root():
+    """No deployment selector is left: the namespace, stream and recall settings sit at the root, as they were stored."""
+    assert _services()['properties'] == [
+        'type',
+        'laserdata.namespace',
+        'laserdata.stream',
+        'laserdata.allow_namespace_override',
+        'laserdata.folded',
+        'laserdata.recall_limit',
+        'laserdata.op_timeout',
+    ]
 
 
-def test_on_the_connection_profile_the_node_fetches_once_and_connects_with_the_connections_string(node, connects):
+# ==== The connection ======================================================================
+
+
+def test_the_node_fetches_once_and_connects_with_the_connections_string(node, connects):
     served = StandInServer({'laserdata': {'connection_string': f'  {CONNECTION}  '}})
-    glb = node({'profile': 'connection', 'stream': 'shared-memory'}, served)
+    glb = node({'connection': 'LaserData memory', 'stream': 'shared-memory'}, served)
     glb.beginGlobal()
-    assert served.fetches == [('laserdata', ())]
+    assert served.fetches == ['laserdata']
     # Held on the instance, not the class
     assert glb.__dict__['connection_string'] == CONNECTION
     assert IGlobal.connection_string == ''
@@ -113,43 +142,34 @@ def test_on_the_connection_profile_the_node_fetches_once_and_connects_with_the_c
     glb.get_laser(timeout=30)
     glb.get_laser(timeout=30)
     assert connects == [(CONNECTION, 'shared-memory')]
-    assert served.fetches == [('laserdata', ())]
+    assert served.fetches == ['laserdata']
     # The control's end lets it go
     glb.endGlobal()
     assert glb.connection_string == ''
 
 
-# ==== Every stored configuration with its own string runs as before ======================
+# ==== No code path for a setting the node does not declare ===============================
 
 
 @pytest.mark.parametrize(
     'stored',
     [
-        {'profile': 'local', 'connection_string': 'iggy:iggy@localhost:8090'},
-        {'profile': 'cloud', 'connection_string': 'u:p@own.laserdata.cloud:8090'},
-        # A configuration stored before the deployment had a choice: the default branch
-        {'connection_string': 'iggy:iggy@localhost:8090'},
+        {'profile': 'local', 'connection_string': 'iggy:own-password@own.example.com:8090'},
+        {'profile': 'cloud', 'connection_string': 'u:own-password@own.laserdata.cloud:8090'},
+        # A configuration stored before the deployment had a choice
+        {'connection_string': 'iggy:own-password@own.example.com:8090'},
     ],
+    ids=['local', 'cloud', 'no-profile'],
 )
-def test_a_node_on_its_own_connection_string_asks_for_no_connection(node, connects, stored):
-    # A server holding a connection the node must not take
+def test_the_node_has_no_code_path_for_a_connection_string_of_its_own(node, connects, stored):
+    """Red on the code that connected with the node's own connection string and asked for no connection."""
     served = StandInServer({'laserdata': {'connection_string': CONNECTION}})
-    glb = node(stored, served)
+    glb = node({**stored, 'stream': 'rocketride-memory'}, served, resolved=False)
     glb.beginGlobal()
-    assert served.fetches == []
-    assert glb.connection_string == stored['connection_string']
+    assert served.fetches == ['laserdata']
+    assert glb.connection_string == CONNECTION
     glb.get_laser(timeout=30)
-    assert connects == [(stored['connection_string'], 'rocketride-memory')]
-
-
-def test_an_empty_own_connection_string_is_refused_as_before_and_asks_for_no_connection(node):
-    from rocketlib.config import ConfigError
-
-    served = StandInServer({'laserdata': {'connection_string': CONNECTION}})
-    glb = node({'profile': 'local', 'connection_string': ''}, served)
-    with pytest.raises(ConfigError, match='"local.connection_string" is required'):
-        glb.beginGlobal()
-    assert served.fetches == []
+    assert connects == [(CONNECTION, 'rocketride-memory')]
 
 
 # ==== Refusals: in words, before any connection, naming no secret ==========================
@@ -158,7 +178,7 @@ def test_an_empty_own_connection_string_is_refused_as_before_and_asks_for_no_con
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_no_client(node, connects):
     served = StandInServer({'laserdata': {'connection_string': CONNECTION}})
     served.refuse('laserdata', 'unavailable', 'no LaserData connection is chosen for this node')
-    glb = node({'profile': 'connection'}, served)
+    glb = node(ON_CONNECTION, served)
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     message = str(refused.value)
@@ -173,7 +193,7 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_builds_no_c
 @pytest.mark.parametrize('held', ['', '   ', None])
 def test_a_connection_with_no_connection_string_is_refused(node, held):
     served = StandInServer({'laserdata': {'connection_string': held}})
-    glb = node({'profile': 'connection'}, served)
+    glb = node(ON_CONNECTION, served)
     with pytest.raises(ValueError, match="connection's connection string is empty"):
         glb.beginGlobal()
     assert glb._loop is None and glb.connection_string == ''
@@ -185,14 +205,14 @@ def test_a_connection_with_no_connection_string_is_refused(node, held):
 )
 def test_the_connections_string_is_held_as_the_server_holds_it(node, connects, address):
     served = StandInServer({'laserdata': {'connection_string': address}})
-    glb = node({'profile': 'connection'}, served)
+    glb = node(ON_CONNECTION, served)
     glb.beginGlobal()
     assert glb.connection_string == address
 
 
 def test_an_sdk_error_quoting_the_connections_string_reaches_the_caller_without_it(node, monkeypatch):
     served = StandInServer({'laserdata': {'connection_string': CONNECTION}})
-    glb = node({'profile': 'connection'}, served)
+    glb = node(ON_CONNECTION, served)
     glb.beginGlobal()
 
     async def refused(connection_string, _stream):
@@ -210,7 +230,7 @@ def test_an_sdk_error_quoting_the_connections_string_reaches_the_caller_without_
 
 def test_a_close_error_quoting_the_connections_string_is_logged_without_it(node, connects, monkeypatch):
     """Red on the code that logged the close error's raw text: the warning quoted the string and its password."""
-    glb = node({'profile': 'connection'}, StandInServer({'laserdata': {'connection_string': CONNECTION}}))
+    glb = node(ON_CONNECTION, StandInServer({'laserdata': {'connection_string': CONNECTION}}))
     glb.beginGlobal()
     glb.get_laser(timeout=30)
 

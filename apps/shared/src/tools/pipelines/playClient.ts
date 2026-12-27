@@ -42,9 +42,22 @@
  * same sentence the server's refusal becomes when the host could not tell
  * beforehand. There is one behaviour for every account, and the agent's
  * `use()` has the same one.
+ *
+ * A Play asks for an ISOLATED run: every host adds the engine argument
+ * `--isolated` to the `args` its start call sends (`withIsolation`). An
+ * isolated run gets an engine of the developer's own, on which the sent
+ * `threads` and `args` apply. Only the builder's Play sends it: an app
+ * running its own pipeline, a restart, or the agent's tools do not.
  */
 
 import { DEVELOPER_REQUIRED_MESSAGE, isDeveloperRequiredRefusal, lacksDeveloperId } from './developerRequired';
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** The engine argument a Play sends in `args` to ask the server for an isolated run. */
+export const ISOLATED_ARG = '--isolated';
 
 // =============================================================================
 // TYPES
@@ -75,6 +88,19 @@ export interface IPlayRequest<T, R> {
  */
 export function playClientOf<T>(appClient: T, sharedClient: T | null | undefined): T {
 	return sharedClient ?? appClient;
+}
+
+/**
+ * The `args` a Play sends: the given ones, in their order, with
+ * `--isolated` after them unless one of them already is it.
+ *
+ * @param args - The task arguments the host would send; none when undefined.
+ * @returns A new array; the input is never changed.
+ */
+export function withIsolation(args?: readonly string[]): string[] {
+	const sent = [...(args ?? [])];
+	if (!sent.includes(ISOLATED_ARG)) sent.push(ISOLATED_ARG);
+	return sent;
 }
 
 /**

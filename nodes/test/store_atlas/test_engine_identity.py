@@ -11,20 +11,22 @@ pymongo signs in as the string says. With ``authMechanism=MONGODB-OIDC`` and
 engine's own cloud token and sends it to the server the string names; with
 ``ENVIRONMENT:test`` it reads a token file on the engine's disk. MONGODB-AWS
 without a key in the string takes the engine's AWS role, GSSAPI its Kerberos
-tickets, MONGODB-X509 its client certificate. Each is refused at the save
-(``IValidator.validateConfig``) and at the start (``IGlobal.beginGlobal``,
-before the MongoClient is built), in a sentence that names the option and
-nothing of the string. The shipped SRV form, and SCRAM, still pass both.
+tickets, MONGODB-X509 its client certificate. The string is the node's
+MongoDB Atlas connection's: each is refused at the start
+(``IGlobal.beginGlobal``, before the MongoClient is built), in a sentence that
+names the option and nothing of the string, and says where the string is
+changed. The shipped SRV form, and SCRAM, still pass.
 
 Every spelling pymongo reads, and some it does not, is judged: an option's
 name in any case or percent-encoded, a value in any case or percent-encoded,
 an option repeated with only its second value refused, options split at ``;``.
 The check reads the string's text alone: with every name lookup stood in to
 fail (the socket's, dnspython's, pymongo's SRV resolver), a ``mongodb+srv://``
-string is judged at the save and the start all the same.
+string is judged at the start all the same.
 
-The node's own validator and IGlobal run; the start stands in only the
-driver module's MongoClient, so no pymongo and no server are needed.
+The node's own IGlobal runs; the start stands in only the server (rocketlib's
+stand-in, serving the connection) and the driver module's MongoClient, so no
+pymongo and no server are needed.
 """
 
 import socket
@@ -34,8 +36,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
-import nodes.store_atlas.IValidator as atlas_validator
 from nodes.store_atlas.IGlobal import IGlobal
 
 USER = 'atlas-user'
@@ -176,7 +178,7 @@ REFUSED = [
     ),
 ]
 
-#: Strings that sign in with what they hold; each has the SRV shape the save checks.
+#: Strings that sign in with what they hold.
 SIGNED_IN = [
     pytest.param(SHIPPED, id='shipped'),
     pytest.param(_signed_in('authMechanism=SCRAM-SHA-256&authSource=admin'), id='scram-sha-256'),
@@ -189,9 +191,11 @@ SIGNED_IN = [
     pytest.param(_signed_in('tls=true'), id='tls-on'),
 ]
 
-#: A string that signs in with nothing. The save names it for its shape (the Atlas form carries a user
-#: name and password), so only the start is checked with it.
+#: A string that signs in with nothing.
 NO_SIGN_IN = f'mongodb+srv://{CLUSTER}/?retryWrites=true'
+
+#: Where every refusal sends the person: the string is the connection's
+WHERE = "The string is the MongoDB Atlas connection's: change it under Settings > Agent Connections"
 
 
 def _assert_names_nothing_of(message, uri):
@@ -202,87 +206,52 @@ def _assert_names_nothing_of(message, uri):
 
 
 # =============================================================================
-# The save
-# =============================================================================
-
-
-@pytest.fixture
-def warnings(monkeypatch):
-    """The validator's warnings."""
-    captured = []
-    monkeypatch.setattr(atlas_validator, 'warning', captured.append)
-    return captured
-
-
-def _validator(uri):
-    """The validator over a stored config, as the engine builds it in CONFIG mode."""
-    instance = atlas_validator.IValidator()
-    instance.glb = SimpleNamespace(
-        logicalType='rocketride.mongodb', connConfig={'host': uri}, id='atlas_1', name='atlas_1'
-    )
-    return instance
-
-
-@pytest.mark.parametrize('uri, words', REFUSED)
-def test_a_sign_in_as_the_engine_is_refused_at_the_save_by_its_option(warnings, uri, words):
-    """The save refuses each string by its option, before its shape is checked."""
-    _validator(uri).validateConfig()
-
-    assert len(warnings) == 1
-    assert warnings[0].startswith('MongoDB Atlas: ' + words)
-    _assert_names_nothing_of(warnings[0], uri)
-
-
-def test_a_tls_ca_file_is_refused_naming_the_nodes_ca_certificate_setting_in_its_place(warnings):
-    """The CA a string read from the engine's disk is given as PEM text in the node's own setting instead."""
-    _validator(_signed_in('tlsCAFile=/var/run/secrets/ca.pem')).validateConfig()
-
-    assert len(warnings) == 1
-    assert warnings[0].endswith("give the CA's PEM certificate in the node's CA certificate setting instead")
-
-
-@pytest.mark.parametrize('uri', SIGNED_IN)
-def test_a_string_that_signs_in_with_what_it_holds_passes_the_save(warnings, uri):
-    """The control: the shipped form and SCRAM are saved without a word."""
-    _validator(uri).validateConfig()
-
-    assert warnings == []
-
-
-# =============================================================================
 # The start
 # =============================================================================
 
 
 def _start(monkeypatch, uri):
     """
-    Start the node's IGlobal on ``uri`` with the driver's MongoClient stood in.
+    Start the node's IGlobal on a MongoDB Atlas connection holding ``uri``, with the driver's MongoClient stood in.
 
     Returns:
         ``(glb, MongoClient)``: the IGlobal and the stand-in client class.
     """
+    # server is a read-only property on the base: replaced on the class, which monkeypatch restores
+    monkeypatch.setattr(IGlobal, 'server', StandInServer({'atlas': {'host': uri}}))
     mongo_client = MagicMock(name='MongoClient')
     driver = types.ModuleType('nodes.store_atlas.atlas')
     driver.MongoClient = mongo_client
     monkeypatch.setitem(sys.modules, 'nodes.store_atlas.atlas', driver)
     glb = IGlobal.__new__(IGlobal)
-    glb.glb = SimpleNamespace(logicalType='rocketride.mongodb', connConfig={'host': uri})
+    glb.glb = SimpleNamespace(logicalType='rocketride.mongodb', connConfig={})
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
     return glb, mongo_client
 
 
 @pytest.mark.parametrize('uri, words', REFUSED)
 def test_a_sign_in_as_the_engine_is_refused_at_the_start_before_any_client(monkeypatch, uri, words):
-    """The start refuses each string by its option before any MongoClient is built."""
+    """The start refuses each string by its option before any MongoClient is built, and says where to change it."""
     glb, mongo_client = _start(monkeypatch, uri)
 
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
 
     assert str(refused.value).startswith('MongoDB Atlas: ' + words)
+    assert WHERE in str(refused.value)
     _assert_names_nothing_of(str(refused.value), uri)
     mongo_client.assert_not_called()
     assert glb.client is None
+
+
+def test_a_tls_ca_file_is_refused_naming_the_connections_ca_certificate_in_its_place(monkeypatch):
+    """The CA a string would read from the engine's disk is given as PEM text in the connection's own field instead."""
+    glb, _client = _start(monkeypatch, _signed_in('tlsCAFile=/var/run/secrets/ca.pem'))
+
+    with pytest.raises(ValueError) as refused:
+        glb.beginGlobal()
+
+    assert "give the CA's PEM certificate in the connection's CA certificate field instead" in str(refused.value)
 
 
 @pytest.mark.parametrize('uri', [*SIGNED_IN, pytest.param(NO_SIGN_IN, id='no-sign-in')])
@@ -338,23 +307,20 @@ SRV_CASES = [
 
 
 @pytest.mark.parametrize('uri, words', SRV_CASES)
-def test_the_check_looks_no_name_up_at_the_save_or_the_start(monkeypatch, no_dns, warnings, uri, words):
+def test_the_check_looks_no_name_up_at_the_start(monkeypatch, no_dns, uri, words):
     """
     A mongodb+srv:// string is judged from its text alone: no SRV or TXT lookup, no address lookup.
 
     pymongo's own parse_uri would look up the cluster's SRV and TXT records
     (the control below); the check splits the options itself.
     """
-    _validator(uri).validateConfig()
     glb, mongo_client = _start(monkeypatch, uri)
     if words is None:
         glb.beginGlobal()
-        assert warnings == []
         mongo_client.assert_called_once_with(uri)
     else:
         with pytest.raises(ValueError) as refused:
             glb.beginGlobal()
-        assert len(warnings) == 1 and warnings[0].startswith('MongoDB Atlas: ' + words)
         assert str(refused.value).startswith('MongoDB Atlas: ' + words)
         mongo_client.assert_not_called()
 

@@ -20,7 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 // =============================================================================
-// DISCOVERY — the picker's choice becomes the endpoint a connection binds to
+// DISCOVERY — the picker's choice becomes the endpoint a database binds to
 // =============================================================================
 
 import { describe, it } from 'node:test';

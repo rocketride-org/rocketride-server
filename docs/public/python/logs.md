@@ -21,7 +21,7 @@ run's continuum). Individual runs are
 **chapters** (tracks) inside the stream; there are no per-run log files. The log
 survives disconnects and server restarts, powers replay of past runs through the
 same panels that render live monitoring, and is retained by size (the last ~1 GB
-of the stream), by a history age (7 days dev / 30 days deploy) and by count (at
+of the stream), by a history age (30 days) and by count (at
 most 4,096 segments; every run end seals at least one, so once 4,096 runs or
 fewer have ended the oldest go even under the size and age limits). The oldest
 data goes first: a run larger than the budget keeps its newest part, and a read
@@ -57,7 +57,8 @@ is 10×. Playing from a past position auto-pins to live on catching the wall clo
 live is just the position pinned to now (`seek('live')`), not a separate mode.
 
 ```python
-# Own dev stream; pass team_id='team-prod' for a team's deploy continuum, or the
+# Own dev stream (run_kind='deploy' for your personal @me published run);
+# pass team_id='team-prod' for a team's deploy continuum, or the
 # owner of a streams() entry (an org stream: owner='=org/<oid>'), plus version=12
 # for a pinned run of version 12.
 session = client.log.open_event_stream('proj-1', 'chat_1')
@@ -93,7 +94,7 @@ paces delivery.
 ## `streams()`
 
 The continuum of one source in each scope you may read, each with its chapters: a
-dev run logs into your own tree, a team deploy (a scheduled run, for instance) into
+run of a pipeline you sent logs into your own tree, a team deploy (a scheduled run, for instance) into
 that team's tree, an `@me` deploy into your tree again, an org run into the org's
 tree (listed for org admins). `chapters()` reads one of them; `streams()` names them
 all, tagged with the scope to pass on to `read()`. A pinned version's run

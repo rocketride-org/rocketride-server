@@ -23,7 +23,9 @@
 			"id": "llm_perplexity_1",
 			"name": "Perplexity",
 			"provider": "rocketride.llm_perplexity",
-			"config": {},
+			"config": {
+				"connection": "Perplexity"
+			},
 			"input": [
 				{
 					"lane": "questions",

@@ -23,7 +23,9 @@
 			"id": "llm_openai_api_1",
 			"name": "OpenAI-Compatible API",
 			"provider": "rocketride.llm_openai_api",
-			"config": {},
+			"config": {
+				"connection": "OpenAI-compatible server"
+			},
 			"input": [
 				{
 					"lane": "questions",

@@ -35,6 +35,7 @@ depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 from sqlalchemy.engine import URL, Engine
 
 from ai.common.database import NO_CONNECTION, DatabaseGlobalBase
+from ai.common.database.logins import Login
 from ai.common.database.tls import libpq_connect_args, libpq_hosts, pem_file
 
 CONNECT_TIMEOUT = 30
@@ -56,7 +57,8 @@ class IGlobal(DatabaseGlobalBase):
 
         The resolver has applied the schema defaults and flattened the keys to
         their short names ('database', not 'postgresdb.database'). Where the
-        server is and who logs in are the connection's.
+        server is and who logs in are the connection's. The database may be
+        empty: the node then opens the one its connection allows.
 
         Args:
             config: The resolved node config.
@@ -65,25 +67,45 @@ class IGlobal(DatabaseGlobalBase):
             ``{database, table}``.
         """
         return {
-            'database': config['database'].strip(),
+            'database': (config['database'] or '').strip(),
             'table': config['table'].strip(),
         }
 
     def _open_engine(self, params: Dict[str, str], **kwargs: Any) -> Engine:
-        """Fetch the node's PostgreSQL connection and open the engine on its login, as the node once did on its settings.
+        """Fetch the node's PostgreSQL connection and open the engine on its login and the database it allows.
 
         Args:
-            params: The node's connection params (the database and the table).
+            params: The node's connection params (the database and the table); an empty database is set to the
+                one the connection allows.
+            **kwargs: Further ``create_engine`` arguments, such as ``connect_args``.
+
+        Returns:
+            The engine.
+
+        Raises:
+            CredentialRefused: The connection does not allow the database, or hands no login.
+        """
+        creds = self.server.credentials('postgres')
+        # The database and the login the connection allows, checked before any engine is created
+        login = self._follow_connection(creds, params)
+        return self._engine_on(login, params, **kwargs)
+
+    def _engine_on(self, login: Login, params: Dict[str, str], **kwargs: Any) -> Engine:
+        """Open an engine on one login of the node's connection, its hosts, TLS and the database it allows.
+
+        Args:
+            login: The login.
+            params: The node's connection params, its database set.
             **kwargs: Further ``create_engine`` arguments, such as ``connect_args``.
 
         Returns:
             The engine.
         """
-        fields = self.server.credentials('postgres').fields
+        fields = self.connection.fields
         url = URL.create(
             'postgresql+psycopg2',
-            username=fields['user'],
-            password=fields.get('password') or '',
+            username=login.user,
+            password=login.password,
             database=params['database'],
         )
         # A finite login timeout, so a server that accepts the socket and then stalls cannot hang the start;
@@ -116,10 +138,8 @@ class IGlobal(DatabaseGlobalBase):
             raise
 
     def endGlobal(self) -> None:
-        """Dispose of the engine and remove the certificate files written for it."""
-        engine, self.engine = getattr(self, 'engine', None), None
-        if engine is not None:
-            engine.dispose()
+        """Dispose of the engines and remove the certificate files written for them."""
+        super().endGlobal()
         for path in self.__dict__.pop('_pem_files', []):
             try:
                 os.remove(path)

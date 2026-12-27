@@ -126,6 +126,13 @@ def root_ca():
     return _certificate('MySQL test private CA')[0]
 
 
+def _served(grants, allowed=('sales',)):
+    """A stand-in server serving ``grants``, each connection allowing the databases ``allowed``."""
+    from rocketlib.testing.credentials import StandInServer
+
+    return StandInServer(grants, scopes={kind: {'database': list(allowed)} for kind in grants})
+
+
 def _fields(root_ca, **overrides):
     """A connection's fields: verify-full against the private CA unless overridden."""
     return {
@@ -155,14 +162,12 @@ def _names(context):
     ('logical_type', 'kind'), [('rocketride.db_mysql', 'mysql'), ('rocketride.db_mariadb', 'mariadb')]
 )
 def test_the_engine_opens_on_the_fetched_login_and_checks_the_host_against_its_ca(module, root_ca, logical_type, kind):
-    from rocketlib.testing.credentials import StandInServer
-
-    server = StandInServer({kind: _fields(root_ca)})
+    server = _served({kind: _fields(root_ca)})
     node = _node(module, server, logical_type)
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
-    assert server.fetches == [(kind, ())], 'one fetch, of the entry own type, when the engine opens'
+    assert server.fetches == [kind], 'one fetch, of the entry own type, when the engine opens'
     url = node.engine.url
     assert url.drivername == f'{kind}+pymysql'
     assert (url.username, url.password, url.host, url.port, url.database) == (
@@ -184,9 +189,7 @@ def test_the_engine_opens_on_the_fetched_login_and_checks_the_host_against_its_c
 
 
 def test_verify_full_without_a_ca_still_checks_the_host_name_against_the_usual_roots(module, root_ca):
-    from rocketlib.testing.credentials import StandInServer
-
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslrootcert='')}))
+    node = _node(module, _served({'mysql': _fields(root_ca, sslrootcert='')}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -197,10 +200,8 @@ def test_verify_full_without_a_ca_still_checks_the_host_name_against_the_usual_r
 
 
 def test_a_connection_ca_is_the_only_authority_it_trusts(module, root_ca, monkeypatch):
-    from rocketlib.testing.credentials import StandInServer
-
     no_operator_ca(monkeypatch)
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='verify-ca')}))
+    node = _node(module, _served({'mysql': _fields(root_ca, sslmode='verify-ca')}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -212,10 +213,8 @@ def test_a_connection_ca_is_the_only_authority_it_trusts(module, root_ca, monkey
 
 def test_the_servers_outbound_ca_and_the_connections_own_are_the_only_authorities(module, root_ca, monkeypatch):
     # Pinned: the server's CA (its outbound setting) and the connection's root certificate, in that order, alone
-    from rocketlib.testing.credentials import StandInServer
-
     operator_ca(monkeypatch, 'MySQL test operator CA')
-    node = _node(module, StandInServer({'mysql': _fields(root_ca)}))
+    node = _node(module, _served({'mysql': _fields(root_ca)}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -227,11 +226,9 @@ def test_the_servers_outbound_ca_and_the_connections_own_are_the_only_authoritie
 
 def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_no_root_certificate(module, root_ca, monkeypatch):
     # A database behind the operator's CA is verified with nothing on its connection
-    from rocketlib.testing.credentials import StandInServer
-
     operator_ca(monkeypatch, 'MySQL test operator CA')
     usual = _names(ssl.create_default_context())
-    node = _node(module, StandInServer({'mariadb': _fields(root_ca, sslrootcert='')}), 'rocketride.db_mariadb')
+    node = _node(module, _served({'mariadb': _fields(root_ca, sslrootcert='')}), 'rocketride.db_mariadb')
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -240,9 +237,7 @@ def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_no_root_cert
 
 
 def test_require_with_a_ca_checks_the_certificate_as_verify_ca(module, root_ca):
-    from rocketlib.testing.credentials import StandInServer
-
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='require')}))
+    node = _node(module, _served({'mysql': _fields(root_ca, sslmode='require')}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -253,9 +248,7 @@ def test_require_with_a_ca_checks_the_certificate_as_verify_ca(module, root_ca):
 
 
 def test_require_without_a_ca_requires_tls_and_checks_nothing(module, root_ca):
-    from rocketlib.testing.credentials import StandInServer
-
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='require', sslrootcert='')}))
+    node = _node(module, _served({'mysql': _fields(root_ca, sslmode='require', sslrootcert='')}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -266,10 +259,8 @@ def test_require_without_a_ca_requires_tls_and_checks_nothing(module, root_ca):
 
 
 def test_a_client_certificate_is_loaded_and_end_global_removes_its_files(module, root_ca):
-    from rocketlib.testing.credentials import StandInServer
-
     cert, key = _certificate('writer', ca=False)
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslcert=cert, sslkey=key)}))
+    node = _node(module, _served({'mysql': _fields(root_ca, sslcert=cert, sslkey=key)}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -282,11 +273,9 @@ def test_a_client_certificate_is_loaded_and_end_global_removes_its_files(module,
 
 
 def test_a_failed_start_disposes_of_its_engine_and_removes_its_files(module, root_ca):
-    from rocketlib.testing.credentials import StandInServer
-
     cert, key = _certificate('writer', ca=False)
     unreachable = ConnectionRefusedError('the database cannot be reached')
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslcert=cert, sslkey=key)}), failure=unreachable)
+    node = _node(module, _served({'mysql': _fields(root_ca, sslcert=cert, sslkey=key)}), failure=unreachable)
 
     written = []
     pem_file = node._pem_file
@@ -305,11 +294,9 @@ def test_a_failed_start_disposes_of_its_engine_and_removes_its_files(module, roo
 
 
 def test_a_probe_disposes_of_its_engine_and_removes_its_files(module, root_ca, monkeypatch):
-    from rocketlib.testing.credentials import StandInServer
-
     cert, key = _certificate('writer', ca=False)
     unreachable = ConnectionRefusedError('the database cannot be reached')
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslcert=cert, sslkey=key)}), failure=unreachable)
+    node = _node(module, _served({'mysql': _fields(root_ca, sslcert=cert, sslkey=key)}), failure=unreachable)
     warned = []
     monkeypatch.setattr(importlib.import_module('ai.common.database.db_global_base'), 'warning', warned.append)
     written = []
@@ -330,9 +317,7 @@ def test_a_probe_disposes_of_its_engine_and_removes_its_files(module, root_ca, m
 
 
 def test_a_connection_with_no_tls_mode_connects_without_tls(module, root_ca):
-    from rocketlib.testing.credentials import StandInServer
-
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='', sslrootcert='')}))
+    node = _node(module, _served({'mysql': _fields(root_ca, sslmode='', sslrootcert='')}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -343,10 +328,8 @@ def test_a_connection_with_no_tls_mode_connects_without_tls(module, root_ca):
 
 @pytest.mark.parametrize('mode', ['prefer', ''])
 def test_prefer_with_a_client_certificate_requires_tls_and_sends_it(module, root_ca, mode):
-    from rocketlib.testing.credentials import StandInServer
-
     cert, key = _certificate('writer', ca=False)
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode=mode, sslcert=cert, sslkey=key)}))
+    node = _node(module, _served({'mysql': _fields(root_ca, sslmode=mode, sslcert=cert, sslkey=key)}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -359,9 +342,7 @@ def test_prefer_with_a_client_certificate_requires_tls_and_sends_it(module, root
 
 
 def test_disable_turns_tls_off(module, root_ca):
-    from rocketlib.testing.credentials import StandInServer
-
-    node = _node(module, StandInServer({'mysql': _fields(root_ca, sslmode='disable', sslrootcert='')}))
+    node = _node(module, _served({'mysql': _fields(root_ca, sslmode='disable', sslrootcert='')}))
 
     node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
 
@@ -371,9 +352,9 @@ def test_disable_turns_tls_off(module, root_ca):
 
 
 def test_a_refused_fetch_fails_the_start_with_its_code(module, root_ca):
-    from rocketlib.testing.credentials import CredentialRefused, StandInServer
+    from rocketlib.testing.credentials import CredentialRefused
 
-    server = StandInServer({'mysql': _fields(root_ca)})
+    server = _served({'mysql': _fields(root_ca)})
     server.refuse('mysql', 'not_chosen', 'No connection is chosen for this node')
 
     with pytest.raises(CredentialRefused) as refused:
@@ -420,3 +401,44 @@ def test_the_pinned_refusal_hook_says_the_sentence_on_a_real_engine(module, root
         assert isinstance(refused.value, ConnectionError) and str(refused.value) == PINNED_REFUSAL
     else:
         assert not isinstance(refused.value, ConnectionError) and PINNED_REFUSAL not in str(refused.value)
+
+
+# =============================================================================
+# The database and the login the connection allows
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    ('logical_type', 'kind'), [('rocketride.db_mysql', 'mysql'), ('rocketride.db_mariadb', 'mariadb')]
+)
+def test_a_node_naming_no_database_opens_the_one_its_connection_allows(module, root_ca, logical_type, kind):
+    node = _node(module, _served({kind: _fields(root_ca)}), logical_type)
+
+    node.engine = node._open_engine({'database': '', 'table': 'orders'})
+
+    assert node.engine.url.database == 'sales'
+    node.endGlobal()
+
+
+def test_a_database_the_connection_does_not_allow_is_refused_before_an_engine_is_opened(module, root_ca):
+    from rocketlib.testing.credentials import CredentialRefused
+
+    node = _node(module, _served({'mysql': _fields(root_ca)}))
+
+    with pytest.raises(CredentialRefused) as refused:
+        node._open_engine({'database': 'hr', 'table': 'orders'})
+
+    assert refused.value.code == 'not_allowed' and 'does not allow hr' in str(refused.value)
+    assert not hasattr(node, 'recorded'), 'an engine was created for a database the connection does not allow'
+
+
+def test_a_connection_that_may_not_write_logs_in_as_its_read_only_user(module, root_ca):
+    fields = {key: value for key, value in _fields(root_ca).items() if key not in ('user', 'password')}
+    node = _node(module, _served({'mysql': {**fields, 'readUser': 'reader', 'readPassword': 'read-password'}}))
+
+    node.engine = node._open_engine({'database': 'sales', 'table': 'orders'})
+
+    url = node.engine.url
+    assert (url.username, url.password) == ('reader', 'read-password')
+    assert node.may_write is False
+    node.endGlobal()

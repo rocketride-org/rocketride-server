@@ -2,6 +2,7 @@
 	"title": "Python",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_python://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -48,7 +49,8 @@
 			"type": "array",
 			"optional": true,
 			"minItems": 0,
-			"items": {
+			"item": {
+				"name": "entry",
 				"type": "object",
 				"properties": ["tool_python.moduleName"]
 			}

@@ -23,6 +23,7 @@ import types
 from unittest.mock import MagicMock, patch
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
 from nodes.memory_persistent.IGlobal import IGlobal
 from nodes.memory_persistent.IInstance import REDIS_NAMESPACE_PATH, IInstance
@@ -895,18 +896,18 @@ class TestIGlobalLifecycle:
         assert iglobal.redis is None
 
     def test_the_redis_branch_connects_once_per_control(self, monkeypatch):
-        """The redis branch builds the pool from the control's host, port and password."""
+        """The redis branch builds the pool from the control's Redis connection."""
         monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda *_: None))
         built = []
         monkeypatch.setattr(
             'nodes.memory_persistent.IGlobal.RedisBackend', lambda **kwargs: built.append(kwargs) or MagicMock()
         )
-        iglobal = IGlobal()
-        iglobal._config_restricted = control_config(
-            'rocketride.memory_persistent', {'backend': 'redis', 'redis': {'redis_host': 'cache', 'redis_port': 6380}}
-        )
+        served = StandInServer({'memory_redis': {'host': 'cache', 'port': 6380}})
+        iglobal = type('_Node', (IGlobal,), {'server': served})()
+        iglobal._config_restricted = control_config('rocketride.memory_persistent', {'backend': 'redis'})
         iglobal.beginGlobal()
-        assert built == [{'host': 'cache', 'port': 6380, 'password': None}]
+        assert served.fetches == ['memory_redis']
+        assert built == [{'host': 'cache', 'port': 6380, 'password': None, 'username': None, 'ssl': False}]
         redis = iglobal.redis
         iglobal.endGlobal()
         redis.close.assert_called_once()
@@ -1089,6 +1090,40 @@ class TestIInstanceLifecycle:
         # Original question metadata should not have memory_context
         # (the deep copy was modified, not the original)
         assert 'memory_context' not in question.metadata
+
+    def test_an_answer_of_text_and_media_items_arrives_whole_and_in_order(self, state):
+        """A real Answer of text, an image and text: its text is stored, and the copy forwarded keeps every item and field."""
+        from ai.common.schema import Answer, ImageItem, MediaValue, TextItem
+
+        store = PersistentMemoryStore(StateBackend(state))
+        store.create_session('test-sess')
+        inst = self._make_instance(store=store)
+        question = MagicMock()
+        question.metadata = {'session_id': 'test-sess'}
+        inst.writeQuestions(question)
+
+        answer = Answer()
+        answer.stopReason = 'max_tokens'
+        answer.tokens = {'input': 30, 'output': 9}
+        answer.setItems(
+            [
+                TextItem(value='Here is '),
+                ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/run-1/chart.png')),
+                TextItem(value='the chart.'),
+            ]
+        )
+
+        inst.writeAnswers(answer)
+
+        assert store.get('test-sess', 'last_answer')['value'] == 'Here is the chart.'
+        forwarded = inst.instance.writeAnswers.call_args[0][0]
+        assert [item.model_dump() for item in forwarded.items()] == [item.model_dump() for item in answer.items()]
+        assert [item.type for item in forwarded.items()] == ['text', 'image', 'text']
+        assert (forwarded.stopReason, forwarded.tokens, forwarded.error) == (
+            'max_tokens',
+            {'input': 30, 'output': 9},
+            None,
+        )
 
 
 # =============================================================================

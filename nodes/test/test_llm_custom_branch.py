@@ -23,7 +23,7 @@ import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 
 from test.framework.discovery import _parse_service_json
-from test.framework.pipeline import _LLM_MOCK_CREDENTIALS, SchemaPaths
+from test.framework.pipeline import SchemaPaths
 
 _NODES = Path(__file__).resolve().parents[1] / 'src' / 'nodes'
 
@@ -68,19 +68,14 @@ def test_a_custom_model_id_resolves_through_the_engine(service_file, logical_typ
     """The id the catalog does not list resolves on the custom branch; the selector refuses it elsewhere."""
     schema = rocketlib.getServiceSchema(logical_type)
     assert schema is not None, f'{logical_type} is not registered with the engine'
-    service = _parse_service_json(str(_NODES / service_file))
-    paths = SchemaPaths(service.get('propertyDefinitions') or {}, service.get('properties') or [])
-    # The framework's mock credentials, kept to the leaves this schema declares
-    # (a local-endpoint node has no key to give)
-    mock = {'apikey': 'mock-key', **_LLM_MOCK_CREDENTIALS.get(logical_type, {})}
-    credentials = {key: value for key, value in mock.items() if key in paths.leaves}
 
-    view = resolveConfig(schema, {**credentials, 'model': 'custom', 'custom': {'customModel': 'my-own-model'}})
+    # The key is the node's connection, so the config holds the model alone
+    view = resolveConfig(schema, {'model': 'custom', 'custom': {'customModel': 'my-own-model'}})
     assert view['model'] == 'custom'
     assert view['customModel'] == 'my-own-model'
     assert view['modelTotalTokens'] > 0
 
     # The field and its options are named, never the rejected value (rocketlib's rule)
     with pytest.raises(ConfigError, match='"model" is set to a value that is not one of its options') as raised:
-        resolveConfig(schema, {**credentials, 'model': 'my-own-model'})
+        resolveConfig(schema, {'model': 'my-own-model'})
     assert 'my-own-model' not in str(raised.value)

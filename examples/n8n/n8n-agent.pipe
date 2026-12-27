@@ -17,7 +17,8 @@
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
 			"config": {
-				"model": "gpt-4o"
+				"connection": "OpenAI",
+				"model": "gpt-6.2-sol"
 			},
 			"control": [{ "classType": "llm", "from": "agent_rocketride_1" }],
 			"ui": { "position": { "x": 180, "y": 520 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
@@ -33,7 +34,7 @@
 			"id": "tool_n8n_1",
 			"provider": "rocketride.tool_n8n",
 			"config": {
-				"authMode": "connection",
+				"connection": "n8n",
 				"mode": "sync"
 			},
 			"control": [{ "classType": "tool", "from": "agent_rocketride_1" }],

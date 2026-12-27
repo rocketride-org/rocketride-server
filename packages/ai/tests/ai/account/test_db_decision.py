@@ -48,7 +48,7 @@ TARGET = {
     'actor_user_id': 'alice',
     'door': 'database',
     'control_id': '=control/aaaa',
-    'rung': 'spec',
+    'rung': 'me',
     'limits': {},
     'owner_kind': 'user',
     'owner_id': 'alice',
@@ -111,6 +111,44 @@ def test_a_multi_tenant_edition_with_no_override_reads_no_persons_teams(edition)
     # Fail closed: a team id on a person's callerless run never opens on an edition that cannot check it
     with pytest.raises(NoAccountCheck):
         asyncio.run(edition().person_teams('org-1', 'alice'))
+
+
+def test_the_single_tenant_edition_counts_its_one_person_a_member_of_its_one_org_and_nobody_else():
+    # A personal publication's run with no person runs while its publisher is a member: on OSS the one person
+    # of the one org is, a person of another org or another person is not
+    member = getattr(_oss(), 'is_org_member', None)
+    assert member is not None, 'the account reads no membership'
+    assert asyncio.run(member(LOCAL_ORG_ID, 'local')) is True
+    assert asyncio.run(member('org-1', 'local')) is False
+    assert asyncio.run(member(LOCAL_ORG_ID, 'alice')) is False
+
+
+@pytest.mark.parametrize('edition', [_MultiTenant, _Untagged], ids=['saas-tag', 'no-tag'])
+def test_a_multi_tenant_edition_with_no_override_reads_no_membership(edition):
+    # Fail closed: a personal publication's run with no person never runs on an edition that cannot check it
+    member = getattr(edition(), 'is_org_member', None)
+    assert member is not None, 'the account reads no membership'
+    with pytest.raises(NoAccountCheck):
+        asyncio.run(member('org-1', 'alice'))
+
+
+def test_the_single_tenant_edition_names_its_one_team_the_home_team_of_its_one_person():
+    # A personal publication's run with no person reads its publisher's home team now: on OSS the one person's is
+    # the one team, the first of a sign-in's team order; nobody else has one
+    home = getattr(_oss(), 'member_home_team', None)
+    assert home is not None, 'the account reads no home team'
+    assert asyncio.run(home(LOCAL_ORG_ID, 'local')) == 'local' == _local_teams()[0]['id']
+    assert asyncio.run(home('org-1', 'local')) == ''
+    assert asyncio.run(home(LOCAL_ORG_ID, 'alice')) == ''
+
+
+@pytest.mark.parametrize('edition', [_MultiTenant, _Untagged], ids=['saas-tag', 'no-tag'])
+def test_a_multi_tenant_edition_with_no_override_reads_no_home_team(edition):
+    # Fail closed: a personal publication's run with no person never reads a team's connections on a guess
+    home = getattr(edition(), 'member_home_team', None)
+    assert home is not None, 'the account reads no home team'
+    with pytest.raises(NoAccountCheck):
+        asyncio.run(home('org-1', 'alice'))
 
 
 def test_the_edition_is_read_from_its_class_never_the_environment(monkeypatch):

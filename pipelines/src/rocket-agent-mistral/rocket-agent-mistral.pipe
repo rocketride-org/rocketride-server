@@ -23,7 +23,9 @@
 			"id": "llm_mistral_1",
 			"name": "Mistral AI",
 			"provider": "rocketride.llm_mistral",
-			"config": {},
+			"config": {
+				"connection": "Mistral AI"
+			},
 			"input": [
 				{
 					"lane": "questions",

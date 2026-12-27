@@ -58,7 +58,7 @@ export interface TableRecordPanelProps {
 	def: SqlSchemaTable | null;
 	/** Engine dialect — drives identifier quoting and the no-keys wording. */
 	dialect: SqlDialect;
-	/** The connection's declared-foreign-key graph. */
+	/** The database's declared-foreign-key graph. */
 	graph: RelationGraph;
 	/** Unix ms the snapshot was read (0 = never). */
 	refreshedAt: number;
@@ -197,7 +197,7 @@ const styles = {
 		minWidth: 180,
 		padding: '0 8px',
 		borderRadius: 7,
-		border: '1px solid var(--rr-border-default, var(--rr-bg-widget))',
+		border: '1px solid var(--rr-border)',
 		background: 'var(--rr-bg-default)',
 		color: 'var(--rr-text-primary)',
 		font: 'inherit',
@@ -248,7 +248,7 @@ function clock(at: number): string {
 /**
  * Record drawer for one table: columns with datatypes, primary key, foreign
  * keys, the tables that reference it, one-click preview queries, and a join
- * path to any other table — all from the connection's schema snapshot.
+ * path to any other table — all from the database's schema snapshot.
  *
  * @param props - {@link TableRecordPanelProps}.
  * @returns The drawer element.

@@ -108,7 +108,16 @@ class StoreInstanceBase(VectorStoreToolMixin, IInstanceBase, ABC):
 
         Args:
             documents: The batch from the documents lane.
+
+        Raises:
+            CredentialRefused: The caller's connection does not let the node write (code ``not_allowed``).
         """
+        # A connection that handed the node no write login: nothing is written, and nothing is sent
+        if not self.IGlobal.may_write:
+            from ai.common.database.logins import write_refused
+
+            raise write_refused(self.IGlobal.connection)
+
         # The call's store: its collection
         store = self._store()
 

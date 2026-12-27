@@ -23,6 +23,7 @@
       "provider": "rocketride.db_hotdata",
       "name": "Hotdata",
       "config": {
+        "connection": "Hotdata",
         "db_description": "Scratch database for this run. Load data with load_data before asking questions.",
         "allow_execute": false,
         "async_after_ms": 5000,
@@ -51,7 +52,7 @@
       "id": "llm_anthropic_1",
       "provider": "rocketride.llm_anthropic",
       "name": "Anthropic",
-      "config": {"model": "claude-sonnet-4-6"},
+      "config": {"connection": "Anthropic", "model": "claude-sonnet-5-5"},
       "control": [
         {
           "classType": "llm",

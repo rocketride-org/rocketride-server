@@ -29,13 +29,16 @@ real filesystem store. The SaaS DB implementation must satisfy the same
 assertions (its suite reuses these semantics against the DB).
 """
 
+import asyncio
 import json
 import os
 import shutil
 import tempfile
+import time
 
 import pytest
 
+import ai.account.deployment_backend as deployment_backend
 from ai.account.deployment_backend import (
     FileDeploymentBackend,
     artifact_content_dir,
@@ -46,6 +49,7 @@ from ai.account.deployment_backend import (
 )
 from ai.account.store import StorageError, StorageNotFoundError
 from ai.account.store_providers.filesystem import FilesystemStore
+from ai.account.store_providers.memory.memory import MemoryStore
 
 
 # ============================================================================
@@ -120,6 +124,78 @@ class TestVersionEntries:
             [('org-1', 'acme.proj-1', 1), ('org-1', 'acme.proj-1', 2), ('org-1', 'acme.proj-1', 3)]
         )
         assert reads == [('org-1', 'acme.proj-1')]
+
+
+#: One pipeline file as the server stored it before whole numbers had one spelling: deployed with the Python client
+#: (``x`` is 1.0, ``y`` is -0.0) and with the TypeScript one (1 and 0). Recorded from a running server.
+RECORDED = """{
+ "components": [
+  {
+   "config": {
+    "mode": "Source",
+    "type": "rocketride.webhook"
+   },
+   "id": "w",
+   "provider": "rocketride.webhook"
+  },
+  {
+   "config": {
+    "laneName": "text"
+   },
+   "id": "r",
+   "input": [
+    {
+     "from": "w",
+     "lane": "text"
+    }
+   ],
+   "provider": "rocketride.response_text"
+  }
+ ],
+ "name": "N",
+ "project_id": "n220d893c",
+ "schema": 2,
+ "source": "w",
+ "store": {},
+ "viewport": {
+  "x": %s,
+  "y": %s,
+  "zoom": 1.5
+ },
+ "z": 0
+}"""
+RECORDED_VERSIONS = [
+    (RECORDED % ('1.0', '-0.0'), 489, 'f82bb28aeba2f4acc14ce6b577919dbdbfdc5144ee96e939b02a6fdf770dfaa4'),
+    (RECORDED % ('1', '0'), 484, '8277c8e7775c4b82a45f309fa1311b37b20d02467e801820ade0317f9076feb7'),
+]
+
+
+class TestRecordedVersions:
+    """Versions published before whole numbers had one spelling keep their file, size and fingerprint."""
+
+    @pytest.mark.asyncio
+    async def test_a_recorded_version_loads_as_it_was_stored(self, backend, store):
+        name, folder = 'acme.n220d893c', 'orgs/org-1/files/.deployments/acme.n220d893c'
+        entries = []
+        for number, (text, size, sha) in enumerate(RECORDED_VERSIONS, 1):
+            path = f'{folder}/v{number:06d}-{sha[:8]}.json'
+            await store.write_file(path, text)
+            entries.append({'version': number, 'sha256': sha, 'bytes': size, 'kind': 'pipe', 'artifactPath': path})
+        meta = {'projectId': name, 'orgId': 'org-1', 'versions': entries, 'publishes': {}, 'history': []}
+        await store.write_file(f'{folder}/meta.json', json.dumps(meta))
+
+        for number, (text, _size, _sha) in enumerate(RECORDED_VERSIONS, 1):
+            loaded = await backend.artifact('org-1', name, number)
+            assert json.dumps(loaded, sort_keys=True, indent=1) == text, (
+                'handed out with the numbers it was stored with'
+            )
+            assert await store.read_file(entries[number - 1]['artifactPath']) == text
+
+    @pytest.mark.asyncio
+    async def test_the_fingerprint_rule_gives_the_recorded_fingerprints(self, backend):
+        for text, size, sha in RECORDED_VERSIONS:
+            entry = await backend.publish('org-1', 'acme.n220d893c', json.loads(text), ACTOR)
+            assert (entry['bytes'], entry['sha256']) == (size, sha)
 
 
 class TestPublish:
@@ -1237,8 +1313,12 @@ class TestDeleteVersion:
         assert delete_block_of({**free, 'state': 'submit'}, []) == 'v5 is in review; withdraw it first'
         building = {**free, 'metadata': {'build': {'status': 'building'}}}
         assert delete_block_of(building, []) == 'v5 is still building; wait for the build to finish'
+        # A failed deployment is never pinned by a stale in-flight build status.
+        assert delete_block_of({**building, 'state': 'failed'}, []) == ''
+        assert delete_block_of({**free, 'state': 'failed', 'metadata': {'build': {'status': 'queued'}}}, []) == ''
         # The pin outranks the other reasons: unpublishing is the first step.
         assert 'unpublish' in delete_block_of({**building, 'state': 'submit'}, [pin])
+        assert 'platform-seeded' in delete_block_of({**free, 'comment': 'Platform seed'}, [])
 
     def test_audience_display_stores_the_pair_and_name_and_never_a_handle(self):
         """The stored payload goes through audience.py: a stored handle is dropped, the store's id too."""
@@ -1538,6 +1618,32 @@ class TestNameRow:
             await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('payload', 'match'),
+        [
+            pytest.param(b'{"projectId": "acme.proj-1"', 'corrupt meta', id='truncated'),
+            pytest.param(b'{not json', 'corrupt meta', id='invalid-json'),
+            pytest.param(b'\xff\xfe', 'Failed to read file', id='invalid-utf8'),
+            pytest.param(b'null', 'corrupt meta', id='json-null'),
+            pytest.param(b'[]', 'corrupt meta', id='json-array'),
+        ],
+    )
+    async def test_corrupt_meta_propagates_storage_error_instead_of_reading_as_no_project(
+        self, store, backend, payload, match
+    ):
+        """A corrupt or non-object meta.json fails closed so callers never fall through to another rung."""
+        await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        meta_file = store._get_full_path('orgs/org-1/files/.deployments/acme.proj-1/meta.json')
+        meta_file.write_bytes(payload)
+
+        with pytest.raises(StorageError, match=match):
+            await backend.publish_of_app('org-1', 'pipe', 'acme.proj-1')
+        with pytest.raises(StorageError, match=match):
+            await backend.get('org-1', '=team/team-1', 'acme.proj-1')
+        with pytest.raises(StorageError, match=match):
+            await backend.versions('org-1', 'acme.proj-1')
+
+    @pytest.mark.asyncio
     async def test_a_listing_failure_propagates_instead_of_reading_as_no_projects(self, store):
         """Only a MISSING deployments tree is 'no projects'; a listing that fails raises through every walk."""
 
@@ -1722,7 +1828,7 @@ class TestNamesTheVolumeFolds:
         # Nothing of the refused deploy was stored beside the first one's files
         files = await store.list_entries('orgs/org-1/files/.deployments/', recursive=True)
         assert sorted(os.path.basename(f.rstrip('/')) for f in files if not f.endswith('/')) == sorted(
-            ['meta.json', os.path.basename(versions[0]['artifactPath'])]
+            ['history.jsonl', 'meta.json', os.path.basename(versions[0]['artifactPath'])]
         )
 
     @pytest.mark.asyncio
@@ -1865,3 +1971,734 @@ class TestAMetaStoredUnderAnotherName:
         await store.write_file(path, json.dumps(meta))
 
         assert [v['version'] for v in await backend.versions('org-1', 'acme.mypipe')] == [1]
+
+
+@pytest.mark.asyncio
+async def test_meta_json_stays_bounded_across_publish_delete_cycles_and_migrates_legacy(tmp_path):
+    """R01-C07-02-b3: history appends to sibling history.jsonl so meta.json stays O(1) across churn."""
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'churn',
+        'name': 'Churn',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    meta_path = tmp_path / 'orgs' / 'org-1' / 'files' / '.deployments' / 'acme.churn' / 'meta.json'
+    first_size = None
+    for i in range(1, 21):
+        entry = await backend.publish('org-1', 'acme.churn', pipe, ACTOR, f'c{i}')
+        await backend.delete_version('org-1', 'acme.churn', entry['version'], ACTOR)
+        if i == 1:
+            first_size = meta_path.stat().st_size
+
+    last_size = meta_path.stat().st_size
+    assert first_size is not None and last_size < first_size * 2
+    assert 'history' not in json.loads(meta_path.read_text())
+    hist = await backend.history('org-1', 'acme.churn', None, {'page_size': 100})
+    assert hist['total'] == 40
+    assert [r['seq'] for r in hist['rows']] == list(range(39, -1, -1))
+
+    # Legacy inline meta['history'] stays in meta.json across mutations so a rollback to a previous binary
+    # still sees the pre-upgrade trail, while only the new rows append to history.jsonl without duplicating.
+    legacy_row = {'at': 1.0, 'action': 'publish', 'teamId': '', 'version': 1, 'actor': ACTOR}
+    legacy_path = 'orgs/org-1/files/.deployments/acme.legacy/meta.json'
+    await store.write_file(
+        legacy_path,
+        json.dumps(
+            {
+                'projectId': 'acme.legacy',
+                'orgId': 'org-1',
+                'kind': 'pipe',
+                'versions': [],
+                'publishes': {},
+                'history': [legacy_row],
+            }
+        ),
+    )
+    assert (await backend.history('org-1', 'acme.legacy'))['total'] == 1
+    await backend.history_append('org-1', 'acme.legacy', 'reply', ACTOR, version=1, data={'body': 'hi'})
+    after = await backend.history('org-1', 'acme.legacy')
+    assert [r['action'] for r in after['rows']] == ['reply', 'publish']
+    raw_meta = json.loads(await store.read_file(legacy_path))
+    assert raw_meta['history'] == [legacy_row]
+    assert 'pendingHistory' not in raw_meta
+    log_rows = await backend._read_history_log('org-1', 'acme.legacy')
+    assert [r['action'] for r in log_rows] == ['reply']
+
+
+@pytest.mark.asyncio
+async def test_delete_version_and_legacy_migration_recover_when_history_append_fails(tmp_path):
+    """Unwritable history.jsonl preserves pending audit rows and delete-retry records until flushed."""
+    from ai.account.store import StorageError
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'recover',
+        'name': 'Recover',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    entry = await backend.publish('org-1', 'acme.recover', pipe, ACTOR, 'v1')
+    artifact_file = entry['artifactPath']
+    assert (tmp_path / artifact_file).exists()
+
+    # Plant a legacy inline row alongside the published version to verify legacy preservation too
+    meta_rel = backend._meta_path('org-1', 'acme.recover')
+    meta_obj = json.loads(await store.read_file(meta_rel))
+    meta_obj['history'] = [{'at': 0.5, 'action': 'legacy_note', 'teamId': '', 'version': 1, 'actor': ACTOR}]
+    await store.write_file(meta_rel, json.dumps(meta_obj))
+
+    # Fail history.jsonl append during delete_version
+    real_append = store.append_file
+    fail_append = True
+
+    async def flaky_append(path: str, content: str) -> None:
+        if fail_append and path.endswith('history.jsonl'):
+            raise StorageError('history.jsonl read-only')
+        await real_append(path, content)
+
+    store.append_file = flaky_append  # type: ignore[method-assign]
+
+    # delete_version still returns and removes the artifact after meta.json commits;
+    # pendingHistory preserves the delete row while legacy inline history stays in meta.json.
+    deleted = await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
+    assert deleted['deleted'] is True
+    assert not (tmp_path / artifact_file).exists()
+    meta_during = json.loads(await store.read_file(meta_rel))
+    assert meta_during.get('pendingHistory')
+    assert [r['action'] for r in meta_during.get('history', [])] == ['legacy_note']
+    hist_during_outage = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
+    assert [r['action'] for r in hist_during_outage['rows']] == ['delete', 'publish', 'legacy_note']
+
+    # Once history.jsonl recovers, retrying delete_version is idempotent and flushes pendingHistory
+    fail_append = False
+    retried = await backend.delete_version('org-1', 'acme.recover', 1, ACTOR)
+    assert retried['deleted'] is True
+    hist_after = await backend.history('org-1', 'acme.recover', None, {'page_size': 20})
+    assert [r['action'] for r in hist_after['rows']] == ['delete', 'publish', 'legacy_note']
+    meta_after = json.loads(await store.read_file(meta_rel))
+    assert 'pendingHistory' not in meta_after
+    assert [r['action'] for r in meta_after.get('history', [])] == ['legacy_note']
+
+
+@pytest.mark.asyncio
+async def test_publish_returns_committed_entry_when_history_flush_fails(tmp_path):
+    """A history.jsonl flush error after meta.json commit still returns the committed entry for content/compensation."""
+    from ai.account.store import StorageError
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'pub-flush',
+        'name': 'Publish Flush',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    real_append = store.append_file
+    fail_append = True
+
+    async def flaky_append(path: str, content: str) -> None:
+        if fail_append and path.endswith('history.jsonl'):
+            raise StorageError('history.jsonl unavailable')
+        await real_append(path, content)
+
+    store.append_file = flaky_append  # type: ignore[method-assign]
+
+    entry = await backend.publish('org-1', 'acme.pub-flush', pipe, ACTOR, 'v1')
+    assert entry['version'] == 1
+    assert entry['artifactPath']
+    meta_rel = backend._meta_path('org-1', 'acme.pub-flush')
+    assert json.loads(await store.read_file(meta_rel)).get('pendingHistory')
+    hist_during = await backend.history('org-1', 'acme.pub-flush', None, {'page_size': 20})
+    assert [r['action'] for r in hist_during['rows']] == ['publish']
+
+    # Caller can still compensate (mark failed) and recovery flushes pendingHistory once history.jsonl returns
+    fail_append = False
+    await backend.set_artifact_state('org-1', 'acme.pub-flush', entry['version'], 'failed', ACTOR)
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    hist_after = await backend.history('org-1', 'acme.pub-flush', None, {'page_size': 20})
+    assert len(hist_after['rows']) == 2
+    assert hist_after['rows'][1]['action'] == 'publish'
+
+
+@pytest.mark.asyncio
+async def test_history_flush_delimits_incomplete_json_tail_before_clearing_pending(tmp_path):
+    """Retrying pending history after a torn JSON tail starts new rows on a fresh line so rows stay readable."""
+    from ai.account.store_providers.filesystem.filesystem import FilesystemStore
+
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    pipe = {
+        'schema': 2,
+        'project_id': 'torn-tail',
+        'name': 'Torn Tail',
+        'source': 'w1',
+        'components': [
+            {'id': 'w1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source', 'type': 'rocketride.webhook'}}
+        ],
+    }
+
+    await backend.publish('org-1', 'acme.torn-tail', pipe, ACTOR, 'v1')
+    history_rel = backend._history_path('org-1', 'acme.torn-tail')
+    meta_rel = backend._meta_path('org-1', 'acme.torn-tail')
+
+    # Simulate a partial/torn JSON fragment left by a crashed append while the batch remains in pendingHistory
+    existing_log = await store.read_file(history_rel)
+    await store.write_file(history_rel, existing_log + '{"action":"delet')
+    meta_obj = json.loads(await store.read_file(meta_rel))
+    meta_obj['pendingHistory'] = [
+        {
+            'id': 'torn-batch',
+            'rows': [
+                {'at': 2.0, 'action': 'delete', 'teamId': '', 'version': 1, 'actor': ACTOR, 'data': {'sha256': 'abc'}}
+            ],
+        }
+    ]
+    await store.write_file(meta_rel, json.dumps(meta_obj))
+
+    # Next mutation flushes the pending batch over the torn tail without fusing lines
+    await backend.publish('org-1', 'acme.torn-tail', pipe, ACTOR, 'v2')
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    hist = await backend.history('org-1', 'acme.torn-tail', None, {'page_size': 20})
+    assert [r['action'] for r in hist['rows']] == ['publish', 'delete', 'publish']
+
+
+@pytest.mark.asyncio
+async def test_history_flush_terminates_logged_tail_before_clearing_pending(tmp_path):
+    """A pending batch already in the log on an unterminated last line gets its newline before it is cleared."""
+    store = FilesystemStore(f'filesystem://{tmp_path}')
+    backend = FileDeploymentBackend(store)
+    history_rel = backend._history_path('org-1', 'acme.tail')
+    meta_rel = backend._meta_path('org-1', 'acme.tail')
+    logged = {'at': 1.0, 'action': 'delete', 'teamId': '', 'version': 1, 'actor': ACTOR}
+    # A failed append wrote the whole row but not its newline; the batch is still pending in meta.json
+    await store.write_file(history_rel, json.dumps({**logged, '_batch': 'b1:0'}, separators=(',', ':')))
+    await store.write_file(
+        meta_rel, json.dumps({'projectId': 'acme.tail', 'pendingHistory': [{'id': 'b1', 'rows': [logged]}]})
+    )
+
+    await backend._flush_pending_history('org-1', 'acme.tail', [{'id': 'b1', 'rows': [logged]}], had_prior=True)
+
+    assert (await store.read_file(history_rel)).endswith('\n')
+    assert 'pendingHistory' not in json.loads(await store.read_file(meta_rel))
+    # The next batch is appended with no read of the tail, and both rows stay readable
+    await backend._append_history('org-1', 'acme.tail', [{'at': 2.0, 'action': 'publish', 'teamId': '', 'version': 2}])
+    rows = await backend._read_history_log('org-1', 'acme.tail')
+    assert [r['action'] for r in rows] == ['delete', 'publish']
+
+
+class _NoAppendStore(MemoryStore):
+    """A MemoryStore with no ``append_file``, as S3 and Azure have none: history appends take the conditional path."""
+
+    @property
+    def append_file(self):  # type: ignore[override]
+        """Absent, so ``hasattr(store, 'append_file')`` is False."""
+        raise AttributeError('append_file')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('log_exists', [False, True])
+async def test_history_append_without_append_file_keeps_concurrent_writers_rows(log_exists):
+    """Two replicas that read the same history.jsonl and then append both keep their rows (no blind overwrite)."""
+    import asyncio
+
+    store = _NoAppendStore()
+    assert not hasattr(store, 'append_file')
+    backend = FileDeploymentBackend(store)
+    path = backend._history_path('org-1', 'acme.race')
+    if log_exists:
+        await store.write_file(path, json.dumps({'at': 0.0, 'action': 'publish', '_batch': 'b0:0'}) + '\n')
+
+    # Both writers read the log before either writes, the interleaving an unconditional write loses a row in
+    real_read = store.read_file_with_metadata
+    both_read = asyncio.Event()
+    reads = 0
+
+    async def read_together(filename):
+        nonlocal reads
+        try:
+            return await real_read(filename)
+        finally:
+            reads += 1
+            if reads == 2:
+                both_read.set()
+            if reads <= 2:
+                await both_read.wait()
+
+    store.read_file_with_metadata = read_together  # type: ignore[method-assign]
+    await asyncio.gather(
+        backend._append_history('org-1', 'acme.race', [{'at': 1.0, 'action': 'publish', '_batch': 'b1:0'}]),
+        backend._append_history('org-1', 'acme.race', [{'at': 2.0, 'action': 'delete', '_batch': 'b2:0'}]),
+    )
+
+    rows = await backend._read_history_log('org-1', 'acme.race')
+    expected = {1.0, 2.0} | ({0.0} if log_exists else set())
+    assert {r['at'] for r in rows} == expected
+    assert reads >= 3  # the writer that lost the race read the log again before it wrote
+
+
+@pytest.mark.asyncio
+async def test_history_append_without_append_file_gives_up_after_bounded_contention():
+    """A conditional append that loses every race raises, so the caller leaves the rows in pendingHistory."""
+    from ai.account.store import VersionMismatchError
+
+    store = _NoAppendStore()
+    backend = FileDeploymentBackend(store)
+    path = backend._history_path('org-1', 'acme.busy')
+    await store.write_file(path, '{"at":0.0}\n')
+    attempts = 0
+
+    async def always_stale(filename, data, expected_version):
+        nonlocal attempts
+        attempts += 1
+        raise VersionMismatchError(filename=filename, expected_version=expected_version)
+
+    store.write_object_if_version = always_stale  # type: ignore[method-assign]
+    with pytest.raises(StorageError, match='contention'):
+        await backend._append_history('org-1', 'acme.busy', [{'at': 1.0}])
+    assert attempts > 1
+    assert await store.read_file(path) == '{"at":0.0}\n'
+
+
+class TestFailIncompleteDeploys:
+    """Startup recovery of pipe/node/app versions stranded ``'private'`` by a killed OSS deploy."""
+
+    @pytest.mark.asyncio
+    async def test_fails_private_deploys_and_deletes_partial_content(self, backend, store, monkeypatch):
+        import ai.account.deployment_backend as db_mod
+
+        monkeypatch.setattr(db_mod, '_LEASELESS_RECOVERY_AGE', 0.0)
+        pipe_v1 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        pipe_v2 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v2['version'], 'ready', ACTOR)
+        pipe_v3 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        meta_path = backend._meta_path('local', 'rocketride.proj-1')
+        meta = json.loads(await store.read_file(meta_path))
+        del next(v for v in meta['versions'] if v['version'] == pipe_v3['version'])['state']
+        await store.write_file(meta_path, json.dumps(meta))
+
+        node_v1 = await backend.publish(
+            'local', 'rocketride.n', {'kind': 'node', 'nodeId': 'rocketride.n', 'module': 'n'}, ACTOR
+        )
+        app_v1 = await backend.publish(
+            'local',
+            'rocketride.a',
+            {'kind': 'app', 'id': 'a'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+
+        partial_pipe = f'{artifact_content_dir(pipe_v1["artifactPath"])}/store/README.md'
+        partial_node = f'{artifact_content_dir(node_v1["artifactPath"])}/pkg.rrnode'
+        partial_app = f'{artifact_content_dir(app_v1["artifactPath"])}/source/a/src/f0.ts'
+        partial_app_tmp = f'{artifact_content_dir(app_v1["artifactPath"])}/source/a/src/.rr-create-abc.new'
+        await store.write_file(partial_pipe, '# partial')
+        await store.write_file(partial_node, 'bytes')
+        await store.write_file(partial_app, 'export const x = 1;')
+        await store.write_file(partial_app_tmp, 'tmp')
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 3
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+
+        pipe_states = {v['version']: v.get('state') for v in await backend.versions('local', 'rocketride.proj-1')}
+        assert pipe_states == {1: 'failed', 2: 'ready', 3: None}
+        assert (await backend.versions('local', 'rocketride.n'))[0]['state'] == 'failed'
+        app_entry = (await backend.versions('local', 'rocketride.a'))[0]
+        assert app_entry['state'] == 'failed'
+        assert app_entry['metadata']['build']['status'] == 'failed'
+        assert await backend.scan_builds(('queued', 'building')) == []
+        for path in (partial_pipe, partial_node, partial_app, partial_app_tmp):
+            with pytest.raises(StorageNotFoundError):
+                await store.read_file(path)
+
+    @pytest.mark.asyncio
+    async def test_preserves_withdrawn_private_version(self, backend, store, monkeypatch):
+        import ai.account.deployment_backend as db_mod
+
+        monkeypatch.setattr(db_mod, '_LEASELESS_RECOVERY_AGE', 0.0)
+        pipe_v1 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        pipe_v2 = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        meta_path = backend._meta_path('local', 'rocketride.proj-1')
+        meta = json.loads(await store.read_file(meta_path))
+        del next(v for v in meta['versions'] if v['version'] == pipe_v1['version'])['state']
+        await store.write_file(meta_path, json.dumps(meta))
+
+        await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v1['version'], 'submit', ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.proj-1', pipe_v1['version'], 'private', ACTOR)
+        kept = f'{artifact_content_dir(pipe_v1["artifactPath"])}/store/README.md'
+        await store.write_file(kept, '# kept')
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 1
+        states = {v['version']: v.get('state') for v in await backend.versions('local', 'rocketride.proj-1')}
+        assert states == {pipe_v1['version']: 'private', pipe_v2['version']: 'failed'}
+        assert await store.read_file(kept) == '# kept'
+
+    @pytest.mark.asyncio
+    async def test_scan_builds_skips_failed_app_with_queued_build(self, backend):
+        app_v1 = await backend.publish(
+            'local',
+            'rocketride.dead',
+            {'kind': 'app', 'id': 'dead'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        await backend.set_artifact_state('local', 'rocketride.dead', app_v1['version'], 'failed', ACTOR)
+        assert await backend.scan_builds(('queued', 'building')) == []
+
+    @pytest.mark.asyncio
+    async def test_fail_incomplete_deploys_keeps_private_when_atomic_write_fails(self, backend, monkeypatch):
+        import ai.account.deployment_backend as db_mod
+
+        monkeypatch.setattr(db_mod, '_LEASELESS_RECOVERY_AGE', 0.0)
+        await backend.publish(
+            'local',
+            'rocketride.retry',
+            {'kind': 'app', 'id': 'retry'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        real_mutate = backend._mutate_meta
+        failed_once = False
+
+        async def flaky_mutate(*args, **kwargs):
+            nonlocal failed_once
+            if not failed_once:
+                failed_once = True
+                raise StorageError('boom')
+            return await real_mutate(*args, **kwargs)
+
+        monkeypatch.setattr(backend, '_mutate_meta', flaky_mutate)
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+        entry = (await backend.versions('local', 'rocketride.retry'))[0]
+        assert entry['state'] == 'private'
+        assert entry['metadata']['build']['status'] == 'queued'
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 1
+        entry = (await backend.versions('local', 'rocketride.retry'))[0]
+        assert entry['state'] == 'failed'
+        assert entry['metadata']['build']['status'] == 'failed'
+
+    @pytest.mark.asyncio
+    async def test_fail_incomplete_deploys_skips_active_peer_upload_lease_and_recovers_expired(self, backend, store):
+        from ai.account.deployment_backend import _upload_lease_path, upload_lease
+
+        peer_backend = FileDeploymentBackend(store)
+        async with upload_lease('local', store=store, ttl=30.0) as lease_id:
+            assert lease_id is not None
+            entry = await backend.publish(
+                'local',
+                'rocketride.live',
+                {'kind': 'app', 'id': 'live'},
+                ACTOR,
+                metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+            )
+            content_file = f'{artifact_content_dir(entry["artifactPath"])}/source/live/index.ts'
+            await store.write_file(content_file, 'export const live = true;')
+
+            # Peer replica starting during a rolling update sees the active lease and leaves the upload intact.
+            assert await peer_backend.fail_incomplete_deploys('local', ACTOR) == 0
+            current = (await backend.versions('local', 'rocketride.live'))[0]
+            assert current['state'] == 'private'
+            assert current['metadata']['build']['status'] == 'queued'
+            assert await store.read_file(content_file) == 'export const live = true;'
+
+            # Promote inside the lease; lease file is removed on exit and uploadLeaseId cleared on ready.
+            await backend.set_artifact_state('local', 'rocketride.live', entry['version'], 'ready', ACTOR)
+
+        promoted = (await backend.versions('local', 'rocketride.live'))[0]
+        assert promoted['state'] == 'ready'
+        assert 'uploadLeaseId' not in promoted
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(_upload_lease_path('local', lease_id))
+
+        # A crashed replica leaves a 'private' entry whose lease expired: peer startup recovers it and cleans the lease.
+        expired_lease_id = 'deadpeerlease1234'
+        expired_lease_path = _upload_lease_path('local', expired_lease_id)
+        await store.write_file(expired_lease_path, json.dumps({'expiresAt': 1.0}))
+        crashed = await backend.publish(
+            'local',
+            'rocketride.crashed',
+            {'kind': 'app', 'id': 'crashed'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        meta_path = backend._meta_path('local', 'rocketride.crashed')
+        meta = json.loads(await store.read_file(meta_path))
+        meta['versions'][0]['uploadLeaseId'] = expired_lease_id
+        await store.write_file(meta_path, json.dumps(meta))
+        crashed_file = f'{artifact_content_dir(crashed["artifactPath"])}/source/crashed/index.ts'
+        await store.write_file(crashed_file, 'partial')
+
+        assert await peer_backend.fail_incomplete_deploys('local', ACTOR) == 1
+        recovered = (await backend.versions('local', 'rocketride.crashed'))[0]
+        assert recovered['state'] == 'failed'
+        assert recovered['metadata']['build']['status'] == 'failed'
+        assert 'uploadLeaseId' not in recovered
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(crashed_file)
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(expired_lease_path)
+
+    async def _crashed_upload(self, backend, store, name, lease_expires_at):
+        """A 'private' app row whose upload died, holding a lease file that expires at ``lease_expires_at``."""
+        from ai.account.deployment_backend import _upload_lease_path
+
+        lease_id = f'lease{name.replace(".", "")}'
+        await store.write_file(_upload_lease_path('local', lease_id), json.dumps({'expiresAt': lease_expires_at}))
+        entry = await backend.publish(
+            'local',
+            name,
+            {'kind': 'app', 'id': name.rsplit('.', 1)[-1]},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        meta_path = backend._meta_path('local', name)
+        meta = json.loads(await store.read_file(meta_path))
+        meta['versions'][0]['uploadLeaseId'] = lease_id
+        await store.write_file(meta_path, json.dumps(meta))
+        content = f'{artifact_content_dir(entry["artifactPath"])}/source/index.ts'
+        await store.write_file(content, 'partial')
+        return content
+
+    @pytest.mark.asyncio
+    async def test_a_failed_content_cleanup_is_retried_by_the_next_pass(self, backend, store, monkeypatch):
+        """The version fails at once; its partial content, which could not be removed, is removed by a later pass."""
+        content = await self._crashed_upload(backend, store, 'rocketride.dirty', 1.0)
+        real_delete_tree = store.delete_tree
+
+        async def failing_delete_tree(path):
+            raise StorageError('store is down')
+
+        monkeypatch.setattr(store, 'delete_tree', failing_delete_tree)
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 1
+        row = (await backend.versions('local', 'rocketride.dirty'))[0]
+        assert row['state'] == 'failed' and row.get('cleanupPending') is True
+        assert await store.read_file(content) == 'partial'
+        assert backend.recovery_recheck_at is not None
+
+        monkeypatch.setattr(store, 'delete_tree', real_delete_tree)
+        # The pass the recheck asked for, once its back-off ran out
+        clock = backend.recovery_recheck_at + 1
+        monkeypatch.setattr(deployment_backend.time, 'time', lambda: clock)
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(content)
+        row = (await backend.versions('local', 'rocketride.dirty'))[0]
+        assert row['state'] == 'failed' and 'cleanupPending' not in row
+        assert backend.recovery_recheck_at is None
+
+    @pytest.mark.asyncio
+    async def test_a_cleanup_that_keeps_failing_backs_off_to_an_hour(self, backend, store, monkeypatch):
+        """Each failed cleanup doubles the wait before the next try, from the lease's 60 s up to an hour."""
+        from ai.account.deployment_backend import _CLEANUP_RETRY_MAX, _UPLOAD_LEASE_TTL
+
+        await self._crashed_upload(backend, store, 'rocketride.stuck', 1.0)
+        tries = []
+
+        async def failing_delete_tree(path):
+            tries.append(path)
+            raise StorageError('read-only folder')
+
+        monkeypatch.setattr(store, 'delete_tree', failing_delete_tree)
+        clock = [time.time()]
+        monkeypatch.setattr(deployment_backend.time, 'time', lambda: clock[0])
+
+        waits = []
+        await backend.fail_incomplete_deploys('local', ACTOR)
+        waits.append(backend.recovery_recheck_at - clock[0])
+        for _ in range(8):
+            # A pass before the wait ran out does not try again, and keeps the same recheck
+            due = backend.recovery_recheck_at
+            clock[0] = due - 1
+            before = len(tries)
+            await backend.fail_incomplete_deploys('local', ACTOR)
+            assert len(tries) == before and backend.recovery_recheck_at == due
+            # The pass at the recheck tries, fails, and waits twice as long
+            clock[0] = due
+            await backend.fail_incomplete_deploys('local', ACTOR)
+            assert len(tries) == before + 1
+            waits.append(backend.recovery_recheck_at - clock[0])
+        expected = [min(_UPLOAD_LEASE_TTL * 2**n, _CLEANUP_RETRY_MAX) for n in range(9)]
+        assert waits == pytest.approx(expected)
+        assert waits[0] == pytest.approx(60.0) and waits[-1] == pytest.approx(3600.0)
+
+    @pytest.mark.asyncio
+    async def test_a_live_upload_lease_is_still_rechecked_every_lease_ttl(self, backend, store, monkeypatch):
+        """The back-off is for cleanups only: a skipped live lease is looked at again one lease TTL later."""
+        from ai.account.deployment_backend import _UPLOAD_LEASE_TTL
+
+        clock = [time.time()]
+        monkeypatch.setattr(deployment_backend.time, 'time', lambda: clock[0])
+        await self._crashed_upload(backend, store, 'rocketride.live', clock[0] + 10 * _UPLOAD_LEASE_TTL)
+        for _ in range(3):
+            assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+            assert backend.recovery_recheck_at - clock[0] == pytest.approx(_UPLOAD_LEASE_TTL)
+            clock[0] = backend.recovery_recheck_at
+
+    @pytest.mark.asyncio
+    async def test_a_skipped_live_lease_gets_a_later_pass_that_fails_it_once_it_lapses(
+        self, backend, store, monkeypatch
+    ):
+        """An upload whose process died inside its lease is skipped at start and failed by the later pass."""
+        import time
+
+        import ai.account.deployment_backend as db_mod
+        import ai.account.oss as oss_mod
+        from ai.account.oss import Account
+
+        monkeypatch.setattr(db_mod, '_UPLOAD_LEASE_TTL', 0.3)
+        monkeypatch.setattr(oss_mod, '_RECOVERY_RECHECK_MARGIN', 0.05)
+        # The clock stands still until the lease is meant to have lapsed: a runner that spends 0.3 s writing the
+        # upload and running the first pass (a slow store on macOS) would otherwise see it lapsed already (#3531).
+        # The recheck task's sleeps still run on the event loop's clock, so the later pass comes round as before
+        clock = [time.time()]
+        monkeypatch.setattr(db_mod.time, 'time', lambda: clock[0])
+        content = await self._crashed_upload(backend, store, 'rocketride.killed', clock[0] + 0.3)
+        account = Account.__new__(Account)
+        account._deployments_backend = backend
+
+        await account._recover_incomplete_deploys()
+        assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'private'
+        assert account._recovery_recheck_task is not None
+
+        # A pass that comes round before this finds the lease live still and is looked at again a TTL later
+        clock[0] += 1.0
+        await asyncio.wait_for(account._recovery_recheck_task, 5)
+        assert (await backend.versions('local', 'rocketride.killed'))[0]['state'] == 'failed'
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(content)
+        assert account._recovery_recheck_task is None
+
+    @pytest.mark.asyncio
+    async def test_fail_incomplete_deploys_skips_recent_leaseless_row_and_recovers_old(self, backend, store):
+        """A leaseless private row from an older replica stays private while recent and fails once clearly old."""
+        import time
+
+        entry = await backend.publish('local', 'rocketride.proj-1', PIPE, ACTOR)
+        content_file = f'{artifact_content_dir(entry["artifactPath"])}/store/README.md'
+        await store.write_file(content_file, '# uploading from pre-lease replica')
+
+        meta_path = backend._meta_path('local', 'rocketride.proj-1')
+        meta = json.loads(await store.read_file(meta_path))
+        meta['versions'][0].pop('uploadLeaseId', None)
+        meta['versions'][0]['publishedAt'] = time.time() - 5.0
+        await store.write_file(meta_path, json.dumps(meta))
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+        current = (await backend.versions('local', 'rocketride.proj-1'))[0]
+        assert current['state'] == 'private'
+        assert await store.read_file(content_file) == '# uploading from pre-lease replica'
+
+        # Once publishedAt is older than _LEASELESS_RECOVERY_AGE (two hours ago), recovery fails it and cleans content.
+        meta = json.loads(await store.read_file(meta_path))
+        meta['versions'][0]['publishedAt'] = time.time() - 7200.0
+        await store.write_file(meta_path, json.dumps(meta))
+
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 1
+        recovered = (await backend.versions('local', 'rocketride.proj-1'))[0]
+        assert recovered['state'] == 'failed'
+        with pytest.raises(StorageNotFoundError):
+            await store.read_file(content_file)
+
+    @pytest.mark.asyncio
+    async def test_fail_incomplete_deploys_does_not_overwrite_concurrently_promoted_ok_build(
+        self, backend, store, monkeypatch
+    ):
+        """If a peer promotes and builds an app after recovery's scan read, recovery must not clobber build.status."""
+        import ai.account.deployment_backend as db_mod
+
+        monkeypatch.setattr(db_mod, '_LEASELESS_RECOVERY_AGE', 0.0)
+        app = await backend.publish(
+            'local',
+            'rocketride.raced',
+            {'kind': 'app', 'id': 'raced'},
+            ACTOR,
+            metadata={'build': {'status': 'queued', 'queuedAt': 1.0, 'attempt': 0}},
+        )
+        content_file = f'{artifact_content_dir(app["artifactPath"])}/dist/index.js'
+        await store.write_file(content_file, 'built')
+
+        peer_backend = FileDeploymentBackend(store)
+        real_read_meta = backend._read_meta
+        raced = False
+
+        async def read_then_peer_promotes(org_id, project_id):
+            nonlocal raced
+            meta = await real_read_meta(org_id, project_id)
+            if not raced and project_id == 'rocketride.raced':
+                raced = True
+                await peer_backend.set_artifact_state(org_id, project_id, app['version'], 'ready', ACTOR)
+                await peer_backend.set_build(
+                    org_id, project_id, app['version'], {'status': 'ok', 'endedAt': 2.0, 'attempt': 1}
+                )
+            return meta
+
+        monkeypatch.setattr(backend, '_read_meta', read_then_peer_promotes)
+        assert await backend.fail_incomplete_deploys('local', ACTOR) == 0
+
+        final_entry = (await peer_backend.versions('local', 'rocketride.raced'))[0]
+        assert final_entry['state'] == 'ready'
+        assert final_entry['metadata']['build']['status'] == 'ok'
+        assert await store.read_file(content_file) == 'built'
+
+    @pytest.mark.asyncio
+    async def test_scan_org_builds_skips_corrupt_meta_and_keeps_healthy(self, store, backend):
+        app = {'kind': 'app', 'id': 'rocketride.ok', 'name': 'ok'}
+        await backend.publish('local', 'rocketride.ok', app, ACTOR)
+        await backend.set_build('local', 'rocketride.ok', 1, {'status': 'queued'})
+        await backend.publish('local', 'rocketride.bad', app, ACTOR)
+        store._get_full_path('orgs/local/files/.deployments/rocketride.bad/meta.json').write_bytes(b'{corrupt')
+        rows = await backend._scan_org_builds('local', ('queued',))
+        assert [r['projectId'] for r in rows] == ['rocketride.ok']
+
+    @pytest.mark.asyncio
+    async def test_is_withdrawn_version_distinguishes_withdrawn_private(self, backend):
+        from ai.account.app_deploy import is_withdrawn_version
+
+        await backend.publish('local', 'rocketride.wd', {**PIPE, 'project_id': 'wd'}, ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.wd', 1, 'submit', ACTOR)
+        await backend.set_artifact_state('local', 'rocketride.wd', 1, 'private', ACTOR)
+        await backend.publish('local', 'rocketride.inc', {**PIPE, 'project_id': 'inc'}, ACTOR)
+
+        class _Acct:
+            async def deployments_history(self, org_id, project_id, team_id=None, list_args=None):
+                return await backend.history(org_id, project_id, team_id, list_args)
+
+        assert await is_withdrawn_version(_Acct(), 'local', 'rocketride.wd', 1) is True
+        assert await is_withdrawn_version(_Acct(), 'local', 'rocketride.inc', 1) is False
+
+    @pytest.mark.asyncio
+    async def test_iter_enabled_skips_corrupt_meta_and_keeps_healthy(self, store, backend, monkeypatch):
+        await backend.publish('local', 'rocketride.bad', {**PIPE, 'project_id': 'bad'}, ACTOR)
+        await backend.publish_set('local', 'pipe', 'rocketride.bad', AUD_PUBLIC, 1, {}, ACTOR)
+        await backend.publish('local', 'rocketride.ok', {**PIPE, 'project_id': 'ok'}, ACTOR)
+        await backend.publish_set('local', 'pipe', 'rocketride.ok', AUD_PUBLIC, 1, {}, ACTOR)
+        store._get_full_path('orgs/local/files/.deployments/rocketride.bad/meta.json').write_bytes(b'{corrupt')
+
+        seen = [dep['projectId'] async for dep in backend.iter_enabled()]
+        assert seen == ['rocketride.ok']
+
+        async def _io_error(_path):
+            raise StorageError('store unavailable')
+
+        monkeypatch.setattr(store, 'read_file', _io_error)
+        with pytest.raises(StorageError, match='store unavailable'):
+            _ = [dep async for dep in backend.iter_enabled()]

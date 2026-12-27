@@ -1,4 +1,37 @@
 {
+	"chat-with-model": {
+		"title": "Chat with a model",
+		"description": "Ask a model questions in the Playground: your question goes to the model you choose, and its answer comes back",
+		"requires": {
+			"llm": {
+				"classType": "llm",
+				"label": "Model provider"
+			}
+		},
+		"components": [
+			{
+				"id": "chat_1",
+				"provider": "rocketride.chat",
+				"position": { "x": 20, "y": 200 },
+				"input": [],
+				"control": []
+			},
+			{
+				"id": "llm_1",
+				"ref": "llm",
+				"position": { "x": 240, "y": 200 },
+				"input": [{ "lane": "questions", "from": "chat_1" }],
+				"control": []
+			},
+			{
+				"id": "response_answers_1",
+				"provider": "rocketride.response_answers",
+				"position": { "x": 460, "y": 200 },
+				"input": [{ "lane": "answers", "from": "llm_1" }],
+				"control": []
+			}
+		]
+	},
 	"rag-chat": {
 		"title": "RAG Chat",
 		"description": "Ingest + chat: webhook to vector store, then chat queries it via LLM",

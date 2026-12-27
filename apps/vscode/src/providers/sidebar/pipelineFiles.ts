@@ -35,8 +35,9 @@ import type { ConnectionManager } from '../../connection/connection';
 // compile must never see. parse.ts is the pure parsing contract.
 import { parsePipelineContent } from 'shared/tools/pipelines/utils/parse';
 import type { ParsedPipelineFile, ServiceClassInfo } from 'shared/tools/pipelines/utils/parse';
-import { offerConnectionsOnAuthRequired } from '../../shared/util/authRequiredOffer';
+import { offerOpenPipelineOnAuthRequired } from '../../shared/util/authRequiredOffer';
 import { restartSource } from 'shared/tools/pipelines/restartSource';
+import { withIsolation } from 'shared/tools/pipelines/playClient';
 import { controlIdOfRun } from 'shared/tools/pipelines/sidebar/taskFold';
 import type { TaskRunRef } from 'shared/tools/pipelines/sidebar/types';
 import type { PipelineConfig } from 'rocketride';
@@ -433,28 +434,30 @@ export class PipelineFiles {
 	async runPipeline(fsPath: string, sourceId?: string): Promise<void> {
 		// The pipeline's name, kept for the messages a refused Play shows
 		const pipeName = path.basename(fsPath).replace(/\.pipe$/, '');
+		const uri = this.resolveFileUri(fsPath);
 		try {
 			// Step 1: the pipeline as saved on disk
-			const uri = this.resolveFileUri(fsPath);
 			const fileContent = await vscode.workspace.fs.readFile(uri);
 			const pipelineJson = JSON.parse(Buffer.from(fileContent).toString('utf8')) as Record<string, unknown>;
 			const client = this.connectionManager.getClient();
 			if (!client) throw new Error('Not connected to server');
 
 			// Step 2: same per-task settings as editor launches (PipelineProvider.runPipeline)
-			// — a pipeline must run identically regardless of where it is started.
+			// — a pipeline must run identically regardless of where it is started,
+			// isolated included.
 			const cfg = ConfigManager.getInstance().getConfig();
 			await client.use({
 				pipeline: pipelineJson as unknown as PipelineConfig,
 				source: sourceId ?? '',
 				pipelineTraceLevel: cfg.pipelineTraceLevel,
-				args: ConfigManager.getInstance().getTaskArgs(),
+				args: withIsolation(ConfigManager.getInstance().getTaskArgs()),
 				name: pipeName,
 				...(cfg.pipelineTtl !== undefined ? { ttl: cfg.pipelineTtl } : {}),
 			});
 		} catch (error) {
-			// Nodes with no connection to use offer Settings where the connections are chosen
-			if (offerConnectionsOnAuthRequired(error, pipeName)) return;
+			// Nodes that cannot run on the connection they name: the toast offers the
+			// pipeline's editor, where Play shows the dialog that fixes each in place
+			if (offerOpenPipelineOnAuthRequired(error, pipeName, uri)) return;
 			// Any other failure is reported as it always was
 			vscode.window.showErrorMessage(`Failed to run pipeline: ${error}`);
 		}

@@ -114,7 +114,6 @@ def _make_endpoint(mode: str):
     ep.endpoint = MagicMock(name='endpoint')
     ep.endpoint.serviceConfig = {
         'parameters': {
-            'botToken': TOKEN,
             'mode': mode,
             'webhookUrl': 'https://example.com/telegram/webhook',
         }

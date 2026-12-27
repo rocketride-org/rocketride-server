@@ -6,9 +6,9 @@
 """
 The Chroma node reaches its server through its connection, never through its own config.
 
-The node's service declares a ``chroma`` credential whose scopes are the
-node's tenant and database, so both are configuration, the collection stays a
-per-call parameter, and the node holds no host, port, TLS switch or key.
+The node's service declares a ``chroma`` credential that scopes the node's
+tenant and database, both configuration; the collection stays a per-call
+parameter, and the node holds no host, port, TLS switch or key.
 ``beginGlobal`` is served the caller's connection and builds ONE client from
 it; every store that caller opens shares the client, and ``endGlobal`` closes
 it.
@@ -50,8 +50,9 @@ def test_the_service_declares_a_chroma_credential_scoped_by_its_tenant_and_datab
 
     assert {k: v for k, v in service['credentials'].items() if k not in ('label', 'description')} == {
         'type': 'chroma',
-        'properties': ['chroma.url', 'chroma.apikey', 'chroma.bearerToken', 'chroma.caCertificate', 'chroma.scopes'],
-        'scopes': [{'field': 'tenant'}, {'field': 'database'}],
+        'properties': ['chroma.url', 'chroma.apikey', 'chroma.bearerToken', 'chroma.caCertificate'],
+        # chromadb puts both in its request paths (/tenants/<tenant>/databases/<database>): one segment each
+        'scopes': [{'field': 'tenant', 'segment': True}, {'field': 'database', 'segment': True}],
     }
 
 
@@ -59,10 +60,11 @@ def test_the_tenant_and_database_are_configuration_and_the_collection_a_paramete
     service = _service()
     definitions = service['propertyDefinitions']
 
-    # A scope field cannot change per call: the tenant and database are plain references, no parameters
+    # The tenant and database are plain references, no parameters, and may be left empty: the node then
+    # takes the one its connection allows
     assert service['properties'][:2] == ['chroma.tenant', 'chroma.database']
-    for name, default in (('chroma.tenant', 'default_tenant'), ('chroma.database', 'default_database')):
-        assert definitions[name]['default'] == default
+    for name in ('chroma.tenant', 'chroma.database'):
+        assert 'default' not in definitions[name]
         assert not definitions[name].get('param')
     # The collection is no scope (Chroma names it by id), so a call may still choose it
     assert {'base': 'vector.collection', 'param': True, 'tool': False} in service['properties']
@@ -87,12 +89,13 @@ def test_the_services_file_has_no_legacy_section():
     assert 'legacy' not in _service()
 
 
-def test_the_test_connection_lists_the_tenant_and_database_the_test_node_names():
+def test_the_test_connection_allows_one_tenant_and_one_database_for_the_test_node():
     connection = _service()['test']['connection']
 
-    # The local test Chroma takes no token, so the connection holds no secret
-    assert connection['fields']['url'] == 'http://localhost:8000'
-    assert {'default_tenant', 'default_database'} <= set(connection['fields']['scopes'])
+    # The local test Chroma takes no token, so the connection holds no secret; the node names no tenant or
+    # database, so it takes the connection's one of each
+    assert connection['fields'] == {'url': 'http://localhost:8000'}
+    assert connection['scopes'] == {'tenant': ['default_tenant'], 'database': ['default_database']}
     assert 'secretFields' not in connection
 
 
@@ -126,14 +129,17 @@ def test_the_sdk_is_pinned_to_the_version_the_type_allows():
 
 
 class _StoreGlobalBase:
-    """The store base as the node's IGlobal uses it: it fetches the caller's connection and builds one client."""
+    """The store base as the node's IGlobal uses it: it fetches the connection, keeps the scoped values, builds one client."""
 
     CREDENTIAL_TYPE = ''
+    SCOPED_SETTINGS = ()
     began = ended = 0
 
     def beginGlobal(self):
         self.began += 1
-        self.client = self._build_client(self.server.credentials(self.CREDENTIAL_TYPE))
+        creds = self.server.credentials(self.CREDENTIAL_TYPE)
+        self.scoped = {name: self.config[name] for name in self.SCOPED_SETTINGS}
+        self.client = self._build_client(creds)
 
     def endGlobal(self):
         self.ended += 1
@@ -226,7 +232,7 @@ def test_begin_global_builds_one_client_on_the_callers_connection():
 
     _begin(iglobal, stubs)
 
-    assert iglobal.server.fetches == [('chroma', ())]
+    assert iglobal.server.fetches == ['chroma']
     assert connect.call_count == 1
     served, tenant, database = connect.call_args.args
     assert served.fields['url'] == FIELDS['url']

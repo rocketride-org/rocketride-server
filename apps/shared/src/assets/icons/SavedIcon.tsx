@@ -50,7 +50,7 @@ interface ISavedIconProps {
  * @param props - SavedIcon props for controlling color, size, style, and opacity.
  */
 const SavedIcon: FunctionComponent<ISavedIconProps> = ({
-	color = '#757575',
+	color = 'var(--rr-text-secondary)',
 	height = '21',
 	width = '24',
 	style,
@@ -74,7 +74,7 @@ const SavedIcon: FunctionComponent<ISavedIconProps> = ({
 				fillRule="evenodd"
 				clipRule="evenodd"
 				d="M12.8822 14.8235C12.8822 11.4124 10.1169 8.64706 6.70577 8.64706C3.29464 8.64706 0.529297 11.4124 0.529297 14.8235C0.529297 18.2347 3.29464 21 6.70577 21C10.1169 21 12.8822 18.2347 12.8822 14.8235ZM9.42374 14.319C9.73836 14.0044 9.73836 13.4944 9.42374 13.1797C9.10911 12.8651 8.5991 12.8651 8.28447 13.1797L6.3586 15.1056C6.25365 15.2104 6.08372 15.2104 5.97877 15.1056L5.12706 14.2539C4.81244 13.9393 4.30242 13.9393 3.9878 14.2539C3.67317 14.5685 3.67317 15.0785 3.9878 15.3932L4.83951 16.2449C5.57359 16.979 6.76377 16.979 7.49786 16.2449L9.42374 14.319Z"
-				fill="#00ab06ff"
+				fill="var(--rr-color-success)"
 			/>
 		</svg>
 	);

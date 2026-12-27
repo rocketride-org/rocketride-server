@@ -46,7 +46,7 @@ Name the tenant and database, the collection, and if needed the retrieval score 
 
 ### Tenant and database
 
-**Tenant** (`tenant`, default `default_tenant`) and **Database** (`database`, default `default_database`) say where the collection is. Your own Chroma server has `default_tenant` and `default_database` unless it was given others; on Chroma Cloud they are your tenant's ID and your database's name. They are configuration, not per-call parameters, because the node's connection must list both: a run whose connection does not list the node's tenant and database does not start, and the refusal names what is missing. Write them as literal values: nothing fills a `${...}`, so the connection would have to list that text.
+**Tenant** (`tenant`) and **Database** (`database`) say where the collection is. Your own Chroma server has `default_tenant` and `default_database` unless it was given others; on Chroma Cloud they are your tenant's ID and your database's name. They are configuration, not per-call parameters, and the node's connection must allow both: a run whose connection does not allow the node's tenant and database does not start, and the refusal names what is missing. Leave either empty to use the one the connection allows, when it allows exactly one. Write them as literal values: nothing fills a `${...}`, so the connection would have to allow that text.
 
 ### Collection and similarity
 
@@ -90,9 +90,9 @@ The node's configuration names no server and no token. It declares that it needs
 | `apikey`        | Optional (secret): a Chroma Cloud API key, or the token your own server's token authentication takes in `X-Chroma-Token`. Leave it empty for a server that takes no token |
 | `bearerToken`   | Optional (secret): for a server set to read its token from `Authorization` (`CHROMA_AUTH_TOKEN_TRANSPORT_HEADER=Authorization`), sent as `Authorization: Bearer <token>` |
 | `caCertificate` | Optional: the PEM certificate of the CA that issued your server's certificate, for a server behind a private CA |
-| `scopes`        | The tenants and databases the connection may reach. The node's tenant and database must both be listed. With none listed it reaches none |
+| `scopes`        | The tenants and databases the connection may reach. The node's tenant and database must both be allowed. A new connection allows every tenant and database; an empty list allows none |
 
-Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection does not list the node's tenant and database, does not start: the refusal names the node and what is missing.
+Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. The node names its connection in its config (`"connection": "<name>"`), and a run finds that name as the person's own connection, else their home team's, else the workspace's. A run whose name finds no connection of this type, or whose connection does not allow the node's tenant and database, does not start: the refusal names the node and what is missing.
 
 On a self-hosted (OSS) server a connection may point at `localhost` or an address on your own network.
 
@@ -139,8 +139,8 @@ Agent semantic search and automatic tool upserts require the node's bound embedd
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tenant` | `string` | **Tenant**<br/>The Chroma tenant the collection is in: your Chroma Cloud tenant's ID, or default_tenant on your own server unless it has others. The node's connection must list it. | `"default_tenant"` |
-| `database` | `string` | **Database**<br/>The Chroma database the collection is in: your Chroma Cloud database's name, or default_database on your own server unless it has others. The node's connection must list it. | `"default_database"` |
+| `tenant` | `string` | **Tenant**<br/>The Chroma tenant the collection is in: your Chroma Cloud tenant's ID, or default_tenant on your own server unless it has others. The node's connection must allow it. Leave it empty to use the one tenant the connection allows. |  |
+| `database` | `string` | **Database**<br/>The Chroma database the collection is in: your Chroma Cloud database's name, or default_database on your own server unless it has others. The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
 | `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.5` |
 | `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
 | `top_k` | `integer` | **Top K**<br/>Chroma only: overrides the caller's retrieval limit in either direction (raising or lowering it) for semantic and keyword search; an integer from 1 to 1000, and when left unset the caller's own limit applies. |  |

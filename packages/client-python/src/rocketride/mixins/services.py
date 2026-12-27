@@ -42,7 +42,7 @@ from typing import Dict, Any, Optional
 from .._json_numbers import refuse_nonfinite
 from ..core import CommandException, DAPClient
 from ..types.pipeline import AppPipeRef, PipelineConfig
-from .execution import _app_argument
+from .execution import _app_argument, _refuse_beside_app
 from ..types.service import SERVICES_RESPONSE, SERVICE_DEFINITION, VALIDATION_RESULT
 
 
@@ -144,6 +144,7 @@ class ServicesMixin(DAPClient):
         *,
         source: Optional[str] = None,
         app: Optional[AppPipeRef] = None,
+        app_id: Optional[str] = None,
     ) -> VALIDATION_RESULT:
         """
         Validate a pipeline configuration.
@@ -163,29 +164,37 @@ class ServicesMixin(DAPClient):
 
         An app's own pipe validates by reference too (``app`` in place of
         ``pipeline``, as on ``use()``): the server loads it from the app's
-        version exactly as a run does, and checks its connections, and
-        records what its nodes need, under the app's agent key
-        (``app:<appId>/<project_id>``). A by-reference validate answers its
-        diagnostics only (no ``pipeline`` or ``component``):
-        the pipe is the publisher's, not the caller's; its text is the app's
-        own file (``pipe``), read from the app's source.
+        version exactly as a run does, and checks its connections. A
+        by-reference validate answers its diagnostics only (no ``pipeline``
+        or ``component``): the pipe is the publisher's, not the caller's;
+        its text is the app's own file (``pipe``), read from the app's source.
+
+        Each node that needs a connection now is looked up as a start would:
+        the name its config gives (``"connection": "<name>"``), found as the
+        caller's own, else their home team's, else the organization's. The
+        answer's ``credentials`` says, per node, whether it can run on that
+        connection and, if not, why. Validation writes nothing.
 
         Args:
             pipeline: Pipeline configuration to validate (XOR with ``app``).
             source: Optional override for the source component ID.
             app: An app's own pipe, by reference: ``{'appId', 'pipe', 'version'}``.
+            app_id: The app a ``pipeline`` is labelled for, ``developerId.slug``,
+                exactly as on ``use()``; never beside ``app``.
 
         Returns:
             Validation result containing errors and warnings. Both keys
             are ALWAYS lists — a clean pipeline returns them empty, never
-            absent. ``credentials`` (when any node needs a credential) says,
-            per node, whether one is bound for the caller, and if not why
-            (a ``CREDENTIAL_BINDING`` each: a keyring lookup, no secret opened).
+            absent. ``credentials`` (when any node needs a connection) says,
+            per node, whether the connection it names serves it for the
+            caller, and if not why (a ``CREDENTIAL_BINDING`` each: a keyring
+            lookup, no secret opened).
 
         Raises:
             ValueError: Not exactly one of ``pipeline`` or ``app``, an
-                ``app`` that lacks a member, or a pipeline holding NaN, inf
-                or -inf (named by its path, before anything is sent).
+                ``app`` that lacks a member or comes with ``app_id``, or a
+                pipeline holding NaN, inf or -inf (named by its path, before
+                anything is sent).
             CommandException: If the server refuses the command (``code`` says why, when it
                 sends one); a pipeline that fails validation returns, with its problems in
                 ``errors``.
@@ -198,6 +207,8 @@ class ServicesMixin(DAPClient):
         """
         if (pipeline is None) == (app is None):
             raise ValueError('Pass exactly one of pipeline or app')
+        if app is not None:
+            _refuse_beside_app(app_id=app_id)
         # json.dumps would send a non-finite setting as a NaN/Infinity literal the server accepts,
         # so it would validate: refused, by where it is, before the call (and outside the try below,
         # which would report it as a failed validation)
@@ -207,6 +218,8 @@ class ServicesMixin(DAPClient):
         try:
             if source is not None:
                 kwargs['source'] = source
+            if app_id is not None:
+                kwargs['appId'] = app_id
 
             result = await self.call('rrext_validate', **kwargs)
             # The server omits the keys entirely when a pipeline is clean —

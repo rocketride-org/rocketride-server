@@ -54,9 +54,13 @@ def _instance():
     inst = _Instance.__new__(_Instance)
     # A filter in the pipe, not its endpoint: IInstanceBase.open has nothing else to do
     store = _Store()
-    # A stand-in global serving the one store to the call, as store_for does
+    # A stand-in global serving the one store to the call, as store_for does, on a connection that may write
     inst.IGlobal = SimpleNamespace(
-        store=store, _stores={}, store_for=lambda settings: store, glb=SimpleNamespace(logicalType='store')
+        store=store,
+        _stores={},
+        store_for=lambda settings: store,
+        glb=SimpleNamespace(logicalType='store'),
+        may_write=True,
     )
     inst._settings = {}
     inst.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(logicalType='source'))

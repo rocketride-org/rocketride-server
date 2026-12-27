@@ -170,3 +170,59 @@ export function mapScheduleRows(pipeline: Record<string, unknown>, deployment: D
 			};
 		});
 }
+
+// =============================================================================
+// LIVE RUNS
+// =============================================================================
+
+/** The fields of one `rrext_get_tasks` row the deployment drawer reads. */
+export interface LiveTaskRow {
+	source?: string;
+	audience?: string;
+	runKind?: string;
+	controlId?: string;
+	pipeline?: { project_id?: string } | null;
+}
+
+/** Whether a task row is a deploy run of this deployment (liveRunsOf). */
+function isDeployRunOf(t: LiveTaskRow, projectId: string, teamId: string): boolean {
+	return t.pipeline?.project_id === projectId && !!t.source && t.audience === teamId && t.runKind === 'deploy';
+}
+
+/**
+ * Which sources of one deployment have a live run.
+ *
+ * A deploy run's task row carries the audience of the publication it serves
+ * through: the same string as the deployment's teamId, for a team, a personal
+ * space, the organization and the store alike. runKind too: an ordinary
+ * pipeline run on the same project and source does not count. The rows say
+ * nothing of who started a run, so which one Stop acts on is the server's
+ * answer (deployOps.ts, stopTargetOf), never a row picked here.
+ *
+ * @param tasks - The rows of `rrext_get_tasks`.
+ * @param projectId - The pipe's short id.
+ * @param teamId - The deployment row's audience.
+ * @returns sourceId -> true while a run is live.
+ */
+export function liveRunsOf(tasks: ReadonlyArray<LiveTaskRow>, projectId: string, teamId: string): Record<string, boolean> {
+	const runningSources: Record<string, boolean> = {};
+	for (const t of tasks) {
+		if (isDeployRunOf(t, projectId, teamId)) runningSources[t.source as string] = true;
+	}
+	return runningSources;
+}
+
+/**
+ * The control ids of one source's live deploy runs, from the same rows and
+ * by the same rule as liveRunsOf. The task list shows only runs that are
+ * running, starting or dormant, never one that has ended.
+ *
+ * @param tasks - The rows of `rrext_get_tasks`.
+ * @param projectId - The pipe's short id.
+ * @param teamId - The deployment row's audience.
+ * @param sourceId - The source.
+ * @returns The control ids of its live runs.
+ */
+export function liveControlsOf(tasks: ReadonlyArray<LiveTaskRow>, projectId: string, teamId: string, sourceId: string): string[] {
+	return tasks.filter((t) => isDeployRunOf(t, projectId, teamId) && t.source === sourceId && typeof t.controlId === 'string').map((t) => t.controlId as string);
+}

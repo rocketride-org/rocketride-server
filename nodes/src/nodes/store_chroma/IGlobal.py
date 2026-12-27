@@ -36,18 +36,22 @@ class IGlobal(StoreGlobalBase):
 
     CREDENTIAL_TYPE = 'chroma'
 
-    # Its connection lists the tenants and databases it may reach, both of which the node names
-    CREDENTIAL_CONFIG_TARGETS = ('tenant', 'database')
+    # Its service scopes the tenant and the database, both of which the node names (or takes from its
+    # connection when the connection allows exactly one)
+    SCOPED_SETTINGS = ('tenant', 'database')
 
     def _build_client(self, creds: Any) -> Any:
         """Open the Chroma client on the connection's URL and token, for the node's tenant and database.
 
-        Opening asks Chroma for its identity, the tenant and the database, so
-        a Chroma that cannot be reached fails the pipeline's start.
+        The tenant and the database are the ones the node names, or the
+        connection's one each when the node names none, both checked against
+        the connection before this is called (``scoped``). Opening asks Chroma
+        for its identity, the tenant and the database, so a Chroma that cannot
+        be reached fails the pipeline's start.
         """
         from .client import connect
 
-        return connect(creds, self.config['tenant'], self.config['database'])
+        return connect(creds, self.scoped['tenant'], self.scoped['database'])
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store on the caller's client."""

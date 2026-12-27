@@ -8,6 +8,7 @@
  */
 
 import type { ReactNode } from 'react';
+import type { Item } from 'rocketride';
 import type { TurnController } from './turns/turnController';
 
 // =============================================================================
@@ -46,6 +47,14 @@ export interface ChatMessage {
 	 * body is not drawn falls back to its `text`.
 	 */
 	body?: ChatMessageBody;
+	/** On the row that carries a turn's result: how long the turn spent working, in ms (time waiting on the user excluded). */
+	elapsedMs?: number;
+	/**
+	 * On a bot row: the answer's items, in the model's order, when the answer holds more than
+	 * text (JSON, an image, audio, video). The bubble draws them in place of `text`, which keeps
+	 * the answer's plain text. A host `body` wins over them.
+	 */
+	items?: Item[];
 }
 
 /** A card under a bot row: how the request that wrote it ended. The shell knows nothing of what it means. */
@@ -78,6 +87,16 @@ export interface ChatMessageBody {
 /** Draws a message's {@link ChatMessage.body}; null falls back to the text. */
 export type ChatMessageBodyRenderer = (message: ChatMessage) => ReactNode;
 
+/** How ChatView draws the thread: 'bubbles' (the default, bordered bubbles) or 'transcript' (plain prose with an avatar column). */
+export type ChatVariant = 'bubbles' | 'transcript';
+
+/**
+ * Draws the avatar beside an agent segment (the rows after a user row) in the transcript look. Called once per
+ * segment, with the segment's first row; `isLatest` is true only for the thread's last segment, the one that holds
+ * the running turn (its first row may be a status row, or the turn's opening user row when nothing has come back yet).
+ */
+export type ChatAvatarRenderer = (message: ChatMessage, at: { isLatest: boolean }) => ReactNode;
+
 // =============================================================================
 // VIEW PROPS
 // =============================================================================
@@ -102,12 +121,20 @@ export interface IChatViewProps {
 	emptySlot?: ReactNode;
 	/** Optional node rendered before the input field (reserved for future attachments). */
 	leadingInputSlot?: ReactNode;
-	/** A row of the host's controls above the input row (see ChatInputFieldProps.controlsRow). */
-	controlsRow?: { start?: ReactNode; end?: ReactNode };
+	/** The host's controls along the bottom edge of the composer's box, and its tray inside the box above them (see ChatInputFieldProps.controlsRow). */
+	controlsRow?: { start?: ReactNode; end?: ReactNode; tray?: ReactNode };
 	/** Turn controls from `useChatMessages().turn`: Stop (and Esc) while a turn runs, and Edit and Remove on queued messages. Without it the view is v0's. */
 	turn?: ChatTurnView;
 	/** Handles a press on a row's card. Without it the card's links and buttons show disabled. */
 	onCardAction?: (messageId: number, action: ChatCardAction) => void;
+	/** Draws a row's host `body` inside its bubble (see {@link ChatMessage.body}); without it every row shows its text. The transcript look asks it for every row, with or without a body; null keeps the text. */
+	renderBody?: ChatMessageBodyRenderer;
+	/** How the thread is drawn; default 'bubbles' (see {@link ChatVariant}). */
+	variant?: ChatVariant;
+	/** Draws the avatar of each agent segment; transcript look only (see {@link ChatAvatarRenderer}). */
+	renderAvatar?: ChatAvatarRenderer;
+	/** Draws a row's card in place of the stock one, in any look; null keeps the stock card. */
+	renderCard?: ChatMessageBodyRenderer;
 }
 
 // =============================================================================
@@ -158,6 +185,8 @@ export interface ChatAskCard {
 	readonly detail?: string;
 	/** The label of an "Always allow" button, when the request offers one ("Always allow schedule changes"). */
 	readonly alwaysLabel?: string;
+	/** What the request will call if allowed, one line each ("GET api.github.com/repos"). Drawn in the transcript look. */
+	readonly calls?: readonly string[];
 }
 
 /** How a card ended. 'stopped': the turn ended first (Stop, the turn settling, a clear, an unmount), so nobody answered it. */
@@ -173,6 +202,18 @@ export interface ChatAsking {
 	 * card closes as approved. Does nothing once the card has ended.
 	 */
 	approve(): void;
+	/**
+	 * Replaces the waiting card's content (its title, detail, Always allow and
+	 * calls), when something the request reads changed what the card should say
+	 * (the user switched the agent to Auto, and the card now asks for another
+	 * reason). The card keeps its id, its place and its `answer`; a click, or
+	 * approve(), answers it as it now reads. Does nothing once the card has ended.
+	 * Optional because a ChatAsking may be built outside the shell (a request
+	 * wrapping the turn's ask); the shell's own turn always has it.
+	 *
+	 * @param card - What the card says from now on.
+	 */
+	update?(card: ChatAskCard): void;
 }
 
 /** A waiting card, as the view draws it. */
@@ -189,7 +230,7 @@ export interface ChatAskView {
 /**
  * The running turn, as an injected `request` sees it. Once the turn settles
  * (its answer or error, or Stop's grace running out) it is inert: the status
- * sink drops rows and `takeQueued` returns [].
+ * sink and `showResult` drop rows and `takeQueued` returns [].
  */
 export interface ChatTurn {
 	/** The rows before this turn's opening user row: the conversation the turn answers in. */
@@ -210,6 +251,18 @@ export interface ChatTurn {
 	 * stopping or settled, it shows nothing and answers 'stopped' at once.
 	 */
 	ask(card: ChatAskCard): ChatAsking;
+	/**
+	 * Puts one finished result in the thread now, while the turn works: the
+	 * same bot row a returned result becomes (its text, key, items and error
+	 * flag), after the turn's rows so far and before any queued row. The row
+	 * is the thread's from then on, so a Stop keeps it, above the stop row.
+	 * The controller writes the returned results as rows of their own, so a
+	 * result shown here is left out of what the request returns. On a turn
+	 * that has settled it shows nothing.
+	 *
+	 * @param result - The result, as the request would have returned it.
+	 */
+	showResult(result: TextResult): void;
 }
 
 /** Where a chat's one turn slot stands. */
@@ -229,6 +282,8 @@ export interface ChatTurnView {
 	answerAsk(id: number, answer: Exclude<ChatAskAnswer, 'stopped'>): void;
 	/** The composer's unsent text, held by the chat, so a composer drawn again by a layout change starts from it. Without it the composer keeps its own. */
 	readonly draft?: { get(): string; set(text: string): void };
+	/** When the running turn began (epoch ms); absent while idle. */
+	readonly startedAt?: number;
 }
 
 // =============================================================================
@@ -238,6 +293,10 @@ export interface ChatTurnView {
 export interface TextResult {
 	text: string;
 	key: string;
+	/** The answer's items, when it holds more than text: the row draws them (see {@link ChatMessage.items}). */
+	items?: Item[];
+	/** True when this result is a failed answer: `text` is its error, drawn as an error row. */
+	isError?: boolean;
 }
 
 // =============================================================================

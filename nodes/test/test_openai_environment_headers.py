@@ -176,15 +176,20 @@ CASES = [
         _langchain,
     ),
     _Case('llm_xai', 'rocketride.llm_xai', {'xai': {'apikey': _KEY}}, {'model': 'grok-4-1-fast-reasoning'}, _KEY, _xai),
-    # Ollama takes no key: an unset one is sent as the fixed local key
+    # Ollama takes no key: an unset one is sent as the fixed local key. Its server is its connection's
     _Case(
-        'llm_ollama', 'rocketride.llm_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, KEYLESS_API_KEY, _langchain
+        'llm_ollama',
+        'rocketride.llm_ollama',
+        {'ollama': {'serverbase': 'http://127.0.0.1:11434'}},
+        {},
+        KEYLESS_API_KEY,
+        _langchain,
     ),
     _Case(
         'llm_vision_ollama',
         'rocketride.image_vision_ollama',
+        {'ollama': {'serverbase': 'http://127.0.0.1:11434'}},
         {},
-        {'serverbase': 'http://127.0.0.1:11434'},
         'ollama',
         _langchain,
     ),
@@ -253,7 +258,13 @@ def _assert_only_the_connection(request: Any, key: str) -> None:
 def test_every_openai_client_sends_only_what_the_connection_names(monkeypatch, case):
     for name, value in _ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
-    glb = _iglobal(monkeypatch, case.folder, case.logical_type, StandInServer(case.credentials), case.config)
+    glb = _iglobal(
+        monkeypatch,
+        case.folder,
+        case.logical_type,
+        StandInServer(case.credentials, scopes={kind: {'model': '*'} for kind in case.credentials}),
+        case.config,
+    )
 
     glb.beginGlobal()
     try:
@@ -272,7 +283,11 @@ def test_the_embedder_sends_only_what_the_connection_names(monkeypatch):
     for name, value in _ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
     glb = _iglobal(
-        monkeypatch, 'embedding_openai', 'rocketride.embedding_openai', StandInServer({'openai': {'apikey': _KEY}}), {}
+        monkeypatch,
+        'embedding_openai',
+        'rocketride.embedding_openai',
+        StandInServer({'openai': {'apikey': _KEY}}, scopes={'openai': {'model': '*'}}),
+        {},
     )
     wrapper_module = importlib.import_module(type(glb).__module__.rsplit('.', 1)[0] + '.OpenAIEmbeddingWrapper')
     sent = []

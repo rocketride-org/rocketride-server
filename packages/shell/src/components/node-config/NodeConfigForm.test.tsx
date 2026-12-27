@@ -40,8 +40,9 @@ import { test } from 'node:test';
 import React from 'react';
 import type { ServiceProperty } from 'rocketride';
 
-import { find, shallow } from '../../util/testShallow';
+import { find, findAll, shallow } from '../../util/testShallow';
 import { Banner } from '../banner/Banner';
+import { Disclosure } from '../disclosure/Disclosure';
 import type { IConfigTree } from './model';
 import NodeConfigForm from './NodeConfigForm';
 import type { INodeConfigFormHandle, INodeConfigFormProps } from './NodeConfigForm';
@@ -186,7 +187,6 @@ test('a pipeline node whose config carries a secureParameters block shows nothin
 	assert.equal(form.widget(TextWidget, 'apikey').storedSecurely, false);
 	assert.equal(form.widget(UploadWidget, 'serviceKey').storedSecurely, false);
 	assert.equal(form.oauth().authenticated, false);
-	assert.equal('secureParameters' in form.oauth().config, false);
 
 	// Saved untouched: the submit hands back the config without the block
 	assert.equal(form.submit(), true);
@@ -274,6 +274,15 @@ test('a sign-in the connection holds shows as signed in, and Disconnect takes it
 	// Disconnect: off the held list, so signed out
 	form.oauth().onDisconnect();
 	assert.equal(form.oauth().authenticated, false);
+});
+
+test('a sign-in field is handed only its state: the provider, whether a grant is held, Disconnect and disabled', () => {
+	const fields: ServiceProperty[] = [{ name: 'grant', type: 'oauth2', title: 'Microsoft', path: 'grant' }];
+	const form = holdForm(fields, {}, ['grant']);
+
+	// Nothing of the node: no config, no node id or name, no node type
+	assert.deepEqual(Object.keys(form.oauth()).sort(), ['authenticated', 'disabled', 'onDisconnect', 'provider']);
+	assert.equal(form.oauth().provider, 'microsoft');
 });
 
 // =============================================================================
@@ -414,4 +423,144 @@ test('a value under a selector branch that is not chosen is no problem at all, s
 
 	assert.equal(bannerText(form.draw()), null);
 	assert.equal(form.submit(), true);
+});
+
+// =============================================================================
+// FIELDS ANOTHER FORM DRAWS
+// =============================================================================
+
+test('a field another form over the same config draws gets no field and no banner here, and still blocks a submit', () => {
+	const schema: ServiceProperty[] = [
+		{ name: 'host', path: 'host', type: 'string', required: true } as ServiceProperty,
+		{ name: 'port', path: 'port', type: 'integer', minimum: 1 } as ServiceProperty,
+	];
+	const handle: { current: INodeConfigFormHandle | null } = { current: null };
+	const failures: IConfigProblem[][] = [];
+	const submitted: IConfigTree[] = [];
+	const props: INodeConfigFormProps = {
+		schema: { properties: schema },
+		config: { host: 'db.local', port: 0 },
+		nodeId: 'n1',
+		onChange: () => undefined,
+		onSubmit: (values) => submitted.push(values),
+		onError: (problems) => failures.push(problems),
+		drawnElsewhere: new Set(['port']),
+	};
+	const form = shallow((given: INodeConfigFormProps) => renderForm(given, handle), props);
+	const drawn = form.render({});
+	assert.equal(find(drawn, (candidate) => (candidate.props as AnyProps).id === 'rr-cfg-n1-port'), undefined, 'no field for port');
+	assert.ok(find(drawn, (candidate) => (candidate.props as AnyProps).id === 'rr-cfg-n1-host'), 'host is drawn');
+	assert.equal(bannerText(drawn), null, 'the other form says what is wrong with port');
+	assert.equal(handle.current?.submit(), false);
+	assert.deepEqual([submitted.length, failures.map((problems) => problems.map((problem) => problem.path))], [0, [['port']]]);
+});
+
+// =============================================================================
+// SETTINGS FEW PEOPLE CHANGE: "MORE OPTIONS"
+// =============================================================================
+
+/** A node's settings: a host everyone sets, and a timeout and a retry count few people change. */
+const ADVANCED_FIELDS: ServiceProperty[] = [
+	{ name: 'host', path: 'host', type: 'string', title: 'Host' } as ServiceProperty,
+	{ name: 'timeout', path: 'timeout', type: 'integer', title: 'Timeout', default: 30, minimum: 1, advanced: true } as ServiceProperty,
+	{ name: 'retries', path: 'retries', type: 'integer', title: 'Retries', default: 3, advanced: true } as ServiceProperty,
+];
+
+/**
+ * The "More options" line's props, if the form draws one.
+ *
+ * @param drawn - The drawn form.
+ * @returns Its props.
+ */
+function moreOf(drawn: React.ReactElement): AnyProps | undefined {
+	return find(drawn, (candidate) => candidate.type === Disclosure)?.props as AnyProps | undefined;
+}
+
+/**
+ * Where a setting's field is drawn: above the "More options" line, under it, or nowhere.
+ *
+ * @param drawn - The drawn form.
+ * @param path - The setting's path.
+ * @returns The place.
+ */
+function placeOf(drawn: React.ReactElement, path: string): 'top' | 'more' | 'none' {
+	const id = `rr-cfg-n1-${path.replace(/[^A-Za-z0-9_-]/g, '-')}`;
+	const has = (node: React.ReactNode): boolean => findAll(node, (candidate) => (candidate.props as AnyProps).id === id).length > 0;
+	if (has(moreOf(drawn)?.children as React.ReactNode)) return 'more';
+	return has(drawn) ? 'top' : 'none';
+}
+
+test('settings flagged advanced are drawn under one closed "More options"; the others stay above it, and a form with none draws no line', () => {
+	const form = holdForm(ADVANCED_FIELDS, {});
+	const drawn = form.draw();
+	assert.deepEqual([moreOf(drawn)?.summary, moreOf(drawn)?.open], ['More options', false]);
+	assert.deepEqual([placeOf(drawn, 'host'), placeOf(drawn, 'timeout'), placeOf(drawn, 'retries')], ['top', 'more', 'more']);
+
+	// Clicked, it opens; a value typed under it is an edit like any other
+	moreOf(drawn)?.onToggle(true);
+	assert.equal(moreOf(form.draw())?.open, true);
+	form.widget(TextWidget, 'timeout').onChange(60);
+	assert.deepEqual(form.changes.at(-1), { timeout: 60 });
+	assert.equal(form.submit(), true);
+
+	// No flagged setting: no line
+	assert.equal(moreOf(holdForm(NODE_FIELDS, {}).draw()), undefined);
+});
+
+test('"More options" starts open when a setting under it holds a value, and stays open while that value is cleared', () => {
+	const form = holdForm(ADVANCED_FIELDS, { timeout: 60 });
+	assert.equal(moreOf(form.draw())?.open, true);
+	form.widget(TextWidget, 'timeout').onChange(undefined);
+	assert.deepEqual(form.changes.at(-1), {});
+	assert.equal(moreOf(form.draw())?.open, true);
+});
+
+test('"More options" stays closed over settings that hold only their declared defaults (a saved connection stores each field at its default)', () => {
+	// A MySQL connection as saved: its port and retries at their defaults, nothing the person chose
+	const form = holdForm(ADVANCED_FIELDS, { host: 'db.local', timeout: 30, retries: 3 });
+	assert.equal(moreOf(form.draw())?.open, false);
+	// A value other than the default is one the person set: shown
+	assert.equal(moreOf(holdForm(ADVANCED_FIELDS, { host: 'db.local', timeout: 30, retries: 5 }).draw())?.open, true);
+});
+
+test('a flagged setting that is required with no default stays above "More options"', () => {
+	const schema: ServiceProperty[] = [...ADVANCED_FIELDS, { name: 'region', path: 'region', type: 'string', title: 'Region', required: true, advanced: true } as ServiceProperty];
+	const drawn = holdForm(schema, {}).draw();
+	assert.deepEqual([placeOf(drawn, 'region'), placeOf(drawn, 'timeout'), moreOf(drawn)?.open], ['top', 'more', false]);
+});
+
+test('a refused submit opens a "More options" the person closed over a problem', () => {
+	// The stored timeout is under its minimum: the line is open on the problem
+	const form = holdForm(ADVANCED_FIELDS, { timeout: 0 });
+	assert.equal(moreOf(form.draw())?.open, true);
+	// Closed by the person, it stays closed until a save is refused
+	moreOf(form.draw())?.onToggle(false);
+	assert.equal(moreOf(form.draw())?.open, false);
+	assert.equal(form.submit(), false);
+	assert.deepEqual(form.failures.at(-1)?.map((problem) => problem.path), ['timeout']);
+	assert.equal(moreOf(form.draw())?.open, true);
+	// A problem under the line has its field, so the banner does not repeat it
+	assert.equal(bannerText(form.draw()), null);
+});
+
+test('a flagged selector goes under "More options" with its chosen branch, and a flagged group with its children', () => {
+	const schema: ServiceProperty[] = [
+		{ name: 'host', path: 'host', type: 'string', title: 'Host' } as ServiceProperty,
+		{
+			name: 'watermark',
+			path: 'watermark',
+			type: 'string',
+			title: 'Watermark',
+			default: 'no',
+			advanced: true,
+			enum: { no: { title: 'No' }, yes: { title: 'Yes', properties: [{ name: 'position', path: 'yes.position', type: 'string', title: 'Position' }] } },
+		} as ServiceProperty,
+		{ name: 'tuning', title: 'Tuning', advanced: true, properties: [{ name: 'beam', path: 'tuning.beam', type: 'integer', title: 'Beam size', default: 5 }] } as ServiceProperty,
+	];
+	// Nothing stored: closed, the selector and the group's child under it, the branch not drawn
+	const closed = holdForm(schema, {}).draw();
+	assert.deepEqual([moreOf(closed)?.open, placeOf(closed, 'host'), placeOf(closed, 'watermark'), placeOf(closed, 'tuning.beam'), placeOf(closed, 'yes.position')], [false, 'top', 'more', 'more', 'none']);
+	// The branch chosen: open, and the branch's field is under the line with its selector
+	const open = holdForm(schema, { watermark: 'yes' }).draw();
+	assert.deepEqual([moreOf(open)?.open, placeOf(open, 'watermark'), placeOf(open, 'yes.position')], [true, 'more', 'more']);
 });

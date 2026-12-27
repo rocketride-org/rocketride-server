@@ -109,8 +109,9 @@ class NodeTestConfig:
     properties: List[Any] = field(default_factory=list)
     # The node's ``credentials`` block (the connection type it needs), None when it declares none
     credentials: Optional[Dict[str, Any]] = None
-    # The connection the test adds and chooses for such a node (``test.connection``):
-    # ``{fields, secretFields}`` as ``rrext_credentials`` ``create`` takes them
+    # The connection the test adds for such a node, which its config names (``test.connection``):
+    # ``{fields, secretFields, scopes}`` as ``rrext_credentials`` ``create`` takes them, ``scopes`` the map of
+    # what it allows by setting
     connection: Dict[str, Any] = field(default_factory=dict)
 
     def get_test_id(self) -> str:

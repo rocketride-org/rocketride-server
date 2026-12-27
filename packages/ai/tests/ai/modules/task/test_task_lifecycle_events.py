@@ -262,9 +262,9 @@ async def test_a_control_stopped_with_its_engine_hears_only_the_engines_end(cata
     listener = _task_listener(ts)
     stop = TaskEngine.stop_task
 
-    async def stop_telling_the_end(self, reason='user'):
+    async def stop_telling_the_end(self, reason='user', graceful=False):
         """The stop, then the engine's end to every holder."""
-        await stop(self, reason)
+        await stop(self, reason, graceful=graceful)
         await _engine_says(self, 'end', reason=reason)
 
     monkeypatch.setattr(TaskEngine, 'stop_task', stop_telling_the_end)
@@ -913,7 +913,7 @@ async def test_an_event_is_numbered_above_what_its_continuum_was_offered_not_onl
 async def test_a_traces_identity_in_the_analytics_is_the_seq_its_begin_was_delivered_under(catalog, engines):
     """A flow begin numbered again on delivery: the analytics keep the seq that was recorded and sent, never the one it was built with."""
     ts = _server()
-    control = await _start(ts, _pipeline())
+    control = await _start(ts, _pipeline(), args=['--isolated'])
     engine = control.task
     writer = _Writer(5000)
 
@@ -977,8 +977,8 @@ async def test_a_numbered_step_that_raises_never_costs_the_event(catalog, engine
 async def test_a_pinned_controls_copies_carry_its_version_and_pinned_and_an_unpinned_ones_do_not(catalog, engines):
     """What keeps a pinned DVR stream from going quiet: every copy of its run's events names the version, pinned."""
     ts = _server()
-    pinned = await _start(ts, _pipeline())
-    unpinned = await _start(ts, _copy())
+    pinned = await _start(ts, _pipeline(), args=['--isolated'])
+    unpinned = await _start(ts, _copy(), args=['--isolated'])
     assert pinned.task is unpinned.task
     engine = pinned.task
     # Both serve version 3 of a team publication; only one was called as :3
@@ -1074,7 +1074,8 @@ async def test_an_engine_appends_through_another_engines_live_writer_of_the_stre
     other = _StreamWriter(control, 40)
     monkeypatch.setattr(run_log, 'WRITERS', {other.key: other})
 
-    assert await asyncio.wait_for(engine._shared_run_log(control.key), 5) is other
+    shared, _stream = await asyncio.wait_for(engine._shared_run_log(control.key), 5)
+    assert shared is other
     assert engine.build_event('apaevt_task', body={'action': 'x'}, id=engine.id)['body']['logSeq'] == 41
 
 
@@ -1132,8 +1133,8 @@ async def test_an_event_whose_shared_writer_closes_while_its_writers_are_resolve
     from ai.modules.task import run_log
 
     ts = _server()
-    first = await _start(ts, _pipeline())
-    second = await _start(ts, _copy())
+    first = await _start(ts, _pipeline(), args=['--isolated'])
+    second = await _start(ts, _copy(), args=['--isolated'])
     engine = first.task
     assert second.task is engine
     ts.broadcast_task_event = AsyncMock()

@@ -55,3 +55,13 @@ describe('AccountApi invites', () => {
 		expect(result).toBeUndefined();
 	});
 });
+
+describe('AccountApi Desktop layout', () => {
+	it('setDesktop sends the layout and the rev it was built from and resolves the new rev', async () => {
+		const client = { call: jest.fn(async () => ({ updated: true, rev: 4 })) } as any;
+		const layout = { version: 1 as const, groups: [{ id: 'mine', name: 'My apps', collapsed: false, apps: [{ id: 'app-a', by: ['me'] }] }] };
+		const result = await new AccountApi(client).setDesktop(layout, 3);
+		expect(client.call).toHaveBeenCalledWith('rrext_account_me', { subcommand: 'set_desktop', layout, rev: 3 });
+		expect(result).toEqual({ rev: 4 });
+	});
+});

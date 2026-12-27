@@ -63,28 +63,8 @@ def test_a_listed_type_carries_its_fields_and_none_of_the_proxys_members():
         'label': 'Qdrant',
         'description': 'A Qdrant server.',
         'fields': RESOLVED['properties'],
-        'scopePatterns': True,
     }
-    assert not {'origin', 'auth', 'allow', 'tls', 'test', 'defaultPort'} & set(entry)
-
-
-def test_a_type_with_a_scopes_field_is_listed_as_taking_patterns():
-    """The connection screens offer "every bucket" (``*``) and read a pattern's grants by this member."""
-    entry = catalogue.listing_entry(
-        's3',
-        {'properties': [{'name': 'buckets', 'path': 'scopes', 'type': 'array'}]},
-    )
-
-    assert entry['scopePatterns'] is True
-
-
-def test_a_type_without_a_scopes_field_is_not_listed_as_taking_patterns():
-    entry = catalogue.listing_entry(
-        'openai',
-        {'properties': [{'name': 'apikey', 'path': 'apikey', 'type': 'string', 'secret': True}]},
-    )
-
-    assert 'scopePatterns' not in entry
+    assert not {'origin', 'auth', 'allow', 'tls', 'test', 'defaultPort', 'scopePatterns'} & set(entry)
 
 
 def test_a_listed_types_fields_are_copies():
@@ -95,7 +75,7 @@ def test_a_listed_types_fields_are_copies():
 
 
 def test_a_listed_type_is_its_form_and_nothing_an_older_answer_carries_beside_it():
-    """An older answer's own ``scopePatterns`` is not read: the member follows the scopes field alone."""
+    """An answer's members other than the form's are not read."""
     entry = catalogue.listing_entry('s3', {'scopePatterns': True, 'origin': '$endpoint', 'properties': []})
     assert set(entry) == {'type', 'label', 'description', 'fields'}
 
@@ -107,6 +87,32 @@ def test_field_paths_split_plain_and_secret_fields_with_their_required_flag():
     assert secret == {'apikey': False}
 
 
+def test_field_paths_hold_each_credential_modes_fields_by_path_required_in_that_mode():
+    """The selector is a plain field; each mode's own fields are listed under ``<mode>.<name>``, once each."""
+    from ..credentials.types_fixture import arangoish, field, mode_field, moded
+
+    plain, secret = catalogue.field_paths(arangoish())
+
+    assert plain == {'url': False, 'credentialMode': False, 'basic.user': True}
+    assert secret == {'basic.password': False, 'jwt.token': True}
+    # A CA field inside a mode is one the commands check too
+    ca = {**mode_field('own', 'caCertificate'), 'role': 'ca'}
+    schema = moded([field('url')], {'own': [ca, mode_field('own', 'apikey')], 'none': [mode_field('none', 'apikey')]})
+    assert catalogue.ca_field_paths(schema) == ['own.caCertificate']
+    # The leaves, in the form's order: the selector itself, then its modes' fields
+    assert [prop['path'] for prop in catalogue.leaf_fields(schema)] == [
+        'url',
+        'credentialMode',
+        'own.caCertificate',
+        'own.apikey',
+        'none.apikey',
+    ]
+    # The listing shows the form as the engine resolved it: the selector holds its modes' fields
+    listed = catalogue.listing_entry('moded', schema)['fields']
+    assert [prop['path'] for prop in listed] == ['url', 'credentialMode']
+    assert list(listed[1]['enum']) == ['own', 'none']
+
+
 #: The connection types the shipped nodes declare, as the engine parses them
 SHIPPED_TYPES = (
     'anthropic',
@@ -115,6 +121,7 @@ SHIPPED_TYPES = (
     'arangodb',
     'astra',
     'atlas',
+    'aws',
     'azure_blob',
     'bland',
     'butterbase',
@@ -133,14 +140,11 @@ SHIPPED_TYPES = (
     'exa',
     'falkordb',
     'firecrawl',
-    'firestore',
-    'gemini',
     'git',
     'github',
     'gmi',
     'gohighlevel',
-    'google_sheets',
-    'google_storage',
+    'google',
     'guild',
     'hotdata',
     'http',
@@ -153,7 +157,7 @@ SHIPPED_TYPES = (
     'mcp',
     'mem0',
     'memory_redis',
-    'microsoft_users',
+    'microsoft',
     'milvus',
     'minimax',
     'mistral',
@@ -163,6 +167,7 @@ SHIPPED_TYPES = (
     'nebius',
     'neo4j',
     'notion',
+    'ollama',
     'openai',
     'openai_compatible',
     'opensearch',
@@ -179,6 +184,7 @@ SHIPPED_TYPES = (
     's3',
     'sharepoint',
     'slack',
+    'smb',
     'tavily',
     'telegram',
     'tenki',
@@ -205,7 +211,11 @@ def test_the_shipped_catalogue_is_the_set_the_proxy_serves_today():
     so moving the listing here showed no type that was not listed before. The pin is the set of names, not a count, so
     a type added, removed or refused fails here by its name: the day the sets differ is a visible change. The
     connections batch added aparavi, butterbase, git, guild, http, masky, mcp, opensearch, oura, pipedrive and
-    telegram. Pinecone and Weaviate became connection types when those two stores took a connection (79 types).
+    telegram. Pinecone and Weaviate became connection types when those two stores took a connection, SMB when its
+    node's key moved into a connection, and Google and Microsoft as sign-in connections, Ollama when its server's
+    address moved into a connection. One account is one type, whichever nodes use it and however it signs in: AWS (an
+    access key), Google (a sign-in, a service account or an API key) and Microsoft (a sign-in or an app registration)
+    (79 types).
     """
     # The types come from the engine's parse: a run without it lists none, so this pin is the engine's alone
     pytest.importorskip('rocketlib')

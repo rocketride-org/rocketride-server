@@ -35,9 +35,9 @@ import SqlApp, { SqlDevTool } from './SqlApp';
 import { SqlDevToolSidebar } from './SqlSidebar';
 
 /**
- * SQL Explorer app descriptor. The client area hosts the connection landing
- * view and (in later phases) the per-connection workbench documents; the
- * sidebar carries the app navigation and, once a connection is open, the
+ * SQL Explorer app descriptor. The client area hosts the database landing
+ * view and (in later phases) the per-database workbench documents; the
+ * sidebar carries the app navigation and, once a database is open, the
  * schema tree.
  */
 const SQL_APP: AppDescriptor = {
@@ -54,7 +54,7 @@ const SQL_APP: AppDescriptor = {
 	// sidebar and the status bar.
 	app: SqlApp,
 	// Dev-tool mounts: the workbench in the host's main area, the
-	// connections/schema sidebar in the host's sidebar — actions and state
+	// databases/schema sidebar in the host's sidebar — actions and state
 	// sync over the peer channel (sqlBridge).
 	devToolFrame: SqlDevTool,
 	devToolSidebar: SqlDevToolSidebar,

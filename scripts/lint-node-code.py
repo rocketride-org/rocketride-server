@@ -189,6 +189,9 @@ MUTATORS = {
     '__delitem__',
 }
 
+#: Builtins whose call makes a new object: rebinding an alias to one cuts it from the module's container.
+_FRESH_CONSTRUCTORS = {'dict', 'list', 'set', 'tuple', 'frozenset', 'bytearray'}
+
 #: Methods that put a value into a container (MUTATORS less the ones that take one out), and a queue's put: what
 #: instance-shared reads as a store
 STORERS = {
@@ -571,7 +574,7 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         calls=('http.request',),
         keyword='verify',
         function='call',
-        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+        reason="the n8n connection's Verify TLS field (verifyTls), off only when the user turns it off",
         value='verify_tls',
     ),
     OutboundException(
@@ -580,7 +583,7 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         calls=('http.get',),
         keyword='verify',
         function='preflight',
-        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+        reason="the n8n connection's Verify TLS field (verifyTls), off only when the user turns it off",
         value='verify_tls',
     ),
     OutboundException(
@@ -589,7 +592,7 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         calls=('kwargs',),
         keyword='verify',
         function='trigger_webhook',
-        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off, in the "
+        reason="the n8n connection's Verify TLS field (verifyTls), off only when the user turns it off, in the "
         'request arguments trigger_webhook builds as a dict',
         value='verify_tls',
     ),
@@ -599,7 +602,7 @@ OUTBOUND_EXCEPTIONS: Tuple[OutboundException, ...] = (
         calls=('http.request',),
         keyword='verify',
         function='call',
-        reason="the node's own Verify TLS setting (verifyTls), off only when the user turns it off",
+        reason="the Guild connection's Verify TLS field (verifyTls), off only when the user turns it off",
         value='verify_tls',
     ),
     OutboundException(
@@ -1556,9 +1559,9 @@ def function_scopes(node: ast.AST, enclosing: frozenset = frozenset()) -> Iterat
             yield from function_scopes(sub, bound)
 
 
-def taint_from(func: ast.AST, names: Set[str]) -> Set[str]:
+def taint_from(func: ast.AST, names: Set[str], seed: Iterable[str] = ()) -> Set[str]:
     """The names of ``func`` assigned from ``names``, iterated until no new name is tainted."""
-    tainted: Set[str] = set()
+    tainted: Set[str] = set(seed)
     while True:
         before = len(tainted)
         for sub in ast.walk(func):
@@ -1572,14 +1575,14 @@ def taint_from(func: ast.AST, names: Set[str]) -> Set[str]:
             return tainted
 
 
-def function_taint(func: ast.AST) -> Set[str]:
+def function_taint(func: ast.AST, seed: Iterable[str] = ()) -> Set[str]:
     """Return the names of ``func`` assigned from config, iterated until no new name is tainted."""
-    return taint_from(func, CONFIG_NAMES)
+    return taint_from(func, CONFIG_NAMES, seed=seed)
 
 
-def credential_taint(func: ast.AST) -> Set[str]:
+def credential_taint(func: ast.AST, seed: Iterable[str] = ()) -> Set[str]:
     """Return the names of ``func`` assigned from a credential the node fetched."""
-    return taint_from(func, CREDENTIAL_NAMES | CREDENTIAL_OF_A_CREDENTIAL)
+    return taint_from(func, CREDENTIAL_NAMES | CREDENTIAL_OF_A_CREDENTIAL, seed=seed)
 
 
 def is_caller_record(expr: ast.AST) -> bool:
@@ -2526,16 +2529,984 @@ def static_text(expr: Optional[ast.AST], constants: Dict[str, str]) -> 'tuple[st
     return text, True
 
 
+def _is_iglobal_class(node: ast.ClassDef) -> bool:
+    """True when ``node`` defines an ``IGlobal`` subclass."""
+    return node.name == 'IGlobal' or any(
+        (isinstance(b, ast.Name) and b.id == 'IGlobalBase')
+        or (isinstance(b, ast.Attribute) and b.attr == 'IGlobalBase')
+        for b in node.bases
+    )
+
+
+def _method_receiver(fn: ast.AST, imports: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """First positional parameter of a non-static method (typically ``self``), or None."""
+    if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return None
+    imp = imports or {}
+    for dec in fn.decorator_list:
+        raw = dotted_name(dec)
+        if raw == 'staticmethod' and (raw not in imp or imp[raw] == 'builtins.staticmethod'):
+            return None
+        if raw and resolve_imported(raw, imp) == 'builtins.staticmethod':
+            return None
+    pos = list(fn.args.posonlyargs) + list(fn.args.args)
+    return pos[0].arg if pos else None
+
+
+def _receiver_scopes(method: ast.AST, recv: str) -> List[Tuple[Optional[int], List[ast.AST], Set[str], Set[str]]]:
+    """
+    Iteratively collect scopes inside ``method`` where ``recv`` refers to the method's receiver.
+
+    Returns ``(parent_idx, own_body, own_locals, nonlocal_decls)`` per scope so nested locals stay
+    out of the enclosing scope's taint set while genuine captures flow inward.
+    """
+    scopes: List[Tuple[Optional[int], List[ast.AST], Set[str], Set[str]]] = []
+    stack: List[Tuple[ast.AST, Optional[int]]] = [(method, None)]
+    while stack:
+        current, parent_idx = stack.pop()
+        idx = len(scopes)
+        body: List[ast.AST] = []
+        nested: List[ast.AST] = []
+        nonlocals: Set[str] = set()
+        for sub in own_nodes(current):
+            if isinstance(sub, ast.ClassDef):
+                continue
+            if isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                if recv not in local_names(sub):
+                    nested.append(sub)
+                continue
+            if isinstance(sub, ast.Nonlocal):
+                nonlocals.update(sub.names)
+            body.append(sub)
+        own_locals = local_names(current) - nonlocals if parent_idx is not None else set()
+        scopes.append((parent_idx, body, own_locals, nonlocals))
+        for child in reversed(nested):
+            stack.append((child, idx))
+    return scopes
+
+
+def _reads_self_attr(expr: ast.AST, attrs: Set[str], recv: str = 'self') -> bool:
+    """True when ``expr`` reads ``<recv>.<attr>`` for any attribute in ``attrs`` without shadowing ``recv``."""
+    if not attrs:
+        return False
+    todo = [expr]
+    while todo:
+        sub = todo.pop()
+        if isinstance(sub, ast.Lambda) and recv in local_names(sub):
+            continue
+        if (
+            isinstance(sub, ast.Attribute)
+            and sub.attr in attrs
+            and isinstance(sub.value, ast.Name)
+            and sub.value.id == recv
+        ):
+            return True
+        todo.extend(ast.iter_child_nodes(sub))
+    return False
+
+
+class _MemoTables(NamedTuple):
+    """The memoised names of one file (``_memo_tables``)."""
+
+    memo_scopes: Dict[int, Set[str]]
+    class_memo: Dict[str, Set[str]]
+    iglobal_classes: Set[str]
+    scope_parent: Dict[int, Optional[int]]
+    scope_locals: Dict[int, Set[str]]
+    scope_globals: Dict[int, Set[str]]
+
+    def is_memo_name(self, name: str, scope_id: int) -> bool:
+        """Whether ``name``, read in the scope ``scope_id``, is a memoised function."""
+        memo_scopes, scope_parent = self.memo_scopes, self.scope_parent
+        scope_locals, scope_globals = self.scope_locals, self.scope_globals
+        cur: Optional[int] = scope_id
+        while cur is not None:
+            if name in scope_globals.get(cur, ()):
+                return name in memo_scopes.get(0, ())
+            if name in memo_scopes.get(cur, ()):
+                return True
+            if cur != 0 and name in scope_locals.get(cur, ()):
+                return False
+            cur = scope_parent.get(cur)
+        return False
+
+    def iglobal_memo(self) -> Set[str]:
+        """The memoised methods of the file's ``IGlobal`` classes."""
+        return {name for cls in self.iglobal_classes for name in self.class_memo.get(cls, ())}
+
+
+def _memo_tables(tree: ast.Module) -> _MemoTables:
+    """Find the memoised functions and methods of ``tree``: by decorator, by assignment, through aliases."""
+    imports = file_imports(tree)
+    imported_roots = set(imports)
+    for imp in ast.walk(tree):
+        if isinstance(imp, ast.Import):
+            for alias in imp.names:
+                imported_roots.add((alias.asname or alias.name).split('.')[0])
+
+    def _is_memo_callable(expr: ast.AST, *, require_imported: bool = False) -> bool:
+        raw = dotted_name(expr)
+        if not raw:
+            return False
+        if require_imported and raw.partition('.')[0] not in imported_roots:
+            return False
+        resolved = resolve_imported(raw, imports)
+        return bool(resolved and resolved.rpartition('.')[2] in MEMO_DECORATORS)
+
+    memo_decs: Set[str] = set()
+    memo_scopes: Dict[int, Set[str]] = {0: set()}
+    class_memo: Dict[str, Set[str]] = {}
+    class_defs: Dict[str, Set[str]] = {}
+    iglobal_classes: Set[str] = set()
+    scope_parent: Dict[int, Optional[int]] = {0: None}
+    scope_locals: Dict[int, Set[str]] = {0: set()}
+    scope_globals: Dict[int, Set[str]] = {0: set()}
+    scoped_assigns: List[Tuple[ast.AST, int, frozenset, Optional[str], bool]] = []
+    func_by_scope: List[Tuple[ast.AST, int, Optional[str], bool]] = []
+    tables = _MemoTables(memo_scopes, class_memo, iglobal_classes, scope_parent, scope_locals, scope_globals)
+    _is_memo_name = tables.is_memo_name
+
+    def _collect_memo_scopes(
+        node: ast.AST,
+        scope_id: int = 0,
+        bound: frozenset = frozenset(),
+        cls_name: Optional[str] = None,
+        in_class_body: bool = False,
+    ) -> None:
+        for sub in own_nodes(node):
+            if isinstance(sub, ast.ClassDef):
+                if _is_iglobal_class(sub):
+                    iglobal_classes.add(sub.name)
+                _collect_memo_scopes(sub, scope_id, bound, sub.name, True)
+            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if in_class_body and cls_name is not None:
+                    class_defs.setdefault(cls_name, set()).add(sub.name)
+                func_by_scope.append((sub, scope_id, cls_name, in_class_body))
+                sid = id(sub)
+                scope_parent[sid] = scope_id
+                declared = global_names(sub)
+                scope_globals[sid] = declared
+                scope_locals[sid] = local_names(sub) - declared
+                next_bound = (bound - declared) | local_names(sub)
+                _collect_memo_scopes(sub, sid, next_bound, cls_name, False)
+            elif isinstance(sub, ast.Lambda):
+                sid = id(sub)
+                scope_parent[sid] = scope_id
+                scope_locals[sid] = local_names(sub)
+                next_bound = bound | local_names(sub)
+                _collect_memo_scopes(sub, sid, next_bound, cls_name, False)
+            elif assigned_value(sub) is not None:
+                if in_class_body and cls_name is not None:
+                    for t in write_targets(sub):
+                        class_defs.setdefault(cls_name, set()).update(assigned_names(t))
+                scoped_assigns.append((sub, scope_id, bound, cls_name, in_class_body))
+
+    def _record_memo(names_written: Iterable[str], scope_id: int, cls_name: Optional[str], in_class_body: bool) -> None:
+        if in_class_body and cls_name is not None:
+            class_memo.setdefault(cls_name, set()).update(names_written)
+        else:
+            memo_scopes.setdefault(scope_id, set()).update(names_written)
+
+    _collect_memo_scopes(tree)
+    while True:
+        before = (
+            len(memo_decs),
+            sum(len(s) for s in memo_scopes.values()),
+            sum(len(s) for s in class_memo.values()),
+        )
+        for func, scope_id, cls_name, in_class_body in func_by_scope:
+            for dec in func.decorator_list:
+                target = dec.func if isinstance(dec, ast.Call) else dec
+                if _is_memo_callable(target) or (isinstance(target, ast.Name) and target.id in memo_decs):
+                    _record_memo((func.name,), scope_id, cls_name, in_class_body)
+        for sub, scope_id, bound, cls_name, in_class_body in scoped_assigns:
+            val = assigned_value(sub)
+            if val is None:
+                continue
+            if _is_memo_callable(val, require_imported=True) or (
+                isinstance(val, ast.Name) and val.id in memo_decs and val.id not in bound
+            ):
+                for t in write_targets(sub):
+                    memo_decs.update(assigned_names(t))
+            elif isinstance(val, ast.Name) and (
+                (in_class_body and cls_name is not None and val.id in class_memo.get(cls_name, ()))
+                or (
+                    not (in_class_body and cls_name is not None and val.id in class_defs.get(cls_name, ()))
+                    and _is_memo_name(val.id, scope_id)
+                )
+            ):
+                for t in write_targets(sub):
+                    _record_memo(assigned_names(t), scope_id, cls_name, in_class_body)
+            elif isinstance(val, ast.Call):
+                fn = val.func
+                if isinstance(fn, ast.Call) and (
+                    _is_memo_callable(fn.func, require_imported=True)
+                    or (isinstance(fn.func, ast.Name) and fn.func.id in memo_decs)
+                ):
+                    for t in write_targets(sub):
+                        _record_memo(assigned_names(t), scope_id, cls_name, in_class_body)
+                elif _is_memo_callable(fn, require_imported=True):
+                    # ``lru_cache(fn)`` / ``cache(fn)`` wraps a callable; ``lru_cache(maxsize=None)`` or
+                    # ``lru_cache(128)`` builds a decorator factory.
+                    is_wrapped = val.args and not val.keywords and not isinstance(val.args[0], ast.Constant)
+                    for t in write_targets(sub):
+                        names_written = assigned_names(t)
+                        if is_wrapped:
+                            _record_memo(names_written, scope_id, cls_name, in_class_body)
+                        else:
+                            memo_decs.update(names_written)
+                elif isinstance(fn, ast.Name) and fn.id in memo_decs:
+                    for t in write_targets(sub):
+                        _record_memo(assigned_names(t), scope_id, cls_name, in_class_body)
+        if (
+            len(memo_decs),
+            sum(len(s) for s in memo_scopes.values()),
+            sum(len(s) for s in class_memo.values()),
+        ) == before:
+            break
+    return tables
+
+
+def iglobal_memo_methods(trees: Iterable[ast.Module]) -> Set[str]:
+    """The memoised methods of every ``IGlobal`` class of a node's files, for a call made from another file."""
+    return {name for tree in trees for name in _memo_tables(tree).iglobal_memo()}
+
+
+def _collect_iglobal_methods(
+    tree: ast.Module,
+) -> List[Tuple[str, List[Tuple[Optional[int], List[ast.AST], Set[str], Set[str]]]]]:
+    """Collect receiver-bearing methods of ``IGlobal`` subclasses in ``tree``."""
+    imports = file_imports(tree)
+    methods: List[Tuple[str, List[Tuple[Optional[int], List[ast.AST], Set[str], Set[str]]]]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef) or not _is_iglobal_class(node):
+            continue
+        for item in node.body:
+            recv = _method_receiver(item, imports)
+            if recv is not None:
+                methods.append((recv, _receiver_scopes(item, recv)))
+    return methods
+
+
+def iglobal_tainted_attrs(trees: Iterable[ast.Module]) -> Tuple[Set[str], Set[str]]:
+    """Attributes assigned from config or credentials on ``IGlobal`` (``self.<attr> = ...``)."""
+    methods = [m for tree in trees for m in _collect_iglobal_methods(tree)]
+    return _solve_iglobal_tainted_attrs(methods)
+
+
+def _solve_iglobal_tainted_attrs(
+    methods: List[Tuple[str, List[Tuple[Optional[int], List[ast.AST], Set[str], Set[str]]]]],
+) -> Tuple[Set[str], Set[str]]:
+    """Fixed-point propagation of config and credential taint onto ``IGlobal`` receiver attributes."""
+    config_attrs: Set[str] = set()
+    cred_attrs: Set[str] = set()
+    state = [(recv, scopes, [set() for _ in scopes], [set() for _ in scopes]) for recv, scopes in methods]
+    while True:
+        before = (len(config_attrs), len(cred_attrs))
+        for recv, scopes, cfg_taints, crd_taints in state:
+            while True:
+                taint_before = sum(len(s) for s in cfg_taints) + sum(len(s) for s in crd_taints)
+                for idx, (parent_idx, body, own_locals, nonlocals) in enumerate(scopes):
+                    cfg_taint = cfg_taints[idx]
+                    crd_taint = crd_taints[idx]
+                    if parent_idx is not None:
+                        cfg_taint.update(cfg_taints[parent_idx] - own_locals)
+                        crd_taint.update(crd_taints[parent_idx] - own_locals)
+                    for sub in body:
+                        val = assigned_value(sub)
+                        if val is not None:
+                            is_cfg = mentions_config(val, cfg_taint) or _reads_self_attr(val, config_attrs, recv)
+                            is_crd = mentions_credential(val, crd_taint) or _reads_self_attr(val, cred_attrs, recv)
+                            if not (is_cfg or is_crd):
+                                continue
+                            for t in write_targets(sub):
+                                if (
+                                    isinstance(t, ast.Attribute)
+                                    and isinstance(t.value, ast.Name)
+                                    and t.value.id == recv
+                                ):
+                                    if is_cfg:
+                                        config_attrs.add(t.attr)
+                                    if is_crd:
+                                        cred_attrs.add(t.attr)
+                                else:
+                                    written = set(assigned_names(t))
+                                    if is_cfg:
+                                        cfg_taint.update(written)
+                                        if parent_idx is not None and nonlocals:
+                                            cfg_taints[parent_idx].update(written & nonlocals)
+                                    if is_crd:
+                                        crd_taint.update(written)
+                                        if parent_idx is not None and nonlocals:
+                                            crd_taints[parent_idx].update(written & nonlocals)
+                        elif isinstance(sub, (ast.For, ast.comprehension)):
+                            is_cfg = mentions_config(sub.iter, cfg_taint) or _reads_self_attr(
+                                sub.iter, config_attrs, recv
+                            )
+                            is_crd = mentions_credential(sub.iter, crd_taint) or _reads_self_attr(
+                                sub.iter, cred_attrs, recv
+                            )
+                            if is_cfg or is_crd:
+                                written = set(assigned_names(sub.target))
+                                if is_cfg:
+                                    cfg_taint.update(written)
+                                    if isinstance(sub, ast.For) and parent_idx is not None and nonlocals:
+                                        cfg_taints[parent_idx].update(written & nonlocals)
+                                if is_crd:
+                                    crd_taint.update(written)
+                                    if isinstance(sub, ast.For) and parent_idx is not None and nonlocals:
+                                        crd_taints[parent_idx].update(written & nonlocals)
+                if sum(len(s) for s in cfg_taints) + sum(len(s) for s in crd_taints) == taint_before:
+                    break
+        if (len(config_attrs), len(cred_attrs)) == before:
+            break
+    return config_attrs, cred_attrs
+
+
+# -----------------------------------------------------------------------------
+# module-cache: its three checks, each on its own (FileLint.module_cache runs them)
+# -----------------------------------------------------------------------------
+
+
+def _unwrap_subscripts(expr: ast.AST) -> Tuple[Optional[ast.AST], bool]:
+    """The expression under ``expr``'s subscripts and whether there were any; (None, False) for a slice."""
+    subscripted = False
+    while isinstance(expr, ast.Subscript):
+        if isinstance(expr.slice, ast.Slice) and not subscripted:
+            return None, False
+        subscripted = True
+        expr = expr.value
+    return expr, subscripted
+
+
+def _record_alias_targets(stmt: ast.AST, hit: Tuple[str, bool]) -> Iterator[Tuple[str, Tuple[str, bool]]]:
+    """The names an assignment binds to the container ``hit``; an unpacked one aliases no item directly."""
+    roots = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+    for t in roots:
+        if isinstance(t, ast.Name):
+            yield t.id, hit
+        elif isinstance(t, (ast.Tuple, ast.List)):
+            for name in assigned_names(t):
+                yield name, (hit[0], False)
+
+
+def _subscript_yields_mutable(container_stmt: ast.AST, expr: ast.AST) -> bool:
+    """Whether the constant subscripts of ``expr`` reach a mutable item of the container's literal value."""
+    keys: List[object] = []
+    cur: ast.AST = expr
+    while isinstance(cur, ast.Subscript):
+        if not isinstance(cur.slice, ast.Constant):
+            return False
+        keys.append(cur.slice.value)
+        cur = cur.value
+    if not keys:
+        return False
+    node = assigned_value(container_stmt)
+    for key in reversed(keys):
+        if isinstance(node, ast.Dict):
+            matched = None
+            for k, v in zip(node.keys, node.values):
+                if isinstance(k, ast.Constant) and k.value == key and type(k.value) is type(key):
+                    matched = v
+                    break
+            if matched is None:
+                return False
+            node = matched
+        elif isinstance(node, (ast.List, ast.Tuple)) and type(key) is int:
+            if not (-len(node.elts) <= key < len(node.elts)):
+                return False
+            node = node.elts[key]
+        else:
+            return False
+    return is_mutable(node)
+
+
+class _ContainerWrites:
+    """module-cache, check 1: module-level containers written from function code.
+
+    The four tables the check reads, each filled once from the tree in ``__init__``:
+
+    - ``containers``: the module-level names bound to a mutable container, to the statement binding each;
+    - ``module_bound``: the names the module rebinds itself (``def dict(): ...`` at top level, or
+      ``global list`` in a function that assigns it): a call to one is no longer the builtin;
+    - ``class_aliases``: (class, attribute) -> the container a class attribute is bound to
+      (``tally = _SHARED``) and whether it is the container itself, not an item of it;
+    - ``enclosing_class``: each method's class, by the function node's id.
+    """
+
+    def __init__(self, tree: ast.Module) -> None:
+        """Fill the tables from ``tree``.
+
+        Args:
+            tree: The parsed file.
+        """
+        self.tree = tree
+        self.containers: Dict[str, ast.AST] = {}
+        for stmt in tree.body:
+            if isinstance(stmt, ast.Assign) and is_mutable(stmt.value):
+                for t in stmt.targets:
+                    for name in assigned_names(t):
+                        self.containers[name] = stmt
+            elif isinstance(stmt, ast.AnnAssign) and is_mutable(stmt.value):
+                for name in assigned_names(stmt.target):
+                    self.containers[name] = stmt
+
+        self.module_bound: Set[str] = set()
+        for stmt in tree.body:
+            self.module_bound |= module_bindings(stmt)
+        for func, _ in function_scopes(tree):
+            self.module_bound |= global_names(func)
+
+        self.class_aliases: Dict[Tuple[str, str], Tuple[str, bool]] = {}
+        self.enclosing_class: Dict[int, str] = {}
+        self._collect_classes(tree)
+
+    def _collect_classes(self, node: ast.AST, cls_name: Optional[str] = None, bound: frozenset = frozenset()) -> None:
+        """Fill ``class_aliases`` and ``enclosing_class`` from the classes under ``node``."""
+        for sub in own_nodes(node):
+            if isinstance(sub, ast.ClassDef):
+                for stmt in sub.body:
+                    val = assigned_value(stmt)
+                    if val is not None:
+                        base, subscripted = _unwrap_subscripts(val)
+                        if isinstance(base, ast.Name) and base.id in self.containers and base.id not in bound:
+                            direct = not subscripted or _subscript_yields_mutable(self.containers[base.id], val)
+                            for attr, alias_hit in _record_alias_targets(stmt, (base.id, direct)):
+                                self.class_aliases[(sub.name, attr)] = alias_hit
+                        else:
+                            for t in write_targets(stmt):
+                                for attr in assigned_names(t):
+                                    self.class_aliases.pop((sub.name, attr), None)
+                self._collect_classes(sub, sub.name, bound)
+            elif isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                if cls_name is not None:
+                    self.enclosing_class[id(sub)] = cls_name
+                self._collect_classes(sub, cls_name, (bound - global_names(sub)) | local_names(sub))
+
+    def _resolve_container(
+        self,
+        expr: ast.AST,
+        bound: Set[str],
+        local: Iterable[str],
+        aliases: Dict[str, Tuple[str, bool]],
+        cls_name: Optional[str],
+    ) -> Optional[Tuple[str, bool]]:
+        """The module container ``expr`` reaches and whether it is the container itself, or None."""
+        base, subscripted = _unwrap_subscripts(expr)
+        if isinstance(base, ast.Name):
+            if base.id in local:
+                return None
+            if base.id in aliases:
+                return aliases[base.id][0], aliases[base.id][1] and not subscripted
+            if base.id in self.containers and base.id not in bound:
+                direct = not subscripted or _subscript_yields_mutable(self.containers[base.id], expr)
+                return base.id, direct
+        elif isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name):
+            owner = (
+                cls_name
+                if base.value.id in ('self', 'cls')
+                else (None if base.value.id in bound or base.value.id in local else base.value.id)
+            )
+            hit = self.class_aliases.get((owner, base.attr)) if owner else None
+            if hit:
+                return hit[0], hit[1] and not subscripted
+        return None
+
+    def _function_aliases(
+        self, func: ast.AST, bound: Set[str], inner: Dict[int, Set[str]], cls_name: Optional[str]
+    ) -> Dict[str, Tuple[str, bool]]:
+        """The names ``func`` binds to a module container, directly or through another such name."""
+        aliases: Dict[str, Tuple[str, bool]] = {}
+        while True:
+            before = len(aliases)
+            for sub in own_nodes(func):
+                val = assigned_value(sub)
+                if val is None:
+                    continue
+                local = inner.get(id(sub), ())
+                hit = self._resolve_container(val, bound, local, aliases, cls_name)
+                if hit is not None:
+                    for name, alias_hit in _record_alias_targets(sub, hit):
+                        if name not in local and name not in aliases:
+                            aliases[name] = alias_hit
+            if len(aliases) == before:
+                return aliases
+
+    def _fresh_value(self, expr: ast.AST, bound: Set[str]) -> bool:
+        """Whether ``expr`` makes a new object, never the module's container.
+
+        A literal, a comprehension, a constant, or a builtin constructor neither the function nor the
+        module rebinds.
+        """
+        if isinstance(
+            expr,
+            (
+                ast.Dict,
+                ast.List,
+                ast.Set,
+                ast.Tuple,
+                ast.DictComp,
+                ast.ListComp,
+                ast.SetComp,
+                ast.GeneratorExp,
+                ast.Constant,
+                ast.JoinedStr,
+            ),
+        ):
+            return True
+        return (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Name)
+            and expr.func.id in _FRESH_CONSTRUCTORS
+            and expr.func.id not in bound
+            and expr.func.id not in self.module_bound
+        )
+
+    def _alias_rebound_before(
+        self,
+        name: str,
+        write: ast.AST,
+        func: ast.AST,
+        bound: Set[str],
+        aliases: Dict[str, Tuple[str, bool]],
+        cls_name: Optional[str],
+    ) -> bool:
+        """Whether the function's straight-line body rebinds the alias ``name`` to a new object before ``write``.
+
+        A write through it then reaches the fresh object, not the container
+        (``tmp = _SHARED; tmp = {}; tmp['x'] = 1``). Only a rebinding among the function's top-level
+        statements is definite: one in a branch or a loop may not run, so there the alias stays.
+        """
+        body = func.body if isinstance(func.body, list) else []
+        at = next((index for index, stmt in enumerate(body) if any(n is write for n in ast.walk(stmt))), None)
+        if at is None:
+            return False
+        for index in range(at - 1, -1, -1):
+            stmt = body[index]
+            if not any(
+                isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == name for n in ast.walk(stmt)
+            ):
+                continue
+            # The nearest earlier binding of the name decides; it must be a plain rebinding to no
+            # container, and nothing from there up to the write may bind the name again
+            if not (
+                isinstance(stmt, (ast.Assign, ast.AnnAssign))
+                and stmt.value is not None
+                # The whole value, not one item of an unpacking (``tmp, n = _SHARED, 0``)
+                and any(
+                    isinstance(t, ast.Name) and t.id == name
+                    for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
+                )
+                and self._resolve_container(stmt.value, bound, (), aliases, cls_name) is None
+                # Only a value known to be a new object: ``_SHARED if flag else {}`` or a call can
+                # still hand back the container, so the alias stays
+                and self._fresh_value(stmt.value, bound)
+            ):
+                return False
+            return not any(
+                isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id == name for n in ast.walk(body[at])
+            )
+        return False
+
+    @staticmethod
+    def _written(sub: ast.AST) -> List[Tuple[ast.AST, bool]]:
+        """What ``sub`` writes into, each with whether only a direct hit counts (an augmented name)."""
+        targets: List[Tuple[ast.AST, bool]] = [
+            (t.value, False) for t in write_targets(sub) if isinstance(t, ast.Subscript)
+        ]
+        if isinstance(sub, ast.AugAssign) and not isinstance(sub.target, ast.Subscript):
+            targets.append((sub.target, True))
+        if isinstance(sub, ast.Call):
+            if isinstance(sub.func, ast.Attribute) and sub.func.attr in MUTATORS:
+                targets.append((sub.func.value, False))
+            elif (
+                isinstance(sub.func, ast.Call)
+                and isinstance(sub.func.func, ast.Name)
+                and sub.func.func.id == 'getattr'
+                and len(sub.func.args) >= 2
+                and isinstance(sub.func.args[1], ast.Constant)
+                and sub.func.args[1].value in MUTATORS
+            ):
+                targets.append((sub.func.args[0], False))
+        return targets
+
+    def findings(self) -> Iterator[Tuple[ast.AST, str]]:
+        """Each first write of a module container from function code, with the container's name.
+
+        A name the function (or an enclosing one) binds itself is not the module's.
+        """
+        reported: Set[str] = set()
+        for func, bound in function_scopes(self.tree):
+            inner = comprehension_bound(func)
+            cls_name = self.enclosing_class.get(id(func))
+            aliases = self._function_aliases(func, bound, inner, cls_name)
+            for sub in own_nodes(func):
+                local = inner.get(id(sub), ())
+                for expr, direct_only in self._written(sub):
+                    hit = self._resolve_container(expr, bound, local, aliases, cls_name)
+                    alias_base, _ = _unwrap_subscripts(expr)
+                    if (
+                        hit
+                        and isinstance(alias_base, ast.Name)
+                        and alias_base.id in aliases
+                        and self._alias_rebound_before(alias_base.id, sub, func, bound, aliases, cls_name)
+                    ):
+                        continue
+                    if hit and (not direct_only or hit[1]) and hit[0] not in reported:
+                        reported.add(hit[0])
+                        yield sub, hit[0]
+
+
+def _scope_imports(node: ast.AST) -> Dict[str, str]:
+    """The absolute imports ``node``'s own body makes: local name -> dotted target."""
+    scoped: Dict[str, str] = {}
+    for sub in own_nodes(node):
+        if isinstance(sub, ast.Import):
+            for alias in sub.names:
+                local_name = (alias.asname or alias.name).split('.')[0]
+                scoped[local_name] = alias.name if alias.asname else alias.name.split('.')[0]
+        elif isinstance(sub, ast.ImportFrom) and sub.level == 0 and sub.module:
+            for alias in sub.names:
+                if alias.name != '*':
+                    scoped[alias.asname or alias.name] = f'{sub.module}.{alias.name}'
+    return scoped
+
+
+def _module_env(tree: ast.Module) -> Dict[str, Optional[str]]:
+    """The module's names: an import's dotted target, None for a name the module binds otherwise."""
+    module_env: Dict[str, Optional[str]] = dict(_scope_imports(tree))
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            module_env[stmt.name] = None
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            for t in write_targets(stmt):
+                for name in assigned_names(t):
+                    module_env[name] = None
+        elif isinstance(stmt, ast.Import):
+            for alias in stmt.names:
+                local_name = (alias.asname or alias.name).split('.')[0]
+                module_env[local_name] = alias.name if alias.asname else alias.name.split('.')[0]
+        elif isinstance(stmt, ast.ImportFrom) and stmt.level == 0 and stmt.module:
+            for alias in stmt.names:
+                if alias.name != '*':
+                    module_env[alias.asname or alias.name] = f'{stmt.module}.{alias.name}'
+    return module_env
+
+
+def _resolve_in_env(raw: str, env: Dict[str, Optional[str]]) -> Optional[str]:
+    """The dotted name ``raw`` with its head resolved through ``env``, or None."""
+    head, dot, rest = raw.partition('.')
+    target = env.get(head)
+    if target is None:
+        return None
+    return f'{target}{dot}{rest}'
+
+
+def _is_builtin(expr: ast.AST, name: str, env: Dict[str, Optional[str]]) -> bool:
+    """Whether ``expr`` is the builtin ``name`` in ``env``."""
+    if isinstance(expr, ast.Name):
+        if expr.id in env:
+            return env[expr.id] == f'builtins.{name}'
+        return expr.id == name
+    raw = dotted_name(expr)
+    return bool(raw and _resolve_in_env(raw, env) == f'builtins.{name}')
+
+
+def _is_module_ref(expr: ast.AST, env: Dict[str, Optional[str]]) -> bool:
+    """Whether ``expr`` is ``sys.modules[...]``."""
+    if not isinstance(expr, ast.Subscript):
+        return False
+    raw = dotted_name(expr.value)
+    return bool(raw and _resolve_in_env(raw, env) == 'sys.modules')
+
+
+def _is_globals_dict(expr: ast.AST, env: Dict[str, Optional[str]]) -> bool:
+    """Whether ``expr`` is a module's namespace: ``globals()``, ``vars(sys.modules[...])`` or its ``__dict__``."""
+    if isinstance(expr, ast.Call):
+        if _is_builtin(expr.func, 'globals', env) and not expr.args:
+            return True
+        if _is_builtin(expr.func, 'vars', env) and len(expr.args) == 1 and _is_module_ref(expr.args[0], env):
+            return True
+    return isinstance(expr, ast.Attribute) and expr.attr == '__dict__' and _is_module_ref(expr.value, env)
+
+
+def _str_or_dynamic(expr: ast.AST) -> str:
+    """A constant string's value, else ``<dynamic>``."""
+    return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else '<dynamic>'
+
+
+def _global_rebinds(
+    node: ast.AST,
+    module_env: Dict[str, Optional[str]],
+    enclosing_tainted: Set[str],
+    enclosing_env: Dict[str, Optional[str]],
+) -> Iterator[Tuple[ast.AST, str]]:
+    """module-cache, check 2: each module global a function under ``node`` rebinds from config, with its name.
+
+    Args:
+        node: The tree, or a class or function in it.
+        module_env: The module's names (``_module_env``).
+        enclosing_tainted: The config-tainted names the enclosing functions pass down.
+        enclosing_env: The names in scope at ``node``.
+    """
+    for child in own_nodes(node):
+        if isinstance(child, ast.ClassDef):
+            yield from _global_rebinds(child, module_env, enclosing_tainted, enclosing_env)
+        elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            declared = set() if isinstance(child, ast.Lambda) else global_names(child)
+            locals_here = local_names(child)
+            func_imports = _scope_imports(child)
+            func_env = dict(enclosing_env)
+            for name in declared:
+                if name in module_env:
+                    func_env[name] = module_env[name]
+                else:
+                    func_env.pop(name, None)
+            for name in locals_here - set(func_imports):
+                func_env[name] = None
+            func_env.update(func_imports)
+            captured = enclosing_tainted - locals_here
+            tainted = function_taint(child, seed=captured)
+            for sub in own_nodes(child):
+                if isinstance(sub, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and sub.value is not None:
+                    if not mentions_config(sub.value, tainted):
+                        continue
+                    for t in write_targets(sub):
+                        if isinstance(t, ast.Name) and t.id in declared:
+                            yield sub, t.id
+                        elif isinstance(t, ast.Subscript) and _is_globals_dict(t.value, func_env):
+                            yield sub, _str_or_dynamic(t.slice)
+                        elif isinstance(t, ast.Attribute) and _is_module_ref(t.value, func_env):
+                            yield sub, t.attr
+                elif isinstance(sub, ast.Call):
+                    if (
+                        _is_builtin(sub.func, 'setattr', func_env)
+                        and len(sub.args) >= 3
+                        and _is_module_ref(sub.args[0], func_env)
+                        and mentions_config(sub.args[2], tainted)
+                    ):
+                        yield sub, _str_or_dynamic(sub.args[1])
+                    elif (
+                        isinstance(sub.func, ast.Attribute)
+                        and sub.func.attr in ('update', 'setdefault')
+                        and _is_globals_dict(sub.func.value, func_env)
+                    ):
+                        args = list(sub.args) + [k.value for k in sub.keywords]
+                        if any(mentions_config(a, tainted) for a in args):
+                            label = (
+                                _str_or_dynamic(sub.args[0])
+                                if sub.func.attr == 'setdefault' and sub.args
+                                else (
+                                    sub.keywords[0].arg or '<dynamic>'
+                                    if len(sub.keywords) == 1 and not sub.args
+                                    else '<dynamic>'
+                                )
+                            )
+                            yield sub, label
+            yield from _global_rebinds(child, module_env, tainted, func_env)
+
+
+def _reads_iglobal(expr: ast.AST, attrs: Set[str], in_iglobal: bool, recv: Optional[str]) -> bool:
+    """Whether ``expr`` reads one of the IGlobal attributes ``attrs`` (``self.IGlobal.<attr>``, ``IGlobal.<attr>``).
+
+    Inside an IGlobal class the method's receiver counts too, unless a lambda rebinds it.
+    """
+    if not attrs:
+        return False
+    todo: List[Tuple[ast.AST, Optional[str]]] = [(expr, recv)]
+    while todo:
+        sub, active_recv = todo.pop()
+        if isinstance(sub, ast.Lambda) and active_recv is not None and active_recv in local_names(sub):
+            active_recv = None
+        if isinstance(sub, ast.Attribute) and sub.attr in attrs:
+            owner = sub.value
+            if isinstance(owner, ast.Attribute) and owner.attr == 'IGlobal':
+                return True
+            if isinstance(owner, ast.Name) and (
+                owner.id == 'IGlobal' or (in_iglobal and active_recv is not None and owner.id == active_recv)
+            ):
+                return True
+        for child_node in ast.iter_child_nodes(sub):
+            todo.append((child_node, active_recv))
+    return False
+
+
+class _MemoCalls:
+    """module-cache, check 3: a memoised function called with config- or credential-derived arguments."""
+
+    def __init__(
+        self,
+        tree: ast.Module,
+        iglobal_memo_methods: AbstractSet[str],
+        iglobal_config_attrs: Set[str],
+        iglobal_cred_attrs: Set[str],
+    ) -> None:
+        """Read the file's memoised names.
+
+        Args:
+            tree: The parsed file.
+            iglobal_memo_methods: The cached methods of the node's IGlobal defined in its other files.
+            iglobal_config_attrs: The IGlobal attributes built from config.
+            iglobal_cred_attrs: The IGlobal attributes built from a credential.
+        """
+        self.tree = tree
+        self.imports = file_imports(tree)
+        self.tables = _memo_tables(tree)
+        # A cached method of the node's IGlobal, defined in this file or another of the node
+        self.iglobal_memo = self.tables.iglobal_memo() | set(iglobal_memo_methods)
+        self.iglobal_config_attrs = iglobal_config_attrs
+        self.iglobal_cred_attrs = iglobal_cred_attrs
+
+    def _is_memo_call(
+        self, call: ast.Call, scope_id: int, cls_name: Optional[str], recv: Optional[str]
+    ) -> Optional[str]:
+        """The name of the memoised function ``call`` calls, or None."""
+        func_expr = call.func
+        if isinstance(func_expr, ast.Name):
+            return func_expr.id if self.tables.is_memo_name(func_expr.id, scope_id) else None
+        if isinstance(func_expr, ast.Attribute):
+            if isinstance(func_expr.value, ast.Name):
+                if (recv is not None and func_expr.value.id == recv) or func_expr.value.id in ('self', 'cls'):
+                    owner = cls_name
+                else:
+                    owner = func_expr.value.id
+                if owner and func_expr.attr in self.tables.class_memo.get(owner, ()):
+                    return func_expr.attr
+            elif (
+                isinstance(func_expr.value, ast.Attribute)
+                and func_expr.value.attr == 'IGlobal'
+                # The node's own IGlobal (``self.IGlobal``), not another object's
+                and isinstance(func_expr.value.value, ast.Name)
+                and func_expr.value.value.id in (recv, 'self')
+                and func_expr.attr in self.iglobal_memo
+            ):
+                return func_expr.attr
+        return None
+
+    def _propagate_iglobal_reads(
+        self, own_body: List[ast.AST], tainted: Set[str], credentials: Set[str], in_iglobal: bool, recv: Optional[str]
+    ) -> None:
+        """Taint the local names bound from a config- or credential-built IGlobal attribute (``u = self.IGlobal.url``)."""
+        for extra, attrs in ((tainted, self.iglobal_config_attrs), (credentials, self.iglobal_cred_attrs)):
+            if not attrs:
+                continue
+            while True:
+                before_extra = len(extra)
+                for sub in own_body:
+                    val = assigned_value(sub)
+                    if val is not None and (
+                        _reads_iglobal(val, attrs, in_iglobal, recv) or mentions_names(val, set(), extra)
+                    ):
+                        for t in write_targets(sub):
+                            extra.update(assigned_names(t))
+                if len(extra) == before_extra:
+                    break
+
+    def findings(self) -> Iterator[Tuple[ast.AST, str]]:
+        """Each memoised call with a config or credential argument, with the finding's message."""
+        tables = self.tables
+        if not (any(tables.memo_scopes.values()) or any(tables.class_memo.values()) or self.iglobal_memo):
+            return
+        yield from self._check(self.tree, set(), set())
+
+    def _check(
+        self,
+        node: ast.AST,
+        enclosing_tainted: Set[str],
+        enclosing_creds: Set[str],
+        cls_name: Optional[str] = None,
+        in_iglobal: bool = False,
+        in_class_body: bool = False,
+        recv: Optional[str] = None,
+    ) -> Iterator[Tuple[ast.AST, str]]:
+        """The memoised calls under ``node``, given what the enclosing scopes taint."""
+        for child in own_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                yield from self._check(
+                    child,
+                    enclosing_tainted,
+                    enclosing_creds,
+                    child.name,
+                    in_iglobal or _is_iglobal_class(child),
+                    True,
+                    None,
+                )
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                locals_here = local_names(child)
+                cur_recv = (
+                    _method_receiver(child, self.imports)
+                    if in_class_body
+                    else (None if (recv is not None and recv in locals_here) else recv)
+                )
+                tainted = function_taint(child, seed=enclosing_tainted - locals_here)
+                credentials = credential_taint(child, seed=enclosing_creds - locals_here)
+                own_body = list(own_nodes(child))
+                self._propagate_iglobal_reads(own_body, tainted, credentials, in_iglobal, cur_recv)
+                scope_id = id(child)
+                for sub in own_body:
+                    if not isinstance(sub, ast.Call):
+                        continue
+                    called = self._is_memo_call(sub, scope_id, cls_name, cur_recv)
+                    if called is None:
+                        continue
+                    args = list(sub.args) + [k.value for k in sub.keywords]
+                    if any(
+                        mentions_config(a, tainted)
+                        or _reads_iglobal(a, self.iglobal_config_attrs, in_iglobal, cur_recv)
+                        for a in args
+                    ):
+                        yield (
+                            sub,
+                            f'"{called}" is memoised for the life of the process and called with '
+                            'config: the cache is keyed across controls',
+                        )
+                    elif any(
+                        mentions_credential(a, credentials)
+                        or _reads_iglobal(a, self.iglobal_cred_attrs, in_iglobal, cur_recv)
+                        for a in args
+                    ):
+                        yield (
+                            sub,
+                            f'"{called}" is memoised for the life of the process and called with '
+                            "a credential: the cache is keyed across controls, by the caller's own secret; "
+                            'keep the store on the IGlobal and drop it in endGlobal',
+                        )
+                yield from self._check(child, tainted, credentials, cls_name, in_iglobal, False, cur_recv)
+
+
 class FileLint:
     """Run every rule over one parsed source file."""
 
-    def __init__(self, path: Path, rel: str, tree: ast.Module, params: Set[str], providers: Set[str]):
-        """Hold the file's tree, its display path, the node's param names and its providers."""
+    def __init__(
+        self,
+        path: Path,
+        rel: str,
+        tree: ast.Module,
+        params: Set[str],
+        providers: Set[str],
+        *,
+        iglobal_config_attrs: Optional[Set[str]] = None,
+        iglobal_cred_attrs: Optional[Set[str]] = None,
+        iglobal_memo_methods: Optional[AbstractSet[str]] = None,
+    ):
+        """Hold the file's tree, its display path, the node's param names and its providers.
+
+        ``iglobal_memo_methods`` names the memoised methods of the node's ``IGlobal`` classes in its other files
+        (``iglobal_memo_methods()``), so ``self.IGlobal.<method>(...)`` is checked where ``IGlobal`` is not defined.
+        """
         self.path = path
         self.rel = rel
         self.tree = tree
         self.params = params
         self.providers = providers
+        if iglobal_config_attrs is None or iglobal_cred_attrs is None:
+            local_cfg, local_crd = iglobal_tainted_attrs((tree,))
+            self.iglobal_config_attrs = local_cfg if iglobal_config_attrs is None else iglobal_config_attrs
+            self.iglobal_cred_attrs = local_crd if iglobal_cred_attrs is None else iglobal_cred_attrs
+        else:
+            self.iglobal_config_attrs = iglobal_config_attrs
+            self.iglobal_cred_attrs = iglobal_cred_attrs
+        self.iglobal_memo_methods: AbstractSet[str] = iglobal_memo_methods or frozenset()
         self.findings: List[Finding] = []
         # Findings of a rule that only warns (WARN_RULES): kept apart, so a caller counting findings sees none
         self.warnings: List[Finding] = []
@@ -3022,101 +3993,28 @@ class FileLint:
     # -------------------------------------------------------------------------
 
     def module_cache(self) -> None:
-        """Module-level containers written from functions, globals rebound from config, memoised config."""
-        # Step 1: the module-level names bound to a mutable container.
-        containers: Dict[str, ast.AST] = {}
-        for stmt in self.tree.body:
-            if isinstance(stmt, ast.Assign) and is_mutable(stmt.value):
-                for t in stmt.targets:
-                    for name in assigned_names(t):
-                        containers[name] = stmt
-            elif isinstance(stmt, ast.AnnAssign) and is_mutable(stmt.value):
-                for name in assigned_names(stmt.target):
-                    containers[name] = stmt
+        """Module-level containers written from functions, globals rebound from config, memoised config.
 
-        # Step 2: any function that writes one of them keeps state at module scope.
-        # A name the function (or an enclosing one) binds itself is not the module's.
-        reported: Set[str] = set()
-        for func, bound in function_scopes(self.tree):
-            inner = comprehension_bound(func)
-            for sub in own_nodes(func):
-                written = [
-                    t.value.id
-                    for t in write_targets(sub)
-                    if isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name)
-                ]
-                if (
-                    isinstance(sub, ast.Call)
-                    and isinstance(sub.func, ast.Attribute)
-                    and sub.func.attr in MUTATORS
-                    and isinstance(sub.func.value, ast.Name)
-                ):
-                    written.append(sub.func.value.id)
-                # A comprehension's own target of that spelling is not the module's container
-                local = inner.get(id(sub), ())
-                for name in written:
-                    if name in containers and name not in bound and name not in local and name not in reported:
-                        reported.add(name)
-                        self.add(
-                            'module-cache',
-                            sub,
-                            f'module-level container "{name}" is written from function code: module scope is '
-                            'shared by every control; keep per-control objects on the IGlobal',
-                        )
-
-        # Step 3: a module global rebound from config inside a function.
-        for func in functions(self.tree):
-            if isinstance(func, ast.Lambda):
-                continue
-            declared = {n for s in ast.walk(func) if isinstance(s, ast.Global) for n in s.names}
-            if not declared:
-                continue
-            tainted = function_taint(func)
-            for sub in ast.walk(func):
-                if isinstance(sub, ast.Assign) and mentions_config(sub.value, tainted):
-                    for t in sub.targets:
-                        for name in assigned_names(t):
-                            if name in declared:
-                                self.add(
-                                    'module-cache',
-                                    sub,
-                                    f'module global "{name}" is built from config: it outlives the control; '
-                                    'build it in beginGlobal and keep it on the IGlobal',
-                                )
-
-        # Step 4: a memoised function called with config-derived arguments.
-        memo: Set[str] = set()
-        for func in functions(self.tree):
-            if isinstance(func, ast.Lambda):
-                continue
-            for dec in func.decorator_list:
-                target = dec.func if isinstance(dec, ast.Call) else dec
-                if (isinstance(target, ast.Name) and target.id in MEMO_DECORATORS) or (
-                    isinstance(target, ast.Attribute) and target.attr in MEMO_DECORATORS
-                ):
-                    memo.add(func.name)
-        if memo:
-            for func in functions(self.tree):
-                tainted = function_taint(func)
-                credentials = credential_taint(func)
-                for sub in ast.walk(func):
-                    if call_name(sub) in memo:
-                        args = list(sub.args) + [k.value for k in sub.keywords]
-                        if any(mentions_config(a, tainted) for a in args):
-                            self.add(
-                                'module-cache',
-                                sub,
-                                f'"{call_name(sub)}" is memoised for the life of the process and called with '
-                                'config: the cache is keyed across controls',
-                            )
-                        elif any(mentions_credential(a, credentials) for a in args):
-                            self.add(
-                                'module-cache',
-                                sub,
-                                f'"{call_name(sub)}" is memoised for the life of the process and called with '
-                                "a credential: the cache is keyed across controls, by the caller's own secret; "
-                                'keep the store on the IGlobal and drop it in endGlobal',
-                            )
+        Each check is its own: ``_ContainerWrites``, ``_global_rebinds`` and ``_MemoCalls``.
+        """
+        for node, name in _ContainerWrites(self.tree).findings():
+            self.add(
+                'module-cache',
+                node,
+                f'module-level container "{name}" is written from function code: module scope is '
+                'shared by every control; keep per-control objects on the IGlobal',
+            )
+        module_env = _module_env(self.tree)
+        for node, name in _global_rebinds(self.tree, module_env, set(), module_env):
+            self.add(
+                'module-cache',
+                node,
+                f'module global "{name}" is built from config: it outlives the control; '
+                'build it in beginGlobal and keep it on the IGlobal',
+            )
+        memo = _MemoCalls(self.tree, self.iglobal_memo_methods, self.iglobal_config_attrs, self.iglobal_cred_attrs)
+        for node, message in memo.findings():
+            self.add('module-cache', node, message)
 
     # -------------------------------------------------------------------------
     # bag-write
@@ -4277,8 +5175,9 @@ def lint_node(node_dir: Path, warnings: Optional[List[Finding]] = None) -> List[
     params = param_names(node_dir)
     providers = provider_names(node_dir)
 
-    # Step 2: every source, parsed and linted; one that does not parse is a finding of its own
+    # Step 2: every source, parsed first so cross-file IGlobal config/credential attributes are visible
     findings: List[Finding] = []
+    parsed: List[Tuple[Path, str, ast.Module]] = []
     for path in node_sources(node_dir):
         rel = path.relative_to(node_dir.parent).as_posix()
         try:
@@ -4291,7 +5190,33 @@ def lint_node(node_dir: Path, warnings: Optional[List[Finding]] = None) -> List[
             # and the read, a parser that gives up on deeply nested source.
             findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
             continue
-        lint = FileLint(path, rel, tree, params, providers)
+        parsed.append((path, rel, tree))
+
+    iglobal_methods: List[Tuple[str, List[Tuple[Optional[int], List[ast.AST], Set[str], Set[str]]]]] = []
+    for _path, rel, tree in parsed:
+        try:
+            iglobal_methods.extend(_collect_iglobal_methods(tree))
+        except Exception as e:  # noqa: BLE001 - one file must not take every other folder down
+            findings.append(Finding('unreadable', rel, 0, f'lint could not read this file: {type(e).__name__}'))
+    ig_cfg_attrs, ig_crd_attrs = _solve_iglobal_tainted_attrs(iglobal_methods)
+    ig_memo: Set[str] = set()
+    for _path, rel, tree in parsed:
+        try:
+            ig_memo |= iglobal_memo_methods((tree,))
+        except Exception:  # noqa: BLE001 - one file must not take every other folder down
+            # The same file's own lint (module_cache) meets the same failure and reports it, once
+            continue
+    for path, rel, tree in parsed:
+        lint = FileLint(
+            path,
+            rel,
+            tree,
+            params,
+            providers,
+            iglobal_config_attrs=ig_cfg_attrs,
+            iglobal_cred_attrs=ig_crd_attrs,
+            iglobal_memo_methods=ig_memo,
+        )
         try:
             findings.extend(lint.run())
             if warnings is not None:

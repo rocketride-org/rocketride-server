@@ -57,7 +57,8 @@ class Chat(ChatBase):
     Create a GMI Cloud chat bot via GMI Cloud's OpenAI-compatible API.
 
     One ``ChatOpenAI`` on the connection's endpoint host, built from its key;
-    the model and its output window are the call's (``call_kwargs``).
+    the model, its output window and the temperature its model accepts are
+    the call's (``call_kwargs``).
     """
 
     _llm: ChatOpenAI
@@ -92,13 +93,12 @@ class Chat(ChatBase):
             self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
             # One client for every call: the connection names the one endpoint
-            # host, and each request binds its model and max_tokens; a stream asks
-            # for its usage, so its tokens are counted
+            # host, and each request binds its model, max_tokens and the temperature
+            # its model accepts; a stream asks for its usage, so its tokens are counted
             self._llm = ChatOpenAI(
                 model=UNBOUND_MODEL,
                 base_url=gmi_url(deployment),
                 api_key=apikey,
-                temperature=0,
                 stream_usage=True,
                 http_client=self._http_client,
                 http_async_client=self._http_async_client,
@@ -147,8 +147,8 @@ class Chat(ChatBase):
         The sentence is ``ai.common.provider_errors.first_use_error``'s: a
         refused key, a model that does not exist, an unreachable / timed-out /
         TLS-refused API, a rate limit, or any other answer named by its HTTP
-        status; every answer but a 401 adds the provider's own message,
-        sanitized; never a host, URL or key. A missing model's hint names
+        status; none carries the provider's words (they are in the run log),
+        nor a host, URL or key. A missing model's hint names
         the connection's endpoint host too: a dedicated deployment serves
         only its own models. It is asked for only after the base's retries
         are spent. An error that is not an answer from the API keeps the
@@ -158,8 +158,21 @@ class Chat(ChatBase):
             error: The exception the call raised.
 
         Returns:
-            A ``ValueError`` with the sentence, caused by ``error``; else what
+            An ``ExplainedError`` with the sentence; else what
             ``ChatBase.map_exception`` returns.
         """
         mapped = first_use_error(error, 'GMI Cloud', 'GMI Cloud', model_fix=_MODEL_FIX)
         return mapped or super().map_exception(error)
+
+    def call_kwargs(self) -> Dict[str, Any]:
+        """
+        Return this call's request values, the temperature its model accepts included.
+
+        A resold model whose vendor fixes its temperature (OpenAI's reasoning
+        models, Claude from 4.7 on) pins ``fixedTemperature`` on its branch, so
+        its requests carry none. Every other model gets 0.
+
+        Returns:
+            dict: ``model`` and ``max_tokens`` of the call, and its ``temperature`` unless the model fixes it.
+        """
+        return {**super().call_kwargs(), **self.temperature_kwargs(0)}

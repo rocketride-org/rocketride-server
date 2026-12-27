@@ -25,7 +25,7 @@
 // =============================================================================
 //
 // App-owned Documents instance shared between SqlApp and SqlSidebar. Every
-// SQL Explorer document is STATIC (connections landing, connection workbench,
+// SQL Explorer document is STATIC (databases landing, database workbench,
 // and later query/designer/diagram docs) — nothing is VFS-backed, so the
 // instance is created over the shared NOOP_VFS.
 // =============================================================================
@@ -95,7 +95,7 @@ export function closeDocumentByUri(uri: string): void {
  * misspelled field that the reader would never see.
  */
 export interface QueryDocPayload {
-	/** The connection the document is pinned to for life. */
+	/** The database the document is pinned to for life. */
 	endpoint: SqlEndpoint;
 	/** Tab label ("Query 3"). */
 	label: string;
@@ -110,23 +110,23 @@ export interface QueryDocPayload {
 // =============================================================================
 
 /**
- * Build the workbench document URI for one connection.
+ * Build the workbench document URI for one database.
  *
  * @param endpointKey - The endpoint's stable key.
  * @returns The document URI.
  */
-export function connectionUri(endpointKey: string): string {
-	return `connection:${endpointKey}`;
+export function databaseUri(endpointKey: string): string {
+	return `database:${endpointKey}`;
 }
 
 /**
- * Extract the endpoint key from a connection document URI.
+ * Extract the endpoint key from a database document URI.
  *
  * @param uri - A document URI.
- * @returns The endpoint key, or null when the URI is not a connection doc.
+ * @returns The endpoint key, or null when the URI is not a database doc.
  */
 export function endpointKeyFromUri(uri: string): string | null {
-	return uri.startsWith('connection:') ? uri.slice('connection:'.length) : null;
+	return uri.startsWith('database:') ? uri.slice('database:'.length) : null;
 }
 
 /**
@@ -144,10 +144,10 @@ export function endpointKeyFromUri(uri: string): string | null {
  * @returns The endpoint key, or null for non-endpoint documents (landing doc).
  */
 export function endpointKeyFromAnyUri(uri: string): string | null {
-	const m = /^(connection|diagram|query|table|design):(.+)$/.exec(uri);
+	const m = /^(database|diagram|query|table|design):(.+)$/.exec(uri);
 	if (!m || !m[1] || !m[2]) return null;
-	// connection:/diagram: carry the key verbatim.
-	if (m[1] === 'connection' || m[1] === 'diagram') return m[2];
+	// database:/diagram: carry the key verbatim.
+	if (m[1] === 'database' || m[1] === 'diagram') return m[2];
 	// query:/table:/design: append one `:segment` (seq, table, or draft name).
 	const cut = m[2].lastIndexOf(':');
 	return cut > 0 ? m[2].slice(0, cut) : null;
@@ -157,7 +157,7 @@ export function endpointKeyFromAnyUri(uri: string): string | null {
 let querySeq = 0;
 
 /**
- * Build the URI + label for a fresh query document on one connection.
+ * Build the URI + label for a fresh query document on one database.
  *
  * @param endpointKey - The endpoint's stable key.
  * @returns The new document's uri and tab label.
@@ -231,68 +231,68 @@ export function isDesignUri(uri: string): boolean {
 }
 
 // =============================================================================
-// CONNECTION EDITOR (the add/edit form as a top-level document, not a modal)
+// DATABASE EDITOR (the add/edit form as a top-level document, not a modal)
 // =============================================================================
 
 /**
- * Build the in-app document URI for the connection editor. One URI per
+ * Build the in-app document URI for the database editor. One URI per
  * editing target, so re-invoking focuses the existing tab instead of
  * stacking a second form.
  *
- * @param connId - The connection being edited, or null for a new one.
+ * @param databaseId - The database being edited, or null for a new one.
  * @returns The document URI.
  */
-export function connectionEditorUri(connId: string | null): string {
-	return `connedit:${connId ?? '*new*'}`;
+export function databaseEditorUri(databaseId: string | null): string {
+	return `dbedit:${databaseId ?? '*new*'}`;
 }
 
 /**
- * Check whether a document URI is the connection editor.
+ * Check whether a document URI is the database editor.
  *
  * @param uri - A document URI.
- * @returns True for connection-editor documents.
+ * @returns True for database-editor documents.
  */
-export function isConnectionEditorUri(uri: string): boolean {
-	return uri.startsWith('connedit:');
+export function isDatabaseEditorUri(uri: string): boolean {
+	return uri.startsWith('dbedit:');
 }
 
 /**
- * The editing target of a connection-editor URI.
+ * The editing target of a database-editor URI.
  *
- * @param uri - A connection-editor document URI.
- * @returns The connection id being edited, or null for the add form.
+ * @param uri - A database-editor document URI.
+ * @returns The database id being edited, or null for the add form.
  */
-export function connectionEditorIdFromUri(uri: string): string | null {
-	const rest = uri.slice('connedit:'.length);
+export function databaseEditorIdFromUri(uri: string): string | null {
+	const rest = uri.slice('dbedit:'.length);
 	return rest === '*new*' ? null : rest;
 }
 
 /**
- * The HOST-document key for the connection editor (VS Code mounts each tool
- * document as its own editor panel; saved-connection ids are the other keys).
+ * The HOST-document key for the database editor (VS Code mounts each tool
+ * document as its own editor panel; saved-database ids are the other keys).
  *
- * @param connId - The connection being edited, or null for a new one.
+ * @param databaseId - The database being edited, or null for a new one.
  * @returns The docKey to pass to DevToolProps.documents.open.
  */
-export function connectionEditorDocKey(connId: string | null): string {
-	return `edit:${connId ?? '*new*'}`;
+export function databaseEditorDocKey(databaseId: string | null): string {
+	return `edit:${databaseId ?? '*new*'}`;
 }
 
 /**
- * Parse a host docKey as a connection-editor key.
+ * Parse a host docKey as a database-editor key.
  *
  * @param docKey - A host-document key.
- * @returns The editing target ({ connId: null } = add), or null when the key
- *          names a connection workbench instead.
+ * @returns The editing target ({ databaseId: null } = add), or null when the key
+ *          names a database workbench instead.
  */
-export function parseConnectionEditorDocKey(docKey: string): { connId: string | null } | null {
+export function parseDatabaseEditorDocKey(docKey: string): { databaseId: string | null } | null {
 	if (!docKey.startsWith('edit:')) return null;
 	const rest = docKey.slice('edit:'.length);
-	return { connId: rest === '*new*' ? null : rest };
+	return { databaseId: rest === '*new*' ? null : rest };
 }
 
 /**
- * Build the URI for a connection's ER diagram document.
+ * Build the URI for a database's ER diagram document.
  *
  * @param endpointKey - The endpoint's stable key.
  * @returns The document URI.

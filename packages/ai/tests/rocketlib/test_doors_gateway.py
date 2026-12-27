@@ -238,6 +238,27 @@ def test_a_search_names_its_metric_its_exact_retry_and_an_unbounded_limit(gatewa
     assert sent['vec.keyword']['limit'] is None and sent['vec.get']['limit'] is None
 
 
+def test_a_hybrid_search_and_its_keyword_index_reach_the_backend_by_the_names_it_reads(gateway):
+    vec = NodeVector('cid')
+    vec.ensure('docs', dims=1, keywords=True)
+    vec.hybrid('docs', 'invoice totals', [0.5], limit=5, filter={'parents': ['@org']}, min_score=0.6, metric='l2')
+    sent = {command: arguments for command, arguments in gateway.requests}
+    assert sent['vec.ensure']['keywords'] is True
+    hybrid = sent['vec.hybrid']
+    assert (hybrid['text'], hybrid['limit'], hybrid['filter'], hybrid['minScore'], hybrid['metric']) == (
+        'invoice totals',
+        5,
+        {'parents': ['@org']},
+        0.6,
+        'l2',
+    )
+    assert hybrid['embedding'] == base64.b64encode(struct.pack('<f', 0.5)).decode('ascii')
+    # No ranking named: the door's standard one; a named one reaches the backend as it is
+    assert hybrid['ranking'] is None
+    vec.hybrid('docs', 'invoice totals', [0.5], ranking='catalog')
+    assert gateway.requests[-1][1]['ranking'] == 'catalog'
+
+
 # ==== Scopes =====================================================================
 
 FIVE_DOORS = [NodeState, NodeFiles, NodeDatabase, NodeVector, NodeGraph]

@@ -55,6 +55,7 @@ engines = sharing.engines
 deployments = sharing.deployments
 serving = sharing.serving
 clock = sharing.clock
+members = sharing.members
 
 #: A listener (it waits for messages of its own) and a scan (it declares no kind, so it reads on its own)
 LISTENER = 'rocketride.telegram_src'
@@ -335,7 +336,7 @@ async def test_a_data_only_frame_still_wakes_a_dormant_request_style_run(catalog
 
 
 @pytest.mark.asyncio
-async def test_a_data_only_member_wakes_their_own_dormant_me_listener(catalog, engines, sources, serving):
+async def test_a_data_only_member_wakes_their_own_dormant_me_listener(catalog, engines, sources, serving, members):
     """A person's own run is not a team pipe: its teamId is only its billing team, and its owner wakes it on task.data."""
     ts = _server()
     deployment = DeploymentRef(org_id='org-1', team_id='=user/user-a', project_id='docBrain')

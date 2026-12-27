@@ -524,9 +524,28 @@ class TestCliProfile:
     Every session is on a task of the test's own. One on the server process
     would profile everything else using this shared server, and leave data
     behind that test_cprofile_client.py expects to be absent.
+
+    Each test runs on an engine of its own. A session lives in the engine
+    process, and anyone but an admin may profile only a private engine whose
+    key names them, so every run here asks for one with the engine argument
+    --isolated (a run without it is on a shared engine, and the server ignores
+    its threads and args). An isolated engine is keyed by the pipeline's shape,
+    a digest of the call's threads, args and paying org, and the caller: two
+    isolated runs of one caller with the same shape, threads and args hold one
+    engine, and either could read the other's session. So each test takes a
+    thread count no other test or suite uses.
     """
 
     TOKEN_BASE = 'py-cli-profile'
+    ISOLATED = ['--isolated']
+
+    async def _start(self, client: RocketRideClient, threads: int) -> str:
+        """Start the echo pipeline on an isolated engine of ``threads`` threads and return its token."""
+        return (
+            await client.use(
+                pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE), threads=threads, args=self.ISOLATED
+            )
+        )['token']
 
     @pytest.mark.asyncio
     async def test_should_profile_a_task_across_separate_invocations(self):
@@ -535,7 +554,7 @@ class TestCliProfile:
         token = None
         try:
             await client.connect()
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
+            token = await self._start(client, threads=21)
 
             code, output = await run_cli('profile', 'start', '--token', token, '--session', 'py-cli', *server_args())
             assert code == 0, output
@@ -564,7 +583,7 @@ class TestCliProfile:
         token = None
         try:
             await client.connect()
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
+            token = await self._start(client, threads=22)
 
             # Data goes through so engine worker threads run while profiled
             assert (await client.cprofile_start(target=token)).get('status') == 'started'
@@ -605,7 +624,7 @@ class TestCliProfile:
         token = None
         try:
             await client.connect()
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
+            token = await self._start(client, threads=23)
 
             code, output = await run_cli('profile', 'run', '--token', token, '--duration', '1', *server_args())
             assert code == 0, output
@@ -629,14 +648,19 @@ class TestCliProfile:
         client = RocketRideClient(auth=TEST_CONFIG['auth'], uri=TEST_CONFIG['uri'])
         try:
             await client.connect()
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
-            # Engines are keyed by the pipeline's shape (providers and lane-typed wiring, not
-            # component ids) and the profiler is engine-level: a second run of the same shape
-            # would share this run's engine and list as profiled too. The other run wires the
-            # json lane instead of text, so it has an engine of its own.
+            token = await self._start(client, threads=24)
+            # The profiler is engine-level, and an isolated engine is keyed by the pipeline's
+            # shape (providers and lane-typed wiring, not component ids): a run that held this
+            # run's engine would list as profiled too. The other run wires the json lane instead
+            # of text, so its shape and its engine differ. It is isolated too: profile list
+            # reads its status, which only an admin may read on a shared engine.
             other_spec = get_echo_pipeline()
             other_spec['components'][1]['input'] = [{'lane': 'json', 'from': 'webhook_1'}]
-            other = (await client.use(pipeline=other_spec, token=private_token(f'{self.TOKEN_BASE}-other')))['token']
+            other = (
+                await client.use(
+                    pipeline=other_spec, token=private_token(f'{self.TOKEN_BASE}-other'), args=self.ISOLATED
+                )
+            )['token']
             assert (await client.cprofile_start(target=token)).get('status') == 'started'
 
             listed = await run_cli_json('profile', 'list', '--json', *server_args())
@@ -663,7 +687,7 @@ class TestCliProfile:
         token = None
         try:
             await client.connect()
-            token = (await client.use(pipeline=get_echo_pipeline(), token=private_token(self.TOKEN_BASE)))['token']
+            token = await self._start(client, threads=25)
 
             code, output = await run_cli('profile', 'tree', '--token', token, *server_args())
 

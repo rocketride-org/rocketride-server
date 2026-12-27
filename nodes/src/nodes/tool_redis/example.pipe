@@ -24,6 +24,7 @@
       "id": "redis_1",
       "provider": "rocketride.tool_redis",
       "config": {
+        "connection": "Redis",
         "key_prefix": "rr:demo:",
         "allow_writes": false
       },

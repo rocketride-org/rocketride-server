@@ -697,8 +697,11 @@ class IServiceFilterPipe(Protocol):
     def cancel(self) -> bool:
         """Cancel the request: True when it is cancelled, False once the close pass has begun (too late)."""
         ...
+    def isRequestCancelled(self) -> bool:
+        """Whether the caller cancelled the request this binding serves: one read, never blocks; stays True once set (not rocketlib.isCancelled(), the engine ending)."""
+        ...
 
-    def sendSSE(self, type: str, **data: Any) -> None:
+    def sendSSE(self, type: str, /, **data: Any) -> None:
         """Send a real-time SSE event for the binding this pipe serves; the engine stamps its slot and request tree."""
         ...
     def emitTrace(self, op: str, component: str, trace: Optional[Dict[str, Any]] = None) -> None:
@@ -717,7 +720,7 @@ class IBindingStamp:
     pipeId: int
     traceId: int
 
-    def sendSSE(self, type: str, **data: Any) -> None: ...
+    def sendSSE(self, type: str, /, **data: Any) -> None: ...
 
 class IEndpointBase:
     """Base class for all Python endpoint implementations."""
@@ -801,16 +804,25 @@ class NodeState:
 
 class NodeFiles:
     """
-    self.files: the .node-storage folder of the scope the server resolves for the binding (plan 5.7).
+    self.files: the .node-storage (or .tmp) folder of the scope the server resolves for the binding (plan 5.7).
 
     Any path inside the folder, nothing outside it. The scope is the default
     one, a door's ``at('@team')``, or the word a path begins with
-    (``'@team/x.txt'``), never two.
+    (``'@team/x.txt'``), never two. The folder is ``.node-storage`` by
+    default; ``tmp`` (``folder('.tmp')``) is the same scope's ``.tmp`` folder,
+    with the same methods, and ``folder('.node-storage')`` the way back.
     """
 
-    def __init__(self, binding: str, *, scope: str = '') -> None: ...
+    def __init__(self, binding: str, *, scope: str = '', folder: str = '.node-storage') -> None: ...
     def at(self, scope: Optional[str]) -> NodeFiles:
-        """This binding's door to another scope's .node-storage (@me, @team, @org, @<team name>; '' for the default)."""
+        """This binding's door to another scope's folder, the one this door is on (@me, @team, @org, @<team name>; '' for the default)."""
+        ...
+    def folder(self, name: str) -> NodeFiles:
+        """This binding's door to another folder of this door's scope: '.node-storage' or '.tmp' (anything else raises DoorError)."""
+        ...
+    @property
+    def tmp(self) -> NodeFiles:
+        """This binding's door to this scope's .tmp folder: folder('.tmp')."""
         ...
     def scope(self, word: Optional[str]) -> NodeFiles:
         """The same call as at(word)."""
@@ -833,6 +845,7 @@ class NodeFiles:
     def open_write(self, path: str) -> str: ...
     def write_chunk(self, handle: str, data: bytes) -> int: ...
     def close_write(self, handle: str) -> None: ...
+    def discard_write(self, handle: str) -> None: ...
     def delete(self, path: str) -> None: ...
     def list_dir(self, path: str = '') -> Dict[str, Any]: ...
     def mkdir(self, path: str) -> None: ...
@@ -953,8 +966,9 @@ class NodeVector:
         metric: str = 'cosine',
         model: str = '',
         index: Optional[Dict[str, Any]] = None,
+        keywords: bool = False,
     ) -> Dict[str, Any]:
-        """{created, dims, metric, model}; refuses an existing collection whose dims or model differ."""
+        """{created, dims, metric, model}; refuses an existing collection whose dims or model differ, or that lacks the keyword index keywords=True asks for."""
         ...
     def info(self, collection: str, *, count: bool = False) -> Dict[str, Any]:
         """{exists, dims, model, setupRows}, and count (COUNT(*)) when count=True."""
@@ -976,6 +990,22 @@ class NodeVector:
         with_embeddings: bool = False,
     ) -> List[Dict[str, Any]]:
         """The nearest chunks, each with its score; embeddings only with with_embeddings=True."""
+        ...
+    def hybrid(
+        self,
+        collection: str,
+        text: str,
+        embedding: Iterable[float],
+        *,
+        limit: Optional[int] = 10,
+        filter: Optional[Dict[str, Any]] = None,
+        min_score: Optional[float] = None,
+        ef_search: Optional[int] = None,
+        metric: Optional[str] = None,
+        with_embeddings: bool = False,
+        ranking: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Keyword matches and nearest chunks merged by rank, each with score, keywordRank, meaningRank and meaningScore; needs a collection made with keywords=True."""
         ...
     def keyword(
         self,
@@ -1118,7 +1148,7 @@ class CredentialUnavailable(CredentialRefused):
     """The request could not be made: ``no_node`` to ask for, or ``no_channel``."""
 
 class Credential(Mapping[str, Any]):
-    """What the server served: a read-only mapping, with ``fields`` and ``type`` as attributes too."""
+    """What the server served: a read-only mapping, with ``fields``, ``type``, ``scopes``, ``name`` and ``level`` as attributes too."""
 
     def __init__(self, body: Mapping[str, Any]) -> None: ...
     @property
@@ -1129,13 +1159,34 @@ class Credential(Mapping[str, Any]):
     def type(self) -> str:
         """The credential type served."""
         ...
+    @property
+    def scopes(self) -> Mapping[str, Any]:
+        """What the connection allows, by setting name, read-only."""
+        ...
+    @property
+    def name(self) -> str:
+        """The connection's name."""
+        ...
+    @property
+    def level(self) -> str:
+        """Whose the connection is: ``user``, ``team`` or ``org``."""
+        ...
+    def allows(self, setting: str, value: Any) -> bool:
+        """Whether the connection allows a value for one of the node's settings."""
+        ...
+    def require(self, setting: str, value: Any) -> None:
+        """Refuse (``CredentialRefused``, code ``not_allowed``) a value the connection does not allow."""
+        ...
+    def only(self, setting: str) -> Any:
+        """The one value the connection allows for a setting when it allows exactly one exact value, else None."""
+        ...
 
 class BindingServer:
     """``self.server``: the engine's server, plus ``credentials`` for this node's credential."""
 
     def __init__(self, global_server: NodeServer, owner: Any = None) -> None: ...
     def __getattr__(self, name: str) -> Any: ...
-    def credentials(self, type: str, scopes: Iterable[str] = ()) -> Credential:
+    def credentials(self, type: str) -> Credential:
         """Ask the server for this node's credential; blocks for one round trip."""
         ...
 
@@ -1178,8 +1229,8 @@ class ConfigView(Mapping[str, Any]):
     def leaf_path(self, key: str) -> Optional[str]: ...
     def to_dict(self) -> Dict[str, Any]: ...
     def restricted(self, *, refuse_params: bool) -> ConfigView: ...
-    def overlay(self, params: Optional[Mapping[str, Any]]) -> ConfigView:
-        """The call's view: selector params first (re-resolving, cached per params map), then reachable leaves."""
+    def overlay(self, params: Optional[Mapping[str, Any]], names: Optional[Mapping[str, str]] = None) -> ConfigView:
+        """The call's view: selector params first (re-resolving, cached per params map), then reachable leaves; ``names`` (path -> public name) words the refusals."""
         ...
 
 def resolveConfig(schema: Dict[str, Any], connConfig: Any, node: Optional[NodeInfo] = None) -> ConfigView: ...
@@ -1225,7 +1276,7 @@ class BindingLogger:
     def debug(self, *args: Any) -> None: ...
     def warning(self, *args: Any) -> None: ...
     def error(self, *args: Any) -> None: ...
-    def sendSSE(self, type: str, **data: Any) -> None: ...
+    def sendSSE(self, type: str, /, **data: Any) -> None: ...
 
 class Caller(NamedTuple):
     """Who a binding serves: the server-set caller context, frozen and read-only (plan 4.1 rule 7)."""

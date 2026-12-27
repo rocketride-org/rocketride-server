@@ -32,7 +32,7 @@
 // generic verbs (openFile / manageFile / pipelineAction / pages).
 // =============================================================================
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DevToolProps } from 'shell';
 import { ConnectionManager, useShellConnection } from 'shell';
 import { useToolHost } from '../core/ToolContext';
@@ -58,12 +58,14 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 	// Two sources, host's choice: a workspace-VIEW entry feed when the host
 	// provides one (rocket-ui — staged files included), else the shared
 	// workspaceFs discovery (VS Code).
-	const [entries, setEntries] = useState<ProjectEntry[]>([]);
+	// Null until the first listing answers: no row then means "still loading", not "none".
+	const [listed, setListed] = useState<ProjectEntry[] | null>(null);
+	const entries = useMemo(() => listed ?? [], [listed]);
 	const discoveryRef = useRef<IPipelineDiscovery | null>(null);
 	useEffect(() => {
 		const feed = services.pipelineEntries;
 		if (!feed) return;
-		return feed.subscribe(setEntries);
+		return feed.subscribe(setListed);
 	}, [services.pipelineEntries]);
 	useEffect(() => {
 		const fs = services.workspaceFs;
@@ -72,7 +74,7 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 		const discovery = startPipelineDiscovery(
 			fs,
 			{ getServices: () => cm.getCachedServices()?.services as Record<string, ServiceClassInfo> | undefined },
-			setEntries,
+			setListed,
 		);
 		discoveryRef.current = discovery;
 		// A catalog landing/refreshing re-derives source rows without rereads.
@@ -215,6 +217,7 @@ export const PipelinesTool: React.FC<DevToolProps> = () => {
 		<PipelinesSidebarPanel
 			isConnected={isConnected}
 			entries={entries}
+			loaded={listed !== null}
 			activeTasks={activeTasks}
 			unknownTasks={unknownTasks}
 			{...(services.activeDocKey !== undefined ? { activeFilePath: services.activeDocKey } : {})}

@@ -35,8 +35,8 @@ to. Four kinds of request:
   target (``targets``). It answers a handle: one per (engine, binding, door,
   scope, instance), each with a database connection of its own.
 - ``gw.<door>.<op>`` runs one operation on a handle's backend, on a worker
-  thread, one at a time per handle. A request or a reply past
-  ``MAX_REPLY_BYTES`` is refused in words; an operation past
+  thread, one at a time per handle. A request past ``MAX_REQUEST_BYTES`` or
+  a reply past ``MAX_REPLY_BYTES`` is refused in words; an operation past
   ``OPERATION_SECONDS`` is cancelled and answered as a timeout.
 - ``door.close`` closes a handle, rolling back.
 - A handle also closes when its binding ends, its engine ends, its database is
@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 from .identity import EngineRef
 from .authorize import AUDIT_ALLOW_SECONDS, authorize_door
 from . import backend as door_backend
-from .backend import DOORS, KIND_OVERFLOW, KIND_TIMEOUT, MAX_REPLY_BYTES, OPERATION_SECONDS
+from .backend import DOORS, KIND_OVERFLOW, KIND_TIMEOUT, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, OPERATION_SECONDS
 from .backend import Backend, DoorConnectFailure, DoorQueryFailure, DoorRefusal, Target
 from .targets import TargetResolver, TargetRetired
 
@@ -125,7 +125,7 @@ INSTANCE_REFUSAL = (
 )
 STOPPING_REFUSAL = 'the doors are stopping, and closed'
 REQUEST_TOO_LARGE = (
-    f'this request is larger than {MAX_REPLY_BYTES} bytes, the most one door request holds: nothing of it ran. '
+    f'this request is larger than {MAX_REQUEST_BYTES} bytes, the most one door request holds: nothing of it ran. '
     'Send less at once.'
 )
 REPLY_TOO_LARGE = (
@@ -276,8 +276,8 @@ class DoorsService:
         if not isinstance(arguments, dict):
             arguments = {}
         try:
-            # Step 1: one request holds at most MAX_REPLY_BYTES, its payload and its arguments each
-            if len(data or b'') > MAX_REPLY_BYTES or len(json.dumps(arguments, default=str)) > MAX_REPLY_BYTES:
+            # Step 1: one request holds at most MAX_REQUEST_BYTES, its payload and its arguments each
+            if len(data or b'') > MAX_REQUEST_BYTES or len(json.dumps(arguments, default=str)) > MAX_REQUEST_BYTES:
                 raise DoorRefusal(REQUEST_TOO_LARGE)
             # Step 2: the request, by its command
             if command == 'door.open':
@@ -286,8 +286,8 @@ class DoorsService:
                 return await self._close(engine, arguments), None
             if _door_of(command):
                 body, payload = await self._operate(engine, door, command.split('.', 1)[1], arguments, data)
-                # Step 3: and so does one reply
-                if len(payload or b'') > MAX_REPLY_BYTES or len(json.dumps(body, default=str)) > MAX_REPLY_BYTES:
+                # Step 3: and one reply holds at most MAX_REPLY_BYTES, measured as its backend measured it
+                if len(payload or b'') > MAX_REPLY_BYTES or door_backend.reply_bytes(body) > MAX_REPLY_BYTES:
                     raise DoorQueryFailure(KIND_OVERFLOW, REPLY_TOO_LARGE.format(door=door))
                 return body, payload
             raise DoorRefusal(f'the doors serve no command {command!r}')
@@ -710,7 +710,7 @@ def door_target(
         'actor_user_id': actor,
         'door': door,
         'control_id': str(getattr(control, 'control_id', '') or getattr(control, 'key', '') or ''),
-        'rung': f'@{getattr(control, "rung", "") or "spec"}',
+        'rung': f'@{getattr(control, "rung", "") or "me"}',
         'limits': dict(limits),
         'owner_kind': owner_kind,
         'owner_id': str(getattr(control, 'owner_id', '') or '') if owner_kind else '',

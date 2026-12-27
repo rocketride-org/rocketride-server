@@ -77,8 +77,14 @@ def cookie_server():
             self.end_headers()
             self.wfile.write(b'ok')
 
-        # The retry helpers POST as well as GET, and this server answers both the same way
-        do_POST = do_GET  # noqa: N815 - the base class's name
+        def do_POST(self):  # noqa: N802 - the base class's name
+            """The retry helpers POST as well as GET: read the body, then answer as a GET.
+
+            Closed with the body unread, the connection is reset, and on Windows the reset can take
+            the answer with it before the client reads it (WinError 10053, #4566).
+            """
+            self.rfile.read(int(self.headers.get('content-length') or 0))
+            self.do_GET()
 
         def log_message(self, *_args):
             """Say nothing: a test's output is its assertions."""
@@ -305,10 +311,41 @@ def test_the_retry_helpers_send_on_a_session_that_reads_nothing(cookie_server, m
     assert posted.status_code == 200
 
     # The redirect, its hop, and the POST: not one of them carried a cookie
-    assert cookie_server.sent == [None, None, None]
+    assert cookie_server.sent == [None, None, None], cookie_server.served
     # Nor a login read from the netrc entry above, which is what says trust_env is off rather than
     # the proxy simply having failed to resolve. Without this the netrc file proved nothing.
-    assert cookie_server.auth == [None, None, None]
+    assert cookie_server.auth == [None, None, None], cookie_server.served
+
+
+def test_the_cookie_server_reads_a_post_body_that_comes_after_its_headers(cookie_server):
+    """The server answers a POST only once its body is read, so closing the connection loses no answer.
+
+    urllib3 2 sends a request's headers and its body in two writes. A server that answers on the
+    headers alone closes with the body unread or still on its way; the connection is then reset,
+    and on Windows the reset takes the client's unread answer with it (WinError 10053, #4566).
+    Here nothing may come back until the body is sent, which reads the same on every system.
+    """
+    import http.client
+    import select
+    import urllib.parse
+
+    body = b'{"a": 1}'
+    # post_with_retry's own per-attempt timeout, so a busy runner gets as long here as in the retry test
+    connection = http.client.HTTPConnection('127.0.0.1', urllib.parse.urlsplit(cookie_server.url).port, timeout=30)
+    try:
+        connection.putrequest('POST', '/one')
+        connection.putheader('content-type', 'application/json')
+        connection.putheader('content-length', str(len(body)))
+        connection.endheaders()
+        # A server that answers on the headers alone has answered by now; one that waits for the body has not
+        readable, _, _ = select.select([connection.sock], [], [], 0.05)
+        assert not readable, 'the server answered before the body was sent'
+        connection.send(body)
+        answer = connection.getresponse()
+        assert (answer.status, answer.read()) == (200, b'ok')
+    finally:
+        connection.close()
+    assert cookie_server.served == ['/one']
 
 
 def test_one_session_serves_every_attempt_of_a_retry_and_is_closed_after(cookie_server, monkeypatch):

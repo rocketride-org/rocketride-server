@@ -23,11 +23,11 @@
 """The DAP ``rrext_submit`` command (plan section 3, section 14 Step 3 "submit").
 
 One-of validation; name calls walk the rungs and start a published rung from
-its artifact, ignoring server-controlled arguments into ``ignored``; spec
-calls address the caller's @spec control of the spec's identity (a
-``project_id`` is required; the same configuration reuses, another
-configuration is another control on the same engine, another user gets
-another engine); the token slot carries the control id; inline delivery runs
+its artifact, ignoring server-controlled arguments into ``ignored`` (an
+isolated call keeps its threads and args); spec calls address the caller's
+own control of the pipe (a ``project_id`` is required; the same configuration
+reuses it, another configuration restarts it in place, another user gets a
+control of their own); the token slot carries the control id; inline delivery runs
 open/write/close in process with a server-minted ``correlationId``; the
 server adds no deadline; the probe advertises ``submit``.
 """
@@ -36,7 +36,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import Any, Dict, List
+from types import SimpleNamespace
+from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import AsyncMock
 
 import pytest
@@ -50,7 +51,8 @@ from ai.modules.task.task_server_facade import _InProcessConn
 from ai.modules.task.types import TaskError
 
 from .. import test_task_engine_sharing as sharing
-from ..test_task_engine_sharing import ADDRESS, _attach, _caller, _pipeline, _server
+from ..test_task_engine_sharing import ADDRESS, _attach, _caller, _pipeline, _server, frame_written
+from .test_cmd_data import ENGINE_SEND_DATA, DialingLock
 
 # The runtime-model fixtures, shared with the engine-sharing tests
 catalog = sharing.catalog
@@ -76,7 +78,8 @@ def data_path(monkeypatch):
     """
     calls: List[tuple] = []
 
-    async def send(self, request: Dict[str, Any]) -> Dict[str, Any]:
+    async def send(self, request: Dict[str, Any], *, on_send: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
+        frame_written(on_send)
         arguments = request['arguments']
         calls.append((self, arguments['subcommand'], dict(arguments)))
         if arguments['subcommand'] == 'process':
@@ -163,6 +166,56 @@ async def test_a_name_call_starts_the_publication_and_ignores_server_controlled_
 
 
 @pytest.mark.asyncio
+async def test_an_isolated_name_call_keeps_its_threads_and_args_and_ignores_the_rest(
+    catalog, engines, deployments, data_path
+):
+    """``--isolated``: the publication starts on an engine of the caller's with the call's threads and args."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+
+    body = await _submit(conn, name=ADDRESS, threads=4, args=['--isolated'], ttl=5, env={'A': 'b'}, appId='store.x')
+
+    control = ts._task_control[body['token']]
+    assert body['converged'] == 'started' and body['ignored'] == ['env', 'ttl', 'appId']
+    assert control.isolated and control.task._threads == 4 and control.task._launch_args['args'] == ['--isolated']
+
+
+@pytest.mark.asyncio
+async def test_a_name_call_lists_the_app_it_says_it_was_sent_from_as_ignored(catalog, engines, deployments, data_path):
+    """``sentFrom`` marks a pipeline the caller sends; a name call sends none, so the mark is applied to nothing."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+
+    body = await _submit(_conn(ts, _caller()), name=ADDRESS, sentFrom='store.viewer')
+
+    assert body['converged'] == 'started' and body['ignored'] == ['sentFrom']
+    assert ts._task_control[body['token']].sent_from is None
+
+
+@pytest.mark.asyncio
+async def test_an_isolated_name_call_that_reaches_another_callers_control_names_its_threads_and_args_ignored(
+    catalog, engines, deployments, data_path
+):
+    """A name (here a control id) that resolves to another caller's control answers with it as it runs.
+
+    Isolation puts only the caller's own control on an engine of theirs, so the
+    call's threads and args are applied to nothing, and the reply says so.
+    """
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    theirs = await _submit(_conn(ts, _caller('user-b')), name=ADDRESS)
+
+    body = await _submit(
+        _conn(ts, _caller('user-a')), name=theirs['token'], threads=4, args=['--isolated'], data=b'hello'
+    )
+
+    control = ts._task_control[body['token']]
+    assert body['token'] == theirs['token'] and control.caller_id == 'user-b' and not control.isolated
+    assert body['converged'] == 'none' and body['ignored'] == ['threads', 'args']
+
+
+@pytest.mark.asyncio
 async def test_an_inline_submit_claims_its_request_tree_for_the_control(catalog, engines, deployments, data_path):
     """The round trip's tree is the submitting control's, this connection first, and counts in its stats (plan 7.5)."""
     ts = _server()
@@ -201,7 +254,8 @@ async def test_a_close_that_carries_the_objects_error_counts_the_binding_failed(
 ):
     """The pipeline failed the object: the frame answers normally with its error, and the control counts a failure."""
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         return {'body': {'objects': 1, 'error': 'the parser refused it'}}
 
     monkeypatch.setattr(TaskEngine, '_send_data', send)
@@ -231,7 +285,8 @@ async def test_a_submits_round_trip_is_in_flight_from_its_open_to_its_close(cata
         finally:
             in_flight.remove(control_key)
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         sent.append((request['arguments']['subcommand'], list(in_flight)))
         return {'body': {}}
 
@@ -284,7 +339,7 @@ async def test_rung_order_and_the_rungs_tried(catalog, engines, deployments):
     with pytest.raises(TaskError) as err:
         await _submit(_conn(_server(), _caller()), name=ADDRESS)
     assert err.value.code == TaskError.NOT_REGISTERED
-    assert err.value.rungsTried == ['@spec', '@me', '@team', '@org', '@public']
+    assert err.value.rungsTried == ['@me', '@team', '@org', '@public']
 
 
 @pytest.mark.asyncio
@@ -321,31 +376,32 @@ async def test_a_rooted_name_never_falls_through(catalog, engines, deployments, 
     ts = _server()
     deployments.deploy('=team/team-1', billing='team-1')
     conn = _conn(ts, _caller(teams=('team-1', 'team-2')))
-    for root in ('@me', '@public', '=team/team-2', '@Team-2', '@spec'):
+    for root in ('@me', '@public', '=team/team-2', '@Team-2'):
         with pytest.raises(TaskError) as err:
             await _submit(conn, name=f'{root}/{ADDRESS}')
         assert err.value.code == TaskError.NOT_REGISTERED, root
         assert err.value.rungsTried == [root], root
+    # The retired @spec root is a grammar refusal, naming where a sent pipeline runs
+    with pytest.raises(TaskError) as err:
+        await _submit(conn, name=f'@spec/{ADDRESS}')
+    assert (err.value.code, err.value.field) == (TaskError.INVALID_ARGUMENT, 'token') and '@me' in str(err.value)
     assert list(ts._task_control) == []
 
 
 @pytest.mark.asyncio
 async def test_a_version_is_served_on_the_rung_the_ladder_picks(catalog, engines, deployments, data_path):
-    """:<version> is checked and served on its rung (C.36): the published version is the rung's own control."""
+    """:<version> is checked and served on its rung (C.36): the published version on a control of its own."""
     ts = _server()
     deployments.deploy('=team/team-1', billing='team-1')
     conn = _conn(ts, _caller())
 
-    # The published version on the rung the ladder picks: an ordinary call
+    # The published version on the rung the ladder picks: an ordinary call, answered by the version's own control
     body = await _submit(conn, name=f'{ADDRESS}:1', data=b'hello')
     assert (body['resolved'], body['version']) == ('@team', 1)
-    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
-    assert (control.version, control.pinned) == (1, False)
+    control = await _attach(ts, f'{ADDRESS}:1', _caller(), 'task.data')
+    assert (control.version, control.pinned) == (1, True) and body['token'] == control.control_id
 
-    # @spec has no versions; a rung with nothing published is not registered
-    with pytest.raises(TaskError) as err:
-        await _submit(conn, name=f'@spec/{ADDRESS}:1')
-    assert err.value.field == 'version' and 'no version' in str(err.value)
+    # A rung with nothing published is not registered
     with pytest.raises(TaskError) as err:
         await _submit(conn, name=f'@me/{ADDRESS}:1')
     assert err.value.code == TaskError.NOT_REGISTERED and err.value.rungsTried == ['@me']
@@ -372,7 +428,8 @@ async def test_a_request_the_engine_refuses_is_what_the_caller_sees_and_counts_f
     sent: List[str] = []
     seen = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         arguments = request['arguments']
         sent.append(arguments['subcommand'])
         seen['engine'], seen['cid'] = self, arguments['_caller']['correlationId']
@@ -396,7 +453,8 @@ async def test_timeout_is_not_a_server_argument(catalog, engines, deployments, m
     ts = _server()
     deployments.deploy('=team/team-1')
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         if request['arguments']['subcommand'] == 'process':
             await asyncio.sleep(0.2)
         return {'body': {'answers': ['late']}}
@@ -540,7 +598,7 @@ async def test_a_failed_wait_for_running_ends_its_request_and_the_control_still_
     catalog, engines, deployments, data_path, clock, monkeypatch
 ):
     """The request a failed wait began is ended with it: the in-flight count goes back and the idle ttl still runs."""
-    # A @spec control with a 60 s idle ttl, after one request that ran
+    # A sent pipeline's control with a 60 s idle ttl, after one request that ran
     ts = _server()
     conn = _conn(ts, _caller())
     first = await _submit(conn, pipeline=_pipeline(), data=b'a', ttl=60)
@@ -555,10 +613,12 @@ async def test_a_failed_wait_for_running_ends_its_request_and_the_control_still_
         await _submit(conn, pipeline=_pipeline(), data=b'b')
     assert err.value.code == TaskError.COMPLETED and control.inflight == 0
 
-    # Nothing holds its idle clock: the control expires at its ttl
+    # Nothing holds its idle clock: the control expires at its ttl (its engine
+    # stops; the ended control is the cleanup pass's to remove)
+    engine = control.task
     clock.advance(60)
     await ts._ttl_cycle()
-    assert control.key not in ts._task_control
+    assert engines == [(engine, 'ttl')] and not control.live
 
 
 # =============================================================================
@@ -568,20 +628,20 @@ async def test_a_failed_wait_for_running_ends_its_request_and_the_control_still_
 
 @pytest.mark.asyncio
 async def test_a_spec_call_creates_then_reuses_the_spec_control(catalog, engines, deployments, data_path):
-    """submit(spec) creates the caller's @spec control; the same identity answers with the same id."""
+    """submit(spec) creates the caller's control on @me; the same identity answers with the same id."""
     ts = _server()
     conn = _conn(ts, _caller())
 
     first = await _submit(conn, pipeline=_pipeline(), data=b'a')
     second = await _submit(conn, pipeline=_pipeline(), data=b'b')
 
-    assert (first['resolved'], first['converged']) == ('@spec', 'started')
+    assert (first['resolved'], first['converged']) == ('@me', 'started')
     assert 'version' not in first and is_control_id(first['token']) and first['address'] == ADDRESS
     assert (second['token'], second['converged']) == (first['token'], 'none')
     assert first['engineKey'] == second['engineKey']
     # A name call by the owner attaches to the same control
     named = await _submit(conn, name=ADDRESS)
-    assert (named['resolved'], named['token']) == ('@spec', first['token'])
+    assert (named['resolved'], named['token']) == ('@me', first['token'])
 
 
 @pytest.mark.asyncio
@@ -649,36 +709,39 @@ async def test_a_spec_without_a_project_id_is_refused_naming_the_field(catalog, 
 
 
 @pytest.mark.asyncio
-async def test_a_second_users_identical_spec_gets_a_second_engine(catalog, engines, deployments, data_path):
-    """Engines are owner-qualified on every rung in this PR: no cross-owner sharing before C.25."""
+async def test_a_second_users_identical_spec_is_a_second_control_on_the_same_engine(
+    catalog, engines, deployments, data_path
+):
+    """A sent spec shares by shape: another user's identical spec is a control of their own on the one engine."""
     ts = _server()
     mine = await _submit(_conn(ts, _caller('user-a')), pipeline=_pipeline(), data=b'x')
     theirs = await _submit(_conn(ts, _caller('user-b')), pipeline=_pipeline(), data=b'x')
 
-    assert mine['token'] != theirs['token'] and mine['engineKey'] != theirs['engineKey']
-    assert len(ts._engines) == 2 and len(ts._task_control) == 2
+    assert mine['token'] != theirs['token'] and mine['engineKey'] == theirs['engineKey']
+    assert len(ts._engines) == 1 and len(ts._task_control) == 2
+
+    # Isolated, each caller's run is on an engine of their own
+    isolated = await _submit(_conn(ts, _caller('user-a')), pipeline=_pipeline(), args=['--isolated'], data=b'x')
+    assert isolated['engineKey'] != mine['engineKey'] and len(ts._engines) == 2
 
 
 @pytest.mark.asyncio
-async def test_a_differing_configuration_is_another_control_on_the_same_engine(
+async def test_a_differing_configuration_restarts_the_callers_control_on_the_same_engine(
     catalog, engines, deployments, data_path
 ):
-    """Plan 3.4: nothing is moved between engines and nothing is refused; both controls live on the one engine."""
+    """One control per caller and pipe: another configuration goes on it in place, on the one engine."""
     ts = _server()
     conn = _conn(ts, _caller())
     old = await _submit(conn, pipeline=_pipeline())
     new = await _submit(conn, pipeline=_pipeline(instructions=['new']))
 
-    assert old['token'] != new['token'] and old['engineKey'] == new['engineKey']
-    assert (old['converged'], new['converged']) == ('started', 'started')
-    assert len(ts._engines) == 1 and len(ts._task_control) == 2
-    assert ts._task_control[old['token']].live and ts._task_control[new['token']].live
-    # The most recently touched one answers a name call (plan 3.2)
-    older, newer = ts._task_control[old['token']], ts._task_control[new['token']]
-    newer.last_activity = older.last_activity + 1
+    assert old['token'] == new['token'] and old['engineKey'] == new['engineKey']
+    assert (old['converged'], new['converged']) == ('started', 'none')
+    assert len(ts._engines) == 1 and len(ts._task_control) == 1
+    control = ts._task_control[new['token']]
+    assert control.live and control.pipeline['components'][1]['config']['instructions'] == ['new']
+    # A name call answers with it
     assert (await _submit(conn, name=ADDRESS))['token'] == new['token']
-    older.last_activity = newer.last_activity + 1
-    assert (await _submit(conn, name=ADDRESS))['token'] == old['token']
 
 
 # =============================================================================
@@ -766,7 +829,8 @@ async def test_a_session_replaced_while_the_frame_runs_keeps_its_caller_and_gets
     conn = _conn(ts, first)
     callers: List[tuple] = []
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         arguments = request['arguments']
         sub = arguments['subcommand']
         callers.append(
@@ -780,3 +844,363 @@ async def test_a_session_replaced_while_the_frame_runs_keeps_its_caller_and_gets
         await _submit(conn, name=ADDRESS, data=b'hello')
     assert [(sub, user) for sub, user, _ in callers] == [('process', 'user-a')]
     assert all(binding is first for _, _, binding in callers)
+
+
+# =============================================================================
+# ENDPOINTS-SCOPED API KEYS (R15-C06-04-b2)
+# =============================================================================
+
+_SCOPED_DENIED = 'Command not permitted for an API key with an endpoints scope'
+
+
+@pytest.mark.asyncio
+async def test_endpoints_scoped_key_cannot_submit_pipeline_or_app(
+    catalog, engines, deployments, data_path, monkeypatch
+):
+    """A scoped key cannot enter the sent-pipeline or app-pipe execute path via submit(), even with task.control."""
+    ts = _server()
+    deployments.deploy('=user/user-a', billing='team-1')
+
+    # Owner starts a live run of a pipeline they sent (on @me, no publication behind it) at the key's address
+    owner_conn = _conn(ts, _caller())
+    spec_res = await _submit(owner_conn, pipeline=_pipeline())
+    assert spec_res['resolved'] == '@me'
+    controls_before = set(ts._task_control)
+    engines_before = set(ts._engines)
+
+    scoped = _caller(endpoints=[ADDRESS])
+    scoped_conn = _conn(ts, scoped)
+    on_execute_spy = AsyncMock()
+    monkeypatch.setattr(scoped_conn, 'on_execute', on_execute_spy)
+
+    # Full-permission scoped key: pipeline, pipeline+useExisting against the live sent run, and app are all refused
+    for payload in (
+        {'pipeline': _pipeline(), 'data': b'injected'},
+        {'pipeline': _pipeline(), 'useExisting': True, 'data': b'injected'},
+        {'app': {'appId': 'acme.app', 'pipe': 'p', 'version': '1'}},
+    ):
+        with pytest.raises(PermissionError, match=f'^{_SCOPED_DENIED}$') as err:
+            await _submit(scoped_conn, **payload)
+        assert not isinstance(err.value, TaskError)
+
+    # Empty scope is still a scope; data-only key is also refused by the scope gate (not task.control)
+    empty_conn = _conn(ts, _caller(endpoints=[]))
+    with pytest.raises(PermissionError, match=f'^{_SCOPED_DENIED}$'):
+        await _submit(empty_conn, pipeline=_pipeline())
+
+    data_only = _caller(endpoints=[ADDRESS])
+    data_only.organization['teams'] = [{'id': 'team-1', 'name': 'Team-1', 'permissions': ['task.data']}]
+    data_only_conn = _conn(ts, data_only)
+    with pytest.raises(PermissionError, match=f'^{_SCOPED_DENIED}$'):
+        await _submit(data_only_conn, pipeline=_pipeline())
+
+    on_execute_spy.assert_not_awaited()
+    assert set(ts._task_control) == controls_before
+    assert set(ts._engines) == engines_before
+    assert data_path == []
+
+    # An in-scope name still works via submit({name}) on @me (#4551: a scoped key's call by name
+    # reaches its user's run there like any other credential's)
+    name_res = await _submit(scoped_conn, name=ADDRESS, data=b'hello')
+    assert name_res['resolved'] == '@me'
+    assert name_res['answer'] == 'ok'
+
+
+# =============================================================================
+# CANCEL BY REQUEST: a submit named by the seq it was sent under (the rrext_process cancel of a one-frame request)
+# =============================================================================
+
+
+@pytest.fixture
+def held_submit(monkeypatch) -> SimpleNamespace:
+    """
+    The engine's data path with a submit's process frame held until a cancel reaches the engine.
+
+    Returns:
+        ``sent`` (every frame the engine got: engine, subcommand, arguments), ``arrived`` (set once the process
+        frame is at the engine) and ``release`` (lets it answer). A cancel releases it, and the process frame then
+        answers as the engine answers a cancelled request: TASK_CANCELLED.
+    """
+    state = SimpleNamespace(sent=[], arrived=asyncio.Event(), release=asyncio.Event(), cancelled=False)
+
+    async def send(self, request: Dict[str, Any], *, on_send: Optional[Callable[[], None]] = None) -> Dict[str, Any]:
+        arguments = request['arguments']
+        frame_written(on_send)
+        state.sent.append((self, arguments['subcommand'], dict(arguments)))
+        if arguments['subcommand'] == 'process':
+            state.arrived.set()
+            await state.release.wait()
+            if state.cancelled:
+                raise TaskError(TaskError.CANCELLED, 'Pipe 1: the request was cancelled', from_engine=True)
+            return {'body': {'objects': 1, 'answer': 'ok'}}
+        if arguments['subcommand'] == 'cancel':
+            state.cancelled = True
+            state.release.set()
+            return {'body': {'cancelled': True}}
+        return {'body': {}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    return state
+
+
+def _submit_request(conn, **arguments) -> Dict[str, Any]:
+    """A submit request as the client sends it, numbered by the connection."""
+    return conn.build_request('rrext_submit', arguments=arguments)
+
+
+async def _cancel_request(conn, seq: Any) -> Dict[str, Any]:
+    """The client's cancel of the request it sent under ``seq``: the response body."""
+    response = await conn.on_rrext_process(
+        conn.build_request('rrext_process', arguments={'subcommand': 'cancel', 'requestSeq': seq})
+    )
+    return response['body']
+
+
+def _hold_submit(stage: str, monkeypatch, ts, conn) -> SimpleNamespace:
+    """
+    Hold a submit at one of its waits before its frame is sent, counting the steps taken after it.
+
+    Args:
+        stage: ``resolve`` (a name's resolver), ``spec`` (a sent pipeline's execute), ``engine`` (the engine's
+            start) or ``running`` (the engine confirming it runs).
+        monkeypatch: pytest's monkeypatch.
+        ts: The test's server.
+        conn: The connection.
+
+    Returns:
+        ``arrived``, ``release`` and ``steps`` (the names of the steps reached, in order).
+    """
+    held = SimpleNamespace(arrived=asyncio.Event(), release=asyncio.Event(), steps=[])
+
+    async def wait_here(step: str):
+        """Record the step; hold it when it is the held one."""
+        held.steps.append(step)
+        if step == stage:
+            held.arrived.set()
+            await held.release.wait()
+
+    real_resolve, real_execute = ts.resolve_target, conn.on_execute
+    real_engine_for, real_wait_running = cmd_submit.engine_for, cmd_submit.wait_running
+
+    async def resolve(*args, **kwargs):
+        """The resolver, after the held wait."""
+        await wait_here('resolve')
+        return await real_resolve(*args, **kwargs)
+
+    async def execute(*args, **kwargs):
+        """The sent pipeline's execute, after the held wait."""
+        await wait_here('spec')
+        return await real_execute(*args, **kwargs)
+
+    async def engine_for(*args, **kwargs):
+        """The engine, after the held wait."""
+        await wait_here('engine')
+        return await real_engine_for(*args, **kwargs)
+
+    async def wait_running(*args, **kwargs):
+        """The engine confirming it runs, after the held wait."""
+        await wait_here('running')
+        return await real_wait_running(*args, **kwargs)
+
+    ts.resolve_target = resolve
+    conn.on_execute = execute
+    monkeypatch.setattr(cmd_submit, 'engine_for', engine_for)
+    monkeypatch.setattr(cmd_submit, 'wait_running', wait_running)
+    return held
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'stage, form, steps',
+    [
+        ('resolve', 'name', ['resolve']),
+        ('spec', 'pipeline', ['spec']),
+        ('engine', 'name', ['resolve', 'engine']),
+        ('running', 'name', ['resolve', 'engine', 'running']),
+    ],
+)
+async def test_a_submit_cancelled_before_its_frame_is_sent_ends_cancelled_with_nothing_sent(
+    catalog, engines, deployments, held_submit, monkeypatch, stage, form, steps
+):
+    """
+    A cancel while the submit resolves, executes its spec, starts its engine or waits for it is acknowledged at once.
+
+    The submit stops at the end of that wait and takes no later step; no frame reaches the engine; it answers
+    TASK_CANCELLED as an engine-side cancel does; nothing it took is held (in-flight count, binding, table entry);
+    and a run this call started stays, as it does when a submit fails.
+    """
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+    held = _hold_submit(stage, monkeypatch, ts, conn)
+    target = {'name': ADDRESS} if form == 'name' else {'pipeline': _pipeline()}
+    request = _submit_request(conn, data=b'hello', **target)
+    running = asyncio.ensure_future(conn.on_rrext_submit(request))
+    await asyncio.wait_for(held.arrived.wait(), 10)
+
+    assert await _cancel_request(conn, request['seq']) == {'cancelled': True}
+    assert held_submit.sent == []
+
+    held.release.set()
+    with pytest.raises(TaskError) as err:
+        await asyncio.wait_for(running, 10)
+
+    assert err.value.code == TaskError.CANCELLED
+    assert held.steps == steps and held_submit.sent == []
+    assert conn._one_frame_requests == {}
+    for control in ts._task_control.values():
+        assert control.inflight == 0 and control.live
+        assert control.stats.totalCount == 0
+        assert control.task is None or control.task._bindings == {}
+
+    # The number is free again: a cancel of it now is refused
+    with pytest.raises(PermissionError, match='not running on your control'):
+        await _cancel_request(conn, request['seq'])
+
+
+@pytest.mark.asyncio
+async def test_a_submit_cancelled_once_its_frame_is_sent_is_cancelled_by_its_engine(
+    catalog, engines, deployments, held_submit
+):
+    """The cancel goes to the engine the frame went to, under the frame's own id; the submit answers TASK_CANCELLED."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+    request = _submit_request(conn, name=ADDRESS, data=b'hello')
+    running = asyncio.ensure_future(conn.on_rrext_submit(request))
+    await asyncio.wait_for(held_submit.arrived.wait(), 10)
+
+    assert await _cancel_request(conn, request['seq']) == {'cancelled': True}
+    with pytest.raises(TaskError) as err:
+        await asyncio.wait_for(running, 10)
+
+    assert err.value.code == TaskError.CANCELLED
+    (engine, _, processed), (cancelled_on, subcommand, cancelled) = held_submit.sent
+    assert subcommand == 'cancel' and cancelled_on is engine
+    assert cancelled['_caller']['correlationId'] == processed['correlationId']
+    assert 'requestSeq' not in cancelled and 'pipeId' not in cancelled and 'config' not in cancelled['_caller']
+    control = await _attach(ts, ADDRESS, _caller(), 'task.data')
+    assert (control.stats.totalCount, control.stats.failedCount) == (1, 1)
+    assert control.inflight == 0 and engine.binding_control(processed['correlationId']) is None
+    assert conn._one_frame_requests == {}
+
+
+@pytest.mark.asyncio
+async def test_a_submit_cancelled_while_its_frame_waits_for_the_channel_is_never_written(
+    catalog, engines, deployments, monkeypatch
+):
+    """
+    Past its last server wait, the submit's frame waits in the engine's data path for the channel: it is not sent yet.
+
+    The cancel is acknowledged with nothing forwarded; when the channel frees, the submit stops at the write itself
+    (InFlightRequest.sending): nothing is written, it answers TASK_CANCELLED and nothing it took is left held.
+    """
+    # The engine's real data path: the deployments fixture (through serving) answers every frame without one
+    monkeypatch.setattr(TaskEngine, '_send_data', ENGINE_SEND_DATA)
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+    held = _hold_submit('running', monkeypatch, ts, conn)
+    request = _submit_request(conn, name=ADDRESS, data=b'hello')
+    running = asyncio.ensure_future(conn.on_rrext_submit(request))
+    await asyncio.wait_for(held.arrived.wait(), 10)
+
+    # The engine the submit runs on, its channel open and its lock held by a dial; the real data path writes on it
+    (control,) = ts._task_control.values()
+    engine = control.task
+    client = SimpleNamespace(dap_request=AsyncMock(), did_fail=lambda _r: False)
+    engine._data_client, engine._data_lock = client, await DialingLock.held()
+    try:
+        held.release.set()
+        await asyncio.wait_for(engine._data_lock.reached.wait(), 10)
+        assert not conn._one_frame_requests[request['seq']].sent
+
+        assert await _cancel_request(conn, request['seq']) == {'cancelled': True}
+        engine._data_lock.release()
+        with pytest.raises(TaskError) as err:
+            await asyncio.wait_for(running, 10)
+    finally:
+        engine._data_client = None
+
+    assert err.value.code == TaskError.CANCELLED
+    client.dap_request.assert_not_awaited()
+    assert conn._one_frame_requests == {}
+    assert control.inflight == 0 and engine._bindings == {}
+    assert (control.stats.totalCount, control.stats.completedCount, control.stats.failedCount) == (1, 0, 1)
+
+
+@pytest.mark.asyncio
+async def test_a_submits_seq_is_refused_on_another_connection_and_to_another_caller(
+    catalog, engines, deployments, held_submit
+):
+    """The number is the connection's own and its sender's: another connection, or another caller, reaches nothing."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    mine = _conn(ts, _caller('user-a'))
+    other = _conn(ts, _caller('user-a'))
+    request = _submit_request(mine, name=ADDRESS, data=b'hello')
+    running = asyncio.ensure_future(mine.on_rrext_submit(request))
+    await asyncio.wait_for(held_submit.arrived.wait(), 10)
+    try:
+        with pytest.raises(PermissionError, match='not running on your control'):
+            await _cancel_request(other, request['seq'])
+        sender = mine._account_info
+        mine._account_info = _caller('user-b')
+        try:
+            with pytest.raises(PermissionError, match='not running on your control'):
+                await _cancel_request(mine, request['seq'])
+        finally:
+            mine._account_info = sender
+        assert [sub for _engine, sub, _args in held_submit.sent] == ['process']
+    finally:
+        held_submit.release.set()
+    assert (await running)['body']['answer'] == 'ok'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('fails', [False, True])
+async def test_a_submits_entry_goes_when_it_ends_on_success_and_on_failure(
+    catalog, engines, deployments, monkeypatch, fails
+):
+    """The number is reachable only while its submit runs: once it has answered, or failed, its cancel is refused."""
+
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
+        if fails:
+            raise TaskError(TaskError.INVALID_ARGUMENT, 'the pipeline refused it')
+        return {'body': {'answer': 'ok'}}
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+    request = _submit_request(conn, name=ADDRESS, data=b'hello')
+    if fails:
+        with pytest.raises(TaskError):
+            await conn.on_rrext_submit(request)
+    else:
+        await conn.on_rrext_submit(request)
+
+    assert conn._one_frame_requests == {}
+    with pytest.raises(PermissionError, match='not running on your control'):
+        await _cancel_request(conn, request['seq'])
+
+
+@pytest.mark.asyncio
+async def test_a_streamed_submit_is_cancelled_before_it_answers_too(
+    catalog, engines, deployments, data_path, monkeypatch
+):
+    """A submit with no data (the SDK streams it through a pipe) is reachable while it resolves; its pipe is the rest."""
+    ts = _server()
+    deployments.deploy('=team/team-1')
+    conn = _conn(ts, _caller())
+    held = _hold_submit('resolve', monkeypatch, ts, conn)
+    request = _submit_request(conn, name=ADDRESS)
+    running = asyncio.ensure_future(conn.on_rrext_submit(request))
+    await asyncio.wait_for(held.arrived.wait(), 10)
+
+    assert await _cancel_request(conn, request['seq']) == {'cancelled': True}
+    held.release.set()
+    with pytest.raises(TaskError) as err:
+        await asyncio.wait_for(running, 10)
+    assert err.value.code == TaskError.CANCELLED and data_path == []

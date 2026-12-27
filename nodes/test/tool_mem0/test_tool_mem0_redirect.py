@@ -81,7 +81,7 @@ def _real_iglobal():
                 sys.modules[name] = module
 
 
-def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
+def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to(monkeypatch):
     """A 302's cookie reaches neither the host the redirect names nor a later call.
 
     The session's own policy never covered the hop: a 302's ``Set-Cookie`` was extracted into the
@@ -90,9 +90,14 @@ def test_a_cookie_set_on_a_redirect_does_not_reach_the_host_it_redirects_to():
     which ``test_tools.py`` reads, never said anything about the hop. This session holds every
     store it makes to the refusing policy.
     """
+    from rocketlib.testing.credentials import StandInServer
+
     module = _real_iglobal()
+    # The node's Mem0 connection; the stand-in base carries no server, so it is set on the class
+    served = StandInServer({'mem0': {'api_key': 'm0_test', 'base_url': 'https://api.mem0.ai/'}})
+    monkeypatch.setattr(module.IGlobal, 'server', served, raising=False)
     glb = module.IGlobal()
-    glb.config = types.SimpleNamespace(api_key='m0_test', base_url='https://api.mem0.ai/')
+    glb.config = types.SimpleNamespace()
     glb.beginGlobal()
     session = glb.session
     try:

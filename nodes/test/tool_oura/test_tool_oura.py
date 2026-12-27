@@ -399,7 +399,7 @@ def test_date_helpers_reject_non_iso_types():
 
 
 # ---------------------------------------------------------------------------
-# IGlobal token: the node's Access Token setting, or its Oura connection; never the process env
+# IGlobal token: the Oura connection's; never the process env
 # ---------------------------------------------------------------------------
 
 
@@ -414,43 +414,30 @@ def _begin(conn_config):
     return glb
 
 
-def test_begin_global_reads_and_strips_the_configured_token():
+def _serve(monkeypatch, token=None):
+    """The node's server: serves ``token`` as its Oura connection's, or, with None, has no connection to give."""
+    from rocketlib.testing.credentials import StandInServer
+
+    served = StandInServer({} if token is None else {'oura': {'token': token}})
+    # server is a read-only property on the base: replaced on the class, which monkeypatch restores
+    monkeypatch.setattr(glb_mod.IGlobal, 'server', served, raising=False)
+    return served
+
+
+def test_begin_global_reads_and_strips_the_connections_token(monkeypatch):
+    _serve(monkeypatch, '  conn-token  ')
     with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': 'env-token'}):
-        assert _begin({'token': '  cfg-token  '}).token == 'cfg-token'
-
-
-def _no_connection(monkeypatch):
-    """The node's server, refusing every connection: what a node with no token gets when none is chosen."""
-
-    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
-        raise RuntimeError('this node has no connection chosen')
-
-    monkeypatch.setattr(glb_mod.IGlobal, 'server', MagicMock(credentials=credentials), raising=False)
+        assert _begin({}).token == 'conn-token'
 
 
 def test_begin_global_has_no_process_env_fallback(monkeypatch):
-    # A node with no token asks for its Oura connection; the process environment's token is never read
-    _no_connection(monkeypatch)
+    # With no connection to be had the start fails; the process environment's token is never read
+    _serve(monkeypatch)
     with patch.dict('os.environ', {'ROCKETRIDE_OURA_TOKEN': 'env-token'}):
-        with pytest.raises(Exception, match='no Oura connection could be had') as refused:
+        with pytest.raises(Exception, match='runs on an Oura connection, but none could be had') as refused:
             _begin({})
-    assert 'env-token' not in str(refused.value)
-
-
-def test_begin_global_reads_a_whitespace_only_token_as_none(monkeypatch):
-    _no_connection(monkeypatch)
-    with pytest.raises(Exception, match='no Oura connection could be had'):
-        _begin({'token': '   '})
-
-
-def test_no_token_at_all_names_the_setting_and_the_connection_never_a_variable(monkeypatch):
-    # A connection that gave no token: the start fails naming where a token is written
-    monkeypatch.setattr(glb_mod.IGlobal, '_fetch_connection', lambda self: '')
-    with pytest.raises(Exception) as refused:
-        _begin({})
     message = str(refused.value)
-    assert "the node's Access Token setting" in message and 'Oura connection' in message
-    assert 'ROCKETRIDE_' not in message and '${' not in message
+    assert 'env-token' not in message and 'ROCKETRIDE_' not in message
 
 
 # ---------------------------------------------------------------------------
@@ -760,11 +747,12 @@ def test_call_non_json_success_body_raises():
 # ---------------------------------------------------------------------------
 
 
-def test_begin_global_installs_depends_before_reading_the_token():
+def test_begin_global_installs_depends_before_reading_the_token(monkeypatch):
     """The node imports `depends` lazily in beginGlobal; the bootstrap stubs were removed after import."""
+    _serve(monkeypatch, 'cfg-token')
     calls = []
     glb = glb_mod.IGlobal.__new__(glb_mod.IGlobal)
-    glb.glb = MagicMock(logicalType='rocketride.tool_oura', connConfig={'token': 'cfg-token'})
+    glb.glb = MagicMock(logicalType='rocketride.tool_oura', connConfig={})
     depends_stub = MagicMock()
     depends_stub.load_depends = lambda *a, **kw: calls.append(a)
 
@@ -774,9 +762,10 @@ def test_begin_global_installs_depends_before_reading_the_token():
     glb.endGlobal()
 
 
-def test_client_is_built_once_at_start_and_closed_at_end():
+def test_client_is_built_once_at_start_and_closed_at_end(monkeypatch):
     """The one client is opened at start; two tool calls send through it; endGlobal closes it."""
-    glb = _begin({'token': 'cfg-token'})
+    _serve(monkeypatch, 'cfg-token')
+    glb = _begin({})
     client = glb.client
     assert isinstance(client, httpx.Client)
     assert client.headers['Authorization'] == 'Bearer cfg-token'

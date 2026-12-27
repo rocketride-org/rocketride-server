@@ -440,7 +440,7 @@ def test_each_call_builds_its_client_from_the_connection_reading_nothing_from_th
         parse._parser.parse(b'%PDF-1.7 b', 'dpt-2-latest', 'b.pdf')
         extract._extractor.extract('# a', False)
 
-    assert parse.stand_in.fetches == extract.stand_in.fetches == [('landing_ai', ())], 'one fetch, in beginGlobal'
+    assert parse.stand_in.fetches == extract.stand_in.fetches == ['landing_ai'], 'one fetch, in beginGlobal'
     # A client per call, each on its control's one httpx client; every
     # argument the SDK would read from the environment is given (environment=None skips
     # LANDINGAI_ADE_ENVIRONMENT; the two base URLs beat LANDINGAI_ADE_BASE_URL and _V2_BASE_URL)

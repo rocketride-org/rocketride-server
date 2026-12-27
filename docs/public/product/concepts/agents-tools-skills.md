@@ -37,6 +37,7 @@ controlled _by_ the agent, and the tool does likewise:
   { "id": "agent_1", "provider": "rocketride.agent_rocketride",
     "input": [{ "lane": "questions", "from": "chat_1" }] },
   { "id": "llm_1", "provider": "rocketride.llm_openai",
+    "config": { "connection": "OpenAI" },
     "control": [{ "classType": "llm", "from": "agent_1" }] },
   { "id": "tool_1", "provider": "rocketride.tool_http_request",
     "control": [{ "classType": "tool", "from": "agent_1" }] }
@@ -44,7 +45,8 @@ controlled _by_ the agent, and the tool does likewise:
 ```
 
 A single LLM, tool, or memory node can serve several invokers: list each one as
-its own entry in the helper's `control` array.
+its own entry in the helper's `control` array. The LLM names the connection it
+runs on (`"connection": "OpenAI"`); see [Nodes](/concepts/nodes#connections).
 
 ## Tools
 

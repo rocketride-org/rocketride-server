@@ -94,29 +94,30 @@ def _publish(deployments, slot, **kwargs) -> None:
 
 
 @pytest.mark.asyncio
-async def test_spec_is_the_callers_own_billed_to_their_home_team(catalog, engines):
-    """@spec | the caller | the caller's org | the caller | the home team | the home team | the caller."""
+async def test_a_sent_pipeline_is_the_callers_own_on_me_billed_to_their_home_team(catalog, engines):
+    """A sent pipeline | @me | the caller | the caller's org | the caller | the home team | the home team."""
     ts = _server()
     control = await _start(ts, TONED, user='user-a', team='development')
 
     assert _row(control) == ('user', 'user-a', 'org-1', 'user-a', 'development', 'development')
-    assert control.caller_id == 'user-a' and control.rung == 'spec'
+    assert control.caller_id == 'user-a' and control.rung == 'me' and control.deployment is None
+    assert control.index_key == f'me.user-a.user-a.{ADDRESS}'
     assert resolve_run_permissions(_member('user-a'), control) and not resolve_run_permissions(
         _member('user-b'), control
     )
 
 
 @pytest.mark.asyncio
-async def test_a_members_personal_dev_run_is_seen_by_no_org_or_team_admin(catalog, engines):
-    """A personal dev run carries its org (the launch's team's org), yet no org admin sees it, of that org or another.
+async def test_a_members_sent_run_is_seen_by_their_org_admin_and_by_no_team_admin(catalog, engines):
+    """A member's sent run carries its org (the launch's team's org): that org's admins see it, as they see the member's published runs.
 
-    A team admin of the run's billing team does not either: a personal dev run is the person's.
+    Another org's admin does not, nor does a team admin of the run's billing team: a sent run is the person's.
     """
     ts = _server()
     control = await _start(ts, TONED, user='user-a', team='development')
 
-    assert control.owner_kind == 'user' and control.run_kind == 'dev' and control.orgId == 'org-1'
-    assert run_view(_member('user-z', org_admin=True), control) is None
+    assert control.owner_kind == 'user' and control.deployment is None and control.orgId == 'org-1'
+    assert run_view(_member('user-z', org_admin=True), control) == 'org'
     other_admin = _member('user-y', org_admin=True)
     other_admin.organization['id'] = 'org-2'
     assert run_view(other_admin, control) is None
@@ -140,7 +141,7 @@ async def test_me_is_the_callers_billed_to_the_stamp_with_the_current_home_team(
 
     control = await _resolve(ts, f'{NAME}.prompt_1', reordered, 'task.data')
 
-    assert control.rung == 'me' and control.index_key == f'me.user-a.{NAME}.prompt_1'
+    assert control.rung == 'me' and control.index_key == f'me.user-a.user-a.{NAME}.prompt_1'
     assert _row(control) == ('user', 'user-a', 'org-1', 'user-a', 'stamp-team', 'production')
     assert (control.billing.org_id, control.billing.user_id, control.billing.team_id) == (
         'org-1',
@@ -335,14 +336,12 @@ def test_the_caller_table_is_exactly_plan_8_3():
     caller = _member('user-a')
     team = DeploymentRef('org-1', '=team/production', NAME)
     rows = {
-        'spec': caller_attribution('spec', caller),
         'me': caller_attribution('me', caller, billing_stamp='stamp'),
         'team': caller_attribution('team', caller, deployment=team),
         'org': caller_attribution('org', caller),
         'public': caller_attribution('public', caller),
     }
     expected = {
-        'spec': ('user', 'user-a', 'org-1', 'user-a', 'development'),
         'me': ('user', 'user-a', 'org-1', 'user-a', 'stamp'),
         'team': ('team', 'production', 'org-1', 'user-a', 'production'),
         'org': ('org', 'org-1', 'org-1', 'user-a', ''),
@@ -356,6 +355,9 @@ def test_the_caller_table_is_exactly_plan_8_3():
         caller_attribution('me', caller)
     with pytest.raises(ValueError):
         caller_attribution('team', caller)
+    # A sent pipeline's row is no publication's: no rung of the table is spec
+    with pytest.raises(ValueError, match='invalid rung'):
+        caller_attribution('spec', caller)
 
 
 def test_the_unattended_table_is_exactly_plan_8_3():
@@ -376,15 +378,27 @@ def test_the_unattended_table_is_exactly_plan_8_3():
         unattended_attribution('=org/org-2', org_id='org-1')
 
 
-def test_the_index_key_names_the_caller_on_the_team_and_org_rungs_and_a_pinned_version():
-    """Plan 7.5: ``<rung>.<ownerId>.<callerId>.<address>`` on team/org (``-`` for no caller), ``:<version>`` pinned."""
-    assert control_key('spec', 'user-a', ADDRESS) == f'spec.user-a.{ADDRESS}'
-    assert control_key('me', 'user-a', ADDRESS, 'user-a', 3) == f'me.user-a.{ADDRESS}:3'
+def test_the_index_key_names_the_caller_on_the_me_team_and_org_rungs_and_a_pinned_version():
+    """``<rung>.<ownerId>.<callerId>.<address>`` on me/team/org (``-`` for no caller), ``:<version>`` pinned.
+
+    A sent pipeline is on ``me`` under its caller; an app's run (``@<appId>``, by reference ``#ref.<v>``) too.
+    """
+    assert control_key('me', 'user-a', ADDRESS, 'user-a') == f'me.user-a.user-a.{ADDRESS}'
+    assert control_key('me', 'user-a', ADDRESS) == f'me.user-a.-.{ADDRESS}'
+    assert control_key('me', 'user-a', ADDRESS, 'user-a', 3) == f'me.user-a.user-a.{ADDRESS}:3'
+    assert control_key('me', 'user-a', ADDRESS, 'user-a', app_id='acme.viewer') == (
+        f'me.user-a.user-a.{ADDRESS}@acme.viewer'
+    )
+    assert control_key('me', 'user-a', ADDRESS, 'user-a', app_id='acme.viewer', ref_version=2) == (
+        f'me.user-a.user-a.{ADDRESS}@acme.viewer#ref.2'
+    )
     assert control_key('team', 'production', ADDRESS, 'user-a') == f'team.production.user-a.{ADDRESS}'
     assert control_key('org', 'org-1', ADDRESS) == f'org.org-1.-.{ADDRESS}'
     assert control_key('public', 'user-z', ADDRESS, 'user-z', 2) == f'public.user-z.{ADDRESS}:2'
     with pytest.raises(ValueError):
-        control_key('spec', 'user-a', ADDRESS, version=1)
+        control_key('spec', 'user-a', ADDRESS, 'user-a')
+    with pytest.raises(ValueError):
+        control_key('team', 'production', ADDRESS, 'user-a', app_id='acme.viewer')
     with pytest.raises(ValueError):
         control_key('service', 'x', ADDRESS)
 

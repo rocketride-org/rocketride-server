@@ -48,7 +48,7 @@ Configure the collection, the retrieval score and the tool-server name; where th
 
 ### Connection
 
-The node reaches Astra DB through an Agent Connections connection of the `astra` type, which each level (a person, a team, the workspace) chooses for the node in Settings > Agent Connections. The node's config holds no endpoint and no token; a run whose node has no Astra DB connection chosen is refused at start. The connection holds:
+The node reaches Astra DB through an Agent Connections connection of the `astra` type, which the node names in its settings (yours, your team's or the workspace's, added in Settings > Agent Connections; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node's config holds no endpoint and no token; a run whose node names no Astra DB connection is refused at start. The connection holds:
 
 - **URL**: the Data API endpoint, for example `https://<database-id>-<region>.apps.astra.datastax.com`, a custom domain, or your own Data API server such as `http://localhost:8080`. The node sends to the address the connection holds, whatever it is; nothing in RocketRide decides which addresses a connection may name, so which hosts the engine can reach is the operator's network policy.
 - **Application token**: the database's application token (`AstraCS:...`), or the token your own Data API server expects.
@@ -86,7 +86,7 @@ The name defaults to `astra` and labels this store in tool-response messages. Pi
 
 The application token is the connection's (see Connection), kept encrypted in the server's keyring: the node reads none from its config, the environment or a file. When a caller's control starts, the node is served that caller's connection and builds one Data API client from it, which sends the token in the `Token` header of every request, straight to the connection's endpoint.
 
-The client is the caller's, and its handles' HTTP clients are closed when the control ends. The node does not check a call's collection against the connection's list: Astra checks the token. A connection edited while a control is running is served to that caller's next control.
+The client is the caller's, and its handles' HTTP clients are closed when the control ends. The collection is a parameter: a call naming a collection the node's connection does not allow is refused before anything is sent, and the token's own permissions decide the rest. A connection edited while a control is running is served to that caller's next control.
 
 ## Notes
 
@@ -127,14 +127,13 @@ Agent `search` needs an embedding for semantic retrieval, and agent `upsert` nee
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `astra_db.api_endpoint` | `string` | **API Endpoint**<br/>Enter the server API endpoint e.g. <instance-name>.<region>.apps.astra.datastax.com |  |
-| `astra_db.application_token` | `string` | **Application Token**<br/>Enter the server API application token |  |
-| `astra_db.provider` | `string` |  | const: `"astra_db"` |
-| `astra_db.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names astra.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"astra"` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names astra.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"astra"` |
 
 ## Dependencies
 
-- `astrapy`
+- `astrapy` `==2.3.2`
 
 ## Source
 

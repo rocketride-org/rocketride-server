@@ -41,12 +41,10 @@ APIKEY = os.environ.get('ROCKETRIDE_APIKEY', 'rr_local')
 RUN_ENGINE_TESTS = os.environ.get('RUN_ENGINE_TESTS') == '1'
 RUN_MODEL_TESTS = os.environ.get('RUN_MODEL_TESTS') == '1'
 
-# Fixed, so the connection you choose for llm_1 in Settings > Agent Connections
-# applies on every run: the choice is kept per project_id and node.
 PROJECT_ID = 'pipeline-tests-chat'
 
 
-def build_pipeline(model='claude-haiku-4-5'):
+def build_pipeline(model='claude-haiku-5-5'):
     """The pipeline under test: chat in, one LLM, answer out."""
     return {
         'schema': 2,
@@ -57,7 +55,7 @@ def build_pipeline(model='claude-haiku-4-5'):
             {
                 'id': 'llm_1',
                 'provider': 'rocketride.llm_anthropic',
-                'config': {'model': model},
+                'config': {'connection': 'Anthropic', 'model': model},
                 'input': [{'lane': 'questions', 'from': 'chat_1'}],
             },
             {
@@ -83,7 +81,7 @@ def test_every_wire_points_at_a_real_node():
 
 # 2. Review: swapping the model must be one change on one component.
 def test_changing_the_model_is_one_change():
-    diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-4-5')), load_pipe(build_pipeline('claude-sonnet-4-5')))
+    diff = diff_pipes(load_pipe(build_pipeline('claude-haiku-5-5')), load_pipe(build_pipeline('claude-sonnet-5-5')))
     assert [(n.id, n.kind) for n in diff.node_changes] == [('llm_1', 'config')]
     assert [(f.path, f.kind) for f in diff.node_changes[0].field_changes] == [('config.model', 'changed')]
     assert diff.edge_changes == []
@@ -166,30 +164,32 @@ For the engine tests, start an engine (the VS Code extension runs one, or see
 [Run the engine in Docker](/operate/self-hosting/docker)), set
 `ROCKETRIDE_URI` and `ROCKETRIDE_APIKEY`, and set `RUN_ENGINE_TESTS=1`.
 
-The model tests also need an Anthropic connection for `llm_1`. Set it up once:
+The model tests also need an Anthropic connection. `llm_1` names one called
+`Anthropic` in its config, and you, your home team or your workspace must have an
+Anthropic connection by that name. Set it up once:
 
-1. Validate the pipeline, so the engine records what its nodes need:
+1. In Settings > Agent Connections, add an Anthropic connection and keep the
+   name the screen offers, `Anthropic`. Use the VS Code extension or the
+   RocketRide web app connected to the same engine, including one running in
+   Docker (the engine serves the web app at its own address,
+   http://localhost:5565 with the Docker quickstart). Sign in as the same user
+   and organization as the CLI: the name is looked up for the person who runs
+   the pipeline.
+2. Validate the pipeline:
 
    ```bash
    python -c "import json, test_pipelines; json.dump(test_pipelines.build_pipeline(), open('chat.pipe', 'w'))"
    rocketride validate chat.pipe
    ```
 
-   The first validate reports that `llm_1` needs a connection and exits with
-   `1`. That is expected.
-2. In Settings > Agent Connections, add an Anthropic connection and choose it
-   for `llm_1` of this pipeline. Use the VS Code extension or the RocketRide web
-   app connected to the same engine, including one running in Docker (the
-   engine serves the web app at its own address, http://localhost:5565 with the
-   Docker quickstart). Sign in as the same user and organization as the CLI: a
-   pipeline that is not published is listed only to the user who validated it.
-3. Validate again; it now reports `valid`.
-4. Set `RUN_MODEL_TESTS=1` and run the file.
+   It reports `valid` once the name finds a connection you may use. Otherwise it
+   prints `connection: llm_1: no Anthropic connection called "Anthropic" is available to you`
+   and exits with `1`.
+3. Set `RUN_MODEL_TESTS=1` and run the file.
 
-The choice is kept for the pipeline's `project_id` and the node, which is why
-`build_pipeline()` uses a fixed `PROJECT_ID`. A new `project_id` on each run
-would never have a connection, and `llm_1` would fail with a missing
-credential.
+The connection is found by its name, so any `project_id` works: the tests run
+the same in CI as on your machine, as long as the person the CI runs as (or
+their team or workspace) has the connection.
 
 With one wire pointed at a node that does not exist, the structure test fails
 and names it:
@@ -220,7 +220,7 @@ Pipeline diff: 1 node changed
 
 Config
   llm_1
-    ~ config.model: claude-haiku-4-5 -> claude-sonnet-4-5
+    ~ config.model: claude-haiku-5-5 -> claude-sonnet-5-5
 ```
 
 The same engine is importable as `rocketride.pipediff` (used in test 2 above).

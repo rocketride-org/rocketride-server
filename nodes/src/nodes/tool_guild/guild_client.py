@@ -262,8 +262,8 @@ def call(
     key_id, key_secret = http.auth or ('', '')
     if not key_id or not key_secret:
         raise ValueError(
-            'Guild API key is required. Set the API Key ID and API Key Secret in the node '
-            'config, or leave both empty and choose a Guild connection for the node.'
+            'Guild API key is required. Write the API Key ID and API Key Secret in the Guild connection chosen for '
+            'the node (Settings > Agent Connections).'
         )
 
     url = f'{base_url.rstrip("/")}{path}'
@@ -302,7 +302,7 @@ def call(
         return {}
     if resp.status_code in (status_codes.unauthorized, status_codes.forbidden):
         raise RuntimeError(
-            f'Guild API {resp.status_code}: unauthorized — check the API Key ID/Secret. '
+            f'Guild API {resp.status_code}: unauthorized — check the API Key ID/Secret of the Guild connection. '
             'Guild trigger API keys are scoped to a specific trigger, so a key created for '
             'one agent may not start sessions for another.'
         )

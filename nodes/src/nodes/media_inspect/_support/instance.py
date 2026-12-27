@@ -42,10 +42,13 @@ class MediaInstance(IInstanceBase):
     node = 'media'
     modes = ()
 
-    # True while the object holds input no flush has processed. open() sets it, so
-    # an object's first flush reports a missing or unfinished stream, as the node
-    # always did; a later flush with nothing new returns quietly.
+    # True while the object holds input no flush has processed. open() sets it, so an
+    # object's first flush looks at what came; a later flush with nothing new returns quietly.
     _unflushed = False
+
+    # True once a stream action reached this object, a refused one included: only an object
+    # that brought no stream at all is left alone by flush
+    _arrived = False
 
     def _max_input_bytes(self) -> int:
         """The largest input this call's object may carry, in bytes (its ``max_input_mb``)."""
@@ -66,6 +69,7 @@ class MediaInstance(IInstanceBase):
         # until close, so their names stay taken. The object's first flush is owed.
         self._processed = {}
         self._unflushed = True
+        self._arrived = False
         self._t0 = time.time()
         self._entry_name = Path(str(getattr(obj, 'name', '') or 'source.media')).name
         self._ctx = {}
@@ -106,8 +110,9 @@ class MediaInstance(IInstanceBase):
         duplicate or reserved name, too many streams, or more bytes than the
         object's budget or the stream's declared size fail the stream.
         """
-        # Any stream action is input the next flush answers
+        # Any stream action is input the next flush answers, a stream refused below included
         self._unflushed = True
+        self._arrived = True
         if action == AVI_ACTION.BEGIN:
             # A lane carries one stream at a time: a second BEGIN means the first was cut off
             if lane in self._active:
@@ -173,17 +178,24 @@ class MediaInstance(IInstanceBase):
     def flush(self):
         """Process the input streams completed since the last flush; their scratch files stay until close.
 
-        The object's first flush reports a stream still arriving, a missing
-        consumer or no stream at all, as the node always did. A flush may run
-        more than once per object: one with nothing new since the previous flush
-        returns without output or error, and each completed stream is processed
-        by exactly one flush. A flush while a stream is still arriving fails: the
+        An object that brought no stream is not this node's: it gets no output and
+        no error, since an error here stops the object's other branches, and its
+        caller's first one leaves a warning (``_no_media``). An object's first flush
+        reports a stream still arriving, one that was refused or a missing
+        consumer. A flush may run more than once per object: one with nothing new
+        since the previous flush returns without output or error, and each completed
+        stream is processed by exactly one flush. A flush while a stream is still
+        arriving fails: the
         node processes whole recordings only. ``close`` releases the workspace.
         """
         # Nothing arrived since the last flush: its streams were already processed
         if not self._unflushed:
             return
         self._unflushed = False
+        # No stream ever reached this object (a text file beside the media ones)
+        if not self._arrived:
+            self._no_media()
+            return
         try:
             # Only whole recordings are processed, for a request a consumer reads
             if self._active:
@@ -223,6 +235,14 @@ class MediaInstance(IInstanceBase):
             # scratch files remain, which close releases.
             self._processed.update(self._inputs)
             self._inputs = {}
+
+    def _no_media(self):
+        """Say, once for each caller, that an object brought no audio or video.
+
+        The object is not named: a warning can show in another run that shares the engine.
+        """
+        if self.IGlobal.first_without_media():
+            warning(f'{self.node}: a file brought it no audio or video, so there was nothing to inspect')
 
     def _source_name(self, request, requested):
         return requested

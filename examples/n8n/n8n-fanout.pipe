@@ -10,7 +10,7 @@
 			"id": "n8n_sync",
 			"provider": "rocketride.tool_n8n",
 			"config": {
-				"authMode": "connection",
+				"connection": "n8n",
 				"workflow": "rr-echo",
 				"mode": "sync"
 			},
@@ -21,8 +21,8 @@
 			"id": "n8n_async",
 			"provider": "rocketride.tool_n8n",
 			"config": {
+				"connection": "n8n",
 				"mode": "async",
-				"authMode": "connection",
 				"workflow": "rr-slow"
 			},
 			"input": [{ "lane": "questions", "from": "chat_1" }],
@@ -32,7 +32,7 @@
 			"id": "n8n_seq1",
 			"provider": "rocketride.tool_n8n",
 			"config": {
-				"authMode": "connection",
+				"connection": "n8n",
 				"workflow": "rr-echo",
 				"mode": "sync"
 			},
@@ -43,7 +43,7 @@
 			"id": "n8n_seq2",
 			"provider": "rocketride.tool_n8n",
 			"config": {
-				"authMode": "connection",
+				"connection": "n8n",
 				"workflow": "rr-upper",
 				"mode": "sync"
 			},

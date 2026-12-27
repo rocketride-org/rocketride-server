@@ -91,9 +91,9 @@ When `agent_description` is non-empty it is included in the tool's description s
 
 ## Configuration
 
-Both variants are steered the same way: by default you add **Instructions**,
-and turning on **Advanced Mode** swaps them for direct prompt fields. The
-field-level details:
+Both variants are steered the same way: you add **Instructions**, and the
+direct **System prompt** field waits under **More options** in the node panel.
+The field-level details:
 
 Every setting of the agent and the subagent is a per-call parameter: a pipeline can expose any of them in its `parameters` map, and each call then runs with its own values on the same running node, which keeps nothing of them between calls. A caller may set them; an LLM may not, through a tool call.
 
@@ -113,16 +113,14 @@ agent, this text is folded into the `run_agent` tool description so the
 caller can decide when to invoke it. Leave it blank if nothing calls this
 agent as a tool.
 
-### Instructions, System prompt & Advanced Mode
+### Instructions & System prompt
 
-With Advanced Mode **off** (the default), you steer the agent by adding
-Instructions — each non-empty line is appended, on its own line, to the
-built-in system prompt that already handles planning and state. With Advanced
-Mode **on**, the Instructions list is replaced by the raw prompt fields
-(`system_prompt`, and `agent_description` on the orchestrator) for full
-control; a blank `system_prompt` falls back to the built-in default. Stay in
-default mode unless the built-in prompt is actively in your way — replacing
-it discards the planning behavior that makes Deep Agents worth choosing.
+You steer the agent by adding Instructions — each non-empty line is appended,
+on its own line, to the system prompt. The **System prompt** field, under
+**More options** in the node panel, replaces the node's own opening prompt; a
+blank one falls back to the built-in default, and the Instructions are
+appended to whichever is in use. Leave it blank unless the built-in prompt is
+actively in your way.
 
 ### Require tool call
 

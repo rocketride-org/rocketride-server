@@ -273,9 +273,9 @@ describe('trimBag', () => {
 		assert.equal(bagSize(kept), bagSize(bag));
 	});
 
-	it('drops the oldest entries across connections until it fits', () => {
+	it('drops the oldest entries across databases until it fits', () => {
 		const filler = 'z'.repeat(3000);
-		// Connection n1 holds the older half of the bag, n2 the newer half.
+		// Database n1 holds the older half of the bag, n2 the newer half.
 		const bag = {
 			'p:s:n1': series(60, { sql: filler }).map((e, i) => ({ ...e, at: 1000 + i })),
 			'p:s:n2': series(60, { sql: filler }).map((e, i) => ({ ...e, at: 2000 + i })),
@@ -284,7 +284,7 @@ describe('trimBag', () => {
 
 		const kept = trimBag(bag);
 		assert.equal(bagSize(kept) <= MAX_HISTORY_BAG_CHARS, true);
-		// Age decides, not which connection: the newer connection is untouched
+		// Age decides, not which database: the newer database is untouched
 		// while the older one still has entries to give.
 		assert.equal(kept['p:s:n2']?.length, 60);
 		assert.equal((kept['p:s:n1']?.length ?? 0) < 60, true);
@@ -303,7 +303,7 @@ describe('trimBag', () => {
 		assert.deepEqual(kept.k?.map((e) => e.id), ['pin']);
 	});
 
-	it('removes a connection whose entries are all gone', () => {
+	it('removes a database whose entries are all gone', () => {
 		const bag = { k: [entry({ id: 'only', sql: 'z'.repeat(500) })] };
 		assert.deepEqual(trimBag(bag, 50), {});
 	});

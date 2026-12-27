@@ -26,13 +26,15 @@ The credential types the egress tests run on.
 
 ``credential_types.json`` beside this module is ``{type: resolved type}``
 exactly as the engine hands it over (``rocketlib.getCredentialTypes``): each
-type's connection form, ``{type, label, description, properties, oneOf}``.
+type's connection form, ``{type, label, description, properties}``.
 ``tests/rocketlib/test_credential_types.py`` checks it against the engine's
 answer, so it cannot drift from the types the nodes declare. :func:`kind`
 builds a type of the same shape for one test (with members an older engine
 answered beside the form, which a type's reader ignores), :func:`login` a
-database type, and :func:`arangoish` one whose connection holds a user or a
-token, kept apart by its ``oneOf``.
+database type, and :func:`moded` one whose connection logs in more than one
+way, each way a credential mode under its ``credentialMode`` selector:
+:func:`arangoish` (a Basic user or a JWT) and :func:`googleish` (a sign-in
+or a service account's key).
 """
 
 from __future__ import annotations
@@ -67,7 +69,7 @@ MULTILINE_FIELDS = frozenset({'sslrootcert', 'sslcert', 'sslkey', 'caCertificate
 #: The fields that hold a connection's own CA, which the shipped types mark ``"role": "ca"``.
 CA_FIELDS = frozenset({'sslrootcert', 'caCertificate'})
 
-#: A login type's fields, as the shared database fields name them (its scopes field aside).
+#: A login type's text fields, as the shared database fields name them ("May write" aside).
 LOGIN_FIELDS = ('host', 'port', 'user', 'password', 'readUser', 'readPassword', 'sslmode', 'sslrootcert')
 
 #: The login placement every test login type uses.
@@ -105,7 +107,6 @@ def kind(
     auth: List[Dict[str, Any]],
     origin: str = '$url',
     names: Iterable[str] = ('url', 'apikey'),
-    scoped: bool = False,
     **extra: Any,
 ) -> Dict[str, Any]:
     """
@@ -115,10 +116,9 @@ def kind(
         auth: Where its credential goes.
         origin: Its origin: the connection's ``url`` by default.
         names: Its fields' short names.
-        scoped: Whether it holds scopes (a field at ``scopes``).
         **extra: Its other members (``allow``, ``usage`` ...).
     """
-    properties = [field(name) for name in names] + ([field('scopes', 'array')] if scoped else [])
+    properties = [field(name) for name in names]
     return {'label': 'Test', 'properties': properties, 'origin': origin, 'auth': auth, **extra}
 
 
@@ -130,15 +130,9 @@ def bearer(origin: str = '$url', **extra: Any) -> Dict[str, Any]:
     return kind(BEARER, origin, names, **extra)
 
 
-def scopes_field() -> Dict[str, Any]:
-    """A login type's ``scopes`` field, as the engine expands one: free text, its tiers and its databases."""
-    item = {'name': 'scope', 'path': 'scopes[].scope', 'type': 'string', 'title': 'Access or database'}
-    return {'name': 'scopes', 'path': 'scopes', 'type': 'array', 'title': 'Access and databases', 'item': item}
-
-
 def login(protocol: str = 'postgres', **extra: Any) -> Dict[str, Any]:
     """
-    A resolved login type, as the engine hands one over: the shared database fields and its scopes field.
+    A resolved login type, as the engine hands one over: the shared database fields and "May write".
 
     Args:
         protocol: The wire protocol it speaks.
@@ -147,7 +141,7 @@ def login(protocol: str = 'postgres', **extra: Any) -> Dict[str, Any]:
     schema: Dict[str, Any] = {
         'label': 'Database',
         'protocol': protocol,
-        'properties': [field(name) for name in LOGIN_FIELDS] + [scopes_field()],
+        'properties': [field(name) for name in LOGIN_FIELDS] + [field('mayWrite', 'boolean')],
         'origin': {'host': '$host', 'port': '$port'},
         'auth': copy.deepcopy(LOGIN),
         'tiers': copy.deepcopy(READ_TIER),
@@ -156,32 +150,111 @@ def login(protocol: str = 'postgres', **extra: Any) -> Dict[str, Any]:
     return {key: value for key, value in schema.items() if value is not None}
 
 
-#: The fields of a type serving python-arango's two ways in (graph_arango's, once converted):
-#: its server, a Basic user and its password (secret), and a JWT (secret). The engine's test
-#: "a basic placement and a oneOf are checked in the proxy's words" declares the same.
-ARANGO_FIELDS = ('url', 'user', 'password', 'token')
-
-#: python-arango's Basic mode (requests' HTTPBasicAuth): written when the connection holds a user.
-ARANGO_BASIC = {
-    'type': 'header',
-    'name': 'authorization',
-    'basic': {'user': '$user', 'password': '$password'},
-    'optional': True,
-}
-
-#: python-arango's JWT mode: written when the connection holds a token.
-ARANGO_BEARER = {'type': 'header', 'name': 'authorization', 'value': 'bearer $token', 'optional': True}
+#: The selector a form states its connection's credential mode in (``credential_types.MODE_FIELD``).
+MODE_FIELD = 'credentialMode'
 
 
-def arangoish(auth: Any = None, **extra: Any) -> Dict[str, Any]:
+def mode_field(mode: str, name: str, kind: str = 'string', **extra: Any) -> Dict[str, Any]:
     """
-    A type serving both of python-arango's ways in on one header, a connection holding one: ``oneOf`` user or token.
+    One field of a credential mode, as the engine expands a selector's branch: kept under ``<mode>.<name>``.
 
     Args:
-        auth: Its placements; :data:`ARANGO_BASIC` and :data:`ARANGO_BEARER` by default.
-        **extra: Members to set; one set to None is left out (``oneOf=None``: no oneOf).
+        mode: The credential mode it belongs to.
+        name: Its short name: what the node reads it by.
+        kind: Its type.
+        **extra: Members to set (``required=True``, ``default=...``).
     """
-    placements = copy.deepcopy(auth if auth is not None else [ARANGO_BASIC, ARANGO_BEARER])
-    schema = kind(placements, names=ARANGO_FIELDS, oneOf=[['user'], ['token']])
-    schema.update(extra)
-    return {key: value for key, value in schema.items() if value is not None}
+    expanded = field(name, kind)
+    expanded['path'] = f'{mode}.{name}'
+    expanded.update(extra)
+    return expanded
+
+
+def mode_selector(modes: Dict[str, List[Dict[str, Any]]], default: Any = None) -> Dict[str, Any]:
+    """
+    The ``credentialMode`` selector as the engine resolves it: each mode a branch holding its own fields.
+
+    Args:
+        modes: Each mode's fields, in order (:func:`mode_field`; a field every mode lists is the same
+            expansion in each, its path its name).
+        default: The mode the form shows first; None declares none.
+    """
+    selector: Dict[str, Any] = {
+        'name': MODE_FIELD,
+        'path': MODE_FIELD,
+        'type': 'string',
+        'title': 'Sign in with',
+        'enum': {mode: {'title': f'The {mode} way in', 'properties': list(fields)} for mode, fields in modes.items()},
+    }
+    if default is not None:
+        selector['default'] = default
+    return selector
+
+
+def moded(
+    shared: Iterable[Dict[str, Any]],
+    modes: Dict[str, List[Dict[str, Any]]],
+    *,
+    default: Any = None,
+    after: Iterable[Dict[str, Any]] = (),
+    **extra: Any,
+) -> Dict[str, Any]:
+    """
+    A resolved type with credential modes: the fields every mode shares, the selector, then any field listed after it.
+
+    Args:
+        shared: The fields every mode shares, listed before the selector.
+        modes: Each mode's own fields (:func:`mode_selector`).
+        default: The selector's default mode; None declares none.
+        after: Fields every mode shares, listed after the selector.
+        **extra: Its other members (``label`` ...).
+    """
+    properties = [*shared, mode_selector(modes, default), *after]
+    return {'label': 'Test', 'properties': properties, **extra}
+
+
+def arangoish(*, default: Any = None, **extra: Any) -> Dict[str, Any]:
+    """
+    A type serving both of python-arango's ways in, a connection in one of them: a Basic user, or a JWT.
+
+    Its server (``url``) every mode shares; the ``basic`` mode holds a user (required in it) and its
+    password (secret, optional: python-arango's empty one), the ``jwt`` mode a token (secret, required in it).
+
+    Args:
+        default: The selector's default mode; None declares none, so a save stating no mode states none.
+        **extra: Members to set.
+    """
+    return moded(
+        [field('url')],
+        {
+            'basic': [mode_field('basic', 'user', required=True), mode_field('basic', 'password')],
+            'jwt': [mode_field('jwt', 'token', required=True)],
+        },
+        default=default,
+        **extra,
+    )
+
+
+def googleish(*, default: Any = None, **extra: Any) -> Dict[str, Any]:
+    """
+    A type whose connection signs in or holds a service account's key: Google's two ways in.
+
+    The ``user`` mode holds the sign-in's grant (an ``oauth2`` field named ``grant``, secret, required in
+    it), the ``serviceAccount`` mode a service account's key (secret, required in it, many lines). No
+    field is shared.
+
+    Args:
+        default: The selector's default mode; None declares none.
+        **extra: Members to set.
+    """
+    return moded(
+        [],
+        {
+            'user': [mode_field('user', 'grant', 'oauth2', required=True, secret=True)],
+            'serviceAccount': [
+                mode_field('serviceAccount', 'serviceAccountKey', required=True, format='textarea'),
+            ],
+        },
+        default=default,
+        **extra,
+    )

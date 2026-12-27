@@ -8,8 +8,8 @@ The HTTP Request tool on an HTTP API connection: the credential the server holds
 
 ``authType`` "connection" asks the server for the node's ``http`` connection when the control starts, keeps its
 credential and origin on the IGlobal, and holds every call's final URL to that origin before the credential is
-attached (``ai.common.utils.ConnectionOrigin``). Every other ``authType``, and every stored configuration from
-before, asks for no connection and runs exactly as before.
+attached (``ai.common.utils.ConnectionOrigin``). ``authType`` "none" (the default) holds no credential and asks for no
+connection. The node holds no credential of its own: a stored bearer, Basic or API key setting is refused.
 
 Each refused URL is shown twice: the node refuses it with the connection's origin, and the same request without the
 origin (what the node did before the check) sends the credential there. Nothing reaches a network: the transport
@@ -23,6 +23,7 @@ import types
 from pathlib import Path
 
 import pytest
+from rocketlib.config import ConfigError, NodeInfo, resolveConfig
 
 from test_config_auth import _capture_transport, _control, _instance
 
@@ -31,7 +32,7 @@ SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'tool_http_re
 #: The connection the server hands the node in these tests: a bearer token for one API, under /v2
 CONNECTION = {
     'apiUrl': 'https://api.example.com/v2',
-    'apiAuth': 'bearer',
+    'credentialMode': 'bearer',
     'apiToken': 'conn-token-1234',
 }
 
@@ -70,81 +71,145 @@ def _call(iinstance, control, url, **args):
 # ==== The service file ==============================================================
 
 
-def test_the_service_declares_an_http_connection_for_the_connection_mode_only():
+def _resolve(stored: dict):
+    """The engine's resolution of a stored config of the node, through its services file."""
+    import rocketlib
+
+    schema = rocketlib.getServiceSchema('rocketride.tool_http_request')
+    assert schema is not None, 'rocketride.tool_http_request is not registered with the engine'
+    node = NodeInfo(
+        id='node_1',
+        name='node_1',
+        provider='rocketride.tool_http_request',
+        physicalType='python',
+        capabilities=0,
+        controlId='control-1',
+    )
+    return resolveConfig(schema, dict(stored), node=node)
+
+
+def test_the_service_offers_no_authentication_or_an_http_connection_and_no_credential_of_its_own():
     services = _services()
     block = services['credentials']
-    assert block['type'] == 'http' and block['label'] and block['description']
+    assert block['type'] == 'http' and block['label'] == 'HTTP API' and block['description']
     assert block['when'] == {'authType': ['connection']}
     definitions = services['propertyDefinitions']
     assert all(name in definitions for name in block['properties'])
-    assert definitions['http_request.apiToken']['secret'] is True
-    assert definitions['http_request.apiPassword']['secret'] is True
+    # The URL, the secret headers and the CA every credential mode shares; the mode holds the credential itself
+    assert block['properties'] == [
+        'http_request.apiUrl',
+        'http_request.credentialMode',
+        'http_request.apiHeaders',
+        'http_request.caCertificate',
+    ]
+    selector = definitions['http_request.credentialMode']
+    assert selector['name'] == 'credentialMode' and selector['default'] == 'bearer'
+    assert {mode: branch['properties'] for mode, branch in selector['enum'].items()} == {
+        'bearer': ['http_request.bearer.apiToken'],
+        'basic': ['http_request.apiUsername', 'http_request.apiPassword'],
+        'apiKey': ['http_request.apiHeaderName', 'http_request.apiKey.apiToken'],
+    }
+    mode_fields = [name for branch in selector['enum'].values() for name in branch['properties']]
+    assert all(name in definitions for name in mode_fields)
+    # The old flat selector and its shared token field are gone
+    assert 'http_request.apiAuth' not in definitions and 'http_request.apiToken' not in definitions
+    for name in ('bearer.apiToken', 'apiKey.apiToken', 'apiPassword'):
+        assert definitions[f'http_request.{name}']['secret'] is True, name
+    assert definitions['http_request.apiPassword']['trim'] is False
     assert definitions['http_request.apiUrl']['required'] is True
     # The connection's own CA: plain, optional, the last of its fields
     assert block['properties'][-1] == 'http_request.caCertificate'
     assert definitions['http_request.caCertificate'].get('secret') is not True
     assert not definitions['http_request.caCertificate'].get('required')
-    # The selector gains the connection; every mode a stored pipeline can hold keeps its fields and the default
+    # The selector keeps no authentication (the default) and the connection; no credential is the node's own
     [selector] = [p for p in services['properties'] if isinstance(p, dict) and p.get('name') == 'authType']
     assert selector['default'] == 'none'
+    assert list(selector['enum']) == ['none', 'connection']
     assert selector['enum']['connection'] == {'title': 'HTTP API connection (Settings > Agent Connections)'}
-    assert selector['enum']['bearer']['properties'] == ['http_request.authToken']
-    assert selector['enum']['basic']['properties'] == ['http_request.authUsername', 'http_request.authPassword']
-    assert selector['enum']['api_key']['properties'] == ['http_request.authHeaderName', 'http_request.authHeaderValue']
-
-
-# ==== Every stored configuration runs as before ======================================
+    removed = ('authToken', 'authUsername', 'authPassword', 'authHeaderName', 'authHeaderValue')
+    assert [name for name in removed if f'http_request.{name}' in definitions] == []
+    # The connection's secret headers: secret, optional, one "Name: value" per line
+    assert 'http_request.apiHeaders' in block['properties']
+    headers = definitions['http_request.apiHeaders']
+    assert headers['secret'] is True and headers['format'] == 'textarea' and not headers.get('required')
+    # The plain default headers hold no secret: the description says so, points to the connection, shows no key
+    said = definitions['http_request.defaultHeaders']['description']
+    assert 'not secret' in said and 'HTTP API connection' in said and 'X-API-Key' in said
+    connection_fields = {*block['properties'], *mode_fields}
+    own_secrets = [name for name, field in definitions.items() if field.get('secret') and name not in connection_fields]
+    assert own_secrets == []
 
 
 @pytest.mark.parametrize(
-    'cfg, auth_type',
+    'stale',
     [
-        ({}, None),
-        ({'authType': 'none'}, None),
-        (
-            {
-                'authType': 'bearer',
-                'authToken': 'ghp_config',
-                'urlWhitelist': [{'whitelistPattern': r'^https://api\.github\.com(?:/|$)'}],
-            },
-            'bearer',
-        ),
-        (
-            {
-                'authType': 'basic',
-                'authUsername': 'u',
-                'authPassword': 'p',
-                'urlWhitelist': [{'whitelistPattern': r'^https://api\.github\.com(?:/|$)'}],
-            },
-            'basic',
-        ),
-        (
-            {
-                'authType': 'api_key',
-                'authHeaderName': 'X-API-Key',
-                'authHeaderValue': 'k',
-                'urlWhitelist': [{'whitelistPattern': r'^https://api\.github\.com(?:/|$)'}],
-            },
-            'api_key',
-        ),
+        {'authType': 'bearer', 'bearer': {'authToken': 'own-token-1234'}},
+        {'authType': 'basic', 'basic': {'authUsername': 'u', 'authPassword': 'own-password'}},
+        {'authType': 'api_key', 'api_key': {'authHeaderName': 'X-API-Key', 'authHeaderValue': 'own-key'}},
     ],
+    ids=['bearer', 'basic', 'api-key'],
 )
-def test_an_untouched_stored_configuration_asks_for_no_connection_and_starts_as_before(
-    node_modules, monkeypatch, cfg, auth_type
-):
+def test_a_stored_credential_of_the_nodes_own_is_refused_by_the_schema(stale):
+    """Red on the services file that offered the three modes: the engine resolved each, credential and all."""
+    with pytest.raises(ConfigError) as refused:
+        _resolve({**stale, 'urlWhitelist': [{'whitelistPattern': r'^https://api\.github\.com(?:/|$)'}]})
+    message = str(refused.value)
+    assert 'own-token-1234' not in message and 'own-password' not in message and 'own-key' not in message
+
+
+def test_the_stored_shape_names_the_connection():
+    config = _resolve({'connection': 'HTTP API', 'authType': 'connection'})
+    assert config.authType == 'connection'
+
+
+# ==== No authentication ==============================================================
+
+
+@pytest.mark.parametrize('cfg', [{}, {'authType': 'none'}])
+def test_no_authentication_asks_for_no_connection(node_modules, monkeypatch, cfg):
     _http_client, iglobal, _iinstance = node_modules
     asked = _server(monkeypatch, iglobal, refusal=AssertionError('no connection may be asked for'))
     control = _control(iglobal, cfg)
     assert asked == []
     assert control.origin is None and 'origin' not in control.__dict__
-    assert (control.config_auth or {}).get('type') == auth_type
+    assert control.config_auth is None
 
 
-def test_a_key_mode_still_needs_its_pinned_whitelist(node_modules, monkeypatch):
+@pytest.mark.parametrize(
+    'resolved',
+    [
+        {'authType': 'bearer', 'authToken': 'own-token-1234'},
+        {'authType': 'basic', 'authUsername': 'u', 'authPassword': 'own-password'},
+        {'authType': 'api_key', 'authHeaderName': 'X-API-Key', 'authHeaderValue': 'own-key'},
+    ],
+    ids=['bearer', 'basic', 'api-key'],
+)
+def test_an_auth_type_the_node_does_not_offer_is_refused_at_start_and_nothing_is_sent(
+    node_modules, monkeypatch, resolved
+):
+    """Red on the code that started on the node's own credential and sent it on every call."""
     _http_client, iglobal, _iinstance = node_modules
-    _server(monkeypatch, iglobal, refusal=AssertionError('no connection may be asked for'))
-    with pytest.raises(ValueError, match='URL whitelist is empty'):
-        _control(iglobal, {'authType': 'bearer', 'authToken': 't'})
+    asked = _server(monkeypatch, iglobal, refusal=AssertionError('no connection may be asked for'))
+    control = object.__new__(iglobal.IGlobal)
+    # A resolved config written by hand: the engine's resolution cannot hold a setting the services file dropped
+    control._config_restricted = _HandConfig(
+        {**resolved, 'urlWhitelist': [{'whitelistPattern': r'^https://api\.github\.com(?:/|$)'}]}
+    )
+    with pytest.raises(ValueError, match='authType must be one of none, connection') as refused:
+        control.beginGlobal()
+    message = str(refused.value)
+    assert 'own-token-1234' not in message and 'own-password' not in message and 'own-key' not in message
+    assert asked == [] and control.config_auth is None
+
+
+class _HandConfig(dict):
+    """A control's resolved config as the node reads it (``cfg.get``, ``cfg.name``), built by hand."""
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
 
 
 # ==== The connection mode ============================================================
@@ -177,12 +242,17 @@ def test_a_call_on_the_connection_reaches_its_server_with_its_bearer_token(node_
 def test_a_basic_connection_and_an_api_key_connection_are_sent_as_their_types(node_modules, monkeypatch):
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    basic = {'apiUrl': 'https://api.example.com', 'apiAuth': 'basic', 'apiUsername': 'svc', 'apiPassword': 'pw'}
+    basic = {'apiUrl': 'https://api.example.com', 'credentialMode': 'basic', 'apiUsername': 'svc', 'apiPassword': 'pw'}
     control, _asked = _connected(monkeypatch, iglobal, basic)
     _call(iinstance, control, 'https://api.example.com/anything')
     assert sent['auth'] is not None and (sent['auth'].username, sent['auth'].password) == ('svc', 'pw')
     sent.clear()
-    keyed = {'apiUrl': 'https://api.example.com', 'apiAuth': 'api_key', 'apiHeaderName': 'X-API-Key', 'apiToken': 'k1'}
+    keyed = {
+        'apiUrl': 'https://api.example.com',
+        'credentialMode': 'apiKey',
+        'apiHeaderName': 'X-API-Key',
+        'apiToken': 'k1',
+    }
     control, _asked = _connected(monkeypatch, iglobal, keyed)
     _call(iinstance, control, 'https://api.example.com/anything')
     assert sent['headers']['X-API-Key'] == 'k1'
@@ -193,7 +263,12 @@ def test_a_basic_connections_password_is_sent_with_its_spaces(node_modules, monk
     # part of it could not sign in, though the connection keeps it as typed ("trim": false)
     http_client, iglobal, iinstance = node_modules
     sent = _capture_transport(monkeypatch, http_client)
-    basic = {'apiUrl': 'https://api.example.com', 'apiAuth': 'basic', 'apiUsername': 'svc', 'apiPassword': ' p w '}
+    basic = {
+        'apiUrl': 'https://api.example.com',
+        'credentialMode': 'basic',
+        'apiUsername': 'svc',
+        'apiPassword': ' p w ',
+    }
     control, _asked = _connected(monkeypatch, iglobal, basic)
     _call(iinstance, control, 'https://api.example.com/anything')
     assert (sent['auth'].username, sent['auth'].password) == ('svc', ' p w ')
@@ -299,6 +374,73 @@ def test_per_call_credentials_are_refused_on_the_connection(node_modules, monkey
     assert sent == {}
 
 
+#: A bearer connection that also holds two secret headers
+HEADERS_CONNECTION = {**CONNECTION, 'apiHeaders': 'X-Tenant-Key: conn-hdr-secret-5\nX-Region:  eu \n'}
+
+
+def test_a_secret_header_from_the_connection_reaches_its_server_and_no_other(node_modules, monkeypatch):
+    """Red on the code whose connection held one credential: a second key could only be a plain default header."""
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+    control, _asked = _connected(
+        monkeypatch,
+        iglobal,
+        HEADERS_CONNECTION,
+        defaultHeaders=[
+            {'headerName': 'x-region', 'headerValue': 'us'},
+            {'headerName': 'Accept', 'headerValue': '*/*'},
+        ],
+    )
+    _call(iinstance, control, 'https://api.example.com/v2/users')
+    # A name in both is the connection's, whatever its case; the plain default stays beside it
+    assert sent['headers'].get('X-Tenant-Key') == 'conn-hdr-secret-5'
+    assert sent['headers'].get('X-Region') == 'eu' and 'x-region' not in sent['headers']
+    assert sent['headers']['Accept'] == '*/*'
+    assert sent['headers']['Authorization'] == 'Bearer conn-token-1234'
+    # Off the connection's origin, nothing is sent at all
+    sent.clear()
+    with pytest.raises(ValueError, match="connection's server"):
+        _call(iinstance, control, 'https://other.example.com/v2/users')
+    assert sent == {}
+
+
+def test_a_call_cannot_replace_a_secret_header_of_the_connection(node_modules, monkeypatch):
+    """Red on the code that let a call's own header of that name travel in place of the connection's."""
+    http_client, iglobal, iinstance = node_modules
+    sent = _capture_transport(monkeypatch, http_client)
+    control, _asked = _connected(monkeypatch, iglobal, HEADERS_CONNECTION)
+    with pytest.raises(ValueError, match='per-call credentials'):
+        _call(iinstance, control, 'https://api.example.com/v2/users', headers={'x-tenant-key': 'own-call-key'})
+    assert sent == {}
+
+
+@pytest.mark.parametrize(
+    'text, why',
+    [
+        ('X-Tenant-Key conn-hdr-secret-5', 'line 1'),
+        ('X-Ok: 1\nBad Name: conn-hdr-secret-5', 'line 2'),
+        ('Authorization: Basic conn-hdr-secret-5', 'Authorization'),
+        ('Host: conn-hdr-secret-5.example', 'Host'),
+    ],
+)
+def test_malformed_or_reserved_secret_headers_fail_the_start_naming_no_value(node_modules, monkeypatch, text, why):
+    _http_client, iglobal, _iinstance = node_modules
+    with pytest.raises(ValueError, match=why) as refused:
+        _connected(monkeypatch, iglobal, {**CONNECTION, 'apiHeaders': text})
+    assert 'conn-hdr-secret-5' not in str(refused.value)
+
+
+@pytest.mark.parametrize('name', ['Proxy-Authorization', 'Cookie', 'X-API-Key', 'api-key', 'X-Auth-Token'])
+def test_a_plain_default_header_named_as_a_credential_is_refused_pointing_to_the_connection(node_modules, name):
+    """Red on the code that kept an X-API-Key, Api-Key or X-Auth-Token default header in the pipeline's settings."""
+    _http_client, iglobal, _iinstance = node_modules
+    with pytest.raises(ValueError, match='HTTP API connection') as refused:
+        iglobal.IGlobal._build_default_headers(
+            {'defaultHeaders': [{'headerName': name, 'headerValue': 'own-hdr-secret'}]}
+        )
+    assert 'own-hdr-secret' not in str(refused.value)
+
+
 def test_a_whitelist_on_the_connection_narrows_it_and_default_headers_need_no_pinned_whitelist(
     node_modules, monkeypatch
 ):
@@ -329,15 +471,22 @@ def test_no_connection_is_refused_naming_what_to_do(node_modules, monkeypatch):
         ({**CONNECTION, 'apiUrl': 'ftp://api.example.com'}, 'http or https'),
         ({**CONNECTION, 'apiUrl': ''}, 'not a URL'),
         ({**CONNECTION, 'apiToken': ''}, 'token is empty'),
-        ({**CONNECTION, 'apiAuth': 'digest'}, 'credential type must be one of'),
-        ({**CONNECTION, 'apiAuth': 'basic'}, 'user name is empty'),
-        ({**CONNECTION, 'apiAuth': 'api_key'}, 'names no header'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'Host'}, 'cannot be Host'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'Connection'}, 'cannot be Connection'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'transfer-encoding'}, 'cannot be transfer-encoding'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'Upgrade'}, 'cannot be Upgrade'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'Proxy-Authorization'}, 'cannot be Proxy'),
-        ({**CONNECTION, 'apiAuth': 'api_key', 'apiHeaderName': 'X Bad'}, 'not a valid HTTP header name'),
+        ({**CONNECTION, 'credentialMode': 'digest'}, 'credential type must be one of'),
+        # The mode is stored on the connection, never taken from a default; the old selector's value is no mode
+        ({k: v for k, v in CONNECTION.items() if k != 'credentialMode'}, 'credential type must be one of'),
+        ({**CONNECTION, 'credentialMode': 'api_key', 'apiHeaderName': 'X-API-Key'}, 'credential type must be one of'),
+        ({**CONNECTION, 'credentialMode': None, 'apiAuth': 'bearer'}, 'credential type must be one of'),
+        ({**CONNECTION, 'credentialMode': 'basic'}, 'user name is empty'),
+        ({**CONNECTION, 'credentialMode': 'apiKey'}, 'names no header'),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'Host'}, 'cannot be Host'),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'Connection'}, 'cannot be Connection'),
+        (
+            {**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'transfer-encoding'},
+            'cannot be transfer-encoding',
+        ),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'Upgrade'}, 'cannot be Upgrade'),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'Proxy-Authorization'}, 'cannot be Proxy'),
+        ({**CONNECTION, 'credentialMode': 'apiKey', 'apiHeaderName': 'X Bad'}, 'not a valid HTTP header name'),
     ],
 )
 def test_a_connection_that_cannot_be_used_fails_the_start_without_quoting_its_secret(

@@ -46,6 +46,8 @@ export interface ToolRowDTO {
 	moduleId?: string;
 	/** Registry version resolving the remote entry URL. */
 	registryVersion?: number;
+	/** Manifest categories; the sidebar's plan lock reads the `freeOnEveryPlan` tag from them. */
+	categories?: string[];
 }
 
 /**
@@ -173,6 +175,7 @@ export class ToolRows {
 				version: row.version,
 				moduleId: row.moduleId,
 				registryVersion: row.registryVersion,
+				categories: row.categories,
 			};
 		}));
 		// Persist the rows (fresh where resolved, last-known otherwise) keyed

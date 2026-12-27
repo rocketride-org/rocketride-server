@@ -121,7 +121,7 @@ export interface SqlEditorProps {
 	 * the handle, which is never stale.
 	 */
 	onCursorChange?: (state: EditorCursorState) => void;
-	/** Schema-derived suggestions for this connection, when a snapshot exists. */
+	/** Schema-derived suggestions for this database, when a snapshot exists. */
 	completion?: CompletionModel | null;
 }
 
@@ -320,7 +320,7 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(function Sq
 	// onMount), so on the first pass this effect has no URI to publish under.
 	// Keyed on a ref alone it would never run again for a document whose
 	// schema snapshot was already loaded before the editor appeared — the
-	// ordinary path, browse a connection first and then open a query — and the
+	// ordinary path, browse a database first and then open a query — and the
 	// user would get Monaco's bare keyword list with no tables or columns.
 	useEffect(() => {
 		if (!modelUri) return;

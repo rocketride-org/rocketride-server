@@ -35,8 +35,6 @@ _ENV_ATTR_MAP = {
     'ACCESS_KEY': 'accessKey',
     'APIKEY': 'apikey',
     'KEY': 'apikey',
-    'KEY_ID': 'apiKeyId',
-    'KEY_SECRET': 'apiKeySecret',
     'REGION': 'region',
     'HOST': 'host',
     'PORT': 'port',
@@ -114,19 +112,6 @@ def _parse_credential_env_var(env_var: str, provider: str) -> Optional[str]:
     return None
 
 
-# Placeholder credentials for LLM nodes when RR_MOCK is set (mocks handle requests)
-# apikey: format must pass each provider's validation (sk-ant, xai-, sk-, AI..., etc.)
-# Bedrock uses accessKey/secretKey; Vertex uses GCP service account (not covered here)
-# A node whose service declares a credential is not here: its key is its
-# connection's (``test.connection``), and its config holds none
-_LLM_MOCK_CREDENTIALS = {
-    'rocketride.llm_bedrock': {'accessKey': 'mock-access-key', 'secretKey': 'mock-secret-key', 'region': 'us-east-1'},
-    'llm_vision_ollama': {'apikey': 'sk-mock-placeholder-for-tests'},
-    'rocketride.tool_daytona': {'apikey': 'mock-daytona-placeholder-for-tests'},
-    'rocketride.tool_tenki': {'apikey': 'lx_mock-tenki-placeholder-for-tests'},
-}
-
-
 # =============================================================================
 # Node config shape (plan section 5.6.2)
 #
@@ -135,7 +120,7 @@ _LLM_MOCK_CREDENTIALS = {
 # VALUE, a leaf referenced by the identical specifier in every branch hoisted to
 # the parent, everything else flat. SchemaPaths derives those paths from the raw
 # definition the same way the engine does, so the builder can place a profile
-# and the mock credentials where the resolver expects them.
+# and the values from ``requires`` where the resolver expects them.
 # =============================================================================
 
 _CORE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'core'
@@ -194,8 +179,10 @@ def _resolved_definition(name: str, local: Dict[str, Any], shared: Dict[str, Any
 
 
 def _declares(node: Any, field: str) -> bool:
-    """Whether ``node``'s own ``propertyDefinitions`` define a setting whose short name is ``field``."""
-    return any(name.split('.')[-1] == field for name in ((node.property_definitions or {}) if node else {}))
+    """Whether ``node``'s own settings define one whose short name is ``field`` (its connection's fields are not)."""
+    local = (node.property_definitions or {}) if node else {}
+    held = set(((node.credentials or {}).get('properties') or []) if node else [])
+    return any(name.split('.')[-1] == field for name in local if name not in held)
 
 
 def _set_path(config: Dict[str, Any], path: str, value: Any) -> None:
@@ -388,42 +375,21 @@ class PipelineBuilder:
         config = {}
         if provider == self.config.provider and self.config.config:
             config.update(self.config.config)
-        # Inject credentials into the pipeline config.
+        # Overlay the values of the group's `requires` env vars that are set.
         #
-        # `RR_MOCK` (set by the test runner) and per-group
-        # `avoidMocks` control the mock-SDK baseline. `requires` is
-        # independent — it always overlays real env var values on top.
-        #
-        #   MOCK + !avoidMocks + requires=[]   → mock placeholders only
-        #   MOCK + !avoidMocks + requires=[…]  → mock placeholders baseline,
-        #                                        env vars override (tester
-        #                                        with real creds still
-        #                                        exercises the real config
-        #                                        path even under mocked SDK)
-        #   avoidMocks=true + requires=[…]     → env vars only (real API)
-        #   MOCK unset + requires=[…]          → env vars only (real SDK)
-        #
-        # A node whose service declares a credential takes no mock placeholder
-        # and no SECRET field from these: its key is the connection the runner
-        # adds (``test.connection``). Its plain settings (an owner, a
-        # workspace) still come from ``requires``, which the node
-        # needs in either mode.
+        # A node whose service declares a credential takes no SECRET field
+        # from these: its key is the connection the runner adds
+        # (``test.connection``). Its plain settings (an owner, a workspace)
+        # still come from ``requires``, with the SDK mocked or real.
         creds: Dict[str, Any] = {}
         declares_credential = bool(node and node.credentials)
         if profile:
-            if (
-                not declares_credential
-                and os.environ.get('RR_MOCK')
-                and not self.config.avoid_mocks
-                and provider in _LLM_MOCK_CREDENTIALS
-            ):
-                creds.update(_LLM_MOCK_CREDENTIALS[provider])
             if self.config.requires:
                 for env_var in self.config.requires:
                     val = os.environ.get(env_var)
                     field = _parse_credential_env_var(env_var, provider)
-                    # A secret field is the connection's; a field the node no longer declares
-                    # (moved into its connection) would be refused as unknown
+                    # A secret field is the connection's; a field the node does not declare as its own
+                    # setting (one of its connection's fields) would be refused as unknown
                     if declares_credential and field and (_is_secret_field(node, field) or not _declares(node, field)):
                         continue
                     if val and field:

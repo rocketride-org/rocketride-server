@@ -150,6 +150,50 @@ def hint_for(err: Exception, uri: Optional[str] = None) -> str:
     return ''
 
 
+def missing_lines(err: Exception) -> List[str]:
+    """
+    The lines that say which node of a refused run needs which connection.
+
+    One per ``missing`` entry of a ``TASK_AUTH_REQUIRED`` refusal: its node
+    and its sentence (``  db_1: Sales DB (yours) is disabled``).
+
+    Args:
+        err: What the command raised.
+
+    Returns:
+        The lines, in the server's order; none for any other failure.
+    """
+    from rocketride.core.exceptions import DAPException
+
+    if not isinstance(err, DAPException):
+        return []
+    return [f'  {entry["node"]}: {entry["text"]}' for entry in err.missing]
+
+
+def rejected_param_lines(err: Exception) -> List[str]:
+    """
+    The lines that say why each parameter of a refused call was refused.
+
+    One per ``errors`` entry of a ``TASK_PARAM_REJECTED`` refusal: its public
+    name and its reason (``  linkValidity: "linkValidity" must be one of
+    [300, 900, 3600]``); the reason alone for a refusal of the call's
+    ``params`` as a whole, which names no parameter.
+
+    Args:
+        err: What the command raised.
+
+    Returns:
+        The lines, in the server's order; none for any other failure.
+    """
+    from rocketride.core.exceptions import DAPException
+
+    if not isinstance(err, DAPException):
+        return []
+    return [
+        f'  {entry["name"]}: {entry["reason"]}' if entry['name'] else f'  {entry["reason"]}' for entry in err.errors
+    ]
+
+
 async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: Iterable[Optional[str]] = ()) -> int:
     """
     Run one CLI command action with uniform lifecycle handling.
@@ -184,6 +228,10 @@ async def run_cli_command(args, fn: Callable[[Output], Awaitable[int]], inputs: 
             code = await fn(out)
     except Exception as err:  # noqa: BLE001
         code = out.fail(str(err), hint_for(err, getattr(args, 'uri', None)))
+        # A refused run: which node needs which connection, and why each refused
+        # parameter was refused, beneath the error, on stderr with it
+        for line in missing_lines(err) + rejected_param_lines(err):
+            print(line, file=sys.stderr)
     finally:
         await disconnect_all()
         out.finish()

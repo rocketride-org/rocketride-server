@@ -17,7 +17,8 @@
 //
 // Team identity: a row's `teamId` is its audience as the server composed it
 // (plan 2.5) and goes back to the server unchanged — the deploy verbs, the
-// run-log reader, the task monitor and the token lookup all take it. Rows
+// run-log reader, the task monitor and the token lookup (which names the run
+// Stop acts on) take it, and the live-run list is matched against it. Rows
 // carry their `rung` and `handle` too, so nothing here parses an audience.
 //
 // Store review (plan 10.1): a pipe walks the app's review ladder, so its
@@ -29,7 +30,8 @@
 import { ConnectionManager } from 'shell';
 import type { DeployArtifact, DeployHistoryEntry, RocketRideClient } from 'rocketride';
 import { registryIdOf, resolveDeployTeams } from 'rocketride';
-import { mapVersionCards, mapHistoryRows, mapTeamDeploymentRows, mapScheduleRows, mapDeploymentInfo, withReviewStates } from './deployMapping';
+import { mapVersionCards, mapHistoryRows, mapTeamDeploymentRows, mapScheduleRows, mapDeploymentInfo, withReviewStates, liveRunsOf, liveControlsOf } from './deployMapping';
+import type { LiveTaskRow } from './deployMapping';
 import { currentAccountOf } from '../developerRequired';
 import { validatedOrRefusal } from '../validationRefusal';
 import type { DeployTeamRefDTO, DeployVersionCardDTO, TeamDeploymentRowDTO, DeploymentLoadPayload } from './deployTypes';
@@ -190,19 +192,12 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 		}
 	}
 
-	// Step 5: which sources have a LIVE run right now — server task registry.
-	// A deploy run's task row carries the audience of the publication it
-	// serves through: the same string as this deployment's teamId, for a team,
-	// a personal space and the store alike.
-	const tasks = await client.call<{ tasks?: Array<{ source?: string; audience?: string; runKind?: string; pipeline?: { project_id?: string } }> }>('rrext_get_tasks');
-	const runningSources: Record<string, boolean> = {};
-	for (const t of tasks.tasks ?? []) {
-		if (t.pipeline?.project_id !== projectId || !t.source) continue;
-		// runKind too: an ordinary pipeline run on the same
-		// project/source must not mark the source as deploy-running.
-		const matches = t.audience === teamId && t.runKind === 'deploy';
-		if (matches) runningSources[t.source] = true;
-	}
+	// Step 5: which sources have a LIVE run right now — server task registry —
+	// and, for the focused source, the run Stop acts on (stopTargetOf).
+	const tasks = await client.call<{ tasks?: LiveTaskRow[] }>('rrext_get_tasks');
+	const runningSources = liveRunsOf(tasks.tasks ?? [], projectId, teamId);
+	const stopTarget = sourceId && runningSources[sourceId] ? await stopTargetOf(client, projectId, teamId, sourceId, liveControlsOf(tasks.tasks ?? [], projectId, teamId, sourceId)) : undefined;
+	const runningControls: Record<string, string> = sourceId && stopTarget && 'controlId' in stopTarget ? { [sourceId]: stopTarget.controlId } : {};
 
 	// Step 6: resolve teams (names + control) and map into view models.
 	const info = currentAccountOf(bus);
@@ -231,10 +226,64 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 		history: mapHistoryRows(history.rows ?? []),
 		...(nextRun ? { nextRun } : {}),
 		runningSources,
+		runningControls,
+		...(stopTarget && 'note' in stopTarget ? { stopNote: stopTarget.note } : {}),
 		// The caller's own space is always theirs to control; a team by its roster entry
 		canControl: dep.rung === 'me' || (teams.find((t) => t.id === teamId)?.canControl ?? false),
 		isConnected: bus.isConnected(),
 	};
+}
+
+// =============================================================================
+// THE RUN STOP ACTS ON
+// =============================================================================
+
+/** The drawer's sentence when the focused source's live run is not one Stop may act on. */
+export const STOP_OTHERS_RUN = "No Stop: the run is another member's call, or it has just ended. Stop here ends only your own run or the scheduled one.";
+
+/**
+ * The drawer's sentence on your personal row (`=user/<id>`) when the lookup names a run that is not one of the
+ * deployment's live runs. A pipeline you send from the Builder runs on `@me` too and answers the lookup before the
+ * run a schedule or a Run now started, so that run is yours; no other member calls a personal deployment.
+ */
+export const STOP_OWN_SENT_RUN = 'No Stop: the run found is your own run of this pipeline from the Builder, or it has just ended. Stop that run first; Stop is then offered here for the scheduled one.';
+
+/** The drawer's sentence when terminate refuses the run that was shown. */
+export const STOP_REFUSED = 'That run has already ended, or you may no longer stop it; nothing was stopped.';
+
+/**
+ * The run the drawer's Stop acts on for a live source: the server's own
+ * lookup (`rrext_get_token` for the row's `teamId`, the resolver's rule, G1),
+ * asked when the drawer loads. It answers with your own run on that place
+ * first, then the one a schedule or a Run now started, for who may stop it,
+ * and never with another member's call. Nothing on this side picks a run:
+ * the task rows say nothing of who started one. When none of those is live,
+ * the lookup can still answer one that ended a few minutes ago (the server
+ * keeps a finished run until its cleanup), so its answer counts only when it
+ * is one of the source's live runs in the task list; Stop on an ended run
+ * would succeed and stop nothing.
+ *
+ * @param client - The connected client.
+ * @param projectId - The pipe's short id.
+ * @param teamId - The deployment row's audience.
+ * @param sourceId - The focused source, live per liveRunsOf.
+ * @param live - The control ids of the source's live runs (liveControlsOf).
+ * @returns The control id Stop takes, or the sentence the drawer shows instead of Stop.
+ */
+export async function stopTargetOf(client: Pick<RocketRideClient, 'getTaskToken'>, projectId: string, teamId: string, sourceId: string, live: ReadonlyArray<string>): Promise<{ controlId: string } | { note: string }> {
+	let controlId: string;
+	try {
+		controlId = await client.getTaskToken({ projectId, source: sourceId, teamId });
+	} catch (err) {
+		// No run of yours and none unattended that you may stop, live or still kept after its end: the live one is another member's call
+		const code = (err as { code?: unknown }).code;
+		if (code === 'TASK_NOT_REGISTERED' || code === 'TASK_PERMISSION_DENIED') return { note: STOP_OTHERS_RUN };
+		return { note: `Stop is not offered: ${err instanceof Error ? err.message : String(err)}` };
+	}
+	if (live.includes(controlId)) return { controlId };
+	// An answer the task list did not show live has ended (or is ending): the live run is another member's call.
+	// On your personal row it is your own sent run of the pipeline, which answers before the scheduled one
+	return { note: teamId.startsWith('=user/') ? STOP_OWN_SENT_RUN : STOP_OTHERS_RUN };
 }
 
 // =============================================================================
@@ -247,6 +296,10 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 export const deploymentActions = {
 	setDisabled: (projectId: string, teamId: string, disabled: boolean) => (disabled ? needClient().deploy.disable(projectId, teamId) : needClient().deploy.enable(projectId, teamId)),
 	deployVersion: (projectId: string, teamId: string, version: number) => needClient().deploy.deploy(projectId, version, teamId),
+	/** The check before pointing a team at a version: what the version uses
+	 *  and what that audience lacks. Reads only; the Publish confirmation
+	 *  asks it for the chosen audience. */
+	uses: (projectId: string, teamId: string, version: number) => needClient().deploy.uses(teamId, { projectId, version }),
 	remove: (projectId: string, teamId: string) => needClient().deploy.remove(projectId, teamId),
 	/** Delete one deployed version from the server (plan 2.3); the server
 	 *  refuses by name while a rung pins it, it is in review, or it builds. */
@@ -259,12 +312,24 @@ export const deploymentActions = {
 	 *  cancel; the version is a draft again. */
 	withdrawReview: (projectId: string, version: number) => needClient().withdrawApp(needRegistryId(projectId), version),
 	runSource: (projectId: string, teamId: string, sourceId: string) => needClient().deploy.run(projectId, sourceId, teamId),
-	stopSource: async (projectId: string, teamId: string, sourceId: string) => {
-		// Existing task machinery: resolve the live task, terminate it. teamId
-		// (the row's audience) scopes the lookup to that deployment's run.
-		const client = needClient();
-		const token = await client.getTaskToken({ projectId, source: sourceId, teamId });
-		if (token) await client.terminate(token);
+	/** Stop the run the drawer showed, by the control id it loaded with
+	 *  (stopTargetOf), taken when Stop was pressed. Never a lookup at
+	 *  confirmation time: that answers for whichever run is live by then, a
+	 *  scheduled or manual one started on the same source since included.
+	 *  terminate re-checks task.control on exactly this control and acts on
+	 *  nothing else. A run that ended meanwhile is not stopped again: for five
+	 *  to six minutes after its end (CONST_CLEANUP_DELAY_TIME, checked once a
+	 *  minute by CONST_CLEANUP_SLEEP_TIME), unless a new run on
+	 *  the source replaced it, the server answers success and only forgets
+	 *  the finished control; after that it refuses, and the refusal says so
+	 *  in plain words. */
+	stopSource: async (controlId: string) => {
+		try {
+			await needClient().terminate(controlId);
+		} catch (err) {
+			if ((err as { code?: unknown }).code === 'TASK_PERMISSION_DENIED') throw new Error(STOP_REFUSED);
+			throw err;
+		}
 	},
 	setSchedule: (projectId: string, teamId: string, sourceId: string, cron: string | null, ttl?: number | null) => needClient().deploy.setSchedule(projectId, sourceId, cron, teamId, { ...(ttl !== null && ttl !== undefined ? { ttl } : {}) }),
 	setSourceConfig: (projectId: string, teamId: string, sourceId: string, traceLevel: string | null, debugOut: boolean) => needClient().deploy.setSourceConfig(projectId, sourceId, teamId, { ...(traceLevel ? { traceLevel: traceLevel as 'none' | 'metadata' | 'summary' | 'full' } : {}), debugOut }),

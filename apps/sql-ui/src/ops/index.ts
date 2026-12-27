@@ -9,7 +9,7 @@
 //   server.ts  the controller-served implementations
 //   client.ts  the frame-side typed calls
 
-export type { SqlOps, SqlStateMap, SqlEventMap, SavedSqlConnection } from './types';
+export type { SqlOps, SqlStateMap, SqlEventMap, SavedDatabase } from './types';
 export { serveSqlOps } from './server';
 export { createSqlOpsClient } from './client';
 export type { ISqlOpsClient } from './client';

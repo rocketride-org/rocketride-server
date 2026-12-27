@@ -33,7 +33,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-	connectionUri,
+	databaseUri,
 	designUri,
 	diagramUri,
 	endpointKeyFromAnyUri,
@@ -58,8 +58,8 @@ const KEY = '5badc60c-1b62-4c00-83ef-081f0c96d02a:src-1:db_mysql_1';
 // =============================================================================
 
 describe('URI builders', () => {
-	it('builds the connection and diagram URIs from the key verbatim', () => {
-		assert.equal(connectionUri(KEY), `connection:${KEY}`);
+	it('builds the database and diagram URIs from the key verbatim', () => {
+		assert.equal(databaseUri(KEY), `database:${KEY}`);
 		assert.equal(diagramUri(KEY), `diagram:${KEY}`);
 	});
 
@@ -101,7 +101,7 @@ describe('scheme predicates', () => {
 		assert.equal(isDesignUri(designUri(KEY, 'orders')), true);
 		assert.equal(isDiagramUri(diagramUri(KEY)), true);
 
-		assert.equal(isQueryUri(connectionUri(KEY)), false);
+		assert.equal(isQueryUri(databaseUri(KEY)), false);
 		assert.equal(isTableDataUri(designUri(KEY, 'orders')), false);
 		assert.equal(isDesignUri(tableDataUri(KEY, 'orders')), false);
 		assert.equal(isDiagramUri('not-a-document'), false);
@@ -113,8 +113,8 @@ describe('scheme predicates', () => {
 // =============================================================================
 
 describe('endpointKeyFromUri', () => {
-	it('returns the key of a connection document and null for anything else', () => {
-		assert.equal(endpointKeyFromUri(connectionUri(KEY)), KEY);
+	it('returns the key of a database document and null for anything else', () => {
+		assert.equal(endpointKeyFromUri(databaseUri(KEY)), KEY);
 		assert.equal(endpointKeyFromUri(diagramUri(KEY)), null);
 		assert.equal(endpointKeyFromUri('not-a-document'), null);
 	});
@@ -122,7 +122,7 @@ describe('endpointKeyFromUri', () => {
 
 describe('endpointKeyFromAnyUri', () => {
 	it('returns the key for all five document schemes', () => {
-		assert.equal(endpointKeyFromAnyUri(connectionUri(KEY)), KEY);
+		assert.equal(endpointKeyFromAnyUri(databaseUri(KEY)), KEY);
 		assert.equal(endpointKeyFromAnyUri(diagramUri(KEY)), KEY);
 		assert.equal(endpointKeyFromAnyUri(nextQueryDoc(KEY).uri), KEY);
 		assert.equal(endpointKeyFromAnyUri(tableDataUri(KEY, 'orders')), KEY);

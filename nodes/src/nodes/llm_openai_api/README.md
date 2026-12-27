@@ -70,19 +70,31 @@ The Nebius preset does not show the field. It sends 0 and recovers the same way.
 
 `services.nebius.json` registers **Nebius** (`rocketride.llm_nebius://`) as a branded preset of
 this node. It uses the same Python implementation and reaches only Nebius Token Factory
-(`https://api.tokenfactory.nebius.com/v1`), through a connection of the Nebius type. The default model is **Llama 3.3 70B
-Instruct** (`meta-llama/Llama-3.3-70B-Instruct`).
+(`https://api.tokenfactory.nebius.com/v1`), through a connection of the Nebius type. The default model is
+**Nemotron-3.5-Lightning** (`nvidia/Nemotron-3_5-Lightning`), Nebius's named replacement for Llama 3.3 70B.
 
 #### Models
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Llama 3.3 70B Instruct **(default)** | `meta-llama/Llama-3.3-70B-Instruct` | 131,072 | — |
-| Qwen3 235B | `Qwen/Qwen3-235B-A22B` | 131,072 | — |
-| DeepSeek V3 | `deepseek-ai/DeepSeek-V3` | 131,072 | — |
+| Nemotron-3.5-Lightning **(default)** | `nvidia/Nemotron-3_5-Lightning` | 1,000,000 | 131,072 |
+| DeepSeek-V4.1-Flash-1017 | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | 1,048,000 | 384,000 |
+| Qwen3.8-27B | `Qwen/Qwen3.8-27B` | 1,000,000 | — |
+| DeepSeek-V4-Pro-0813 | `deepseek-ai/DeepSeek-V4-Pro-0813` | 1,000,000 | 384,000 |
+| Qwen3-30B-A3B-Instruct-2507 | `Qwen/Qwen3-30B-A3B-Instruct-2507` | 262,000 | — |
+| Llama 3.3 70B Instruct | `meta-llama/Llama-3.3-70B-Instruct` | 131,072 | — |
+| DeepSeek-V3 | `deepseek-ai/DeepSeek-V3` | 131,072 | — |
 | Custom model | _(user-specified)_ | editable | editable |
 
-The listed Nebius models pin no output limit, so the 4,096-token default applies.
+Nemotron-3.5-Lightning and the DeepSeek V4 models reason before they answer, and the reasoning counts against the
+output limit, so each pins one: DeepSeek's declared 384,000, and 131,072 for Nemotron (Nebius states no maximum).
+The other listed Nebius models pin no output limit, so the 4,096-token default applies; Qwen3.8-27B reasons too.
+
+Deprecated models: `Qwen/Qwen3-30B-A3B-Instruct-2507`, `meta-llama/Llama-3.3-70B-Instruct` and
+`deepseek-ai/DeepSeek-V3`. The settings form does not offer them for a new choice. A pipeline that already uses one
+keeps it, and the form shows it marked deprecated. Move such pipelines to a current model, for example
+`nvidia/Nemotron-3_5-Lightning` in place of `meta-llama/Llama-3.3-70B-Instruct` or
+`Qwen/Qwen3-30B-A3B-Instruct-2507`.
 Select **Custom model** to enter another Token Factory model id, its context limit
 (131,072 tokens unless changed), and an output limit (4,096 tokens unless changed).
 
@@ -93,8 +105,7 @@ The node has no `apikey` or `base_url` field and holds no key. Its service decla
 **Agent Connections** connection of the OpenAI-compatible server type: add one in
 Settings → Agent Connections with the server's OpenAI API base as its URL (for example
 `https://api.featherless.ai/v1`, or `http://localhost:11434/v1` for a local Ollama) and
-the key the server expects, then choose it for the node (for yourself, your team or the
-workspace). The node fetches its key when the pipeline starts. A server that takes no key
+the key the server expects, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key when the pipeline starts. A server that takes no key
 needs none in the connection. A server behind a private CA, or with a self-signed
 certificate, takes that CA's PEM certificate in the connection's **CA certificate**: it is
 trusted beside the usual roots and the server's outbound CA, never instead of them.
@@ -102,8 +113,8 @@ trusted beside the usual roots and the server's outbound CA, never instead of th
 The Nebius preset declares a `nebius` credential instead: its connection holds only the
 Token Factory API key, and the type fixes the URL to Nebius's own API.
 
-A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 
@@ -143,22 +154,19 @@ request bodies. It needs no key.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `base_url` | `string` | **Base URL**<br/>API base URL (e.g. https://api.featherless.ai/v1) |  |
 | `model` | `string` | **Model**<br/>Model name (e.g. zai-org/GLM-5, meta-llama/Llama-3-70b) |  |
+| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `32768` |
 | `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
-| `openai_api.profile` | `string` | **Model**<br/>Profile selection | `"custom"` |
 | `temperature` | `number` | **Temperature**<br/>Sampling temperature: 0 is generally more deterministic, higher values increase variety. Some models run only at their own default and reject any other value (newer Claude models, OpenAI's reasoning models, and gateways in front of them). The node then sends the request again without a temperature and, if that goes through, warns and leaves it out of that model's requests for the rest of the run. | `0` |
 
 ### Nebius (`services.nebius.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `base_url` | `string` | **Base URL**<br/>OpenAI-compatible base URL. Defaults to Nebius Token Factory. |  |
-| `model` | `string` | **Model**<br/>Nebius Token Factory model id (e.g. meta-llama/Llama-3.3-70B-Instruct). Full list: https://tokenfactory.nebius.com/models |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
-| `openai_api.profile` | `string` | **Model**<br/>Nebius Token Factory model | `"llama-3-3-70b"` |
+| `model` | `string (selector)` | **Model**<br/>Nebius Token Factory model<br/>One of: `nvidia/Nemotron-3_5-Lightning`, `deepseek-ai/DeepSeek-V4.1-Flash-1017`, `Qwen/Qwen3.8-27B`, `deepseek-ai/DeepSeek-V4-Pro-0813`, `Qwen/Qwen3-30B-A3B-Instruct-2507`, `meta-llama/Llama-3.3-70B-Instruct`, `deepseek-ai/DeepSeek-V3`, `custom` | `"nvidia/Nemotron-3_5-Lightning"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `131072` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
 
 ## Dependencies
 

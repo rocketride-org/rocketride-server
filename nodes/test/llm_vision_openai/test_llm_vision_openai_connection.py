@@ -65,11 +65,11 @@ def _iglobal(monkeypatch, server):
 
 
 def test_the_key_is_fetched_once_and_each_attempt_closes_its_client(monkeypatch):
-    server = StandInServer({'openai': {'apikey': KEY}})
+    server = StandInServer({'openai': {'apikey': KEY}}, scopes={'openai': {'model': '*'}})
     glb = _iglobal(monkeypatch, server)
 
     glb.beginGlobal()
-    assert server.fetches == [('openai', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['openai'], 'one fetch, in beginGlobal'
 
     chat = glb._chat
     question = Question()
@@ -81,13 +81,13 @@ def test_the_key_is_fetched_once_and_each_attempt_closes_its_client(monkeypatch)
         assert chat.chat(question).getText() == 'seen'
     glb.endGlobal()
 
-    assert server.fetches == [('openai', ())], 'none per request'
+    assert server.fetches == ['openai'], 'none per request'
     assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
     assert BUILT[0].closed, 'the attempt closed its client'
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'openai': {'apikey': KEY}})
+    server = StandInServer({'openai': {'apikey': KEY}}, scopes={'openai': {'model': '*'}})
     server.refuse('openai', 'not_chosen', 'No connection is chosen for this node')
     glb = _iglobal(monkeypatch, server)
 

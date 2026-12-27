@@ -37,6 +37,7 @@ depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 from sqlalchemy.engine import URL, Engine
 
 from ai.common.database import NO_CONNECTION, DatabaseGlobalBase
+from ai.common.database.logins import Login
 
 #: How each TLS mode the connection names reaches PyMySQL: verify the certificate, verify the host name. ``disable``
 #: turns TLS off; a mode absent here (allow, prefer, or none) uses TLS when the server offers it, unchecked, as
@@ -85,7 +86,8 @@ class IGlobal(DatabaseGlobalBase):
 
         The resolver has applied the schema defaults and flattened the keys to
         their short names ('database', not 'mysql.database'). Where the server
-        is and who logs in are the connection's.
+        is and who logs in are the connection's. The database may be empty:
+        the node then opens the one its connection allows.
 
         Args:
             config: The resolved node config.
@@ -94,26 +96,50 @@ class IGlobal(DatabaseGlobalBase):
             ``{database, table}``.
         """
         return {
-            'database': config['database'].strip(),
+            'database': (config['database'] or '').strip(),
             'table': config['table'].strip(),
         }
 
     def _open_engine(self, params: Dict[str, str], **kwargs: Any) -> Engine:
-        """Fetch the node's MySQL or MariaDB connection and open the engine on its login, as the node once did on its settings.
+        """Fetch the node's MySQL or MariaDB connection and open the engine on its login and the database it allows.
 
         Args:
-            params: The node's connection params (the database and the table).
+            params: The node's connection params (the database and the table); an empty database is set to the
+                one the connection allows.
+            **kwargs: Further ``create_engine`` arguments, such as ``connect_args``.
+
+        Returns:
+            The engine.
+
+        Raises:
+            CredentialRefused: The connection does not allow the database, or hands no login.
+        """
+        creds = self.server.credentials(self._kind())
+        # The database and the login the connection allows, checked before any engine is created
+        login = self._follow_connection(creds, params)
+        return self._engine_on(login, params, **kwargs)
+
+    def _kind(self) -> str:
+        """The connection type and dialect: ``mariadb`` for db_mariadb, else ``mysql``."""
+        return 'mariadb' if self.config.node.provider == 'rocketride.db_mariadb' else 'mysql'
+
+    def _engine_on(self, login: Login, params: Dict[str, str], **kwargs: Any) -> Engine:
+        """Open an engine on one login of the node's connection, its host, TLS and the database it allows.
+
+        Args:
+            login: The login.
+            params: The node's connection params, its database set.
             **kwargs: Further ``create_engine`` arguments, such as ``connect_args``.
 
         Returns:
             The engine.
         """
-        kind = 'mariadb' if self.config.node.provider == 'rocketride.db_mariadb' else 'mysql'
-        fields = self.server.credentials(kind).fields
+        kind = self._kind()
+        fields = self.connection.fields
         url = URL.create(
             f'{kind}+pymysql',
-            username=fields['user'],
-            password=fields.get('password') or '',
+            username=login.user,
+            password=login.password,
             host=fields['host'],
             port=int(fields['port']) if fields.get('port') else None,
             database=params['database'],
@@ -198,10 +224,8 @@ class IGlobal(DatabaseGlobalBase):
         return path
 
     def endGlobal(self) -> None:
-        """Dispose of the engine and remove the certificate files written for it."""
-        engine, self.engine = getattr(self, 'engine', None), None
-        if engine is not None:
-            engine.dispose()
+        """Dispose of the engines and remove the certificate files written for them."""
+        super().endGlobal()
         for path in self.__dict__.pop('_pem_files', []):
             try:
                 os.remove(path)

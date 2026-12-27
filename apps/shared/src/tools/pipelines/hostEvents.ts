@@ -127,3 +127,26 @@ export function isTeamLiveEvent(event: unknown, projectId: string, teamId: strin
 	if (!Number.isFinite(body.eventTime) || !Number.isFinite(body.logSeq)) return false;
 	return body.project_id === projectId;
 }
+
+/** The registry's own changes, which belong to no team: a version of the pipe was added or deleted. */
+const REGISTRY_ACTIONS: ReadonlySet<unknown> = new Set(['add', 'delete']);
+
+/**
+ * Whether a server event makes an open deployment record stale.
+ *
+ * True for an `apaevt_deploy` invalidation of the record's own publication,
+ * and for a version of its pipe added to or deleted from the registry (the
+ * record lists the versions to pick from). An app or pipe review reply also
+ * arrives with no team, and changes nothing the record shows.
+ *
+ * @param event - Raw event object from the server WebSocket.
+ * @param registryId - The pipe's registry name (`registryIdOf`).
+ * @param teamId - The open record's `teamId` (its audience).
+ * @returns True when the open record should be fetched again.
+ */
+export function changesDeploymentRecord(event: unknown, registryId: string, teamId: string): boolean {
+	const msg = event as Record<string, any>;
+	const body = msg?.body;
+	if (msg?.event !== 'apaevt_deploy' || !body || body.projectId !== registryId) return false;
+	return body.teamId === teamId || (!body.teamId && REGISTRY_ACTIONS.has(body.action));
+}

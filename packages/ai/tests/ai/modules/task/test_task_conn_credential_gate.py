@@ -410,9 +410,13 @@ def _team_run(address, task_id):
         userId='owner-1',
         teamId='team-1',
         orgId='org-1',
+        # Its paying org, as the registry indexes it (TaskControl.billing)
+        billing=SimpleNamespace(org_id='org-1', team_id='team-1', user_id='owner-1'),
         deployment=None,
         registered_at=0.0,
         live=True,
+        # No stop has begun ending it
+        stopping=0,
         # No end told yet: a running snapshot lists it (TaskControl.run_ended)
         run_ended=False,
         task=SimpleNamespace(get_status=lambda: status, is_task_complete=lambda: False, shared=False),
@@ -520,8 +524,9 @@ def _dashboard_event(action):
 async def _wildcard_conn(identity, types=('SUMMARY',)):
     """A monitor connection subscribed to '*' for ``types`` (SUMMARY by default), transport cleared.
 
-    DASHBOARD on the wildcard is an operator's (plan 7.5, B31): a test that
-    wants it passes a sys.admin identity and names the type.
+    DASHBOARD on the wildcard needs task.monitor (OPS and MODEL need
+    sys.admin, plan 7.5, B31): a test that wants one passes an identity
+    holding what it needs and names the type.
     """
     conn = await _monitor_conn(identity)
     conn._server._connections = {1: conn}
@@ -568,8 +573,8 @@ async def test_scoped_wildcard_subscription_still_receives_task_events_in_scope(
 
 
 @pytest.mark.asyncio
-async def test_a_plain_full_credential_cannot_subscribe_the_dashboard_on_the_wildcard():
-    """DASHBOARD (and OPS, MODEL) on '*' are platform-wide: without sys.admin the subscription is refused (B31)."""
+async def test_a_credential_without_task_monitor_cannot_subscribe_the_dashboard_on_the_wildcard():
+    """DASHBOARD on '*' needs task.monitor, OPS and MODEL need sys.admin: a credential with neither is refused all three (B31)."""
     conn = await _monitor_conn(_make_account_info(auth=FULL_KEY, user_id='owner-1'))
     for types in (['DASHBOARD'], ['OPS'], ['MODEL'], ['DASHBOARD', 'SUMMARY'], ['MODEL', 'SUMMARY']):
         with pytest.raises(PermissionError):
@@ -660,6 +665,45 @@ async def test_a_failing_subscription_listener_leaves_the_subscription_standing(
     finally:
         cmd_monitor.unregister_subscription_listener(listener)
     assert conn._monitors['*'] & EVENT_TYPE.MODEL
+
+
+def _monitor_identity():
+    """The owner's full credential with task.monitor on team-1, and no platform operator bit."""
+    return _make_account_info(
+        auth=FULL_KEY,
+        user_id='owner-1',
+        teams=[{'id': 'team-1', 'name': '', 'permissions': ['task.monitor']}],
+    )
+
+
+@pytest.mark.asyncio
+async def test_task_monitor_subscribes_the_dashboard_and_receives_its_own_events_and_the_engine_map():
+    """With task.monitor and no sys.admin: the map on subscribing, the user's own events, nothing of the platform's."""
+    from ai.modules.task.engine_map import feed_of
+
+    conn = await _monitor_conn(_monitor_identity())
+    conn._server._connections = {1: conn}
+    try:
+        await _dispatch(conn, 'rrext_monitor', {'token': '*', 'types': ['DASHBOARD']})
+    finally:
+        feed_of(conn._server).stop()
+
+    await TaskServer.broadcast_server_event(
+        conn._server, EVENT_TYPE.DASHBOARD, _dashboard_event('connection_added'), user_id='owner-1'
+    )
+    await TaskServer.broadcast_server_event(
+        conn._server, EVENT_TYPE.DASHBOARD, _dashboard_event('connection_added'), user_id='someone-else'
+    )
+    await TaskServer.broadcast_server_event(
+        conn._server, EVENT_TYPE.DASHBOARD, _dashboard_event('auth_failed'), operator=True
+    )
+    # OPS stays an operator's
+    with pytest.raises(PermissionError):
+        await conn.set_monitor(token='*', type=EVENT_TYPE.OPS)
+
+    events = [m for m in _sent(conn) if m['type'] == 'event']
+    # The harness's server does not broadcast the subscription's own 'monitor_changed'
+    assert [m['body']['action'] for m in events] == ['engine_map', 'connection_added']
 
 
 def _bits(names):

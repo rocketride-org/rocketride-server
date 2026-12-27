@@ -46,7 +46,7 @@ import type { IntroMode } from '../introCatalog';
  * The agent tool's sidebar controller. Conversations are the tool's OWN
  * documents (tool:agent/<sessionId>), rendered by AgentConversationTool.
  */
-export const AgentTool: React.FC<DevToolProps> = ({ documents }) => {
+export const AgentTool: React.FC<DevToolProps> = ({ documents, activeDocKey }) => {
 	const services = useToolHost();
 	const { client, isConnected } = useShellConnection();
 
@@ -85,11 +85,16 @@ export const AgentTool: React.FC<DevToolProps> = ({ documents }) => {
 		});
 	}, [refresh, hostAppId]);
 
+	// The fronted conversation: the per-mount DevToolProps.activeDocKey
+	// (the session GUID, null when another editor is fronted) when the host
+	// supplies it, else the services.activeDocKey URI.
+	const activeSessionId = activeDocKey !== undefined ? activeDocKey || undefined : services.activeDocKey?.startsWith('tool:agent/') ? services.activeDocKey.slice('tool:agent/'.length) : undefined;
+
 	// Conversations are THIS TOOL's documents (tool:agent/<sessionId>) —
 	// opened through DevToolProps.documents like any per-document tool.
 	const agent: AgentSidebar = {
 		sessions,
-		...(services.activeDocKey?.startsWith('tool:agent/') ? { activeSessionId: services.activeDocKey.slice('tool:agent/'.length) } : {}),
+		...(activeSessionId ? { activeSessionId } : {}),
 		onNewSession: () => {
 			// Mint the GUID now; nothing hits disk until the first send.
 			const session = AgentSession.newSession();

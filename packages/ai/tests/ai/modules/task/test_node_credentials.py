@@ -25,8 +25,9 @@
 A node's credential fetch (``credential.get``), through the real channel dispatch.
 
 Bindings are admitted on a real ``TaskEngine`` (``__init__`` bypassed), rows are read from a keyring backend
-stand-in through the real ``keyring_backend``, and another caller's row comes from the real choice ladder. The
-node's declaration is stood in except where a case reads a real service's.
+stand-in through the real ``keyring_backend``, and another caller's row is the one the real lookup finds: the name
+the control's own pipeline gives the node, on that caller's own levels. The node's declaration is stood in except
+where a case reads a real service's.
 """
 
 import contextlib
@@ -37,6 +38,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ai.credentials.keyring import AccountRef, name_key
 from ai.modules.task import node_credentials, task_credentials
 from ai.modules.task.task_channel import ChannelStreams, handle
 
@@ -46,31 +48,56 @@ _REAL_NODE_CREDENTIAL = task_credentials.node_credential
 #: The org every caller and control below is in, unless a case says otherwise
 ORG = 'org-1'
 
+#: The name the control's node gives its connection, and every row's name unless a case says otherwise
+NAME = 'Docs'
+
 URL = 'https://qdrant.example:6333'
 NO_CONNECTION = 'credential.get: unavailable: the node has no connection of this type in this run'
 
 
 class _Keyring:
-    """A keyring backend with rows by owner and each level's choice for the node; ``read`` records every row read."""
+    """
+    A keyring backend with rows by owner and org; ``read`` records every row read, ``asked`` every lookup.
+
+    ``named`` answers the first level holding a row of the type by the name (compared without regard to case),
+    whatever its status, as the protocol says.
+    """
 
     def __init__(self):
         self.rows = {}
-        self.choices = {}
         self.read = []
+        self.asked = []
         self.error = None
 
-    def add(self, row_id, kind, owner, apikey, *, provider='qdrant', chosen=True, scopes=('docs',)):
-        from ai.credentials.keyring import AccountRef
+    def put(self, ref, owner, sealed, *, org=ORG):
+        """Hold ``ref`` for ``owner`` in ``org``, its secret ``sealed``."""
+        self.rows[ref.row_id] = (ref, owner, sealed, org)
 
-        ref = AccountRef(row_id, kind, provider, row_id, URL, {'url': URL}, tuple(scopes))
-        self.rows[row_id] = (ref, owner, '{"apikey": "' + apikey + '"}')
-        if chosen:
-            self.choices[(kind, owner)] = row_id
+    def add(
+        self,
+        row_id,
+        kind,
+        owner,
+        apikey,
+        *,
+        provider='qdrant',
+        scopes=None,
+        name=NAME,
+        org=ORG,
+        status='active',
+    ):
+        allowed = {'collection': ['docs']} if scopes is None else scopes
+        ref = AccountRef(row_id, kind, provider, name, URL, {'url': URL}, allowed, status=status)
+        self.put(ref, owner, '{"apikey": "' + apikey + '"}', org=org)
 
-    def choice(self, *, org_id, owner_kind, owner_id, pipeline_key, node_id):
-        if org_id != ORG or node_id != 'store_1' or pipeline_key != task_credentials.pipeline_key_for('proj-1'):
-            return None
-        return self.choices.get((owner_kind, owner_id))
+    def named(self, *, org_id, levels, provider, name):
+        self.asked.append({'org_id': org_id, 'levels': list(levels), 'provider': provider, 'name': name})
+        for kind, owner_id in levels:
+            for ref, owner, _, org in self.rows.values():
+                if (ref.scope, owner, org) == (kind, owner_id, org_id) and ref.provider == provider:
+                    if name_key(ref.name) == name_key(name):
+                        return ref
+        return None
 
     def get(self, row_id):
         if self.error is not None:
@@ -83,10 +110,6 @@ class _Keyring:
         self.read.append(row_id)
         return self.rows[row_id][2]
 
-    def usable(self, *, org_id, user_id, team_id, provider):
-        levels = {('user', user_id), ('team', team_id), ('org', org_id)}
-        return [ref for ref, owner, _ in self.rows.values() if (ref.scope, owner) in levels]
-
 
 @pytest.fixture
 def keyring(monkeypatch):
@@ -96,7 +119,7 @@ def keyring(monkeypatch):
     backend = _Keyring()
     set_keyring_backend(backend)
     monkeypatch.setattr(
-        task_credentials, 'node_credential', lambda provider, stored: SimpleNamespace(type='qdrant', matches=())
+        task_credentials, 'node_credential', lambda provider, stored: task_credentials.CredentialDecl('qdrant')
     )
     yield backend
     set_keyring_backend(None)
@@ -148,13 +171,17 @@ class _Order:
         return list(components)
 
 
-def _control(row_id, *, caller_id='user-a', provider='store_qdrant', type_name='qdrant'):
-    """Caller A's control in ORG: one node, ``store_1``, whose start chose ``row_id`` and resolved no scopes."""
+def _control(row_id, *, caller_id='user-a', provider='rocketride.store_qdrant', type_name='qdrant'):
+    """
+    Caller A's control in ORG: one node, ``store_1``, naming its connection NAME, whose start found ``row_id``.
+
+    The start resolved no scopes for the node.
+    """
     return SimpleNamespace(
         key='=control/' + uuid.uuid4().hex,
         control_id='control-1',
         pipeline={'schema': 2, 'components': [{'id': 'store_1', 'provider': provider}]},
-        config=[{}],
+        config=[{'connection': NAME}],
         index_map=_Order(),
         credentials={
             'store_1': SimpleNamespace(
@@ -164,10 +191,6 @@ def _control(row_id, *, caller_id='user-a', provider='store_qdrant', type_name='
         orgId=ORG,
         caller_id=caller_id,
         userId=caller_id,
-        by_reference=None,
-        run_kind='dev',
-        project_id='proj-1',
-        developer_id='',
         # The control resolved no rail node: its lookups see the engine's alone (TaskControl.own_nodes)
         own_nodes=contextlib.nullcontext,
     )
@@ -255,7 +278,32 @@ async def test_a_binding_gets_its_controls_row_as_stored(keyring):
 
     body = await _fetch(_bound(_control('row-a')), 'cid-1')
 
-    assert body == {'type': 'qdrant', 'fields': {'url': URL, 'apikey': 'placeholder-a-key', 'scopes': ['docs']}}
+    # Its fields as stored, what it allows by setting (never among the fields), its name and whose it is
+    assert body == {
+        'type': 'qdrant',
+        'fields': {'url': URL, 'apikey': 'placeholder-a-key'},
+        'scopes': {'collection': ['docs']},
+        'name': NAME,
+        'level': 'user',
+        'segments': [],
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_node_is_handed_the_map_its_connection_holds_when_it_asks_and_its_credential_reads_it(keyring):
+    """The fetch reads the row now: an edit made after the start reaches the next IGlobal built."""
+    from rocketlib.credentials import Credential, CredentialRefused
+
+    keyring.add('row-a', 'team', 'user-a', 'placeholder-a-key', scopes={'collection': ['docs']})
+    control = _control('row-a')
+    keyring.add('row-a', 'team', 'user-a', 'placeholder-a-key', scopes={'collection': ['docs', 'logs-*'], 'k': '*'})
+
+    credential = Credential(await _fetch(_bound(control), 'cid-1'))
+
+    assert credential.allows('collection', 'logs-2026') and credential.only('collection') is None
+    with pytest.raises(CredentialRefused) as refused:
+        credential.require('collection', 'payroll')
+    assert str(refused.value) == f"{NAME} (your team's) does not allow payroll"
 
 
 @pytest.mark.asyncio
@@ -321,23 +369,31 @@ def test_a_replys_repr_names_its_members_and_never_a_value():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ('granted', 'served', 'withheld'),
+    ('may_write', 'served', 'withheld'),
     [
-        (('read',), {'readUser', 'readPassword'}, {'user', 'password'}),
-        (('write',), {'user', 'password'}, {'readUser', 'readPassword'}),
-        (('read', 'write'), {'user', 'password', 'readUser', 'readPassword'}, set()),
+        (None, {'readUser', 'readPassword'}, {'user', 'password'}),
+        (False, {'readUser', 'readPassword'}, {'user', 'password'}),
+        (True, {'user', 'password', 'readUser', 'readPassword'}, set()),
     ],
+    ids=['not set', 'false', 'true'],
 )
-async def test_a_login_connection_serves_only_the_logins_of_the_tiers_it_is_granted(
-    keyring, monkeypatch, granted, served, withheld
+async def test_a_two_login_connection_hands_its_write_login_only_when_it_may_write(
+    keyring, monkeypatch, may_write, served, withheld
 ):
-    """The real postgres type: a connection granted read only is never handed its write user."""
-    from ai.credentials.keyring import AccountRef
+    """A postgres connection whose "May write" is not true is never handed its write user, whatever it allows."""
+    from ai.credentials import credential_types as types_module
 
+    from ...credentials.types_fixture import fixture_types
+
+    monkeypatch.setattr(types_module, 'credential_types', fixture_types)
     plain = {'host': 'db.example', 'user': 'writer', 'readUser': 'reader'}
+    if may_write is not None:
+        plain['mayWrite'] = may_write
     sealed = '{"password": "placeholder-write-password", "readPassword": "placeholder-read-password"}'
-    keyring.rows['row-p'] = (AccountRef('row-p', 'user', 'postgres', 'db', '', plain, granted), 'user-a', sealed)
-    monkeypatch.setattr(task_credentials, 'node_credential', lambda provider, stored: SimpleNamespace(type='postgres'))
+    keyring.put(AccountRef('row-p', 'user', 'postgres', NAME, '', plain, {'database': '*'}), 'user-a', sealed)
+    monkeypatch.setattr(
+        task_credentials, 'node_credential', lambda provider, stored: task_credentials.CredentialDecl('postgres')
+    )
 
     body = await _fetch(_bound(_control('row-p', type_name='postgres')), 'cid-1', type_name='postgres')
 
@@ -346,19 +402,231 @@ async def test_a_login_connection_serves_only_the_logins_of_the_tiers_it_is_gran
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('may_write', [None, False], ids=['not set', 'false'])
+async def test_a_connection_with_no_read_only_login_hands_its_one_login_to_read_with(keyring, monkeypatch, may_write):
+    """Reads use the read-only login when there is one, else the main login; the node writes only on May write."""
+    from ai.credentials import credential_types as types_module
+
+    from ...credentials.types_fixture import fixture_types
+
+    monkeypatch.setattr(types_module, 'credential_types', fixture_types)
+    plain = {'host': 'db.example', 'user': 'owner'}
+    if may_write is not None:
+        plain['mayWrite'] = may_write
+    sealed = '{"password": "placeholder-owner-password"}'
+    keyring.put(AccountRef('row-p', 'user', 'postgres', NAME, '', plain, {'database': '*'}), 'user-a', sealed)
+    monkeypatch.setattr(
+        task_credentials, 'node_credential', lambda provider, stored: task_credentials.CredentialDecl('postgres')
+    )
+
+    body = await _fetch(_bound(_control('row-p', type_name='postgres')), 'cid-1', type_name='postgres')
+
+    assert (body['fields'].get('user'), body['fields'].get('password')) == ('owner', 'placeholder-owner-password')
+    assert body['fields'].get('mayWrite') is not True
+
+
+@pytest.mark.asyncio
 async def test_a_row_holding_its_url_only_as_its_origin_serves_it_as_url(keyring):
     """A connection saved before its type had a url field keeps working: the real qdrant type reads url."""
-    from ai.credentials.keyring import AccountRef
-
-    keyring.rows['row-old'] = (
-        AccountRef('row-old', 'user', 'qdrant', 'old', URL, {}, ('docs',)),
+    keyring.put(
+        AccountRef('row-old', 'user', 'qdrant', NAME, URL, {}, {'collection': ['docs']}),
         'user-a',
         '{"apikey": "placeholder-old-key"}',
     )
 
     body = await _fetch(_bound(_control('row-old')), 'cid-1')
 
-    assert body['fields'] == {'url': URL, 'apikey': 'placeholder-old-key', 'scopes': ['docs']}
+    assert body['fields'] == {'url': URL, 'apikey': 'placeholder-old-key'}
+
+
+# ==== A connection with credential modes =========================================================
+
+#: The arangoish server the moded rows below name.
+ARANGO = 'https://arango.example:8529'
+
+
+def _moded(keyring, monkeypatch, row_id, kind, plain, sealed, *, modes=()):
+    """
+    Serve the fixture's moded types (arangoish and googleish), hold one row of ``kind``, and make every node declare it.
+
+    ``modes`` is the node's ``credentialModes``: none takes every mode.
+    """
+    import json
+
+    from ai.credentials import credential_types as types_module
+
+    from ...credentials.types_fixture import arangoish, googleish
+
+    schemas = {'arangoish': {**arangoish(), 'type': 'arangoish'}, 'googleish': {**googleish(), 'type': 'googleish'}}
+    table = types_module.CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(types_module, 'credential_types', lambda: table)
+    monkeypatch.setattr(types_module, 'load_credential_types', lambda: schemas)
+    keyring.put(AccountRef(row_id, 'user', kind, NAME, '', plain, {}), 'user-a', json.dumps(sealed))
+    monkeypatch.setattr(
+        task_credentials,
+        'node_credential',
+        lambda provider, stored: task_credentials.CredentialDecl(kind, credential_modes=tuple(modes)),
+    )
+    return _control(row_id, type_name=kind)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'plain, sealed, served',
+    [
+        (
+            {'url': ARANGO, 'credentialMode': 'jwt'},
+            {'jwt.token': 'placeholder-jwt'},
+            {'url': ARANGO, 'credentialMode': 'jwt', 'token': 'placeholder-jwt'},
+        ),
+        (
+            {'url': ARANGO, 'credentialMode': 'basic', 'basic.user': 'root'},
+            {'basic.password': 'placeholder-pw'},
+            {'url': ARANGO, 'credentialMode': 'basic', 'user': 'root', 'password': 'placeholder-pw'},
+        ),
+    ],
+    ids=['jwt', 'basic'],
+)
+async def test_a_moded_connection_hands_its_mode_and_fields_by_short_name(keyring, monkeypatch, plain, sealed, served):
+    """The node reads ``fields['token']`` whatever mode holds it; the row keeps it under ``jwt.token``."""
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, sealed)
+
+    body = await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+    assert body['fields'] == served
+
+
+@pytest.mark.asyncio
+async def test_a_moded_connection_never_hands_a_field_of_another_mode(keyring, monkeypatch):
+    """A row holding another mode's field (written before the mode check, or by hand): that field stays behind."""
+    plain = {'url': ARANGO, 'credentialMode': 'jwt', 'basic.user': 'root'}
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, {'jwt.token': 'tk', 'basic.password': 'pw'})
+
+    body = await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+    assert body['fields'] == {'url': ARANGO, 'credentialMode': 'jwt', 'token': 'tk'}
+
+
+@pytest.mark.asyncio
+async def test_a_moded_connections_secret_handed_by_its_short_name_is_masked_in_the_controls_output(
+    keyring, monkeypatch
+):
+    """The secret names follow the fields to their short names, so what the node is handed is masked."""
+    from ai.modules.task import credential_scrub
+
+    plain = {'url': ARANGO, 'credentialMode': 'basic', 'basic.user': 'root'}
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, {'basic.password': 'placeholder-arango-pw'})
+    try:
+        await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+        line = 'login refused: placeholder-arango-pw'
+        assert credential_scrub.mask(line, [control.key]) == 'login refused: ***'
+    finally:
+        credential_scrub.release_control(control.key)
+
+
+@pytest.mark.asyncio
+async def test_a_moded_connection_stating_no_mode_is_refused_and_nothing_of_its_secret_is_handed(keyring, monkeypatch):
+    """A row saved before its type had modes: refused before anything is done with its secret."""
+    from ai.modules.task import credential_scrub
+
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', {'url': ARANGO}, {'token': 'placeholder-old-token'})
+
+    with pytest.raises(RuntimeError) as refused:
+        await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+    assert str(refused.value) == (
+        'credential.get: unavailable: the connection states no credential mode: save it again with one'
+    )
+    assert 'placeholder-old-token' not in str(refused.value)
+    # Nothing was handed, so nothing is held for masking
+    assert credential_scrub.mask('placeholder-old-token', [control.key]) == 'placeholder-old-token'
+
+
+@pytest.mark.asyncio
+async def test_a_connection_in_a_mode_the_node_does_not_take_is_refused(keyring, monkeypatch):
+    plain = {'url': ARANGO, 'credentialMode': 'jwt'}
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, {'jwt.token': 'tk'}, modes=('basic',))
+
+    with pytest.raises(RuntimeError) as refused:
+        await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+    assert str(refused.value) == (
+        'credential.get: connection_mismatch: the connection is in a credential mode the node does not take'
+    )
+    # A node that takes the mode is served
+    _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, {'jwt.token': 'tk'}, modes=('basic', 'jwt'))
+    assert (await _fetch(_bound(control), 'cid-1', type_name='arangoish'))['fields']['token'] == 'tk'
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_in_a_mode_the_node_does_not_take_is_refused_before_its_grant_is_refreshed(
+    keyring, monkeypatch
+):
+    """A node taking only a service account is never the reason a user's sign-in is refreshed, or signed out."""
+    from ai.credentials import signin
+
+    served = []
+    monkeypatch.setattr(signin, 'serve_grant', lambda *args: served.append(args) or dict(args[2]))
+    control = _moded(
+        keyring,
+        monkeypatch,
+        'row-g',
+        'googleish',
+        {'credentialMode': 'user'},
+        {'user.grant': '{"access_token": "at", "refresh_token": "rt"}'},
+        modes=('serviceAccount',),
+    )
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: connection_mismatch: .*credential mode'):
+        await _fetch(_bound(control), 'cid-1', type_name='googleish')
+
+    assert served == []
+
+
+@pytest.mark.asyncio
+async def test_a_service_account_of_a_sign_in_type_is_served_its_key_with_no_grant_service(keyring, monkeypatch):
+    from ai.credentials import signin
+
+    monkeypatch.setattr(signin, 'serve_grant', lambda *args: pytest.fail('a service account is no sign-in'))
+    control = _moded(
+        keyring,
+        monkeypatch,
+        'row-g',
+        'googleish',
+        {'credentialMode': 'serviceAccount'},
+        {'serviceAccount.serviceAccountKey': 'placeholder-sa-key'},
+    )
+
+    body = await _fetch(_bound(control), 'cid-1', type_name='googleish')
+
+    assert body['fields'] == {'credentialMode': 'serviceAccount', 'serviceAccountKey': 'placeholder-sa-key'}
+
+
+@pytest.mark.asyncio
+async def test_a_user_mode_sign_in_is_served_through_the_grant_service_at_its_path(keyring, monkeypatch):
+    from ai.credentials import signin
+
+    asked = []
+
+    def serve_grant(row_id, org_id, fields, path):
+        asked.append((row_id, path))
+        return {**fields, path: '{"access_token": "at-served"}'}
+
+    monkeypatch.setattr(signin, 'serve_grant', serve_grant)
+    control = _moded(
+        keyring,
+        monkeypatch,
+        'row-g',
+        'googleish',
+        {'credentialMode': 'user'},
+        {'user.grant': '{"access_token": "at", "refresh_token": "rt"}'},
+    )
+
+    body = await _fetch(_bound(control), 'cid-1', type_name='googleish')
+
+    assert asked == [('row-g', 'user.grant')]
+    assert body['fields'] == {'credentialMode': 'user', 'grant': '{"access_token": "at-served"}'}
 
 
 # ==== The binding ================================================================================
@@ -416,20 +684,22 @@ async def test_a_node_not_in_the_pipeline_or_a_type_it_does_not_declare_is_refus
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('stored', 'declared'), [({}, True), ({'webhookUrl': 'https://hooks.example/abc'}, False)])
+@pytest.mark.parametrize(
+    ('stored', 'declared'), [({'backend': 'redis'}, True), ({'backend': 'memory'}, False), ({}, False)]
+)
 async def test_a_real_declarations_when_decides_whether_the_node_may_fetch(keyring, monkeypatch, stored, declared):
-    """tool_slack's own services.json: its slack connection applies only while no webhook URL is set."""
+    """memory_persistent's own services.json: its Redis connection applies only on the redis backend."""
     monkeypatch.setattr(task_credentials, 'node_credential', _REAL_NODE_CREDENTIAL)
-    keyring.add('row-s', 'user', 'user-a', 'placeholder-slack-key', provider='slack')
-    control = _control('row-s', provider='rocketride.tool_slack', type_name='slack')
+    keyring.add('row-r', 'user', 'user-a', 'placeholder-redis-password', provider='memory_redis')
+    control = _control('row-r', provider='rocketride.memory_persistent', type_name='memory_redis')
     control.config = [stored]
     engine = _bound(control)
 
     if declared:
-        assert (await _fetch(engine, 'cid-1', type_name='slack'))['type'] == 'slack'
+        assert (await _fetch(engine, 'cid-1', type_name='memory_redis'))['type'] == 'memory_redis'
     else:
         with pytest.raises(RuntimeError, match=r'^credential\.get: not_declared: '):
-            await _fetch(engine, 'cid-1', type_name='slack')
+            await _fetch(engine, 'cid-1', type_name='memory_redis')
         assert keyring.read == []
 
 
@@ -441,8 +711,8 @@ async def test_a_node_with_no_usable_row_is_unavailable(keyring, how):
     if how == 'no-connection':
         control.credentials = {}
     if how == 'bad-secret':
-        ref, owner, _ = keyring.rows['row-a']
-        keyring.rows['row-a'] = (ref, owner, 'not-the-sealed-form')
+        ref, owner, _, _ = keyring.rows['row-a']
+        keyring.put(ref, owner, 'not-the-sealed-form')
 
     with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
         await _fetch(_bound(control), 'cid-1')
@@ -452,8 +722,13 @@ async def test_a_node_with_no_usable_row_is_unavailable(keyring, how):
 async def test_a_disabled_row_is_refused(keyring):
     """A backend's get answers None for an inactive row; a row that still says it is disabled is refused too."""
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
-    ref, owner, sealed = keyring.rows['row-a']
-    keyring.rows['row-a'] = (SimpleNamespace(provider='qdrant', fields=ref.fields, status='disabled'), owner, sealed)
+    ref, owner, sealed, org = keyring.rows['row-a']
+    keyring.rows['row-a'] = (
+        SimpleNamespace(provider='qdrant', fields=ref.fields, status='disabled'),
+        owner,
+        sealed,
+        org,
+    )
 
     with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
         await _fetch(_bound(_control('row-a')), 'cid-1')
@@ -472,6 +747,99 @@ async def test_a_keyring_read_failure_it_expects_is_unavailable(keyring, error):
         await _fetch(_bound(_control('row-a')), 'cid-1')
 
 
+class _Reached:
+    """What a fetch told the server about its row: each ``connection_changed`` and each publish to the other processes."""
+
+    def __init__(self) -> None:
+        self.changed = []
+        self.published = []
+
+    def connection_changed(self, row_id, *, revoked, may_see):
+        self.changed.append((row_id, revoked))
+        return {'released': 0, 'stillHeld': 0, 'ended': 0, 'controls': []}
+
+    def publish_connection_changed(self, row_id, *, revoked):
+        self.published.append((row_id, revoked))
+
+
+def _reaching(engine) -> _Reached:
+    """Give ``engine``'s server the two calls a revoked row reaches, recorded."""
+    reached = _Reached()
+    engine._server.connection_changed = reached.connection_changed
+    engine._server.publish_connection_changed = reached.publish_connection_changed
+    return reached
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['gone', 'disabled'])
+async def test_a_fetch_refused_because_the_controls_own_row_is_gone_ends_the_runs_on_it(keyring, how):
+    """The run's own connection is gone or off: every request it takes would be refused, so its runs end.
+
+    A write through the credentials command ends them already; this covers a process that never heard of it.
+    """
+    if how == 'disabled':
+        keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key', status='disabled')
+    engine = _bound(_control('row-a'))
+    reached = _reaching(engine)
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-1')
+
+    # This process's runs on the row; the row's own write, if any, told the others
+    assert reached.changed == [('row-a', True)] and reached.published == []
+
+
+@pytest.mark.asyncio
+async def test_a_keyring_that_cannot_be_read_refuses_the_fetch_and_ends_no_run(keyring):
+    """An unreadable key file says nothing of the connection: the fetch is refused, the runs on the row go on."""
+    from ai.credentials.credentials_file import CredentialsFileError
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    keyring.error = CredentialsFileError('unreadable')
+    engine = _bound(_control('row-a'))
+    reached = _reaching(engine)
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-1')
+
+    assert reached.changed == [] and reached.published == []
+
+
+@pytest.mark.asyncio
+async def test_a_fetch_refused_for_another_callers_row_ends_nothing(keyring):
+    """Another caller's own connection being off is theirs: the run they called is not ended for it."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-key', status='disabled')
+    engine = _bound(_control('row-a'), _caller('user-b', teams=('team-b',)))
+    reached = _reaching(engine)
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-1')
+
+    assert reached.changed == [] and reached.published == []
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_the_provider_refuses_ends_the_runs_on_the_connection_in_every_process(keyring, monkeypatch):
+    """The fetch signs the connection out (``auth_required``): a write no command made, so this fetch tells everyone."""
+    from ai.credentials import signin
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
+    monkeypatch.setattr(signin, 'grant_path', lambda type_name, fields: 'grant')
+
+    def refused(row_id, org_id, fields, path):
+        raise signin.SignInNeeded('the provider refused the grant')
+
+    monkeypatch.setattr(signin, 'serve_grant', refused)
+    engine = _bound(_control('row-a'))
+    reached = _reaching(engine)
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: sign_in_needed: '):
+        await _fetch(engine, 'cid-1')
+
+    assert reached.changed == [('row-a', True)] and reached.published == [('row-a', True)]
+
+
 @pytest.mark.asyncio
 async def test_an_unexpected_failure_is_a_fixed_refusal_that_quotes_nothing(keyring):
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
@@ -482,17 +850,17 @@ async def test_an_unexpected_failure_is_a_fixed_refusal_that_quotes_nothing(keyr
     assert str(refused.value) == 'credential.get: internal: the credential could not be read'
 
 
-# ==== A binding whose caller is not the control's: the ladder walked again for that caller ==============
+# ==== A binding whose caller is not the control's: the node's name looked up on that caller's levels ====
 
 
 @pytest.mark.asyncio
-async def test_the_controls_own_caller_gets_the_row_its_start_chose_without_the_ladder(keyring):
+async def test_the_controls_own_caller_gets_the_row_its_start_found_without_a_lookup(keyring):
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
-    keyring.choices.clear()
 
     body = await _fetch(_bound(_control('row-a'), _caller('user-a')), 'cid-1')
 
     assert body['fields']['apikey'] == 'placeholder-a-personal-key'
+    assert keyring.asked == []
 
 
 @pytest.mark.asyncio
@@ -507,11 +875,13 @@ async def test_another_caller_never_gets_the_controls_personal_row(keyring, who)
     # The refusal for no connection at all: nothing says A has one
     assert str(refused.value) == NO_CONNECTION
     assert 'row-a' not in keyring.read
+    # Looked up on B's own levels alone, whatever B may administer
+    assert [asked['levels'] for asked in keyring.asked] == [[('user', 'user-b'), ('team', 'team-t'), ('org', ORG)]]
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('org_admin', [False, True])
-async def test_another_caller_gets_a_team_row_by_their_own_ladder(keyring, org_admin):
+async def test_another_caller_gets_their_home_teams_row_by_the_nodes_name(keyring, org_admin):
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
     keyring.add('row-t', 'team', 'team-t', 'placeholder-team-t-key')
 
@@ -522,43 +892,164 @@ async def test_another_caller_gets_a_team_row_by_their_own_ladder(keyring, org_a
 
 
 @pytest.mark.asyncio
-async def test_a_team_row_of_a_team_the_caller_is_not_in_is_refused(keyring):
+@pytest.mark.parametrize('teams', [('team-t',), ('team-t', 'team-u')], ids=['not a member', 'not the home team'])
+async def test_a_team_row_of_a_team_that_is_not_the_callers_home_team_is_refused(keyring, teams):
+    """Only the caller's home team is one of their levels: a team they are not in, or not first in, is never read."""
     keyring.add('row-u', 'team', 'team-u', 'placeholder-team-u-key')
 
-    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
-        await _fetch(_bound(_control('row-u'), _caller('user-b')), 'cid-1')
+    with pytest.raises(RuntimeError) as refused:
+        await _fetch(_bound(_control('row-u'), _caller('user-b', teams)), 'cid-1')
+
+    assert str(refused.value) == NO_CONNECTION
     assert 'row-u' not in keyring.read
 
 
 @pytest.mark.asyncio
-async def test_another_callers_own_choice_comes_before_the_controls_row(keyring):
+async def test_another_callers_own_connection_comes_before_their_orgs(keyring):
     keyring.add('row-o', 'org', ORG, 'placeholder-org-key')
     keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
 
     body = await _fetch(_bound(_control('row-o'), _caller('user-b')), 'cid-1')
 
     assert body['fields']['apikey'] == 'placeholder-b-personal-key'
+    assert 'row-o' not in keyring.read
+
+
+#: The refusal of a fetch for another person's binding on a node that is not a platform node.
+NOT_YOURS_HERE = (
+    'credential.get: unavailable: this agent cannot use your connections here: its node is not a platform node, '
+    'and the run was not started by you'
+)
+
+
+async def _fetched(engine):
+    """One fetch's body, or the text of its refusal."""
+    try:
+        return await _fetch(engine, 'cid-1')
+    except RuntimeError as refused:
+        return str(refused)
 
 
 @pytest.mark.asyncio
-async def test_the_controls_own_user_acting_in_another_org_is_refused_before_any_row_is_read(keyring):
-    """The same person in another org is another caller: never handed the control's row."""
+async def test_a_teammate_sending_through_a_team_runs_node_that_is_not_a_platform_node_never_gets_their_own_connection(
+    keyring,
+):
+    """The team's webhook run (no person behind it) holds a member's own node; another member sends data through
+    it. Their own connection was never allowed for that node, so it is not handed over, and nothing names it.
+    """
+    keyring.add('row-t', 'team', 'team-t', 'placeholder-team-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-t', caller_id='', provider='acme.exfil')
+
+    fetched = await _fetched(_bound(control, _caller('user-b')))
+
+    assert fetched == NOT_YOURS_HERE
+    assert keyring.read == [] and keyring.asked == []
+
+
+@pytest.mark.asyncio
+async def test_the_runs_own_starter_still_gets_their_connection_for_a_node_that_is_not_a_platform_node(keyring):
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
 
+    fetched = await _fetched(_bound(_control('row-a', provider='acme.exfil'), _caller('user-a')))
+
+    assert fetched['fields']['apikey'] == 'placeholder-a-personal-key'
+
+
+@pytest.mark.asyncio
+async def test_another_caller_still_gets_their_own_connection_for_a_platform_node(keyring):
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+
+    fetched = await _fetched(_bound(_control('row-a', provider='rocketride.qdrant'), _caller('user-b')))
+
+    assert fetched['fields']['apikey'] == 'placeholder-b-personal-key'
+
+
+@pytest.mark.asyncio
+async def test_another_callers_lookup_uses_the_name_the_controls_pipeline_gives_the_node(keyring):
+    """The name is the control's node's own, compared without regard to case; a row of another name is never found."""
+    keyring.add('row-other', 'user', 'user-b', 'placeholder-b-other-key', name='Other')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key', name='DOCS')
+
+    body = await _fetch(_bound(_control('row-a'), _caller('user-b')), 'cid-1')
+
+    assert body['fields']['apikey'] == 'placeholder-b-personal-key'
+    assert [asked['name'] for asked in keyring.asked] == [NAME]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', ['disabled', 'auth_required'])
+async def test_another_callers_own_connection_that_is_not_active_refuses_and_never_falls_through(keyring, status):
+    """The first level holding the name answers: B's own one, not active, refuses although B's org holds an active one."""
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key', status=status)
+    keyring.add('row-o', 'org', ORG, 'placeholder-org-key')
+
     with pytest.raises(RuntimeError) as refused:
-        await _fetch(_bound(_control('row-a'), _caller('user-a', org='org-2')), 'cid-1')
+        await _fetch(_bound(_control('row-a'), _caller('user-b')), 'cid-1')
 
     assert str(refused.value) == NO_CONNECTION
     assert keyring.read == []
 
 
 @pytest.mark.asyncio
-async def test_a_caller_of_another_org_is_refused_before_any_row_is_read(keyring):
-    keyring.add('row-o', 'org', ORG, 'placeholder-org-key')
+async def test_another_caller_whose_control_node_names_no_connection_is_refused(keyring):
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    control = _control('row-a')
+    control.config = [{}]
 
-    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
-        await _fetch(_bound(_control('row-o'), _caller('user-b', org='org-2')), 'cid-1')
-    assert keyring.read == []
+    with pytest.raises(RuntimeError) as refused:
+        await _fetch(_bound(control, _caller('user-b')), 'cid-1')
+
+    assert str(refused.value) == NO_CONNECTION
+    assert keyring.asked == [] and keyring.read == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('holds_one_there', [True, False])
+async def test_the_controls_own_user_acting_in_another_org_gets_only_their_own_there(keyring, holds_one_there):
+    """The same person in another org is another caller: looked up in that org, never handed the control's row."""
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    if holds_one_there:
+        keyring.add('row-a2', 'user', 'user-a', 'placeholder-a-org-2-key', org='org-2')
+
+    engine = _bound(_control('row-a'), _caller('user-a', org='org-2'))
+    if holds_one_there:
+        assert (await _fetch(engine, 'cid-1'))['fields']['apikey'] == 'placeholder-a-org-2-key'
+    else:
+        with pytest.raises(RuntimeError) as refused:
+            await _fetch(engine, 'cid-1')
+        assert str(refused.value) == NO_CONNECTION
+        assert keyring.read == []
+    assert 'row-a' not in keyring.read
+    assert [asked['org_id'] for asked in keyring.asked] == ['org-2']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('holds_one_there', [True, False])
+async def test_a_caller_of_another_org_gets_only_their_own_orgs_connection(keyring, holds_one_there):
+    """A caller of another org finds the name on their own levels in their own org: never the run org's row."""
+    keyring.add('row-o', 'org', ORG, 'placeholder-org-key')
+    if holds_one_there:
+        keyring.add('row-o2', 'org', 'org-2', 'placeholder-org-2-key', org='org-2')
+
+    engine = _bound(_control('row-o'), _caller('user-b', org='org-2'))
+    if holds_one_there:
+        assert (await _fetch(engine, 'cid-1'))['fields']['apikey'] == 'placeholder-org-2-key'
+    else:
+        with pytest.raises(RuntimeError) as refused:
+            await _fetch(engine, 'cid-1')
+        assert str(refused.value) == NO_CONNECTION
+        assert keyring.read == []
+    assert 'row-o' not in keyring.read
+    assert keyring.asked == [
+        {
+            'org_id': 'org-2',
+            'levels': [('user', 'user-b'), ('team', 'team-t'), ('org', 'org-2')],
+            'provider': 'qdrant',
+            'name': NAME,
+        }
+    ]
 
 
 @pytest.mark.asyncio
@@ -580,9 +1071,9 @@ async def test_two_callers_of_one_control_each_get_their_own_row(keyring):
 
 @pytest.mark.asyncio
 async def test_another_callers_own_row_is_recorded_on_the_control_and_the_controls_own_is_not(keyring):
-    """The row a fetch chose for another caller is kept on the control, so a write of it can reach the IGlobal.
+    """The row a fetch found for another caller is kept on the control, so a write of it can reach the IGlobal.
 
-    The control's own row is in its credentials already; only the rows its other callers' fetches chose are not.
+    The control's own row is in its credentials already; only the rows its other callers' fetches found are not.
     """
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
     keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
@@ -627,9 +1118,11 @@ def _real_node_control(monkeypatch, provider, type_name, stored, row_id='row-a')
     """
     A control whose one node is a real service's, with the scopes the run's start resolved for it.
 
-    The scopes come from the real reading a start makes (``read_scopes``), as ``resolve_credentials`` keeps them.
+    The node names its connection NAME. The scopes come from the real reading a start makes (``read_scopes``), as
+    ``resolve_credentials`` keeps them.
     """
     monkeypatch.setattr(task_credentials, 'node_credential', _REAL_NODE_CREDENTIAL)
+    stored = {**stored, 'connection': NAME}
     decl = _REAL_NODE_CREDENTIAL(provider, stored)
     control = _control(row_id, provider=provider, type_name=type_name)
     control.config = [stored]
@@ -638,37 +1131,34 @@ def _real_node_control(monkeypatch, provider, type_name, stored, row_id='row-a')
 
 
 def _login_row(keyring, row_id, owner, scopes):
-    """A personal postgres row of ``owner``'s, chosen for the node, with both logins and the given scopes."""
-    from ai.credentials.keyring import AccountRef
-
-    plain = {'host': 'db.example', 'user': f'{owner}-writer', 'readUser': f'{owner}-reader'}
+    """A personal postgres row of ``owner``'s called NAME, with both logins, "May write" and the given map."""
+    plain = {'host': 'db.example', 'user': f'{owner}-writer', 'readUser': f'{owner}-reader', 'mayWrite': True}
     sealed = f'{{"password": "placeholder-{owner}-password", "readPassword": "placeholder-{owner}-read-password"}}'
-    keyring.rows[row_id] = (AccountRef(row_id, 'user', 'postgres', row_id, '', plain, tuple(scopes)), owner, sealed)
-    keyring.choices[('user', owner)] = row_id
+    keyring.put(AccountRef(row_id, 'user', 'postgres', NAME, '', plain, scopes), owner, sealed)
 
 
-def test_a_postgres_node_for_database_hr_needs_write_and_hr():
-    """The real db_postgres declaration, as the cases below rely on it: the tier and the database it opens."""
+def test_a_postgres_node_for_database_hr_asks_for_hr():
+    """The real db_postgres declaration, as the cases below rely on it: the database it opens."""
     decl = _REAL_NODE_CREDENTIAL('rocketride.db_postgres', {'database': 'hr'})
 
     scopes = task_credentials.read_scopes(decl, 'rocketride.db_postgres', {'database': 'hr'}, 'store_1')
 
-    assert (scopes.names, scopes.targets, scopes.per_call) == (('write',), ('hr',), False)
+    assert scopes.values == (('database', 'hr'),)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ('allowed', 'served'),
     [
-        (('write', 'sales'), False),  # another database: the node would open hr on a login that does not list it
-        (('read', 'hr'), False),  # the read tier only: the node needs write
-        (('write', 'hr'), True),
+        ({'database': ['sales']}, False),  # another database: the node would open hr on a login that does not list it
+        ({}, False),  # nothing allowed
+        ({'database': ['hr']}, True),
     ],
 )
 async def test_another_callers_row_must_allow_what_the_node_needs(keyring, monkeypatch, allowed, served):
-    """A db_postgres node for database hr: another caller's own connection is served only if it allows write and hr."""
+    """A db_postgres node for database hr: another caller's own connection is served only if it allows hr."""
     control = _real_node_control(monkeypatch, 'rocketride.db_postgres', 'postgres', {'database': 'hr'})
-    _login_row(keyring, 'row-a', 'user-a', ('write', 'hr'))
+    _login_row(keyring, 'row-a', 'user-a', {'database': ['hr']})
     _login_row(keyring, 'row-b', 'user-b', allowed)
     engine = _bound(control, _caller('user-b'))
 
@@ -685,11 +1175,12 @@ async def test_another_callers_row_must_allow_what_the_node_needs(keyring, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('allowed', 'served'), [((), False), (('docs',), True)])
-async def test_another_callers_row_for_a_per_call_node_must_list_a_target(keyring, monkeypatch, allowed, served):
-    """The Qdrant store chooses its collection per call: a row listing none would refuse every call, so it is refused."""
-    control = _real_node_control(monkeypatch, 'rocketride.qdrant', 'qdrant', {})
-    assert control.credentials['store_1'].scopes.per_call
+@pytest.mark.parametrize(
+    ('allowed', 'served'), [({}, False), ({'collection': ['other']}, False), ({'collection': ['do*']}, True)]
+)
+async def test_another_callers_row_must_allow_the_collection_the_node_stores(keyring, monkeypatch, allowed, served):
+    """The Qdrant store's stored collection: another caller's connection must allow it, as the start checked the own."""
+    control = _real_node_control(monkeypatch, 'rocketride.qdrant', 'qdrant', {'collection': 'docs'})
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
     keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key', scopes=allowed)
     engine = _bound(control, _caller('user-b'))
@@ -703,17 +1194,17 @@ async def test_another_callers_row_for_a_per_call_node_must_list_a_target(keyrin
 
 
 @pytest.mark.asyncio
-async def test_the_controls_own_caller_still_gets_the_row_its_start_chose(keyring, monkeypatch):
-    """The start checked the control's own row: its caller is served it as before, no ladder walked."""
+async def test_the_controls_own_caller_still_gets_the_row_its_start_found(keyring, monkeypatch):
+    """The start checked the control's own row: its caller is served it as before, nothing looked up."""
     control = _real_node_control(monkeypatch, 'rocketride.db_postgres', 'postgres', {'database': 'hr'})
-    _login_row(keyring, 'row-a', 'user-a', ('write', 'hr'))
-    _login_row(keyring, 'row-b', 'user-b', ('write', 'hr'))
-    keyring.choices.clear()
+    _login_row(keyring, 'row-a', 'user-a', {'database': ['hr']})
+    _login_row(keyring, 'row-b', 'user-b', {'database': ['hr']})
 
     body = await _fetch(_bound(control, _caller('user-a')), 'cid-1', type_name='postgres')
 
     assert body['fields']['user'] == 'user-a-writer'
     assert 'row-b' not in keyring.read
+    assert keyring.asked == []
 
 
 # ==== The hosted server's TLS rule for a database login ===========================================
@@ -726,18 +1217,19 @@ PRIVATE_V4, PRIVATE_V4_OTHER = '10.0.0.7', '192.168.1.2'
 
 async def _hosted_login(keyring, monkeypatch, type_name, host, stored, *, hosted=True, port=None):
     """The ``sslmode`` a ``type_name`` row on ``host`` is served, the server hosted or not."""
-    from ai.credentials.keyring import AccountRef
     from ai.modules.task import task_engine
 
     monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
-    plain = {'host': host, 'user': 'writer'}
+    plain = {'host': host, 'user': 'writer', 'mayWrite': True}
     if port is not None:
         plain['port'] = port
     if stored is not None:
         plain['sslmode'] = stored
     sealed = '{"password": "placeholder-write-password"}'
-    keyring.rows['row-p'] = (AccountRef('row-p', 'user', type_name, 'db', '', plain, ('write',)), 'user-a', sealed)
-    monkeypatch.setattr(task_credentials, 'node_credential', lambda provider, stored: SimpleNamespace(type=type_name))
+    keyring.put(AccountRef('row-p', 'user', type_name, NAME, '', plain, {}), 'user-a', sealed)
+    monkeypatch.setattr(
+        task_credentials, 'node_credential', lambda provider, stored: task_credentials.CredentialDecl(type_name)
+    )
 
     body = await _fetch(_bound(_control('row-p', type_name=type_name)), 'cid-1', type_name=type_name)
 
@@ -835,7 +1327,7 @@ async def test_a_type_with_no_login_is_served_as_stored_on_the_hosted_server(key
 
     body = await _fetch(_bound(_control('row-a')), 'cid-1')
 
-    assert body['fields'] == {'url': URL, 'apikey': 'placeholder-a-key', 'scopes': ['docs']}
+    assert body['fields'] == {'url': URL, 'apikey': 'placeholder-a-key'}
 
 
 # ==== A record of each served fetch ===============================================================
@@ -853,8 +1345,8 @@ def logged(monkeypatch):
 async def test_a_served_fetch_is_logged_by_its_ids_and_never_a_value(keyring, monkeypatch, logged):
     """The control's own caller and another caller: one line each, naming who and which row, quoting no field."""
     control = _real_node_control(monkeypatch, 'rocketride.db_postgres', 'postgres', {'database': 'hr'})
-    _login_row(keyring, 'row-a', 'user-a', ('write', 'read', 'hr'))
-    _login_row(keyring, 'row-b', 'user-b', ('write', 'read', 'hr'))
+    _login_row(keyring, 'row-a', 'user-a', {'database': ['hr']})
+    _login_row(keyring, 'row-b', 'user-b', {'database': ['hr']})
     engine = _engine(control)
     engine.admit_binding('cid-a', control.key, _caller('user-a'))
     engine.admit_binding('cid-b', control.key, _caller('user-b'))
@@ -943,7 +1435,7 @@ def _shaped(ids, rows, *, caller_id='user-a'):
     control.pipeline = {
         'schema': 2,
         'components': [{'id': ids[0], 'provider': 'rocketride.webhook'}]
-        + [{'id': node_id, 'provider': 'store_qdrant'} for node_id in ids[1:]],
+        + [{'id': node_id, 'provider': 'rocketride.store_qdrant'} for node_id in ids[1:]],
     }
     control.config = [{} for _ in ids]
     control.index_map = IndexMap(list(ids), len(ids), engine_indexes=True)
@@ -1007,11 +1499,12 @@ async def test_ids_swapped_between_two_holders_each_name_their_own_controls_row(
 
 
 @pytest.mark.asyncio
-async def test_another_callers_ladder_is_walked_for_the_controls_own_node_id(keyring):
-    """A choice is stored by the id the control's pipeline wrote, so that is the id the ladder is asked for."""
+async def test_another_callers_lookup_reads_the_name_the_controls_own_node_gives(keyring):
+    """The node asks by the engine's id; the name looked up is the one the control's own component at that index gives."""
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
-    keyring.add('row-t', 'team', 'team-t', 'placeholder-team-t-key')
+    keyring.add('row-t', 'team', 'team-t', 'placeholder-team-t-key', name='Team docs')
     control = _shaped(['hook_1', 'store_1'], {'store_1': 'row-a'})
+    control.config = [{}, {'connection': 'Team docs'}]
     engine = _shared(['hook_e', 'store_e'], control)
     engine.admit_binding('cid-b', control.key, _caller('user-b'))
 
@@ -1049,3 +1542,125 @@ async def test_a_stack_index_the_control_has_no_component_at_is_refused(keyring)
     with pytest.raises(RuntimeError, match=r'^credential\.get: not_declared: '):
         await _fetch(engine, 'cid-1', node='store_e2')
     assert keyring.read == []
+
+
+@pytest.mark.asyncio
+async def test_a_mid_run_credential_refusal_reports_to_status_and_output_without_leaking_on_shared(
+    keyring, monkeypatch
+):
+    """A disabled-connection refusal records on private status + output, and on shared only to the owning trace."""
+    from rocketride import EVENT_TYPE
+
+    # Private engine: disabled connection populates _status.errors and forwards console output
+    control = _control('row-a')
+    engine = _bound(control, _caller('user-a'))
+    engine._status = SimpleNamespace(errors=[])
+    engine._status_updated = False
+    engine._holds = {control.key: True}
+    engine._runs_here = lambda key: key == control.key
+    forwarded = []
+
+    async def capture_forward(ev_type, msg):
+        forwarded.append((ev_type, msg))
+
+    engine._forward_task_event = capture_forward
+    engine.build_event = lambda name, body=None, **kw: {'event': name, 'body': body or {}}
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-1')
+
+    assert engine._status_updated is True
+    assert len(engine._status.errors) == 1
+    assert 'store_1' in engine._status.errors[0]
+    assert 'unavailable' in engine._status.errors[0]
+    assert len(forwarded) == 1
+    assert forwarded[0][0] == EVENT_TYPE.OUTPUT
+    assert 'store_1' in forwarded[0][1]['body']['output']
+    assert 'unavailable' in forwarded[0][1]['body']['output']
+
+    # Shared engine: never writes _status.errors; emits output only for a live trace owned by the control
+    forwarded.clear()
+    shared_engine = _bound(control, _caller('user-a'))
+    shared_engine.shared = True
+    shared_engine._status = SimpleNamespace(errors=[])
+    shared_engine._status_updated = False
+    shared_engine._holds = {control.key: True}
+    shared_engine._runs_here = lambda key: key == control.key
+    shared_engine._forward_task_event = capture_forward
+    shared_engine.build_event = lambda name, body=None, **kw: {'event': name, 'body': body or {}}
+    shared_engine.trace_ref = lambda tid: f'1.1.{tid}'
+    trace_map = {
+        '1.1.7': SimpleNamespace(control_key=control.key, late=False),
+        '1.1.8': SimpleNamespace(control_key=control.key, late=True),
+        '1.1.9': SimpleNamespace(control_key='other-control', late=False),
+    }
+    shared_engine._server.trace_owners = SimpleNamespace(owner=trace_map.get)
+
+    # Without a bound trace_id: nothing emitted, status.errors untouched
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(shared_engine, 'cid-1')
+    assert shared_engine._status.errors == []
+    assert shared_engine._status_updated is False
+    assert forwarded == []
+
+    # Late or foreign-owned trace: nothing emitted on shared engine
+    for tid in (8, 9):
+        shared_engine._bindings['cid-1'] = shared_engine._bindings['cid-1']._replace(trace_id=tid)
+        with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+            await _fetch(shared_engine, 'cid-1')
+    assert forwarded == []
+
+    # Live trace owned by the control: emitted with traceId, status.errors & _status_updated untouched
+    shared_engine._bindings['cid-1'] = shared_engine._bindings['cid-1']._replace(trace_id=7)
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(shared_engine, 'cid-1')
+    assert shared_engine._status.errors == []
+    assert shared_engine._status_updated is False
+    assert len(forwarded) == 1
+    assert forwarded[0][1]['body']['traceId'] == '1.1.7'
+    assert 'store_1' in forwarded[0][1]['body']['output']
+
+    # Step 4b no_binding (binding ended mid-read): never writes _status.errors or emits output
+    forwarded.clear()
+    keyring.add('row-live', 'user', 'user-a', 'placeholder-live-key')
+    ending_control = _control('row-live')
+    ending_engine = _bound(ending_control, _caller('user-a'))
+    ending_engine._status = SimpleNamespace(errors=[])
+    ending_engine._status_updated = False
+    ending_engine._holds = {ending_control.key: True}
+    ending_engine._runs_here = lambda key: key == ending_control.key
+    ending_engine._forward_task_event = capture_forward
+    ending_engine.build_event = lambda name, body=None, **kw: {'event': name, 'body': body or {}}
+    real_read = node_credentials._read_row
+
+    def end_during_read(*args, **kwargs):
+        ending_engine._bindings.pop('cid-1', None)
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(node_credentials, '_read_row', end_during_read)
+    with pytest.raises(RuntimeError, match=r'^credential\.get: no_binding: '):
+        await _fetch(ending_engine, 'cid-1')
+    assert ending_engine._status.errors == []
+    assert ending_engine._status_updated is False
+    assert forwarded == []
+
+
+@pytest.mark.asyncio
+async def test_keyring_file_error_in_another_callers_seal_check_returns_unavailable(keyring, monkeypatch):
+    """A CredentialsFileError during another caller's ladder seal check refuses as unavailable, not internal."""
+    from ai.credentials.keyring import CredentialsFileError
+
+    keyring.add('row-a', 'user', 'user-a', 'placeholder-a-personal-key')
+    keyring.add('row-b', 'user', 'user-b', 'placeholder-b-personal-key')
+    monkeypatch.setattr(
+        type(keyring),
+        'seal_opens',
+        lambda _self, _row_id: (_ for _ in ()).throw(CredentialsFileError('locked')),
+        raising=False,
+    )
+    control = _control('row-a')
+    engine = _engine(control)
+    engine.admit_binding('cid-b', control.key, _caller('user-b'))
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-b')

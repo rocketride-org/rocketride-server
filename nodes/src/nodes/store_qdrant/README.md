@@ -126,10 +126,10 @@ The node's configuration names no server and no key. It declares that it needs a
 | --------------- | -------------------------------------------------------------------------------------------- |
 | `url`           | Where the cluster runs, with the port it answers REST on: `https://<cluster-id>.<region>.<provider>.cloud.qdrant.io` (Qdrant Cloud answers on 443 or 6333) or `http://localhost:6333`. A URL without a port goes to 6333, Qdrant's own port, over http or https alike; a server that answers on 443 only takes the port written, `https://qdrant.example.com:443`. A written port is kept as it is |
 | `apikey`        | The cluster's API key, if it takes one (secret). Leave it empty for a Qdrant with no authentication |
-| `scopes`        | The collections the connection may reach. With none listed it reaches none.                  |
+| `scopes`        | The collections the connection may reach. A new connection allows every collection; an empty list allows none. |
 | `caCertificate` | Optional: the PEM certificate of the CA behind your Qdrant's own certificate (a private CA, or a self-signed server). With it, the connection trusts this CA and the server's outbound CA only, not the public roots |
 
-Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node, or whose connection lists no collection at all, does not start: the refusal names the node and what is missing. The node sends the collection a call names to Qdrant with the connection's key, so the key's own permissions decide which collections it reaches: give the node a key limited to the collections the connection lists.
+Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. The node names its connection in its config (`"connection": "<name>"`), and a run finds that name as the person's own connection, else their home team's, else the workspace's. A run whose name finds no connection of this type, or whose connection allows no collection at all, does not start: the refusal names the node and what is missing. The node sends the collection a call names to Qdrant with the connection's key, so the key's own permissions decide which collections it reaches: give the node a key limited to the collections the connection allows. A call naming a collection the connection does not allow is refused before anything is sent to Qdrant.
 
 A connection may point at `localhost` or an address on your own network: the server does not check a connection's address. Which addresses a node can reach is the operator's network policy.
 
@@ -169,13 +169,9 @@ When the configuration is saved, the node checks the collection name: it must ma
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `qdrant.profile` | `string` | **Type of Qdrant host**<br/>Connect to... | `"cloud"` |
-| `qdrant.provider` | `string` |  | const: `"qdrant"` |
-| `qdrant.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names qdrant.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"qdrant"` |
-| `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-name>.<region>.qdrant.io |  |
-| `vector.cloud.port` |  |  | `6333` |
-| `vector.local.host` |  |  | `"localhost"` |
-| `vector.local.port` |  |  | `6333` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names qdrant.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"qdrant"` |
 
 ## Dependencies
 

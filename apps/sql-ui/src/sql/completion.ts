@@ -460,7 +460,7 @@ function snippetCandidates(): CompletionCandidate[] {
  * (A consequence worth knowing: a schema-qualified `db.table` reads as an
  * unresolvable qualifier and suppresses the app's suggestions at that caret.)
  *
- * @param model - The completion model for the connection.
+ * @param model - The completion model for the database.
  * @param textBefore - Buffer text up to the caret.
  * @param dialect - The engine dialect (quoting).
  * @param textAfter - Buffer text after the caret. Used ONLY to resolve aliases,

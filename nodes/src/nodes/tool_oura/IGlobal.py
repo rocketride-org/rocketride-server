@@ -25,9 +25,9 @@
 Oura tool node - global (shared) state.
 
 Reads the Oura API bearer token (an OAuth2 access token, or a legacy personal
-access token issued before their Dec 2025 deprecation) from the resolved node
-config, or, with none of the node's own, from its Oura connection (held on the
-instance), and opens the HTTP client every request goes through.
+access token issued before their Dec 2025 deprecation) from the node's Oura
+connection (held on the instance), and opens the HTTP client every request goes
+through.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from rocketlib import IGlobalBase
 
 from .oura_client import open_client
 
-#: The credential type a node with no token of its own asks the server for (services.json "credentials")
+#: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'oura'
 
 
@@ -48,28 +48,18 @@ class IGlobal(IGlobalBase):
     client: httpx.Client | None = None
 
     def beginGlobal(self) -> None:
-        """Install dependencies for execution mode, read the token and open the HTTP client.
+        """Install dependencies for execution mode, fetch the connection's token and open the HTTP client.
 
         Raises:
-            Exception: If the token is blank after stripping, so the pipeline
-                fails early with a node-specific message.
+            Exception: No Oura connection could be had, or its token is empty,
+                so the pipeline fails early with a node-specific message.
         """
         from depends import load_depends
 
         load_depends(__file__)
 
-        # The token reaches the node through its config (written in its Access Token
-        # setting), or, left empty, from its Oura connection, held on this instance;
-        # there is no process-env fallback
-        token = str(self.config.token or '').strip()
-        if not token:
-            token = self._fetch_connection()
-        self.token = token
-        if not self.token:
-            raise Exception(
-                "tool_oura: token is required - write it in the node's Access Token setting, or choose an Oura "
-                'connection for the node'
-            )
+        # The token is the Oura connection's, held on this instance; there is no process-env fallback
+        self.token = self._fetch_connection()
 
         # The one client (base URL and bearer) every request of this configuration goes through
         self.client = open_client(self.token)
@@ -89,9 +79,8 @@ class IGlobal(IGlobalBase):
             fields = self.server.credentials(CONNECTION_TYPE).fields
         except Exception as e:
             raise Exception(
-                f'tool_oura has no access token of its own, and no Oura connection could be had ({e}); set its '
-                'access token, or choose a connection for this node in its settings, or add one under Settings > '
-                'Agent Connections'
+                f'tool_oura runs on an Oura connection, but none could be had ({e}); choose a connection for this '
+                'node in its settings, or add one under Settings > Agent Connections'
             ) from None
         token = str(fields.get('token') or '').strip()
         if not token:

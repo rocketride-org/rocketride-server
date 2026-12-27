@@ -41,6 +41,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from rocketlib import IJson
 from rocketlib.config import ConfigError
 
 NODES_SRC = Path(__file__).resolve().parents[2] / 'src' / 'nodes'
@@ -237,6 +238,105 @@ def test_validate_config_rejects_an_unpinned_allow_list():
     )
     with pytest.raises(ValueError):
         endpoint.validateConfig(False)
+
+
+def engine_endpoint(sources, **params):
+    """An IEndpoint whose parameters come as the engine hands them: an IJson, arrays included."""
+    endpoint = IEndpoint.__new__(IEndpoint)
+    endpoint.endpoint = MagicMock(name='endpoint')
+    endpoint.endpoint.serviceConfig = {'parameters': IJson({'sources': sources, **params})}
+    return endpoint
+
+
+@pytest.mark.parametrize(
+    'allow, patterns',
+    [
+        ([], []),
+        ([{'allowPattern': '^https://news\\.example/'}], ['^https://news\\.example/']),
+        (
+            [{'allowPattern': '^https://news\\.example/'}, {'allowPattern': '^https://other\\.example/'}],
+            ['^https://news\\.example/', '^https://other\\.example/'],
+        ),
+    ],
+)
+def test_the_engines_allow_list_rows_reach_the_fetcher(allow, patterns):
+    sources = json.dumps([{'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed'}])
+    endpoint = engine_endpoint(sources, urlAllowList=allow)
+    # The engine's array, not a Python list: what the source used to refuse
+    assert not isinstance(endpoint.endpoint.serviceConfig['parameters']['urlAllowList'], list)
+
+    endpoint.validateConfig(False)
+    assert scan(endpoint) == ['a']
+    assert [p.pattern for p in endpoint._fetcher.allow_patterns] == patterns
+
+
+def test_the_engines_allow_list_is_enforced_on_a_url_it_does_not_match():
+    sources = json.dumps([{'name': 'a', 'kind': 'feed', 'url': 'https://elsewhere.example/feed'}])
+    endpoint = engine_endpoint(sources, urlAllowList=[{'allowPattern': '^https://news\\.example/'}])
+    scan(endpoint)
+    with pytest.raises(FetchError, match='not in the allow-list'):
+        endpoint._fetcher.check_url('https://elsewhere.example/feed')
+
+
+def test_the_engines_unpinned_allow_list_row_still_fails_the_source():
+    sources = json.dumps([{'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed'}])
+    endpoint = engine_endpoint(sources, urlAllowList=[{'allowPattern': 'news\\.example'}])
+    with pytest.raises(ValueError, match='must start with a literal'):
+        endpoint.validateConfig(False)
+    with pytest.raises(ValueError, match='must start with a literal'):
+        scan(endpoint)
+
+
+def test_a_parameter_conversion_error_is_raised_not_read_as_no_parameters(monkeypatch):
+    # An empty dict here would read as a source with no settings and hide the real error
+    class Broken:
+        @staticmethod
+        def toDict(value):
+            raise TypeError('cannot convert')
+
+    monkeypatch.setattr(sys.modules[IEndpoint.__module__], 'IJson', Broken)
+    endpoint = engine_endpoint(json.dumps([]), urlAllowList=[])
+    with pytest.raises(TypeError, match='cannot convert'):
+        endpoint._params()
+
+
+#: A password a person wrote into a source
+TYPED = 'S3cret-typed'
+
+
+@pytest.mark.parametrize(
+    'source',
+    [
+        {'name': 'a', 'kind': 'feed', 'url': f'https://reader:{TYPED}@news.example/feed'},
+        {'name': 'a', 'kind': 'feed', 'url': 'https://reader@news.example/feed'},
+        {'name': 'a', 'kind': 'feed', 'urls': ['https://news.example/ok', f'https://reader:{TYPED}@news.example/x']},
+        {'name': 'a', 'kind': 'feed', 'urls': [{'url': f'https://reader:pa/{TYPED}@news.example/feed'}]},
+        {'name': 'a', 'kind': 'feed', 'url': f'https://reader:{TYPED}@news.example/feed', 'enabled': False},
+        {'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed', 'headers': {'Authorization': TYPED}},
+        {'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed', 'headers': {'x-api-key': TYPED}},
+        {'name': 'a', 'kind': 'feed', 'url': 'https://news.example/feed', 'headers': {'Cookie': f'sid={TYPED}'}},
+    ],
+    ids=['url', 'user-only', 'second-url', 'slash-in-password', 'disabled', 'authorization', 'api-key', 'cookie'],
+)
+def test_a_source_that_carries_a_login_is_refused_saying_what_to_use(source):
+    """Red on the code that fetched a source with the login it held, stored and shown in clear in the pipeline."""
+    endpoint = make_endpoint([source, {'name': 'b', 'kind': 'feed', 'url': 'https://news.example/b'}])
+    with pytest.raises(ValueError) as refused:
+        endpoint.validateConfig(False)
+    said = str(refused.value)
+    assert said.startswith("Web Scraper source 'a': ")
+    assert 'holds a login' in said and 'HTTP Request tool with an HTTP API connection' in said
+    assert TYPED not in said and 'reader' not in said and 'news.example' not in said
+
+
+@pytest.mark.parametrize(
+    'url', ['https://medium.com/@someone/feed', 'https://news.example/search?q=a@b', 'https://news.example:8443/feed']
+)
+def test_an_at_sign_outside_the_host_part_is_no_login(url):
+    endpoint = make_endpoint(
+        [{'name': 'a', 'kind': 'feed', 'url': url, 'headers': {'Accept-Language': 'en', 'User-Agent': 'me@example'}}]
+    )
+    endpoint.validateConfig(False)
 
 
 # -- tools through IInstance ----------------------------------------------

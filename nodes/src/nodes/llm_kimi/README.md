@@ -8,7 +8,7 @@ Provides chat completion using Kimi and Moonshot models as an `llm`-class invoke
 
 Built on **langchain-openai** (`ChatOpenAI`) aimed at the Moonshot AI API (`/v1`) with the key of the node's Moonshot AI connection; the connection names the region (see Authentication). The **openai** SDK streams the reasoning models. The request's `max_tokens` is set from the selected model's output token limit.
 
-Temperature is set automatically per model family: Kimi K2 models run at temperature `1` (the API rejects any other value with "invalid temperature: only 1 is allowed for this model"), while the classic Moonshot v1 models run at temperature `0` for deterministic pipeline output.
+Temperature is set automatically per model: Moonshot fixes the temperature of the Kimi K3 and K2 models and refuses any other value, so their requests carry none (their entries in `services.json` pin `fixedTemperature`), while the classic Moonshot v1 models run at temperature `0` for deterministic pipeline output. A Custom model is sent temperature `0`.
 
 When the node configuration is saved, the node checks it against its schema; it no longer test-calls Moonshot AI: a connection's key is tested in Agent Connections.
 
@@ -24,7 +24,7 @@ The node reaches only the Moonshot AI API. To run a Kimi model on a server of yo
 
 Choose a model from the **Model** selector. Each listed model pins its model id,
 context window, and output limit, so the UI requires no additional model settings.
-The default is **Kimi K2.6** (`kimi-k2.6`).
+The default is **Kimi K3.1 Pro** (`kimi-k3.1-pro`).
 
 The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
@@ -32,18 +32,23 @@ The model settings (the selector, a custom model id and its token limits) are pe
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Kimi K2.6 **(default)** | `kimi-k2.6` | 262,144 | 16,384 |
+| Kimi K3.1 Pro **(default)** | `kimi-k3.1-pro` | 1,048,576 | 131,072 |
+| Kimi K3.1 Pro Highspeed | `kimi-k3.1-pro-highspeed` | 1,048,576 | 131,072 |
+| Kimi K3 | `kimi-k3` | 1,048,576 | 943,718 |
+| Kimi K2.7 Code | `kimi-k2.7-code` | 262,144 | 235,929 |
+| Kimi K2.6 | `kimi-k2.6` | 262,144 | 16,384 |
 | Kimi K2.5 | `kimi-k2.5` | 262,144 | 16,384 |
+| Kimi K2 Thinking | `kimi-k2-thinking` | 262,144 | 100,352 |
+| Kimi Latest | `kimi-latest` | 1,048,576 | 943,718 |
 | Moonshot v1 8K | `moonshot-v1-8k` | 8,192 | 4,096 |
 | Moonshot v1 32K | `moonshot-v1-32k` | 32,768 | 4,096 |
 | Moonshot v1 128K | `moonshot-v1-128k` | 131,072 | 4,096 |
-| MoonshotAI: Kimi K2 0711 | `kimi-k2` | 131,072 | 100,352 |
-| MoonshotAI: Kimi K2 0905 | `kimi-k2-0905` | 262,144 | 100,352 |
-| MoonshotAI: Kimi K2.7 Code | `kimi-k2.7-code` | 262,144 | 235,929 |
-| MoonshotAI: Kimi K2 Thinking | `kimi-k2-thinking` | 262,144 | 100,352 |
-| MoonshotAI Kimi Latest | `kimi-latest` | 1,048,576 | 943,718 |
-| MoonshotAI: Kimi K3 | `kimi-k3` | 1,048,576 | 943,718 |
 | Custom model | _(user-specified)_ | editable | editable |
+
+Deprecated models: `kimi-k2.7-code`, `kimi-k2.6`, `kimi-k2.5`, `kimi-k2-thinking`, `kimi-latest`, `moonshot-v1-8k`,
+`moonshot-v1-32k` and `moonshot-v1-128k`. The settings form does not offer them for a
+new choice. A pipeline that already uses one keeps it, and the form shows it marked deprecated. Move such pipelines to
+a current model, for example `kimi-k3.1-pro` in place of `kimi-k2.6`.
 
 ### Custom model
 
@@ -58,8 +63,7 @@ The node has no `apikey` or `serverbase` field and holds no key. Its service dec
 `moonshot` credential, so the key is the one held by an **Agent Connections** connection
 of the Moonshot AI type: add one in Settings → Agent Connections with your Moonshot AI
 API key (issued at the [Moonshot AI platform](https://platform.moonshot.ai/docs)) and the
-region that issued it, then choose it for the node (for yourself, your team or the
-workspace).
+region that issued it, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings).
 
 **The connection's region picks the host.** The type adds the `/v1` path:
 
@@ -69,9 +73,8 @@ workspace).
 | China (mainland) | `https://api.moonshot.cn`     |
 | Kimi Code        | `https://api.kimi.com/coding` |
 
-The node fetches its key when the pipeline starts. A pipeline started
-with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the
-node ("no connection chosen").
+The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the
+node ("has no connection yet: pick one in its settings, or add one").
 
 Rate-limit and connection errors are retried first; the error is shown once the retries
 are spent.
@@ -91,8 +94,10 @@ are not available in this text-only node.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `kimi.profile` | `string` | **Model**<br/>Kimi (Moonshot) LLM model | `"kimi-k2-6"` |
-| `model` | `string` | **Model**<br/>Kimi (Moonshot) model |  |
+| `model` | `string (selector)` | **Model**<br/>Kimi (Moonshot) LLM model<br/>One of: `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3`, `kimi-k2.7-code`, `kimi-k2.6`, `kimi-k2.5`, `kimi-k2-thinking`, `kimi-latest`, `moonshot-v1-8k`, `moonshot-v1-32k`, `moonshot-v1-128k`, `custom` | `"kimi-k3.1-pro"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `262144` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `16384` |
 
 ## Dependencies
 

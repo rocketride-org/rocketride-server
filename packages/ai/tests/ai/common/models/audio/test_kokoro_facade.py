@@ -81,6 +81,7 @@ class _Client:
     """Model-server client stand-in: records the load, answers with the WAV it was given."""
 
     loaded: list = []
+    commands: list = []
     wav: bytes = b''
     refuse = False
 
@@ -94,6 +95,7 @@ class _Client:
         _Client.loaded.append((model_name, model_type, loader_options))
 
     def send_command(self, command, arguments):
+        _Client.commands.append((command, arguments))
         return {'result': [{'wav_base64': base64.b64encode(_Client.wav).decode('ascii')}]}
 
     def disconnect(self):
@@ -117,6 +119,21 @@ def test_under_a_model_server_the_facade_proxies_and_returns_the_same_wav(monkey
     assert _Client.loaded == [('hexgrad/Kokoro-82M', 'kokoro', {'lang_code': 'a', 'repo_id': 'hexgrad/Kokoro-82M'})]
     assert shared.loaded_models() == {}
     remote.disconnect()
+
+
+def test_remote_synthesis_sends_the_command_the_model_server_serves(monkeypatch):
+    _Client.wav, _Client.commands, _Client.refuse = b'RIFF', [], False
+    monkeypatch.setattr(kokoro_loader, 'get_model_server_address', lambda: 'localhost:5590')
+    monkeypatch.setattr(kokoro_loader, 'ModelClient', _Client)
+    remote = Kokoro('a')
+    remote.synthesize('hello', 'af_heart')
+    remote.disconnect()
+    assert _Client.commands == [
+        (
+            'rrext_ms_inference',
+            {'inputs': [{'text': 'hello', 'voice': 'af_heart', 'speed': 1.0}], 'output_fields': ['wav_base64']},
+        )
+    ]
 
 
 def test_a_refused_remote_load_closes_its_connection(monkeypatch):

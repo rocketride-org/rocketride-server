@@ -135,7 +135,7 @@ def test_only_declared_flags_are_read():
 
 
 def test_gmail_send_tier_includes_modify_and_send_scopes():
-    access = resolve_google_access({'access': 'send'}, GMAIL)
+    access = resolve_google_access({'gmailAccess': 'send'}, GMAIL)
     assert f'{_G}/gmail.modify' in access.scopes
     assert f'{_G}/gmail.send' in access.scopes
 
@@ -145,7 +145,7 @@ def test_gmail_default_is_modify():
 
 
 def test_gmail_modify_is_writeable():
-    assert resolve_google_access({'access': 'modify'}, GMAIL).can_write is True
+    assert resolve_google_access({'gmailAccess': 'modify'}, GMAIL).can_write is True
 
 
 def test_gmail_declares_allow_hard_delete_flag():
@@ -155,21 +155,21 @@ def test_gmail_declares_allow_hard_delete_flag():
 
 def test_gmail_hard_delete_flag_flows_from_full_config():
     # IGlobal passes the whole node config; the flag must resolve alongside the tier.
-    access = resolve_google_access({'access': 'full', 'allowHardDelete': True}, GMAIL)
+    access = resolve_google_access({'gmailAccess': 'full', 'allowHardDelete': True}, GMAIL)
     assert access.flags['allowHardDelete'] is True
     access.require_flag('allowHardDelete', 'message_delete')  # must not raise
 
 
 def test_gmail_hard_delete_flag_defaults_off_at_full_tier():
     # Full tier alone is not consent: the gate stays closed until enabled.
-    access = resolve_google_access({'access': 'full'}, GMAIL)
+    access = resolve_google_access({'gmailAccess': 'full'}, GMAIL)
     assert access.flags['allowHardDelete'] is False
     with pytest.raises(GoogleAccessError):
         access.require_flag('allowHardDelete', 'message_delete')
 
 
 def test_gmail_full_tier_grants_full_mail_scope_and_writes():
-    access = resolve_google_access({'access': 'full'}, GMAIL)
+    access = resolve_google_access({'gmailAccess': 'full'}, GMAIL)
     assert access.scopes == ['https://mail.google.com/']
     assert access.can_write is True
 
@@ -197,7 +197,7 @@ def test_simple_editor_apps_have_no_flags_and_default_write(spec):
 
 @pytest.mark.parametrize('spec', [GMAIL, DRIVE, SHEETS, DOCS, CALENDAR, SLIDES, PEOPLE])
 def test_every_spec_has_a_readonly_tier_that_cannot_write(spec):
-    access = resolve_google_access({'access': 'readonly'}, spec)
+    access = resolve_google_access({spec.setting: 'readonly'}, spec)
     assert access.can_write is False
 
 
@@ -289,7 +289,7 @@ _CAN_WRITE_CASES = [
 
 @pytest.mark.parametrize('spec,tier,expected', _CAN_WRITE_CASES)
 def test_can_write_derived_from_scopes(spec, tier, expected):
-    assert resolve_google_access({'access': tier}, spec).can_write is expected
+    assert resolve_google_access({spec.setting: tier}, spec).can_write is expected
 
 
 def test_people_write_is_writable_despite_directory_readonly():
@@ -317,4 +317,4 @@ _EXACT_SCOPES = [
 
 @pytest.mark.parametrize('spec,tier,scopes', _EXACT_SCOPES)
 def test_exact_scope_strings(spec, tier, scopes):
-    assert resolve_google_access({'access': tier}, spec).scopes == scopes
+    assert resolve_google_access({spec.setting: tier}, spec).scopes == scopes

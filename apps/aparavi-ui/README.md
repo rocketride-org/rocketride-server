@@ -57,8 +57,10 @@ HIPAA compliance support, plus SSO and MFA capabilities. Secure by design.
 
 ## Configuration
 
-The app's pipeline holds no server address, login or key. Its two nodes run
-on connections, chosen for them in Settings > Agent Connections:
+The app's pipeline holds no server address, login or key. Its two nodes name
+their connections, `"connection": "Aparavi"` and `"connection": "OpenAI"`, and a
+run finds each name as the person's own connection, else their home team's,
+else the workspace's (Settings > Agent Connections):
 
 | Node | Connection |
 |---|---|

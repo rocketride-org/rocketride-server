@@ -32,6 +32,9 @@ def _engine(client=None):
     t._data_token = 'tok'
     t._launch = SimpleNamespace(address='127.0.0.1:20001', returncode=None)
     t._run_kind = 'dev'
+    # A private engine a request started, as __init__ leaves one: its pipeline events are its activity
+    t.shared = False
+    t._run_trigger = ''
     t._task_metrics = None
     t._status = SimpleNamespace(serviceUp=False, state=0, notes=None)
     t.state = EngineState.STARTING

@@ -47,9 +47,9 @@ import { DatabaseIcon } from '../icons';
 
 /** Props for the {@link OverviewPanel} component. */
 export interface OverviewPanelProps {
-	/** The connection's endpoint. */
+	/** The database's endpoint. */
 	endpoint: SqlEndpoint;
-	/** The connection's schema snapshot. */
+	/** The database's schema snapshot. */
 	snapshot: SchemaState;
 
 }
@@ -97,7 +97,7 @@ const styles = {
 // =============================================================================
 
 /**
- * The connection workbench's Overview page: schema metrics as MiniCards and
+ * The database workbench's Overview page: schema metrics as MiniCards and
  * the tables list as a LOCAL CardDataGrid. A row click (or a sidebar tree
  * click routed through the table-record request store) opens the table's
  * record drawer.
@@ -112,7 +112,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({ endpoint, snapshot
 	// shell's DetailPanel renders the back arrow and the peel-away sliver.
 	const [stack, setStack] = useState<string[]>([]);
 
-	// Sidebar tree clicks arrive as table-record requests for this connection.
+	// Sidebar tree clicks arrive as table-record requests for this database.
 	const request = useTableRecordRequest();
 	useEffect(() => {
 		if (request && request.key === endpoint.key) {
@@ -135,7 +135,7 @@ export const OverviewPanel: React.FC<OverviewPanelProps> = ({ endpoint, snapshot
 	const totalColumns = rows.reduce((sum, r) => sum + r.columns, 0);
 	const totalForeignKeys = rows.reduce((sum, r) => sum + r.foreignKeys, 0);
 
-	// The connection's declared-foreign-key graph, shared by every open
+	// The database's declared-foreign-key graph, shared by every open
 	// drawer so "Referenced by" and the join finder agree with each other.
 	const graph = useMemo(() => buildRelationGraph(snapshot.schema), [snapshot.schema]);
 

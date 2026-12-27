@@ -31,21 +31,16 @@ from __future__ import annotations
 import re
 
 import functools
-import urllib.parse
+
+from ai.common.utils.url_path import path_of, path_segment
 
 from .. import graph_client
 
 SERVICE = graph_client.GraphService(product='Word', superset_scopes=frozenset({'Files.ReadWrite.All'}))
 
-token_scope_report = functools.partial(graph_client.token_scope_report, SERVICE)
 request = functools.partial(graph_client.request, SERVICE)
 
 WORD_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-
-
-def _seg(value: str) -> str:
-    """URL-encode a single path segment (item ids may contain '!' etc.)."""
-    return urllib.parse.quote(value, safe='')
 
 
 _ITEM_ID_RE = re.compile(r'[A-Za-z0-9!]{15,}$')
@@ -60,16 +55,19 @@ def it(base: str, item: str) -> str:
     """Item address for a drive path ('Docs/report.docx', containing '/') or a single-segment item id.
 
     Mirrors onedrive/client.py's ``it()`` helper — defined locally here per
-    the Task 9 brief rather than importing across service subpackages. A path
-    may have multiple already-valid segments, so each segment is
-    percent-encoded (``safe='/'`` preserves the separators) before being
-    interpolated into the ``root:/{path}:`` addressing form — an unencoded
-    space raises ``http.client.InvalidURL`` and an unencoded ``#`` truncates
-    the path, silently addressing the wrong item.
+    the Task 9 brief rather than importing across service subpackages. A
+    path's segments are each percent-encoded (``path_of``) before being
+    interpolated into the ``root:/{path}:`` addressing form, so a space or a
+    ``#`` stays inside its segment; a ``.`` or ``..`` segment, an empty one, a
+    backslash, a %-escape or a control character is refused, so no path
+    leaves the acting user's drive.
+
+    Raises:
+        ValueError: A path or an id that could reach another path.
     """
     if looks_like_item_id(item):
-        return f'{base}/drive/items/{_seg(item)}'
-    return f'{base}/drive/root:/{urllib.parse.quote(item, safe="/")}:'
+        return f'{base}/drive/items/{path_segment(item, "item")}'
+    return f'{base}/drive/root:/{path_of(item, "path")}:'
 
 
 def download_docx(auth, base: str, file: str) -> tuple[bytes, str]:

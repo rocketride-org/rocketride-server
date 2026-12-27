@@ -263,12 +263,12 @@ class TestRoutingAliases:
         assert [entry['id'] for entry in found] == ['gpt-4o']
 
     def test_a_local_model_id_with_a_colon_is_not_a_routing_alias(self):
-        """Ollama-style IDs (deepseek-r1:7b) are real names; only OpenRouter's variants are not."""
+        """Ollama-style IDs (gemma4:12b) are real names; only OpenRouter's variants are not."""
         # llm_ollama's real branch: an Ollama model id carries its size after the colon
         profiles = get_profiles(str(_REPO_ROOT / 'nodes/src/nodes/llm_ollama/services.json'))
-        local = profiles.get('deepseek-r1:7b')
+        local = profiles.get('gemma4:12b')
 
-        assert local, 'expected the local deepseek-r1:7b branch of llm_ollama to still be here'
+        assert local, 'expected the local gemma4:12b branch of llm_ollama to still be here'
         assert not local.get('deprecated')
         assert local['model'].partition(':')[2] not in _ROUTING_VARIANTS
 

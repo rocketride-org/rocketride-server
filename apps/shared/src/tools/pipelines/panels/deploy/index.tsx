@@ -20,6 +20,7 @@
 import React, { useMemo } from 'react';
 import type { ComponentProps } from 'react';
 import { commonStyles } from 'shell';
+import type { IPublishCheckHost } from 'shared/components/deploy';
 import { DeployPanel } from './DeployPanel';
 import type { DeploySnapshot } from './DeployPanel';
 import type { DeployTeamRef, TeamDeployment, TeamDeploymentRow } from './types';
@@ -61,6 +62,10 @@ export interface IPipelineDeploy {
 	publish: (comment: string, deployTo?: string) => Promise<void>;
 	/** Point a team at a registry version (promotion and rollback alike). */
 	deployVersion: (version: number, teamId: string) => Promise<void>;
+	/** The check the Publish confirmation runs for the chosen audience: what
+	 *  the version uses and what that audience lacks (`deploy.uses`), and the
+	 *  node "Choose another…" opens. Absent: the confirmation checks nothing. */
+	publishCheck?: IPublishCheckHost;
 	/** LIVE team deployments as RAW facts (team, pointer, state, schedule
 	 *  records). Source names resolve HERE against the pipeline, never in the
 	 *  host — the derivation exists once for both hosts. */
@@ -210,6 +215,7 @@ export const DeployTab: React.FC<IDeployTabProps> = ({ deploy, sources, pipeline
 			{...(deploy.saveDocument ? { onSaveDocument: deploy.saveDocument } : {})}
 			onPublish={deploy.publish}
 			onDeploy={deploy.deployVersion}
+			{...(deploy.publishCheck ? { publishCheck: deploy.publishCheck } : {})}
 			{...(deploy.openDeployment ? { onOpenDeployment: deploy.openDeployment } : {})}
 		/>
 	);

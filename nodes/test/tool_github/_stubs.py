@@ -15,7 +15,8 @@ imported earlier, so file order does not matter.
 ``ai.common.utils.decode_data_url`` and the tool-argument validators the node uses
 (``normalize_tool_input``, ``require_str``, ``require_int``, ``optional_str``,
 ``optional_int``, ``optional_bool``, ``int_arg``) are the real helpers loaded from source: the node's PEM handling and input validation must match
-what the engine does, not a copy of it.
+what the engine does, not a copy of it. So are ``no_cookie_session`` and ``ConnectionOrigin`` (with its error),
+the rule the connection's API URL is checked by.
 """
 
 from __future__ import annotations
@@ -47,34 +48,40 @@ _TOOL_ARG_HELPERS = (
 
 STUB_MODULE_NAMES = ('rocketlib', 'ai', 'ai.common', 'ai.common.utils')
 
-# The branch each auth leaf is stored under (plan section 5.6.2): a flat test
-# config names the leaves, ``to_conn_config`` nests them where the resolver reads.
-_BRANCH_OF = {'token': 'pat', 'appId': 'app', 'privateKey': 'app', 'installationId': 'app'}
+#: The GitHub connection's fields as the node is handed them: its API URL, its credential mode and the
+#: mode's own fields. A flat test config naming any of them names the connection.
+CONNECTION_FIELDS = ('apiUrl', 'credentialMode', 'pat', 'appId', 'privateKey', 'installationId')
+
+#: The API URL a GitHub connection's form starts with: GitHub.com's REST API.
+GITHUB_COM = 'https://api.github.com'
 
 #: The stored config the current ``install_stubs`` call bound; ``conn_config()`` reads it.
 _CURRENT_CONN_CONFIG: dict = {}
 
+#: The connection fields the current ``install_stubs`` call bound; ``connection_fields()`` reads them.
+_CURRENT_CONNECTION: dict = {}
+
 
 def to_conn_config(flat: dict | None) -> dict:
-    """Nest a flat test config into the path-addressed shape the resolver expects.
+    """The node's stored config from a flat test config: every key but the connection's fields."""
+    return {key: value for key, value in (flat or {}).items() if key not in CONNECTION_FIELDS}
 
-    A ``credentialMap`` written as a dict (repository to credential, the terse form
-    the routing tests use) is stored as the form's rows, which is the array leaf
-    the schema declares; a list or a string is stored as given.
+
+def connection(**fields) -> dict:
     """
-    nested: dict = {}
-    for key, value in (flat or {}).items():
-        branch = _BRANCH_OF.get(key)
-        if branch:
-            nested.setdefault(branch, {})[key] = value
-        elif key == 'credentialMap' and isinstance(value, dict):
-            nested[key] = [
-                {'credentialRepository': repository, 'credentialValue': credential}
-                for repository, credential in value.items()
-            ]
-        else:
-            nested[key] = value
-    return nested
+    A GitHub connection's fields as the server hands them to the node.
+
+    The form's defaults stand for what ``fields`` leave out: GitHub.com's API URL and the
+    ``pat`` credential mode, as a connection saved without changing them holds. A test of
+    a GitHub App names ``credentialMode='app'`` (``_fake_github.app_config`` does).
+    """
+    return {'apiUrl': GITHUB_COM, 'credentialMode': 'pat', **fields}
+
+
+def to_connection(flat: dict | None) -> dict:
+    """The GitHub connection a flat test config names (``connection``); empty when it names no field of one."""
+    named = {key: value for key, value in (flat or {}).items() if key in CONNECTION_FIELDS}
+    return connection(**named) if named else {}
 
 
 def conn_config() -> dict:
@@ -82,9 +89,13 @@ def conn_config() -> dict:
     return dict(_CURRENT_CONN_CONFIG)
 
 
+def connection_fields() -> dict:
+    """The connection fields bound by the enclosing ``scoped_stubs``; empty when the config named none."""
+    return dict(_CURRENT_CONNECTION)
+
+
 # What the schema's defaults give every option the node's readers touch.
 _OPTION_DEFAULTS = {
-    'authType': 'pat',
     'readOnly': False,
     'tools': [],
     'graphqlAllowMutations': False,
@@ -97,10 +108,9 @@ _OPTION_DEFAULTS = {
 class FlatConfig(Mapping):
     """A flat test config read the way the node reads its ``ConfigView``: by item and attribute.
 
-    For the parser-level tests: the schema stores a ``credentialMap`` as the form's rows,
-    so a map written as an object or as JSON text, a bad row key or a bad value never
-    reaches the node through the resolver. These tests check the node's own readers
-    (``node_config``), so they hand them the config directly, defaults applied.
+    For the reader-level tests: a value the schema refuses (a ``defaultRepo`` that is not
+    text, say) never reaches the node through the resolver. These tests check the node's own
+    readers (``node_config``), so they hand them the config directly, defaults applied.
     """
 
     def __init__(self, flat: dict | None) -> None:
@@ -189,13 +199,16 @@ def _load_real_no_env_http():
 
 
 def install_stubs(node_config: dict | None = None) -> None:
-    """Bind ``node_config`` (flat leaves) as the stored config and stub the node's engine-only deps.
+    """Bind ``node_config`` (flat leaves) as the stored config and the connection, and stub the node's engine-only deps.
 
-    The stub ``rocketlib`` keeps the REAL ``IGlobalBase`` so ``self.config`` resolves
-    through the engine's schema for tool_github; ``warning`` is a Mock the tests inspect.
+    The connection's fields (``CONNECTION_FIELDS``) are bound apart from the node's own
+    settings. The stub ``rocketlib`` keeps the REAL ``IGlobalBase`` so ``self.config``
+    resolves through the engine's schema for tool_github; ``warning`` is a Mock the tests
+    inspect.
     """
-    global _CURRENT_CONN_CONFIG
+    global _CURRENT_CONN_CONFIG, _CURRENT_CONNECTION
     _CURRENT_CONN_CONFIG = to_conn_config(node_config)
+    _CURRENT_CONNECTION = to_connection(node_config)
 
     mod_rl = types.ModuleType('rocketlib')
     # The real submodules by their sys.modules entries, so a leaked stub parent cannot hide them.
@@ -206,7 +219,7 @@ def install_stubs(node_config: dict | None = None) -> None:
     # imports) loads the real one instead of failing with "'rocketlib' is not a package".
     mod_rl.__path__ = [str(Path(mod_rl.engine.__file__).parent)]
     mod_rl.__package__ = 'rocketlib'
-    # The real self.server errors: the connection mode catches the no-connection refusal by its class
+    # The real self.server errors, by their class
     gateway = importlib.import_module('rocketlib.server')
     mod_rl.GatewayError = gateway.GatewayError
     mod_rl.NoConnectionError = gateway.NoConnectionError
@@ -261,6 +274,11 @@ def install_stubs(node_config: dict | None = None) -> None:
     # returning a plain session would read the environment and carry a cookie through a redirect,
     # which is what the node moved off, so the tests of that would pass on the old behaviour
     mod_ai_common_utils.no_cookie_session = _load_real_no_env_http().no_cookie_session
+    # The REAL connection-URL rule: the API URL check builds its result with it, so a stand-in would
+    # decide which addresses the token may go to
+    connection_origin = real_utils('connection_origin')
+    mod_ai_common_utils.ConnectionOrigin = connection_origin.ConnectionOrigin
+    mod_ai_common_utils.ConnectionOriginError = connection_origin.ConnectionOriginError
     sys.modules['ai.common.utils'] = mod_ai_common_utils
 
 

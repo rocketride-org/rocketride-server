@@ -42,10 +42,9 @@ The node has no fields of its own. Choose a Notion connection for it (see Authen
 The node has no `apikey` field and holds no key. Its service declares a `notion`
 credential, so the secret is the one held by an **Agent Connections** connection of the
 Notion type: create an internal integration at <https://www.notion.so/my-integrations>,
-add a Notion connection in Settings → Agent Connections with its secret, then choose it
-for the node (for yourself, your team or the workspace). The node fetches its key when
-the pipeline starts; `ROCKETRIDE_NOTION_APIKEY` and `NOTION_API_KEY` are not read. A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+add a Notion connection in Settings → Agent Connections with its secret, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key when
+the pipeline starts; `ROCKETRIDE_NOTION_APIKEY` and `NOTION_API_KEY` are not read. A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 The connection allows exactly the calls the eight tools make: `POST /v1/search`, `GET`
 of a database, a data source or a page, `POST` of a data source query, `POST /v1/pages`,

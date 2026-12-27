@@ -102,7 +102,7 @@ GOOGLE_WORKSPACE: Dict[str, Any] = {
                             default='my_customer',
                         ),
                         _leaf('adminEmail', 'service.adminEmail', type='string', title='Admin email', required=True),
-                        _leaf('serviceKey', 'service.serviceKey', type='string', title='Service key', secret=True),
+                        _leaf('serviceKey', 'service.serviceKey', type='string', title='Service key'),
                         _ACCESS,
                     ],
                 },

@@ -61,6 +61,7 @@ import { sourceKindOf } from './panels/deploy/sourceKind';
 import type { SourceKind } from './panels/deploy/sourceKind';
 import { sourceInputLanes } from './panels/params/callBody';
 import { paramTargetProviders, pipelineExampleParams } from './panels/params/callExamples';
+import { watchOpenNode } from './openNodeRequest';
 import type { ServiceParamDescriptor } from 'rocketride';
 
 
@@ -482,6 +483,16 @@ const ProjectView: React.FC<IProjectViewProps> = ({ project, documentTitle, serv
 			updateViewState({ mode: id as ProjectViewMode });
 		},
 		[updateViewState]
+	);
+
+	// A request to open one of this pipeline's nodes (openNodeRequest) shows the canvas, which opens the node
+	const projectIdForRequests = project?.project_id;
+	useEffect(
+		() =>
+			watchOpenNode((request) => {
+				if (request.projectId === projectIdForRequests) updateViewState({ mode: 'design' });
+			}),
+		[projectIdForRequests, updateViewState]
 	);
 
 	// --- CanvasPanel callbacks -------------------------------------------------

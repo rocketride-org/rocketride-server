@@ -31,7 +31,9 @@
  * so a caller still writing the old form learns what to write instead of
  * landing on another rung. `submit()`, `tool()` and `interfaces()` lost the
  * option from their types and refuse it the same way when an untyped caller
- * still sends it. A rooted address rides the token slot unchanged.
+ * still sends it; `use()` and `getTaskToken()` never had it and refuse it
+ * too, where it was dropped without a word. A rooted address rides the token
+ * slot unchanged.
  */
 
 import { DataPipe, RocketRideClient } from '../src/client';
@@ -45,7 +47,7 @@ function makeClientShell(): { client: RocketRideClient; requests: Array<Record<s
 	shell.buildRequest = (command: string, fields: Record<string, unknown>) => ({ command, ...fields });
 	shell.request = async (request: Record<string, unknown>) => {
 		requests.push(request);
-		return { success: true, body: { pipeId: 1, traceId: 't' } };
+		return { success: true, body: { pipeId: 1, traceId: 't', token: '=control/1' } };
 	};
 	shell.didFail = () => false;
 	shell.debugMessage = () => undefined;
@@ -72,6 +74,37 @@ describe('the retired team option', () => {
 		await expect(untyped.tool.call(client, { address: 'acme.docBrain', tool: 'dialect', team: 'Production' })).rejects.toThrow('team= is retired');
 		await expect(untyped.interfaces.call(client, 'acme.docBrain', { team: 'Production' })).rejects.toThrow('team= is retired');
 		expect(requests).toEqual([]);
+	});
+
+	it('refuses a team sent by an untyped caller to use() before a run starts', async () => {
+		// Dropped, the run started on the caller's own rung while they meant the team's
+		const { client, requests } = makeClientShell();
+		const untyped = client as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+		for (const start of [{ pipeline: { components: [] } }, { filepath: './missing.pipe' }, { app: { appId: 'acme.app', pipe: 'main', version: 1 } }]) {
+			await expect(untyped.use.call(client, { ...start, team: 'Production' })).rejects.toThrow('team= is retired: write a rooted address, @<team>/... or =team/<tid>/..., with submit(); a run started here is your own');
+		}
+		expect(requests).toEqual([]);
+	});
+
+	it('refuses a team sent by an untyped caller to getTaskToken(), naming teamId', async () => {
+		// Dropped, the id was the caller's own run's, and terminate() stopped that one
+		const { client, requests } = makeClientShell();
+		const untyped = client as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+		await expect(untyped.getTaskToken.call(client, { projectId: 'docBrain', source: 'chat_1', team: 'Production' })).rejects.toThrow('team= is retired: pass teamId');
+		expect(requests).toEqual([]);
+	});
+
+	it.each([undefined, null, ''])('an empty team (%p) changes nothing, and teamId is sent as given', async (team) => {
+		const { client, requests } = makeClientShell();
+		const untyped = client as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+		for (const teamId of ['=team/4f1c', '=org/9a', '@public', '4f1c']) {
+			await untyped.getTaskToken.call(client, { projectId: 'docBrain', source: 'chat_1', teamId, team });
+			expect(requests.pop()?.arguments).toEqual({ projectId: 'docBrain', source: 'chat_1', teamId });
+		}
+		await untyped.use.call(client, { pipeline: { components: [] }, team });
+		expect(requests).toHaveLength(1);
+		expect(requests[0].command).toBe('execute');
+		expect(requests[0].arguments).not.toHaveProperty('team');
 	});
 
 	it('sends a rooted address to interfaces() and tool() with no team argument', async () => {

@@ -41,7 +41,7 @@ interface IconProps {
 const defaultStyle: CSSProperties = { width: '100%', height: '100%', display: 'block' };
 
 /**
- * Database cylinder icon (outline), for connections and database entries.
+ * Database cylinder icon (outline), for databases and database entries.
  *
  * @param props - Icon props (optional style override).
  * @returns The SVG element.

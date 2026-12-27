@@ -46,7 +46,7 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
     client = iglobal.client
     iglobal.endGlobal()
 
-    assert server.fetches == [('exa', ())]
+    assert server.fetches == ['exa']
     kwargs = dict(client.kwargs)
     # The shared cookie store every node client is given; what it keeps is proved in ai.common.utils
     # The store the node is given keeps none: its policy admits no domain

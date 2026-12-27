@@ -41,18 +41,13 @@ from ai.modules.task.task_control import TaskControl
 ADDRESS = 'acme.myPipe.dropper_1'
 
 
-def test_a_spec_run_names_its_address_and_rung_and_no_version():
-    """The caller's own Play run serves through no publication: no version, no pinned."""
-    assert TaskControl(rung='spec', address=ADDRESS).run_identity() == {'address': ADDRESS, 'rung': 'spec'}
-    # Whatever the control carries, a spec run reports none
-    assert TaskControl(rung='spec', address=ADDRESS, version=3, pinned=True).run_identity() == {
-        'address': ADDRESS,
-        'rung': 'spec',
-    }
+def test_a_sent_run_names_its_address_and_rung_and_no_version():
+    """The caller's sent pipeline runs on @me and serves through no publication: no version, no pinned."""
+    assert TaskControl(rung='me', address=ADDRESS).run_identity() == {'address': ADDRESS, 'rung': 'me'}
 
 
 def test_a_publications_run_adds_the_version_it_serves():
-    """Every rung but spec: the registry version the run serves, and no pinned unless the caller pinned it."""
+    """Every rung: the registry version a publication's run serves, and no pinned unless the caller pinned it."""
     for rung in ('me', 'team', 'org', 'public'):
         assert TaskControl(rung=rung, address=ADDRESS, version=3).run_identity() == {
             'address': ADDRESS,

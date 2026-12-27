@@ -27,35 +27,29 @@ In **index mode**, use the `text` lane for raw text and queries run BM25-style m
 
 ## Profiles
 
-The directory registers two backends and each keeps its own default. The
-Elasticsearch service's profiles are its deployment types, and it defaults
-to **Self-managed Elasticsearch** (`self-managed`). The OpenSearch service
-has no deployment choice: its profiles are the three values of its
-**Authentication** selector, and it defaults to **Basic authentication**
-(`basic`). Both defaults are marked below; which one applies depends on the
-service you added to the pipeline. The Mode column is the store mode each
-service starts in.
+The directory registers two backends. The Elasticsearch service has no
+profiles: every deployment (self-managed, Elastic Cloud Hosted or Serverless)
+is reached alike, on the node's Elasticsearch connection. The OpenSearch
+service's profiles are the two values of its **Store Mode** selector, and it
+defaults to **Index - BM25 text search** (`index`). How either service signs
+in is its connection's (see [Authentication](#authentication)).
 
-| Profile | Backend | Mode |
+| Profile | Backend | Search |
 | --- | --- | --- |
-| Self-managed Elasticsearch **(default)** | Elasticsearch | Vector store |
-| Elastic Cloud Hosted | Elasticsearch | Vector store |
-| Elastic Cloud Serverless | Elasticsearch | Vector store |
-| Basic authentication **(default)** | OpenSearch | Index |
-| No authentication | OpenSearch | Index |
-| OpenSearch connection (Settings > Agent Connections) | OpenSearch | Index |
+| Index - BM25 text search **(default)** | OpenSearch | BM25 text search |
+| Vector store - semantic search | OpenSearch | k-NN semantic search over embeddings |
 
 ## Configuration
 
-Select the service and deployment profile before choosing the index or collection and search mode. Elasticsearch and OpenSearch have separate connection fields and separate index implementations, even though both expose the same core input lanes. Set the mode and index deliberately before first ingest; otherwise data can be written to an index with mappings intended for the other mode.
+Choose the service and its connection before choosing the index or collection and search mode. Elasticsearch and OpenSearch have separate connection types and separate index implementations, even though both expose the same core input lanes. Set the mode and index deliberately before first ingest; otherwise data can be written to an index with mappings intended for the other mode.
 
 ### Elasticsearch
 
-The Elasticsearch profiles are self-managed, cloud-hosted, and cloud-serverless. Self-managed takes the cluster's **Host** and **Port** (`localhost:9200` by default) and sends no key; keep it for a local or independently hosted cluster. The two Elastic Cloud profiles take no host, port or key: the node reaches the deployment on its **Elasticsearch connection** (see [Authentication](#authentication)), whose URL names the deployment and its port. Pick the profile that matches the deployment; the two cloud profiles behave the same.
+The node holds no host, port or key: it reaches its cluster on its **Elasticsearch connection** (see [Authentication](#authentication)), whose URL names the cluster, its scheme and its port, whatever the deployment: a self-managed cluster (`http://localhost:9200`, say), or an Elastic Cloud Hosted or Serverless deployment. The code treats every deployment alike.
 
-The index name defaults to `rocketride` and must be 1–255 lowercase letters, digits, `.`, `_`, or `-`. Slashes and spaces are invalid. On the two Elastic Cloud profiles saving also warns unless it starts with a letter or a digit: a name starting with `.` is a hidden or system index. Saving the node never contacts the server: a save checks the settings' shape and warns about a bad index name or a zero port (and, for OpenSearch, an empty host, a bad collection name, or basic authentication with no username).
+The index name defaults to `rocketride` and must be 1–255 lowercase letters, digits, `.`, `_`, or `-`. Slashes and spaces are invalid. Saving also warns unless it starts with a letter or a digit: Elasticsearch refuses a name starting with `_` or `-` and the names `.` and `..`, and deprecates a name starting with `.` (except for hidden indices and internal indices managed by plugins), so such a name is discouraged; the node still sends it as given. Saving the node never contacts the server: a save checks the settings' shape and warns about a bad index name (and, for OpenSearch, a bad collection name).
 
-When the node starts, it makes one `info()` call to the server, a single attempt with no retries that gives up after 10 seconds (the Elasticsearch store's own calls wait up to 60). The start stops only when that call cannot succeed for any later call either. On the self-managed profile Elasticsearch reports "Elasticsearch: could not reach Elasticsearch (unreachable): check the node's Host and Port" (`timed out` or `TLS refused` in place of `unreachable`), and a server that wants a key as "Elasticsearch: Elasticsearch refused the key: check the node's Deployment Type" (the profile sends none). On an Elastic Cloud profile the same failures end "check the node's Elasticsearch connection". OpenSearch reports "OpenSearch: could not reach OpenSearch (unreachable): check the node's Host" and "OpenSearch: OpenSearch refused the sign-in: check the node's Username and Password" ("... check the node's Authentication" when it is `none`). Any other answer means the server is there and the node starts: a key limited to its index gets a 403 on `info()` because it lacks the cluster `monitor` privilege, and it still starts and works.
+When the node starts, it makes one `info()` call to the server, a single attempt with no retries that gives up after 10 seconds (the Elasticsearch store's own calls wait up to 60). The start stops only when that call cannot succeed for any later call either. Elasticsearch reports "Elasticsearch: could not reach Elasticsearch (unreachable): check the node's Elasticsearch connection" (`timed out` or `TLS refused` in place of `unreachable`), and a cluster that refuses the key, or wants one the connection does not hold, as "Elasticsearch: Elasticsearch refused the key: check the node's Elasticsearch connection". OpenSearch, in either of its connection's modes, reports "OpenSearch: could not reach OpenSearch (unreachable): check the node's OpenSearch connection" and "OpenSearch: OpenSearch refused the sign-in: check the node's OpenSearch connection". Any other answer means the server is there and the node starts: a key limited to its index gets a 403 on `info()` because it lacks the cluster `monitor` privilege, and it still starts and works.
 
 ### Elasticsearch Store Mode and retrieval
 
@@ -79,9 +73,9 @@ The node scans every matching text hit in batches of 500 with a one-minute scrol
 
 ### OpenSearch
 
-OpenSearch uses the configured host, collection, and the **Authentication** choice: `basic` (the default) sends the configured username and password, `none` sends no credentials. The service starts in index mode, unlike Elasticsearch's vector-store default. The collection defaults to `rocketride` and allows lowercase letters, numbers, and underscores. Choose a new collection before switching a production workload between modes, rather than relying on a common name to be safe for both mappings.
+OpenSearch uses the configured collection on the server of the node's **OpenSearch connection** (see [Authentication](#authentication)); the node holds no host. The connection's **Authentication** says how it signs in: `basic` (the default) with the connection's username and password, `none` with no credentials. The service starts in index mode, unlike Elasticsearch's vector-store default. The collection defaults to `rocketride` and allows lowercase letters, numbers, and underscores. Choose a new collection before switching a production workload between modes, rather than relying on a common name to be safe for both mappings.
 
-When **Authentication** is `basic`, a host without a scheme gets `http://`, then an `http://` URL is upgraded to `https://`. The host and the authentication choice jointly determine the connection, not just the text entered in **Host**. Over `https://` the client always verifies the server's certificate and its name, whichever authentication is chosen, against the roots the engine trusts; nothing in the node turns verification off. A cluster with a private or self-signed certificate needs its CA trusted by the server (the server's outbound CA setting), not by the node.
+With `none`, a connection URL without a scheme gets `http://`. With `basic`, the connection's URL is reached over `https://`: a URL with no scheme, or `http://`, is upgraded. A connection URL that carries a login (`https://user:password@host`) is refused when the node starts, naming the setting: the client would sign in with it, and a login belongs in an OpenSearch connection's username and password. Over `https://` the client always verifies the server's certificate and its name, whichever authentication is chosen, against the roots the engine trusts; nothing in the node turns verification off. A cluster with a private or self-signed certificate needs its CA on the connection, or trusted by the server (the server's outbound CA setting), not by the node.
 
 ### OpenSearch Store Mode, embedding dimension, and score
 
@@ -99,29 +93,31 @@ The OpenSearch text path emits every matching hit it scans, as answers, text, an
 
 ## Authentication
 
-Self-managed Elasticsearch supplies no credentials to its client configuration and takes no connection. OpenSearch uses the configured username and password when **Authentication** is `basic`, its default; the connection normalizes the host to HTTPS in that case. With OpenSearch **Authentication** set to `none`, the implementation passes no username or password to the client.
+Every Elasticsearch node takes an Elasticsearch connection, and every OpenSearch node an OpenSearch connection.
 
 ### OpenSearch connection
 
-With OpenSearch **Authentication** set to **OpenSearch connection**, the node holds no login of its own: it uses the server and login an **OpenSearch** connection holds (Settings → Agent Connections → Add connection → OpenSearch, then choose it for the node, for yourself, your team or the workspace). The connection names the server's URL, a username and a password and, for a cluster behind a private or self-signed CA, that CA's PEM certificate, trusted beside the usual roots (and the server's outbound CA), never instead of them. The node fetches the connection when the pipeline starts and keeps its client, for that caller only, until the pipeline ends. It signs in only to the connection's server, over HTTPS (a URL with no scheme, or `http://`, is reached with `https://`, as with `basic`); the node's **Host** is not used. A pipeline whose node has no connection chosen fails to start with a sentence naming what to do. `basic` stays the default, and every pipeline saved with `basic` or `none` runs exactly as before and asks for no connection.
+The node holds no host or login of its own: it uses the server an **OpenSearch** connection holds (Settings → Agent Connections → Add connection → OpenSearch, then name it in the node's settings, for yourself, your team or the workspace). The connection names the server's URL, its **Authentication** and, for a cluster behind a private or self-signed CA, that CA's PEM certificate, trusted beside the usual roots (and the server's outbound CA), never instead of them. Its authentication is one of two modes: `basic`, the default, holds a username and a password, and the node signs in with them only to the connection's server, over HTTPS (a URL with no scheme, or `http://`, is reached with `https://`); `none` holds neither, and the node passes no username or password to the client. The node fetches the connection when the pipeline starts and keeps its client, for that caller only, until the pipeline ends. A pipeline whose node has no connection chosen, or whose connection has an empty URL or, on `basic`, an empty username or password, fails to start with a sentence naming what to do.
 
-### Elasticsearch connection (Elastic Cloud profiles)
+A pipeline saved before the server moved to the connection still holds `host` and `auth` in the node's config; it is refused as holding unknown settings. Remove them, and put the server's URL and authentication on the node's OpenSearch connection. The node's tile shows the collection.
 
-On the **Elastic Cloud Hosted** and **Elastic Cloud Serverless** profiles the node's configuration names no host, port or key. It declares that it needs an **Elasticsearch connection**: a keyring entry that holds
+### Elasticsearch connection
+
+The node's configuration names no host, port or key. It declares that it needs an **Elasticsearch connection**: a keyring entry that holds
 
 | Field    | What it is                                                                                                                                                                                                                      |
 | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`    | The deployment's Elasticsearch endpoint, with `https://` and its port: `https://<deployment>.es.<region>.<provider>.cloud.es.io:9243` for a Hosted deployment on its usual port, `https://<project>.es.<region>.<provider>.elastic.cloud` for Serverless (443). A URL with no port goes to 443 |
-| `caCertificate` | Optional: the PEM certificate of the CA behind the deployment's own certificate (a private CA, or a self-signed server). It is trusted beside the usual roots and the server's outbound CA, never instead of them |
-| `apikey` | The API key (secret): the **Encoded** value Kibana shows when the key is created, sent as `Authorization: ApiKey <value>`                                                                                                        |
+| `url`    | The cluster's Elasticsearch endpoint, with its scheme and port: `http://<host>:9200` for a self-managed cluster on its usual port, `https://<deployment>.es.<region>.<provider>.cloud.es.io:9243` for a Hosted deployment, `https://<project>.es.<region>.<provider>.elastic.cloud` for Serverless (443). A URL with no port goes to 443 for `https://` and 80 for `http://`; one with no `http://` or `https://` (`localhost:9200`) is refused when the node starts |
+| `caCertificate` | Optional: the PEM certificate of the CA behind the cluster's own certificate (a private CA, or a self-signed server). It is trusted beside the usual roots and the server's outbound CA, never instead of them |
+| `apikey` | Optional, secret: the **Encoded** value Kibana shows when the key is created, sent as `Authorization: ApiKey <value>`. Leave it empty for a cluster that takes no key (a self-managed cluster with security off): the node then sends no `Authorization` header |
 
-Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. Each level chooses, per node of an agent, one of its own connections; a run uses the person's own choice, else their home team's, else the workspace's. A run with no choice for this node does not start: the refusal names the node. A node on the self-managed profile is never asked for one.
+Connections are added under **Settings › Agent Connections**. A connection belongs to one level: a person, a team or the workspace. The node names its connection in its config (`"connection": "<name>"`), and a run finds that name as the person's own connection, else their home team's, else the workspace's, so on a pipeline many people call, each caller's documents go to the cluster their own connection names. A run whose name finds no connection of this type does not start: the refusal names the node. A connection with an empty URL, or a login written into its URL, is refused when the node starts, naming the field; an empty key is never sent.
 
-The API key is the connection's, kept encrypted in the server's keyring. The node fetches its connection when the pipeline starts and builds elasticsearch-py's own client from it, which sends every request straight to the connection's URL with the key in `Authorization`. Elasticsearch checks each request against the key's privileges, and the node limits nothing beyond them: it reaches every index the key can, so give the key a role descriptor that names only the node's index. The connection's **Test** asks `GET /_security/_authenticate`, which any valid key may call.
+The API key is the connection's, kept encrypted in the server's keyring. The node fetches its connection when the pipeline starts and builds elasticsearch-py's own client from it, which sends every request straight to the connection's URL with the key, when it holds one, in `Authorization`. Elasticsearch checks each request against the key's privileges, and the node limits nothing beyond them: it reaches every index the key can, so give the key a role descriptor that names only the node's index. The connection's **Test** asks `GET /_security/_authenticate`, which any valid key may call.
 
 The node no longer reads `ROCKETRIDE_ELASTICSEARCH_APIKEY`: put that key on the Elasticsearch connection.
 
-What changes on the Elastic Cloud profiles: saving warns about an index whose name starts with `.` (Elasticsearch reserves such names for hidden and system indices); a key limited to the node's index keeps the node off them. On every profile the node's tile shows the deployment type instead of the host and port. Everything else the node did, it still does.
+A pipeline saved before every deployment moved to the connection still holds `profile`, and a self-managed one `self-managed.host` and `self-managed.port`, in the node's config; it is refused as holding unknown settings. Remove them, and put the cluster's URL on the node's Elasticsearch connection. The node's tile shows the index.
 
 ## Notes
 
@@ -161,45 +157,28 @@ For a destructive migration, use a new OpenSearch collection name and ingest the
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `elasticsearch.index` | `string` | **Index Name / Collection Name**<br/>Enter the name of the Elasticsearch index | `"rocketride"` |
-| `elasticsearch.index_label` | `object` | **Index Mode** |  |
-| `elasticsearch.matchOperator` | `string` | **Match Operator**<br/>Controls how multiple query terms are matched: 'or' (default) matches documents containing ANY of the query terms, 'and' matches documents containing ALL of the query terms, 'exact' requires the exact phrase to appear in order (phrase matching). | `"or"` |
-| `elasticsearch.profile` | `string` | **Deployment Type**<br/>Connect to... | `"self-managed"` |
-| `elasticsearch.provider` | `string` |  | const: `"elasticsearch"` |
-| `elasticsearch.search` | `boolean` | **Customize Indexing Search Behavior**<br/>Customize the search behavior of the index. This option does not affect the ingestion and creation of the index. You can switch between behaviors when searching between pipeline runs. | `false` |
-| `elasticsearch.search.exact.slop` | `number` | **Slop**<br/>The number of words to allow between terms when exact phrase search is enabled. | `0` |
-| `elasticsearch.search.highlight` | `boolean` | **Return contextual snippets**<br/>Use the unified highlighter to return snippets around matches. | `false` |
-| `elasticsearch.search.highlight.fragment_size` | `number` | **Snippet size (characters)**<br/>Maximum characters in the returned highlight snippet (context window) per hit. | `250` |
-| `elasticsearch.store_enabled` | `boolean` | **Store**<br/>Enable document storage | `true` |
-| `elasticsearch.store_mode` | `boolean` | **Store Mode**<br/>Toggle between index (text search) and vector store (semantic search). | `true` |
-| `elasticsearch.type` | `string` | **Type**<br/>Elasticsearch operation type | `"vector_database"` |
-| `elasticsearch.vstore_label` | `object` | **Vector Store Mode** |  |
-| `vector.cloud.host` |  | Enter the Elastic Cloud host URL e.g. <your-deployment-id>.es.<region>.cloud.es.io |  |
-| `vector.cloud.port` |  |  | `9243` |
-| `vector.index` | `string` | **Index Name / Collection Name**<br/>Enter the name of the Elasticsearch index (must be lowercase) | `"rocketride"` |
-| `vector.local.host` |  |  | `"localhost"` |
-| `vector.local.port` |  |  | `9200` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `index` | `string` | **Index Name / Collection Name**<br/>Enter the name of the Elasticsearch index (must be lowercase) | `"rocketride"` |
+| `mode` | `string` | **Store Mode**<br/>Vector store (semantic search over embeddings) or index (BM25 text search). Pick it before the first ingest: the index mapping differs between the two. | `"vstore"` |
+| `search` | `boolean` | **Customize Indexing Search Behavior**<br/>Customize the search behavior of the index with the options below. This option does not affect the ingestion and creation of the index. You can switch between behaviors when searching between pipeline runs. | `false` |
+| `matchOperator` | `string` | **Match Operator**<br/>Controls how multiple query terms are matched: 'or' (default) matches documents containing ANY of the query terms, 'and' matches documents containing ALL of the query terms, 'exact' requires the exact phrase to appear in order (phrase matching). | `"or"` |
+| `slop` | `integer` | **Slop**<br/>The number of words to allow between terms when exact phrase search is enabled. | `0` |
+| `highlight` | `boolean` | **Return contextual snippets**<br/>Use the unified highlighter to return snippets around matches. | `false` |
+| `fragment_size` | `integer` | **Snippet size (characters)**<br/>Maximum characters in the returned highlight snippet (context window) per hit. | `250` |
 
 ### OpenSearch (`services.opensearch.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `opensearch.auth.enabled` | `boolean` | **Use basic auth**<br/>Enable basic authentication when connecting. | `true` |
-| `opensearch.auth.password` | `string` | **Password** | `""` |
-| `opensearch.auth.username` | `string` | **Username** | `"admin"` |
-| `opensearch.collection` | `string` | **Collection**<br/>The name of the collection to use for the OpenSearch index. Only lowercase letters, numbers, and underscores are allowed. | `"rocketride"` |
-| `opensearch.dim` | `integer` | **Embedding Dimension**<br/>Required in vector store mode; dimension of embedding vectors. | `768` |
-| `opensearch.host` | `string` | **Host**<br/>Localhost URL for OpenSearch. | `"http://localhost:9200"` |
-| `opensearch.index_label` | `object` | **Index Mode** |  |
-| `opensearch.matchOperator` | `string` | **Match Operator**<br/>Controls how multiple query terms are matched: 'or' (default) matches documents containing ANY of the query terms, 'and' matches documents containing ALL of the query terms, 'exact' requires the exact phrase to appear in order (phrase matching). | `"or"` |
-| `opensearch.mode` | `boolean` | **Store Mode**<br/>Toggle between index and vector store. | `false` |
-| `opensearch.provider` | `string` |  | const: `"opensearch"` |
-| `opensearch.score` | `number` | **Retrieval Score**<br/>Minimum retrieval score for vector stores | `0.5` |
-| `opensearch.search` | `boolean` | **Customize Indexing Search Behavior**<br/>Customize the search behavior of the index. This option does not affect the ingestion and creation of the index. You can switch between behaviors when searching between pipeline runs. | `false` |
-| `opensearch.search.exact.slop` | `number` | **Slop**<br/>The number of words to allow between terms when exact phrase search is enabled. | `0` |
-| `opensearch.search.highlight` | `boolean` | **Return contextual snippets**<br/>Use the unified highlighter to return snippets around matches. | `false` |
-| `opensearch.search.highlight.fragment_size` | `number` | **Snippet size (characters)**<br/>Maximum characters in the returned highlight snippet (context window) per hit. | `250` |
-| `opensearch.vstore_label` | `object` | **Vector Store Mode** |  |
+| `collection` | `string` | **Collection**<br/>The name of the collection to use for the OpenSearch index. Only lowercase letters, numbers, and underscores are allowed. | `"rocketride"` |
+| `mode` | `string (selector)` | **Store Mode**<br/>Index (BM25 text search) or vector store (semantic search over embeddings). Pick it before the first ingest: the index mapping differs between the two.<br/>One of: `index`, `vstore` | `"index"` |
+| `vstore.dim` | `integer` | **Embedding Dimension**<br/>Dimension of the embedding vectors stored in the index. | `768` |
+| `vstore.score` | `number` | **Retrieval Score**<br/>Minimum retrieval score for vector stores | `0.5` |
+| `search` | `boolean` | **Customize Indexing Search Behavior**<br/>Customize the search behavior of the index with the options below. This option does not affect the ingestion and creation of the index. You can switch between behaviors when searching between pipeline runs. | `false` |
+| `matchOperator` | `string` | **Match Operator**<br/>Controls how multiple query terms are matched: 'or' (default) matches documents containing ANY of the query terms, 'and' matches documents containing ALL of the query terms, 'exact' requires the exact phrase to appear in order (phrase matching). | `"or"` |
+| `slop` | `integer` | **Slop**<br/>The number of words to allow between terms when exact phrase search is enabled. | `0` |
+| `highlight` | `boolean` | **Return contextual snippets**<br/>Use the unified highlighter to return snippets around matches. | `false` |
+| `fragment_size` | `integer` | **Snippet size (characters)**<br/>Maximum characters in the returned highlight snippet (context window) per hit. | `250` |
 
 ## Dependencies
 

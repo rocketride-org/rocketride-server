@@ -43,6 +43,7 @@
       "provider": "rocketride.search_exa",
       "name": "Exa search",
       "config": {
+        "connection": "Exa",
         "type": "auto",
         "numResults": 5,
         "includeHighlights": true,

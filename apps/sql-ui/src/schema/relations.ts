@@ -132,7 +132,7 @@ const DEFAULT_MAX_DEPTH = 4;
  * KEPT as edges so schema-quality rules can report them, but path finding
  * never walks through a table that is not in `tables`.
  *
- * @param schema - The connection's schema snapshot.
+ * @param schema - The database's schema snapshot.
  * @returns The relation graph (empty when the snapshot declares no keys).
  */
 export function buildRelationGraph(schema: SqlSchemaResponse | null | undefined): RelationGraph {

@@ -48,10 +48,10 @@ or a sovereign cloud's), its name, one of its access keys, and the containers
 the connection may reach.
 
 Connections are added under **Settings › Agent Connections**. A connection
-belongs to one level: a person, a team or the workspace. Each level chooses, per
-node of an agent, one of its own connections; a run uses the person's own
-choice, else their home team's, else the workspace's. A run with no choice for
-this node, or whose connection does not allow the node's containers, does not
+belongs to one level: a person, a team or the workspace. The node names its
+connection in its config (`"connection": "<name>"`), and a run finds that name as
+the person's own connection, else their home team's, else the workspace's. A run
+whose name finds no connection of this type, or whose connection does not allow the node's containers, does not
 start: the refusal names the node and what is missing.
 
 The key is the connection's, kept encrypted in the server's keyring. The node

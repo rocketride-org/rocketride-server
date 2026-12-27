@@ -28,7 +28,12 @@ from types import SimpleNamespace
 
 import pytest
 import rocketlib as _real_rocketlib
+from rocketlib.testing.credentials import StandInServer
+from rocketride import Answer as _RealAnswer
+from rocketride import AnswerError as _RealAnswerError
 from rocketride import QuestionType as _RealQuestionType
+
+from ai.common.utils import parse_bool, refuse_login
 
 # ---------------------------------------------------------------------------
 # Capture lists for the stubbed loggers.
@@ -65,14 +70,6 @@ class _StubArangoClient:
 
     def close(self) -> None:
         pass
-
-
-class _StubAnswer:
-    def __init__(self) -> None:
-        self.value = None
-
-    def setAnswer(self, value) -> None:
-        self.value = value
 
 
 class _StubQuestion:
@@ -151,7 +148,9 @@ def _build_import_stubs() -> dict:
     ai_common = types.ModuleType('ai.common')
     ai_common.__path__ = []
     ai_schema = types.ModuleType('ai.common.schema')
-    ai_schema.Answer = _StubAnswer
+    # The real Answer, so a test reads what the node wrote as a caller does (its text, or its error)
+    ai_schema.Answer = _RealAnswer
+    ai_schema.AnswerError = _RealAnswerError
     ai_schema.Question = _StubQuestion
     ai_schema.QuestionType = _QTYPE
     ai_table = types.ModuleType('ai.common.table')
@@ -160,6 +159,9 @@ def _build_import_stubs() -> dict:
     # (nodes/test/graph_arango/test_arango_no_environment.py reads it through the real libraries)
     ai_utils = types.ModuleType('ai.common.utils')
     ai_utils.no_cookie_session = lambda: SimpleNamespace()
+    # The real checks of the connection's fields: they read nothing but their arguments
+    ai_utils.parse_bool = parse_bool
+    ai_utils.refuse_login = refuse_login
 
     return {
         'rocketlib': rocketlib,
@@ -304,7 +306,11 @@ class _FakeInstance:
         self.invoked.append(payload)
         if isinstance(self._invoke_answer, Exception):
             raise self._invoke_answer
-        return SimpleNamespace(answer=self._invoke_answer)
+        # The LLM's reply as an LLM node gives it: a real JSON Answer (none set: one with no content)
+        reply = _RealAnswer(expectJson=True)
+        if self._invoke_answer is not None:
+            reply.setAnswer(self._invoke_answer)
+        return reply
 
 
 # The node's per-call params at the values these tests assume
@@ -610,9 +616,13 @@ class TestReflectSchema:
 
 
 class TestBeginGlobalResolution:
-    """beginGlobal reads the resolver's view: defaults applied, bounds enforced, the auth branch flat."""
+    """beginGlobal reads the resolver's view and the connection: defaults applied, bounds enforced."""
 
-    def _begin_with(self, conn_config, monkeypatch):
+    #: The ArangoDB connection a start is served when a test names none: an endpoint and a password
+    CONNECTION = {'endpoint': 'http://127.0.0.1:8529', 'password': 'arango-test-password'}
+
+    def _begin_with(self, conn_config, monkeypatch, connection=None, allowed=('_system',)):
+        """Start the node on ``conn_config``, its connection allowing ``allowed`` for the database."""
         opened = {}
 
         def _open(client, config, *, verify=False):
@@ -620,7 +630,11 @@ class TestBeginGlobalResolution:
             return SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: iter([])))
 
         monkeypatch.setattr(_IG, 'open_database', _open)
-        ig = IGlobal.__new__(IGlobal)
+        served = StandInServer(
+            {'arangodb': connection or self.CONNECTION}, scopes={'arangodb': {'database': list(allowed)}}
+        )
+        node_class = type('_Node', (IGlobal,), {'server': served})
+        ig = node_class.__new__(node_class)
         ig.glb = SimpleNamespace(logicalType='rocketride.db_arango', connConfig=conn_config)
         ig._reflect_schema = lambda: {'collections': {}, 'graphs': [], 'views': []}
         ig.beginGlobal()
@@ -628,14 +642,20 @@ class TestBeginGlobalResolution:
 
     def test_defaults_apply_when_nothing_is_stored(self, monkeypatch):
         ig, config = self._begin_with({}, monkeypatch)
-        assert ig.endpoint == 'http://localhost:8529'
+        # The endpoint is the connection's; the database, which the node leaves empty, the connection's one
+        assert ig.endpoint == 'http://127.0.0.1:8529'
         assert ig.database == '_system'
         # The per-call params are not read into the global
         for name in ('max_validation_attempts', 'max_execute_rows', 'db_description'):
             assert name not in vars(ig)
         # The execute gate is the control's, off by default
         assert ig.allow_execute is False
-        assert config['auth_method'] == 'userpass' and config['user'] == 'root'
+        assert config == {
+            'database': '_system',
+            'auth_method': 'userpass',
+            'user': 'root',
+            'password': 'arango-test-password',
+        }
 
     @pytest.mark.parametrize('key', ['db_description', 'max_attempts', 'max_execute_rows'])
     def test_a_param_read_through_the_global_config_raises(self, key, monkeypatch):
@@ -691,10 +711,10 @@ class TestBeginGlobalResolution:
         monkeypatch.setattr(IGlobal, 'config', property(lambda self: _NoneGate(real.fget(self))))
         assert self._begin_with({}, monkeypatch)[0].allow_execute is False
 
-    def test_token_branch_flattens_to_the_token(self, monkeypatch):
-        _ig, config = self._begin_with({'auth_method': 'token', 'token': {'token': 'jwt'}}, monkeypatch)
-        assert config['auth_method'] == 'token' and config['token'] == 'jwt'
-        assert 'user' not in config and 'password' not in config
+    def test_a_connections_token_is_the_login(self, monkeypatch):
+        connection = {'endpoint': 'http://127.0.0.1:8529', 'user': 'ignored', 'token': 'jwt'}
+        _ig, config = self._begin_with({'database': 'app'}, monkeypatch, connection, allowed=('app',))
+        assert config == {'database': 'app', 'auth_method': 'token', 'token': 'jwt'}
 
     @pytest.mark.parametrize(
         'stored',
@@ -903,7 +923,8 @@ class TestWriteQuestions:
         )
         inst.writeQuestions(self._question(_QTYPE.QUESTION))
         assert inst.instance.answers
-        assert 'syntax error' in inst.instance.answers[0].value
+        assert inst.instance.answers[0].items() == []
+        assert 'syntax error' in inst.instance.answers[0].error.message
         assert not inst.instance.tables
 
     def test_write_generated_query_emits_error(self):
@@ -919,7 +940,7 @@ class TestWriteQuestions:
         )
         inst.writeQuestions(self._question(_QTYPE.QUESTION))
         assert inst.instance.answers
-        assert 'modification' in inst.instance.answers[0].value.lower()
+        assert 'modification' in inst.instance.answers[0].error.message.lower()
         assert not inst.instance.tables
 
     def test_collection_named_like_keyword_emits_table(self):
@@ -932,7 +953,7 @@ class TestWriteQuestions:
         )
         inst.writeQuestions(self._question(_QTYPE.QUESTION))
         assert inst.instance.tables  # the read executed and produced a table
-        assert not any('unsafe' in a.value.lower() for a in inst.instance.answers)
+        assert not any('unsafe' in a.getText().lower() for a in inst.instance.answers)
 
     def test_no_question_text_warns(self):
         _reset_logs()

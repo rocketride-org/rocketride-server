@@ -7,18 +7,23 @@
 // APP DETAIL PANEL — Apple-style slide-in detail view
 // =============================================================================
 
-import React, { type CSSProperties, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import { ChevronLeft, Check } from 'lucide-react';
-import { Banner, getShellApi, readmeImageAllowed } from 'shell';
-import type { AppManifestEntry } from 'shell';
+import { Banner, ConnectionPane, getShellApi, readmeImageAllowed, useConnections } from 'shell';
+import type { AppManifestEntry, ConnectionPaneRequest } from 'shell';
 import { iconOf, type ICatalogPalette } from './palette';
+import { ConnectionUses } from './ConnectionUses';
 import { canLaunchEntry, entryLabel, isAgentEntry, type LaunchSurface } from './agentEntry';
 import { agentApi, type AgentApi, type ApiRow } from './agentApi';
 import { costStatOf } from './costPer1k';
+import { priceLine, soldByLine } from './catalogPrice';
+import type { ListingEntry } from './listingPublisher';
+import { PublisherByline } from './PublisherByline';
+import { AboutPublisher } from './AboutPublisherSection';
 import EndpointInfoModal from '../../tools/pipelines/components/pipeline-actions/EndpointInfoModal';
 import { mintEndpointKey } from '../../tools/pipelines/components/pipeline-actions/endpointKey';
 import { openToolLabel } from '../../tools/pipelines/components/pipeline-actions/openTool';
@@ -57,12 +62,28 @@ interface AppDetailPanelProps {
 	ctaLabel: string;
 	/** Called when the CTA button is clicked. */
 	onCta: (app: AppManifestEntry) => void;
+	/** The action is done and waits on someone else (an open request): the button is drawn quiet, with a check, and does nothing. */
+	ctaQuiet?: boolean;
+	/** Cancels the viewer's open request for the app; set only while one is open. */
+	onCancelRequest?: () => void;
 	/** A warning shown under the CTA (an agent this host cannot open says so); absent = none. */
 	notice?: string;
 	/** Render full-screen (mobile) instead of the 60%-width slide-in. */
 	isMobile?: boolean;
 	/** True for a brief window right after the app was added — plays a one-shot success animation on the CTA. */
 	justAdded?: boolean;
+	/**
+	 * How the panel shows (default 'drawer'): 'drawer' slides in over the page;
+	 * 'page' is the listing page, in the page's flow (no backdrop, no Escape,
+	 * no scroll lock, no public counts).
+	 */
+	variant?: 'drawer' | 'page';
+	/** The viewer's workspace, which a subscription is billed to (the price line's "Billed to"). */
+	workspaceName?: string;
+	/** Where reports of a listing go (the listing page's "Report this listing"); absent = no report link. */
+	reportTo?: string;
+	/** The viewer's workspace's developer id: its own listings offer no report. */
+	viewerDeveloperId?: string;
 }
 
 // =============================================================================
@@ -163,15 +184,48 @@ const ApiGroup: React.FC<ApiGroupProps> = ({ s, title, hint, rows, idOf, onEndpo
 // =============================================================================
 
 /**
+ * The element the Catalog page scrolls in: the nearest ancestor that scrolls
+ * (a host may scroll a div of its own, not the window), else the document.
+ *
+ * @param el - An element on the page.
+ * @returns The scrolling element, or null with no document.
+ */
+export function scrollerOf(el: Element | null): Element | null {
+	for (let at = el?.parentElement; at; at = at.parentElement) {
+		const y = getComputedStyle(at).overflowY;
+		if (y === 'auto' || y === 'scroll') return at;
+	}
+	return typeof document === 'undefined' ? null : document.scrollingElement;
+}
+
+/**
  * Apple App Store-inspired detail panel that slides in from the right.
- * Shows hero header with icon, app name, pricing info, stats bar, and description;
- * an agent's panel ends with its API (its address, its sources, its other nodes).
+ * Shows hero header with icon, app name, its publisher, the price line, stats bar,
+ * and description; then what the version uses (its connections, from the server's
+ * record); an agent's panel ends with its API (its address, its sources, its other
+ * nodes), and the listing page with the publisher's section.
  */
 export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
-	app, t, open, onClose, ctaLabel, onCta, notice, isMobile = false, justAdded = false,
+	app, t, open, onClose, ctaLabel, onCta, ctaQuiet = false, onCancelRequest, notice, isMobile = false, justAdded = false, variant = 'drawer', workspaceName, reportTo, viewerDeveloperId,
 }) => {
 	const apiS = useMemo(() => apiStyles(t), [t]);
+	const page = variant === 'page';
+
+	// The listing page starts at the top, with the focus on its name
+	const titleRef = useRef<HTMLHeadingElement | null>(null);
+	const appId = app?.id;
+	useEffect(() => {
+		if (!page || !appId) return;
+		titleRef.current?.focus({ preventScroll: true });
+		const scroller = scrollerOf(titleRef.current);
+		if (scroller) scroller.scrollTop = 0;
+	}, [page, appId]);
 	const [readmeContent, setReadmeContent] = useState('');
+	// The reader's connections, for "you have one" in "What this agent uses";
+	// not known (no words) until the realm's store has read them.
+	const { status: connectionsStatus, connections } = useConnections();
+	// The connection screen opened by Add… beside one the reader lacks; null while closed
+	const [addPane, setAddPane] = useState<ConnectionPaneRequest | null>(null);
 
 	// One-shot "Added" success flash on the CTA: when justAdded flips true, show a
 	// check + "Added" with a pop, then settle back into the resting label ("Open").
@@ -249,22 +303,23 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	}, []);
 
 	// Close on Escape while open — additive on both layouts, mirrors the Back button.
+	// The listing page is a page, not an overlay: Escape leaves it alone.
 	useEffect(() => {
-		if (!open) return;
+		if (!open || page) return;
 		const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
 		document.addEventListener('keydown', onKey);
 		return () => document.removeEventListener('keydown', onKey);
-	}, [open, onClose]);
+	}, [open, onClose, page]);
 
 	// Lock body scroll only for the full-screen mobile sheet. The desktop slide-in
 	// keeps its prior behavior (background scrollable). Restore on close/unmount so a
 	// route change with the sheet open never strands the page non-scrollable.
 	useEffect(() => {
-		if (!open || !isMobile) return;
+		if (!open || !isMobile || page) return;
 		const prevOverflow = document.body.style.overflow;
 		document.body.style.overflow = 'hidden';
 		return () => { document.body.style.overflow = prevOverflow; };
-	}, [open, isMobile]);
+	}, [open, isMobile, page]);
 
 	// Base URL for resolving relative paths in the readme (e.g. ./assets/img.png)
 	const readmeBase = readmePath ? readmePath.substring(0, readmePath.lastIndexOf('/') + 1) : '';
@@ -272,24 +327,28 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 	if (!app) return null;
 
 	const icon = iconOf(t, app);
+	const listing = app as ListingEntry;
 
-	// Determine pricing label from app mode
-	const mode = app.mode;
-	const pricingLabel = (mode ?? 'free') === 'free' ? 'Free' : mode === 'paywall' ? 'Free · Premium Features' : 'Subscription';
+	// The price line's parts, and who sells a paid third-party app
+	const priceParts = priceLine(listing, workspaceName);
+	const soldBy = soldByLine(listing);
 
 	// Stats bar items
 	const stats: { label: string; value: string; caption?: string; title?: string }[] = [
 		// An agent (a published pipeline) reads "Agent" whatever its categories say.
 		{ label: 'CATEGORY',  value: entryLabel(app) ?? '—' },
-		{ label: 'DEVELOPER', value: app.publisher || 'Unknown' },
 	];
 	// Cost per 1,000 requests: only when the catalog sent the average (enough
-	// usage from enough customers); the stat is left out otherwise.
-	const costStat = costStatOf(app.costPer1k);
+	// usage from enough customers); the stat is left out otherwise, and on the
+	// listing page, which shows no public counts.
+	const costStat = page ? null : costStatOf(app.costPer1k);
 	if (costStat) stats.push(costStat);
 
-	// Panel container style
-	const panelStyle: CSSProperties = {
+	// Panel container style: the listing page sits in the page's flow
+	const panelStyle: CSSProperties = page ? {
+		width: '100%', maxWidth: 944, margin: '0 auto',
+		fontFamily: t.font, color: t.textPri,
+	} : {
 		position: 'fixed', top: 0, right: 0, bottom: 0,
 		width: isMobile ? '100%' : '60%',
 		maxWidth: isMobile ? '100%' : 720,
@@ -317,8 +376,8 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 		<>
 			<style>{CTA_POP_KEYFRAMES}</style>
 
-			{/* Backdrop */}
-			<div style={backdropStyle} onClick={onClose} />
+			{/* Backdrop (the drawer only) */}
+			{!page && <div style={backdropStyle} onClick={onClose} />}
 
 			{/* A source's endpoint dialog: the shared one, over the panel */}
 			<EndpointInfoModal
@@ -337,6 +396,9 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 
 			{/* Panel */}
 			<div style={panelStyle}>
+				{/* Add… beside a connection the reader lacks: the connection screen, over this panel */}
+				<ConnectionPane request={addPane} onClose={() => setAddPane(null)} />
+
 				{/* Back button */}
 				<button
 					type="button"
@@ -354,11 +416,12 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 
 				{/* Hero header */}
 				<div style={{
-					margin: '20px 24px', padding: '32px 28px',
+					margin: isMobile ? '16px' : '20px 24px',
 					borderRadius: 6,
 					background: `linear-gradient(135deg, ${t.bgSurface} 0%, ${t.bgSurfaceHover} 100%)`,
 					border: `1px solid ${t.border}`,
-					display: 'flex', alignItems: 'center', gap: 24,
+					display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 24,
+					padding: isMobile ? '24px 20px' : '32px 28px',
 				}}>
 					{/* Large icon */}
 					<div style={{
@@ -373,25 +436,39 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 							: <span style={{ fontSize: 40, fontWeight: 800, color: t.accent }}>{app.name[0]}</span>}
 					</div>
 
-					{/* App info */}
-					<div style={{ flex: 1 }}>
-						<h1 style={{ margin: 0, fontSize: 24, fontWeight: 800, color: t.textPri, letterSpacing: -0.5 }}>
+					{/* App info: takes the rest of the line, or a line of its own under the icon when narrow */}
+					<div style={{ flex: '1 1 220px', minWidth: 0, overflowWrap: 'anywhere', wordBreak: 'break-word' }}>
+						<h1 ref={titleRef} tabIndex={page ? -1 : undefined} style={{ margin: 0, fontSize: 24, fontWeight: 800, color: t.textPri, letterSpacing: -0.5, outline: page ? 'none' : undefined }}>
 							{app.name}
 						</h1>
 						<p style={{ margin: '4px 0 0', fontSize: 14, color: t.textSec }}>
 							{app.description}
 						</p>
-						<p style={{ margin: '6px 0 0', fontSize: 12, color: t.textMuted }}>
-							{pricingLabel}
+						<PublisherByline t={t} entry={listing} />
+						{/* The price line wraps between its parts, never inside one */}
+						<p style={{ margin: '6px 0 0', fontSize: 13, color: t.textSec }}>
+							{priceParts.map((part, i) => (
+								<React.Fragment key={part}>
+									{i > 0 && <span aria-hidden="true"> · </span>}
+									<span style={i === 0 ? { whiteSpace: 'nowrap', color: t.textPri, fontWeight: 600 } : { whiteSpace: 'nowrap' }}>{part}</span>
+								</React.Fragment>
+							))}
 						</p>
+						{soldBy && (
+							<p style={{ margin: '4px 0 0', fontSize: 12, color: t.textMuted }}>
+								{soldBy}
+							</p>
+						)}
 
 						{/* CTA button */}
 						<button
+							type="button"
 							onClick={() => onCta(app)}
+							disabled={ctaQuiet}
 							style={{
-								marginTop: 14, padding: '8px 28px', borderRadius: 4,
-								border: 'none', backgroundColor: t.accent, color: '#fff',
-								fontSize: 14, fontWeight: 600, cursor: 'pointer',
+								marginTop: 14, padding: '8px 28px', borderRadius: 4, maxWidth: '100%',
+								border: 'none', backgroundColor: ctaQuiet ? t.bgSurfaceHover : t.accent, color: ctaQuiet ? t.textMuted : '#fff',
+								fontSize: 14, fontWeight: 600, cursor: ctaQuiet ? 'default' : 'pointer',
 								fontFamily: t.font, letterSpacing: 0.2,
 								display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 6,
 								transition: REDUCE_MOTION ? 'none' : 'background-color 0.25s ease, transform 0.2s ease',
@@ -400,8 +477,23 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 						>
 							{showAdded
 								? <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}><Check size={15} /> Added</span>
-								: ctaLabel}
+								: ctaQuiet
+									? <><Check size={15} aria-hidden="true" /> {ctaLabel}</>
+									: ctaLabel}
 						</button>
+
+						{/* The viewer's open request can be taken back */}
+						{onCancelRequest && (
+							<div style={{ marginTop: 8 }}>
+								<button
+									type="button"
+									onClick={onCancelRequest}
+									style={{ padding: 0, border: 'none', background: 'none', color: t.textMuted, fontSize: 13, fontFamily: t.font, cursor: 'pointer' }}
+								>
+									Cancel request
+								</button>
+							</div>
+						)}
 
 						{/* Why the action cannot open the entry here (an agent on a host that predates agents) */}
 						{notice && (
@@ -504,11 +596,17 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 					</div>
 				)}
 
-				{/* An agent's API, after the README: its address, then what a run starts at and
+				{/* What this agent uses, after the README: drawn from the record the server keeps
+				    with the version, never from the README, which the publisher wrote. */}
+				<div style={{ padding: readmeContent || app.description ? '0 28px 48px' : '28px 28px 48px' }}>
+					<ConnectionUses uses={app.uses} connections={connectionsStatus === 'ready' ? connections : null} palette={t} onAdd={setAddPane} />
+				</div>
+
+				{/* An agent's API, after what it uses: its address, then what a run starts at and
 				    what a call names. Raw elements: the picker draws with the host's palette, which the
 				    shell's Section, LabelValue and Chip (drawn in the shell theme) do not follow. */}
 				{api && (
-					<div style={{ padding: readmeContent || app.description ? '0 28px 48px' : '28px 28px 48px' }}>
+					<div style={{ padding: '0 28px 48px' }}>
 						<h3 style={apiS.heading}>API</h3>
 						<div style={apiS.addressLine}>
 							<span>Address</span>
@@ -546,6 +644,9 @@ export const AppDetailPanel: React.FC<AppDetailPanelProps> = ({
 						)}
 					</div>
 				)}
+
+				{/* About the publisher: the listing page only, last */}
+				{page && <AboutPublisher t={t} entry={listing} reportTo={reportTo} viewerDeveloperId={viewerDeveloperId} isMobile={isMobile} />}
 			</div>
 		</>
 	);

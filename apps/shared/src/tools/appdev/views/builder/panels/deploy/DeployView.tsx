@@ -37,10 +37,10 @@
  * states instead of dead chrome.
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, ConfirmDialog, EmptyState, InputField, Modal, StatusBadge } from 'shell';
-import { DeleteVersionMark, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, storeTargetOf, versionCardActionsOf } from 'shared/components/deploy';
-import type { IPublishTarget } from 'shared/components/deploy';
+import { DeleteVersionMark, PublishConfirmDialog, PublishToDialog, ServingStateWord, VersionCardActions, VersionStateBadge, newestSubmittableOf, storeTargetOf, versionCardActionsOf } from 'shared/components/deploy';
+import type { IPublishCheckHost, IPublishTarget } from 'shared/components/deploy';
 import type { AppSummary, AppVersionInfo, BuildStatusTick, IAppBuilderHost, RungPin } from '../../../../types';
 import { pinStatusOf, versionBadgeOf } from '../../../../servingStatus';
 
@@ -64,6 +64,12 @@ export interface IDeployViewProps {
 	 * put away and comes back with it. Default true.
 	 */
 	active?: boolean;
+	/**
+	 * The check the Publish confirmation runs for the chosen audience: what
+	 * the version uses and what that audience lacks, and the node "Choose
+	 * another…" opens (its `pipe` names the file). Absent: it checks nothing.
+	 */
+	publishCheck?: IPublishCheckHost;
 }
 
 // =============================================================================
@@ -140,7 +146,7 @@ const styles: Record<string, React.CSSProperties> = {
 		borderRadius: 8,
 		background: 'var(--rr-bg-paper)',
 		padding: '13px 15px',
-		boxShadow: '0 1px 3px rgba(30,40,55,0.06)',
+		boxShadow: '0 1px 3px var(--rr-shadow-widget)',
 		flexShrink: 0,
 		// Column layout so the action row can pin to the card's BOTTOM —
 		// cards vary in content (message, chip count) but the rail stretches
@@ -229,6 +235,7 @@ const styles: Record<string, React.CSSProperties> = {
 	},
 	liveRow: {
 		display: 'flex',
+		flexWrap: 'wrap',
 		alignItems: 'center',
 		gap: 10,
 		padding: '11px 16px',
@@ -381,7 +388,7 @@ function formatWhen(unixSeconds?: number): string {
 // by app id.
 const railCache = new Map<string, { versions: AppVersionInfo[] | null; pins: RungPin[] | null }>();
 
-export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, active = true }) => {
+export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, active = true, publishCheck }) => {
 	// ── Data — loaded through the host adapter, seeded from the cache ─────
 	const [versions, setVersions] = useState<AppVersionInfo[] | null>(() => railCache.get(app.id)?.versions ?? null);
 	const [pins, setPins] = useState<RungPin[] | null>(() => railCache.get(app.id)?.pins ?? null);
@@ -582,6 +589,28 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 		[host, teams]
 	);
 
+	/** The confirmation's check: "Choose another…" closes the audience picker
+	 * too, so the node it opens is not under a dialog. */
+	const confirmCheck = useMemo((): IPublishCheckHost | undefined => {
+		if (!publishCheck) return undefined;
+		const openNode = publishCheck.openNode;
+		return {
+			uses: (version, target) => publishCheck.uses(version, target),
+			...(publishCheck.hasNode ? { hasNode: publishCheck.hasNode.bind(publishCheck) } : {}),
+			...(openNode
+				? {
+						openNode: (use) => {
+							setPublishFor(null);
+							openNode(use);
+						},
+					}
+				: {}),
+		};
+	}, [publishCheck]);
+
+	/** One card action at a time, until the cards show its result: a second press would act on the old state. */
+	const [acting, setActing] = useState(false);
+
 	/** Publish: bind a version to the chosen audience — the one verb for
 	 * first publish, update, promote, and rollback. @public needs the
 	 * version approved (ready) first; the dialog gates that row. */
@@ -589,6 +618,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 		async (version: number, target: string): Promise<void> => {
 			if (!host.publish) return;
 			setPublishFor(null);
+			setActing(true);
 			setActionError('');
 			try {
 				await host.publish(version, target);
@@ -596,6 +626,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -605,6 +636,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 	const onRemovePin = useCallback(
 		async (pin: RungPin): Promise<void> => {
 			if (!host.removePublish) return;
+			setActing(true);
 			setActionError('');
 			try {
 				await host.removePublish(pin.target);
@@ -612,6 +644,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -622,6 +655,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 	const onDeleteVersion = useCallback(
 		async (version: number): Promise<void> => {
 			if (!host.deleteVersion) return;
+			setActing(true);
 			setActionError('');
 			try {
 				await host.deleteVersion(version);
@@ -629,6 +663,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -665,6 +700,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 	const onSubmit = useCallback(
 		async (version: number): Promise<void> => {
 			if (!host.submitForReview) return;
+			setActing(true);
 			setActionError('');
 			try {
 				await host.submitForReview(version);
@@ -672,6 +708,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -681,6 +718,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 	const onWithdraw = useCallback(
 		async (version: number): Promise<void> => {
 			if (!host.withdrawReview) return;
+			setActing(true);
 			setActionError('');
 			try {
 				await host.withdrawReview(version);
@@ -688,6 +726,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				setActionError(e instanceof Error ? e.message : String(e));
 			}
 			await refresh();
+			setActing(false);
 		},
 		[host, refresh]
 	);
@@ -756,7 +795,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 									    says the version is deletable — no rung pins it, it is
 									    not in review, its build is not running — and the host
 									    can delete. A read-only host offers no verbs at all. */}
-									<DeleteVersionMark version={v.registryVersion} deletable={v.deletable} subject={app.name} onDelete={host.deleteVersion && !readOnly ? onDeleteVersion : undefined} disabled={deployBusy} />
+									<DeleteVersionMark version={v.registryVersion} deletable={v.deletable} subject={app.name} onDelete={host.deleteVersion && !readOnly ? onDeleteVersion : undefined} disabled={deployBusy || acting} />
 									{/* Registry int IS the version identity; the package.json
 									    semver rides beside it in a pill — the same format the
 									    where-live rows render. */}
@@ -797,7 +836,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 									    private→submit edge; rejected/failed are terminal), and
 									    Withdraw on a version in review. A read-only host offers
 									    no verbs at all. */}
-									{!readOnly && <VersionCardActions actions={versionCardActionsOf({ version: v.registryVersion, ...(v.state ? { state: v.state } : {}), servable }, newestSubmittable, { publish: Boolean(host.publish), submit: Boolean(host.submitForReview), withdraw: Boolean(host.withdrawReview) })} onPublish={() => openPublish(v)} onSubmit={() => void onSubmit(v.registryVersion)} onWithdraw={() => void onWithdraw(v.registryVersion)} />}
+									{!readOnly && <VersionCardActions actions={versionCardActionsOf({ version: v.registryVersion, ...(v.state ? { state: v.state } : {}), servable }, newestSubmittable, { publish: Boolean(host.publish), submit: Boolean(host.submitForReview), withdraw: Boolean(host.withdrawReview) })} onPublish={() => openPublish(v)} disabled={acting} onSubmit={() => void onSubmit(v.registryVersion)} onWithdraw={() => void onWithdraw(v.registryVersion)} />}
 								</div>
 							);
 						})}
@@ -832,7 +871,7 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 										</span>
 										<span style={styles.liveWhen}>{p.deployedAt ? `deployed ${formatWhen(p.deployedAt)}` : ''}</span>
 										{host.removePublish && !readOnly && (
-											<button style={styles.liveRemove} onClick={() => setRemovePin(p)}>
+											<button style={styles.liveRemove} disabled={acting} onClick={() => setRemovePin(p)}>
 												Unpublish
 											</button>
 										)}
@@ -855,7 +894,11 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 			{deployOpen && active && (
 				<Modal
 					title="Deploy a new version"
-					onClose={() => setDeployOpen(false)}
+					closeOnEscape={!deployBusy}
+					onClose={() => {
+						// a failed deploy reports in this dialog
+						if (!deployBusy) setDeployOpen(false);
+					}}
 					footer={
 						<>
 							<Button variant="secondary" disabled={deployBusy} onClick={() => setDeployOpen(false)}>
@@ -913,9 +956,10 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 				})()}
 
 			{/* ── Publish confirmation — every pointer move is confirmed, as on
-			      pipelines: it changes what an audience gets. ────────────── */}
+			      pipelines: it changes what an audience gets. It lists the
+			      connections the version uses that the audience lacks. ──── */}
 			{pendingPublish && (
-				<ConfirmDialog
+				<PublishConfirmDialog
 					title={`Publish v${pendingPublish.version.registryVersion} to ${pendingPublish.label}?`}
 					message={(() => {
 						// The target finds its pin (pinOf). Unknown pins (loading or failed)
@@ -938,8 +982,10 @@ export const DeployView: React.FC<IDeployViewProps> = ({ host, app, readOnly, ac
 							: `is on v${current.registryVersion} (not serving: ${status.word})`;
 						return `${pendingPublish.label} ${now}; this repoints it to v${pendingPublish.version.registryVersion}. Nothing is rebuilt, and publishing v${current.registryVersion} again is the rollback.`;
 					})()}
-					confirmLabel="Publish"
-					cancelLabel="Cancel"
+					version={pendingPublish.version.registryVersion}
+					target={pendingPublish.target}
+					label={pendingPublish.label}
+					{...(confirmCheck ? { check: confirmCheck } : {})}
 					onConfirm={() => {
 						const move = pendingPublish;
 						setPendingPublish(null);

@@ -79,6 +79,16 @@ export interface ShellPrefsMap {
 	tableLayouts?: Record<string, Record<string, unknown>>;
 	/** What this workspace remembers about first use (see {@link FirstUseRecord}). */
 	firstUse?: FirstUseRecord;
+	/** How the Desktop draws its tiles: 'cards' (Details, the default) or 'icons'. */
+	desktopTiles?: 'cards' | 'icons';
+	/** The Desktop's wallpaper, by id (shared's components/desktop/wallpapers.ts); absent or unknown means Plain. */
+	desktopWallpaper?: string;
+	/** When the bell was last opened, per workspace: org id -> epoch seconds. */
+	bellSeenAt?: Record<string, number>;
+	/** True once the line under the Catalog's title was closed. */
+	catalogIntroClosed?: boolean;
+	/** True while the Catalog's Made here shows all its rows, not only the first three. */
+	catalogMadeHereOpen?: boolean;
 }
 
 /**
@@ -94,6 +104,8 @@ export interface ShellPrefsMap {
 export interface FirstUseRecord {
 	/** The answer to the desktop's first-use question; absent until it is answered. */
 	mode?: 'builder' | 'user';
+	/** True once the person has given their name on the desktop's first-use name step. */
+	named?: boolean;
 	/** True once the named app's first-run introduction has been finished or skipped. */
 	[appId: string]: boolean | 'builder' | 'user' | undefined;
 }

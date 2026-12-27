@@ -828,7 +828,7 @@ class CloudProvider(ABC):
         report.constants = node.constants
 
         # Report only what the file records. A branch holds its token limits and
-        # reasoning where the node carries them, and the deprecated mark; a change to
+        # reasoning where the node carries them, and the deprecated flag; a change to
         # anything else (modelSource, a limit the node's branches do not pin) is never
         # written, so it is not reported as one.
         report.updated = [

@@ -6,6 +6,8 @@ Inspect streamed audio/video, measure silence and RMS levels, or extract request
 
 Receives media as BEGIN/WRITE/END streams and processes each completed stream in the object's flush, while the object is still open. Temporary files are private to that object; flush leaves them in place, and they are released when the object closes, whether it completed, failed or was cancelled. The node never calls account storage, fetches URLs, or keeps a persistent source cache. Connect downstream nodes to persist results.
 
+An object that brings no audio or video, such as a text file in a pipeline that takes every kind, is left alone: no result, no error, and the other branches finish it. Each caller's first one leaves a warning, which can come again after the engine was idle. A stream that began still counts: one that is cut off, empty or refused fails the object.
+
 ## Lanes
 
 | Lane in | Lane out | Description |
@@ -39,7 +41,7 @@ Example: `{"mode":"stills","stills":[{"id":"poster","t_ms":1000,"width":320}]}`.
 
 Each descriptor should declare `size` and a unique `name`. `max_input_mb` limits cumulative incoming bytes across all streams in an object (default 16384 MiB / 16 GiB, clamped to 1–1048576 MiB). It is enforced before writing each chunk, including when `size` is absent; declared sizes above the remaining budget fail at BEGIN. This ingress limit does not bound decoded/intermediate output size. Empty, truncated, oversized-relative-to-declaration and duplicate inputs fail. At most 128 streams are accepted per object. This processor accepts exactly one media stream per object. Media ingress uses bounded stream chunks. Decoders, analysis and speech models have additional memory requirements; temporary disk usage scales with input and intermediate outputs. Abrupt process termination may leave scratch files for host cleanup.
 
-No browser download/re-upload relay is required by the node contract. The stock `filestore_source` currently rejects saved files above 100 MiB; direct webhook uploads avoid that source limit. These nodes do not change the stock source or sink. Durable progress, recovery and output naming belong to pipeline/application orchestration.
+No browser download/re-upload relay is required by the node contract. The stock `filestore_source` currently rejects saved files above 100 MiB; direct webhook uploads avoid that source limit. Send a large upload as the request's raw body, with its `Content-Type` and `Content-Length` (not gzip-encoded): a `multipart/form-data` form is refused with `413` once it passes 250 MiB in all, its files included. These nodes do not change the stock source or sink. Durable progress, recovery and output naming belong to pipeline/application orchestration.
 
 ### Verification
 

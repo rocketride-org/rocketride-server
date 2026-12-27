@@ -50,8 +50,8 @@ def _shared(monkeypatch):
 
 
 def _node(**definitions):
-    """A node as discovery describes it: its own propertyDefinitions."""
-    return SimpleNamespace(property_definitions=definitions)
+    """A node as discovery describes it: its own propertyDefinitions, and no credentials block."""
+    return SimpleNamespace(property_definitions=definitions, credentials=None)
 
 
 def test_a_local_flag_decides():

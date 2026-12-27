@@ -278,7 +278,7 @@ def test_begin_global_builds_the_client_on_the_connection_and_the_call_reads_its
     """Starting the node builds the client from the connection's key and reads the scope; the options are each call's."""
     glb = _configured_global({'group_ids': 'grp_a, grp_b', 'wait': False, 'search_limit': 5})
     glb.beginGlobal()
-    assert connection.fetches == [('xtrace', ())], 'one fetch, in beginGlobal'
+    assert connection.fetches == ['xtrace'], 'one fetch, in beginGlobal'
     assert isinstance(glb.client, httpx.Client)
     assert str(glb.client.base_url).rstrip('/') == _ORIGIN
     assert (glb.client.headers['x-api-key'], glb.client.headers['x-org-id']) == (_KEY, _ORG)

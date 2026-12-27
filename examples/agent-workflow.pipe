@@ -20,7 +20,8 @@
 			"id": "llm_openai_1",
 			"provider": "rocketride.llm_openai",
 			"config": {
-				"model": "gpt-4o"
+				"connection": "OpenAI",
+				"model": "gpt-6.2-sol"
 			},
 			"control": [
 				{ "classType": "llm", "from": "agent_rocketride_1" }
@@ -69,7 +70,7 @@
 		{
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
-			"config": { "model": "claude-sonnet-4-6" },
+			"config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
 			"control": [
 				{ "classType": "llm", "from": "agent_rocketride_2" }
 			],

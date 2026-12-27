@@ -26,6 +26,7 @@
 
 import assert from 'node:assert/strict';
 import { afterEach, test, type TestContext } from 'node:test';
+import { isToolResultItem } from 'rocketride';
 
 import { ModelFailure, type ChatModel, type ModelRequest, type ModelResponse } from '../model';
 import { CheckRecord } from '../run';
@@ -36,9 +37,10 @@ import { UsageMeter } from '../usage';
 import { runLoop, type FinishRule, type LoopOptions, type RanCall } from './loop';
 import { peek } from './memory';
 import type { PromptPrefix } from './plan';
-import { cut, done, notesIn, plan, raw, resultsIn, scriptedModel, type ScriptedModel, type Step } from './scripted';
+import { cut, done, notesIn, plan, raw, resultsIn, said, scriptedModel, type ScriptedModel, type Step } from './scripted';
 import { MODEL_CALL_LIMIT_MS, openSession } from './session';
 import { summarize } from './summary';
+import { stepLabel } from './stepLabel';
 
 // =============================================================================
 // FIXTURES
@@ -187,7 +189,7 @@ both('a changed pipeline whose last save failed validate blocks done until a sav
 		return 'saved';
 	});
 	const save = plan(['write_file', { path: 'pipelines/a.pipe' }]);
-	const result = await loop(scripted([save, done('too soon'), save, done('valid')], native), [write], { finish: checks });
+	const result = await loop(scripted([save, done('too soon'), save, done('not run yet'), done('valid')], native), [write], { finish: checks });
 	assert.equal(result.answer, 'valid');
 });
 
@@ -481,7 +483,7 @@ test('a stop ends a wave whose app-folder lookup stalls: no call starts and the 
 	assert.equal(check.seen.length, 0, 'the check never started');
 });
 
-test('deploy_app waits for an earlier edit of its app in the wave, and publish_app waits for the deploy before it', async () => {
+test('deploy_app and publish_node wait for an earlier edit of their folder in the wave, and publish_app waits for the deploy before it', async () => {
 	const events: string[] = [];
 	const edit = loggedEdit(events, () => sleep(20));
 	const held = (name: string): AgentTool =>
@@ -491,10 +493,11 @@ test('deploy_app waits for an earlier edit of its app in the wave, and publish_a
 			events.push(`${name} end`);
 			return 'ok';
 		});
-	const wave = plan(['edit_file', { path: 'apps/daybook-ui/src/App.tsx', n: 0 }], ['deploy_app', { app: 'daybook-ui' }], ['publish_app', { app: 'daybook-ui' }]);
-	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [edit, held('deploy_app'), held('publish_app')]);
+	const wave = plan(['edit_file', { path: 'apps/daybook-ui/src/App.tsx', n: 0 }], ['deploy_app', { app: 'daybook-ui' }], ['publish_app', { app: 'daybook-ui' }], ['edit_file', { path: 'nodes/acme__dict/words.py', n: 1 }], ['publish_node', { folder: 'nodes/acme__dict/.' }]);
+	await loop(scripted([wave, new Error('stop'), done('stopped')], true), [edit, held('deploy_app'), held('publish_app'), held('publish_node')]);
 	assert.ok(at(events, 'write 0') < at(events, 'deploy_app start'), 'the deploy packed the app after the edit');
 	assert.ok(at(events, 'deploy_app end') < at(events, 'publish_app start'), 'the publish picked a version after the deploy');
+	assert.ok(at(events, 'write 1') < at(events, 'publish_node start'), 'the publish packed the node after the edit');
 });
 
 test('two use_app calls on one app run in planned order, even when the first waits on a card, and calls on two apps overlap', async () => {
@@ -731,6 +734,27 @@ both('the partial report shows a path peek cut by characters with its real count
 });
 
 // =============================================================================
+// ITEMS — a native reply goes back in the next request's history as it came
+// =============================================================================
+
+test('a native reply holding a reasoning item and a type this version does not know goes back in the next request as it came, its call answered by a toolResult entry', async () => {
+	const reasoning = { type: 'reasoning', value: { state: { signature: 'EqQBsig==' } } };
+	const hologram = { type: 'hologram', value: { frames: 3 } };
+	const call = { type: 'toolCall', value: { id: 'k1', name: 'list', args: {} } };
+	const model = scripted([said(reasoning, hologram, call), done('listed')], true);
+	const result = await loop(model, [stub('list')]);
+	assert.equal(result.answer, 'listed');
+	const next = model.asked[1];
+	assert.ok(next.kind === 'turn');
+	assert.ok(!('messages' in next), 'the request carries no messages');
+	const [assistant, answered] = next.history.slice(-2);
+	assert.deepEqual(assistant, { role: 'assistant', content: [reasoning, hologram, call] });
+	assert.deepEqual(answered.role, 'user');
+	assert.ok(Array.isArray(answered.content), "the user's entry holds items");
+	assert.deepEqual(answered.content.map((item) => [item.type, isToolResultItem(item) ? item.value.callId : undefined]), [['toolResult', 'k1']]);
+});
+
+// =============================================================================
 // SUMMARIES — what the model sees of a stored result: a lookup table names its entries, a long list shows both ends
 // =============================================================================
 
@@ -835,4 +859,15 @@ both('a key in a result, error, prepare error, refusal, late return or user mess
 		assert.ok(seen.request.includes(kept), `the ${kind} reached the model with its words, without the key`);
 	}
 	assert.equal(heard.find((call) => call.late)?.result, 'late with [redacted]', 'the finish rule heard the late return, redacted');
+});
+
+test('stepLabel names the first call that touched the work as going on, and never a secret, a token or an id', () => {
+	const hide = (text: string): string => text.replace(/sk-[a-z0-9]{10,}/g, '[redacted]');
+	assert.equal(stepLabel([{ tool: 'edit_file', args: { path: 'a.ts' } }, { tool: 'read_file', args: { path: 'b.ts' } }]), 'Editing a.ts and 1 more');
+	assert.equal(stepLabel([{ tool: 'memory.peek', args: { ref: 'r1' } }, { tool: 'check_app', args: { app: 'apps/x-ui' } }]), 'Checking apps/x-ui and 1 more');
+	assert.equal(stepLabel([{ tool: 'rocketride_client', args: { method: 'validate', params: [] } }]), 'Checking with validate');
+	assert.equal(stepLabel([{ tool: 'toString', args: {} }]), 'Using toString', 'a tool the model made up');
+	assert.equal(stepLabel([{ tool: 'ask_user', args: { question: 'Which key, sk-abcdefghijkl?' } }], hide), 'Asking you');
+	assert.equal(stepLabel([{ tool: 'read_file', args: { path: 'keys/sk-abcdefghijklmnop.txt' } }], hide), 'Reading a file', 'a target the redaction changes is left out');
+	assert.equal(stepLabel([{ tool: 'deploy_app', args: { task_token: 'tk_secret_run' } }]), 'Deploying an app', 'a token is never named');
 });

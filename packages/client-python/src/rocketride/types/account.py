@@ -44,7 +44,15 @@ Types Defined:
     InviteMemberParams: Parameters for inviting a new member.
     InvitedMember: The membership the server created for an invite.
     TeamMemberParams: Parameters for adding or updating a team member.
+    SetDesktopResult: Result of saving the Desktop groups, containing the new rev.
+    AppRequestRecord: One member's request for a paid app.
+    InboxApp: An app named on an inbox line.
+    InboxTeam: A team (or the whole workspace) named on an inbox line.
+    InboxLine: One line of the signed-in person's inbox.
+    InboxReply: The reply of ``get_inbox``.
 """
+
+from typing import Literal
 
 # TypedDict comes with NotRequired: on Python 3.10, typing's TypedDict takes typing_extensions' NotRequired as required
 from typing_extensions import NotRequired, TypedDict
@@ -413,3 +421,144 @@ class TeamMemberParams(TypedDict):
     teamId: str
     userId: str
     permissions: list[str]
+
+
+SetDesktopResult = TypedDict('SetDesktopResult', {'rev': int})
+"""Result of saving the Desktop groups, containing the new ``rev``."""
+
+
+# =============================================================================
+# APP REQUESTS
+# =============================================================================
+
+
+class AppRequestRecord(TypedDict):
+    """
+    One member's request for a paid app, as the workspace's admins and the asker see it.
+
+    Attributes:
+        id: The request's id.
+        orgId: The organization the request was made in.
+        userId: The asker's user ID.
+        displayName: The asker's display name.
+        givenName: The asker's first name, or None when the account has none.
+        appId: The requested app's id.
+        appName: The app's public listing name, else its id.
+        teamId: The asker's team at ask time, or None when they were on no team.
+        teamName: That team's name, or None when the team is gone.
+        status: "open" until it is granted (the app reaches the asker) or declined.
+        subscribed: Whether the workspace has an active subscription to the app.
+        createdAt: When the request was made (ISO 8601, UTC).
+        answeredAt: When it was granted or declined (ISO 8601, UTC), else None.
+    """
+
+    id: str
+    orgId: str
+    userId: str
+    displayName: str
+    givenName: NotRequired[str | None]
+    appId: str
+    appName: str
+    teamId: str | None
+    teamName: str | None
+    status: Literal['open', 'granted', 'declined']
+    subscribed: bool
+    createdAt: str
+    answeredAt: str | None
+
+
+# =============================================================================
+# INBOX
+# =============================================================================
+
+
+class InboxApp(TypedDict):
+    """
+    An app named on an inbox line.
+
+    Attributes:
+        id: The app's project id.
+        name: The app's display name.
+    """
+
+    id: str
+    name: str
+
+
+class InboxTeam(TypedDict):
+    """
+    A team named on an inbox line.
+
+    Attributes:
+        id: The team's id.
+        name: The team's name, or the workspace's name when ``whole`` is True.
+        whole: True when the line is about the whole workspace rather than one team.
+    """
+
+    id: str
+    name: str
+    whole: bool
+
+
+class InboxLine(TypedDict):
+    """
+    One line of the signed-in person's inbox in one workspace.
+
+    ``key`` is stable across reads; ``at`` is epoch seconds (server time). Which
+    other members a line carries depends on its ``kind``:
+
+    - ``tokens`` (admins): the workspace is out of tokens or running low:
+      ``state``, ``paid``, ``workspace``.
+    - ``payment_failed`` (admins): a subscription of the workspace is past due.
+    - ``team_added``: a team (or the workspace) added an app: ``app``, ``team``.
+    - ``team_joined``: someone added the reader to a team: ``team``.
+    - ``team_version``: a team (or the workspace) moved an app on the reader's
+      Desktop to a newer version: ``app``, ``team``, ``version``.
+    - ``team_removed``: a team (or the workspace) took an app off: ``app``, ``team``.
+    - ``asked`` (admins): a member's open request for an app: ``who`` (the
+      asker's display name), ``givenName``, ``app``, ``status`` ("open").
+    - ``request``: the reader's own request once answered: ``status``
+      ("granted" or "declined"), ``app``.
+
+    A newer server may send kinds not listed here; a reader skips a kind it does not know.
+
+    Attributes:
+        key: Stable id of the line.
+        kind: What the line is about (see above).
+        at: When, in epoch seconds.
+        state: ``tokens``: "out" or "low".
+        paid: ``tokens``: whether the workspace has a paid plan.
+        workspace: ``tokens``: the workspace's name.
+        app: The app the line names.
+        team: The team (or workspace) the line names.
+        version: ``team_version``: the version the app moved to.
+        who: ``asked``: the asker's display name.
+        givenName: ``asked``: the asker's first name, or None.
+        status: ``asked``: "open"; ``request``: "granted" or "declined".
+    """
+
+    key: str
+    kind: Literal[
+        'tokens', 'payment_failed', 'team_added', 'team_joined', 'team_version', 'team_removed', 'asked', 'request'
+    ]
+    at: float
+    state: NotRequired[Literal['out', 'low']]
+    paid: NotRequired[bool]
+    workspace: NotRequired[str]
+    app: NotRequired[InboxApp]
+    team: NotRequired[InboxTeam]
+    version: NotRequired[int]
+    who: NotRequired[str]
+    givenName: NotRequired[str | None]
+    status: NotRequired[Literal['open', 'granted', 'declined']]
+
+
+class InboxReply(TypedDict):
+    """
+    The reply of ``get_inbox``.
+
+    Attributes:
+        lines: The lines, standing ones first, then newest first.
+    """
+
+    lines: list[InboxLine]

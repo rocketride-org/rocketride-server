@@ -5,8 +5,8 @@
       "provider": "rocketride.discord",
       "name": "Discord Bot",
       "config": {
+        "connection": "Discord",
         "type": "rocketride.discord",
-        "authMode": "connection",
         "parameters": {
           "guildIds": [
             "your-guild-id"
@@ -74,7 +74,7 @@
       "id": "llm_openai_1",
       "provider": "rocketride.llm_openai",
       "name": "OpenAI",
-      "config": {"model": "gpt-5.2"},
+      "config": {"connection": "OpenAI", "model": "gpt-5.5"},
       "input": [
         {
           "lane": "questions",

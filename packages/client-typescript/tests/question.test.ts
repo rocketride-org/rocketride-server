@@ -91,6 +91,7 @@ describe('Question turn mode', () => {
 			content: [{ type: 'tool_result', callId: 'toolu_03', content: 'done', isError: false }],
 		});
 		expect(() => question.addToolResult('unknown', 'x')).toThrow('no tool call');
+		expect(() => question.addToolResult('toolu_03', 'rejected', true)).toThrow('already has a result');
 	});
 
 	it('reads a text entry as a text answer', () => {
@@ -108,6 +109,19 @@ describe('Question turn mode', () => {
 
 	it.each(INVALID)('refuses a broken turn rule at parse: $rule', ({ update, rule }) => {
 		expect(() => Question.fromDict({ ...FIXTURE.question, ...update })).toThrow(new RegExp(rule));
+	});
+
+	it('takes tools with the conversation in history and no messages', () => {
+		const question = new Question();
+		question.tools = FIXTURE.question.tools;
+		question.addHistory({ role: 'user', content: [{ type: 'text', value: 'File an issue about the flaky test.' }] });
+
+		question.checkTurn();
+		const back = Question.fromDict(JSON.parse(JSON.stringify(question.toDict())));
+		expect(back.tools).toEqual(FIXTURE.question.tools);
+		expect(back.history).toEqual(question.history);
+		expect(back.messages).toEqual([]);
+		expect(() => Question.fromDict({ tools: [{ name: 'a' }, { name: 'a' }] })).toThrow('tool names must be unique');
 	});
 
 	it('refuses a message on a question already using history, and leaves it as it was', () => {

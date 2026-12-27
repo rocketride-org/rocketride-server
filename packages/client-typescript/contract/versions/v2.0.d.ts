@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 885ce71974313203c16cbc4fd65a144e292cdeb3
+// Source commit: 4985ce965b88d716b65c060a513144e0dca01ff0
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -61,57 +61,939 @@ import { Options, Sequelize } from 'sequelize';
  * SOFTWARE.
  */
 /**
- * One node a run cannot start for want of a connection: one entry of a
+ * Keyring credential type definitions for the RocketRide TypeScript SDK.
+ *
+ * A node that reaches an outside service declares a credential type. A
+ * connection is a keyring credential of one type, owned by one level (a
+ * person, a team or the org), with a name. A node names its connection in its
+ * config (`"connection": "<name>"`); a run finds that name of the node's type
+ * as the caller's own, else their home team's, else the organization's. A
+ * connection of that name that is disabled, or does not allow what the node
+ * asks for, refuses the run. These are the shapes the `rrext_credentials`
+ * command's subcommands take and answer with. No answer here ever carries a
+ * secret; only the secret fields a person sends to `create` or `update` do.
+ */
+/** Whose credential it is: the person's own, a team's, or the org's. */
+export type CredentialScope = "user" | "team" | "org";
+/** Whether a credential can be used now: an OAuth credential may need a new sign-in. */
+export type CredentialStatus = "active" | "disabled" | "auth_required";
+/**
+ * What a connection allows for one setting of its nodes. `'*'` is every
+ * choice, those added later included. A list holds choices' values, or text
+ * values; a text value holding `*`, `?`, `[` or `]` is a pattern. A range is
+ * for a number setting.
+ */
+export type CredentialScopeValue = "*" | string[] | {
+    min: number;
+    max: number;
+};
+/** What a connection allows, by setting name. A setting absent from the map allows nothing. */
+export type CredentialScopes = Record<string, CredentialScopeValue>;
+/** One setting a refused node asks for that its connection does not allow: the setting's name and the value asked for. */
+export interface ScopeShortfall {
+    /** The setting's name. */
+    field: string;
+    /** The value the node asks for, as the server sends it (`null` when the node gives none). */
+    value: unknown;
+}
+/** A keyring credential as a person may see it: everything but its fields and secret. */
+export interface CredentialSummary {
+    /** The keyring row id; a rename keeps it. */
+    id: string;
+    /** Whose credential it is. */
+    scope: CredentialScope;
+    /** The owner's id: the person's, the team's (which team) or the org's. */
+    scopeId: string;
+    /** The owner's display name (the person, the team or the org), or its id when the server has no name for it. */
+    scopeName: string;
+    /** The credential type (a provider of the egress catalog, such as `qdrant`). */
+    type: string;
+    /** Its name: what a node's config names (`"connection": "<name>"`) to use it. */
+    name: string;
+    /** The upstream origin it names, or '' when the provider's fixed origin applies. */
+    origin: string;
+    /** Whether it can be used now. */
+    status: CredentialStatus;
+    /** Whether the person may change or delete it: their own always, a team's as its team admin, the org's as an org admin. */
+    canEdit: boolean;
+    /**
+     * Whether it is the one its name finds for the person: their own of this
+     * type and name, else their home team's, else the organization's. A team's
+     * or the organization's that one of the person's own overrides is false.
+     */
+    used: boolean;
+    /** What it allows, by setting name. */
+    scopes: CredentialScopes;
+    /** Which write of it this is: an editor sends it back with `update`, which refuses a save once another write moved it. */
+    revision: string;
+    /** On a create or update answer, what the saved fields ask for that its node will not do, one sentence each (a region a custom endpoint replaces); absent when there is none. The save stands. */
+    warnings?: string[];
+}
+/** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
+export interface CreateCredentialParams {
+    /** The credential type. */
+    type: string;
+    /** Whose credential it becomes: the caller, a team they administer, or their org. */
+    scope: CredentialScope;
+    /** For `team`: the team, one the caller administers; their home team when omitted. */
+    teamId?: string;
+    /** Its name: what a node's config names (`"connection": "<name>"`) to use it. One owner has one connection of a type by a name, compared without regard to case. */
+    name: string;
+    /** The non-secret fields, keyed by the field's path. */
+    fields?: Record<string, unknown>;
+    /** The secret fields, keyed by the field's path, each non-empty; the keyring seals them together. */
+    secretFields: Record<string, string>;
+    /** What the connection allows, by setting name. Each setting it leaves out, every one when it is absent, allows everything: every choice, a number setting's whole range and every text value (`['*']`). An empty list allows nothing. */
+    scopes?: CredentialScopes;
+}
+/** A credential as the person's credential list shows it: the summary and its non-secret fields. */
+export interface CredentialRecord extends CredentialSummary {
+    /** The non-secret fields, keyed by the field's path. */
+    fields: Record<string, unknown>;
+    /** When it was added, ISO 8601 in UTC, or null when the keyring does not know. */
+    createdAt: string | null;
+    /** When it last changed, ISO 8601 in UTC, or null when the keyring does not know. */
+    updatedAt: string | null;
+    /**
+     * Where its key goes, on an `update` that carried the key: its plain sending fields (endpoint, region,
+     * host, port, TLS) as the proxy reads them, never a secret, so the person entering the key sees where
+     * it will go. Absent on every other answer.
+     */
+    sendingTo?: Record<string, unknown>;
+    /**
+     * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
+     * A credential saved with an address of its own before its type had a fixed one has it. It is
+     * still listed, and may still be changed or deleted.
+     */
+    problem?: string;
+    /** On a `get` answer, the names of the secret fields it holds, sorted, never a value; absent otherwise and when `heldUnknown`. */
+    secretFieldsHeld?: string[];
+    /** On a `get` answer, set when the server cannot say which secret fields it holds (not active, or a saved secret that does not open); never beside `secretFieldsHeld`. */
+    heldUnknown?: boolean;
+    /** Why `heldUnknown`, in words a person reads. */
+    heldUnknownReason?: string;
+}
+/** Which of the person's credentials a list answers: each filter is optional. */
+export interface CredentialListFilter {
+    /** Only credentials of this type. */
+    type?: string;
+    /** Only the person's own, their teams' or the org's. */
+    scope?: CredentialScope;
+    /** Only credentials in this status. */
+    status?: CredentialStatus;
+}
+/** What changing a credential sends: each change is optional, at least one is given. */
+export interface UpdateCredentialParams {
+    /** A new name. A node's config that names the old one no longer finds it. */
+    name?: string;
+    /** New non-secret fields, replacing the old. */
+    fields?: Record<string, unknown>;
+    /**
+     * Secret fields to set, each non-empty: each replaces the field it names,
+     * and every other secret field the connection holds is kept; the keyring
+     * seals them together. On an update whose `fields` change where the key
+     * goes, they replace the held ones whole instead, every required one
+     * included. `{}` is refused: a field left out is kept, so it would change
+     * nothing (a connection's secret is removed by deleting the connection).
+     */
+    secretFields?: Record<string, string>;
+    /**
+     * Held secret fields to remove, by path, at least one, none of them in
+     * `secretFields`. A field the connection's credential mode requires, the
+     * mode it is in after this update, is refused: it can only be replaced.
+     * A field of another mode is not required there: an update that changes
+     * the credential mode names here every secret field of the old mode the
+     * connection holds, a required one included, since a connection holds no
+     * field of another mode and a save that keeps one is refused (unless its
+     * `secretFields` replace the held ones whole, which drops them). One the
+     * credential does not hold removes nothing; `get` says which it holds.
+     */
+    clearSecretFields?: string[];
+    /**
+     * Beside `secretFields`, on a type whose fields decide where
+     * its key goes: those sending fields as the person entering the key sees
+     * them (as `sendingTo` reports them: a default filled, a blank left out),
+     * such as `{ url: 'https://...' }`. The server refuses the key when the
+     * connection will send it anywhere else after this update, and refuses
+     * `secretFields` without it.
+     */
+    destination?: Record<string, unknown>;
+    /** Enable or disable it (`auth_required` is the keyring's to set). A disabled connection refuses every run whose node names it. */
+    status?: "active" | "disabled";
+    /**
+     * What the connection allows from now, by setting name: it replaces the whole map. A setting or a choice no
+     * node of the type knows now is dropped, with a warning, when the connection already holds it.
+     */
+    scopes?: CredentialScopes;
+    /**
+     * The connection's `revision` as the editor loaded it. When the connection has been written since, nothing
+     * is written and the update is refused naming `revision` (`TASK_INVALID_ARGUMENT`, `field: 'revision'`):
+     * reload it. Without it the last write wins.
+     */
+    revision?: string;
+}
+/** One request of a credential's test: for one target of a type with targets, else the one request. */
+export interface CredentialTargetResult {
+    /** The target it was run for; absent for a type with no targets. */
+    scope?: string;
+    /** Whether it passed: the provider answered one of the statuses the type expects. */
+    ok: boolean;
+    /** The HTTP status the provider answered; absent when none came back. */
+    status?: number;
+    /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
+    code?: string;
+    /** What it found, in words a person reads; never a body, a header's value or a secret. */
+    message: string;
+    /** A database login's user: the connection's (`write`) or its read-only user (`read`). */
+    tier?: "write" | "read";
+    /** Whether pgvector is installed in the database (a Postgres connection's test). */
+    pgvector?: boolean;
+}
+/** The result of a credential's test: one cheap request the keyring runs against the provider. */
+export interface CredentialTestResult {
+    /** Whether the provider accepted the credential (no verdict when `available` is false). */
+    ok: boolean;
+    /**
+     * Whether the credential's type has a test at all: false while the catalog
+     * names none, and `ok` then says nothing about the credential.
+     */
+    available: boolean;
+    /** What the test found or why it failed, in words a person reads. */
+    message?: string;
+    /** One per request sent, in order; absent when no request was sent. */
+    results?: CredentialTargetResult[];
+    /** The targets past the most one test runs for, which were not tested. */
+    untested?: string[];
+}
+/** A team, as the Agent Connections screens name it. */
+export interface ConnectionsTeam {
+    /** The team's id. */
+    id: string;
+    /** Its display name, or its id when the server has no name for it. */
+    name: string;
+}
+/** Who the person is to the Agent Connections screens (`context`). */
+export interface ConnectionsContext {
+    /** The person. */
+    user: {
+        id: string;
+        name: string;
+    };
+    /** Their home team, whose connections a name a node gives is found among after their own; null without one. */
+    homeTeam: ConnectionsTeam | null;
+    /** The teams they administer, in their team order. */
+    teamsAdministered: ConnectionsTeam[];
+    /** The workspace (the org). */
+    workspace: {
+        id: string;
+        name: string;
+    };
+    /** Whether they administer the workspace. */
+    workspaceAdmin: boolean;
+}
+/** One choice of a setting a connection narrows, as one service of the type declares it. */
+export interface CredentialScopeChoice {
+    /** The value a node's config stores and a connection's map lists. */
+    value: string;
+    /** Its display name. */
+    title: string;
+    /** The service that declares it. */
+    service: string;
+    /** That service's display name. */
+    serviceTitle: string;
+    /** What kind of node that service is: the first word of its catalog `classType` (`llm`, `image`, `embedding`, `audio`...); absent when it names none. */
+    serviceKind?: string;
+    /** True on a choice its service marks deprecated; absent otherwise. */
+    deprecated?: boolean;
+}
+/**
+ * One setting a connection of a type narrows. A `choice` setting is allowed
+ * as `'*'` or a list of its choices' values, a `number` setting as a range
+ * inside `min` and `max`, a `text` setting as a list of values and patterns.
+ */
+export interface CredentialTypeScope {
+    /** The setting's name, as the node declares it. */
+    field: string;
+    /** How a connection allows it. */
+    kind: "choice" | "number" | "text";
+    /** Its display name. */
+    title: string;
+    /** For a `choice`: every choice the type's services declare for it. */
+    choices?: CredentialScopeChoice[];
+    /**
+     * For a `choice`: true when some service of the type also takes a value typed
+     * by hand (a selector's branch holding a free-text field, such as a model id
+     * the list does not hold). That branch is none of `choices`, and only `'*'`
+     * allows what is typed there. Absent otherwise.
+     */
+    typed?: boolean;
+    /** For a `number`: the least value the setting takes. */
+    min?: number;
+    /** For a `number`: the greatest value the setting takes. */
+    max?: number;
+    /**
+     * For a `text`: true when some service of the type puts the value into a URL
+     * as one path segment, so a value holds no `/` and a pattern's `*` never
+     * crosses one. Absent otherwise.
+     */
+    segment?: boolean;
+}
+/** A credential type: what a connection of it is made of (`types`). */
+export interface CredentialTypeInfo {
+    /** The type's id (`qdrant`). */
+    type: string;
+    /** Its display name (`Qdrant`). */
+    label: string;
+    /**
+     * Its label made a valid connection name (`SharePoint (app)` gives
+     * `SharePoint app`): the name offered when a connection of the type is
+     * added, and the one a node's config usually names. `null` for a type
+     * whose label holds no character a name may have.
+     */
+    standardName: string | null;
+    /** A sentence for people. */
+    description: string;
+    /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
+    fields: Record<string, unknown>[];
+    /**
+     * The settings a connection of the type narrows, one entry each. For a
+     * choice, the union of the choices every service of the type declares for
+     * that setting, each tagged with the service it comes from. Absent on a
+     * type none of whose services scopes a setting.
+     */
+    scopes?: CredentialTypeScope[];
+    /**
+     * The paths of the fields that decide where its key goes, or how safely (its endpoint, region, host, port, TLS):
+     * an edit that changes one must send the key again, or `update` refuses it. Absent from a server before it.
+     */
+    sendingFields?: string[];
+}
+/**
+ * The connection one node of a run uses: the start, `use` and `submit`
+ * results' `credentials`, by node id. Never a secret.
+ */
+export interface NodeConnection {
+    /** The connection's id. */
+    id: string;
+    /** Its name: the one the node's config names. */
+    name: string;
+    /** Whose it is: the caller's own, their home team's or the organization's. */
+    level: CredentialScope;
+}
+/**
+ * Why a run asks before it starts, as a `TASK_AUTH_REQUIRED` refusal's
+ * `missing` entry says it (never a validation's):
+ * - `consent_needed`: the person starting the run may allow the use and has not.
+ * - `admin_consent_needed`: only an admin of the connection's level may allow it.
+ */
+export type ConsentReason = "consent_needed" | "admin_consent_needed";
+/** What a question is about: one pipeline publication, or one app as a whole. */
+export type ConsentSubjectKind = "pipeline" | "app";
+/** What a person is asked to allow. */
+export interface ConsentSubject {
+    /** A pipeline publication (or a pipeline the person sent), or an app. */
+    kind: ConsentSubjectKind;
+    /** The publishing organization: who the publisher is. */
+    publisherOrgId: string;
+    /** The developer id the name is in. */
+    publisher: string;
+    /** The publishing organization's display name, null when it is not known; a question and a record carry it, an answer need not send it. */
+    publisherName?: string | null;
+    /** The registry name (`developerId.pipeId`), the app's id, or a sent pipeline's project id. */
+    name: string;
+    /** The agent's or the app's display name, null when it is not known; a question and a record carry it, an answer need not send it. */
+    title?: string | null;
+    /** The version the person meets; null for a pipeline they sent. */
+    version: number | null;
+}
+/** One use as an answer or a request sends it back, and as a record keeps it. */
+export interface ConsentUseAnswer {
+    /** The connection's type. */
+    type: string;
+    /** The connection's name, as the node names it. */
+    name: string;
+    /** The connection's id: the one the name found for the question. */
+    connectionId: string;
+    /** The node's scoped settings and the values it stores. */
+    settings?: Record<string, unknown>;
+    /** The node's id. */
+    node?: string;
+    /** The node's title. */
+    title?: string;
+    /** The type's display name. */
+    label?: string;
+    /** The node's provider. */
+    provider?: string;
+    /** Whether the node is a platform node; one that is not receives the key itself. */
+    platformNode?: boolean;
+    /** For a node that is not a platform node: the node store's level that serves it (`=user/<uid>`, `=team/<tid>`, `=org/<oid>` or `@public`; empty when it serves no row of it). An answer covers the node from that level, its new uploads included; a copy served from another level asks again. Send it back as the question gave it. */
+    nodeLevel?: string;
+    /** For an app: the pipeline file the node is in. */
+    pipe?: string;
+}
+/** A request that waits for a level's admins to answer a use (`client.consent.request`). */
+export interface ConsentRequested {
+    /** When it was last asked (ISO 8601); null when the server does not say. */
+    at: string | null;
+    /** Whose admins it waits for: the connection's level, `team` or `org`. */
+    of: CredentialScope;
+}
+/** One use a question lists: what the node will use, whose it is, and where the answer stands. */
+export interface ConsentUse extends ConsentUseAnswer {
+    /** The node's id. */
+    node: string;
+    /** The node's scoped settings and the values it stores. */
+    settings: Record<string, unknown>;
+    /** Whether the node is a platform node. */
+    platformNode: boolean;
+    /** Whose connection the name found. */
+    level: CredentialScope;
+    /** The person starting the run may allow it (their own, or a level they administer). */
+    answerable: boolean;
+    /** Its owner allowed it already. */
+    granted: boolean;
+    /** For a use not allowed that an earlier grant of this agent allowed with other settings: the settings granted then, to show against `settings`. */
+    grantedSettings?: Record<string, unknown>;
+    /** For a use not allowed that a member of the level already asked its admins for, and whose answer would cover it: that request, so a screen says it waits instead of offering to ask again. */
+    requested?: ConsentRequested;
+}
+/** The question a `TASK_AUTH_REQUIRED` refusal carries (`DAPException.consent`). */
+export interface ConsentQuestion {
+    /** What is asked about. */
+    subject: ConsentSubject;
+    /** Every use that needs its owner's consent, granted or not. */
+    uses: ConsentUse[];
+}
+/** How far an answer reaches: this agent, or every agent of its publisher (platform nodes only). */
+export type ConsentScope = "subject" | "publisher";
+/** What `client.consent.answer` sends. */
+export interface ConsentAnswerParams {
+    /** The subject, as the question gave it. */
+    subject: ConsentSubject;
+    /** The uses to allow, each as the question listed it. */
+    uses: ConsentUseAnswer[];
+    /** `subject` (the default) or `publisher`. */
+    scope?: ConsentScope;
+}
+/** What `client.consent.request` sends. */
+export interface ConsentRequestParams {
+    /** The subject, as the question gave it. */
+    subject: ConsentSubject;
+    /** The uses an admin is asked to allow. */
+    uses: ConsentUseAnswer[];
+}
+/** One record: an owner's grant, or a member's request waiting for that level's admins. */
+export interface ConsentRecord {
+    /** The record's id, which `revoke` and `refuse` take. */
+    id: string;
+    /** `granted` or `waiting`. */
+    state: "granted" | "waiting";
+    /** Whose connections it answers for. */
+    owner: {
+        kind: CredentialScope;
+        id: string;
+        name: string;
+    };
+    /**
+     * What it is for; `kind` `publisher` (and `name` empty) for a trust of every agent of the publisher.
+     * `publisherName` is the publishing organization's display name and `title` the agent's or app's, each null
+     * when it is not known.
+     */
+    subject: {
+        kind: ConsentSubjectKind | "publisher";
+        publisherOrgId: string;
+        publisher: string;
+        publisherName: string | null;
+        name: string;
+        title: string | null;
+        version: number | null;
+    };
+    /** The uses it holds. */
+    uses: ConsentUseAnswer[];
+    /** The member who asked, or null. */
+    requestedBy: string | null;
+    /** How the member who asked is shown (their display name, else their email), or null. */
+    requestedByName?: string | null;
+    /** The person who granted it, or null while it waits. */
+    answeredBy: string | null;
+    /** When it was first written (ISO 8601). */
+    createdAt: string | null;
+    /** When it last changed (ISO 8601). */
+    updatedAt: string | null;
+}
+/** A use an answer or a request did not take, named, with why. */
+export interface ConsentRefused {
+    /** The connection's type. */
+    type: string;
+    /** The connection's name. */
+    name: string;
+    /** The connection's id. */
+    connectionId: string;
+    /** Why, in the server's words. */
+    text: string;
+}
+/** What `answer` returns: the grants written (one per owner) and the uses refused. */
+export interface ConsentAnswerResult {
+    grants: ConsentRecord[];
+    refused: ConsentRefused[];
+}
+/** What `request` returns: the waiting requests written (one per owner) and the uses refused. */
+export interface ConsentRequestResult {
+    requests: ConsentRecord[];
+    refused: ConsentRefused[];
+}
+/** What `revoke` returns: the grant revoked, and how many live runs that rested on it this server process ended. */
+export interface ConsentRevokeResult {
+    id: string;
+    revoked: boolean;
+    /** The runs this server process ended; the other processes end their own. Absent when its runs could not be reached. */
+    ended?: number;
+}
+/** What `list` returns: the grants the person may revoke and the requests they may answer. */
+export interface ConsentListing {
+    grants: ConsentRecord[];
+    requests: ConsentRecord[];
+}
+/**
+ * JSON Schema / UI schema pair for a single configuration section of a
+ * service driver (e.g. "Pipe", "Source", "Global").
+ */
+export interface ServiceSection {
+    /** JSON Schema describing the section's configurable properties. */
+    schema: Record<string, unknown>;
+    /** UI schema hints for rendering the section in the pipeline editor. */
+    ui: Record<string, unknown>;
+}
+/**
+ * Invoke slot descriptor for a service that supports control-plane invoke.
+ * Each key in the invoke map names a slot (e.g. 'llm', 'tool', 'memory').
+ */
+export interface ServiceInvokeSlot {
+    /** Human-readable description of what this slot expects. */
+    description: string;
+    /** Minimum number of connections required (0 = optional). */
+    min: number;
+    /** Maximum number of connections allowed (omitted = unlimited). */
+    max?: number;
+}
+/**
+ * Describes one input lane and its possible output lanes.
+ */
+export interface ServiceInputLane {
+    /** The input lane name. */
+    lane: string;
+    /** Output lanes this input can produce. */
+    output?: Array<{
+        lane: string;
+    }>;
+}
+/**
+ * The credential a node runs on: its resolved `credentials` block. A node
+ * with one takes its key from a connection of that credential type, never
+ * from its own config. The node names the connection in its config
+ * (`"connection": "<name>"`); a run finds that name as the caller's own, else
+ * their home team's, else the organization's. A connection of that name that
+ * is disabled, or does not allow what the node asks for, refuses the run.
+ */
+export interface ServiceCredentials {
+    /** The credential type a connection must be of (e.g. "postgres"). */
+    type: string;
+    /** The type's display name. */
+    label?: string;
+    /**
+     * The node's settings a connection of the type narrows, one
+     * `{ field: '<setting>' }` each: the setting's value must be one the
+     * connection allows. `segment: true` says the value goes into a URL as one
+     * path segment, so it holds no `/` and a pattern's `*` never crosses one.
+     */
+    scopes?: Array<{
+        field: string;
+        segment?: boolean;
+    }>;
+    /**
+     * When the block applies: each root setting named maps to the values that
+     * make it apply (`null` is the setting absent or empty), and every setting
+     * named must hold one; with no `when`, the node always takes a connection.
+     */
+    when?: Record<string, Array<string | null>>;
+    /**
+     * The credential modes of the type the node takes a connection in (the
+     * branches of the type's `credentialMode` selector, e.g. `["apiKey"]`); a
+     * connection in any other mode refuses the run. Absent: every mode.
+     */
+    credentialModes?: string[];
+}
+/**
+ * One setting of a node's own config that holds a secret (a property
+ * flagged `"secret": true`), described by where it is written, never by a
+ * value.
+ */
+export interface ServiceSecretField {
+    /** Where the setting sits in the node's config (the property's resolved `path`). */
+    path: string;
+    /** The setting's title; its name when it has none. */
+    title: string;
+    /** Whether the node needs it. False for a setting inside each row of a list. */
+    required: boolean;
+}
+/**
+ * A service SUMMARY as returned per-entry by the list form of
+ * `rrext_services` (`getServices()`): the display fields a client needs to
+ * render the canvas / node palette. The node's icon is referenced by id
+ * into the response's deduplicated {@link ServicesResponse.icons} table.
+ * Configuration schema is NOT included — fetch the full
+ * {@link ServiceDefinition} via `getService()` when the user opens the
+ * configure panel. `credentials` and `secrets` say, for the whole catalog
+ * from the list alone, which nodes need a credential and of which type.
+ *
+ * @example
+ * ```typescript
+ * const { services } = await client.getServices();
+ * const ocr = services['rocketride.ocr'];
+ * console.log(ocr.title, ocr.classType);
+ * ```
+ */
+export interface ServiceSummary {
+    /** Human-readable display name. */
+    title: string;
+    /** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
+    protocol: string;
+    /** URL prefix used for default URL mapping. */
+    prefix: string;
+    /** Account plans this driver is available for (null = all plans). */
+    plans: string[] | null;
+    /** Bitmask of {@link PROTOCOL_CAPS} flags. */
+    capabilities: number;
+    /** Categorisation tags (e.g. ["source"], ["agent", "tool"]). */
+    classType: string[];
+    /** Bitmask of supported UI actions (deletion, export, download). */
+    actions: number;
+    /** Human-readable description of the driver. */
+    description?: string;
+    /** Lane mapping: input lane name -> array of output lane names. */
+    lanes?: Record<string, string[]>;
+    /** Structured input/output lane definitions. */
+    input?: ServiceInputLane[];
+    /** Control-plane invoke slot definitions. */
+    invoke?: Record<string, ServiceInvokeSlot>;
+    /**
+     * How work reaches a source: every unit of work arrives as a caller's
+     * request, it listens on an outside channel, or it reads a store on its
+     * own. Declared by sources only; a source that declares none is a scan.
+     */
+    sourceKind?: "request" | "listener" | "scan";
+    /** The most the node can do with any settings; a node that declares none counts as `destructive`. */
+    permission?: "read" | "write" | "destructive";
+    /** Tile/card rendering hint for the pipeline editor. */
+    tile?: Record<string, unknown>;
+    /**
+     * Opaque id into the response's deduplicated {@link ServicesResponse.icons}
+     * table. Absent when the node ships no icon (or the file is unreadable)
+     * — clients render their built-in unknown icon. Ids are stable only
+     * within one response; never persist them across reloads.
+     */
+    icon?: string;
+    /** External documentation URL. */
+    documentation?: string;
+    /** The credential the node runs on. Present only on a node with a `credentials` block. */
+    credentials?: ServiceCredentials;
+    /**
+     * The settings of the node's own config that hold a secret. Present only
+     * on a node with no `credentials` block that has such settings.
+     */
+    secrets?: ServiceSecretField[];
+    /**
+     * The digest of the node version the server serves this caller: for a
+     * node the rail serves, its publish row's digest; for a node the engine
+     * serves itself, a digest of its full definition, so an edited definition
+     * gives another digest. A client that keeps definitions (the workspace
+     * catalog sync) asks again only for a node whose digest changed. A server
+     * that predates it sends none.
+     */
+    sha256?: string;
+}
+/**
+ * One resolved configuration property of a service, as the engine emits
+ * it in the full definition's `properties`. Besides the authored members
+ * (`type`, `title`, `enum`, a group's `properties`, ...) every leaf
+ * carries its `path`.
+ *
+ * A list `enum` entry is a bare value, a `[value, label]` pair, or a pair
+ * with its flags as a third member (`["echo", "Echo", { "deprecated": true }]`).
+ * A selector's `enum` maps each choice to its branch,
+ * `{ title?, deprecated?, properties? }`. A deprecated choice is accepted
+ * where it is stored and is never a default: a declared default that is one
+ * gives way to the first choice that is not.
+ */
+export interface ServiceProperty {
+    /** The property's (short) name. */
+    name: string;
+    /**
+     * The dotted key the leaf's value is stored under in a node's config
+     * (e.g. `access`, `service.customerId`). A property referenced by the
+     * identical specifier in every branch of a selector is hoisted to the
+     * parent path; otherwise a branch property is at `parent.branch.leaf`.
+     * Absent on a grouped subsection, whose children carry the dotted path.
+     */
+    path?: string;
+    /**
+     * Kept where it is in use and no longer offered: a form hides the
+     * property unless a value is stored for it, and validation warns of it.
+     * A deprecated property is never required.
+     */
+    deprecated?: boolean;
+    /** The remaining authored members, passed through by the engine. */
+    [member: string]: unknown;
+}
+/**
+ * The value space of a pipeline parameter. `param` is legal only on
+ * plain-field and enum-selector scalars, so a parameter value is always
+ * one of these.
+ */
+export type ServiceParamValue = string | number | boolean;
+/**
+ * The self-contained descriptor of one pipeline parameter: a property the
+ * node flagged `"param": true`. Copied from the resolved leaf, so a value
+ * is validated from the descriptor alone.
+ */
+export interface ServiceParamDescriptor {
+    /** The target leaf's `path` (the `configKey` of a `parameters` map entry). */
+    field: string;
+    /** The leaf's type (`string`, `integer`, `number`, `boolean`, ...). */
+    type: string | null;
+    /** Display title. */
+    title: string | null;
+    /** Description. */
+    description: string | null;
+    /** The leaf's default; `null` when the node declares none. */
+    default: ServiceParamValue | null;
+    /** Allowed values, when the leaf is an enum. */
+    enum?: ServiceParamValue[];
+    /** Lower bound, when the leaf declares one. */
+    minimum?: number;
+    /** Upper bound, when the leaf declares one. */
+    maximum?: number;
+}
+/**
+ * A FULL service definition, returned by the single-service
+ * `rrext_services` call (`getService()`). Extends the summary with the
+ * resolved configuration schema: the `properties` tree and the `params`
+ * descriptors.
+ */
+export interface ServiceDefinition extends ServiceSummary {
+    /** The resolved configuration properties, every leaf with its `path`. */
+    properties?: ServiceProperty[];
+    /** Descriptors of the `param`-flagged properties, in schema order. */
+    params?: ServiceParamDescriptor[];
+    /**
+     * On `getService(name)`'s answer: the digest of the version this answer
+     * is, which can be newer than the list's when a node was published
+     * between the two requests. It describes the answer and is not part of
+     * the definition; the workspace catalog sync records it and writes the
+     * definition without it. A server that predates it sends none.
+     */
+    sha256?: string;
+    /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
+    [section: string]: unknown;
+}
+/**
+ * Response from `getServices()`: a map of logical type names to their
+ * service summaries, the deduplicated icon table, and a version field.
+ */
+export interface ServicesResponse {
+    /** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
+    services: Record<string, ServiceSummary>;
+    /**
+     * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
+     * byte-identical icons, so each distinct SVG appears once and services
+     * reference it via their `icon` id. Sanitize before injecting into the
+     * DOM.
+     */
+    icons?: Record<string, string>;
+    /** Engine services version. */
+    version?: number;
+}
+/**
+ * A single validation error or warning from pipeline validation.
+ */
+export interface ValidationError {
+    /** Human-readable error/warning message. */
+    message: string;
+    /** Component ID that caused the issue (if applicable). */
+    id?: string;
+}
+/**
+ * Why a node cannot run on the connection it names: the reason a
+ * `TASK_AUTH_REQUIRED` refusal's `missing` entry and a validation's
+ * `credentials` entry carry.
+ *
+ * - `no_connection_name`: the node's config names no connection.
+ * - `name_not_found`: no connection of the node's type has that name among
+ *   the caller's own, their home team's and the organization's.
+ * - `connection_disabled`: the connection the name found is disabled.
+ * - `sign_in_needed`: the connection the name found needs signing in again.
+ * - `not_allowed`: the connection the name found does not allow what the node asks for.
+ * - `connection_mismatch`: the connection is for another account than the node's config names.
+ * - `no_keyring`: the server keeps no connections.
+ * - `unavailable`: the run is another person's.
+ *
+ * A connection that is disabled, needs signing in or does not allow what the
+ * node asks for refuses the run: the next level's connection of that name is
+ * never used in its place.
+ */
+export type CredentialBindingReason = "no_connection_name" | "name_not_found" | "connection_disabled" | "sign_in_needed" | "not_allowed" | "connection_mismatch" | "no_keyring" | "unavailable";
+/**
+ * Whether one node that needs a connection now (its `credentials` block
+ * applies) can run on the one its config names, for the caller, as
+ * `validate()` found it: the lookup a start makes, stopped before any secret
+ * is opened. Validation writes nothing.
+ */
+export interface CredentialBinding {
+    /** The node's id. */
+    node: string;
+    /** The node's title: the name the pipeline gives the component, else its service's title. */
+    title?: string;
+    /** The credential type it needs. */
+    type: string;
+    /** The type's display name. */
+    label: string;
+    /** The connection name its config gives, or null when it names none. */
+    name: string | null;
+    /**
+     * `bound`: the name finds an active connection that allows what the node asks for.
+     * `insufficient`: it finds one that does not (`not_allowed`, `connection_mismatch`).
+     * `unbound`: the node cannot run for another reason (`reason`).
+     * `unchecked`: the server keeps no connections (`no_keyring`).
+     */
+    status: "bound" | "unbound" | "insufficient" | "unchecked";
+    /** Why, when not bound. */
+    reason?: CredentialBindingReason;
+    /** The node's own sentence, naming its connection and never the node, as a refusal's entry says it: present with `reason`. */
+    message?: string;
+    /** Whose connection the name found: the caller's own, their home team's or the organization's; present when one was found. */
+    level?: "user" | "team" | "org";
+    /** The connection the name found, when the caller may see it. */
+    connection?: {
+        id: string;
+        name: string;
+    };
+    /** Each setting the node asks for a value of that the connection does not allow, with that value: present for `not_allowed`. */
+    missing?: ScopeShortfall[];
+}
+/**
+ * Result of a pipeline validation via `validate()`.
+ *
+ * The engine checks required fields and component references, then the
+ * pipeline against the services it names: providers, control entries and
+ * lanes. The result contains any errors and warnings found.
+ */
+export interface ValidationResult {
+    /** Validation errors — a run can start despite a wiring error. */
+    errors: ValidationError[];
+    /** Validation warnings — pipeline may still execute. */
+    warnings: ValidationError[];
+    /**
+     * Each node that needs a connection now, bound or not for the caller, in
+     * the pipeline's order: present when any node needs one.
+     */
+    credentials?: CredentialBinding[];
+    /** Additional fields from the engine response. */
+    [key: string]: unknown;
+}
+/**
+ * Protocol capability flags for service drivers.
+ *
+ * Each flag is a single bit in a uint32 bitmask describing what a service
+ * driver supports. Values are returned by the engine in the `capabilities`
+ * field of a service definition and can be tested with bitwise AND.
+ *
+ * @example
+ * ```typescript
+ * const services = await client.getServices();
+ * const svc = services.services['my_driver'];
+ * if (svc.capabilities & PROTOCOL_CAPS.GPU) {
+ *   console.log('Driver requires a GPU');
+ * }
+ * ```
+ */
+export declare const PROTOCOL_CAPS: {
+	readonly NONE: 0;
+	readonly SECURITY: 1;
+	readonly FILESYSTEM: 2;
+	readonly SUBSTREAM: 4;
+	readonly NETWORK: 8;
+	readonly DATANET: 16;
+	readonly SYNC: 32;
+	readonly INTERNAL: 64;
+	readonly CATALOG: 128;
+	readonly NOMONITOR: 256;
+	readonly NOINCLUDE: 512;
+	readonly INVOKE: 1024;
+	readonly REMOTING: 2048;
+	readonly GPU: 4096;
+	readonly NOSAAS: 8192;
+	readonly FOCUS: 16384;
+	readonly DEPRECATED: 32768;
+	readonly EXPERIMENTAL: 65536;
+	readonly MULTITENANT: 131072;
+};
+export type PROTOCOL_CAPS = number;
+/**
+ * One node a run cannot start for want of its connection: one entry of a
  * `TASK_AUTH_REQUIRED` refusal's `missing`.
+ *
+ * A node names its connection in its config (`"connection": "<name>"`). The
+ * name is found as the caller's own, else their home team's, else the
+ * organization's; a connection of that name that is disabled, needs signing
+ * in again, or does not allow what the node asks for refuses the run. So does
+ * one its owner has not allowed for the run (a {@link ConsentReason}), the
+ * question then carried by `DAPException.consent`.
  */
 export interface MissingCredential {
     /** The node's component id in the pipeline. */
     node: string;
+    /** The node's title for people: the name the pipeline gives the component, else its service's title. */
+    title?: string;
     /** The credential type the node declares (a provider, such as `qdrant`). */
     type: string;
-    /** Why it cannot run, in words a person reads (no connection chosen, needs additional access, ...). */
-    reason: string;
-    /**
-     * The scope names and targets the node needs. Beside `credentialId`: what
-     * that connection is missing. Without it: everything the node needs, read
-     * from the pipeline, never anything of a connection. A per-call node's can
-     * hold `/per-call`: a marker for any target its connection lists, never a
-     * name to allow (`allow` refuses it); for a connection the person can view
-     * that lists no target it is the whole list, and the connection must list
-     * a target, or another be chosen.
-     */
-    scopes?: string[];
-    /**
-     * For a connection that does not allow enough: that connection's id.
-     * Absent when the connection chosen for the node is not one the person
-     * can view (their credentials `list` does not show it, or the run is
-     * another person's), and on every other reason.
-     */
+    /** The type's display name (`Qdrant`). */
+    label: string;
+    /** The connection name the node's config gives; absent for `no_connection_name`. */
+    name?: string;
+    /** Why the node cannot run (see {@link CredentialBindingReason} and {@link ConsentReason}). */
+    reason: CredentialBindingReason | ConsentReason;
+    /** For an app's question: the pipeline file the node is in. */
+    pipe?: string;
+    /** Whose connection the name found: the caller's own, their home team's or the organization's; present when one was found. */
+    level?: CredentialScope;
+    /** The connection the name found, when the caller may see it. */
     credentialId?: string;
-    /**
-     * The node's sentence, as the refusal's message words it (the node id, its
-     * type and what it lacks, such as `"db_1" (postgres: ...)`). Absent from an
-     * older server.
-     */
-    text?: string;
+    /** For `not_allowed`: each setting the node asks for a value of that the connection does not allow, with that value. */
+    scopes?: ScopeShortfall[];
+    /** One sentence saying why, in the server's words, naming the node's connection (`Sales DB (yours) is disabled`). */
+    text: string;
 }
 /**
- * The Settings section of the Agent Connections group's landing: where a
- * `TASK_AUTH_REQUIRED` refusal sends a person when it names no agent. The
- * server's `CONNECTIONS_LANDING_SECTION`, the same value, so the section an
- * `authUrl` names is the one the Settings page lists.
+ * One parameter a call passed that the server refused: one entry of a
+ * `TASK_PARAM_REJECTED` refusal's `errors`.
+ */
+export interface ParamRejection {
+    /** The parameter, by the public name the call gave it (`linkValidity`); empty when the call's `params` as a whole is refused (not a mapping). */
+    name: string;
+    /**
+     * Why, in the server's words: the choices, bounds or type the parameter
+     * allows, by its public name (`"linkValidity" must be one of [300, 900, 3600]`),
+     * or that the pipeline has no such parameter. Never the value sent.
+     */
+    reason: string;
+}
+/**
+ * The Settings section of the Agent Connections page: where a
+ * `TASK_AUTH_REQUIRED` refusal's `authUrl` sends a person. The server's
+ * `CONNECTIONS_LANDING_SECTION`, the same value, so the section an `authUrl`
+ * names is the one the Settings page lists.
  */
 export declare const CONNECTIONS_LANDING_SECTION: string;
-/**
- * The Settings section of an agent's Agent Connections page: where a
- * `TASK_AUTH_REQUIRED` refusal sends a person for its `pipelineKey`. The key
- * is escaped as `encodeURIComponent` escapes it, as the server writes it into
- * `authUrl`.
- *
- * @param pipelineKey - The agent's key (a refusal's `pipelineKey`).
- * @returns The section id, such as `agent-connections:agent:dev%3AdocBrain`.
- */
-export declare function agentConnectionsSection(pipelineKey: string): string;
 /**
  * Base exception class for Debug Adapter Protocol (DAP) errors.
  *
@@ -126,9 +1008,10 @@ export declare class DAPException extends Error {
      *
      * Task failures carry one (`TASK_NOT_REGISTERED`, `TASK_AMBIGUOUS`,
      * `TASK_COMPLETED`, `TASK_STOPPED`; `TASK_AUTH_REQUIRED` when nodes
-     * have no connection to use, listed in `missing`, with `authUrl` and
-     * `pipelineKey`); classify on it rather than on the message text, which
-     * is written for people and may be reworded.
+     * cannot run on the connection they name, listed in `missing`, with
+     * `authUrl`; `TASK_PARAM_REJECTED` when the call's `params` are refused,
+     * each parameter's reason in `errors`); classify on it rather than on the
+     * message text, which is written for people and may be reworded.
      */
     readonly code?: string;
     /**
@@ -140,25 +1023,48 @@ export declare class DAPException extends Error {
     readonly hint?: string;
     /**
      * The nodes a `TASK_AUTH_REQUIRED` refusal names: every node of the
-     * pipeline that has no connection it may use, one entry each, so a caller
-     * asks for them all at once. Every exception this SDK constructs sets the
-     * field: an empty array for any other failure. It is declared optional only
-     * so that an exception type of an older contract, which predates the field,
-     * stays assignable to this one; read it as `err.missing ?? []`.
+     * pipeline that cannot run on the connection it names, one entry each,
+     * so a caller fixes them all at once. Every exception this SDK constructs
+     * sets the field: an empty array for any other failure. It is declared
+     * optional only so that an exception type of an older contract, which
+     * predates the field, stays assignable to this one; read it as
+     * `err.missing ?? []`.
      */
     readonly missing?: readonly MissingCredential[];
     /**
-     * Where a person chooses the connections a `TASK_AUTH_REQUIRED` refusal
-     * names: the cloud's Settings, at the agent's Agent Connections page.
+     * The parameters a `TASK_PARAM_REJECTED` refusal names, each with why, by
+     * the public name the call gave it, so a caller fixes them all at once.
+     * Every exception this SDK constructs sets the field: an empty array for
+     * any other failure (another packet's `errors`, a validation's, whose
+     * entries have another shape, is not read as one). Optional in the type
+     * for the same contract floors as `missing`; read it as `err.errors ?? []`.
+     */
+    readonly errors?: readonly ParamRejection[];
+    /**
+     * Why a refusal was made when no node is to blame, so `missing` is
+     * empty: `publisher_left` on a `TASK_AUTH_REQUIRED` refusal of a personal
+     * publication's run with no person (a schedule, a webhook, a run-now)
+     * whose publisher is no longer a member of the organization. Absent when
+     * the packet carries none.
+     */
+    readonly reason?: string;
+    /**
+     * Where a person manages the connections a `TASK_AUTH_REQUIRED` refusal
+     * names: the cloud's Settings, at the Agent Connections page.
      * Absent on a server with no public web origin (OSS, desktop): open
      * Settings › Agent Connections there instead.
      */
     readonly authUrl?: string;
     /**
-     * The agent (pipeline) a `TASK_AUTH_REQUIRED` refusal is about, as its
-     * connections are kept: the `key` of its `AgentConnections` entry.
+     * The question a `TASK_AUTH_REQUIRED` refusal carries when connections
+     * their owners have not allowed would be handed to an agent from another
+     * organization or to a node that is not a platform node: the subject and
+     * every use that needs consent, each with whether the person may answer
+     * for it (`answerable`) and whether it is allowed already (`granted`).
+     * Answer it with `client.consent.answer`, or `client.consent.request` for
+     * the uses an admin must allow. Absent on any other failure.
      */
-    readonly pipelineKey?: string;
+    readonly consent?: ConsentQuestion;
     /**
      * The argument a `TASK_INVALID_ARGUMENT` refusal names, by its name
      * (`name`, `scopes`, a node's id), never its value: the input a form
@@ -181,8 +1087,8 @@ export declare class DAPException extends Error {
     readonly fields?: string[];
     /**
      * Wraps a DAP error packet: its `message` becomes the error message, and
-     * its `code`, `hint`, `missing`, `authUrl`, `pipelineKey`,
-     * `field` and `requires` are read into typed fields.
+     * its `code`, `hint`, `missing`, `errors`, `reason`, `authUrl`, `consent`,
+     * `field`, `requires` and `fields` are read into typed fields.
      *
      * @param dapResult - The server's error packet (or one the SDK built).
      */
@@ -433,6 +1339,8 @@ export interface DocFilter {
     nodeId?: string;
     /** Filter to documents from a specific parent file or folder path. */
     parent?: string;
+    /** Only return documents whose parent is one of these paths. An empty list returns none. */
+    parents?: string[];
     /** Filter to documents with names matching this pattern. */
     name?: string;
     /** Only return documents the user has these permission levels for. Respects access controls. */
@@ -635,7 +1543,11 @@ export interface PIPELINE_RESULT {
      *
      * Field names and types are determined by the result_types object:
      * - Fields with type "text": string[] (array of text segments)
-     * - Fields with type "answers": string[] (AI-generated chat responses)
+     * - Fields with type "answers": one entry per AI answer. Never read an entry as a string:
+     *   read each with `Answer.fromEntry(entry)` (or `answerItems(entry)` for its items). This
+     *   server writes an Answer's dump, its content a list of items
+     *   (`{ answer: [{ type: 'text', value: '...' }], stopReason: 'end_turn', ... }`); an older
+     *   one writes a string, a JSON value or a turn object, which the reader also reads.
      * - Other types: depends on pipeline configuration
      *
      * Common field names: "text", "output", "content", "data", "result", "answers"
@@ -669,250 +1581,62 @@ export interface UPLOAD_RESULT {
     error?: string;
 }
 /**
- * A tool the model may call in a turn-mode Question. `name` is yours and may contain
- * dots; the engine maps it to a name the provider accepts and maps calls back.
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
  */
-export interface Tool {
-    name: string;
-    description?: string;
-    /** JSON Schema with `type: 'object'` at the top. Defaults to an object with no properties. */
-    inputSchema?: Record<string, unknown>;
-}
-/** Plain text inside a message. */
-export interface TextBlock {
-    type: "text";
-    text: string;
-}
-/**
- * A call the model asked for. Answer it with a ToolResultBlock carrying the same `id`.
- * `args` is the raw string when the provider's arguments were not valid JSON.
- */
-export interface ToolCallBlock {
-    type: "tool_call";
-    id: string;
-    name: string;
-    args: Record<string, unknown> | string;
-}
-/** The result of one tool call, sent back in the next user message. */
-export interface ToolResultBlock {
-    type: "tool_result";
-    callId: string;
-    content: string;
-    isError?: boolean;
-}
-/** Model reasoning the provider needs back. `text` is for display; keep `state` unchanged. */
-export interface ReasoningBlock {
-    type: "reasoning";
-    text?: string;
-    state?: unknown;
-}
-/** A user turn: text, and the results of the calls in the assistant turn before it. */
-export interface UserMessage {
-    role: "user";
-    content: string | Array<TextBlock | ToolResultBlock>;
-}
-/** A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. */
-export interface AssistantMessage {
-    role: "assistant";
-    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock>;
-}
-/** One turn of a turn-mode conversation. */
-export type Message = UserMessage | AssistantMessage;
-export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal";
-/**
- * Why a turn produced no message. `tools_unsupported` and `invalid_request` are decided
- * before any provider call. `invalid_request` means two tool names become the same provider
- * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
- * A Question sent with a broken turn rule is refused when the engine reads it.
- * `provider_error` gives only the exception type; the full text is in the engine log.
- */
-export interface AnswerError {
-    code: "tools_unsupported" | "invalid_request" | "provider_error";
-    message: string;
-}
-/**
- * Defines different types of questions and queries you can ask.
- */
-export declare const QuestionType: {
-	readonly QUESTION: "question";
-	readonly SEMANTIC: "semantic";
-	readonly KEYWORD: "keyword";
-	readonly GET: "get";
-	readonly PROMPT: "prompt";
+/** Optional analytics context only; never used for authorization or account identity. */
+export type SignupProperties = {
+    schema_version: 1;
+    experiment: string;
+    experiment_revision: string;
+    variant_id: string;
+    assignment_id: string;
+    exposure_id: string;
+    landing_message_revision: string;
+    exposed_at: number;
+    expires_at: number;
+    consent_version: 1;
+    /**
+     * Present only when the visitor had not yet chosen whether to allow analytics. The context then rides the OAuth
+     * state instead of site storage, so it stays in browser history and reaches the identity provider's request logs.
+     */
+    consent_state?: "undecided";
 };
-export type QuestionType = string;
-/**
- * Represents a single message in a chat conversation history.
- */
-export interface QuestionHistory {
-    /** Who sent this message ('user', 'system', or 'assistant') */
-    role: string;
-    /** The actual message content */
-    content: string;
-}
-/**
- * Provides specific instructions to guide the AI's response.
- */
-export interface QuestionInstruction {
-    /** Brief description of what this instruction is about */
-    subtitle: string;
-    /** Detailed guidance for the AI */
-    instructions: string;
-}
-/**
- * Shows the AI an example of the kind of response you want.
- */
-export interface QuestionExample {
-    /** Example question or input */
-    given: string;
-    /** Example response you want for that input */
-    result: string;
-}
-/**
- * Represents a single question with optional AI embeddings.
- */
-export interface QuestionText {
-    /** The actual question text */
-    text: string;
-    /** AI model used for creating embeddings (if any) */
-    embedding_model?: string;
-    /** Vector representation of the question (if any) */
-    embedding?: number[];
-}
-/**
- * Handles AI responses from RocketRide chat operations.
- */
-export declare class Answer {
-    /** Set only for a turn-mode Question: the model's turn. */
-    message?: AssistantMessage;
-    /** Why the model stopped. `tool_use` means `toolCalls` are waiting for results. */
-    stopReason?: StopReason;
-    /** Set instead of `message` when the turn failed. */
-    error?: AnswerError;
-    /** Token usage of the turn. */
-    tokens?: Record<string, unknown>;
-    constructor(expectJson?: boolean);
+/** PKCE exchange credentials with optional, consent-aware signup analytics context. */
+export type PkceCredential = {
+    code: string;
+    verifier: string;
+    redirectUri: string;
     /**
-     * Read the answer a turn-mode `client.chat()` call returned (the last entry under `key`).
-     * A text entry, which an engine that predates turn mode returns, gives a text Answer.
+     * The Zitadel client that MINTED the code (VS Code native app, CLI, ...).
+     * Zitadel binds codes to their client — exchanging with any other id fails
+     * with invalid_client. Omitted = the server's default (web) client. Unlike
+     * {@link PkceCredential.signupProperties}, this IS credential identity and
+     * stays in the reconnect key.
      */
-    static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
-    /** The calls in this turn, in the order the model made them. Empty for a text answer. */
-    get toolCalls(): ToolCallBlock[];
-    /**
-     * Extract Python code from AI response.
-     */
-    static parsePython(value: string): string;
-    /**
-     * Set the AI response value (used internally by the system).
-     */
-    setAnswer(value: string | object | unknown[]): void;
-    /**
-     * Get the response as plain text. For a turn, the text of `message`.
-     */
-    getText(): string;
-    /**
-     * Get the response as structured JSON data.
-     */
-    getJson(): unknown;
-    /**
-     * Check if this answer contains JSON data.
-     */
-    isJson(): boolean;
-}
-/**
- * Main class for asking questions to RocketRide's AI system.
- */
-export declare class Question {
-    type: QuestionType;
-    filter: DocFilter;
-    expectJson: boolean;
-    /**
-     * Set to true when this prompt will be sent again with only its context, documents,
-     * goals or questions changed (an agent loop). Providers that support prompt caching
-     * may then cache the unchanging start of the prompt. Providers without it ignore this.
-     */
-    cachePrefix: boolean;
-    role: string;
-    instructions: QuestionInstruction[];
-    history: QuestionHistory[];
-    examples: QuestionExample[];
-    context: string[];
-    goals: string[];
-    documents: Doc[];
-    questions: QuestionText[];
-    /**
-     * The conversation, sent as real provider turns. Non-empty switches the Question to
-     * turn mode: the system prompt is role + instructions + examples, context, documents
-     * and goals are added to the last user message, and history, questions and
-     * expectJson are not allowed.
-     */
-    messages: Message[];
-    /** Tools the model may call. Turn mode only. */
-    tools: Tool[];
-    constructor(options?: {
-        type?: QuestionType;
-        filter?: DocFilter;
-        expectJson?: boolean;
-        cachePrefix?: boolean;
-        role?: string;
-    });
-    /**
-     * Add a custom instruction to guide the AI's response.
-     */
-    addInstruction(title: string, instruction: string): void;
-    /**
-     * Add an example to show the AI the kind of response you want.
-     */
-    addExample(given: string, result: string | object | unknown[]): void;
-    /**
-     * Add context information to help the AI understand your question better.
-     */
-    addContext(context: string | object | string[] | object[]): void;
-    /**
-     * Add a conversation history item for multi-turn chat.
-     */
-    addHistory(item: QuestionHistory): void;
-    /**
-     * Add a high-level goal or objective for the AI to work towards.
-     */
-    addGoal(goal: string): void;
-    /**
-     * Add a question to ask the AI.
-     */
-    addQuestion(question: string): void;
-    /**
-     * Append a message to the conversation, switching the Question to turn mode.
-     * Throws, leaving the Question as it was, if the Question uses a field turn mode does not allow.
-     */
-    addMessage(message: Message): void;
-    /**
-     * Check the turn-mode rules. `fromDict` runs this; call it after editing fields by hand.
-     * Throws an Error naming the broken rule.
-     */
-    checkTurn(): void;
-    /**
-     * Add the result of a tool call to the user message that answers it, opening that
-     * message after an assistant turn. Throws if no assistant turn before it made the call.
-     */
-    addToolResult(callId: string, content: string, isError?: boolean): void;
-    /**
-     * Add specific documents for the AI to reference.
-     */
-    addDocuments(documents: Doc | Doc[]): void;
-    /**
-     * Generate the complete prompt text for the AI (used internally).
-     */
-    getPrompt(hasPreviousJsonFailed?: boolean): string;
-    /**
-     * Convert Question to dictionary for serialization.
-     */
-    toDict(): Record<string, unknown>;
-    /**
-     * Create Question from dictionary.
-     */
-    static fromDict(data: Record<string, unknown>): Question;
-}
+    clientId?: string;
+    /** Evaluated immediately before auth is sent; null or a thrown error omits attribution. */
+    signupProperties?: SignupProperties | (() => SignupProperties | null);
+};
 /**
  * MIT License
  *
@@ -1056,6 +1780,89 @@ export interface TeamMemberRecord {
  * Controls which tab panel is active and which data is fetched.
  */
 export type AccountSection = "profile" | "billing" | "api-keys" | "organization" | "teams" | "members";
+/** An app named on an inbox line. */
+export interface InboxApp {
+    /** The app's project id. */
+    id: string;
+    /** The app's display name. */
+    name: string;
+}
+/** A team named on an inbox line; `whole` means the whole workspace, and `name` is then the workspace's name. */
+export interface InboxTeam {
+    /** The team's id. */
+    id: string;
+    /** The team's name, or the workspace's name when `whole` is true. */
+    name: string;
+    /** True when the line is about the whole workspace rather than one team. */
+    whole: boolean;
+}
+/**
+ * One line of the signed-in person's inbox in the active workspace.
+ * `key` is stable across reads; `at` is epoch seconds (server time).
+ * `tokens` (admins only) is the workspace out of tokens or running low;
+ * `payment_failed` (admins only) is a subscription of the workspace past due;
+ * `team_added`, `team_version` and `team_removed` are a team (or the whole
+ * workspace) adding an app, moving an app on the reader's Desktop to a newer
+ * `version`, and taking an app off; `team_joined` is the reader added to a
+ * team; `asked` is a member's open request for an app (admins only; `who` is
+ * the asker's display name, `givenName` their first name when the server
+ * sends it); `request` is the asker's own request once answered. A newer
+ * server may send kinds not listed here; a reader skips a kind it does not know.
+ */
+export type InboxLine = {
+    key: string;
+    kind: "tokens";
+    at: number;
+    state: "out" | "low";
+    paid: boolean;
+    workspace: string;
+} | {
+    key: string;
+    kind: "payment_failed";
+    at: number;
+} | {
+    key: string;
+    kind: "team_added";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "team_joined";
+    at: number;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "team_version";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+    version: number;
+} | {
+    key: string;
+    kind: "team_removed";
+    at: number;
+    app: InboxApp;
+    team: InboxTeam;
+} | {
+    key: string;
+    kind: "asked";
+    at: number;
+    who: string;
+    givenName?: string | null;
+    app: InboxApp;
+    status: "open";
+} | {
+    key: string;
+    kind: "request";
+    at: number;
+    status: "granted" | "declined";
+    app: InboxApp;
+};
+/** The reply of `getInbox`: the lines, standing ones first, then newest first. */
+export interface InboxReply {
+    lines: InboxLine[];
+}
 /**
  * The set of mutable profile fields submitted when saving profile edits.
  * All fields are strings; an empty string means no change.
@@ -1144,6 +1951,35 @@ export interface TeamMemberParams {
     userId: string;
     /** Permissions to grant within the team. */
     permissions: string[];
+}
+/** One member's request for a paid app, as the workspace's admins and the asker see it. */
+export interface AppRequestRecord {
+    /** The request's id. */
+    id: string;
+    /** The organization the request was made in. */
+    orgId: string;
+    /** The asker's user ID. */
+    userId: string;
+    /** The asker's display name. */
+    displayName: string;
+    /** The asker's first name, when the account has one. */
+    givenName?: string | null;
+    /** The requested app's id. */
+    appId: string;
+    /** The app's public listing name, else its id. */
+    appName: string;
+    /** The asker's team at ask time, or null when they were on no team. */
+    teamId: string | null;
+    /** That team's name, or null when the team is gone. */
+    teamName: string | null;
+    /** "open" until it is granted (the app reaches the asker) or declined. */
+    status: "open" | "granted" | "declined";
+    /** Whether the workspace has an active subscription to the app. */
+    subscribed: boolean;
+    /** When the request was made (ISO 8601, UTC). */
+    createdAt: string;
+    /** When it was granted or declined (ISO 8601, UTC), else null. */
+    answeredAt: string | null;
 }
 /**
  * MIT License
@@ -1335,13 +2171,13 @@ export interface UsageRollup {
 export interface PublicationUsage {
     /** Published pipe name, `developerId.pipeId`. */
     pipe: string;
-    /** Rung that answered: `dev`, `me`, `team` or `public`. */
+    /** Rung that answered: `me`, `team`, `org` or `public`. A pipeline a person sent answers on `me`. */
     rung: string;
-    /** Answering team (the publication's audience slot), or null for a development run. */
+    /** Answering team (the publication's audience slot), or null when no publication answered (a pipeline a person sent). */
     team: string | null;
     /** Display name of the answering team when it is one of the org's own teams, else null. */
     teamName: string | null;
-    /** Artifact version that answered, or null for a development run. */
+    /** Artifact version that answered, or null when no publication answered (a pipeline a person sent). */
     version: number | null;
     /** Requests served in the period. */
     requestCount: number;
@@ -1657,295 +2493,6 @@ export interface CreditPack {
     nickname: string;
 }
 /**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/**
- * Keyring credential type definitions for the RocketRide TypeScript SDK.
- *
- * A node that reaches an outside service declares a credential type. A
- * connection is a keyring credential owned by one level (a person, a team or
- * the org); each level chooses one of its own connections per node of an
- * agent (a pipeline), and the `.pipe` names none. These are the shapes the `rrext_credentials` command's
- * subcommands take and answer with. No answer here ever carries a secret;
- * only the secret fields a person sends to `create` or `update` do.
- */
-/** Whose credential it is: the person's own, a team's, or the org's. */
-export type CredentialScope = "user" | "team" | "org";
-/** Whether a credential can be used now: an OAuth credential may need a new sign-in. */
-export type CredentialStatus = "active" | "disabled" | "auth_required";
-/** A keyring credential as a person may see it: everything but its fields and secret. */
-export interface CredentialSummary {
-    /** The keyring row id; choices point at it, so a rename changes nothing. */
-    id: string;
-    /** Whose credential it is. */
-    scope: CredentialScope;
-    /** The owner's id: the person's, the team's (which team) or the org's. */
-    scopeId: string;
-    /** The owner's display name (the person, the team or the org), or its id when the server has no name for it. */
-    scopeName: string;
-    /** The credential type (a provider of the egress catalog, such as `qdrant`). */
-    type: string;
-    /** The name its owner gave it. */
-    name: string;
-    /** The upstream origin it names, or '' when the provider's fixed origin applies. */
-    origin: string;
-    /** Whether it can be used now. */
-    status: CredentialStatus;
-    /** On a create or update answer, what the saved fields ask for that its node will not do, one sentence each (a region a custom endpoint replaces); absent when there is none. The save stands. */
-    warnings?: string[];
-}
-/** What adding a credential sends: non-secret fields and secret fields apart. Its origin is its type's: none is sent. */
-export interface CreateCredentialParams {
-    /** The credential type. */
-    type: string;
-    /** Whose credential it becomes: the caller, a team they administer, or their org. */
-    scope: CredentialScope;
-    /** For `team`: the team, one the caller administers; their home team when omitted. */
-    teamId?: string;
-    /** The name people choose it by. */
-    name: string;
-    /** The non-secret fields, keyed by the field's path; for a type with scopes, `scopes` among them is what the connection allows. */
-    fields?: Record<string, unknown>;
-    /** The secret fields, keyed by the field's path, each non-empty; the keyring seals them together. */
-    secretFields: Record<string, string>;
-}
-/** A credential as the person's credential list shows it: the summary, its non-secret fields, and whether they may change it. */
-export interface CredentialRecord extends CredentialSummary {
-    /** The non-secret fields, keyed by the field's path; for a type with scopes they also hold them, as `scopes`. */
-    fields: Record<string, unknown>;
-    /** What the credential allows: scope names and targets (a collection's name). */
-    scopes: string[];
-    /** When it was added, ISO 8601 in UTC, or null when the keyring does not know. */
-    createdAt: string | null;
-    /** When it last changed, ISO 8601 in UTC, or null when the keyring does not know. */
-    updatedAt: string | null;
-    /** Whether the person may change or delete it: their own always, a team's as its team admin, the org's as an org admin. */
-    canEdit: boolean;
-    /** How many node choices (any level's, in any agent) name it; `list` answers it. */
-    usedBy?: number;
-    /**
-     * Where its key goes, on an `update` that carried the key: its plain sending fields (endpoint, region,
-     * host, port, TLS) as the proxy reads them, never a secret, so the person entering the key sees where
-     * it will go. Absent on every other answer.
-     */
-    sendingTo?: Record<string, unknown>;
-    /**
-     * Why the proxy will not serve it as it was saved, in words a person reads; absent when it serves it.
-     * A credential saved with an address of its own before its type had a fixed one has it. It is
-     * still listed, and may still be changed or deleted.
-     */
-    problem?: string;
-    /** On a `get` answer, the names of the secret fields it holds, sorted, never a value; absent otherwise and when `heldUnknown`. */
-    secretFieldsHeld?: string[];
-    /** On a `get` answer, set when the server cannot say which secret fields it holds (not active, or a saved secret that does not open); never beside `secretFieldsHeld`. */
-    heldUnknown?: boolean;
-    /** Why `heldUnknown`, in words a person reads. */
-    heldUnknownReason?: string;
-}
-/** Which of the person's credentials a list answers: each filter is optional. */
-export interface CredentialListFilter {
-    /** Only credentials of this type. */
-    type?: string;
-    /** Only the person's own, their teams' or the org's. */
-    scope?: CredentialScope;
-    /** Only credentials in this status. */
-    status?: CredentialStatus;
-}
-/** What changing a credential sends: each change is optional, at least one is given. */
-export interface UpdateCredentialParams {
-    /** A new name. */
-    name?: string;
-    /** New non-secret fields, replacing the old; for a type with scopes, `scopes` among them replaces what it allows. */
-    fields?: Record<string, unknown>;
-    /**
-     * Secret fields to set, each non-empty: each replaces the field it names,
-     * and every other secret field the connection holds is kept; the keyring
-     * seals them together. On an update whose `fields` change where the key
-     * goes, they replace the held ones whole instead, every required one
-     * included. `{}` is refused: a field left out is kept, so it would change
-     * nothing (a connection's secret is removed by deleting the connection).
-     */
-    secretFields?: Record<string, string>;
-    /**
-     * Held optional secret fields to remove, by path, at least one, none of
-     * them in `secretFields`. A required one is refused: it can only be
-     * replaced. One the credential does not hold removes nothing; `get` says
-     * which it holds.
-     */
-    clearSecretFields?: string[];
-    /**
-     * Beside `secretFields`, on a type whose fields decide where
-     * its key goes: those sending fields as the person entering the key sees
-     * them (as `sendingTo` reports them: a default filled, a blank left out),
-     * such as `{ url: 'https://...' }`. The server refuses the key when the
-     * connection will send it anywhere else after this update, and refuses
-     * `secretFields` without it.
-     */
-    destination?: Record<string, unknown>;
-    /** Enable or disable it (`auth_required` is the keyring's to set). */
-    status?: "active" | "disabled";
-    /**
-     * With `scopes` among the fields: the scopes as read before this edit (what
-     * a form loaded). Then only this edit's removals and additions are applied,
-     * to the scopes stored when the server writes, so a scope allowed meanwhile
-     * by someone else is kept.
-     */
-    scopesLoaded?: string[];
-}
-/** One request of a credential's test: for one target of a type with targets, else the one request. */
-export interface CredentialTargetResult {
-    /** The target it was run for; absent for a type with no targets. */
-    scope?: string;
-    /** Whether it passed: the provider answered one of the statuses the type expects. */
-    ok: boolean;
-    /**
-     * The HTTP status the provider answered, or, from an older server that
-     * refused the request before the provider was reached, the proxy's own
-     * HTTP status, with `refusal` set; absent when none came back.
-     */
-    status?: number;
-    /** The provider's own error code (`ContainerNotFound`, `NoSuchBucket`, a gRPC status's name such as `NOT_FOUND`, `status_field`), or `timed_out` / `unreachable`. */
-    code?: string;
-    /** A refusal code an older server sent when it refused a request before the provider saw it; never set now. */
-    refusal?: string;
-    /** What it found, in words a person reads; never a body, a header's value or a secret. */
-    message: string;
-    /** A database login's user: the connection's (`write`) or its read-only user (`read`). */
-    tier?: "write" | "read";
-    /** Whether pgvector is installed in the database (a Postgres connection's test). */
-    pgvector?: boolean;
-}
-/** The result of a credential's test: one cheap request the keyring runs against the provider. */
-export interface CredentialTestResult {
-    /** Whether the provider accepted the credential (no verdict when `available` is false). */
-    ok: boolean;
-    /**
-     * Whether the credential's type has a test at all: false while the catalog
-     * names none, and `ok` then says nothing about the credential. Absent from
-     * a server that predates it.
-     */
-    available?: boolean;
-    /** What the test found or why it failed, in words a person reads. */
-    message?: string;
-    /** One per request sent, in order; absent from a server that predates them. */
-    results?: CredentialTargetResult[];
-    /** The targets past the most one test runs for, which were not tested. */
-    untested?: string[];
-}
-/** A team, as the Agent Connections screens name it. */
-export interface ConnectionsTeam {
-    /** The team's id. */
-    id: string;
-    /** Its display name, or its id when the server has no name for it. */
-    name: string;
-}
-/** Who the person is to the Agent Connections screens (`context`). */
-export interface ConnectionsContext {
-    /** The person. */
-    user: {
-        id: string;
-        name: string;
-    };
-    /** Their home team, whose choices their runs fall back to; null without one. */
-    homeTeam: ConnectionsTeam | null;
-    /** The teams they administer, in their team order. */
-    teamsAdministered: ConnectionsTeam[];
-    /** The workspace (the org). */
-    workspace: {
-        id: string;
-        name: string;
-    };
-    /** Whether they administer the workspace. */
-    workspaceAdmin: boolean;
-}
-/** A credential type: what a connection of it is made of (`types`). */
-export interface CredentialTypeInfo {
-    /** The type's id (`qdrant`). */
-    type: string;
-    /** Its display name (`Qdrant`). */
-    label: string;
-    /** A sentence for people. */
-    description: string;
-    /** Its resolved property definitions, each with its `name` and `path`; `secret` is true on a secret one. */
-    fields: Record<string, unknown>[];
-    /** True on a type whose scopes may be patterns (a storage type: `*` is every bucket in the account); absent otherwise. */
-    scopePatterns?: boolean;
-    /**
-     * The paths of the fields that decide where its key goes, or how safely (its endpoint, region, host, port, TLS):
-     * an edit that changes one must send the key again, or `update` refuses it. Absent from a server before it.
-     */
-    sendingFields?: string[];
-}
-/** One level, addressed: a team level names its team. */
-export type ConnectionLevel = {
-    kind: "user";
-} | {
-    kind: "team";
-    teamId: string;
-} | {
-    kind: "org";
-};
-/** The choices made for one node, by level: connection ids. A level absent here chose none. */
-export interface NodeChoices {
-    /** The person's own choice. */
-    user?: string;
-    /** Each team's choice, by team id: their home team's and those of the teams they administer. */
-    teams: Record<string, string>;
-    /** The workspace's choice. */
-    org?: string;
-}
-/** One level's change to one node's choice (`choose`). */
-export interface NodeChoiceChange {
-    /** The level whose choice changes. */
-    level: ConnectionLevel;
-    /** One of that level's own connections, or null to clear its choice. */
-    connectionId: string | null;
-}
-/** One node of an agent that needs a connection. */
-export interface AgentNode {
-    /** The node's component id in the `.pipe`. */
-    nodeId: string;
-    /** Its display title, or its id when none is recorded. */
-    title: string;
-    /** The credential type it declares. */
-    type: string;
-    /** What it needs, resolved from its config: scope names and targets (a collection's name); a connection must allow each. */
-    scopes: string[];
-    /** The choices made for it. */
-    choices: NodeChoices;
-    /** The node's component (`rocketride.postgres`), when the server records it: what a Test for the node checks it needs. */
-    provider?: string;
-}
-/** An agent (a pipeline) with the nodes that need a connection (`agents`). */
-export interface AgentConnections {
-    /** The agent's key, as its run reads its choices. */
-    key: string;
-    /** Its display name, or its key when none is recorded. */
-    name: string;
-    /** Its credentialed nodes, in pipeline order. */
-    nodes: AgentNode[];
-}
-/**
  * One billing plan of a listing's `billing.plans` — the Stripe-shaped pricing
  * proposal that rides every deploy (the packed manifest is the listing truth)
  * and goes live on store approval. Apps carry it in `appManifest.billing`,
@@ -2212,9 +2759,9 @@ export type PipelineTraceLevel = "none" | "metadata" | "summary" | "full";
  * The server loads the pipe itself, from a version of the app it serves
  * the caller, and runs it only when it is one of the `.pipe` files that
  * version shipped, unchanged since deploy. The run is then verifiably the
- * app's: its connections are the ones your organization chose for the app
- * (agent key `app:<appId>/<project_id>`), and a body-sent run never shares
- * its control. A version deployed before apps recorded their pipes is
+ * app's, and a body-sent run never shares its control. Each of its nodes
+ * uses the connection its config names, found as the caller's own, else
+ * their home team's, else the organization's. A version deployed before apps recorded their pipes is
  * refused until it is redeployed.
  *
  * In an app on the shell loaded from a deployed version, pass only `pipe`:
@@ -2242,25 +2789,33 @@ export interface SUBMIT_RESULT {
     /**
      * The control id that answered: an opaque transient handle, valid for the
      * life of the control, that every data and control verb takes. Never
-     * persist it: it dies with the control and a restart mints a new one.
+     * persist it: it dies with the control. A restart in place keeps it.
      */
     token: string;
     /** The address that answered: `developerId.pipelineId.source` (the stable identity, beside the id) */
     address?: string;
-    /** The rung that answered (`'@org'` is the org rung, plan 3.2) */
-    resolved: "@spec" | "@me" | "@team" | "@org" | "@public";
+    /** The rung that answered (`'@org'` is the org rung, plan 3.2). A pipeline you sent answers on `'@me'`. */
+    resolved: "@me" | "@team" | "@org" | "@public";
     /** On `@team`: the answering team */
     team?: string;
-    /** The artifact version (absent on `@spec`) */
+    /** The artifact version that answered (absent when no publication answered: a pipeline you sent) */
     version?: number;
-    /** The engine the request ran on (shape key, owner-qualified) */
+    /** The engine the request ran on (its shape key; owner-qualified only for an engine of its own) */
     engineKey: string;
-    /** `'none'` when an existing control answered, `'started'` when this call created one */
+    /** `'none'` when a run of yours that already served the pipe answered (as it was, or restarted in place with the pipeline you sent), `'started'` when this call started one */
     converged: "none" | "started";
-    /** Arguments the server did not apply: the server-controlled ones a name call passed (threads/args/ttl/appId), and `env` on any start that carried one */
+    /**
+     * Arguments the server did not apply: the server-controlled ones a name call
+     * passed (ttl, appId), the `threads` and `args` of a run on a
+     * shared engine, `pipeline` when a run of yours answered without the pipeline
+     * you sent (a `useExisting` attach, or your Play run of that pipe), and `env`
+     * on any start that carried one
+     */
     ignored: string[];
     /** The app the spec run was started for (absent for a name call and for a spec run started for no app) */
     appId?: string;
+    /** The connection each node of the run uses, by node id: the one its config names, found for the caller (on a run of the caller's own) */
+    credentials?: Record<string, NodeConnection>;
     /** The close body's fields */
     [key: string]: unknown;
 }
@@ -2329,6 +2884,8 @@ export interface PipeParameter {
     minimum?: number;
     /** Upper bound, when one is declared. */
     maximum?: number;
+    /** Whether an LLM may set it; false keeps agents off safety switches and budgets. Absent on a server that predates it. */
+    tool?: boolean;
     /** The item type of a list parameter (`type` `array`) whose items are single values; absent otherwise. */
     items?: {
         type: string;
@@ -2338,18 +2895,28 @@ export interface PipeParameter {
 export interface PipeInterfaces {
     /** The pipe address (`developerId.pipelineId`). */
     address: string;
-    /** The rung that answers you: `spec` (your own live control, no publication), `me`, `team`, `org` or `public`. */
-    rung: "spec" | "me" | "team" | "org" | "public";
-    /** The registry version that publication points at; null when your own `spec` control answered (it has none). */
+    /** The rung that answers you: `me`, `team`, `org` or `public`. A live run of a pipeline you sent answers on `me`. */
+    rung: "me" | "team" | "org" | "public";
+    /** The registry version that publication points at; null when your live run of a pipeline you sent answered (it has none). */
     version: number | null;
     /** The pipeline's display name, its own `name`; absent when it has none, or on a server that predates it. Show this, never the address. */
     name?: string;
-    /** The answering team on the `team` rung. */
+    /** The answering team on the `team` rung, as a deployment row names it (`=team/<id>`): pass it back unchanged. `handle` beside it is the name to show (`@Development`). */
     teamId?: string;
+    /** On your live run of an app's own pipe, the app version it was loaded from; absent on a server that predates it. */
+    app?: AppPipeRef;
+    /** On a live run: `deploy` for a publication's run (a run-now included, whose `version` may be null), `dev` for a pipeline you sent. */
+    runKind?: "dev" | "deploy";
     /** The map. */
     interfaces: PipeInterfaceMap;
     /** What each source is, by its address; absent on a server that predates it. */
     sources?: PipeSourceMap;
+    /**
+     * The most the pipeline can do with any settings: the most permissive of its
+     * nodes'. A node that declares none, one you are not served, and a node a
+     * user published count as `destructive`. Absent on a server that predates it.
+     */
+    permission?: "read" | "write" | "destructive";
     /** The pipeline's per-call parameters, in the map's order; absent on a server that predates them. */
     parameters?: PipeParameter[];
 }
@@ -2358,6 +2925,62 @@ export interface DeployActor {
     userId?: string;
     display?: string;
     email?: string;
+}
+/**
+ * One node of a version's pipelines that takes a connection, as the server
+ * recorded it when the version was created. The author never declares it and
+ * a client never sets it. A version created before the record existed carries
+ * no `uses` at all: read a missing `uses` as "not recorded", never as "uses
+ * nothing".
+ */
+export interface ConnectionUse {
+    /** The node's id in its pipeline. */
+    node: string;
+    /** The node's title: the component's name, else its service's title. */
+    title: string;
+    /** The node's provider, `<namespace>.<name>`. */
+    provider: string;
+    /** The connection type the node declares. */
+    type: string;
+    /** The type's label for people. */
+    label: string;
+    /** The connection name the node gives; null when it gives none. */
+    name: string | null;
+    /** Each setting the connection may narrow that the node stores, with its stored value. */
+    settings: Record<string, unknown>;
+    /** True for a node the platform ships (its provider is in the `rocketride` namespace). */
+    platformNode: boolean;
+    /** On an app version: the path of the pipeline file in the app's bundle. */
+    pipe?: string;
+}
+/**
+ * Why an audience lacks a connection a version uses: the code a start refuses the node with.
+ *
+ * - `no_connection_name`: the node names no connection.
+ * - `name_not_found`: no connection of the node's type has that name at the audience's levels.
+ * - `connection_disabled`: the connection the name finds there is disabled.
+ * - `sign_in_needed`: the connection the name finds there needs signing in again.
+ * - `admin_consent_needed`: the connection is there, but the node is not a platform node: a run with no person (a
+ *   schedule, a webhook) is refused until the connection's owner has allowed that node for this agent.
+ */
+export type UnavailableReason = "no_connection_name" | "name_not_found" | "connection_disabled" | "sign_in_needed" | "admin_consent_needed";
+/** One use of a version that no connection at an audience's levels provides, or that a run with no person can make only once its connection's owner allowed it, and why. */
+export interface UnavailableUse extends ConnectionUse {
+    /** Why the audience's people lack it. */
+    reason: UnavailableReason;
+}
+/**
+ * What a publish to an audience answers of the connections (`deploy.uses()` answers it before the publish).
+ */
+export interface PublicationUses {
+    /** What the version uses; absent for a version that records nothing. */
+    uses?: ConnectionUse[];
+    /**
+     * The entries of `uses` whose connection no level of the audience provides (a team: the team and the
+     * workspace; the workspace or the store: the workspace; a personal space: the publisher's own levels).
+     * Absent when the version records nothing or the server could not check.
+     */
+    unavailable?: UnavailableUse[];
 }
 /** One immutable registry version of a project's pipeline. */
 export interface DeployArtifact {
@@ -2378,6 +3001,8 @@ export interface DeployArtifact {
      * when this is true.
      */
     deletable?: boolean;
+    /** What the version uses; absent for a version that records nothing. */
+    uses?: ConnectionUse[];
 }
 /** Body of `deploy.delete`: what was removed from the server. */
 export interface DeployDeleteResult {
@@ -2443,6 +3068,16 @@ export interface Deployment {
     sha256?: string;
     publishedAt?: number;
     publishedBy?: DeployActor;
+    /** What the pointed-at version uses; absent for a version that records nothing. */
+    uses?: ConnectionUse[];
+    /**
+     * On the reply to `deploy.deploy()` only: the entries of `uses` whose
+     * connection no level of the audience provides (a team: the team and the
+     * workspace; the workspace or the store: the workspace; a personal space:
+     * the publisher's own levels). A warning; the publish went ahead. Absent
+     * when the version records nothing or the server could not check.
+     */
+    unavailable?: UnavailableUse[];
 }
 /** One immutable audit-trail row (who did what, where, when). */
 export interface DeployHistoryEntry {
@@ -2501,11 +3136,12 @@ export interface DeployHistoryEntry {
 export interface DeployFailureData {
     /** What happened. */
     kind?: "failed_to_start" | "stopped_unexpectedly" | "exited_with_error" | "schedule_refused";
-    /** The fixed sentence for the kind. */
+    /** The fixed sentence for the kind, or 'A node failed to start for a
+        request' for a node of a running engine that could not start. */
     sentence?: string;
     /** At most 2,048 characters: the engine's own text of a failed start
-        the publishing side started, or the server's own refusal of a
-        scheduled run. Absent on a crash and an error exit. */
+        the publishing side started (or the node's error), or the server's
+        own refusal of a scheduled run. Absent on a crash and an error exit. */
     text?: string;
     /** On a failed start, in place of `text`, when a caller outside the
         publishing team started the engine. Absent on every other kind. */
@@ -2514,8 +3150,9 @@ export interface DeployFailureData {
     audience?: string;
     /** The schedule's source, on a schedule refusal. */
     source?: string;
-    /** How many more failures of the same version and kind were held back
-        since the last row (a crash loop writes one row, not one per end). */
+    /** How many more failures like it (same version, kind and sentence, with
+        or without text) were held back since the last row (a crash loop
+        writes one row, not one per end). */
     repeated?: number;
 }
 /** One failure row of a deployment's history (action `engine_failed`) with its record. */
@@ -2540,6 +3177,8 @@ export interface PublishResult {
     artifact?: DeployArtifact;
     /** Present only when `deployTo` was given (one-step add+deploy; pipes only). */
     deployment?: Deployment;
+    /** With `deployTo`: the entries of the new version's `uses` the target's levels provide no connection for. */
+    unavailable?: UnavailableUse[];
 }
 /** The standard list-API request arguments (page/search/filter/sort). */
 export interface DeployListParams {
@@ -2647,8 +3286,9 @@ export interface LogChapter {
     endTime?: number | null;
     /** 'ok' | 'error' | 'cancelled'; null while the run is live. */
     outcome?: string | null;
-    /** The run's trace level (null/'none' = tracing off; absent on
-        chapters recorded before the stamp existed). */
+    /** The trace level the run was started with, or a higher one that a
+        request in it was recorded at (null/'none' = nothing traced; absent
+        on chapters recorded before the stamp existed). */
     traceLevel?: string | null;
 }
 /** One activity span (segment time range) for the activity bar. */
@@ -2759,6 +3399,8 @@ export interface LogReadResult {
     nextSeq?: number;
     /** Present when the request reached below the retention horizon. */
     truncatedAtSeq?: number;
+    /** Lines of the segment that could not be decoded and were skipped. */
+    corruptLines?: number;
 }
 /** Response of `client.log.delete()`. */
 export interface LogDeleteResult {
@@ -3111,6 +3753,26 @@ export interface OrgInfo {
      */
     isLastAdmin?: boolean;
 }
+/** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
+export interface DesktopGroupApp {
+    id: string;
+    by: string[];
+}
+/** One Desktop group. The first group of a layout has id 'mine'. */
+export interface DesktopGroup {
+    id: string;
+    name: string;
+    collapsed: boolean;
+    apps: DesktopGroupApp[];
+}
+/** The person's Desktop groups in the active organization. Pass `rev` back to `account.setDesktop()`. */
+export interface DesktopLayout {
+    version: 1;
+    rev: number;
+    groups: DesktopGroup[];
+    /** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
+    push?: boolean;
+}
 /**
  * Full identity and authorisation payload returned by the server after a
  * successful authentication handshake (`auth` command).
@@ -3148,7 +3810,7 @@ export interface ConnectResult {
     /**
      * ID of the user's HOME team (the first of `teamOrder`). It carries NO
      * authorization meaning: it is the billing and environment-layer context
-     * for dev runs and for `@me` publishes. Team-scoped operations always name
+     * for pipelines you send and for `@me` publishes. Team-scoped operations always name
      * their team explicitly — there is no default-team fallback.
      */
     devTeam: string;
@@ -3212,7 +3874,19 @@ export interface ConnectResult {
         appId: string;
         status: string;
         plan: string | null;
+        /** The plan's token allowance for the current period, when the plan has one; `interval` says how often a held plan's tokens come. */
+        allowance?: {
+            tokens: number;
+            periodStart: string | null;
+            periodDays: number;
+            interval?: "month" | "year" | null;
+        } | null;
     };
+    /**
+     * The person's Desktop groups. Absent from a server that does not store
+     * groups (open source): draw today's grid.
+     */
+    desktopLayout?: DesktopLayout;
     /**
      * True when the user is authenticated but not yet granted full app access.
      * The shell should show a waitlist page instead of the main workspace.
@@ -3311,6 +3985,8 @@ export interface AppManifestEntry {
     hostAppId?: string;
     /** The publisher's developer id, derived by the server from the id's namespace (`acme` for `acme.reports`); never authored. */
     publisher?: string;
+    /** The publishing organization's display name, how a person is shown who published it. Absent when the organization has no name on record or the server could not read it: show `publisher` then. */
+    publisherName?: string;
     /** URL of the version's readme (`/apps/<id>/v<N>/...`, `/pipelines/<id>/v<N>/...` for an agent). Absent when the manifest declares none. */
     readme?: string;
     /** The shell editions the app serves (`'saas'`, `'oss'`, `'vscode'`). Null or absent: every shell. */
@@ -3325,6 +4001,8 @@ export interface AppManifestEntry {
     requiredPermissions?: string[];
     /** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
     rung?: string;
+    /** The answering team's id on a `'team'` rung entry. Absent on every other rung. */
+    teamId?: string;
     /** An agent entry's one-line pitch from its store block. Absent on an app. */
     tagline?: string;
     /** An agent entry's search tags from its store block. Absent on an app. */
@@ -3333,6 +4011,12 @@ export interface AppManifestEntry {
     links?: Record<string, string>;
     /** The source an agent entry's address names when it names none. Absent on an app. */
     defaultSource?: string;
+    /**
+     * What the entry's version uses: one entry per node of its pipelines that
+     * takes a connection (an app's carry `pipe`). Absent for a version that
+     * records nothing: read that as "not recorded", never as "uses nothing".
+     */
+    uses?: ConnectionUse[];
 }
 /**
  * A Stripe pricing tier for a paid app.
@@ -3824,6 +4508,202 @@ interface DashboardMonitorChanged extends DashboardEventBase {
 }
 /** Discriminated union of all dashboard activity events. */
 export type DashboardEvent = DashboardConnectionAdded | DashboardConnectionRemoved | DashboardTaskStarted | DashboardTaskStopped | DashboardTaskRemoved | DashboardTaskError | DashboardAuthFailed | DashboardMonitorChanged;
+/** One pipe a task has open on an engine: a request in progress. */
+export interface EngineMapOpenPipe {
+    /** The engine the pipe was opened on (`EngineMapEngine.id`). */
+    engineId: string;
+    /** The pipe's slot number on that engine. */
+    slot: number;
+    /** The request tree's trace id. */
+    traceId: string;
+    /** Bytes the pipe's writes carried so far. */
+    bytes: number;
+    /** The user who opened it (null for a caller with no user). */
+    openerId: string | null;
+    /** That user's display name, when the server knows it. */
+    openerName: string | null;
+}
+/** An engine a task moved off while requests it opened there are still finishing. */
+export interface EngineMapDrain {
+    /** The engine the requests are finishing on. */
+    engineId: string;
+    /** The global key those requests opened under. */
+    globalKey: string;
+    /** Unix time the drain began. */
+    since: number;
+}
+/** What a task's own requests did: counts and bytes, never its engine's totals. */
+export interface EngineMapStats {
+    /** Requests opened. */
+    total: number;
+    /** Requests that finished without failure. */
+    completed: number;
+    /** Requests that failed. */
+    failed: number;
+    /** Bytes written by requests that completed. */
+    completedSize: number;
+    /** Bytes written by requests that failed. */
+    failedSize: number;
+    /** Requests that failed since the last one that completed. */
+    failedStreak: number;
+}
+/** One task: a caller's run of a pipeline (the server's TaskControl). */
+export interface EngineMapControl {
+    /** The task's id: the control id every command names. Unique per task. */
+    controlId: string;
+    /** Display name: the pipeline's name, else its address. */
+    name: string;
+    /** `developerId.pipelineId.source`. Two tasks can share one address. */
+    address: string;
+    /** Pipeline id. */
+    projectId: string | null;
+    /** Entry source component id. */
+    source: string | null;
+    /** 'deploy' for a run of a publication, 'dev' for a pipeline the call sent. */
+    runKind: "dev" | "deploy";
+    /** The rung that answered: 'me', 'team', 'org' or 'public'. */
+    rung: string;
+    /** What fired a deployment run: '', 'manual', 'schedule' or 'submit'. */
+    trigger: string;
+    /** The run's ledger user. */
+    userId: string | null;
+    /** That user's display name, when the server knows it. */
+    userName: string | null;
+    /** The caller the task runs for (null for a run with no caller: a schedule, a listener). */
+    callerId: string | null;
+    /** The caller's display name, when the server knows it. */
+    callerName: string | null;
+    /** The ledger team. */
+    teamId: string | null;
+    /** The paying org. */
+    orgId: string | null;
+    /** The org's display name, when the server knows it. */
+    orgName: string | null;
+    /** Who owns the run. */
+    ownerKind: "user" | "team" | "org";
+    /** The owner's id. */
+    ownerId: string | null;
+    /** The team layer of the run's environment. */
+    envTeam: string | null;
+    /**
+     * What the task is doing: 'running' or 'starting' (its engine's
+     * availability), 'dormant' (its engine stopped; the next request starts
+     * it), 'awaiting' (a restart moved it; the next request starts or joins
+     * the new engine), 'stopped' (it holds no engine).
+     */
+    state: "running" | "starting" | "dormant" | "awaiting" | "stopped";
+    /** Status line (never a shared engine's, which is other holders' work too). */
+    status: string | null;
+    /** Whether its requests are not working right now. */
+    failing: boolean;
+    /** Why: 'requests' (its last requests all failed) or 'engine' (its engine crashed and has not come back). */
+    failingReason: "requests" | "engine" | null;
+    /** Unix time its engine started (0 without one). */
+    startTime: number;
+    /** Unix time of its last activity; count idle time from it. */
+    lastActivity: number;
+    /** Idle time-to-live in seconds (0 = no limit). */
+    ttl: number;
+    /** Its own requests still open. */
+    requestsInFlight: number;
+    /** The engine it points to (`EngineMapEngine.id`); null when dormant, awaiting or stopped. */
+    engineId: string | null;
+    /** The fingerprint of its resolved configuration: what keys its IGlobal sets. */
+    globalKey: string;
+    /** Engines it moved off and is still finishing requests on. */
+    draining: EngineMapDrain[];
+    /** Its own counts. */
+    stats: EngineMapStats;
+    /** The pipes it has open, on whichever engine each was opened. */
+    openPipes: EngineMapOpenPipe[];
+}
+/** One engine process. */
+export interface EngineMapEngine {
+    /** The engine's id in the map (not its engine key). */
+    id: string;
+    /** 'shared' (many tasks hold it), 'private' (one owner's) or 'self-driven' (a listener or scan source's own). */
+    kind: "shared" | "private" | "self-driven";
+    /** The provider of each component it runs, its entry source first. */
+    shape: string[];
+    /** The process's state. */
+    state: "starting" | "running" | "stopping" | "stopped" | "failed";
+    /** Unix time it started (0 before it did). */
+    startTime: number;
+    /** The engine key. */
+    key?: string;
+    /** Process id. */
+    pid?: number | null;
+    /** Thread count. */
+    threads?: number | null;
+    /** CPU use, whole percent. */
+    cpuPercent?: number;
+    /** Memory use, whole megabytes. */
+    memoryMb?: number;
+    /** How many tasks hold it, the viewer's and everyone else's. */
+    holders?: number;
+}
+/** The IGlobals one caller of one task has inside one engine. */
+export interface EngineMapGlobalSet {
+    /** The set's id in the map. */
+    id: string;
+    /** The engine it lives in. */
+    engineId: string;
+    /** The task it belongs to. */
+    controlId: string;
+    /** The caller it was built for (null for the task's own). */
+    callerId: string | null;
+    /** The caller's display name, when the server knows it. */
+    callerName: string | null;
+    /** The caller's org. */
+    orgId: string | null;
+    /** The org's display name, when the server knows it. */
+    orgName: string | null;
+    /** The configuration fingerprint it was built from. */
+    globalKey: string;
+    /** 'releasing': a release marked it and it ends when its last request lets go. */
+    state: "ready" | "releasing";
+    /** Unix time it was marked for release (null while it is not). */
+    releasingSince: number | null;
+    /** Whether the task's new requests run on it; false for a set of an earlier configuration. */
+    current: boolean;
+    /** The nodes it holds an IGlobal for. */
+    nodes: {
+        id: string;
+        provider: string | null;
+        releasing: boolean;
+    }[];
+    /** Unix time its first IGlobal was built. */
+    builtAt: number;
+}
+/** The whole engine map: sent once, when a wildcard DASHBOARD subscription is added. */
+export interface DashboardEngineMap {
+    action: "engine_map";
+    /** Unix timestamp of the snapshot. */
+    timestamp: number;
+    /** This connection's sequence number: 0 for a snapshot. */
+    seq: number;
+    controls: EngineMapControl[];
+    engines: EngineMapEngine[];
+    globalSets: EngineMapGlobalSet[];
+}
+/** What changed since the last event: whole rows to replace by id, and the ids of rows that left. */
+export interface DashboardEngineMapUpdate {
+    action: "engine_map_update";
+    /** Unix timestamp of the update. */
+    timestamp: number;
+    /** One more than the previous event's; a gap means an update was lost. */
+    seq: number;
+    controls: EngineMapControl[];
+    engines: EngineMapEngine[];
+    globalSets: EngineMapGlobalSet[];
+    removed: {
+        controls: string[];
+        engines: string[];
+        globalSets: string[];
+    };
+}
+/** The engine map events an apaevt_dashboard body can be, beside the activity events of {@link DashboardEvent}. */
+export type DashboardEngineMapEvent = DashboardEngineMap | DashboardEngineMapUpdate;
 /**
  * Event type enumeration for sophisticated client subscription and event routing.
  *
@@ -4025,375 +4905,6 @@ export interface TaskEventFlow {
     /** Source component identifier (e.g. "chat_1"). */
     source: string;
 }
-/**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/**
- * JSON Schema / UI schema pair for a single configuration section of a
- * service driver (e.g. "Pipe", "Source", "Global").
- */
-export interface ServiceSection {
-    /** JSON Schema describing the section's configurable properties. */
-    schema: Record<string, unknown>;
-    /** UI schema hints for rendering the section in the pipeline editor. */
-    ui: Record<string, unknown>;
-}
-/**
- * Invoke slot descriptor for a service that supports control-plane invoke.
- * Each key in the invoke map names a slot (e.g. 'llm', 'tool', 'memory').
- */
-export interface ServiceInvokeSlot {
-    /** Human-readable description of what this slot expects. */
-    description: string;
-    /** Minimum number of connections required (0 = optional). */
-    min: number;
-    /** Maximum number of connections allowed (omitted = unlimited). */
-    max?: number;
-}
-/**
- * Describes one input lane and its possible output lanes.
- */
-export interface ServiceInputLane {
-    /** The input lane name. */
-    lane: string;
-    /** Output lanes this input can produce. */
-    output?: Array<{
-        lane: string;
-    }>;
-}
-/**
- * The credential a node runs on: its resolved `credentials` block. A node
- * with one takes its key from a connection of that credential type, chosen
- * for the node per pipeline, never from its own config.
- */
-export interface ServiceCredentials {
-    /** The credential type a connection must be of (e.g. "postgres"). */
-    type: string;
-    /** The type's display name. */
-    label?: string;
-    /**
-     * What a connection of the type must allow for this node, as the node
-     * authored it: fixed scope names and `{ field: ... }` entries naming the
-     * config setting whose value is the target.
-     */
-    scopes?: Array<string | Record<string, unknown>>;
-}
-/**
- * One setting of a node's own config that holds a secret (a property
- * flagged `"secret": true`), described by where it is written, never by a
- * value.
- */
-export interface ServiceSecretField {
-    /** Where the setting sits in the node's config (the property's resolved `path`). */
-    path: string;
-    /** The setting's title; its name when it has none. */
-    title: string;
-    /** Whether the node needs it. False for a setting inside each row of a list. */
-    required: boolean;
-}
-/**
- * A service SUMMARY as returned per-entry by the list form of
- * `rrext_services` (`getServices()`): the display fields a client needs to
- * render the canvas / node palette. The node's icon is referenced by id
- * into the response's deduplicated {@link ServicesResponse.icons} table.
- * Configuration schema is NOT included — fetch the full
- * {@link ServiceDefinition} via `getService()` when the user opens the
- * configure panel. `credentials` and `secrets` say, for the whole catalog
- * from the list alone, which nodes need a credential and of which type.
- *
- * @example
- * ```typescript
- * const { services } = await client.getServices();
- * const ocr = services['rocketride.ocr'];
- * console.log(ocr.title, ocr.classType);
- * ```
- */
-export interface ServiceSummary {
-    /** Human-readable display name. */
-    title: string;
-    /** Protocol URI scheme (e.g. "rocketride.filesys://", "rocketride.agent_rocketride://"). */
-    protocol: string;
-    /** URL prefix used for default URL mapping. */
-    prefix: string;
-    /** Account plans this driver is available for (null = all plans). */
-    plans: string[] | null;
-    /** Bitmask of {@link PROTOCOL_CAPS} flags. */
-    capabilities: number;
-    /** Categorisation tags (e.g. ["source"], ["agent", "tool"]). */
-    classType: string[];
-    /** Bitmask of supported UI actions (deletion, export, download). */
-    actions: number;
-    /** Human-readable description of the driver. */
-    description?: string;
-    /** Lane mapping: input lane name -> array of output lane names. */
-    lanes?: Record<string, string[]>;
-    /** Structured input/output lane definitions. */
-    input?: ServiceInputLane[];
-    /** Control-plane invoke slot definitions. */
-    invoke?: Record<string, ServiceInvokeSlot>;
-    /**
-     * How work reaches a source: every unit of work arrives as a caller's
-     * request, it listens on an outside channel, or it reads a store on its
-     * own. Declared by sources only; a source that declares none is a scan.
-     */
-    sourceKind?: "request" | "listener" | "scan";
-    /** Tile/card rendering hint for the pipeline editor. */
-    tile?: Record<string, unknown>;
-    /**
-     * Opaque id into the response's deduplicated {@link ServicesResponse.icons}
-     * table. Absent when the node ships no icon (or the file is unreadable)
-     * — clients render their built-in unknown icon. Ids are stable only
-     * within one response; never persist them across reloads.
-     */
-    icon?: string;
-    /** External documentation URL. */
-    documentation?: string;
-    /** The credential the node runs on. Present only on a node with a `credentials` block. */
-    credentials?: ServiceCredentials;
-    /**
-     * The settings of the node's own config that hold a secret. Present only
-     * on a node with no `credentials` block that has such settings.
-     */
-    secrets?: ServiceSecretField[];
-    /**
-     * The digest of the node version the server serves this caller: for a
-     * node the rail serves, its publish row's digest; for a node the engine
-     * serves itself, a digest of its full definition, so an edited definition
-     * gives another digest. A client that keeps definitions (the workspace
-     * catalog sync) asks again only for a node whose digest changed. A server
-     * that predates it sends none.
-     */
-    sha256?: string;
-}
-/**
- * One resolved configuration property of a service, as the engine emits
- * it in the full definition's `properties`. Besides the authored members
- * (`type`, `title`, `enum`, a group's `properties`, ...) every leaf
- * carries its `path`.
- */
-export interface ServiceProperty {
-    /** The property's (short) name. */
-    name: string;
-    /**
-     * The dotted key the leaf's value is stored under in a node's config
-     * (e.g. `access`, `service.customerId`). A property referenced by the
-     * identical specifier in every branch of a selector is hoisted to the
-     * parent path; otherwise a branch property is at `parent.branch.leaf`.
-     * Absent on a grouped subsection, whose children carry the dotted path.
-     */
-    path?: string;
-    /** The remaining authored members, passed through by the engine. */
-    [member: string]: unknown;
-}
-/**
- * The value space of a pipeline parameter. `param` is legal only on
- * plain-field and enum-selector scalars, so a parameter value is always
- * one of these.
- */
-export type ServiceParamValue = string | number | boolean;
-/**
- * The self-contained descriptor of one pipeline parameter: a property the
- * node flagged `"param": true`. Copied from the resolved leaf, so a value
- * is validated from the descriptor alone.
- */
-export interface ServiceParamDescriptor {
-    /** The target leaf's `path` (the `configKey` of a `parameters` map entry). */
-    field: string;
-    /** The leaf's type (`string`, `integer`, `number`, `boolean`, ...). */
-    type: string | null;
-    /** Display title. */
-    title: string | null;
-    /** Description. */
-    description: string | null;
-    /** The leaf's default; `null` when the node declares none. */
-    default: ServiceParamValue | null;
-    /** Allowed values, when the leaf is an enum. */
-    enum?: ServiceParamValue[];
-    /** Lower bound, when the leaf declares one. */
-    minimum?: number;
-    /** Upper bound, when the leaf declares one. */
-    maximum?: number;
-}
-/**
- * A FULL service definition, returned by the single-service
- * `rrext_services` call (`getService()`). Extends the summary with the
- * resolved configuration schema: the `properties` tree and the `params`
- * descriptors.
- */
-export interface ServiceDefinition extends ServiceSummary {
-    /** The resolved configuration properties, every leaf with its `path`. */
-    properties?: ServiceProperty[];
-    /** Descriptors of the `param`-flagged properties, in schema order. */
-    params?: ServiceParamDescriptor[];
-    /**
-     * On `getService(name)`'s answer: the digest of the version this answer
-     * is, which can be newer than the list's when a node was published
-     * between the two requests. It describes the answer and is not part of
-     * the definition; the workspace catalog sync records it and writes the
-     * definition without it. A server that predates it sends none.
-     */
-    sha256?: string;
-    /** Dynamic configuration sections (e.g. "Pipe", "Source", "Global"). */
-    [section: string]: unknown;
-}
-/**
- * Response from `getServices()`: a map of logical type names to their
- * service summaries, the deduplicated icon table, and a version field.
- */
-export interface ServicesResponse {
-    /** Map of full node name (e.g. "rocketride.ocr", "rocketride.filesys") to its summary. */
-    services: Record<string, ServiceSummary>;
-    /**
-     * Deduplicated icon table: icon id -> raw SVG text. Many nodes share
-     * byte-identical icons, so each distinct SVG appears once and services
-     * reference it via their `icon` id. Sanitize before injecting into the
-     * DOM.
-     */
-    icons?: Record<string, string>;
-    /** Engine services version. */
-    version?: number;
-}
-/**
- * A single validation error or warning from pipeline validation.
- */
-export interface ValidationError {
-    /** Human-readable error/warning message. */
-    message: string;
-    /** Component ID that caused the issue (if applicable). */
-    id?: string;
-}
-/**
- * Why a node's credential is not bound, or was not looked up.
- *
- * Not bound: `none_chosen` (a connection of the type is open to the caller,
- * none is chosen for the node), `no_connection_of_type` (none of the type is
- * open to them), `disabled` (the chosen connection is disabled or was
- * deleted), `chosen_unusable` (the chosen one moved level, changed type, or
- * names an address its type no longer takes), `no_keyring` (the server keeps
- * no connections), `connection_mismatch` (the chosen connection is for another
- * account than the node's config names: it comes with `level` and `connection`),
- * `lists_no_target` (a per-call node's chosen connection lists no target of
- * its own to choose from per call: it comes with `level` and `connection`).
- * Not looked up: `no_project_id`, `single_component`,
- * `signed_out`, `keyring_silent`, `session_changed`,
- * `pipeline_key_too_long`, `node_error` (the node's own credential settings
- * are refused in `errors`).
- */
-export type CredentialBindingReason = "none_chosen" | "no_connection_of_type" | "disabled" | "chosen_unusable" | "no_keyring" | "connection_mismatch" | "lists_no_target" | "no_project_id" | "single_component" | "signed_out" | "keyring_silent" | "session_changed" | "pipeline_key_too_long" | "node_error";
-/**
- * Whether one node that needs a credential has one bound for the caller, as
- * `validate()` found it: the lookup a start makes, stopped before any secret
- * is opened.
- */
-export interface CredentialBinding {
-    /** The node's id. */
-    id: string;
-    /** The node's provider. */
-    provider: string;
-    /** The credential type it needs. */
-    type: string;
-    /**
-     * `bound`: a connection is chosen and allows what the node asks for.
-     * `insufficient`: one is chosen but does not allow all the node needs
-     * (`missing`); a connection the caller cannot view that lists no target
-     * for a per-call node is reported so too. `unbound`: none is usable
-     * (`reason`; `lists_no_target` only for a connection the caller can
-     * view). `unchecked`: not looked up (`reason`).
-     */
-    status: "bound" | "unbound" | "insufficient" | "unchecked";
-    /** Whose connection it is, the level that chose it: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`). */
-    level?: "user" | "team" | "org";
-    /** The connection: present when bound or insufficient (or unbound by `connection_mismatch` or `lists_no_target`), except at a team the caller's own `list` does not reach (a dev team read for a key with no home team): then `level` alone. */
-    connection?: {
-        id: string;
-        name: string;
-    };
-    /** What the node still needs: what its connection lacks when the connection is named (`connection` present), otherwise everything the node needs. Present when insufficient. */
-    missing?: string[];
-    /** Why: present when unbound or unchecked. */
-    reason?: CredentialBindingReason;
-    /** A sentence saying why: present with `reason`. */
-    message?: string;
-}
-/**
- * Result of a pipeline validation via `validate()`.
- *
- * The engine checks required fields and component references, then the
- * pipeline against the services it names: providers, control entries and
- * lanes. The result contains any errors and warnings found.
- */
-export interface ValidationResult {
-    /** Validation errors — a run can start despite a wiring error. */
-    errors: ValidationError[];
-    /** Validation warnings — pipeline may still execute. */
-    warnings: ValidationError[];
-    /**
-     * Each node that needs a credential, bound or not for the caller, in the
-     * pipeline's order: present when any node needs one. The errors say the
-     * same of each unbound node, word for word.
-     */
-    credentials?: CredentialBinding[];
-    /** Additional fields from the engine response. */
-    [key: string]: unknown;
-}
-/**
- * Protocol capability flags for service drivers.
- *
- * Each flag is a single bit in a uint32 bitmask describing what a service
- * driver supports. Values are returned by the engine in the `capabilities`
- * field of a service definition and can be tested with bitwise AND.
- *
- * @example
- * ```typescript
- * const services = await client.getServices();
- * const svc = services.services['my_driver'];
- * if (svc.capabilities & PROTOCOL_CAPS.GPU) {
- *   console.log('Driver requires a GPU');
- * }
- * ```
- */
-export declare const PROTOCOL_CAPS: {
-	readonly NONE: 0;
-	readonly SECURITY: 1;
-	readonly FILESYSTEM: 2;
-	readonly SUBSTREAM: 4;
-	readonly NETWORK: 8;
-	readonly DATANET: 16;
-	readonly SYNC: 32;
-	readonly INTERNAL: 64;
-	readonly CATALOG: 128;
-	readonly NOMONITOR: 256;
-	readonly NOINCLUDE: 512;
-	readonly INVOKE: 1024;
-	readonly REMOTING: 2048;
-	readonly GPU: 4096;
-	readonly NOSAAS: 8192;
-	readonly FOCUS: 16384;
-	readonly DEPRECATED: 32768;
-	readonly EXPERIMENTAL: 65536;
-	readonly MULTITENANT: 131072;
-};
-export type PROTOCOL_CAPS = number;
 /**
  * MIT License
  *
@@ -4682,6 +5193,28 @@ export interface TASK_STATUS {
     /** Epoch when the longest unused stretch began (0 while none is recorded). */
     idleLongestAt?: number;
     /**
+     * Run address (`developerId.pipelineId[.source]`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    address?: string;
+    /**
+     * Opaque control id (`=control/<32 hex>`) of the control this status describes.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    controlId?: string;
+    /**
+     * Engine availability projection (`{ availability: 'starting' | 'running' | 'stopped' }`).
+     * Present on status projections; absent on servers that predate it.
+     */
+    engine?: {
+        availability: "starting" | "running" | "stopped";
+    };
+    /**
+     * Engine availability (`'starting' | 'running' | 'stopped'`), matching `engine.availability`.
+     * Present on `rrext_get_task_status` responses; absent on servers that predate it.
+     */
+    engineState?: "starting" | "running" | "stopped";
+    /**
      * True when a restart moved this control off its engine and no request has
      * started or joined the engine of its new pipeline yet: the status reads
      * stopped (`state` CANCELLED, `completed`, `status` 'Stopped', no start
@@ -4792,186 +5325,6 @@ export interface TASK_METRICS {
      */
     avg_gpu_memory_mb: number;
 }
-/**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/** Optional analytics context only; never used for authorization or account identity. */
-export type SignupProperties = {
-    schema_version: 1;
-    experiment: string;
-    experiment_revision: string;
-    variant_id: string;
-    assignment_id: string;
-    exposure_id: string;
-    landing_message_revision: string;
-    exposed_at: number;
-    expires_at: number;
-    consent_version: 1;
-    /**
-     * Present only when the visitor had not yet chosen whether to allow analytics. The context then rides the OAuth
-     * state instead of site storage, so it stays in browser history and reaches the identity provider's request logs.
-     */
-    consent_state?: "undecided";
-};
-/** PKCE exchange credentials with optional, consent-aware signup analytics context. */
-export type PkceCredential = {
-    code: string;
-    verifier: string;
-    redirectUri: string;
-    /**
-     * The Zitadel client that MINTED the code (VS Code native app, CLI, ...).
-     * Zitadel binds codes to their client — exchanging with any other id fails
-     * with invalid_client. Omitted = the server's default (web) client. Unlike
-     * {@link PkceCredential.signupProperties}, this IS credential identity and
-     * stays in the reconnect key.
-     */
-    clientId?: string;
-    /** Evaluated immediately before auth is sent; null or a thrown error omits attribution. */
-    signupProperties?: SignupProperties | (() => SignupProperties | null);
-};
-/**
- * MIT License
- *
- * Copyright (c) 2026 Aparavi Software AG
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-/**
- * SDK version — automatically synced from package.json during build.
- */
-export declare const SDK_VERSION: string;
-/**
- * Default protocol for connections when none is specified.
- */
-export declare const CONST_DEFAULT_WEB_PROTOCOL: string;
-/**
- * Default hostname for local RocketRide instances.
- */
-export declare const CONST_DEFAULT_WEB_HOST: string;
-/**
- * Default server port for self-hosted / local RocketRide instances.
- * Applied when no port is specified in the URI.
- */
-export declare const CONST_DEFAULT_WEB_PORT: string;
-/**
- * Default local RocketRide service endpoint URL.
- */
-export declare const CONST_DEFAULT_WEB_LOCAL: string;
-/**
- * Default cloud RocketRide service endpoint URL.
- * Used when no custom URI is provided in the client configuration.
- */
-export declare const CONST_DEFAULT_WEB_CLOUD: string;
-/**
- * @deprecated Use CONST_DEFAULT_WEB_CLOUD instead.
- */
-export declare const CONST_DEFAULT_SERVICE: string;
-/**
- * WebSocket connection timeout in seconds.
- * If no communication occurs within this period, the connection may be considered stale.
- */
-export declare const CONST_SOCKET_TIMEOUT: number;
-/**
- * submit() data up to this many bytes travels inline in ONE request; larger
- * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
- * One shared constant with the server and the Python SDK (1 MiB).
- */
-export declare const SUBMIT_INLINE_MAX: number;
-/**
- * What a server names in its login answer's `serverFeatures` when it runs a
- * whole small request in one `process` frame: it numbers its request trees and
- * sends a tree's SSE events to the connection that opened it, stamped with the
- * request's own number. A server that does not name it gets a pipe (open,
- * write, close) and the pipe's own SSE subscription.
- * One shared constant with the server and the Python SDK.
- */
-export declare const FEATURE_ONE_FRAME: string;
-/**
- * What a server names in `serverFeatures` when a pipe's data may be sent as
- * `rrext_write_stream` events (no response) with an acknowledged `write` every
- * STREAM_WINDOW events. Each frame names its place in the pipe's stream
- * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
- * is answered once every frame before it has reached the pipeline, with the
- * first error any of them hit. The last frame of one streamed write is a
- * `write` that says so (`streamEnd`).
- * One shared constant with the server and the Python SDK.
- */
-export declare const FEATURE_STREAM: string;
-/** The event a stream frame travels as. Its fields, the data among them, are in the event's body. */
-export declare const STREAM_EVENT: string;
-/** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
-export declare const STREAM_CHUNK: number;
-/** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
-export declare const STREAM_WINDOW: number;
-/** Acknowledged writes that may be unanswered before the sender waits for the oldest. */
-export declare const STREAM_ACKS_OUTSTANDING: number;
-/**
- * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
- * arguments; the server refuses a login whose protocol it does not speak.
- * One shared constant with the server and the Python SDK.
- */
-export declare const WIRE_PROTOCOL: number;
-/**
- * WebSocket ping interval in seconds.
- * Ping frames are sent at this interval to detect dead connections.
- */
-export declare const CONST_WS_PING_INTERVAL: number;
-/**
- * WebSocket ping timeout in seconds.
- * If no pong response is received within this period after a ping,
- * the connection is considered dead and will be closed.
- */
-export declare const CONST_WS_PING_TIMEOUT: number;
-/**
- * The mask stored environment variables were listed with. Stored variables
- * have been removed (`account.getEnv` and `account.setEnv` reject), so
- * nothing answers with it; it stays exported because the public surface is
- * frozen.
- *
- * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
- */
-export declare const CONST_ENV_MASK: string;
-/**
- * Default store directory for project pipeline files.
- * Use this constant instead of hardcoding '.projects'.
- */
-export declare const PROJECT_DIR: string;
 declare abstract class TransportBase {
     /**
      * Connection info for the "connected" callback (e.g. URI). Default none.
@@ -5194,11 +5547,21 @@ declare class AccountApi {
     /**
      * Sets the user's TEAM ORDER in the active organization: the teams `@team` resolution walks.
      * The first team that publishes a name answers for it; the first team overall is the HOME
-     * team — dev-mode runs bill to it. Teams left out follow in membership order.
+     * team — runs of pipelines you send bill to it. Teams left out follow in membership order.
      *
      * @param order - Team IDs, the home team first (it must carry `task.control`).
      */
     setTeamOrder(order: string[]): Promise<void>;
+    /**
+     * Saves the person's Desktop groups for the active organization.
+     *
+     * @param layout - The groups to store (`rev` inside it is ignored).
+     * @param rev - The `rev` this layout was built from; a stale one is refused with an error starting `desktop_stale`.
+     * @returns The new `rev`.
+     */
+    setDesktop(layout: Pick<DesktopLayout, "version" | "groups">, rev: number): Promise<{
+        rev: number;
+    }>;
     /**
      * Makes a team the user's HOME team: moves it to the front of their team order.
      *
@@ -5231,8 +5594,14 @@ declare class AccountApi {
      *
      * @param orgId - Organisation UUID.
      * @param name  - The new organization name.
+     * @param options - Optional request settings.
+     * @param options.timeout - Per-request timeout in ms; on expiry the request
+     *   rejects and is dropped from the pending table (the rename may still land
+     *   on the server, so callers should re-read the organization).
      */
-    updateOrgName(orgId: string, name: string): Promise<void>;
+    updateOrgName(orgId: string, name: string, options?: {
+        timeout?: number;
+    }): Promise<void>;
     /**
      * Creates a new organization (workspace); the caller becomes its admin.
      *
@@ -5346,6 +5715,44 @@ declare class AccountApi {
      */
     resendInvite(orgId: string, userId: string): Promise<void>;
     /**
+     * Asks the workspace for a paid app that does not reach the caller yet.
+     * Asking again while a request is open returns that request.
+     *
+     * @param orgId - Organisation UUID.
+     * @param appId - The app's id.
+     * @returns The open request.
+     */
+    askForApp(orgId: string, appId: string): Promise<AppRequestRecord>;
+    /**
+     * Cancels one of the caller's own open app requests.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     */
+    cancelAppRequest(orgId: string, requestId: string): Promise<void>;
+    /**
+     * Fetches the caller's own open app requests in an organization.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The caller's open requests (empty when requests are off).
+     */
+    listMyAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Fetches every open app request in an organization. Only org admins can list them.
+     *
+     * @param orgId - Organisation UUID.
+     * @returns The open requests, newest first (empty when requests are off).
+     */
+    listAppRequests(orgId: string): Promise<AppRequestRecord[]>;
+    /**
+     * Declines an open app request. Only org admins can decline.
+     *
+     * @param orgId     - Organisation UUID.
+     * @param requestId - The request's id.
+     * @returns The closed request.
+     */
+    declineAppRequest(orgId: string, requestId: string): Promise<AppRequestRecord>;
+    /**
      * Fetches the flat list of teams in the organization.
      *
      * @param orgId - Organisation UUID.
@@ -5435,6 +5842,14 @@ declare class AccountApi {
      * @param scopeId - For org: orgId. For team: teamId (unused).
      */
     setEnv(scope: "org" | "team" | "user", env: Record<string, string | null>, scopeId?: string): Promise<void>;
+    /**
+     * Read the signed-in person's inbox for one workspace: the lines the
+     * bell shows. The server builds them when read; nothing is stored.
+     *
+     * @param orgId - The workspace to read lines for.
+     * @returns The lines, standing ones first, then newest first.
+     */
+    getInbox(orgId: string): Promise<InboxReply>;
 }
 declare class BillingApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
@@ -5780,6 +6195,68 @@ declare class BillingApi {
         url: string;
     }>;
 }
+/**
+ * Typed wrapper around the `rrext_consent` DAP command and its subcommands.
+ *
+ * Accessed via `client.consent`, not instantiated directly.
+ */
+export declare class ConsentApi {
+    /** @param client - The parent RocketRideClient that owns this namespace. */
+    constructor(client: RocketRideClient);
+    /**
+     * An answer's arguments from a question: its subject, and each use the
+     * person may answer for that is not allowed yet, as the question listed it.
+     *
+     * @param question - The question a refusal carried.
+     * @returns The subject and the uses, for {@link answer}.
+     */
+    static answerFor(question: ConsentQuestion): ConsentAnswerParams;
+    /**
+     * Allows uses: each whose connection the person may change (their own; a
+     * team's or the workspace's as its admin), for this agent (`subject`) or
+     * for every agent of its publisher (`publisher`, platform nodes only). The
+     * others are refused, each named.
+     *
+     * @param params - The subject and the uses, as the question gave them, and the scope.
+     * @returns The grants written, one per owner, and the uses refused.
+     */
+    answer(params: ConsentAnswerParams): Promise<ConsentAnswerResult>;
+    /**
+     * Asks the admins: for each use whose connection is a team's or the
+     * workspace's that the person may not change, a request that waits in
+     * that level's admins' {@link list}. The others are refused, each named.
+     * Asking again for the same use refreshes the request that waits; a
+     * start asked again says it waits (`ConsentUse.requested`).
+     *
+     * @param params - The subject and the uses, as the question gave them.
+     * @returns The waiting requests written, one per owner, and the uses refused.
+     */
+    request(params: ConsentRequestParams): Promise<ConsentRequestResult>;
+    /**
+     * The grants the person may revoke (their own; a team's or the
+     * workspace's they administer) and the waiting requests they may answer.
+     *
+     * @returns Both, each the newest change first.
+     */
+    list(): Promise<ConsentListing>;
+    /**
+     * Revokes a grant. The live runs that rested on it end, in every server
+     * process (their listeners hear the run end with reason `consent revoked`),
+     * and the next start it covered asks again. A run another grant still
+     * covers goes on.
+     *
+     * @param id - The grant's id, from {@link list}.
+     * @returns The grant revoked, and `ended`: how many of its live runs the server process that took the revoke ended.
+     */
+    revoke(id: string): Promise<ConsentRevokeResult>;
+    /**
+     * Refuses a waiting request: it goes, and nothing is allowed. Nothing ran
+     * on a request, so no run ends.
+     *
+     * @param id - The request's id, from {@link list}.
+     */
+    refuse(id: string): Promise<void>;
+}
 declare class CredentialsApi {
     /** @param client - The parent RocketRideClient that owns this namespace. */
     constructor(client: RocketRideClient);
@@ -5792,63 +6269,36 @@ declare class CredentialsApi {
     /**
      * Lists the credential types a connection can be of.
      *
-     * @returns Each type with its label, description and resolved fields, by label.
+     * @returns Each type with its label, standard name, description and resolved fields, by label.
      */
     types(): Promise<CredentialTypeInfo[]>;
     /**
-     * Lists the agents (pipelines) with a node that needs a connection: every
-     * published agent of the org, and the person's own dev pipelines (never
-     * another person's).
-     *
-     * @returns Each agent with its credentialed nodes: what each needs and the choices of the levels the person sees.
-     */
-    agents(): Promise<AgentConnections[]>;
-    /**
-     * Sets or clears the choices of one node of one agent, one change per level.
-     * Each level takes only its own connections. The person changes their own
-     * level, a team's as its team admin, the workspace's as an org admin; the
-     * server refuses any other.
-     *
-     * @param agentKey - The agent's key, from {@link agents}.
-     * @param nodeId - The node's component id in the pipeline.
-     * @param changes - One change per level; `connectionId: null` clears the level's choice.
-     * @returns The node's choices as they now are.
-     */
-    choose(agentKey: string, nodeId: string, changes: NodeChoiceChange[]): Promise<NodeChoices>;
-    /**
-     * Adds scopes or targets (a collection's name) to what a connection allows.
-     * What a refused run names as needing additional access is what this takes.
-     * The same roles as {@link update}.
-     *
-     * @param credentialId - The connection's id, from {@link list}.
-     * @param scopes - The names and targets to add, at least one.
-     * @returns The connection as it now is; it never carries a secret.
-     */
-    allow(credentialId: string, scopes: string[]): Promise<CredentialRecord>;
-    /**
-     * Asks for a credential's test. The current server answers that testing is
-     * not available (`available` false) for every type: a node reaches its
+     * Asks for a credential's test. The server answers that testing is not
+     * available (`available` false) for every type: a node reaches its
      * provider itself, with its connection's fields.
      *
      * @param credentialId - An active connection of one of the person's levels.
-     * @param scopes - For compatibility only; the current server ignores it. An older server tested these targets (a node's own; omitted, the connection's own), and a pattern among them ran the type's listing test.
-     * @param node - For compatibility only; the current server ignores it. An older server ran the Test for this component (`store_postgres`), and a database lacking what it needed (`needs`, pgvector) failed.
-     * @returns From the current server: `ok` and `available` false and a message that testing is not available, with no provider verdict. An older server answered whether the provider accepted it, and why not, per target.
+     * @returns `ok` and `available` false and a message that testing is not available, with no provider verdict.
      */
-    test(credentialId: string, scopes?: string[], node?: string): Promise<CredentialTestResult>;
+    test(credentialId: string): Promise<CredentialTestResult>;
     /**
      * Adds a connection for the person, a team they administer or their org. A
      * team connection needs `team.admin` on that team, an org connection an org admin.
      * Its origin is its type's: the server takes none from the call.
      *
-     * @param params - The type, scope (and team), name, non-secret fields and secret fields.
+     * A team's or the organization's connection is shared with every member of
+     * that level, in any pipeline they run that names it. One of the person's
+     * own with the name of a team's or the organization's overrides it for them.
+     *
+     * @param params - The type, scope (and team), name, non-secret fields, secret fields and what it allows.
      * @returns The new credential's summary; it never carries a secret.
      */
     create(params: CreateCredentialParams): Promise<CredentialSummary>;
     /**
      * Lists every connection the person can see, whatever its status: their own,
      * their home team's, those of the teams they administer and the org's, with
-     * whether they may change each and how many node choices name it.
+     * whether they may change each (`canEdit`) and whether it is the one its
+     * name finds for them (`used`).
      *
      * @param filter - Only this type, scope or status; each optional.
      * @returns Their own first, then each team's, then the org's; none carries a secret.
@@ -5867,9 +6317,9 @@ declare class CredentialsApi {
     get(credentialId: string): Promise<CredentialRecord>;
     /**
      * Changes a credential: renames it, seals new secret fields, changes its
-     * fields, or enables or disables it. Their own needs no role,
-     * a team's `team.admin` on it, the org's an org admin; the server refuses
-     * any other with one message.
+     * fields or what it allows, or enables or disables it. Their own needs no
+     * role, a team's `team.admin` on it, the org's an org admin; the server
+     * refuses any other with one message.
      *
      * @param credentialId - The credential's id, from {@link list}.
      * @param changes - What changes; at least one.
@@ -5877,7 +6327,9 @@ declare class CredentialsApi {
      */
     update(credentialId: string, changes: UpdateCredentialParams): Promise<CredentialRecord>;
     /**
-     * Deletes a credential and every choice of it. The same roles as {@link update}.
+     * Deletes a credential. A node's config that names it then finds the next
+     * one of that name: the home team's after the person's own, then the
+     * organization's. The same roles as {@link update}.
      *
      * @param credentialId - The credential's id, from {@link list}.
      */
@@ -6625,6 +7077,31 @@ declare class DeployApi {
      */
     deploy(projectId: string, version: number, teamId: string): Promise<Deployment>;
     /**
+     * The check before a publish: what publishing to `target` would answer of the connections, changing
+     * nothing. The answer is the publish's own: `uses`, what the version uses, and `unavailable`, the entries
+     * of `uses` no connection at the target's levels provides, each with its `reason`.
+     *
+     * Asked of a pipeline version (`{ projectId, version }`, as {@link deploy} publishes it), of a pipeline
+     * not yet a version (`{ pipeline }`, its body, as {@link add} with `deployTo` would record it), or of an
+     * app version (`{ appId, version }`, as `publishApp` publishes it). A caller who could not publish there
+     * is refused as that publish refuses them.
+     *
+     * @param target - The audience: `'@me'`, `'@<team>'`, `'=team/<tid>'`, `'@org'` or `'@public'`.
+     * @param of - The version or the pipeline body asked about.
+     * @returns `{ uses, unavailable }`: no `unavailable` when the server could not check; neither for a
+     *   version that records nothing.
+     * @throws Error naming the path of a `NaN` or `Infinity` in `of.pipeline`, before anything is sent
+     */
+    uses(target: string, of: {
+        projectId: string;
+        version: number;
+    } | {
+        pipeline: PipelineConfig;
+    } | {
+        appId: string;
+        version: number;
+    }): Promise<PublicationUses>;
+    /**
      * Deployments visible to the caller, as the standard list envelope.
      *
      * @param params - Optional team scope + list-API params.
@@ -6711,7 +7188,8 @@ declare class DeployApi {
     /**
      * A deployment's failure record, newest first, as the standard list
      * envelope: why its shared engine failed to start, stopped unexpectedly
-     * or exited with an error, or why its schedule was refused.
+     * or exited with an error, why a node of it could not start for a
+     * request, or why its schedule was refused.
      *
      * Each row is a history row (action `engine_failed`) with its record in
      * `data`: `kind`, `sentence`, `text` (the engine's own text of a failed
@@ -7184,6 +7662,71 @@ declare class LogApi {
     }): Promise<LogDeleteResult>;
 }
 /**
+ * A file the SDK can upload to the caller's file space.
+ *
+ * - In a browser (and in Node): a `File` or `Blob`, bytes (`Uint8Array`, a Node `Buffer`, an
+ *   `ArrayBuffer`), or a `ReadableStream` of bytes.
+ * - In Node only: a local file's path (a `string`), or any async iterable of bytes, such as a
+ *   Node `Readable` stream.
+ */
+export type UploadSource = Blob | Uint8Array | ArrayBuffer | string | ReadableStream<Uint8Array> | AsyncIterable<Uint8Array>;
+/**
+ * What `submit()` takes: exactly one of `name`, `pipeline`, `filepath`, `app` or `token`, the
+ * payload, and the per-call options. Each option is described on `submit()`.
+ */
+export interface SubmitOptions {
+    /** The control id of a pipeline already running, or its address (XOR): the data is sent to it as `send()` sends it. */
+    token?: string;
+    name?: string;
+    pipeline?: PipelineConfig;
+    filepath?: string;
+    source?: string;
+    params?: Record<string, unknown>;
+    data?: string | Uint8Array;
+    objinfo?: Record<string, unknown>;
+    mimetype?: string;
+    onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+    threads?: number;
+    args?: string[];
+    ttl?: number;
+    pipelineTraceLevel?: PipelineTraceLevel;
+    /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
+    appId?: string;
+    /** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
+    app?: AppPipeRef;
+    /** The app whose code sent this run (`developerId.slug`; spec and `app` calls only): set by the shell for an app's client; leave it unset outside the shell. */
+    sentFrom?: string;
+    /** Cancels the request when it aborts, on every form: one cancel goes and its answer is awaited, not the request's; the call then rejects with PipeException code `TASK_CANCELLED` (also when the cancel is not answered within the client's `requestTimeout`, or 30 s without one: the error then says the server did not confirm the cancel), unless the cancel is refused because the request had already gone too far to stop, and the request answers with its result. */
+    signal?: AbortSignal;
+}
+/**
+ * What `chat()` takes beside its question: where to send it and the per-call options of `submit()`.
+ *
+ * Exactly one of `token` and `name`.
+ */
+export interface ChatOptions {
+    /** The control id of a pipeline already running (a `use()`/`submit()` result's `token`), or its address, which the open resolves. */
+    token?: string;
+    /** The pipeline's address, `[<root>/]developerId.pipelineId[.source]`, resolved as `submit()` resolves a name. */
+    name?: string;
+    /** The question. Its attachments are uploaded before it is sent (see `resolveAttachments()`). */
+    question: Question;
+    /** Callback for the request's SSE events. */
+    onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+    /** The entry component; overrides the address's third segment (`name` calls only). */
+    source?: string;
+    /** Per-call parameter values by public name, such as `{ model: 'gpt-5' }`. */
+    params?: Record<string, unknown>;
+    /** Trace level for this request. */
+    pipelineTraceLevel?: PipelineTraceLevel;
+    /** Engine threads (`name` calls only; listed in `ignored` where not applied). */
+    threads?: number;
+    /** Engine arguments (`name` calls only; listed in `ignored` where not applied). */
+    args?: string[];
+    /** Cancels the request when it aborts, by `token` or by `name`, as on `submit()`; aborted while the attachments upload, no further one starts and nothing is sent. */
+    signal?: AbortSignal;
+}
+/**
  * Streaming data pipe for sending large datasets to RocketRide pipelines.
  *
  * DataPipe provides a stream-like interface for uploading data to an RocketRide
@@ -7309,7 +7852,9 @@ export declare class DataPipe {
      * that are part of an object, not the object. The server finishes no such
      * object: a `close()` on a streamed write it did not take whole fails. The
      * SDK also asks it to cancel the pipe's request, as a best effort: a refusal
-     * of the cancel is ignored.
+     * of the cancel is ignored, and no cancel goes when one of the pipe has
+     * already gone (a `cancel()`, or the call's signal). The write rejects once
+     * the cancel has answered (within the client's `requestTimeout`).
      *
      * @param buffer - Data to send, must be a Uint8Array
      * @throws Error if the pipe is not opened or buffer is invalid
@@ -7338,7 +7883,10 @@ export declare class DataPipe {
      * configured on the client still applies, as the caller's own bound).
      * Cancellation is cooperative: a node in the middle of its step finishes it
      * first, and a cancel that arrives while the LAST node runs lets that write
-     * complete.
+     * complete. A cancel() called while another cancel of the pipe is still out
+     * sends no second frame: it waits for that cancel's answer and ends as it does.
+     * The answer is waited for within the client's `requestTimeout`, or 30 s
+     * (`CANCEL_ANSWER_MS`) when it has none; past it the cancel rejects with a timeout.
      *
      * @throws Error if the pipe is not open
      * @throws PipeException if the server refuses the cancel, among others because it is too late: the engine's close pass has begun (the flush pass before it still takes a cancel)
@@ -7418,16 +7966,18 @@ export declare class DataPipe {
  *
  * - `{ token }` — monitors one control by its control id (a `use()`/`submit()`
  *   result's `token`); a restart keeps the id, so the subscription stays.
- * - `{ projectId, source }` — monitors the CALLER's own dev run of the
- *   project/source (the server binds the connection's user identity).
+ * - `{ projectId, source }` — monitors the CALLER's own run of a pipeline
+ *   they sent for the project/source (runKind `'dev'`; the server binds the
+ *   connection's user identity).
  * - `{ teamId, projectId, source }` — monitors the team's DEPLOYED run.
  * - `{ runKind: 'deploy', projectId, source }` — monitors the CALLER's own
  *   PERSONAL (@me) deploy run: deploy-kind but user-owned, the one case
  *   teamId-presence cannot express.
  *
  * teamId present always addresses the team's deploy continuum (runKind is
- * ignored there); absent, the optional runKind selects between your dev
- * run (default) and your personal deploy run. teamId also takes a row's
+ * ignored there); absent, the optional runKind selects between your run of
+ * a pipeline you sent (`'dev'`, the default) and your personal deploy run.
+ * teamId also takes a row's
  * audience as the server returned it (`=org/<oid>` watches the org's run).
  * `version` subscribes a PINNED run (a version other than its rung's
  * published one), which publishes under its own key.
@@ -7699,19 +8249,25 @@ export declare class RocketRideClient extends DAPClient {
      *
      * An app's own pipe validates by reference too (`app` in place of
      * `pipeline`, as on {@link use}): the server loads it from the app's
-     * version exactly as a run does, and checks its connections, and records
-     * what its nodes need, under the app's agent key (`app:<appId>/<project_id>`).
+     * version exactly as a run does, and checks its connections.
      * A by-reference validate answers its diagnostics only (no `pipeline` or
      * `component`): the pipe is the publisher's, not the caller's;
      * its text is the app's own file (`pipe`), read from the app's source.
      *
+     * Each node that needs a connection now is looked up as a start would:
+     * the name its config gives (`"connection": "<name>"`), found as the
+     * caller's own, else their home team's, else the organization's. The
+     * answer's `credentials` says, per node, whether it can run on that
+     * connection and, if not, why. Validation writes nothing.
+     *
      * @param options.pipeline - Pipeline configuration to validate (XOR with app)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
+     * @param options.appId - The app a `pipeline` is labelled for, `developerId.slug`, exactly as on {@link use}; never beside `app`
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
-     *          whether a credential is bound for the caller, and if not why (`CredentialBinding`)
-     * @throws Error when not exactly one of pipeline or app is given, or `app` lacks `appId` or `version`
+     *          whether the connection it names serves it for the caller, and if not why (`CredentialBinding`)
+     * @throws Error when not exactly one of pipeline or app is given, `app` lacks `appId` or `version`, or `app` comes with `appId`
      * @throws Error naming the path of a `NaN` or `Infinity` in `pipeline`, before anything is sent
      *         (JSON would carry it as `null`)
      * @throws CommandException if the server refuses the command (`code` says why, when it sends one);
@@ -7735,6 +8291,7 @@ export declare class RocketRideClient extends DAPClient {
         pipeline?: PipelineConfig | Record<string, unknown>;
         app?: AppPipeRef;
         source?: string;
+        appId?: string;
     }): Promise<ValidationResult>;
     /**
      * Start an RocketRide pipeline for processing data.
@@ -7752,12 +8309,41 @@ export declare class RocketRideClient extends DAPClient {
      * `{ pipeline: { ... } }`. `project_id` is REQUIRED: a spec without one is
      * refused with `invalid_argument` naming the field.
      *
-     * A spec call addresses your own `@spec` rung. The server looks for your live
-     * control with the same `project_id` and the same resolved configuration and
-     * reuses it (the same `token` comes back); otherwise it creates one. A spec
-     * whose configuration differs under the same `project_id` is a NEW control
-     * on the same engine, and the earlier one lives until it is stopped or its
-     * idle ttl ends.
+     * A pipeline you send runs as your own run, on `@me`. The server answers the
+     * call with what already serves that pipe for you:
+     * - Nothing serves it: a new run of yours starts (`converged: 'started'`,
+     *   `reused: false`).
+     * - Your run of the pipe runs the same pipeline: it answers as it is, and
+     *   the same `token` comes back.
+     * - Your run of the pipe runs another pipeline: it is restarted in place with
+     *   the one you sent, with this call's `ttl` and `pipelineTraceLevel`. It
+     *   keeps its `token` and your monitors; requests already open finish on
+     *   what they opened on. A run you reached by name from a published pipe
+     *   becomes your own run of the pipeline you sent.
+     * In the last two cases the reply has `converged: 'none'` and `reused: true`.
+     * Only your own run is ever changed by what you send: other people's runs of
+     * the same pipe are never touched.
+     *
+     * "The same pipeline" compares the resolved configuration, the roots, the
+     * parameters, the pipeline's shape and the version of every node. The name,
+     * description, layout, notes, `ttl` and `pipelineTraceLevel` are not
+     * compared.
+     *
+     * Runs of the same pipeline shape and node versions share one engine,
+     * whoever started them. A shared engine runs on standard settings: the
+     * `threads` and `args` you pass are not applied, and the reply lists them in
+     * `ignored`. The builder's Play runs on an engine of its own, where they
+     * apply. While your Play run of a pipe is live, it answers your other calls
+     * for that pipe as it is, except a call by name that names a version, with
+     * `pipeline` in `ignored` when the pipeline differs. A pipeline whose source drives itself (a scan or a listener)
+     * keeps an engine of its own, paid by its owner.
+     *
+     * Every start and restart checks your organization's credit, and is refused
+     * with `OUT_OF_CREDITS` when it has none left. A call that would start a
+     * new run is refused with `TASK_ENGINE_UNAVAILABLE` when your organization
+     * already has as many active runs as its plan allows; the message names
+     * the limit. An idle run counts until its ttl ends. Open source sets no
+     * such limit.
      *
      * An app that runs its own pipeline passes its `appId` (its registry name,
      * `developerId.slug`). It is attribution only: the server checks its
@@ -7778,9 +8364,15 @@ export declare class RocketRideClient extends DAPClient {
      * `pipeline`/`filepath`: `use({ app: { appId, pipe: 'pipelines/summarize.pipe', version } })`.
      * The server loads the pipe from that version of the app, which must be
      * one it serves you, and runs it only when it is one of the `.pipe` files
-     * the version shipped, unchanged (see {@link AppPipeRef}). The run uses
-     * the connections your organization chose for the app, and a body-sent
-     * run of the same app never shares its control. In an app on the shell
+     * the version shipped, unchanged (see {@link AppPipeRef}). A body-sent run
+     * of the same app never shares its control.
+     *
+     * Each node that takes a connection uses the one its config names
+     * (`"connection": "<name>"`), found as your own, else your home team's,
+     * else the organization's. A node that names none, a name that finds no
+     * connection, and a connection that is disabled or does not allow what the
+     * node asks for refuse the start with `TASK_AUTH_REQUIRED`, every such
+     * node listed in the exception's `missing`. In an app on the shell
      * loaded from a deployed version, pass only `pipe`: the app's client fills
      * `appId` and the version the shell loaded. A dev preview has no version
      * (the server serves only deployed versions and holds no dev state), so
@@ -7793,19 +8385,21 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.filepath - Path to a `.pipe` or JSON file containing pipeline configuration (Node.js only)
      * @param options.pipeline - Flat PipelineConfig object (alternative to filepath)
      * @param options.source - Override pipeline source
-     * @param options.threads - Number of threads for execution (omit to let the server decide)
-     * @param options.useExisting - Attach to the control already live for this `project_id` whatever its configuration (the result's `reused` flag says it happened)
-     * @param options.args - Command line arguments to pass to pipeline
+     * @param options.threads - Number of threads for execution. Not applied on a shared engine, where it is listed in `ignored`; the builder's Play runs on an engine of its own, where it applies
+     * @param options.useExisting - Validate and resolve the submitted pipeline, then attach to your run already live for this `(project_id, source)` as it runs, whatever its pipeline (the result's `reused` flag says it happened; `ignored` lists `pipeline` when it runs another one)
+     * @param options.args - Command line arguments to pass to the pipeline. Not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply
      * @param options.ttl - Time-to-live in seconds for idle pipelines (optional, server default if not provided; use 0 for no timeout)
      * @param options.pipelineTraceLevel - Trace level: 'none' | 'metadata' | 'summary' | 'full'. When set to anything but 'none', the run emits flow events and records per-object traces ('none' produces neither); read them with a 'flow' monitor subscription or the run-log trace calls. The result has no '_trace' field.
      * @param options.env - Deprecated and ignored, never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection
      * @param options.appId - The app this pipeline is run for: its registry name `developerId.slug` (in an app on the shell, the client from `useShellConnection()`/`useClient()` adds it when the call sets none; through `getClient()` pass `useWorkspace().activeAppId` when it is a registry name, and nothing for a `local.<slug>` preview or a first-party app's bare id). Omit it outside an app
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` in place of `pipeline`/`filepath` (on the shell, in an app loaded from a deployed version, `{ pipe }`: the app's client fills the rest; a dev preview passes `version` itself)
+     * @param options.sentFrom - The app whose code sent this run, `developerId.slug`. The shell sets it on every run an app's client sends, whatever the call passes; the server keeps it on the run, and a run sent from an app published outside your organization asks for consent before it uses your connections. The mark is a convention, not a boundary: an app's code runs in the shell's own page and can send a run without it, which is then yours, so it labels the runs of honest apps and cannot stop a hostile one. Leave it unset outside the shell
      *
-     * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app
+     * @returns Promise resolving to an object whose `token` is the CONTROL ID: an opaque transient handle, valid for the life of the control, that `send()`, `pipe()`, `terminate()`, `getTaskStatus()` and the monitor verbs take. Never persist it: it dies with the control (a terminate, its idle ttl); a restart keeps the control and its id. The task address `developerId.pipelineId[.source]` rides beside it as `address`, and `appId` when the run was started for an app. `reused` and `converged` say whether a run of yours answered (`true`, `'none'`) or this call started one (`false`, `'started'`); `ignored` lists what of the call was not applied; `credentials` names the connection each node uses (`{ id, name, level }` by node id)
      * @throws Error if not exactly one of pipeline, filepath or app is provided, if `app` lacks `appId` or `version`, or if `token` or `appId` rides beside `app`
+     * @throws CommandException with code `TASK_AUTH_REQUIRED` when a node cannot run on the connection it names, each such node in `missing`
      * @throws Error naming the path of a `NaN` or `Infinity` in the pipeline, before anything is sent (JSON would carry it as `null`)
-     * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` is not `developerId.slug`
+     * @throws CommandException with code `TASK_INVALID_ARGUMENT` when `appId` or `sentFrom` is not `developerId.slug`
      *
      * @example
      * ```typescript
@@ -7834,33 +8428,53 @@ export declare class RocketRideClient extends DAPClient {
         pipelineTraceLevel?: PipelineTraceLevel;
         /** Optional display name for the task (e.g. shown in dashboard). */
         name?: string;
-        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. */
+        /** @deprecated Ignored and never sent: a pipeline reads no environment, so a value is typed into the node or comes from an Agent Connection. Passing one warns on the console and is named in the result's `ignored`. */
         env?: Record<string, string>;
         /** The app this pipeline is run for (`developerId.slug`), attribution only: the server runs the spec in the app's namespace and stamps the usage with it; you pay as without it. */
         appId?: string;
         /** An app's own pipe, by reference, in place of `pipeline`/`filepath`: the server loads it from a version of the app it serves you. */
         app?: AppPipeRef;
+        /** The app whose code sent this run (`developerId.slug`): set by the shell for an app's client; leave it unset outside the shell. */
+        sentFrom?: string;
     }): Promise<Record<string, unknown> & {
         token: string;
+        credentials?: Record<string, NodeConnection>;
     }>;
     /**
      * Run ONE request through a named or inline pipeline: `use()` plus one `send()`.
      *
      * Exactly one of `name`, `pipeline` or `filepath`. A `name` is the address
-     * `[<root>/]developerId.pipelineId[.source]`. A bare address resolves through the
-     * fixed rungs: your live `@spec` control (attach only), your `@me` deployment, the
-     * first team in your team order that publishes it, then `@public`. A rooted one
-     * walks only the rung its root names and never falls through: `@me/`, `@spec/`,
-     * `@public/`, `@<team>/` or `=team/<tid>/` (one of your teams). A published rung
-     * starts from its artifact when nothing is live. A `pipeline`/`filepath` addresses your own `@spec` rung: the control
-     * with the same `project_id` and resolved configuration is reused, otherwise
-     * one is created (`converged: 'started'`); a different configuration under
-     * the same `project_id` is a new control on the same engine. `project_id`
-     * is REQUIRED on a spec call (`invalid_argument` naming the field).
+     * `[<root>/]developerId.pipelineId[.source]`. A name call is resolved rung
+     * by rung: `@me`, the teams in your team order, `@org`, then `@public`. On
+     * each rung your run there (on `@me`, one you sent included) answers as it
+     * is, else that rung's publication starts one, before any later rung is
+     * looked at. A name with a `:<version>` (`acme.docBrain:2`) is always
+     * answered by a run of that published version, never by a run you sent or
+     * your Play run, which are left as they are and keep answering your calls
+     * that name no version. Different versions can be live at once, each on a
+     * run of its own. A rooted name walks only the rung its root
+     * names and never falls through: `@me/`, `@public/`, `@<team>/` or
+     * `=team/<tid>/` (one of your teams).
+     *
+     * A `pipeline`/`filepath` runs as your own run, on `@me`, by the same rules
+     * as `use()`: nothing serves the pipe for you, and a new run starts
+     * (`converged: 'started'`); your run of it runs the same pipeline, and it
+     * answers as it is; it runs another pipeline, and it is restarted in place
+     * with the one you sent, keeping its `token`, except your Play run, which
+     * answers as it runs (both `converged: 'none'`). A
+     * run you reached by name from a published pipe becomes your own run of the
+     * pipeline you sent. Only your own run is ever changed by what you send.
+     * `project_id` is REQUIRED on a spec call (`invalid_argument` naming the
+     * field).
      *
      * The pipeline stays up after the call and expires on its idle ttl.
-     * `threads`/`args`/`ttl`/`appId` apply to spec calls only; a name call
-     * ignores them and lists them in `ignored`. `appId` names the app a spec is
+     * `ttl` and `appId` apply to spec calls only; a name call ignores them and
+     * lists them in `ignored`. Runs of the same pipeline shape and node versions
+     * share one engine on standard settings: on a shared engine `threads` and
+     * `args` are not applied and are listed in `ignored`. The builder's Play
+     * runs on an engine of its own, where they apply.
+     * Credit and your organization's limit on active runs are checked as on
+     * `use()`. `appId` names the app a spec is
      * run for, exactly as on `use()`: attribution only, the server runs the
      * spec in the app's namespace and stamps the usage with it; a named
      * pipeline's usage is attributed to its own publication, whoever calls it.
@@ -7878,6 +8492,27 @@ export declare class RocketRideClient extends DAPClient {
      * `serverFeatures` (it stamps the request's events with the request's
      * number); to any other it streams.
      *
+     * A `token` (the control id of a pipeline already running, or an address the open resolves,
+     * as `send()` and `chat()` take it) sends the data to that pipeline exactly as `send()` does:
+     * in one request to a server that names one-frame requests among its features and when it fits
+     * in `SUBMIT_INLINE_MAX`, else through a pipe. Nothing is resolved or started, so the result is
+     * the close body alone, with no stamps, and `data` is required; `source`, `threads`, `args`,
+     * `ttl`, `appId` and `sentFrom` do not apply and are refused.
+     *
+     * A `signal` cancels the request when it aborts, on every form (token, name, pipeline,
+     * filepath, app) and whichever way the data went: the one request (`rrext_submit`, or a
+     * token's `process`) is cancelled by its number (one cancel frame, never resent), whether the
+     * server is still resolving or starting the pipeline or already running it; a pipe by its own
+     * `cancel()`. The call then waits for that cancel's answer, not the request's: landed, or not
+     * answered within the client's `requestTimeout` (30 s without one; the error then says the
+     * server did not confirm the cancel), it rejects with PipeException code
+     * `TASK_CANCELLED` at once and the request's own answer is dropped; refused, because the
+     * request had gone too far to stop, the request's answer is what it returns. A pipeline the
+     * call started stays, as it does when a call fails: it
+     * expires on its own idle ttl. A signal that has already aborted sends nothing and the call
+     * rejects with the same PipeException.
+     *
+     * @param options.token - The control id of a running pipeline, or its address (XOR with name/pipeline/filepath/app)
      * @param options.name - The pipeline's address (XOR with pipeline/filepath)
      * @param options.pipeline - An inline flat PipelineConfig (XOR; `project_id` required)
      * @param options.filepath - A `.pipe`/JSON file, loaded here (Node only, XOR)
@@ -7889,40 +8524,33 @@ export declare class RocketRideClient extends DAPClient {
      *                 `text/plain` and binary as `application/octet-stream`, whether the payload
      *                 travels inline or through a pipe
      * @param options.onSSE - Callback for the request's SSE events
-     * @param options.threads - Engine threads (spec calls only)
-     * @param options.args - Engine arguments (spec calls only)
+     * @param options.threads - Engine threads (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
+     * @param options.args - Engine arguments (not applied on a shared engine, where they are listed in `ignored`; the builder's Play runs on an engine of its own, where they apply)
      * @param options.ttl - Idle ttl in seconds (spec calls only)
      * @param options.pipelineTraceLevel - Trace level for this pipeline's requests
      * @param options.appId - The app the spec is run for, `developerId.slug` (spec calls only)
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (XOR; on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
-     * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`
-     * @throws Error when not exactly one of name/pipeline/filepath/app is given, when `app` lacks `appId` or `version` or comes with `appId`, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
-     *
+     * @param options.sentFrom - The app whose code sent this run, `developerId.slug` (spec and `app` calls only), exactly as on {@link use}: set by the shell for an app's client; leave it unset outside the shell
+     * @param options.signal - Cancels the request when it aborts
+     * @returns The pipe close body plus `token` (the control id: opaque, transient, valid for the life of the control; never persist it), `address`, `resolved`, `team`, `version`, `engineKey`, `converged`, `ignored` and, for a spec run started for an app, `appId`. By `token`: the close body alone, as `send()` returns it
+     * @throws PipeException code `TASK_CANCELLED` when `signal` aborted before the call or cancelled the request
+     * @throws Error when not exactly one of name/pipeline/filepath/app/token is given, when `app` lacks `appId` or `version` or comes with `appId`, when a `token` comes without `data` or with an option that does not apply to it, when the retired `team` option is passed, when the pipeline holds a `NaN` or `Infinity` (named by its path, before anything is sent), when the server refuses, or when the server does not support `submit`
      * @example
      * ```typescript
      * const result = await client.submit({ name: 'acme.docBrain', data: 'What is in this file?' });
      * console.log(result.resolved, result.answers);
+     *
+     * // The same request to the run that answered, by its token
+     * const again = await client.submit({ token: result.token, data: 'And this one?' });
      * ```
      */
-    submit(options?: {
-        name?: string;
-        pipeline?: PipelineConfig;
-        filepath?: string;
-        source?: string;
-        params?: Record<string, unknown>;
-        data?: string | Uint8Array;
-        objinfo?: Record<string, unknown>;
-        mimetype?: string;
-        onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
-        threads?: number;
-        args?: string[];
-        ttl?: number;
-        pipelineTraceLevel?: PipelineTraceLevel;
-        /** The app the spec is run for (`developerId.slug`); spec calls only, a name call lists it in `ignored`. */
-        appId?: string;
-        /** An app's own pipe, by reference (XOR with name/pipeline/filepath): the server loads it from a version of the app it serves you. */
-        app?: AppPipeRef;
+    submit(options: SubmitOptions & {
+        token: string;
+    }): Promise<PIPELINE_RESULT | undefined>;
+    submit(options?: SubmitOptions & {
+        token?: undefined;
     }): Promise<SUBMIT_RESULT>;
+    submit(options?: SubmitOptions): Promise<SUBMIT_RESULT | PIPELINE_RESULT | undefined>;
     /**
      * Terminate a running pipeline.
      *
@@ -7962,9 +8590,11 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.projectId - The project identifier.
      * @param options.source - The source component identifier.
      * @param options.pipeline - The pipeline configuration to restart with.
-     * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+     * @param options.teamId - Address the team's DEPLOY run; omit for your own run of a pipeline you sent.
+     * @param options.sentFrom - The app whose code sends the new pipeline, `developerId.slug`, as on {@link use}: set by the shell for an app's client; leave it unset outside the shell. A run is restarted only from where it was sent from.
      * @throws Error when `options.token` is missing or empty, or when the pipeline holds a `NaN` or
      *   `Infinity` (named by its path, before anything is sent: JSON would carry it as `null`).
+     * @throws CommandException with code `TASK_INVALID_ARGUMENT` (`field: 'sentFrom'`) when the run was sent from another app, or from none
      */
     restart(options: {
         token?: string;
@@ -7972,6 +8602,7 @@ export declare class RocketRideClient extends DAPClient {
         source: string;
         pipeline: Record<string, unknown>;
         teamId?: string;
+        sentFrom?: string;
     }): Promise<void>;
     /**
      * Get the current status of a running pipeline.
@@ -7994,8 +8625,10 @@ export declare class RocketRideClient extends DAPClient {
      * take. Use it to find a control another session started (the id a
      * `use()` or `submit()` returned stays valid across a restart).
      *
-     * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run;
-     * omit it to resolve your own dev run.
+     * The scope IS the kind: pass teamId to resolve the team's DEPLOYED run.
+     * Omit it and the first run that answers is resolved: your own run of a
+     * pipeline you sent, your own deployment's, your teams' in team order,
+     * your organization's, then yours on the store, so it may be a deployment's.
      *
      * THROWS when there is no such run, and when there is one the caller may
      * not see: the server resolves the run and checks `task.monitor` through
@@ -8003,11 +8636,16 @@ export declare class RocketRideClient extends DAPClient {
      * rather than as a value. There is no "not found" return to read -- a
      * successful answer always carries the control id.
      *
-     * @param options.projectId - The project identifier.
+     * @param options.projectId - The pipeline's own id, or its full name (`developerId.pipelineId`, as a deployment
+     *   row has it); your run of another publisher's store pipeline is found by the full name only.
      * @param options.source - The source component identifier.
-     * @param options.teamId - Address the team's DEPLOY run; omit for your own dev run.
+     * @param options.teamId - Address the team's DEPLOY run: a deployment row's `teamId` passed back unchanged
+     *   (a row of your organization's place or of the store (`@public`) finds the run there; on the store's, only your own run, and a
+     *   schedule's or a run-now's run there only on a local install, where you and the organization have one id), or a team id; omit for
+     *   the first run that answers (above).
      * @returns The control id.
      * @throws CommandException - No such run, or one this caller may not monitor.
+     * @throws Error when an untyped caller passes the retired `team`, before anything is sent
      */
     getTaskToken(options: {
         projectId: string;
@@ -8045,7 +8683,9 @@ export declare class RocketRideClient extends DAPClient {
      * (`acme.docBrain`, the default source). A front end filters with plain
      * equality on the classType word: `chat`, `dropper`, `database`.
      * `sources` says what each source is (its kind, entry, title and lanes),
-     * from its service's declaration, by the same address.
+     * from its service's declaration, by the same address. `permission` is the
+     * most the pipeline can do (`read`, `write` or `destructive`), the most
+     * permissive of its nodes'.
      *
      * @param address - `[<root>/]developerId.pipelineId[.source]`; a source segment resolves as it does for
      *                  `submit()`, and the map covers the whole pipe whichever source is named.
@@ -8073,8 +8713,13 @@ export declare class RocketRideClient extends DAPClient {
      *
      * `token` is the control id, or an address (bare or rooted) resolved by the open.
      * `team` is retired: pass `undefined` (any value throws); a rooted address names the rung.
+     * `signal` cancels the request when it aborts, as on `submit()` by token: one cancel frame for
+     * the one request, `cancel()` for a pipe, and the call waits for that cancel's answer, not the
+     * request's (PipeException code `TASK_CANCELLED` when it landed or went unanswered; the
+     * request's own answer when it was refused as too late). A signal that has already aborted
+     * sends nothing and rejects with that PipeException.
      */
-    send(token: string, data: string | Uint8Array, objinfo?: Record<string, unknown>, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>): Promise<PIPELINE_RESULT | undefined>;
+    send(token: string, data: string | Uint8Array, objinfo?: Record<string, unknown>, mimetype?: string, onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>, team?: string, params?: Record<string, unknown>, signal?: AbortSignal): Promise<PIPELINE_RESULT | undefined>;
     /**
      * Upload multiple files to a pipeline with progress tracking and parallel execution.
      *
@@ -8123,13 +8768,87 @@ export declare class RocketRideClient extends DAPClient {
         mimetype?: string;
     }>, token: string, maxConcurrent?: number): Promise<UPLOAD_RESULT[]>;
     /**
-     * Ask a question to RocketRide's AI and get an intelligent response.
+     * Ask a question and get the answer: the one call for a question.
+     *
+     * The question is checked (a broken turn rule fails here, before anything is
+     * sent); its attachments are uploaded to the caller's `.tmp/` and put in it
+     * by path ({@link resolveAttachments}: a question never carries inline
+     * media); it is written out as JSON; and it is sent with {@link submit},
+     * marked `application/rocketride-question`, which routes it down the
+     * `questions` lane. `submit()` decides between one request and a pipe, so
+     * the two calls send a question alike.
+     *
+     * By `token` (a pipeline already running, or an address the open resolves)
+     * the result is the close body, as it always was. By `name` the pipeline is
+     * resolved, or started, as `submit()` resolves a name, and the close body
+     * carries `submit()`'s stamps beside it (`token`, `resolved`, ...). No
+     * provider is named, so a chat, webhook or dropper source takes it.
+     *
+     * The attachments are replaced on the question itself, so a question sent
+     * again (the next round of a conversation) uploads none of them twice.
+     *
+     * @param options.token - The control id of a running pipeline, or its address (XOR with `name`)
+     * @param options.name - The pipeline's address, resolved as `submit()` resolves a name (XOR with `token`)
+     * @param options.question - The question
+     * @param options.onSSE - Callback for the request's SSE events
+     * @param options.source - The entry component; overrides the address's third segment (`name` calls only)
+     * @param options.params - Per-call parameter values by public name, such as the model: `{ model: 'gpt-5' }`
+     * @param options.pipelineTraceLevel - Trace level for this request
+     * @param options.threads - Engine threads (`name` calls only), as on `submit()`
+     * @param options.args - Engine arguments (`name` calls only), as on `submit()`
+     * @param options.signal - Cancels the request when it aborts, by `token` or by `name`, as on `submit()`. Aborted before the call, nothing is uploaded or sent; aborted while the attachments upload, the upload under way finishes, no further one starts and the question is not sent
+     * @returns The close body (the answers); by `name`, with `submit()`'s stamps beside it
+     * @throws PipeException code `TASK_CANCELLED` when `signal` aborted before the question was sent or cancelled the request
+     * @throws Error when the question is missing or breaks a turn rule, when not exactly one of `token` and `name` is given, or when an option `submit()` refuses beside a token is passed with one; an upload's or the request's own failure as it was raised (a typed SDK exception keeps its class, `code` and `hint`)
+     *
+     * @example
+     * ```typescript
+     * const question = new Question();
+     * question.addQuestion('What is in this picture?');
+     * const result = await client.chat({ name: 'acme.vision', question, params: { model: 'gpt-5' } });
+     * ```
      */
-    chat(options: {
+    chat(options: ChatOptions & {
         token: string;
-        question: Question;
-        onSSE?: (type: string, data: Record<string, unknown>) => Promise<void>;
+        name?: undefined;
     }): Promise<PIPELINE_RESULT>;
+    chat(options: ChatOptions & {
+        name: string;
+        token?: undefined;
+    }): Promise<PIPELINE_RESULT & SUBMIT_RESULT>;
+    chat(options: ChatOptions): Promise<PIPELINE_RESULT | (PIPELINE_RESULT & SUBMIT_RESULT)>;
+    /**
+     * Upload a question's attachments and put them in it by path.
+     *
+     * Every media item (`image`, `audio`, `video`) of the question's `items`,
+     * and of each `history` entry whose `content` is a list of items, that
+     * holds a local file (`value.file`: a `Blob` or `File`, bytes or a stream
+     * of bytes; a string is refused, never read as a local path) or inline
+     * bytes (`value.data`, base64 text or a `data:` URL, or a `Uint8Array`) is
+     * uploaded with {@link fsUpload} to `.tmp/<unique id><extension>` (`tmpFileName`) in the
+     * caller's file space, and its value replaced with `{ mimeType, path }`.
+     * An item that already holds a `path`, or only a `url`, is left as it is.
+     * The extension follows the MIME type, else the file's own name, else
+     * `.bin`; an item with no `mimeType` takes a `Blob`'s type, a `data:` URL's
+     * type, or the one a `File`'s name's extension names.
+     *
+     * `chat()` runs this itself; call it to build the wire data by hand (and
+     * send it with `submit()`). The question is changed in place, so running it
+     * again uploads nothing twice; the items are uploaded one after another, in
+     * order, and one that fails stops the rest, leaving those already uploaded
+     * replaced.
+     *
+     * @param question - A Question, or the wire form of one (an object with `items` and `history`)
+     * @returns The same question, its attachments replaced
+     * @throws Error when an attachment's `file` is a string, it has no MIME type to be found, its inline data is not base64, or its upload fails
+     *
+     * @example
+     * ```typescript
+     * await client.resolveAttachments(question);
+     * await client.submit({ name: 'acme.vision', data: JSON.stringify(question.toDict()), mimetype: 'application/rocketride-question' });
+     * ```
+     */
+    resolveAttachments<T extends object>(question: T): Promise<T>;
     /**
      * Hear every server event this client receives, beside the caller's own
      * `onEvent`. For the SDK's own sessions: a `LogEventStream` takes its
@@ -8180,6 +8899,7 @@ export declare class RocketRideClient extends DAPClient {
     onDisconnected(reason: string, hasError: boolean): Promise<void>;
     /**
      * Subscribe to specific types of events from the server.
+     * @throws TypeError if `eventTypes` is not an array of strings (for example, a bare string).
      * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
      */
     setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void>;
@@ -8189,6 +8909,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key: `{ token }` (the control id) for one control, or `{ projectId, source }` for a project.
      * @param types - Event types to subscribe to (e.g. `['summary', 'flow']`).
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     addMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -8197,6 +8918,7 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param key - Monitor key (must match the key used in addMonitor).
      * @param types - Event types to unsubscribe from.
+     * @throws TypeError if `types` is not an array of strings (for example, a bare string).
      */
     removeMonitor(key: MonitorKey, types: string[]): Promise<void>;
     /**
@@ -8361,8 +9083,43 @@ export declare class RocketRideClient extends DAPClient {
      *
      * @param handle - Handle ID returned by fsOpen
      * @param mode - 'r' or 'w' (must match the mode used in fsOpen)
+     * @param options - `discard`: for a write handle, end the write without committing it, so the
+     *   file keeps the content it had before the open (as the Python client's `discard`)
      */
-    fsClose(handle: string, mode: "r" | "w"): Promise<void>;
+    fsClose(handle: string, mode: "r" | "w", options?: {
+        discard?: boolean;
+    }): Promise<void>;
+    /**
+     * Upload a file to the caller's file space, written in chunks through one write handle.
+     *
+     * The file is read in chunks of `STREAM_CHUNK` bytes, as `fsWriteString`
+     * writes, and each is sent with `fsWrite` on the handle `fsOpen(path, 'w')`
+     * opened; the close commits it. The first chunk is read before the handle
+     * is opened, so a source that cannot be read (a missing path) fails with
+     * the store untouched. A failure after the open discards the handle
+     * (`fsClose(handle, 'w', { discard: true })`), so the file keeps what it had
+     * and a new one is not created.
+     *
+     * What it takes, by platform:
+     * - In a browser and in Node: a `File` or `Blob`, bytes (`Uint8Array`, a
+     *   Node `Buffer`, an `ArrayBuffer`) or a `ReadableStream` of bytes.
+     * - In Node only: a local file's path, or an async iterable of bytes (a
+     *   Node `Readable` stream).
+     *
+     * @param path - The destination: a relative path in the caller's file space, such as `.tmp/photo.png`
+     * @param file - The file (see {@link UploadSource})
+     * @returns The stored path and its size in bytes
+     * @throws Error when the path is refused, a local path is given in a browser, the file cannot be read, or a store call fails
+     *
+     * @example
+     * ```typescript
+     * const { path, size } = await client.fsUpload('.tmp/photo.png', fileInput.files[0]);
+     * ```
+     */
+    fsUpload(path: string, file: UploadSource): Promise<{
+        path: string;
+        size: number;
+    }>;
     /**
      * Delete a file; with `options.ifVersion`, only while it is at that version.
      *
@@ -8483,7 +9240,8 @@ export declare class RocketRideClient extends DAPClient {
      * (`buildStatus` — 'ok' = servable bytes exist — plus the `buildPhase`
      * it reached and `buildEndedAt`), and the `rungs` naming the audiences
      * serving it. No error text rides the rail: build detail is served on
-     * demand by the build-log verb.
+     * demand by the build-log verb. `uses` is what the version uses, absent
+     * for a version that records nothing.
      *
      * @param appId - App id
      * @returns Rail entries, newest first
@@ -8501,6 +9259,7 @@ export declare class RocketRideClient extends DAPClient {
         buildEndedAt?: number | null;
         rungs: string[];
         deletable?: boolean;
+        uses?: ConnectionUse[];
     }>>;
     /**
      * Submit a deployed version for store review — flips the DEPLOYMENT's own
@@ -8570,10 +9329,16 @@ export declare class RocketRideClient extends DAPClient {
      * @param target - '@me', '@<team>' (a team of yours by name), '@public', or an audience a row or the
      *                 ConnectResult carried ('=team/<tid>'), passed back unchanged. The retired '@team/...'
      *                 and '@user' are refused; '@org' (org admins) is the org rung
-     * @returns The binding row ({audience, version, state, artifactState, ...})
+     * @returns The binding row ({audience, version, state, artifactState, ...}); `uses`, what the version
+     *          uses, and `unavailable`, the entries of `uses` no connection at the audience's levels provides,
+     *          each with its `reason` (a warning: the publish went ahead; `deploy.uses()` asks the same before
+     *          the publish). Both absent for a version that records nothing;
+     *          `unavailable` also when the server could not check
      */
     publishApp(appId: string, registryVersion: number, target: string): Promise<{
         publish: Record<string, unknown>;
+        uses?: ConnectionUse[];
+        unavailable?: UnavailableUse[];
     }>;
     /**
      * Remove an audience binding — the app stops serving to that audience.
@@ -8623,7 +9388,8 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Wait for one app version's server build to finish — deploying returns
      * at once with `buildStatus: 'queued'`, and publish/submit/serve all
-     * gate on a finished ('ok') build. Polls the version rail.
+     * gate on a finished ('ok') build. Polls the version rail. A version with
+     * no build at all (a pipeline) has nothing to wait for.
      *
      * @param appId - App id
      * @param registryVersion - Registry version number from the rail
@@ -8631,8 +9397,8 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.intervalMs - Poll interval (default 3 seconds)
      * @param options.onStatus - Called whenever the build status changes, without being awaited
      *   (an async one's rejection is reported on the debug channel)
-     * @returns The version's rail entry once its build is 'ok'
-     * @throws Error when the build failed, the version is unknown, or the wait timed out
+     * @returns The version's rail entry once its build is 'ok', or at once when it has no build
+     * @throws Error when the build or the deploy failed, the version is unknown, or the wait timed out
      */
     waitForAppBuild(appId: string, registryVersion: number, options?: {
         timeoutMs?: number;
@@ -8830,13 +9596,15 @@ export declare class RocketRideClient extends DAPClient {
      * Stop the active cProfile profiling session.
      *
      * @param target - Control id if profiling a pipeline, or undefined for server.
+     * @param session - Optional expected session name; when provided, the server
+     *          refuses to stop a different active session.
      * @returns Result with session name and runtime. With no active session, or a
      *          server-process session another connection started, status is
      *          'error' with a message instead.
      * @throws Error if the caller lacks task.control, or the target is not a
      *         task the caller may control.
      */
-    cprofileStop(target?: string | null): Promise<CProfileStopResponse>;
+    cprofileStop(target?: string | null, session?: string | null): Promise<CProfileStopResponse>;
     /**
      * Get the current cProfile profiling status.
      *
@@ -8987,17 +9755,32 @@ export declare class RocketRideClient extends DAPClient {
     get billing(): BillingApi;
     /**
      * Lazily-initialised credentials API namespace: the signed-in person's
-     * keyring, choosing a connection per node at each level and managing
-     * their connections.
+     * connections. A node names its connection in its config
+     * (`"connection": "<name>"`); a run finds that name as the caller's own,
+     * else their home team's, else the organization's.
      *
      * @example
      * ```typescript
-     * const [agent] = await client.credentials.agents();
-     * const [mine] = await client.credentials.list({ scope: 'user' });
-     * await client.credentials.choose(agent.key, 'qdrant_1', [{ level: { kind: 'user' }, connectionId: mine.id }]);
+     * // Add a connection a node can name, then see which one each name finds for you.
+     * await client.credentials.create({ type: 'anthropic', scope: 'user', name: 'Anthropic', secretFields: { apikey } });
+     * const used = (await client.credentials.list({ type: 'anthropic' })).filter((c) => c.used);
      * ```
      */
     get credentials(): CredentialsApi;
+    /**
+     * Lazily-initialised consent API namespace: a connection owner's answers.
+     * A start that would hand a connection to an agent from another
+     * organization, or to a node that is not a platform node, before its owner
+     * allowed it is refused with the question (`DAPException.consent`).
+     *
+     * @example
+     * ```typescript
+     * // Allow what a refused start asked, then start again.
+     * await client.consent.answer(ConsentApi.answerFor(err.consent));
+     * const { grants, requests } = await client.consent.list();
+     * ```
+     */
+    get consent(): ConsentApi;
     /**
      * Lazily-initialised database API namespace.
      *
@@ -9094,6 +9877,666 @@ export declare class RocketRideClient extends DAPClient {
         timeout?: number;
     }): Promise<T>;
 }
+/**
+ * A tool the model may call (conversation in `messages` or `history`). `name` is yours and may contain
+ * dots; the engine maps it to a name the provider accepts and maps calls back.
+ */
+export interface Tool {
+    name: string;
+    description?: string;
+    /** JSON Schema with `type: 'object'` at the top. Defaults to an object with no properties. */
+    inputSchema?: Record<string, unknown>;
+}
+/** Plain text inside a message. */
+export interface TextBlock {
+    type: "text";
+    text: string;
+}
+/**
+ * A call the model asked for. Answer it with a ToolResultBlock carrying the same `id`.
+ * `args` is the raw string when the provider's arguments were not valid JSON.
+ */
+export interface ToolCallBlock {
+    type: "tool_call";
+    id: string;
+    name: string;
+    args: Record<string, unknown> | string;
+}
+/** The result of one tool call, sent back in the next user message. */
+export interface ToolResultBlock {
+    type: "tool_result";
+    callId: string;
+    content: string;
+    isError?: boolean;
+}
+/** Model reasoning the provider needs back. `text` is for display; keep `state` unchanged. */
+export interface ReasoningBlock {
+    type: "reasoning";
+    text?: string;
+    state?: unknown;
+}
+/** A user turn: text, and the results of the calls in the assistant turn before it. */
+export interface UserMessage {
+    role: "user";
+    content: string | Array<TextBlock | ToolResultBlock>;
+}
+/** A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. */
+export interface AssistantMessage {
+    role: "assistant";
+    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock>;
+}
+/** One turn of a turn-mode conversation. */
+export type Message = UserMessage | AssistantMessage;
+export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal";
+/**
+ * How generated media comes back: stored in the caller's file storage (`download`, the
+ * default) or as base64 in the answer (`inline`, honoured only under 16 MiB).
+ */
+export type MediaReturn = "download" | "inline";
+/**
+ * Why a turn produced no message. `tools_unsupported` and `invalid_request` are decided
+ * before any provider call. `invalid_request` means two tool names become the same provider
+ * name, or a node changed the Question so it breaks a turn rule: fix it, do not retry.
+ * A Question sent with a broken turn rule is refused when the engine reads it.
+ * `provider_error` is a call the provider failed or refused: a refused key, a rate
+ * limit, a model it lacks, an outage. Where the node knows the cause, `message` is the
+ * node's own sentence for it, naming where to fix it; otherwise only the exception type.
+ * Never the provider's own words: they are in the engine log.
+ * A value the node's connection does not allow (a model it does not list) is an
+ * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
+ * call, and `message` is the server's sentence naming the connection.
+ */
+export interface AnswerError {
+    code: "tools_unsupported" | "invalid_request" | "provider_error";
+    message: string;
+    /** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
+    reason?: "not_allowed";
+}
+/**
+ * An image, audio or video file inside an item.
+ *
+ * `path` is in the caller's file storage and is permanent. `url` is a signed HTTP GET link to
+ * the same file; it expires at `urlExpires`, so anything that stores an item keeps the path.
+ * `data` is the bytes as base64, when the item is sent or returned inline. An item has at least
+ * one of `path`, `url`, `data` and `file`.
+ */
+export interface MediaValue {
+    mimeType: string;
+    /** In the caller's file storage. Permanent. */
+    path?: string;
+    /** A signed HTTP GET link to the same file. Expires. */
+    url?: string;
+    /** When `url` expires (ISO 8601). */
+    urlExpires?: string;
+    /** The bytes as base64, when sent or returned inline. */
+    data?: string;
+    /**
+     * A local file not uploaded yet: a `Blob` or `File`, bytes, or a stream of bytes (in Node, a
+     * file is `fs.createReadStream(path)`). Never a string: a string is never read as a local path,
+     * so an item forwarded from someone else's JSON cannot name a file on this machine; `addItem`,
+     * `setItems` and `chat()` refuse one. `chat()` uploads it to the caller's `.tmp/` and replaces
+     * the value with `{ mimeType, path }` before anything is sent. Never on the wire: `toDict()`
+     * leaves it out, and an item read from its wire form (`parseItem`, `fromDict`, `fromEntry`)
+     * has none. `addItem` and `setItems` keep it.
+     */
+    file?: Exclude<UploadSource, string>;
+}
+/**
+ * A call the model asked for. Answer it with a toolResult item whose `callId` is this `id`.
+ * `args` is the raw string when the provider's arguments were not valid JSON.
+ */
+export interface ToolCallValue {
+    id: string;
+    name: string;
+    args: Record<string, unknown> | string;
+}
+/** The result of one tool call, sent back in the next user history entry. */
+export interface ToolResultValue {
+    callId: string;
+    content: string;
+    /** True when the tool failed. Read back as `false` when absent. */
+    isError?: boolean;
+}
+/** Model reasoning. `text` is for display; keep `state` unchanged when sending it back. */
+export interface ReasoningValue {
+    text?: string;
+    state?: unknown;
+}
+/** Text. */
+export interface TextItem {
+    type: "text";
+    value: string;
+}
+/** A JSON object or list: the answer to a Question with `expectJson`. */
+export interface JsonItem {
+    type: "json";
+    value: Record<string, unknown> | unknown[];
+}
+/** An image. */
+export interface ImageItem {
+    type: "image";
+    value: MediaValue;
+}
+/** An audio clip. */
+export interface AudioItem {
+    type: "audio";
+    value: MediaValue;
+}
+/** A video. */
+export interface VideoItem {
+    type: "video";
+    value: MediaValue;
+}
+/** A tool call the model made. */
+export interface ToolCallItem {
+    type: "toolCall";
+    value: ToolCallValue;
+}
+/** The result of a tool call, sent back to the model. */
+export interface ToolResultItem {
+    type: "toolResult";
+    value: ToolResultValue;
+}
+/** The model's reasoning. */
+export interface ReasoningItem {
+    type: "reasoning";
+    value: ReasoningValue;
+}
+/**
+ * An item of a type this version does not know. Kept as it came, so an Answer passed on does
+ * not lose it; `getText()`, `getJson()`, `media()` and `toolCalls` skip it.
+ */
+export interface UnknownItem {
+    type: string;
+    value: unknown;
+}
+/** An item of a type this version knows. */
+export type KnownItem = TextItem | JsonItem | ImageItem | AudioItem | VideoItem | ToolCallItem | ToolResultItem | ReasoningItem;
+/** An image, audio or video item. */
+export type MediaItem = ImageItem | AudioItem | VideoItem;
+/**
+ * One piece of content. Because of the open `UnknownItem` member TypeScript cannot narrow on
+ * `type` alone: use the checks (`isTextItem(item)`, `isImageItem(item)`, ...).
+ */
+export type Item = KnownItem | UnknownItem;
+/** The item types this version knows. */
+export declare const ITEM_TYPES: readonly [
+    "text",
+    "json",
+    "image",
+    "audio",
+    "video",
+    "toolCall",
+    "toolResult",
+    "reasoning"
+];
+/** True for a text item. */
+export declare function isTextItem(item: Item): item is TextItem;
+/** True for a JSON item. */
+export declare function isJsonItem(item: Item): item is JsonItem;
+/** True for an image item. */
+export declare function isImageItem(item: Item): item is ImageItem;
+/** True for an audio item. */
+export declare function isAudioItem(item: Item): item is AudioItem;
+/** True for a video item. */
+export declare function isVideoItem(item: Item): item is VideoItem;
+/** True for an image, audio or video item. */
+export declare function isMediaItem(item: Item): item is MediaItem;
+/** True for a tool call item. */
+export declare function isToolCallItem(item: Item): item is ToolCallItem;
+/** True for a tool result item. */
+export declare function isToolResultItem(item: Item): item is ToolResultItem;
+/** True for a reasoning item. */
+export declare function isReasoningItem(item: Item): item is ReasoningItem;
+/** True for an item of a type this version knows; false for an UnknownItem. */
+export declare function isKnownItem(item: Item): item is KnownItem;
+/**
+ * Validate one item from its wire form, as the Python SDK's `parse_item` does.
+ *
+ * Returns a new item holding only the fields of its type; an `UnknownItem` for a type this
+ * version does not know. A `toolResult` without `isError` is read with `isError: false`.
+ * A media value's `file` is ignored: a local file never comes from the wire.
+ * Throws an Error naming the item type and the field when a known type's value is malformed.
+ */
+export declare function parseItem(raw: unknown): Item;
+/**
+ * An Answer on the wire: what `Answer.toDict()` returns and the server writes under `answers`.
+ * The same keys as the Python Answer's `model_dump()`.
+ */
+export interface AnswerDict {
+    /** The items, in the model's order. */
+    answer: Item[];
+    expectJson?: boolean;
+    stopReason?: StopReason;
+    error?: AnswerError;
+    tokens?: Record<string, unknown> | null;
+    /** Set only for a turn-mode answer. */
+    message?: AssistantMessage;
+}
+/**
+ * Defines different types of questions and queries you can ask.
+ */
+export declare const QuestionType: {
+	readonly QUESTION: "question";
+	readonly SEMANTIC: "semantic";
+	readonly KEYWORD: "keyword";
+	readonly GET: "get";
+	readonly PROMPT: "prompt";
+};
+export type QuestionType = string;
+/**
+ * Represents a single message in a chat conversation history.
+ */
+export interface QuestionHistory {
+    /** Who sent this message ('user', 'system', or 'assistant') */
+    role: string;
+    /**
+     * The message content: a string, or a list of items (text, media, tool calls and results,
+     * reasoning). A string is written into the prompt as text, as it always has been. Append an
+     * answer as `{ role: 'assistant', content: answer.items() }`.
+     */
+    content: string | Item[];
+}
+/**
+ * Provides specific instructions to guide the AI's response.
+ */
+export interface QuestionInstruction {
+    /** Brief description of what this instruction is about */
+    subtitle: string;
+    /** Detailed guidance for the AI */
+    instructions: string;
+}
+/**
+ * Shows the AI an example of the kind of response you want.
+ */
+export interface QuestionExample {
+    /** Example question or input */
+    given: string;
+    /** Example response you want for that input */
+    result: string;
+}
+/**
+ * Represents a single question with optional AI embeddings.
+ */
+export interface QuestionText {
+    /** The actual question text */
+    text: string;
+    /** AI model used for creating embeddings (if any) */
+    embedding_model?: string;
+    /** Vector representation of the question (if any) */
+    embedding?: number[];
+}
+/**
+ * Handles AI responses from RocketRide chat operations.
+ *
+ * The content of an Answer is a list of items, in the order the model issued them: text, JSON,
+ * images, audio, video, tool calls and reasoning. A text answer is one text item; a JSON answer
+ * is one JSON item. `stopReason` says why the model stopped; `error` is set when the call failed,
+ * and the Answer then has no content. Read one from a result with `Answer.fromResult` or
+ * `Answer.fromEntry`, which read every form a server writes.
+ */
+export declare class Answer {
+    /** Set only for a turn-mode Question: the model's turn. */
+    message?: AssistantMessage;
+    /**
+     * Why the model stopped. `tool_use` means `toolCalls` are waiting for results.
+     * Set to `end_turn` by `setAnswer`, `setItems` and `addItem` when the node set none.
+     */
+    stopReason?: StopReason;
+    /** Set when the call failed; the Answer then has no content. */
+    error?: AnswerError;
+    /** Token usage of the turn. */
+    tokens?: Record<string, unknown>;
+    constructor(expectJson?: boolean);
+    /**
+     * Read one entry under a result's `answers` key, in any form a server writes it:
+     *
+     * - the items form, an Answer's dump: `{ answer: [items], stopReason, error, tokens }`;
+     * - a string (a text answer from an older server): one text item;
+     * - a JSON object or list (a JSON answer from an older server): one JSON item;
+     * - the turn form, `{ message, stopReason, error, tokens }`: `message` is set as before, and
+     *   `items()` gives its content as items;
+     * - an older Answer's whole dump, where `answer` is a string, a JSON value or null.
+     *
+     * A JSON object is read as a JSON answer unless it is one of the object forms above.
+     * Throws if the entry is not a string, an object or a list, or an item is malformed.
+     */
+    static fromEntry(entry: unknown): Answer;
+    /**
+     * Read the answer a `client.chat()` call returned: the last entry under `key`, read with
+     * `fromEntry`, so every form a server writes is read. Throws if there is no entry.
+     */
+    static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
+    /**
+     * The calls in this answer, in the order the model made them: for a turn-mode answer the
+     * calls in `message`, otherwise the toolCall items as blocks. Empty when it made no calls.
+     */
+    get toolCalls(): ToolCallBlock[];
+    /**
+     * The answer's items, in the order the model issued them. For a turn-mode answer (`message`
+     * set), the message's content as items: text, toolCall and reasoning. Items of a type this
+     * version does not know are kept; skip them. The list is a copy.
+     */
+    items(): Item[];
+    /** The image, audio and video items, in order. */
+    media(): MediaItem[];
+    /**
+     * Set the answer's items, replacing any it had (used by the node that makes the answer).
+     * A turn answer's `message` is cleared: the items are its content now. `stopReason` becomes
+     * `end_turn` when it is not set yet. Throws if an item is malformed.
+     */
+    setItems(items: Item[]): void;
+    /**
+     * Append one item (used by the node that makes the answer). A turn answer's `message` becomes
+     * its items first, then is cleared, so the item follows the message's content. `stopReason`
+     * becomes `end_turn` when it is not set yet. Throws if the item is malformed, leaving the
+     * answer as it was.
+     */
+    addItem(item: Item): void;
+    /**
+     * The Answer on the wire: the same keys as the Python Answer's `model_dump()`. `message`,
+     * `stopReason` and `error` are left out when not set; `tokens` is null when not set.
+     */
+    toDict(): AnswerDict;
+    /**
+     * Extract Python code from AI response.
+     */
+    static parsePython(value: string): string;
+    /**
+     * Set the AI response value (used internally by the system). The value becomes the answer's
+     * one item, replacing any it had. With `expectJson`, an object or a list (or a string holding
+     * one) becomes a JSON item; otherwise a string becomes a text item, and an object or a list a
+     * text item of its JSON. A turn answer's `message` is cleared. `stopReason` becomes `end_turn`
+     * when it is not set yet.
+     */
+    setAnswer(value: string | object | unknown[]): void;
+    /**
+     * Get the response as plain text: the text items joined; with no text item, the JSON item
+     * serialised. For a turn, the text of `message`. Media, tool calls and reasoning are not text.
+     */
+    getText(): string;
+    /**
+     * Get the response as structured JSON data: the JSON item's value; else the text parsed as
+     * JSON; null when the answer has neither. Throws if the text is not valid JSON.
+     */
+    getJson(): unknown;
+    /**
+     * Check if this answer contains JSON data: it was made to be JSON (`expectJson`) or holds a
+     * JSON item.
+     */
+    isJson(): boolean;
+}
+/**
+ * The items of one answer entry, in any form a server writes it: the same as
+ * `Answer.fromEntry(entry).items()`; see there for the forms read. Throws as `fromEntry` does.
+ */
+export declare function answerItems(entry: unknown): Item[];
+/**
+ * Items with each run of consecutive text items joined into one text item, as the Python SDK's
+ * `join_text_items` does: text split across items (markdown above all) then reads as one piece.
+ * Every other item is kept as it is, in order, and ends the run before it; a run of one text item
+ * is kept as it is. The list given is not changed. A caller that draws only some item types
+ * filters them out first, so a skipped item does not split the text around it.
+ */
+export declare function joinTextItems(items: readonly Item[]): Item[];
+/**
+ * Main class for asking questions to RocketRide's AI system.
+ */
+export declare class Question {
+    type: QuestionType;
+    filter: DocFilter;
+    expectJson: boolean;
+    /**
+     * Set to true when this prompt will be sent again with only its context, documents,
+     * goals or questions changed (an agent loop). Providers that support prompt caching
+     * may then cache the unchanging start of the prompt. Providers without it ignore this.
+     */
+    cachePrefix: boolean;
+    role: string;
+    instructions: QuestionInstruction[];
+    history: QuestionHistory[];
+    examples: QuestionExample[];
+    context: string[];
+    goals: string[];
+    documents: Doc[];
+    questions: QuestionText[];
+    /**
+     * The question's own content as items, in order: text with an image, audio or video. Text
+     * items are written into the prompt after the questions; media is sent beside the prompt.
+     */
+    items: Item[];
+    /**
+     * The conversation, sent as real provider turns. Non-empty switches the Question to
+     * turn mode: the system prompt is role + instructions + examples, context, documents
+     * and goals are added to the last user message, and history, questions and
+     * expectJson are not allowed.
+     */
+    messages: Message[];
+    /** Tools the model may call, with the conversation in `messages` or in `history`. */
+    tools: Tool[];
+    /**
+     * How generated media comes back: `download` (stored in the caller's file storage; the
+     * default when unset) or `inline` (base64 in the answer, honoured only under 16 MiB).
+     * Sent only when set.
+     */
+    mediaReturn?: MediaReturn;
+    constructor(options?: {
+        type?: QuestionType;
+        filter?: DocFilter;
+        expectJson?: boolean;
+        cachePrefix?: boolean;
+        role?: string;
+        mediaReturn?: MediaReturn;
+    });
+    /**
+     * Add a custom instruction to guide the AI's response.
+     */
+    addInstruction(title: string, instruction: string): void;
+    /**
+     * Add an example to show the AI the kind of response you want.
+     */
+    addExample(given: string, result: string | object | unknown[]): void;
+    /**
+     * Add context information to help the AI understand your question better.
+     */
+    addContext(context: string | object | string[] | object[]): void;
+    /**
+     * Add a conversation history item for multi-turn chat.
+     */
+    addHistory(item: QuestionHistory): void;
+    /**
+     * Add a high-level goal or objective for the AI to work towards.
+     */
+    addGoal(goal: string): void;
+    /**
+     * Add a question to ask the AI.
+     */
+    addQuestion(question: string): void;
+    /**
+     * Add an item to the question's own content: text, or an image, audio or video. Items are
+     * sent in the order they were added. Throws, leaving the Question as it was, if the item is
+     * malformed or the Question is in turn mode.
+     */
+    addItem(item: Item): void;
+    /**
+     * True when the question's items or a history entry hold something that is not text: an
+     * image, audio, video, tool call, tool result or reasoning item. `getPrompt()` writes only
+     * text, so such a question must be sent to the model as structured messages, not as the
+     * prompt text. Text and JSON items, string history entries and items of a type this version
+     * does not know do not count. `messages` (turn mode) and `tools` are not looked at.
+     */
+    hasStructuredContent(): boolean;
+    /**
+     * Append a message to the conversation, switching the Question to turn mode.
+     * Throws, leaving the Question as it was, if the Question uses a field turn mode does not allow.
+     */
+    addMessage(message: Message): void;
+    /**
+     * Check the turn-mode rules. `fromDict` runs this; call it after editing fields by hand.
+     * Throws an Error naming the broken rule.
+     */
+    checkTurn(): void;
+    /**
+     * Add the result of a tool call to the user message that answers it, opening that
+     * message after an assistant turn. Throws if no assistant turn before it made the call.
+     */
+    addToolResult(callId: string, content: string, isError?: boolean): void;
+    /**
+     * Add specific documents for the AI to reference.
+     */
+    addDocuments(documents: Doc | Doc[]): void;
+    /**
+     * Generate the complete prompt text for the AI (used internally).
+     */
+    getPrompt(hasPreviousJsonFailed?: boolean): string;
+    /**
+     * The system prompt the engine sends the model: role, instructions and examples, or ''
+     * when the Question has none of the three. With `expectJson` the instructions start with
+     * the JSON response format, and with `hasPreviousJsonFailed` they add the repair
+     * instruction a reply that was not valid JSON is sent again with.
+     *
+     * The same text as the Python SDK's `getSystemPrompt`, with which the engine's prompt
+     * starts. `getPrompt()` above is this SDK's older rendering of its own, kept as it was.
+     */
+    getSystemPrompt(hasPreviousJsonFailed?: boolean): string;
+    /**
+     * The material the question is asked about: its context, documents and goals, or '' when
+     * the Question has none of the three. The same text as the Python SDK's
+     * `getMaterialPrompt`, which the engine adds to the question's own user message.
+     */
+    getMaterialPrompt(): string;
+    /**
+     * Convert Question to dictionary for serialization.
+     */
+    toDict(): Record<string, unknown>;
+    /**
+     * Create Question from dictionary.
+     */
+    static fromDict(data: Record<string, unknown>): Question;
+}
+/**
+ * MIT License
+ *
+ * Copyright (c) 2026 Aparavi Software AG
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in all
+ * copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ * SOFTWARE.
+ */
+/**
+ * SDK version — automatically synced from package.json during build.
+ */
+export declare const SDK_VERSION: string;
+/**
+ * Default protocol for connections when none is specified.
+ */
+export declare const CONST_DEFAULT_WEB_PROTOCOL: string;
+/**
+ * Default hostname for local RocketRide instances.
+ */
+export declare const CONST_DEFAULT_WEB_HOST: string;
+/**
+ * Default server port for self-hosted / local RocketRide instances.
+ * Applied when no port is specified in the URI.
+ */
+export declare const CONST_DEFAULT_WEB_PORT: string;
+/**
+ * Default local RocketRide service endpoint URL.
+ */
+export declare const CONST_DEFAULT_WEB_LOCAL: string;
+/**
+ * Default cloud RocketRide service endpoint URL.
+ * Used when no custom URI is provided in the client configuration.
+ */
+export declare const CONST_DEFAULT_WEB_CLOUD: string;
+/**
+ * @deprecated Use CONST_DEFAULT_WEB_CLOUD instead.
+ */
+export declare const CONST_DEFAULT_SERVICE: string;
+/**
+ * WebSocket connection timeout in seconds.
+ * If no communication occurs within this period, the connection may be considered stale.
+ */
+export declare const CONST_SOCKET_TIMEOUT: number;
+/**
+ * submit() data up to this many bytes travels inline in ONE request; larger
+ * payloads stream through pipe open/write/close. send() and chat() send a payload of that size in ONE request too.
+ * One shared constant with the server and the Python SDK (1 MiB).
+ */
+export declare const SUBMIT_INLINE_MAX: number;
+/**
+ * What a server names in its login answer's `serverFeatures` when it runs a
+ * whole small request in one `process` frame: it numbers its request trees and
+ * sends a tree's SSE events to the connection that opened it, stamped with the
+ * request's own number. A server that does not name it gets a pipe (open,
+ * write, close) and the pipe's own SSE subscription.
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_ONE_FRAME: string;
+/**
+ * What a server names in `serverFeatures` when a pipe's data may be sent as
+ * `rrext_write_stream` events (no response) with an acknowledged `write` every
+ * STREAM_WINDOW events. Each frame names its place in the pipe's stream
+ * (`streamSeq`, from 0); the task puts them in order, and an acknowledged write
+ * is answered once every frame before it has reached the pipeline, with the
+ * first error any of them hit. The last frame of one streamed write is a
+ * `write` that says so (`streamEnd`).
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const FEATURE_STREAM: string;
+/** The event a stream frame travels as. Its fields, the data among them, are in the event's body. */
+export declare const STREAM_EVENT: string;
+/** Bytes per stream frame (255 KB). One shared constant with the Python SDK. */
+export declare const STREAM_CHUNK: number;
+/** Events sent between two acknowledged writes: with the frame size, about 8 MB in flight per pipe. */
+export declare const STREAM_WINDOW: number;
+/** Acknowledged writes that may be unanswered before the sender waits for the oldest. */
+export declare const STREAM_ACKS_OUTSTANDING: number;
+/**
+ * The wire protocol major this SDK speaks. It is sent as `protocol` in the login
+ * arguments; the server refuses a login whose protocol it does not speak.
+ * One shared constant with the server and the Python SDK.
+ */
+export declare const WIRE_PROTOCOL: number;
+/**
+ * WebSocket ping interval in seconds.
+ * Ping frames are sent at this interval to detect dead connections.
+ */
+export declare const CONST_WS_PING_INTERVAL: number;
+/**
+ * WebSocket ping timeout in seconds.
+ * If no pong response is received within this period after a ping,
+ * the connection is considered dead and will be closed.
+ */
+export declare const CONST_WS_PING_TIMEOUT: number;
+/**
+ * The mask stored environment variables were listed with. Stored variables
+ * have been removed (`account.getEnv` and `account.setEnv` reject), so
+ * nothing answers with it; it stays exported because the public surface is
+ * frozen.
+ *
+ * @deprecated Stored environment variables have been removed: nothing reads them. A node takes a secret from its connection (Settings > Agent Connections).
+ */
+export declare const CONST_ENV_MASK: string;
+/**
+ * Default store directory for project pipeline files.
+ * Use this constant instead of hardcoding '.projects'.
+ */
+export declare const PROJECT_DIR: string;
 /**
  * Validate transport context; the account service additionally checks its experiment/catalog.
  *

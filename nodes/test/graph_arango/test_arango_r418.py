@@ -51,15 +51,23 @@ def _validator(**config):
 
 @pytest.mark.parametrize(
     'config',
-    [{'userpass': {'password': 'pw'}}, {'auth_method': 'token', 'token': {'token': 'jwt'}}],
-    ids=['userpass', 'token'],
+    [{}, {'connection': 'ArangoDB', 'database': 'app'}],
+    ids=['nothing-stored', 'connection'],
 )
 @pytest.mark.parametrize('syntax_only', [False, True])
 def test_validate_calls_nothing_outside_the_process(no_network, config, syntax_only):
     _validator(**config).validateConfig(syntaxOnly=syntax_only)
 
 
-@pytest.mark.parametrize('config, name', [({'bogus': 1}, 'bogus'), ({'auth_method': 'nope'}, 'auth_method')])
+@pytest.mark.parametrize(
+    'config, name',
+    [
+        ({'bogus': 1}, 'bogus'),
+        ({'auth_method': 'token'}, 'auth_method'),
+        ({'endpoint': 'http://127.0.0.1:8529'}, 'endpoint'),
+    ],
+    ids=['unknown', 'auth-method', 'endpoint'],
+)
 def test_a_config_that_does_not_fit_the_schema_is_a_hard_error(no_network, config, name):
     with pytest.raises(ConfigError, match=name):
         _validator(**config).validateConfig()

@@ -4,6 +4,6 @@ An internal pipeline: the Rocket Builder agent calls it, as `rocketride.rocket-a
 
 - **Flow:** webhook, then the OpenAI-Compatible API node (`rocketride.llm_openai_api`), then the answers.
 - **Model:** a per-call parameter (`model`), so this one pipeline serves every model the server offers. The node has no default model: a call that names none is refused.
-- **Connection:** the pipeline holds no key and no URL. Each call runs on the caller's own OpenAI-compatible connection (the server's URL and its key), the one chosen for this pipeline in Agent Connections.
+- **Connection:** the pipeline holds no key and no URL. Its node names its connection, `"connection": "OpenAI-compatible server"`, and each call runs on the caller's own OpenAI-compatible connection of that name (the server's URL and its key), else their home team's, else the workspace's.
 
 Every RocketRide server publishes it when it seeds (`seed/pipes.json`).

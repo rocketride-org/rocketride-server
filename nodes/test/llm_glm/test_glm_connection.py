@@ -56,14 +56,14 @@ def _node(monkeypatch, server):
 
 
 def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_the_end(monkeypatch):
-    server = StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}})
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}, scopes={_TYPE: {'model': '*'}})
     node = _node(monkeypatch, server)
 
     node.beginGlobal()
     (llm,) = _ChatOpenAI.built
     node.endGlobal()
 
-    assert server.fetches == [(_TYPE, ())], 'one fetch, in beginGlobal'
+    assert server.fetches == [_TYPE], 'one fetch, in beginGlobal'
     assert llm.kwargs['api_key'] == _KEY
     assert llm.kwargs['base_url'] == node_chat.GLM_URLS['china']
     assert llm.kwargs['http_client'].is_closed, 'endGlobal closed the client'
@@ -72,7 +72,7 @@ def test_the_key_is_fetched_once_reaches_the_client_and_the_client_is_closed_at_
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}})
+    server = StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}, scopes={_TYPE: {'model': '*'}})
     server.refuse(_TYPE, 'not_chosen', 'No connection is chosen for this node')
     node = _node(monkeypatch, server)
 
@@ -91,7 +91,9 @@ class _FailingChatOpenAI(_ChatOpenAI):
 
 def test_a_failed_start_closes_both_clients(monkeypatch):
     """The chat fails to build after its clients exist: no endGlobal follows a failed start, so the chat closes them."""
-    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}))
+    node = _node(
+        monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}, scopes={_TYPE: {'model': '*'}})
+    )
     monkeypatch.setattr(node_chat, 'ChatOpenAI', _FailingChatOpenAI)
 
     with pytest.raises(RuntimeError, match='could not be built'):
@@ -119,7 +121,9 @@ def test_a_sync_close_that_fails_still_closes_the_async_client_and_the_start_err
         client.close = close
         return client
 
-    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}))
+    node = _node(
+        monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}, scopes={_TYPE: {'model': '*'}})
+    )
     monkeypatch.setattr(node_chat, 'DefaultHttpxClient', failing_close)
     monkeypatch.setattr(node_chat, 'ChatOpenAI', _FailingChatOpenAI)
     monkeypatch.setattr(node_chat, 'warning', lambda message, *a, **kw: warned.append(str(message)), raising=False)
@@ -149,7 +153,9 @@ def test_an_unknown_region_is_refused_in_words_before_any_client_is_built(monkey
 
     monkeypatch.setattr(node_chat, 'DefaultHttpxClient', recorded(real_sync))
     monkeypatch.setattr(node_chat, 'DefaultAsyncHttpxClient', recorded(real_async))
-    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'atlantis'}}))
+    node = _node(
+        monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'atlantis'}}, scopes={_TYPE: {'model': '*'}})
+    )
 
     with pytest.raises(ValueError, match="region 'atlantis'"):
         node.beginGlobal()
@@ -175,7 +181,9 @@ def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
 
     monkeypatch.setattr(node_chat, 'DefaultHttpxClient', recorded)
     monkeypatch.setattr(node_chat, 'DefaultAsyncHttpxClient', refused)
-    node = _node(monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}))
+    node = _node(
+        monkeypatch, StandInServer({_TYPE: {'apikey': _KEY, 'region': 'china'}}, scopes={_TYPE: {'model': '*'}})
+    )
 
     with pytest.raises(RuntimeError, match='async client could not be built'):
         node.beginGlobal()

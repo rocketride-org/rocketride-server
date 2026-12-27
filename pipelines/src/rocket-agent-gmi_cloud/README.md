@@ -4,6 +4,6 @@ An internal pipeline: the Rocket Builder agent calls it, as `rocketride.rocket-a
 
 - **Flow:** webhook, then the GMI Cloud node (`rocketride.llm_gmi_cloud`), then the answers.
 - **Model:** a per-call parameter (`model`), so this one pipeline serves every GMI Cloud model.
-- **Connection:** the pipeline holds no key. Each call runs on the caller's own GMI Cloud connection, the one chosen for this pipeline in Agent Connections.
+- **Connection:** the pipeline holds no key. Its node names its connection, `"connection": "GMI Cloud"`, and each call runs on the caller's own GMI Cloud connection of that name, else their home team's, else the workspace's.
 
 Every RocketRide server publishes it when it seeds (`seed/pipes.json`).

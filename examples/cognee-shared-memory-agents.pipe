@@ -28,7 +28,7 @@
 			"id": "llm_anthropic_writer_1",
 			"provider": "rocketride.llm_anthropic",
 			"name": "Writer LLM",
-			"config": { "model": "claude-sonnet-4-6" },
+			"config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
 			"control": [{ "classType": "llm", "from": "agent_writer_1" }],
 			"ui": { "position": { "x": 100, "y": 420 }, "nodeType": "default", "formDataValid": true }
 		},
@@ -59,7 +59,7 @@
 			"id": "llm_anthropic_researcher_1",
 			"provider": "rocketride.llm_anthropic",
 			"name": "Researcher LLM",
-			"config": { "model": "claude-sonnet-4-6" },
+			"config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
 			"control": [{ "classType": "llm", "from": "agent_researcher_1" }],
 			"ui": { "position": { "x": 460, "y": 620 }, "nodeType": "default", "formDataValid": true }
 		},
@@ -76,6 +76,7 @@
 			"provider": "rocketride.tool_cognee",
 			"name": "Shared Cognee memory",
 			"config": {
+				"connection": "Cognee",
 				"dataset": "shared-research",
 				"type": "rocketride.tool_cognee",
 				"name": "Shared Cognee memory",

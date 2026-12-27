@@ -34,9 +34,9 @@ from ai.credentials.credential_types import parse_type, sending_fields
 from ai.credentials.keyring import AccountRef
 from ai.credentials.origins import KeyElsewhere, KeyGuard, KeyNotCarried, effective_fields
 
-from .types_fixture import field
+from .types_fixture import field, mode_field, moded
 
-#: A type with a URL, a region, a multi-line CA, a key, and scopes.
+#: A type with a URL, a region, a multi-line CA and a key.
 ACME = parse_type(
     'acme',
     {
@@ -46,7 +46,6 @@ ACME = parse_type(
             {**field('region'), 'default': 'eu'},
             {**field('ca'), 'format': 'textarea'},
             field('apikey'),
-            field('scopes', 'array'),
         ],
     },
 )
@@ -54,7 +53,7 @@ ACME = parse_type(
 
 def _row(**fields):
     """A keyring row of the type holding those fields."""
-    return AccountRef('row-1', 'user', 'acme', 'work', '', fields, ())
+    return AccountRef('row-1', 'user', 'acme', 'work', '', fields, {})
 
 
 def _guard(stored=None, **extra):
@@ -69,26 +68,18 @@ def _guard(stored=None, **extra):
 HELD = {'url': 'https://a.example', 'region': 'us', 'ca': ''}
 
 
-def test_the_guards_sending_fields_are_the_non_secret_ones_but_scopes():
+def test_the_guards_sending_fields_are_the_non_secret_ones():
     assert _guard().sending == ('url', 'region', 'ca')
 
 
 @pytest.mark.parametrize('name, value', [('url', 'https://b.example'), ('region', 'ap'), ('ca', 'PEM')])
-def test_a_change_of_any_non_secret_field_but_scopes_without_the_key_is_refused(name, value):
+def test_a_change_of_any_non_secret_field_without_the_key_is_refused(name, value):
     guard = _guard({**HELD, name: value})
     assert guard.moved(_row(**HELD)) == (name,)
     with pytest.raises(KeyNotCarried) as refused:
         guard.check(_row(**HELD), holds_key=True)
     assert refused.value.moved == (name,) and refused.value.field == f'fields.{name}'
     assert 'needs the key entered again' in str(refused.value)
-
-
-def test_a_scopes_only_change_needs_no_key():
-    guard = _guard({**HELD, 'scopes': ['docs', 'more']})
-    row = _row(**HELD)
-    assert guard.moved(row) == ()
-    guard.check(row, holds_key=True)
-    assert guard.moved_at_write == [()]
 
 
 def test_a_value_differing_only_in_the_whitespace_a_save_trims_moves_nothing():
@@ -133,7 +124,7 @@ def test_a_stated_destination_must_be_where_the_row_sends_its_key_after_the_upda
 
 def _legacy(**fields):
     """A row saved before its type had a URL field: the address it was made for is its saved origin."""
-    return AccountRef('row-1', 'user', 'acme', 'work', 'https://saved.example', fields, ())
+    return AccountRef('row-1', 'user', 'acme', 'work', 'https://saved.example', fields, {})
 
 
 def test_a_row_with_no_url_reads_its_saved_origin_as_its_url_and_a_url_it_holds_wins():
@@ -171,6 +162,48 @@ def test_a_stored_field_the_type_no_longer_declares_is_served_as_stored():
     """
     s3 = parse_type('s3', {'label': 'S3', 'properties': [field('endpoint'), field('secretAccessKey')]})
     row = AccountRef(
-        'row-1', 'user', 's3', 'work', '', {'endpoint': 'https://minio.example', 'verifyCertificate': False}, ()
+        'row-1', 'user', 's3', 'work', '', {'endpoint': 'https://minio.example', 'verifyCertificate': False}, {}
     )
     assert effective_fields(s3, row) == {'endpoint': 'https://minio.example', 'verifyCertificate': False}
+
+
+def _cloud():
+    """A type whose two credential modes each hold a region with a default, beside a key every mode shares."""
+    return parse_type(
+        'cloud',
+        moded(
+            [field('apikey')],
+            {
+                'gcp': [mode_field('gcp', 'region', default='us-central1')],
+                'azure': [mode_field('azure', 'region', default='eastus2')],
+            },
+            default='gcp',
+        ),
+    )
+
+
+def _rotation(ctype, stated):
+    """The guard of a key-only rotation (no fields written) stating where its key goes."""
+    names = tuple(name for name in ctype.fields if name in sending_fields(ctype))
+    defaults = (('gcp.region', 'us-central1'), ('azure.region', 'eastus2'))
+    return KeyGuard(ctype, names, defaults, (), writes_fields=False, carries_key=True, stated=stated)
+
+
+def test_a_destination_stated_for_another_mode_than_the_row_is_in_differs():
+    """
+    A key confirmed for the mode the row was in before another write changed it goes nowhere it was confirmed for.
+
+    The row is in ``azure`` at its default region now. A rotation stating the ``gcp`` region names no field of the
+    row's mode, and the ``azure`` region it leaves out reads as its default, the same as the row's: without the
+    other-mode rule nothing would differ and the key would be saved.
+    """
+    ctype = _cloud()
+    row = AccountRef('row-1', 'user', 'cloud', 'work', '', {'credentialMode': 'azure'}, {})
+
+    with pytest.raises(KeyElsewhere) as refused:
+        _rotation(ctype, (('gcp.region', 'us-central1'),)).check(row, holds_key=True)
+    assert refused.value.differing == ('gcp.region',)
+
+    # The row's own mode's place, stated or left to its default, and another mode's field stated blank, differ not
+    _rotation(ctype, (('azure.region', 'eastus2'),)).check(row, holds_key=True)
+    _rotation(ctype, (('gcp.region', ''), ('azure.region', 'eastus2'))).check(row, holds_key=True)

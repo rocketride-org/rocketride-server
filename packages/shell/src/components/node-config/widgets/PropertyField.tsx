@@ -23,7 +23,9 @@
 
 /**
  * PropertyField — the one field frame every widget renders inside: the
- * uppercase label (required marker, "default" ghost marker, reset affordance),
+ * uppercase label, which names the control by the title alone (its `htmlFor`
+ * is the control's id), with the required marker, the "default" ghost marker
+ * and the reset affordance beside it,
  * the expose chip flush-right on `param` properties (mockup M-1.1), the
  * control, the inline validation message, and the description.
  */
@@ -176,16 +178,23 @@ export default function PropertyField({ id, title, description, required, ghost,
 	return (
 		<div style={fieldStyles.field}>
 			<div style={fieldStyles.labelRow}>
-				<label id={`${id}-label`} style={fieldStyles.label} htmlFor={id}>
-					<span>{title}</span>
-					{required && <span style={fieldStyles.required}>*</span>}
+				{/* The label names the control by the title alone; the markers and the reset link sit beside it */}
+				<span style={fieldStyles.label}>
+					<label id={`${id}-label`} htmlFor={id}>
+						{title}
+					</label>
+					{required && (
+						<span style={fieldStyles.required} aria-hidden="true">
+							*
+						</span>
+					)}
 					{ghost && <span style={fieldStyles.ghostMark}>default</span>}
 					{!ghost && onReset && (
 						<button type="button" style={fieldStyles.reset} onClick={onReset} title="Use the node's default">
 							reset
 						</button>
 					)}
-				</label>
+				</span>
 				{/* Expose chip, flush-right (mockup M-1.1): exposed → the public
 				    name; param-capable but unexposed → the add affordance. */}
 				{expose && (expose.publicName ? <span role="button" tabIndex={0} style={{ cursor: 'pointer' }} onClick={expose.onClick} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); expose.onClick(); } }}><Chip label={`⤴ ${expose.publicName}`} /></span> : <ChipAdd label="Expose" onClick={expose.onClick} />)}

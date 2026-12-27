@@ -2,6 +2,7 @@
 	"title": "Firestore",
 	"version": "1.0.0",
 	"protocol": "rocketride.db_firestore://",
+	"permission": "write",
 	"classType": ["database", "tool"],
 	"capabilities": ["noremote", "invoke"],
 	"register": "filter",
@@ -15,18 +16,11 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The node holds no key: it reaches
-	//		Firestore through a Firestore connection (see "credentials").
+	//		Local property definitions. The node holds no key and no project:
+	//		it reaches Firestore through a Google connection's service account,
+	//		in the project its key names (see "credentials").
 	//
 	"propertyDefinitions": {
-		"firestore.serviceAccountKey": {
-			"type": "string",
-			"title": "Service account key",
-			"description": "The JSON key file of a Google Cloud service account with access to the Firestore databases the nodes using this connection name: its whole text, as Google downloads it. The node signs in with it when the pipeline starts.",
-			"format": "textarea",
-			"secret": true,
-			"required": true
-		},
 		"firestore.database": {
 			"type": "string",
 			"title": "Database ID",
@@ -46,23 +40,21 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		{
-			"base": "gcp.projectId",
-			"description": "The Google Cloud project whose Firestore database the node reads and writes. The node does not start without it: it holds no key file to read it from. The connection chosen for the node must hold a key of a service account with access to it."
-		},
-		"firestore.database",
-		"firestore.collection"
-	],
+	"properties": ["firestore.database", "firestore.collection"],
 	//
 	// Optional:
-	//     The fields of this node's own firestore connection, defined above;
-	//     beginGlobal reads them with self.server.credentials('firestore')
+	//     The node's Google connection, as a Google Cloud service account
+	//     (credentialModes): its JSON key, whose project is the one the node
+	//     reads and writes. The mode's acting user and Cloud Storage endpoint
+	//     are not used here. Every node of the type declares this same form
+	//     (core/services.common.google.json). beginGlobal reads it with
+	//     self.server.credentials('google')
 	//
 	"credentials": {
-		"type": "firestore",
-		"label": "Firestore",
-		"description": "Cloud Firestore (Native mode) over gRPC, with a Google Cloud service account's key, which the node signs in with. The connection reaches every project and database the service account can: grant the service account only the projects and databases it needs.",
-		"properties": ["firestore.serviceAccountKey"]
+		"type": "google",
+		"label": "Google",
+		"description": "Google, in one of three ways: signed in as a person's Google account, for Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) with the accesses the connection lists, the server keeping the sign-in fresh and handing a node a short-lived token alone; as a Google Cloud service account with its JSON key, for Firestore, Cloud Storage, Vertex AI Vector Search and Google Workspace, acting for the Workspace user the connection names through the account's domain-wide delegation, or as the account itself; or with a Gemini API key, for the Gemini models. A service account connection reaches everything the account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["google.credentialMode"],
+		"credentialModes": ["serviceAccount"]
 	}
 }

@@ -31,11 +31,12 @@ MiniMax API.
 
 import re
 from typing import Any, Dict
-from ai.common.chat import ChatBase, UNBOUND_MODEL
+from ai.common.chat import ChatBase, UNBOUND_MODEL, note_finish
 from ai.common.provider_errors import first_use_error
 from rocketlib import warning
 from ai.common.utils import close_async_client, openai_ignores_the_environment
 from ai.common.llm_adapter import report_usage_metadata
+from ai.common.llm_tools import raw_stop_reason
 from langchain_openai import ChatOpenAI
 from openai import DefaultHttpxClient
 from openai import DefaultAsyncHttpxClient
@@ -58,8 +59,8 @@ class Chat(ChatBase):
     Creates a MiniMax chat bot.
 
     One ``ChatOpenAI`` on the region's MiniMax API, built from the
-    connection's key; the model and its output window are the call's
-    (``call_kwargs``), so one client serves every model.
+    connection's key; the model, its output window and the temperature its
+    model accepts are the call's (``call_kwargs``), so one client serves every model.
     """
 
     _llm: ChatOpenAI
@@ -103,13 +104,12 @@ class Chat(ChatBase):
             # environment either; close() closes both clients
             self._http_async_client = DefaultAsyncHttpxClient(**httpx_kwargs(), cookies=no_cookies())
 
-            # Get the llm: one for every call, each request binds its model and max_tokens;
-            # a stream asks for its usage, so its tokens are counted
+            # Get the llm: one for every call, each request binds its model, max_tokens and
+            # the temperature its model accepts; a stream asks for its usage, so its tokens are counted
             self._llm = ChatOpenAI(
                 model=UNBOUND_MODEL,
                 base_url=base_url,
                 api_key=apikey,
-                temperature=0,
                 stream_usage=True,
                 http_client=self._http_client,
                 http_async_client=self._http_async_client,
@@ -141,8 +141,8 @@ class Chat(ChatBase):
         The sentence is ``ai.common.provider_errors.first_use_error``'s: a
         refused key, a model that does not exist, an unreachable / timed-out /
         TLS-refused API, a rate limit, or any other answer named by its HTTP
-        status; every answer but a 401 adds the provider's own message,
-        sanitized; never a host, URL or key. It is asked for only after the
+        status; none carries the provider's words (they are in the run log),
+        nor a host, URL or key. It is asked for only after the
         base's retries are spent. An error that is not an answer from the API
         keeps the base's handling.
 
@@ -150,14 +150,29 @@ class Chat(ChatBase):
             error: The exception the call raised.
 
         Returns:
-            A ``ValueError`` with the sentence, caused by ``error``; else what
+            An ``ExplainedError`` with the sentence; else what
             ``ChatBase.map_exception`` returns.
         """
         return first_use_error(error, 'MiniMax', 'MiniMax') or super().map_exception(error)
 
+    def call_kwargs(self) -> Dict[str, Any]:
+        """
+        Return this call's request values, the temperature its model accepts included.
+
+        MiniMax fixes the temperature of its current models; their branches pin
+        ``fixedTemperature``, so their requests carry none. Every other model gets 0.
+
+        Returns:
+            dict: ``model`` and ``max_tokens`` of the call, and its ``temperature`` unless the model fixes it.
+        """
+        return {**super().call_kwargs(), **self.temperature_kwargs(0)}
+
     def _chat(self, prompt: str) -> str:
         """
         Invoke the LLM and strip any <think>...</think> reasoning block from the response.
+
+        The provider's finish reason is kept for the shared ``chat()``, which makes it
+        the answer's ``stopReason`` (``max_tokens`` for a cut-off reply).
 
         Args:
             prompt: The complete prompt.
@@ -170,4 +185,5 @@ class Chat(ChatBase):
         # This override bypasses LangChainAdapter.collect(), the capture point that
         # meters every other non-streaming call, so report from here or the call is not counted.
         report_usage_metadata(getattr(results, 'usage_metadata', None), llm, provider=self.usage_provider)
+        note_finish(raw_stop_reason(results))
         return _THINK_BLOCK_RE.sub('', results.content)

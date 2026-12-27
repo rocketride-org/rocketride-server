@@ -44,7 +44,7 @@ import tempfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePath
-from typing import Any, Dict, Generator, List, Optional, Set, Tuple
+from typing import Any, Dict, Generator, List, Optional, Tuple
 
 from depends import depends  # type: ignore
 
@@ -108,7 +108,7 @@ class GitError(Exception):
 
 
 # ---------------------------------------------------------------------------
-# Where the configured credentials may go
+# Remote URLs: the host part libgit2 reads, and the endpoint it connects to
 # ---------------------------------------------------------------------------
 
 #: The port a remote URL's scheme means when the URL names none
@@ -185,6 +185,80 @@ def _plain_host_port(scheme: str, authority: str) -> Optional[Tuple[str, int]]:
     return (match['ipv6'] or match['name'], port) if 0 < port < 65536 else None
 
 
+def _ssh_path(text: str) -> str:
+    """The path of an SSH remote URL: after the authority of ``ssh://``, after the first colon of the short form."""
+    head, sep, rest = text.partition('://')
+    if sep:
+        return rest.partition('/')[2]
+    return text[text.find(':') + 1 :]
+
+
+def _ssh_on_origin(url: Any, origin: Any, ssh_host: str = '') -> bool:
+    """
+    Whether an SSH remote URL is on the Git connection's SSH host and under its path: the only URLs its key goes to.
+
+    The host is compared as ``_endpoint`` reads it (DNS case, a trailing dot, IDNA), on any port (SSH runs on its own
+    port, not the connection's http or https one), with the connection's SSH host, or its URL's host when it names
+    none. The path is compared segment by segment with the connection's path, as ``ConnectionOrigin`` compares an
+    http one; a path with a dot segment, a backslash or an escape is not on it.
+
+    Args:
+        url: The remote URL libgit2 is authenticating.
+        origin: The connection's origin (``ai.common.utils.ConnectionOrigin``).
+        ssh_host: The connection's SSH host as ``ssh_host_of`` reads it; '' for the origin's host.
+
+    Returns:
+        True when the key may be given for ``url``.
+    """
+    endpoint = _endpoint(url)
+    if endpoint is None or endpoint[0] != 'ssh' or endpoint[1] != (ssh_host or origin.host):
+        return False
+    path = _ssh_path(url.strip())
+    if '\\' in path or '%' in path:
+        return False
+    pieces = path.split('/')
+    if pieces and pieces[0] == '':
+        pieces = pieces[1:]
+    if pieces and pieces[-1] == '':
+        pieces = pieces[:-1]
+    if any(piece in ('.', '..') for piece in pieces):
+        return False
+    return tuple(pieces[: len(origin.prefix)]) == tuple(origin.prefix)
+
+
+#: What a connection's SSH host never holds: a user, a port, a path, a query, an escape or whitespace
+_SSH_HOST_NOT_PLAIN = re.compile(r'[/:@?#%\\\[\]\s\x00-\x1f\x7f-\x9f]')
+
+
+def ssh_host_of(value: Any) -> str:
+    """
+    A Git connection's SSH host as the key's host comparison reads it: lower-cased, IDNA-encoded, one trailing dot off.
+
+    Args:
+        value: The connection's SSH host field.
+
+    Returns:
+        The host, or '' when the field is empty (the connection's URL's host is used then).
+
+    Raises:
+        GitError: The field is not a host name alone (a user, port, path or scheme in it), or does not encode.
+    """
+    import idna  # deferred: installed with requests in every engine, as _endpoint's is
+
+    host = str(value or '').strip().rstrip('.')
+    if not host:
+        return ''
+    refusal = "The Git connection's SSH host must be a host name alone, such as ssh.github.com: no user, port or path."
+    if _SSH_HOST_NOT_PLAIN.search(host):
+        raise GitError(refusal)
+    if not host.isascii():
+        try:
+            host = idna.encode(host, uts46=True).decode('ascii')
+        except (idna.IDNAError, UnicodeError):
+            raise GitError(refusal) from None
+    return host.lower()
+
+
 def _url_refused(url: Any) -> bool:
     """Whether a repository URL is refused: one with a ``#``, or a remote URL whose authority is not plain."""
     text = url.strip() if isinstance(url, str) else ''
@@ -222,21 +296,6 @@ def _endpoint(url: Any) -> Optional[_Endpoint]:
             return None
     host = host.lower()
     return (scheme, host, port) if host else None
-
-
-def _refuse_other_host(url: str, hosts: frozenset) -> None:
-    """Raise GitError unless *url* connects to one of *hosts*: the configured credentials go nowhere else."""
-    # Step 1: the URL's scheme, host and port, which must be one the configuration names
-    endpoint = _endpoint(url)
-    if endpoint is not None and endpoint in hosts:
-        return
-
-    # Step 2: refused; the message names the endpoint only, never the URL's user name or password
-    where = f'{endpoint[0]}://{endpoint[1]}:{endpoint[2]}' if endpoint else 'a local path or an unrecognised URL'
-    raise GitError(
-        "The configured credentials are given only to the configured repository's scheme, host and port, "
-        f'not to {where}.'
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -317,32 +376,6 @@ class _Callbacks(pygit2.RemoteCallbacks):
             self.refused.append((refname, message))
 
 
-class _TokenCallbacks(_Callbacks):
-    """HTTPS token / username+password credentials, given only to the configured hosts."""
-
-    def __init__(self, username: str, token: str, hosts: frozenset) -> None:
-        """Store HTTPS credentials and the endpoints they may be given to."""
-        super().__init__()
-        self._username = username or 'git'
-        self._token = token
-        self._hosts = hosts
-
-    def credentials(
-        self,
-        url: str,
-        username_from_url: Optional[str],
-        allowed_types: int,
-    ) -> pygit2.UserPass:
-        """Return a UserPass for libgit2; a URL on another host, or a call with redirects not turned off, is refused."""
-        _refuse_other_host(url, self._hosts)
-        self._refuse_unguarded_call()
-        if not (allowed_types & _GIT_CREDENTIAL_USERPASS_PLAINTEXT):
-            raise GitError(
-                'Server does not accept token/password authentication. Set authType="ssh" and configure sshKey instead.'
-            )
-        return pygit2.UserPass(self._username, self._token)
-
-
 #: How long the redirect check may wait for the Git server's answer, in seconds
 _DISCOVERY_TIMEOUT = 30
 
@@ -406,41 +439,27 @@ def _refuse_off_origin_redirect(url: str, service: str, username: str, token: st
             ) from None
 
 
-class _ConnectionCallbacks(_TokenCallbacks):
-    """A Git connection's user name and token, given only to URLs on the connection's origin (path included)."""
+class _ConnectionCallbacks(_Callbacks):
+    """
+    A Git connection's credentials, each given only where the connection names.
 
-    def __init__(self, username: str, token: str, origin: Any) -> None:
-        """Store the connection's credentials and its origin (``ai.common.utils.ConnectionOrigin``)."""
-        super().__init__(username, token, frozenset())
-        self._origin = origin
+    The user name and token go to an http or https URL on the connection's origin (scheme, host, port, path); the SSH
+    key goes to an SSH URL on the connection's SSH host under its path (``_ssh_on_origin``). Any other URL gets
+    nothing. The key is written to a temporary file for libgit2 on its first use and removed when the call ends
+    (``close``).
+    """
 
-    def credentials(
-        self,
-        url: str,
-        username_from_url: Optional[str],
-        allowed_types: int,
-    ) -> pygit2.UserPass:
-        """Return the connection's UserPass for a URL on its origin; any other URL, or an unguarded call, is refused."""
-        # The URL libgit2 is authenticating: the connection's scheme, host and port, under its path; never quoted
-        try:
-            self._origin.require(url, 'The Git remote URL')
-        except ValueError as exc:
-            raise GitError(str(exc)) from None
-        self._refuse_unguarded_call()
-        if not (allowed_types & _GIT_CREDENTIAL_USERPASS_PLAINTEXT):
-            raise GitError('The Git server does not accept a user name and token, which the Git connection sends.')
-        return pygit2.UserPass(self._username, self._token)
-
-
-class _SshCallbacks(_Callbacks):
-    """SSH key credentials — key content written to a temp file, given only to the configured hosts."""
-
-    def __init__(self, key_content: str, passphrase: str, hosts: frozenset) -> None:
-        """Store SSH key material and the endpoints it may be given to; temp file is created lazily in credentials()."""
+    def __init__(
+        self, username: str, token: str, ssh_key: str, ssh_passphrase: str, origin: Any, ssh_host: str = ''
+    ) -> None:
+        """Store the connection's credentials, its origin (``ConnectionOrigin``) and its SSH host ('' for the origin's)."""
         super().__init__()
-        self._key_content = key_content
-        self._passphrase = passphrase
-        self._hosts = hosts
+        self._username = username or 'git'
+        self._token = token
+        self._key_content = ssh_key
+        self._passphrase = ssh_passphrase
+        self._origin = origin
+        self._ssh_host = ssh_host
         self._tmp_path: Optional[str] = None
 
     def credentials(
@@ -448,17 +467,44 @@ class _SshCallbacks(_Callbacks):
         url: str,
         username_from_url: Optional[str],
         allowed_types: int,
-    ) -> pygit2.Keypair:
-        """Write the key to a temp file on first call and return a Keypair; refused as the token is refused."""
-        _refuse_other_host(url, self._hosts)
+    ) -> Any:
+        """Return the connection's credential for ``url``: its key for an SSH URL, its UserPass for an http(s) one."""
+        endpoint = _endpoint(url)
+        if endpoint is not None and endpoint[0] == 'ssh':
+            return self._key(url, username_from_url, allowed_types)
+
+        # The URL libgit2 is authenticating: the connection's scheme, host and port, under its path; never quoted
+        try:
+            self._origin.require(url, 'The Git remote URL')
+        except ValueError as exc:
+            raise GitError(str(exc)) from None
         self._refuse_unguarded_call()
-        if not (allowed_types & _GIT_CREDENTIAL_SSH_KEY):
+        if not self._token:
             raise GitError(
-                'Server does not accept SSH key authentication. '
-                'Set authType="token" and configure a personal access token instead.'
+                'The Git connection holds no token, so the HTTPS remote gets no credential: add a token to the '
+                'connection, or use an SSH remote.'
             )
-        # Write the private key to a temp file so libgit2 can read it.
-        # The file is cleaned up in close().
+        if not (allowed_types & _GIT_CREDENTIAL_USERPASS_PLAINTEXT):
+            raise GitError('The Git server does not accept a user name and token, which the Git connection sends.')
+        return pygit2.UserPass(self._username, self._token)
+
+    def _key(self, url: str, username_from_url: Optional[str], allowed_types: int) -> Any:
+        """Write the connection's key to a temp file on first use and return a Keypair for an SSH URL on its SSH host."""
+        if not _ssh_on_origin(url, self._origin, self._ssh_host):
+            raise GitError(
+                f"The Git remote URL is not an SSH remote on the Git connection's server (SSH host "
+                f'{self._ssh_host or self._origin.host}, under the path of {self._origin.url}); the SSH key is not '
+                'given to it.'
+            )
+        self._refuse_unguarded_call()
+        if not self._key_content:
+            raise GitError(
+                'The Git connection holds no SSH key, so the SSH remote gets no credential: add one to the '
+                'connection, or use an HTTPS remote.'
+            )
+        if not (allowed_types & _GIT_CREDENTIAL_SSH_KEY):
+            raise GitError('The Git server does not accept an SSH key, which the Git connection holds for SSH remotes.')
+        # Write the private key to a temp file so libgit2 can read it. The file is removed in close()
         if self._tmp_path is None:
             fd = tempfile.NamedTemporaryFile(mode='w', suffix='.pem', delete=False)
             try:
@@ -468,10 +514,8 @@ class _SshCallbacks(_Callbacks):
             self._tmp_path = fd.name
             # Restrict permissions: owner read-only
             os.chmod(self._tmp_path, stat.S_IRUSR)
-
-        username = username_from_url or 'git'
         return pygit2.Keypair(
-            username,
+            username_from_url or 'git',
             pubkey='',
             privkey=self._tmp_path,
             passphrase=self._passphrase or '',
@@ -481,6 +525,7 @@ class _SshCallbacks(_Callbacks):
         """Delete the temporary key file if it was created."""
         if self._tmp_path is not None:
             try:
+                os.chmod(self._tmp_path, stat.S_IRUSR | stat.S_IWUSR)
                 os.unlink(self._tmp_path)
             except OSError:
                 pass
@@ -629,19 +674,11 @@ class GitRepo:
     repo_path:
         Absolute path to an existing local repository.
     auth_type:
-        One of ``"none"``, ``"token"``, ``"ssh"``.
-    username:
-        Git username for token auth.
-    token:
-        Personal access token / password for token auth.
-    ssh_key:
-        PEM-encoded SSH private key content for SSH auth.
-    ssh_passphrase:
-        Passphrase for the SSH key (may be empty).
-    credential_url:
-        The configured repository's remote URL; the credentials are given only
-        to its scheme, host and port, and to the remotes of a local repository
-        the wrapper opens.
+        ``"none"``, or ``"connection"`` (a Git connection's credentials).
+    username, token, ssh_key, ssh_passphrase:
+        The Git connection's credentials.
+    origin, ssh_host:
+        The Git connection's origin and SSH host: where each credential may go.
 
     The gates are each call's: the destructive operations (force-push,
     force-deleting a branch) take ``safe_mode`` per call, and the node's
@@ -657,29 +694,31 @@ class GitRepo:
         token: str = '',
         ssh_key: str = '',
         ssh_passphrase: str = '',
-        credential_url: str = '',
         origin: Any = None,
+        ssh_host: str = '',
     ) -> None:
         """Configure the wrapper and optionally open an existing local repository.
 
         Args:
             repo_path: Absolute path to an existing local repository, or empty
                 string to defer opening (use ``clone`` / ``init`` at runtime).
-            auth_type: Remote authentication method — ``"none"``, ``"token"``,
-                or ``"ssh"``.
-            username: Git username for token-based HTTPS authentication.
-            token: Personal access token or password for HTTPS authentication.
-            ssh_key: PEM-encoded SSH private key content.
+            auth_type: Remote authentication method: ``"none"``, or
+                ``"connection"`` for a Git connection's credentials.
+            username: The connection's user name, sent with its token.
+            token: The connection's personal access token or password, for HTTPS remotes.
+            ssh_key: The connection's PEM-encoded SSH private key, for SSH remotes.
             ssh_passphrase: Passphrase for the SSH private key (may be empty).
-            credential_url: The configured repository's remote URL, or empty;
-                the credentials are given only to its scheme, host and port,
-                and to the remotes of a local repository the wrapper opens.
-            origin: In the connection mode (``auth_type`` ``"connection"``), the
-                Git connection's ``ConnectionOrigin``: the user name and token
-                are given only to URLs on it, path included, whatever the
-                configured URL or a repository's remotes name.
+            origin: In the connection mode, the Git connection's
+                ``ConnectionOrigin``: the user name and token are given only to
+                URLs on it, path included, and the SSH key only to SSH URLs on
+                its SSH host under its path, whatever the configured URL or a
+                repository's remotes name. A clone or fetch from any other
+                server gets no credential; a push there is refused.
+            ssh_host: The connection's SSH host (``ssh_host_of``); '' for the
+                origin's host.
         """
         self._origin = origin
+        self._ssh_host = ssh_host
         self._repo_path = repo_path
         self._auth_type = auth_type.lower()
         self._username = username
@@ -687,11 +726,9 @@ class GitRepo:
         self._ssh_key = ssh_key
         self._ssh_passphrase = ssh_passphrase
         self._repo: Optional[pygit2.Repository] = None
-        self._credential_hosts: Set[_Endpoint] = set(filter(None, [_endpoint(credential_url)]))
 
         if repo_path:
             self._repo = self._open(repo_path)
-            self._trust_remotes(self._repo)
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -705,26 +742,12 @@ class GitRepo:
         except pygit2.GitError as exc:
             raise GitError(f'Not a git repository: {path!r} — {exc}') from exc
 
-    def _trust_remotes(self, repo: pygit2.Repository) -> None:
-        """Add the hosts of an opened local repository's remotes to those the credentials are given to.
-
-        A local repository is opened only from the configuration, and no tool
-        changes its remotes, so they are the configuration's hosts.
-        """
-        # Step 1: each remote's fetch and push URL; a local or unparsed one names no host
-        for remote in repo.remotes:
-            for url in (remote.url, getattr(remote, 'push_url', None)):
-                endpoint = _endpoint(url)
-                if endpoint is not None:
-                    self._credential_hosts.add(endpoint)
-
     def open(self, path: str) -> None:
         """Open an existing local repository at *path* and bind it to this wrapper.
 
         Validates that *path* exists and is a directory before opening, then sets
         ``self._repo`` and ``self._repo_path``. Raises GitError on any failure
-        (missing path, not a directory, or not a git repository). The
-        repository's own remotes become hosts the credentials are given to.
+        (missing path, not a directory, or not a git repository).
         """
         p = Path(path)
         if not p.exists():
@@ -733,7 +756,6 @@ class GitRepo:
             raise GitError(f'repoPath {path!r} is not a directory')
         self._repo = self._open(path)
         self._repo_path = path
-        self._trust_remotes(self._repo)
 
     @contextmanager
     def _callbacks(self) -> Generator[_Callbacks, None, None]:
@@ -741,19 +763,16 @@ class GitRepo:
 
         With no authentication the plain callbacks still note refused
         references, and their credential call passes, as no callbacks would.
-        A token or a key is given only to the hosts the configuration names.
+        A Git connection's token and key are given only where it names.
         """
-        # Step 1: the credentials the configuration names, for its hosts only; none still gets the push check
+        # Step 1: the connection's credentials, for its origin only; none still gets the push check
         cb: _Callbacks
-        hosts = frozenset(self._credential_hosts)
-        if self._auth_type == 'token':
-            cb = _TokenCallbacks(self._username, self._token, hosts)
-        elif self._auth_type == 'connection':
+        if self._auth_type == 'connection':
             if self._origin is None:
-                raise GitError('The Git connection has no server: the node gives its token to no URL.')
-            cb = _ConnectionCallbacks(self._username, self._token, self._origin)
-        elif self._auth_type == 'ssh':
-            cb = _SshCallbacks(self._ssh_key, self._ssh_passphrase, hosts)
+                raise GitError('The Git connection has no server: the node gives its credentials to no URL.')
+            cb = _ConnectionCallbacks(
+                self._username, self._token, self._ssh_key, self._ssh_passphrase, self._origin, self._ssh_host
+            )
         else:
             cb = _Callbacks()
 
@@ -761,11 +780,15 @@ class GitRepo:
         try:
             yield cb
         finally:
-            if isinstance(cb, _SshCallbacks):
+            if isinstance(cb, _ConnectionCallbacks):
                 cb.close()
 
     def _check_redirects(self, url: Optional[str], service: str) -> None:
-        """On a Git connection, refuse a repository its server redirects off the connection's origin (http(s) only)."""
+        """On a Git connection, refuse a repository its server redirects off the connection's origin (http(s) only).
+
+        A repository on another server is not probed: the probe would carry the connection's login there, and the
+        clone or fetch itself gets no credential (the callbacks give none off the origin).
+        """
         if self._auth_type != 'connection' or self._origin is None or not url:
             return
         if not str(url).lower().startswith(('https://', 'http://')):
@@ -775,7 +798,33 @@ class GitRepo:
         # another to the probe's client: refused before the probe sends the token anywhere
         if _url_refused(url):
             raise GitError(_URL_NOT_PLAIN)
+        if not self._origin.admits(url):
+            return
         _refuse_off_origin_redirect(url, service, self._username, self._token, self._origin)
+
+    def _refuse_push_off_connection(self, url: Optional[str]) -> None:
+        """
+        On a Git connection, refuse a push to a remote server other than the connection's.
+
+        The node writes only where the connection says: a push elsewhere would carry the repository's commits to a
+        server the connection does not name, and that server gets no credential of it. A local path is not a server.
+
+        Raises:
+            GitError: The remote is a server other than the connection's. Never quotes a login or a secret.
+        """
+        if self._auth_type != 'connection' or self._origin is None or not url:
+            return
+        endpoint = _endpoint(url)
+        if endpoint is None:
+            return
+        on_connection = (
+            _ssh_on_origin(url, self._origin, self._ssh_host) if endpoint[0] == 'ssh' else self._origin.admits(url)
+        )
+        if not on_connection:
+            raise GitError(
+                f"tool_git pushes only to the Git connection's server ({self._origin.url}): this remote is elsewhere, "
+                "and the node sends no other server the repository's commits or the connection's credentials."
+            )
 
     def _require_repo(self) -> pygit2.Repository:
         """Return the active repository or raise GitError if none is loaded."""
@@ -1430,7 +1479,9 @@ class GitRepo:
 
         prefix = '+' if force else ''
         refspec = f'{prefix}refs/heads/{target}:refs/heads/{target}'
-        self._check_redirects(getattr(rem, 'push_url', None) or rem.url, 'git-receive-pack')
+        push_url = getattr(rem, 'push_url', None) or rem.url
+        self._refuse_push_off_connection(push_url)
+        self._check_redirects(push_url, 'git-receive-pack')
         with self._callbacks() as cb:
             try:
                 rem.push([refspec], callbacks=cb)

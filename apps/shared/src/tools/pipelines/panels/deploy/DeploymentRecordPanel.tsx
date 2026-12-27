@@ -96,6 +96,12 @@ export interface IDeploymentRecordData extends Omit<IDeploymentViewProps, 'docum
 	/** sourceId -> true while a run of that source is live on the server.
 	    Read by the footer verbs (Run/Stop); the view never reads it. */
 	runningSources?: Record<string, boolean>;
+	/** sourceId -> the control id of the live run Stop acts on (the
+	    server's lookup: your own run, else the scheduled one). Stop takes it
+	    when pressed and acts on that run alone. */
+	runningControls?: Record<string, string>;
+	/** Why a live source offers no Stop: its run is another member's call. */
+	stopNote?: string;
 	/** The focused source's schedule paused flag; undefined = no schedule
 	    (the Pause/Resume verb renders only when a schedule exists). */
 	sourcePaused?: boolean;
@@ -111,8 +117,8 @@ export interface IDeploymentRecordData extends Omit<IDeploymentViewProps, 'docum
 	    (its callers start it), so the footer says why instead of offering Run.
 	    Absent = unknown, the verb stays. */
 	sourceKind?: SourceKind;
-	/** Stop the focused source's live run (footer verb, confirm-guarded). */
-	onStopSource?: (sourceId: string) => Promise<void>;
+	/** Stop the run shown, by its control id (footer verb, confirm-guarded). */
+	onStopSource?: (controlId: string) => Promise<void>;
 }
 
 /** Props for {@link DeploymentRecordPanel}. ONE drawer instance covers the
@@ -150,8 +156,10 @@ export const DeploymentRecordPanel: React.FC<IDeploymentRecordPanelProps> = ({ o
 
 	// --- Verb flow state (dialog-guarded; the record panel owns its verbs) ---
 
-	// A staged stop of the focused source awaiting confirmation.
-	const [stopOpen, setStopOpen] = useState(false);
+	// A staged stop awaiting confirmation: the control id of the run shown
+	// when Stop was pressed (null = no dialog). The confirmation acts on this
+	// id, never on whatever runs on the source by the time it is confirmed.
+	const [stopRun, setStopRun] = useState<string | null>(null);
 	// Staged Execution-card edits; null = pristine (mirror the server). The
 	// guideline form: Save/Cancel MATERIALIZE in the footer on the first
 	// change — their presence IS the dirty indicator.
@@ -178,7 +186,7 @@ export const DeploymentRecordPanel: React.FC<IDeploymentRecordPanelProps> = ({ o
 		// Supersede any in-flight verb run before clearing its state.
 		runGenRef.current += 1;
 		setStagedConfig(null);
-		setStopOpen(false);
+		setStopRun(null);
 		setError('');
 		// The superseded run's guarded finally may no longer clear busy (its
 		// generation check fails), so the reset must drop the flag itself.
@@ -194,7 +202,7 @@ export const DeploymentRecordPanel: React.FC<IDeploymentRecordPanelProps> = ({ o
 		setError('');
 		try {
 			await action();
-			if (mine === runGenRef.current) setStopOpen(false);
+			if (mine === runGenRef.current) setStopRun(null);
 		} catch (err) {
 			if (mine === runGenRef.current) setError(err instanceof Error ? err.message : String(err));
 		} finally {
@@ -216,8 +224,10 @@ export const DeploymentRecordPanel: React.FC<IDeploymentRecordPanelProps> = ({ o
 
 	// teamName and runningSources are DRAWER inputs (title + footer verbs), so
 	// they are peeled off here — what remains is exactly the view's prop set.
-	const { teamName, runningSources, sourcePaused, onSetSchedulePaused, sourceConfig, onSetSourceConfig, onRunSource, onStopSource, sourceKind, ...viewProps } = data;
+	const { teamName, runningSources, runningControls, stopNote, sourcePaused, onSetSchedulePaused, sourceConfig, onSetSourceConfig, onRunSource, onStopSource, sourceKind, ...viewProps } = data;
 	const sourceRunning = Boolean(runningSources?.[viewProps.sourceId]);
+	// The run shown: Stop is offered only with its control id
+	const shownRun = runningControls?.[viewProps.sourceId];
 	// A request source's callers start it: no Run, and the footer says why
 	const runNow = takesRunNow(sourceKind);
 	// Effective Execution settings = staged edits over server truth; dirty
@@ -248,8 +258,9 @@ export const DeploymentRecordPanel: React.FC<IDeploymentRecordPanelProps> = ({ o
 					</Button>
 				)}
 				{onRunSource && !runNow && <span style={S.footerNote}>No Run: a request source is started by its callers.</span>}
-				{onStopSource && sourceRunning && (
-					<Button variant="danger" small disabled={busy} onClick={() => setStopOpen(true)}>
+				{onStopSource && sourceRunning && !shownRun && stopNote && <span style={S.footerNote}>{stopNote}</span>}
+				{onStopSource && sourceRunning && shownRun && (
+					<Button variant="danger" small disabled={busy} onClick={() => setStopRun(shownRun)}>
 						Stop
 					</Button>
 				)}
@@ -290,7 +301,21 @@ export const DeploymentRecordPanel: React.FC<IDeploymentRecordPanelProps> = ({ o
 			</DetailPanel>
 
 			{/* ── Stop-run confirmation ───────────────────────────────────── */}
-			{stopOpen && onStopSource && <ConfirmDialog title={`Stop ${viewProps.sourceName || viewProps.sourceId}?`} message="Terminates the live run of this source. Everything logged so far stays in the team continuum." confirmLabel="Stop run" cancelLabel="Cancel" onConfirm={() => void run(() => onStopSource(viewProps.sourceId))} onCancel={() => setStopOpen(false)} />}
+			{stopRun && onStopSource && (
+				<ConfirmDialog
+					title={`Stop ${viewProps.sourceName || viewProps.sourceId}?`}
+					message="Terminates the run shown here. If it has ended meanwhile, nothing is stopped, not even a run that started since. Everything logged so far stays in the team continuum."
+					confirmLabel="Stop run"
+					cancelLabel="Cancel"
+					onConfirm={() => {
+						// The dialog closes first: a refusal is shown in the footer, and pressing again never resends this id
+						const id = stopRun;
+						setStopRun(null);
+						void run(() => onStopSource(id));
+					}}
+					onCancel={() => setStopRun(null)}
+				/>
+			)}
 		</>
 	);
 };

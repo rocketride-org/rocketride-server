@@ -4,12 +4,11 @@
 # =============================================================================
 
 """
-Aparavi AQL on an Aparavi connection: a node with no server URL and no password runs on the login the server holds.
+Aparavi AQL on its Aparavi connection: the server URL and the login are the connection's, never the node's.
 
-Such a node asks the server for its ``aparavi`` connection when the control starts and builds its client, held on
-the IGlobal instance, on the connection's server and login: the login goes only to that server. Every stored
-configuration with a URL or a password of its own asks for no connection and runs exactly as before. Nothing reaches
-a network: the session's ``post`` is recorded.
+The node asks the server for its ``aparavi`` connection when the control starts and builds its client, held on the
+IGlobal instance, on the connection's server and login: the login goes only to that server. The node has no code
+path for a URL, username or password of its own. Nothing reaches a network: the session's ``post`` is recorded.
 """
 
 from __future__ import annotations
@@ -21,13 +20,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from .test_aparavi_aql_client import _iglobal_module, _ok_response
+from .test_aparavi_aql_client import CONNECTION, _iglobal_module, _ok_response, _serve
 
 SERVICES = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'aparavi_aql' / 'services.json'
 IGlobal = _iglobal_module.IGlobal
-
-#: The connection the server hands the node in these tests
-CONNECTION = {'url': 'https://aql.connection.example/', 'user': 'conn-user', 'password': ' conn pass '}
 
 
 def _services() -> dict:
@@ -36,24 +32,10 @@ def _services() -> dict:
     return json.loads('\n'.join(lines))
 
 
-def _server(monkeypatch, fields=None, *, refusal=None):
-    """The node's server: hands ``fields`` as its connection (or raises ``refusal``); returns the types it was asked."""
-    asked: list = []
-
-    def credentials(type, scopes=()):  # noqa: A002 - rocketlib's own name
-        asked.append(type)
-        if refusal is not None:
-            raise refusal
-        return types.SimpleNamespace(type=type, fields=dict(fields if fields is not None else CONNECTION))
-
-    monkeypatch.setattr(IGlobal, 'server', types.SimpleNamespace(credentials=credentials), raising=False)
-    return asked
-
-
-def _started(url='', user='', password=None) -> IGlobal:
-    """A control started on a stored config of these values (the resolver's view: user defaults to '')."""
+def _started(**config) -> IGlobal:
+    """A control started on a resolved config holding ``config`` (the description at least)."""
     glb = IGlobal()
-    glb.config = types.SimpleNamespace(url=url, user=user, password=password)
+    glb.config = types.SimpleNamespace(db_description='', **config)
     glb.beginGlobal()
     return glb
 
@@ -61,63 +43,29 @@ def _started(url='', user='', password=None) -> IGlobal:
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_an_aparavi_connection_for_a_node_with_no_url_and_no_password_only():
+def test_the_node_always_takes_its_aparavi_connection_and_holds_no_login_of_its_own():
     services = _services()
     block = services['credentials']
-    assert block['type'] == 'aparavi' and block['label'] and block['description']
-    assert block['when'] == {'url': [None], 'password': [None]}
+    assert block['type'] == 'aparavi' and block['label'] == 'Aparavi' and block['description']
+    assert 'when' not in block
     assert block['properties'] == ['aparavi_connection.url', 'aparavi_connection.user', 'aparavi_connection.password']
     definitions = services['propertyDefinitions']
-    assert definitions['aparavi_connection.url']['required'] is True
+    # The Aparavi REST API has no anonymous mode: a connection holds its server and its whole login
+    for name in ('url', 'user', 'password'):
+        assert definitions[f'aparavi_connection.{name}'].get('required') is True, name
     assert definitions['aparavi_connection.password']['secret'] is True
-    # Saved exactly as typed, as the node's own password is: a password's spaces are its own
+    # Saved exactly as typed: a password's spaces are its own
     assert definitions['aparavi_connection.password']['trim'] is False
-    # The node keeps its own fields; its URL is optional now, so it can be left empty for the connection
-    assert definitions['aparavi.url'].get('optional') is True and 'required' not in definitions['aparavi.url']
-    assert definitions['aparavi.password']['secret'] is True
-    # No field declares a variable: the password is written in the setting, or the connection holds it
-    assert 'env' not in definitions['aparavi.password']
-    assert services['properties'] == ['aparavi.db_description', 'aparavi.url', 'aparavi.user', 'aparavi.password']
+    assert not {'aparavi.url', 'aparavi.user', 'aparavi.password'} & set(definitions)
+    assert services['properties'] == ['aparavi.db_description']
 
 
-# ==== Every stored configuration with a URL runs as before ================================
+# ==== The connection ===================================================================
 
 
-@pytest.mark.parametrize('password', ['p', '', None])
-def test_a_node_with_its_own_url_asks_for_no_connection_and_starts_as_before(monkeypatch, password):
-    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
-    glb = _started(' https://aql.example/ ', 'u', password)
-    assert asked == []
-    assert glb.client._base == 'https://aql.example'
-    assert glb.client._session.auth == ('u', password or '')
-    glb.endGlobal()
-
-
-def test_a_password_with_no_url_is_refused_as_before(monkeypatch):
-    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
-    with pytest.raises(Exception, match='Server URL is required') as refused:
-        _started('', 'u', 'secret-password')
-    assert asked == [] and 'secret-password' not in str(refused.value)
-
-
-# ==== The connection mode ===============================================================
-
-
-def test_a_whitespace_only_url_starts_as_it_did_and_asks_for_no_connection(monkeypatch):
-    """It passed the schema's required URL before the connection existed and started; it still does, unchanged."""
-    asked = _server(monkeypatch, refusal=AssertionError('no connection may be asked for'))
-    glb = _started('   ', 'u', None)
-    assert asked == []
-    assert glb.client._base == '' and glb.client._session.auth == ('u', '')
-    glb.endGlobal()
-
-
-@pytest.mark.parametrize('url, password', [('', None), ('', ''), (None, None)])
-def test_a_node_with_no_url_and_no_password_asks_once_and_holds_the_connection_on_the_instance(
-    monkeypatch, url, password
-):
-    asked = _server(monkeypatch)
-    glb = _started(url, '', password)
+def test_the_node_asks_once_and_holds_the_connection_on_the_instance(monkeypatch):
+    asked = _serve(monkeypatch)
+    glb = _started()
     assert asked == ['aparavi']
     client = glb.__dict__['client']
     assert client._base == 'https://aql.connection.example'
@@ -129,8 +77,26 @@ def test_a_node_with_no_url_and_no_password_asks_once_and_holds_the_connection_o
     assert glb.client is None
 
 
+@pytest.mark.parametrize(
+    'stored',
+    [
+        {'url': 'https://own.example', 'user': 'own-user', 'password': 'own-password'},
+        {'url': 'https://own.example', 'user': '', 'password': None},
+        {'url': '', 'user': 'own-user', 'password': 'own-password'},
+    ],
+    ids=['url-and-login', 'url-only', 'login-only'],
+)
+def test_the_node_has_no_code_path_for_a_url_or_login_of_its_own(monkeypatch, stored):
+    asked = _serve(monkeypatch)
+    glb = _started(**stored)
+    assert asked == ['aparavi']
+    assert glb.client._base == 'https://aql.connection.example'
+    assert glb.client._session.auth == ('conn-user', ' conn pass ')
+    glb.endGlobal()
+
+
 def test_a_query_reaches_the_connections_server_carrying_its_login(monkeypatch):
-    _server(monkeypatch)
+    _serve(monkeypatch)
     glb = _started()
     session = glb.client._session
     with patch.object(session, 'post', return_value=_ok_response()) as post:
@@ -140,33 +106,80 @@ def test_a_query_reaches_the_connections_server_carrying_its_login(monkeypatch):
     glb.endGlobal()
 
 
-def test_the_nodes_own_username_must_be_the_connections(monkeypatch):
-    _server(monkeypatch)
-    glb = _started(user='conn-user')
-    assert glb.client._session.auth[0] == 'conn-user'
-    glb.endGlobal()
-    with pytest.raises(Exception, match="login is the connection's") as refused:
-        _started(user='someone-else')
-    assert ' conn pass ' not in str(refused.value)
-
-
 def test_no_connection_is_refused_naming_the_remedy(monkeypatch):
-    _server(monkeypatch, refusal=RuntimeError('this node has no connection chosen'))
+    _serve(monkeypatch, refusal=RuntimeError('this node has no connection yet: pick one in its settings, or add one'))
     with pytest.raises(Exception) as refused:
         _started()
     message = str(refused.value)
-    assert 'no connection chosen' in message and 'Settings > Agent Connections' in message
+    assert 'has no connection yet' in message and 'Settings > Agent Connections' in message
 
 
-def test_a_connection_with_no_url_is_refused(monkeypatch):
-    _server(monkeypatch, {'url': ' ', 'user': 'conn-user', 'password': 'p'})
-    with pytest.raises(Exception, match="connection's server URL is empty"):
+def test_a_connection_with_no_url_is_refused_without_quoting_its_password(monkeypatch):
+    _serve(monkeypatch, {'url': ' ', 'user': 'conn-user', 'password': 'conn-secret'})
+    with pytest.raises(Exception, match="connection's server URL is empty") as refused:
         _started()
+    assert 'conn-secret' not in str(refused.value)
+
+
+@pytest.fixture
+def clients(monkeypatch) -> list:
+    """Every client the node builds, as the keyword arguments it was built with: none sends anything."""
+    built: list = []
+    monkeypatch.setattr(_iglobal_module, 'AqlClient', lambda **kwargs: built.append(kwargs) or MagicMock())
+    return built
+
+
+@pytest.mark.parametrize(
+    'fields, said',
+    [
+        (
+            {'url': 'https://aql.connection.example', 'password': 'conn-secret'},
+            "Aparavi connection's username is empty",
+        ),
+        (
+            {'url': 'https://aql.connection.example', 'user': ' ', 'password': 'conn-secret'},
+            "Aparavi connection's username is empty",
+        ),
+        ({'url': 'https://aql.connection.example', 'user': 'conn-user'}, "Aparavi connection's password is empty"),
+        (
+            {'url': 'https://aql.connection.example', 'user': 'conn-user', 'password': ''},
+            "Aparavi connection's password is empty",
+        ),
+    ],
+    ids=['no-user', 'blank-user', 'no-password', 'empty-password'],
+)
+def test_a_connection_missing_its_login_is_refused_at_start_and_nothing_is_sent(monkeypatch, clients, fields, said):
+    """Red on the code that started with an empty Basic login, refused by the server on the first question."""
+    asked = _serve(monkeypatch, fields)
+    with pytest.raises(Exception, match=said) as refused:
+        _started()
+    assert 'conn-secret' not in str(refused.value)
+    assert asked == ['aparavi'] and clients == []
+
+
+def test_a_login_in_the_connections_url_is_refused_at_start(monkeypatch, clients):
+    """The URL is a plain field: a password written into it is shown and quoted wherever the URL is."""
+    _serve(monkeypatch, {'url': 'https://admin:url-secret@aql.connection.example', 'user': 'u', 'password': 'p'})
+    with pytest.raises(Exception, match="Aparavi connection's server URL holds a login") as refused:
+        _started()
+    assert 'url-secret' not in str(refused.value) and 'aql.connection.example' not in str(refused.value)
+    assert clients == []
 
 
 def test_the_client_is_closed_at_the_end(monkeypatch):
-    _server(monkeypatch)
+    _serve(monkeypatch)
     glb = _started()
     with patch.object(glb.client._session, 'close', MagicMock()) as close:
         glb.endGlobal()
     close.assert_called_once_with()
+
+
+def test_two_controls_on_two_connections_hold_two_clients(monkeypatch):
+    """A started control's client is its own instance's, on its own connection."""
+    _serve(monkeypatch, dict(CONNECTION, url='https://one.example'))
+    first = _started()
+    _serve(monkeypatch, dict(CONNECTION, url='https://two.example'))
+    second = _started()
+    assert (first.client._base, second.client._base) == ('https://one.example', 'https://two.example')
+    first.endGlobal()
+    second.endGlobal()

@@ -25,7 +25,7 @@ of the next, or you insert a converter.
 
 ## Pattern 1 — Conversational answer (chat → llm → response)
 `chat → llm_openai → response_answers`. Source is `chat` (use `client.chat()`); LLM picks its
-`model`, and its key is a connection (Settings > Agent Connections), never an `apikey`; terminal is `response_answers`. Simplest useful pipeline. See `simple-chat-rag`.
+`model`, and names its connection (`"connection": "OpenAI"`), never an `apikey`; terminal is `response_answers`. Simplest useful pipeline. See `simple-chat-rag`.
 
 ## Pattern 2 — RAG / answer-from-my-docs (chat → embed → store(search) → llm → response)
 `chat → embedding_transformer → <store>(search) → llm_openai → response_answers`. The store node

@@ -122,13 +122,13 @@ const styles = {
 	/** Start button colour. */
 	startButton: {
 		background: 'var(--rr-brand)',
-		color: '#fff',
+		color: 'var(--rr-fg-button)',
 	} as CSSProperties,
 
 	/** Stop button colour. */
 	stopButton: {
-		background: 'var(--rr-error, #f44747)',
-		color: '#fff',
+		background: 'var(--rr-color-error)',
+		color: 'var(--rr-fg-button)',
 	} as CSSProperties,
 
 	/** Quiet secondary button (View Report, Reset Root). */
@@ -145,13 +145,13 @@ const styles = {
 		fontSize: 12,
 		border: '1px solid var(--rr-border)',
 		...(active
-			? { background: 'rgba(40, 167, 69, 0.15)', borderColor: 'rgba(40, 167, 69, 0.4)' }
-			: { background: 'rgba(108, 117, 125, 0.1)', borderColor: 'rgba(108, 117, 125, 0.3)' }),
+			? { background: 'color-mix(in srgb, var(--rr-color-success) 15%, transparent)', borderColor: 'color-mix(in srgb, var(--rr-color-success) 40%, transparent)' }
+			: { background: 'var(--rr-bg-toolbar-hover)', borderColor: 'var(--rr-border-hover)' }),
 	}),
 
 	/** Error text. */
 	error: {
-		color: 'var(--rr-error, #f44747)',
+		color: 'var(--rr-color-error)',
 		fontSize: 12,
 	} as CSSProperties,
 
@@ -205,7 +205,7 @@ const ProfilerSidebar: React.FC<IProfilerSidebarProps> = ({ channel = localSideb
 						aria-label="Profiling target"
 						value={state.target}
 						onChange={(e) => channel.sendAction({ op: 'setTarget', target: e.target.value })}
-						disabled={active}
+						disabled={active && !state.ownedByOther}
 					>
 						<option value="">Server Process</option>
 						{state.targets.map((t) => (
@@ -234,16 +234,25 @@ const ProfilerSidebar: React.FC<IProfilerSidebarProps> = ({ channel = localSideb
 						Start Profiling
 					</button>
 				) : (
-					<button style={{ ...styles.button, ...styles.stopButton }} onClick={() => channel.sendAction({ op: 'stop' })}>
+					<button
+						style={{
+							...styles.button,
+							...styles.stopButton,
+							...(state.ownedByOther ? { opacity: 0.5, cursor: 'not-allowed' } : {}),
+						}}
+						onClick={() => channel.sendAction({ op: 'stop' })}
+						disabled={state.ownedByOther === true}
+						title={state.ownedByOther ? 'Session is owned by another connection' : undefined}
+					>
 						Stop Profiling
 					</button>
 				)}
 
-				{/* View Report — whenever not actively profiling. */}
+				{/* View Report — whenever a report exists and profiling is idle. */}
 				<button
 					style={{ ...styles.button, ...styles.quietButton }}
 					onClick={() => channel.sendAction({ op: 'viewReport' })}
-					disabled={active}
+					disabled={active || !state.hasReport}
 				>
 					View Report
 				</button>
@@ -255,8 +264,8 @@ const ProfilerSidebar: React.FC<IProfilerSidebarProps> = ({ channel = localSideb
 					</div>
 				)}
 
-				{/* Last action error. */}
-				{state.error && <div style={styles.error}>{state.error}</div>}
+				{/* Last action or status refusal error. */}
+				{state.error && <div role="alert" style={styles.error}>{state.error}</div>}
 			</div>
 		);
 	}

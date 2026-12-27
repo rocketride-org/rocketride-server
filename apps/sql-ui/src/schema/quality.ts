@@ -139,7 +139,7 @@ export function normaliseType(type: string): string {
  * Findings are ordered warnings first, then by table and column, so the list
  * reads the same on every render and the ones worth acting on come first.
  *
- * @param schema - The connection's schema snapshot.
+ * @param schema - The database's schema snapshot.
  * @param dialect - The engine dialect; it decides what a missing primary key
  *                  means (see R1).
  * @returns Every finding, ordered.

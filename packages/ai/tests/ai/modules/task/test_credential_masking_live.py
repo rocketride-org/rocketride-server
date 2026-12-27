@@ -28,7 +28,8 @@ among the shipped nodes; the fixture lends it to the server for the run), which 
 fresh secret and writes the secret everywhere a node can write text: stdout and stderr at its IGlobal's build, at a
 request and at its end, a warning, an error, a status message, and an exception a caller receives. It runs twice:
 
-- on a private engine, a dev run of the person's own pipeline;
+- on a private engine, an isolated dev run of the person's own pipeline (``--isolated``: a dev run without it
+  shares its engine, whose node text goes to operators only);
 - on the shared engine of a team's rung, held by two controls: one pipeline published under two project ids, each
   called by name (one shape on a published rung is one bare-keyed engine).
 
@@ -77,8 +78,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _pipeline(project_id: str) -> Dict[str, Any]:
-    """A webhook feeds the test node; the response returns its output text."""
+def _pipeline(project_id: str, connection: str) -> Dict[str, Any]:
+    """A webhook feeds the test node, which names connection; the response returns its output text."""
     return {
         'schema': 2,
         'name': 'Credential masking',
@@ -93,7 +94,7 @@ def _pipeline(project_id: str) -> Dict[str, Any]:
             {
                 'id': _NODE_ID,
                 'provider': 'rocketride.test_credentials',
-                'config': {},
+                'config': {'connection': connection},
                 'input': [{'lane': 'text', 'from': 'webhook_1'}],
             },
             {
@@ -215,17 +216,16 @@ async def _send(client, token: str, text: str) -> Dict[str, Any]:
 
 
 async def _private_run(client, seen: List[str]) -> None:
-    """A dev run of the person's own pipeline: a private engine."""
+    """An isolated dev run of the person's own pipeline: a private engine, whose node text reaches their monitor."""
     project = str(uuid.uuid4())
-    pipeline = _pipeline(project)
-    mine = await client.credentials.create(
-        type='exa', scope='user', name=f'masking-{project[:8]}', secret_fields={'apikey': SECRET}
-    )
+    # The person's own connection, by a name no other connection of theirs has: the node names it
+    name = f'masking-{project[:8]}'
+    mine = await client.credentials.create(type='exa', scope='user', name=name, secret_fields={'apikey': SECRET})
     seen.append(('connection', mine['id']))
-    await client.credentials.choose(
-        f'dev:{project}', _NODE_ID, [{'level': {'kind': 'user'}, 'connectionId': mine['id']}]
-    )
-    started = await client.use(pipeline=pipeline)
+    seen.append(('connection name', name))
+    pipeline = _pipeline(project, name)
+    # Isolated, or the run's engine is a shared one: a shared engine sends a node's own text to operators only
+    started = await client.use(pipeline=pipeline, args=['--isolated'])
     token = started['token']
     await client.add_monitor({'token': token}, _MONITOR_TYPES)
     seen.append(('reply', await _send(client, token, 'leak')))
@@ -245,21 +245,19 @@ async def _shared_run(client, seen: List[str], tmp: Path) -> None:
     developer = organization.get('developerId')
     assert team and developer, info
     audience = f'=team/{team}'
-    mine = next(connection for kind, connection in seen if kind == 'connection')
+    name = next(value for kind, value in seen if kind == 'connection name')
     names = []
+    # A pipe goes live only with a real README (plan 5)
+    (tmp / 'README.md').write_text('# Credential masking\n\nReturns what the test node fetched.\n', encoding='utf-8')
     for _ in range(2):
         project = str(uuid.uuid4())
         pipe = tmp / f'masking-{project[:8]}.pipe'
-        pipe.write_text(json.dumps(_pipeline(project), indent=2), encoding='utf-8')
+        pipe.write_text(json.dumps(_pipeline(project, name), indent=2), encoding='utf-8')
         added = await client.deploy.add_pipe(str(pipe), comment='credential masking test', deploy_to='@me')
         version = int(added['artifact']['version'])
         seen.append(('deployment', (project, version, audience)))
         await client.deploy.deploy(project, version, audience)
-        # A publication's choices are kept under its registry name, the same on every rung (pipeline_key_for); the
-        # caller's run takes the caller's own choice first
-        await client.credentials.choose(
-            f'{developer}.{project}', _NODE_ID, [{'level': {'kind': 'user'}, 'connectionId': mine}]
-        )
+        # A caller's run looks the node's connection name up as the caller's own first
         names.append(f'{audience}/{developer}.{project}')
         # Watched before its first call: a monitor's catch-up replays only status and task snapshots, so a watch
         # taken after the call would miss the events the call itself sent

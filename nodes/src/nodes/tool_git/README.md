@@ -74,22 +74,13 @@ A local path is opened in place by each request, so agent writes persist there. 
 cloned by each request that needs it into the request's working area (see
 [The request's working tree](#the-requests-working-tree)) and deleted with it when the
 request ends. Leave it blank when the agent should call `clone` or `init` itself; the agent
-then clones public repositories only, since the configured credentials are given to no host
-(see [Authentication](#authentication)).
+then clones public repositories, or repositories on the Git connection's server (see
+[Authentication](#authentication)).
 
 ### Authentication Type
 
-Choose `none` for public repositories, `token` for HTTPS username-and-token credentials,
-or `ssh` for an SSH key. An unrecognized value falls back to `none` with a warning;
-missing credentials for the selected authenticated mode also warn, so correct them before an
-agent starts remote work.
-
-### SSH Private Key
-
-Use a PEM-encoded private key only when **Authentication Type** is `ssh`; provide
-**SSH Key Passphrase** if it is encrypted. The key is written to a temporary `0400` file for
-remote operations and then removed. Use token authentication instead when the provider issues
-a scoped HTTPS token and an SSH key is unnecessary.
+Choose `none` for public repositories, or **Git connection** for anything that needs a
+credential: the node holds no token or key of its own (see [Agent Connections](#agent-connections)).
 
 ### Safe Mode and Read-Only Mode
 
@@ -101,52 +92,66 @@ analysis-only agents.
 
 ## Authentication
 
-For HTTPS, set **Authentication Type** to `token`, then provide **Username** and
-**Token / Password**. For SSH, select `ssh` and provide the PEM private key plus an optional
-passphrase. Secret fields are stored as secure configuration fields.
+The credentials are a **Git server** connection's: a token for HTTPS remotes, an SSH private key
+for SSH remotes, or both (see [Agent Connections](#agent-connections)). Secret fields are stored
+in the connection.
 
-When a remote asks for credentials, the token or key is given only for a URL on the
-configured repository's scheme, host and port: the remote URL in **Repository Path**, or the
-remotes of a configured local repository. A `clone` URL from the agent on any other scheme,
-host or port, a local path or a `file://` URL gets no credentials, and a request there that
-asks for them is refused. Later `fetch`, `pull` and `push` calls in such a clone get none
-either. With a local repository configured, the credentials are for that repository's own
-remotes only: a `clone` from the agent gets none, even on the same host as one of those
-remotes. A repository URL with a `#` in it is refused, and so is one whose host part (between
-`://` and the first `/`) is not a plain host: an optional user, a host name or an IPv6
-address in brackets, and an optional port. A `?`, `%`, `\`, whitespace, a control character
-or a second `@` there is refused. **Behaviour change:** a repository URL with a
-percent-encoded character before the path, such as an encoded password, is refused; put the
-password in **Token / Password** instead. A redirect to another host is refused.
-A remote call is refused when the installed `pygit2` does not let the node refuse such
-redirects.
+A repository URL with a `#` in it is refused, and so is one whose host part (between `://` and
+the first `/`) is not a plain host: an optional user, a host name or an IPv6 address in
+brackets, and an optional port. A `?`, `%`, `\`, whitespace, a control character or a second
+`@` there is refused. A repository URL with a percent-encoded character before the path, such
+as an encoded password, is refused; put the password in the connection's token instead. A
+redirect to another host is refused. A remote call is refused when the installed `pygit2` does
+not let the node refuse such redirects.
 
 ### Agent Connections
 
-With **Authentication Type** set to **Git connection**, the node holds no token of its own: the user name and token
-are the ones a **Git server** connection from Settings → Agent Connections holds, chosen for the node for yourself,
-your team or the workspace. The connection names the server's URL, `http://` or `https://` (its host, and optionally
+With **Authentication Type** set to **Git connection**, the node holds no credential of its own: the credentials
+are the ones a **Git server** connection from Settings → Agent Connections holds, which the node names in its settings (yours,
+your team's or the workspace's). The connection names the server's URL, `http://` or `https://` (its host, and optionally
 the path every repository stays under: `https://github.com/acme` reaches acme's repositories only), a user name
-(empty sends `git`) and the token.
+(empty sends `git`) and a token for HTTPS remotes, an SSH private key (with its passphrase, if any) for SSH remotes,
+or both. A connection that holds neither fails the start.
 
 The node fetches the connection when the pipeline starts and keeps it for that caller until the pipeline ends. It
 gives the user name and token to libgit2 only in libgit2's own credential call, and only for a URL on the
 connection's server and port, over the same scheme (a token saved for an `https` server is never sent over `http`,
 and one saved for an `http` server goes over `http` only), and under its path, segment by segment:
-`https://github.com/acme-evil/...` or another organisation's repository on the same server gets nothing, where the
-token mode's host check would give it. A user name and password written before the host in the connection's URL are
+`https://github.com/acme-evil/...` or another organisation's repository on the same server gets nothing. A user name and password written before the host in the connection's URL are
 not used: they are no part of that comparison, and are never sent. The connection keeps its URL as written, and whoever may see the connection sees it, a login in it included: put the user name and
-token in the connection's own fields. A remote URL in **Repository Path** must be there, or the start is
-refused; a local path is opened in place, and its
-remotes get the credentials only where they are on the connection. SSH is not used on a connection, and a
-redirect to another host is refused as in every mode. A redirect to another path on the same host is one libgit2
-would follow with the token it already holds, so before each clone, fetch or push on a connection the node asks the
-server itself, with the connection's login and redirects off, for the repository's discovery request
+token in the connection's own fields. A local path is opened in place, and its remotes get the credentials only
+where they are on the connection.
+
+A repository on any other server (another host, port or scheme, or another path on the same host, such as a
+public dependency on `https://gitlab.com/...` or `https://github.com/other-org/...`) can still be cloned and fetched,
+with no credential at all: the node sends that server neither the token nor the key, nor the login it checks
+redirects with. A private repository there fails as it would for anyone without access. A push to such a server is
+refused, saying that the node pushes only to the connection's server: it writes the repository's commits nowhere
+the connection does not name. A remote URL in **Repository Path** on another server starts the same way, as a
+clone with no credential.
+
+The SSH key is given to libgit2, in the same credential call, only for an SSH remote (`git@host:path`,
+`ssh://host/path`) on the connection's SSH host, on any port, and under the connection's path segment by segment.
+The SSH host is the connection's **SSH host** field when it is set, for a server whose SSH remotes name another
+host than its web address (`ssh.github.com`, `ssh.dev.azure.com`, a GitLab's own SSH name), and the URL's host
+otherwise; host names compare without letter case. With `https://github.com/acme` and no SSH host,
+`git@github.com:acme/tools.git` gets the key, and `git@github.com:other/tools.git` or `git@gitlab.com:acme/tools.git`
+gets nothing; with SSH host `ssh.github.com`, `git@ssh.github.com:acme/tools.git` gets it and `git@github.com:...`
+does not. The path under the URL's path still applies, so a server whose SSH paths differ from its web paths
+(Azure DevOps' `v3/<org>/...`) needs a URL whose path they start with. The key is written to a temporary owner-only
+file for the call and removed when it ends. An HTTPS remote never gets the key, and an SSH remote never gets the
+token. A configured SSH repository must be on the connection's SSH host and needs a key in the connection, and a
+configured HTTPS one on the connection's server needs a token, or the start is refused. An SSH server always asks
+for a key, so a configured SSH repository elsewhere cannot work and is refused at start.
+
+A redirect to another host is refused. A redirect to another path on the same host is one libgit2
+would follow with the token it already holds, so before each clone, fetch or push of a repository on the
+connection's server the node asks that server itself, with the connection's login and redirects off, for the repository's discovery request
 (`/info/refs?service=...`): a redirect off the connection's path refuses the call before libgit2 runs, and a server
 that cannot be asked refuses it too. A server that answered that request and libgit2's own differently could still
-redirect libgit2; it would be the connection's own server, the one the token is for. A Git server on a private network works as it does with a token in the node's
-settings: the token goes to the connection's host name and nowhere else. Every other Authentication Type, and every
-pipeline saved before connections existed, runs as before and asks for no connection.
+redirect libgit2; it would be the connection's own server, the one the token is for. A Git server on a private
+network works the same way: the credentials go to the connection's host name and nowhere else. Authentication Type
+`none` holds no credential and asks for no connection; any other value fails the start.
 
 ## Notes
 
@@ -210,11 +215,7 @@ freshly added node can only inspect a repository until you turn read-only mode o
 | Field | Type | Description |
 |---|---|---|
 | `repoPath` | string | Default empty. Local path to an existing repository, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own and deleted when the request ends. Leave blank to let the agent call clone or init, which work in the same per-request folder. |
-| `authType` | string | Default "none". How to authenticate with remote repositories. |
-| `username` | string | Default empty. Git username for token-based HTTPS authentication. |
-| `token` | string | Default empty. Personal access token or password for HTTPS authentication. Leave empty when using SSH. |
-| `sshKey` | string | Default empty. PEM-encoded SSH private key content (starts with -----BEGIN ...). Used when Auth Type is SSH. |
-| `sshPassphrase` | string | Default empty. Passphrase for the SSH private key, if encrypted. Leave empty for unencrypted keys. |
+| `authType` | string | Default "none". How to authenticate with remote repositories: `none`, or `connection` (a Git server connection's token and SSH key). |
 | `safeMode` | boolean | Default true. Block destructive operations: force-push and force branch deletion. Normal branch deletion is allowed only when the branch is fully merged into HEAD; deleting an unmerged branch requires force=true (which is blocked in safe mode). Recommended for agent use. |
 | `readOnlyMode` | boolean | Default true. Block ALL write operations (clone, init, write_file, stage, commit, stash push/pop/drop, branch create/delete, checkout, merge, fetch, pull, push). Read-only tools (status, log, show, diff, blame, file_at, branch_list, grep, ls_files, stash list) remain available. Strictly stronger than Safe Mode. Recommended when the agent only needs to inspect a repository. |
 
@@ -229,7 +230,9 @@ freshly added node can only inspect a repository until you turn read-only mode o
 | **Local path** | The existing directory is opened in place. No copy is made. Changes made by the agent persist on disk. |
 | **Empty** | No repository is opened. The agent must call `clone` or `init` as its first action in each request. |
 
-> **Note:** when using a remote URL with write operations (`push`), ensure `authType` and credentials are configured, since the cloned temp repo retains the remote `origin` from the URL.
+A remote URL holds no login: `https://user:token@host/...` fails to start, and so does an SSH URL with a password. An SSH user name alone (`git@github.com:...`) is fine. A private repository takes a Git connection (see **Authentication**).
+
+> **Note:** when using a remote URL with write operations (`push`), choose a Git connection that holds a credential for it, since the cloned temp repo retains the remote `origin` from the URL.
 
 ---
 
@@ -365,18 +368,10 @@ runs before the merge begins, conflict cleanup cannot discard pre-existing local
 
 ### Authentication
 
-### Token (HTTPS)
-
-Set `authType: token`, then provide `username` (e.g. `"git"` for GitHub/GitLab) and `token`
-(personal access token or app password).
-
-### SSH
-
-Set `authType: ssh`, then paste the PEM-encoded private key content into `sshKey`.
-If the key has a passphrase, set `sshPassphrase` as well.
-
-The key content is written to a temporary file with `chmod 0400` during remote operations
-and deleted immediately after.
+Set `authType: connection` and name a **Git server** connection: its user name (e.g. `"git"`
+for GitHub/GitLab) and token (personal access token or app password) for HTTPS remotes, its
+PEM-encoded private key and passphrase for SSH remotes. The key content is written to a
+temporary owner-only file during remote operations and deleted immediately after.
 
 ---
 
@@ -402,14 +397,10 @@ pytest nodes/test/tool_git/test_tools.py -v
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `git.authType` | `string` | **Authentication Type**<br/>How to authenticate with remote repositories. | `"none"` |
-| `git.readOnlyMode` | `boolean` | **Read-Only Mode**<br/>Block ALL write operations (clone, init, write_file, stage, commit, stash push/pop/drop, branch create/delete, checkout, merge, fetch, pull, push). Read-only tools (status, log, show, diff, blame, file_at, branch_list, grep, ls_files, stash list) remain available. Strictly stronger than Safe Mode. Recommended when the agent only needs to inspect a repository. | `true` |
-| `git.repoPath` | `string` | **Repository Path**<br/>Local path to an existing repository, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own, deleted when the request ends: the agent pushes what it wants to keep. Leave blank to let the agent call clone or init, which work in the same per-request folder. | `""` |
-| `git.safeMode` | `boolean` | **Safe Mode**<br/>Block destructive operations: force-push and force branch deletion. Normal branch deletion is allowed only when the branch is fully merged into HEAD; deleting an unmerged branch requires force=true (which is blocked in safe mode). Recommended for agent use. | `true` |
-| `git.sshKey` | `string` | **SSH Private Key**<br/>PEM-encoded SSH private key content (starts with -----BEGIN ...). Used when Auth Type is SSH. | `""` |
-| `git.sshPassphrase` | `string` | **SSH Key Passphrase**<br/>Passphrase for the SSH private key, if encrypted. Leave empty for unencrypted keys. | `""` |
-| `git.token` | `string` | **Token / Password**<br/>Personal access token or password for HTTPS authentication. Leave empty when using SSH. | `""` |
-| `git.username` | `string` | **Username**<br/>Git username for token-based HTTPS authentication. | `""` |
+| `repoPath` | `string` | **Repository Path**<br/>Local path to an existing repository, opened in place, or a remote URL (https://, git@, ssh://). A remote URL is cloned by each request that needs it into a temporary folder of the request's own, deleted when the request ends: the agent pushes what it wants to keep. Leave blank to let the agent call clone or init, which work in the same per-request folder. A remote URL holds no token or password (an SSH user such as git@ is fine): a private repository takes a Git connection (Authentication Type). | `""` |
+| `authType` | `string (selector)` | **Authentication Type**<br/>How to authenticate with remote repositories. With a Git connection the credentials are the connection's (Settings > Agent Connections): the user name and token, given only to repositories on its server and port, over its scheme (http or https), under its path; the SSH key, given only to SSH remotes on its SSH host under its path. A repository on another server is cloned and fetched with no credential, and never pushed to.<br/>One of: `none`, `connection` | `"none"` |
+| `safeMode` | `boolean` | **Safe Mode**<br/>Block destructive operations: force-push and force branch deletion. Normal branch deletion is allowed only when the branch is fully merged into HEAD; deleting an unmerged branch requires force=true (which is blocked in safe mode). Recommended for agent use. | `true` |
+| `readOnlyMode` | `boolean` | **Read-Only Mode**<br/>Block ALL write operations (clone, init, write_file, stage, commit, stash push/pop/drop, branch create/delete, checkout, merge, fetch, pull, push). Read-only tools (status, log, show, diff, blame, file_at, branch_list, grep, ls_files, stash list) remain available. Strictly stronger than Safe Mode. Recommended when the agent only needs to inspect a repository. | `true` |
 
 ## Dependencies
 

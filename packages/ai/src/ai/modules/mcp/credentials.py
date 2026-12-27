@@ -16,29 +16,35 @@ connection, and nothing fills a ``${...}``. A property's ``env`` member, where a
 definition still has one, is not read.
 
 A node with a `credentials` block runs on a keyring connection: its
-definition names the credential type, and its key lives in a keyring
-connection that each level (the person, a team, the workspace) chooses for
-the node per pipeline. Such a node is listed by that block, and its
-readiness comes from the caller's connections of the type
-(`client.credentials.list`):
+definition names the credential type, and the pipeline names the connection
+in the node's config (``"connection": "<name>"``). A run looks the name up
+for the type as the caller's own, then their home team's, then the
+workspace's, and uses the first it finds. Each type has a standard name,
+its label made a name (``keyring.standard_name``: ``OpenAI``). A node's
+connection has a default name (``keyring.default_connection_name``): the
+standard name, or for a node that takes exactly one of its type's credential
+modes the standard name then that mode's title (``Google API key``). A node is
+ready when the caller's lookup of that name finds an active connection of
+its type in a credential mode the node takes (any of its type's for a node that
+lists none, so a connection stating none of them, one saved before its type had
+modes, makes no node ready). That is read from one unfiltered
+`client.credentials.list`, whose ``used`` says which rows the caller's own
+lookup of their name finds:
 
-    connected         the caller has at least one usable connection of the
-                      type that can serve their own runs: their own, their
-                      home team's or the workspace's
-    available         they have none
+    connected         the default name finds an active connection of the type
+    not active        it finds one that is disabled or needs signing in again:
+                      a run naming it is refused there, never sent further
+    available         it finds none
     unconfirmed       a read failed; a failure is never read as "none"
     unavailable here  this server does not serve the type (`credentials.types`)
 
-A team the caller administers but does not belong to as their home team is
-listed by `credentials.list` too, but a run resolves by the ladder (own,
-home team, workspace), so its connections never serve the caller's runs and
-are not counted. The home team comes from `credentials.context`.
-
-It is never 'configured' (which connection a node runs on is chosen per
-pipeline, and checking that choice is not this catalog's job) and never has
-a `wiring`: the `.pipe` names no connection. Its setup block lists usable
-connections by id, name and level only. The reply goes to a third-party
-model, so no field value of a connection ever rides in it.
+A connection of the type under another name, or a row the caller's lookup
+does not find (one they have overridden, or a team's they only administer),
+makes no node ready: a pipeline may still name it, and this catalog cannot
+see a pipeline. It is never 'configured' and never has a `wiring`. Its setup
+block lists the connection the name finds by id, name, level and status
+only. The reply goes to a third-party model, so no field value of a
+connection ever rides in it.
 
 A node with no `credentials` block but a setting flagged ``"secret": true``
 takes its secret in that setting of its own config, written in the pipeline
@@ -50,19 +56,29 @@ as a connection node instead, with no other change.
 """
 
 import asyncio
+import dataclasses
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from ai.common.node_summary import secret_fields
+from ai.credentials.credential_types import MODE_FIELD
+from ai.credentials.keyring import default_connection_name, name_key, standard_name
 
 logger = logging.getLogger(__name__)
 
+# The SDK sets no deadline of its own; a read the engine accepts but never answers would hang the call.
+DEFAULT_TIMEOUT_SECONDS = 30
+
 #: The readiness of a node that runs on a keyring connection (see the module docstring).
 CONNECTED = 'connected'
+NOT_ACTIVE = 'not active'
 AVAILABLE = 'available'
 UNCONFIRMED = 'unconfirmed'
 UNAVAILABLE_HERE = 'unavailable here'
+
+#: What a coding agent writes in a node's config to name its connection.
+NAME_IT = '"connection": "<name>"'
 
 #: The readiness of a node with no `credentials` block that takes its secret
 #: in a setting of its own config (see the module docstring).
@@ -81,7 +97,10 @@ SECRET_SETUP_HOW = (
 #: Everything a setup block says about one connection. ``level`` is the SDK's
 #: ``scope`` (``user``, ``team`` or ``org``). Nothing else of the record (its
 #: fields, scopes, origin, owner) is copied: the reply goes to a third-party model.
-CONNECTION_ROW_KEYS = ('id', 'name', 'level')
+CONNECTION_ROW_KEYS = ('id', 'name', 'level', 'status')
+
+#: Whose a connection is, by its level, as a setup block names it.
+_WHOSE = {'user': 'their own', 'team': "their team's", 'org': "the workspace's"}
 
 
 @dataclass(frozen=True)
@@ -118,6 +137,19 @@ class Integration:
     scopes: tuple = ()
     # The type's display name (the engine resolves it into the block); the type when absent.
     connection_label: str = ''
+    # The type's standard name: its label made a name (keyring.standard_name); None for a label that holds none.
+    # The node's own default name may add a credential mode's title to it (`default_name`).
+    connection_name: Optional[str] = None
+    # The credential modes of its type the node takes (the block's ``credentialModes``); empty: every one.
+    credential_modes: tuple = ()
+
+
+def _standard_name(label: str) -> Optional[str]:
+    """A type's standard name from its label, or None for a label that holds no name."""
+    try:
+        return standard_name(label)
+    except ValueError:
+        return None
 
 
 def _walk_properties(properties: Any, out: List[CredField], in_item: bool = False) -> None:
@@ -139,27 +171,30 @@ def _walk_properties(properties: Any, out: List[CredField], in_item: bool = Fals
 
 
 def _connection_of(definition: Mapping[str, Any]) -> tuple:
-    """Read a definition's `credentials` block: ``(type, label, scopes)``, or ``(None, '', ())`` without one.
+    """Read a definition's `credentials` block: ``(type, label, scopes, modes)``, or ``(None, '', (), ())`` without one.
 
     The engine resolves the block into the type it names (its ``label``
-    among the type's members) with the node's ``scopes`` as authored; a
-    definition as authored has only ``type`` and ``scopes``, so the label
-    falls back to the type. A block with no string type is not a
-    connection: the engine refuses one at load, and the catalog leaves it
-    out rather than listing a node it cannot name a type for.
+    among the type's members) with the node's ``scopes`` and
+    ``credentialModes`` as authored; a definition as authored has only
+    ``type``, ``scopes`` and ``credentialModes``, so the label falls back to
+    the type. A block with no string type is not a connection: the engine
+    refuses one at load, and the catalog leaves it out rather than listing a
+    node it cannot name a type for.
     """
     block = definition.get('credentials')
     if not isinstance(block, Mapping):
-        return None, '', ()
+        return None, '', (), ()
     kind = block.get('type')
     if not isinstance(kind, str) or not kind:
-        return None, '', ()
+        return None, '', (), ()
     label = block.get('label')
     scopes = block.get('scopes')
+    modes = block.get('credentialModes')
     return (
         kind,
         label if isinstance(label, str) and label else kind,
         tuple(scopes) if isinstance(scopes, list) else (),
+        tuple(mode for mode in modes if isinstance(mode, str)) if isinstance(modes, list) else (),
     )
 
 
@@ -215,7 +250,7 @@ def catalog_from_summaries(services: Any) -> Dict[str, Integration]:
     for name, summary in services.items():
         if not isinstance(summary, dict):
             continue
-        connection, label, scopes = _connection_of(summary)
+        connection, label, scopes, modes = _connection_of(summary)
         fields: List[CredField] = []
         if connection is None:
             fields = _secrets_of(summary)
@@ -229,6 +264,8 @@ def catalog_from_summaries(services: Any) -> Dict[str, Integration]:
             connection=connection,
             scopes=scopes,
             connection_label=label,
+            connection_name=None if connection is None else _standard_name(label),
+            credential_modes=modes,
         )
     return out
 
@@ -251,7 +288,7 @@ def catalog_from_definitions(definitions: Any) -> Dict[str, Integration]:
         if not isinstance(definition, dict):
             continue
         fields: List[CredField] = []
-        connection, label, scopes = _connection_of(definition)
+        connection, label, scopes, modes = _connection_of(definition)
         if connection is None:
             _walk_properties(definition.get('properties'), fields)
             if not fields:
@@ -264,6 +301,8 @@ def catalog_from_definitions(definitions: Any) -> Dict[str, Integration]:
             connection=connection,
             scopes=scopes,
             connection_label=label,
+            connection_name=None if connection is None else _standard_name(label),
+            credential_modes=modes,
         )
     return out
 
@@ -275,55 +314,45 @@ class Connections:
     Attributes:
         served: The types this server serves (``credentials.types``); None
             when that read failed, so no type can be called unavailable.
-        usable: Per served type the call needs, the caller's usable
-            connections of it that serve their own runs, each
-            ``{id, name, level}`` only; None for every such type when the
-            connections or the caller's context could not be read.
+        found: Per served type the call needs, the connections of it the
+            caller's own lookup of their names finds (``used`` in
+            ``credentials.list``), one per name, each ``{id, name, level,
+            status}`` only; None for every such type when the list could not
+            be read.
+        fields: Per served type, its fields as the engine resolved them (the
+            ``types`` answer's ``fields``), where the answer gives them: what
+            a credential mode's title is read from (`default_name`).
+        modes: Per connection in ``found``, by its id, the credential mode it
+            states (its plain field ``credentialMode``); None for one that
+            states none. Never part of a reply: it only says whether a node
+            takes that connection.
     """
 
     served: Optional[frozenset]
-    usable: Mapping[str, Optional[tuple]]
+    found: Mapping[str, Optional[tuple]]
+    fields: Mapping[str, Any] = dataclasses.field(default_factory=dict)
+    modes: Mapping[str, Optional[str]] = dataclasses.field(default_factory=dict)
 
 
-def _home_team(context: Any) -> Optional[str]:
-    """The caller's home team id from a ``credentials.context`` answer; None when they have none.
+def _found_by_type(
+    records: Any, kinds: Iterable[str], modes: Optional[Dict[str, Optional[str]]] = None
+) -> Dict[str, tuple]:
+    """The connections of one unfiltered ``credentials.list`` answer the caller's lookup finds, grouped by type.
 
-    Raises:
-        TypeError: The answer does not say whether the caller has a home team:
-            it is not an object, it has no ``homeTeam`` key (an empty reply
-            arrives as ``{}``), or ``homeTeam`` is neither None nor an object
-            with a non-empty string ``id``. Reading any of these as "none"
-            would drop every home-team connection.
-    """
-    if not isinstance(context, Mapping):
-        raise TypeError(f'credentials.context answered {type(context).__name__}, not an object')
-    if 'homeTeam' not in context:
-        raise TypeError('credentials.context answered no homeTeam')
-    home = context['homeTeam']
-    if home is None:
-        return None
-    if isinstance(home, Mapping) and isinstance(home.get('id'), str) and home['id']:
-        return home['id']
-    raise TypeError('credentials.context answered a homeTeam without an id')
-
-
-def _usable_by_type(records: Any, kinds: Iterable[str], home_team: Optional[str]) -> Dict[str, tuple]:
-    """The usable connections of one unfiltered ``credentials.list`` answer, grouped by type.
-
-    Usable is active with no ``problem`` (a record the credential fetch will not serve
-    as saved is still listed, but a node cannot run on it), and at a level
-    that serves the caller's own runs: their own (``user``), the workspace's
-    (``org``), or a team's only when that team is their home team. A team
-    they administer without belonging to it as home team is listed too,
-    but the ladder never resolves their runs to it. Only ``{id, name,
-    level}`` is copied, never the record: its fields, scopes and origin
-    stay out of a reply that goes to a third-party model.
+    A row is kept when ``used`` is true: the caller's own lookup of its type
+    and name finds it, whatever its status, so a row they have overridden or
+    a team's they only administer is not. Only ``{id, name, level, status}``
+    is copied, never the record: its fields, scopes and origin stay out of a
+    reply that goes to a third-party model. The credential mode each kept
+    row states is put in ``modes`` by its id, when given: whether a node takes
+    the row is read from it, and it rides in no reply.
 
     Raises:
         TypeError: The answer is not a list, or a row in it is malformed (not
             an object, or without a string ``type``; a row of a type the call
-            needs also without a string ``id``). Skipping such a row could
-            drop the caller's only connection and read the rest as "none".
+            needs also without a string ``id`` and ``name`` or a boolean
+            ``used``). Skipping such a row could drop the caller's only
+            connection and read the rest as "none".
     """
     if not isinstance(records, list):
         raise TypeError(f'credentials.list answered {type(records).__name__}, not a list')
@@ -333,33 +362,41 @@ def _usable_by_type(records: Any, kinds: Iterable[str], home_team: Optional[str]
             raise TypeError('credentials.list answered a malformed row')
         if record['type'] not in grouped:
             continue
-        if not isinstance(record.get('id'), str):
-            raise TypeError('credentials.list answered a row without an id')
-        if record.get('status') != 'active' or record.get('problem'):
-            continue
-        level = record.get('scope')
-        if level not in ('user', 'org') and not (level == 'team' and home_team and record.get('scopeId') == home_team):
-            continue
-        grouped[record['type']].append({'id': record.get('id'), 'name': record.get('name'), 'level': level})
+        if not isinstance(record.get('id'), str) or not isinstance(record.get('name'), str):
+            raise TypeError('credentials.list answered a row without an id or a name')
+        if not isinstance(record.get('used'), bool):
+            raise TypeError('credentials.list answered a row without whether it is used')
+        if record['used']:
+            grouped[record['type']].append(
+                {
+                    'id': record['id'],
+                    'name': record['name'],
+                    'level': record.get('scope'),
+                    'status': record.get('status'),
+                }
+            )
+            if modes is not None:
+                plain = record.get('fields')
+                mode = plain.get(MODE_FIELD) if isinstance(plain, Mapping) else None
+                modes[record['id']] = mode if isinstance(mode, str) else None
     return {kind: tuple(rows) for kind, rows in grouped.items()}
 
 
 async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
-    """Read which of ``kinds`` this server serves and the caller's usable connections of each.
+    """Read which of ``kinds`` this server serves and the connections of each the caller's lookup finds.
 
     One ``credentials.types`` read, then, when a type the call needs is
-    served, one unfiltered ``credentials.list`` and one ``credentials.context``
-    (for the home team), concurrently: three round trips at most, whatever
-    the number of types. Any failure is recorded as unknown (None), never as
-    "none": a read error must not look like "nothing is set up". Each read
-    has the deadline every tool's engine call has: the SDK sets none, and a
-    request the engine accepts but never answers would hang the tool.
-    """
-    # Imported here: the tools package imports this module
-    from .tools._common import DEFAULT_TIMEOUT_SECONDS
+    served, one unfiltered ``credentials.list``: two round trips at most,
+    whatever the number of types. Any failure is recorded as unknown (None),
+    never as "none": a read error must not look like "nothing is set up".
+    Each read has the deadline every tool's engine call has: the SDK sets
+    none, and a request the engine accepts but never answers would hang the
+    tool.
 
+    ``client`` is the caller's Python SDK client.
+    """
     try:
-        types = await asyncio.wait_for(client.credential_types(), timeout=DEFAULT_TIMEOUT_SECONDS)
+        types = await asyncio.wait_for(client.credentials.types(), timeout=DEFAULT_TIMEOUT_SECONDS)
         if not isinstance(types, list):
             # Anything but a list says nothing about what is served; reading
             # it as an empty list would call every type unavailable here
@@ -369,6 +406,8 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
             # cannot say a type is unserved
             raise TypeError('credentials.types answered a malformed entry')
         served = frozenset(entry['type'] for entry in types)
+        # A type's resolved fields, where the answer gives them: a credential mode's title is read there
+        forms = {entry['type']: entry['fields'] for entry in types if isinstance(entry.get('fields'), list)}
         if not served:
             # Only called for a catalog the engine built with connection
             # nodes in it, so a server serving no type at all contradicts the
@@ -376,51 +415,102 @@ async def fetch_connections(client, kinds: Iterable[str]) -> Connections:
             raise ValueError('credentials.types served no type, though the engine defines connection nodes')
     except Exception as exc:  # noqa: BLE001 - any failure means "unknown", not "unserved"
         logger.warning('credentials.types failed; connection readiness degrades to unconfirmed: %s', exc)
-        return Connections(served=None, usable={})
+        return Connections(served=None, found={})
 
     wanted = sorted({kind for kind in kinds if kind in served})
     if not wanted:
-        return Connections(served=served, usable={})
+        return Connections(served=served, found={}, fields=forms)
+    modes: Dict[str, Optional[str]] = {}
     try:
-        # Each read carries its own deadline: gather does not cancel a sibling
-        # when one read fails, so a deadline around the gather would stop
-        # bounding the read still waiting
-        records, context = await asyncio.gather(
-            asyncio.wait_for(client.credential_list(), timeout=DEFAULT_TIMEOUT_SECONDS),
-            asyncio.wait_for(client.credential_context(), timeout=DEFAULT_TIMEOUT_SECONDS),
-        )
-        usable: Dict[str, Optional[tuple]] = dict(_usable_by_type(records, wanted, _home_team(context)))
+        records = await asyncio.wait_for(client.credentials.list(), timeout=DEFAULT_TIMEOUT_SECONDS)
+        found: Dict[str, Optional[tuple]] = dict(_found_by_type(records, wanted, modes))
     except Exception as exc:  # noqa: BLE001 - any failure means "unknown", not "empty"
-        logger.warning('credentials.list or context failed; connection readiness degrades to unconfirmed: %s', exc)
-        usable = {kind: None for kind in wanted}
-    return Connections(served=served, usable=usable)
+        logger.warning('credentials.list failed; connection readiness degrades to unconfirmed: %s', exc)
+        found = {kind: None for kind in wanted}
+        modes = {}
+    return Connections(served=served, found=found, fields=forms, modes=modes)
+
+
+def default_name(spec: Integration, connections: Optional[Connections] = None) -> Optional[str]:
+    """
+    The name a node's connection is looked up by unless its pipeline names another (``keyring.default_connection_name``).
+
+    The type's standard name, or for a node that takes exactly one of its
+    type's credential modes the standard name then that mode's title, read
+    from the type's fields in the ``types`` answer.
+
+    Args:
+        spec: The node's catalog entry.
+        connections: What the caller's read found; its ``fields`` hold each served type's form.
+
+    Returns:
+        The name; None for a node that takes no connection, a label that holds no name, or a node that takes one
+        mode whose type's form was not read (its mode's title is not known).
+    """
+    if spec.connection is None:
+        return None
+    fields = None if connections is None else connections.fields.get(spec.connection)
+    if len(spec.credential_modes) == 1 and fields is None:
+        return None
+    try:
+        return default_connection_name(spec.connection_label or spec.connection, fields, spec.credential_modes)
+    except ValueError:
+        return None
+
+
+def _type_modes(fields: Any) -> tuple:
+    """
+    A type's credential modes, read from its fields as the ``types`` answer gives them: its selector's branches.
+
+    Args:
+        fields: The type's resolved fields; None when the answer gave none.
+
+    Returns:
+        The modes in declaration order; none for a type with no selector, or fields that were not read.
+    """
+    for prop in fields or ():
+        if isinstance(prop, Mapping) and MODE_FIELD in (prop.get('path'), prop.get('name')):
+            branches = prop.get('enum')
+            return tuple(str(mode) for mode in branches) if isinstance(branches, Mapping) else ()
+    return ()
 
 
 def _evaluate_connection(spec: Integration, connections: Optional[Connections]) -> dict:
-    """The readiness of a node that runs on a keyring connection: never 'configured', never a wiring."""
-    rows: Optional[tuple] = None
+    """The readiness of a node that runs on a keyring connection, by its default connection name."""
+    rows: tuple = ()
+    name = default_name(spec, connections)
     if connections is None or connections.served is None:
         status = UNCONFIRMED
     elif spec.connection not in connections.served:
         status = UNAVAILABLE_HERE
+    elif connections.found.get(spec.connection) is None:
+        status = UNCONFIRMED
     else:
-        rows = connections.usable.get(spec.connection)
-        if rows is None:
-            status = UNCONFIRMED
+        wanted = None if name is None else name_key(name)
+        # The connection the name finds counts only in a credential mode the node takes, every mode of its type when
+        # it lists none: a run refuses another, and one stating none of its type's (saved before the type had modes)
+        taken = spec.credential_modes or _type_modes(connections.fields.get(spec.connection))
+        rows = tuple(
+            row
+            for row in connections.found[spec.connection]
+            if name_key(row['name']) == wanted and (not taken or connections.modes.get(row['id']) in taken)
+        )
+        if not rows:
+            status = AVAILABLE
         else:
-            status = CONNECTED if rows else AVAILABLE
-    return {'status': status, 'connections': [dict(row) for row in rows or ()]}
+            status = CONNECTED if rows[0]['status'] == 'active' else NOT_ACTIVE
+    return {'status': status, 'connectionName': name, 'connections': [dict(row) for row in rows]}
 
 
 def evaluate(spec: Integration, connections: Optional[Connections] = None) -> dict:
-    """The readiness of one catalog entry: ``{status}``, plus ``connections`` for a connection node.
+    """The readiness of one catalog entry: ``{status}``, plus ``connectionName`` and ``connections`` for a connection node.
 
     A node with a `credentials` block is judged by ``connections`` alone (see
     the module docstring); None there, as when the caller never read them,
     is 'unconfirmed'. Any other node takes its secret in its own setting and
     is always `SET_ON_NODE`: no read of the caller's could say whether a
-    pipeline sets it. This no longer takes the caller's variable names, and
-    no state carries a ``wiring``, ``missing`` or ``candidates``.
+    pipeline sets it. No state carries a ``wiring``, ``missing`` or
+    ``candidates``.
     """
     if spec.connection is not None:
         return _evaluate_connection(spec, connections)
@@ -432,14 +522,21 @@ def connection_kinds(specs: Iterable[Integration]) -> List[str]:
     return sorted({spec.connection for spec in specs if spec.connection is not None})
 
 
+def _named(spec: Integration, state: Mapping[str, Any]) -> Optional[str]:
+    """The node's default connection name as its `evaluate` state found it; read from the node alone for a state without one."""
+    return state['connectionName'] if 'connectionName' in state else default_name(spec)
+
+
 def _connection_setup_block(spec: Integration, state: dict) -> dict:
     """The setup block of a node that runs on a keyring connection.
 
-    It says where to add a connection of the node's type and that it must be
-    chosen for the node, and lists the caller's usable connections by id,
-    name and level only: no field value of a connection, and no secret.
+    It says how a pipeline names the node's connection, how a run finds it,
+    and the node's default connection name (`default_name`), and lists the
+    connection that name finds for the caller by id, name, level and status
+    only: no field value of a connection, and no secret.
     """
     label = spec.connection_label or spec.connection
+    name = _named(spec, state)
     if state['status'] == UNAVAILABLE_HERE:
         how = (
             f'This server does not serve {label} connections (type {spec.connection}), '
@@ -447,15 +544,30 @@ def _connection_setup_block(spec: Integration, state: dict) -> dict:
         )
     else:
         how = (
-            f'Add a new {label} connection in RocketRide: Settings > Agent Connections (your own, '
-            "your home team's or the workspace's), then choose it for this node in each agent (pipeline) "
-            'that uses it. The pipeline names no connection and the node takes no key in its config.'
+            f"Write {NAME_IT} in this node's config, naming a {label} connection. A run looks the name up as "
+            "the user's own connection, then their home team's, then the workspace's, and uses the first it "
+            'finds.'
         )
+        if name is not None:
+            how += (
+                f' The standard name is "{name}": the user adds a {label} connection under it in '
+                "RocketRide: Settings > Agent Connections (their own, or as an admin their team's or the "
+                "workspace's)."
+            )
+        rows = state.get('connections') or ()
+        if state['status'] == NOT_ACTIVE and rows:
+            found = rows[0]
+            how += (
+                f' Their "{found["name"]}" connection ({_WHOSE.get(found["level"], "theirs")}) is '
+                f'{"disabled" if found["status"] == "disabled" else "waiting for a new sign-in"}: a run naming '
+                'it is refused until it is enabled again in Settings > Agent Connections.'
+            )
         if spec.scopes:
             how += ' The connection must allow what this node needs (see scopes).'
     block = {
-        'connection': spec.connection,
+        'connectionType': spec.connection,
         'label': label,
+        'connectionName': name,
         'how': how,
         'connections': [{key: row.get(key) for key in CONNECTION_ROW_KEYS} for row in state.get('connections') or ()],
         'docs': spec.docs,
@@ -482,9 +594,9 @@ def _secret_setup_block(spec: Integration) -> dict:
 def setup_block(spec: Integration, state: Optional[dict] = None) -> dict:
     """The setup instructions for ``spec``.
 
-    For a connection node, the connection to add (and the caller's usable
-    ones); for any other node, the secret settings to write in its config.
-    This no longer names variables to set: the ``variables`` key is gone.
+    For a connection node, how a pipeline names its connection and the one
+    its default connection name finds for the caller; for any other node, the
+    secret settings to write in its config. It names no variable to set.
     """
     if spec.connection is not None:
         return _connection_setup_block(spec, state or {'status': UNCONFIRMED})
@@ -495,18 +607,22 @@ def describe_state(spec: Integration, state: dict) -> dict:
     """Shape an `evaluate()` state into the caller-facing readiness block
     shared by every credential-aware tool result.
 
-    A connection node's block is `status`, `connection` (the type), `scopes`
-    and `setup`, always: even 'connected' still needs a connection chosen
-    for the node in each pipeline. Any other node's block is `status`
-    ('set on the node') and `setup`, naming its secret settings.
+    A connection node's block is `status`, `connectionType` (the type),
+    `connectionName` (its default connection name, `default_name`), `scopes`
+    and `setup`, always: 'connected' says that name finds an active
+    connection of the type, in a credential mode the node takes, for the
+    caller, and `setup` says how a pipeline names a node's connection and
+    which one that name finds. Any other node's block
+    is `status` ('set on the node') and `setup`, naming its secret settings.
 
-    No block carries `wiring`, `missing` or `candidates` any more: the
-    catalog proposes no variable binding, so a block never holds ``${``.
+    No block carries `wiring`, `missing` or `candidates`: the catalog
+    proposes no variable binding, so a block never holds ``${``.
     """
     if spec.connection is not None:
         return {
             'status': state['status'],
-            'connection': spec.connection,
+            'connectionType': spec.connection,
+            'connectionName': _named(spec, state),
             'scopes': list(spec.scopes),
             'setup': setup_block(spec, state),
         }

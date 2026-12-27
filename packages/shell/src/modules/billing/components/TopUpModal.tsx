@@ -23,57 +23,14 @@
  * handles the confirmation separately.
  */
 
-import React, { useState, useMemo, type CSSProperties } from 'react';
-import { commonStyles } from '../../../themes/styles';
+import React, { useState, useMemo } from 'react';
 import { Modal } from '../../../components/modal/Modal';
 import { Banner } from '../../../components/banner/Banner';
 import { PlanPicker, planAmount } from '../../checkout/PlanPicker';
 import type { CheckoutPlan } from '../../checkout/types';
 import { owedNotice } from '../../account/components/billingReads';
-
-// =============================================================================
-// STYLES
-// =============================================================================
-
-const S = {
-	/**
-	 * Scrollable body region. The hand-rolled dialog capped the whole box at
-	 * 80vh and scrolled it; the stock Modal owns the box chrome, so the cap
-	 * moves onto the body content instead (header and footer stay in view).
-	 */
-	body: {
-		maxHeight: '60vh',
-		overflowY: 'auto' as const,
-		scrollbarWidth: 'thin' as const,
-		// The REAL token is --rr-bg-scrollbar-thumb (the old --rr-scrollbar-thumb
-		// name never existed, so this always fell back to the hardcoded grey).
-		scrollbarColor: 'var(--rr-bg-scrollbar-thumb, rgba(121, 121, 121, 0.4)) transparent',
-	} as CSSProperties,
-
-	/** Success message. */
-	success: {
-		padding: 16,
-		textAlign: 'center' as const,
-		color: 'var(--rr-color-success)',
-		fontSize: 14,
-		fontWeight: 600,
-	} as CSSProperties,
-
-	/** Spacing above the Banner saying part of the purchase pays for tokens already used. */
-	owed: {
-		marginTop: 8,
-	} as CSSProperties,
-
-	/** Error message. */
-	error: {
-		marginTop: 8,
-		padding: 10,
-		background: 'var(--rr-bg-error, #ffe5e5)',
-		color: 'var(--rr-color-error, #c62828)',
-		borderRadius: 8,
-		fontSize: 13,
-	} as CSSProperties,
-};
+import { useShellLook } from '../../../components/workspace/WorkspaceContext';
+import { injectCheckoutStyles, lookClass } from '../../checkout/checkoutStyles';
 
 // =============================================================================
 // PROPS
@@ -167,12 +124,9 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 		}
 	};
 
-	// Confirm button style: primary, dimmed and non-interactive unless a pack
-	// is selected and no purchase is in flight.
-	const confirmStyle: CSSProperties = {
-		...commonStyles.buttonPrimary,
-		...(selectedPlan && !purchasing ? null : { opacity: 0.5, cursor: 'default' }),
-	};
+	// The active app picks the look, as it does for Settings (checkoutStyles)
+	const desk = useShellLook() === 'desktop';
+	injectCheckoutStyles();
 
 	return (
 		/* Stock Modal: inert backdrop (clicking outside never closes), Escape
@@ -186,13 +140,14 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 			onClose={onClose}
 			width={600}
 			showClose={false}
+			className={lookClass(desk, 'rr-co-dlg')}
 			closeOnEscape={!purchasing}
 			footer={success ? undefined : (
 				<>
 					{/* Cancel — the dialog's explicit dismiss control. */}
 					<button
 						type="button"
-						style={commonStyles.buttonSecondary}
+						className="rr-co-btn"
 						onClick={onClose}
 						disabled={purchasing}
 					>
@@ -201,7 +156,7 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 					{/* Confirm — label reflects selection and in-flight state. */}
 					<button
 						type="button"
-						style={confirmStyle}
+						className={selectedPlan && !purchasing ? 'rr-co-btn is-primary' : 'rr-co-btn is-primary is-wait'}
 						onClick={handleConfirm}
 						disabled={!selectedPlan || purchasing}
 					>
@@ -213,9 +168,9 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 			{success ? (
 				/* Success confirmation — shown briefly until the auto-close timer
 				   dismisses the dialog (the footer is dropped in this state). */
-				<div style={S.success}>Purchase successful! Your tokens have been added.</div>
+				<div className="rr-co-tu-ok">Purchase successful! Your tokens have been added.</div>
 			) : (
-				<div style={S.body}>
+				<div className="rr-co-tu-body">
 					{/* Plan picker -- reuses the same card grid */}
 					<PlanPicker
 						plans={topupPlans}
@@ -225,13 +180,13 @@ export const TopUpModal: React.FC<TopUpModalProps> = ({ plans, onPurchase, onClo
 
 					{/* Tokens already used past the balance come off this purchase first. */}
 					{owedTokens > 0 && (
-						<div style={S.owed}>
+						<div className="rr-co-tu-owed">
 							<Banner variant="info">{owedNotice(owedTokens, granted)}</Banner>
 						</div>
 					)}
 
 					{/* Error banner */}
-					{error && <div style={S.error}>{error}</div>}
+					{error && <div className="rr-co-tu-error">{error}</div>}
 				</div>
 			)}
 		</Modal>

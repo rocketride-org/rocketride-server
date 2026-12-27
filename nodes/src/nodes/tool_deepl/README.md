@@ -48,13 +48,10 @@ This optional translation fallback defaults to empty, which omits it and lets th
 The node has no `apikey` field and holds no key. Its service declares a `deepl`
 credential, so the key is the one held by an **Agent Connections** connection of the
 DeepL type: add one in Settings → Agent Connections with your DeepL API key and the
-region of your plan, then choose it for the node (for yourself, your team or the
-workspace). The region picks the API: **Pro** (`api.deepl.com`, the default) or
+region of your plan, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The region picks the API: **Pro** (`api.deepl.com`, the default) or
 **Free** (`api-free.deepl.com`). A DeepL API Free key ends in `:fx` and needs a
 connection of the Free region; the node no longer picks the host from the key. The
-node fetches its key when the pipeline starts; `ROCKETRIDE_DEEPL_APIKEY` is not read. A pipeline started with no connection
-chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen").
+node fetches its key when the pipeline starts; `ROCKETRIDE_DEEPL_APIKEY` is not read. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 

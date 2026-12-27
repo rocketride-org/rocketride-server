@@ -22,21 +22,19 @@
 // =============================================================================
 
 // =============================================================================
-// NODE-CONFIG — OAuth environment context (the form's ONLY host coupling)
+// NODE-CONFIG — OAuth environment context (the sign-in's host coupling)
 // =============================================================================
 //
-// The service-config form's OAuth widgets (Login with Google/Microsoft/
-// Slack) need three environment facts. They used to reach into the canvas's
-// FlowProjectContext for them — a dependency inversion once the canvas
-// became pipelines-tool code. Now the facts arrive through this minimal
-// context: the canvas's config panel provides it from its project context;
-// hosts without OAuth flows (sql-ui's connection editor) provide nothing
-// and the widgets render disabled.
+// A sign-in connection's "Sign in with Google" or "Sign in with Microsoft"
+// (SignInControl) needs the broker's root, the return URL and, in a host
+// that cannot open a window itself, a way to open the system browser. The
+// host that draws the connection screen provides them through this context;
+// with no provider the sign-in renders disabled.
 // =============================================================================
 
 import { createContext, useContext } from 'react';
 
-/** What the OAuth login widgets need from their host. */
+/** What a sign-in needs from its host. */
 export interface IOAuthEnv {
 	/** The engine's OAuth2 root URL ('' = OAuth unavailable here). */
 	oauth2RootUrl: string;
@@ -44,14 +42,11 @@ export interface IOAuthEnv {
 	oauthReturnUrl: string;
 	/** Opens an external browser/window for the consent flow. */
 	onOpenExternal?: (url: string) => void;
-	/** Opens a plain link (providers whose flow is informational). */
-	onOpenLink?: (url: string) => void;
 }
 
 const OAuthEnvContext = createContext<IOAuthEnv>({ oauth2RootUrl: '', oauthReturnUrl: '' });
 
-/** The provider a hosting surface wraps around the form when it supports
- *  OAuth flows (the canvas config panel does; plain hosts skip it). */
+/** The provider a host wraps around the connection screen when it supports a sign-in. */
 export const OAuthEnvProvider = OAuthEnvContext.Provider;
 
 /**

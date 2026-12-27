@@ -118,7 +118,7 @@ def _node(monkeypatch, transport, bounds):
         monkeypatch.setattr(vision, name, seconds, raising=False)
 
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'openai': {'apikey': KEY}})
+    cls.server = StandInServer({'openai': {'apikey': KEY}}, scopes={'openai': {'model': '*'}})
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.image_vision_openai', physicalType='python',

@@ -27,7 +27,8 @@ One fixed sentence for a failed Google call (the first use names the problem).
 Saving the node no longer contacts Google, so the first real use (the start, or
 a tool call) is where a refused key, missing credentials, an unreachable
 service or a missing database or endpoint shows. Each is said in one sentence
-that names the cause, whose it is and the node's field to fix, never a host,
+that names the cause, whose it is and what to fix (the node's field, or the
+service account key of the node's Google connection), never a host,
 key, value or the SDK's own text: that goes to the debug log and stays on the
 raised error's cause. The one exception is a 4xx answer that is none of the
 named ones (a 400 that says which field path or value was wrong): its message
@@ -54,8 +55,7 @@ whose credentials failed:
 
 - google/oauth2/_client.py:51 ``_handle_error_response``: the token endpoint
   refused the sign-in (``invalid_grant``, ``invalid_client``, ...); the text is
-  ``"<error>: <error_description>"``. This is a service-account key's path
-  (and that of ADC's gcloud user credentials).
+  ``"<error>: <error_description>"``. This is a service-account key's path.
   ``invalid_grant`` there also means a JWT whose ``iat``/``exp`` Google finds
   out of range, that is, this server's clock is wrong.
 - google/auth/compute_engine/credentials.py:153 and :548: the metadata
@@ -63,7 +63,10 @@ whose credentials failed:
   :406, "...from the Google Compute Engine metadata service..."; a 404 when
   the instance has no service account) wrapped as ``RefreshError(caught_exc)``
   from it; and :120, "Unexpected response from metadata server". Both are the
-  server's default credentials not being there, never a refused key.
+  server's default credentials not being there, never a refused key. No node
+  takes the server's default credentials (every one signs in with its
+  connection's key), so these are read as 'no credentials' and pointed at the
+  connection's key, which the call should have been made with.
 
 Through the egress proxy, the proxy trades the key: a refusal at Google's token
 endpoint comes back as gRPC UNAUTHENTICATED (``Unauthenticated``) whose text
@@ -77,15 +80,17 @@ Shared by db_firestore and tool_vertex_search.
 
 from __future__ import annotations
 
-from typing import Any, List, Optional
+from typing import List, Optional
 
 #: Where a sentence points for the SDK's own words.
 _SEE_THE_LOG = 'the run log holds its message'
 
-#: The schema titles of the shared GCP fields (core/services.common.gcp.json).
-_KEY_FIELD = 'Service Account Key JSON'
-_AUTH_FIELD = 'Authentication Type'
-_PROJECT_FIELD = 'Project ID'
+#: Where the service account key is: the node's connection, never a setting of its own.
+_KEY_PLACE = 'the connection chosen for this node in Agent Connections'
+
+#: The project a call works in: the connection's (its Project ID, else the one its service account key names), never
+#: a node setting.
+_KEY_PROJECT = "the connection's project (its Project ID, else the one its service account key names)"
 
 #: Google's answers that a retry cannot change: beneath a RetryError, one of these is the reason, not the timeout.
 _REFUSALS = ('key refused', 'sign-in refused', 'no credentials', 'permission denied', 'not found')
@@ -261,44 +266,40 @@ def _said(error: BaseException) -> str:
     return ''
 
 
-def sentence(title: str, error: BaseException, not_found: str, auth_type: Any = 'service_account') -> str:
+def sentence(title: str, error: BaseException, not_found: str) -> str:
     """
     The one sentence a person is shown for a failed Google call.
+
+    The credentials are always the service account key of the node's Google
+    connection, so a refused key, a refused sign-in and missing credentials
+    all point there.
 
     Args:
         title: The node's title, which starts the sentence.
         error: What the call raised.
         not_found: What a NotFound means for this node, and the fields to fix.
-        auth_type: The node's authentication type, which says whose credentials Google refused.
 
     Returns:
         The sentence; never a host, key or value, nor the SDK's text but a 4xx's sanitized message.
     """
     kind = classify(error)
     if kind == 'key refused':
-        if auth_type == 'adc':
-            return f'{title}: Google refused the default credentials: choose a service account key on the node'
-        return f"{title}: Google refused the service account key: check the node's {_KEY_FIELD}"
+        return f'{title}: Google refused the service account key: check {_KEY_PLACE}'
     if kind == 'sign-in refused':
         # invalid_grant is a bad key, or a token dated wrong by this server's clock: name both
-        if auth_type == 'adc':
-            return (
-                f"{title}: Google refused the default credentials' sign-in (invalid_grant): choose a service "
-                "account key on the node, and check that this server's clock is right"
-            )
         return (
-            f"{title}: Google refused the service account's sign-in (invalid_grant): check the node's "
-            f"{_KEY_FIELD}, and that this server's clock is right"
+            f"{title}: Google refused the service account's sign-in (invalid_grant): check the key of "
+            f"{_KEY_PLACE}, and that this server's clock is right"
         )
     if kind == 'no credentials':
-        return f'{title}: no Google credentials: choose a service account key on the node'
+        return f'{title}: no usable Google credentials: check the service account key of {_KEY_PLACE}'
     if kind in ('TLS refused', 'timed out', 'unreachable'):
         return f"{title}: could not reach Google ({kind}): check this server's network access to Google Cloud"
     if kind == 'permission denied':
         # Google says why (an API not enabled, a missing role), which the caller needs: its words, sanitized
         said = _said(error)
         return (
-            f"{title}: Google refused access (permission denied): check the node's {_PROJECT_FIELD} "
+            f'{title}: Google refused access (permission denied): check {_KEY_PROJECT} '
             "and the service account's roles in Google Cloud" + (f' ({said})' if said else '')
         )
     if kind == 'not found':
@@ -336,38 +337,29 @@ def _local_words(error: BaseException) -> str:
     return sanitize_provider_message(str(error))
 
 
-def credentials_sentence(title: str, config: Any, error: BaseException, not_found: str) -> str:
+def credentials_sentence(title: str, error: BaseException, not_found: str) -> str:
     """
     The one sentence for credentials that could not be built at start (``get_gcp_credentials``).
 
-    ``GCPAuthError`` carries the SDK's error as its ``__context__``; what the
-    config itself says is read first (an unknown authType, a service account
-    with no key), then the chain, and a service-account key that failed
-    otherwise (not JSON, not an object, not a Google key body) is the key's
-    fault.
+    ``GCPAuthError`` carries the SDK's error as its ``__context__``: the chain
+    is read, and a service-account key that failed otherwise (empty, not JSON,
+    not an object, not a Google key body) is the key's fault, which is the
+    connection's.
 
     Args:
         title: The node's title, which starts the sentence.
-        config: The node's resolved config (``authType``, ``serviceAccountKey``).
         error: What ``get_gcp_credentials`` raised.
         not_found: What a NotFound means for this node, and the fields to fix.
 
     Returns:
         The sentence; never a host, key or value, nor the SDK's text but a 4xx's sanitized message.
     """
-    auth_type = config.get('authType', 'adc')
-    if auth_type not in ('adc', 'service_account'):
-        return f"{title}: unknown authentication type: check the node's {_AUTH_FIELD}"
-    if auth_type == 'service_account' and not config.get('serviceAccountKey'):
-        return f"{title}: no service account key: upload the key file in the node's {_KEY_FIELD}"
     if any(isinstance(link, ImportError) for link in _chain(error)):
         return (
             f'{title}: the Google client library is not installed on this server: '
             "the service operator must install the node's requirements"
         )
     if classify(error) is None:
-        # The key did not parse or is not a key body; with ADC the lookup failed
-        if auth_type == 'service_account':
-            return f"{title}: Google refused the service account key: check the node's {_KEY_FIELD}"
-        return f'{title}: no Google credentials: choose a service account key on the node'
-    return sentence(title, error, not_found, auth_type)
+        # The key did not parse or is not a key body: the connection's to fix
+        return f'{title}: Google refused the service account key: check {_KEY_PLACE}'
+    return sentence(title, error, not_found)

@@ -32,6 +32,7 @@
 
 import React, { CSSProperties, ReactNode, useEffect, useId, useRef } from 'react';
 import { commonStyles } from '../../themes/styles';
+import { useShellLook } from '../workspace/WorkspaceContext';
 
 // =============================================================================
 // CONSTANTS
@@ -40,9 +41,13 @@ import { commonStyles } from '../../themes/styles';
 /** The one canonical close glyph (U+2715 MULTIPLICATION X) used by every dialog. */
 export const CLOSE_GLYPH = '✕';
 
-/** Selector matching the tabbable elements inside a dialog (for focus + trap). */
+/**
+ * Selector matching the tabbable elements inside a dialog (for focus + trap).
+ * A negative tabindex takes any element out of the Tab order (the items of a
+ * roving-tabindex group other than its current one), so none of them match.
+ */
 export const FOCUSABLE_SELECTOR =
-	'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+	'a[href]:not([tabindex^="-"]), button:not([disabled]):not([tabindex^="-"]), textarea:not([disabled]):not([tabindex^="-"]), input:not([disabled]):not([tabindex^="-"]), select:not([disabled]):not([tabindex^="-"]), [tabindex]:not([tabindex^="-"])';
 
 /**
  * Stack of currently-open overlay layers (identity tokens), topmost last.
@@ -163,9 +168,9 @@ export function trapFocus(e: KeyboardEvent, container: HTMLElement): void {
 	const first = focusables[0];
 	const last = focusables[focusables.length - 1];
 	const active = document.activeElement;
-	// Shift+Tab off the first (or from outside the set) wraps to the last;
-	// Tab off the last wraps back to the first.
-	if (e.shiftKey && (active === first || !container.contains(active))) {
+	// Shift+Tab off the first, off the dialog box itself, or from outside the
+	// set wraps to the last; Tab off the last wraps back to the first.
+	if (e.shiftKey && (active === first || active === container || !container.contains(active))) {
 		e.preventDefault();
 		last.focus();
 	} else if (!e.shiftKey && active === last) {
@@ -203,6 +208,8 @@ export interface IModalProps {
 	noBodyPadding?: boolean;
 	/** Accessible label when `title` is not a plain string. */
 	ariaLabel?: string;
+	/** Classes on the box, for a window that draws its own frame over the stock one (the checkout's Desktop look). */
+	className?: string;
 }
 
 // =============================================================================
@@ -245,6 +252,7 @@ export function Modal({
 	width,
 	noBodyPadding,
 	ariaLabel,
+	className,
 }: IModalProps): React.ReactElement {
 	// Resolve the ✕: explicit prop wins; otherwise show it only when there is no
 	// footer (a footer carries the dismiss control, making a corner ✕ redundant).
@@ -254,6 +262,9 @@ export function Modal({
 	// `title` is a React node and no explicit ariaLabel was given — otherwise the
 	// dialog would end up unnamed for assistive tech.
 	const titleId = useId();
+	// The look it is drawn in, as data-rr-look on the backdrop. No stylesheet
+	// reads it any more; kept until the ShellLook plumbing is removed.
+	const look = useShellLook();
 	const labelledByTitle = ariaLabel == null && title != null && typeof title !== 'string';
 
 	// Ref to the dialog box, for focus placement and the Tab focus trap.
@@ -306,7 +317,7 @@ export function Modal({
 
 	return (
 		// Backdrop is inert: no onClick — clicking outside must NOT close (policy).
-		<div style={commonStyles.modalOverlay}>
+		<div style={commonStyles.modalOverlay} data-rr-look={look}>
 			<div
 				ref={dialogRef}
 				role="dialog"
@@ -315,6 +326,7 @@ export function Modal({
 				aria-labelledby={labelledByTitle ? titleId : undefined}
 				// tabIndex -1 lets the box itself hold focus when it has no tabbable child.
 				tabIndex={-1}
+				className={className}
 				style={width != null ? { ...commonStyles.modalDialog, width } : commonStyles.modalDialog}
 			>
 				{/* Header: title on the left, optional ✕ pushed to the trailing edge.

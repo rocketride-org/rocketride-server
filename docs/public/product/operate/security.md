@@ -10,26 +10,39 @@ authentication across its components.
 
 ## Credential isolation
 
-For the nodes that take their credentials from a connection (the LLM,
-embedding and vector store nodes, among others), API keys are not part of the
-pipeline definition. Each key is a connection, added in Settings > Agent
-Connections and stored encrypted, and a connection is chosen **per node**: a
-node gets only the connection chosen for it, and no connection grants access to
-more than one provider. The pipeline names no key:
+API keys, tokens, passwords and sign-in grants are not part of the pipeline
+definition. Each is a field of a **connection**, added in Settings > Agent
+Connections (in the RocketRide VS Code extension, or in the RocketRide web app,
+which a local engine serves at its own address, such as
+`http://localhost:5565/`) and sealed in the server's keyring. A node that takes
+one names its connection in its config; in the pipeline file, the node holds the
+name and no key:
 
 ```json
 {
   "id": "llm_1",
   "provider": "rocketride.llm_openai",
   "config": {
-    "model": "gpt-4o"
+    "connection": "OpenAI",
+    "model": "gpt-6.2-sol"
   }
 }
 ```
 
-A node's key belongs in its connection. A node that still declares its own
-key field holds what is written in that field, in the pipeline itself, so
-treat such a pipeline file as a secret (see [Pipeline file security](#pipeline-file-security)).
+- A connection resolves **per node**: a node gets only the connection it names,
+  and no connection grants access to more than one provider.
+- The name is looked up for the person who runs the pipeline: their own
+  connection, else their home team's, else the workspace's. A person from another
+  organization never uses yours.
+- A connection allows only what it lists (which models, collections or
+  databases), and the node refuses anything else, a value passed with a request
+  included.
+- A database connection hands the node its write login only when its **May
+  write** field is on.
+- No call to the server returns a secret.
+
+A node's own settings never hold a key, and a pipeline that holds one in a node
+setting is refused. See [Agent Connections](/concepts/how-agents-run#agent-connections).
 A `${...}` placeholder in a pipeline is never filled in from an environment
 at run time: it is text like any other in its setting (see the placeholder rule under
 [Pipeline process isolation](#pipeline-process-isolation)). See [Best Practices: Credential management](/guides/best-practices#credential-management).
@@ -40,20 +53,32 @@ Each running pipeline is a separate engine process (a task). A task does not
 inherit the engine's full environment, only an allowlist:
 
 - process basics: `PATH`, `HOME`, locale, TLS and proxy settings
-- interpreter and ML runtime settings (`PYTHON*`, `HF_*`, `CUDA_*`, and similar),
-  except the Hugging Face tokens (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
+- interpreter, package-tooling, and ML runtime prefixes (`PYTHON*`, `UV_*`,
+  `PIP_*`, `VIRTUAL_ENV*`, `LC_*`, `XDG_*`, `HF_*`, `HUGGINGFACE_*`,
+  `TRANSFORMERS_*`, `TOKENIZERS_*`, `TORCH_*`, `PYTORCH_*`, `CUDA_*`,
+  `NVIDIA_*`, `OMP_*`, `MKL_*`, `OPENBLAS_*`, `TIKTOKEN_*`, `NLTK_*`), except
+  the four Hugging Face token names (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
-  in with `RR_SUBPROCESS_ENV`
+  in with `RR_SUBPROCESS_ENV`. On a self-hosted engine, the secret-name filter
+  below does not run, so any other variable matching one of these prefixes
+  (such as `NVIDIA_API_KEY`, `HUGGINGFACE_API_KEY`, `HF_AUTH_TOKEN`,
+  `UV_PUBLISH_TOKEN`, `UV_INDEX_<NAME>_PASSWORD`, or `PIP_PASSWD`) passes to
+  built-in (non-published-node) tasks without opt-in, except host-specific path,
+  cache, and `uv` runtime variables (such as `HF_HOME`, `UV_NO_CACHE`, and
+  `UV_LINK_MODE`) that the Docker and Kubernetes launchers strip so containers
+  and pods use their own image or runtime values
+  — tasks running a published node use exact-name filtering as described below
+  — keep sensitive variables out of the engine's environment if tasks should
+  not read them
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
   `RR_PROC_PRIVATE`, `RR_TRUSTED_MODEL_CODE`, `RR_DUMPABLE`, `RR_MOCK` (test
   servers only), `RR_POOL_STARTUP_BILLED`, the operator's outbound proxy and
   CA file for the nodes' own calls, `RR_OUTBOUND_PROXY` (with its user name
   and password, when it has them) and `RR_OUTBOUND_CA_FILE`, and
   the engine's crash-reporting overrides on Linux, `RR_CRASHPAD_HANDLER` and
-  `RR_CRASHDB_DIR`. A bare
-  provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
-  self-hosted engine it reaches a task only when the operator names it in
-  `RR_SUBPROCESS_ENV`.
+  `RR_CRASHDB_DIR`. Provider variables outside those prefixes (such as
+  `OPENAI_API_KEY`) are not on the list: on a self-hosted engine they reach a
+  task only when the operator names them in `RR_SUBPROCESS_ENV`.
 
 No `ROCKETRIDE_` variable reaches a task, on any engine, whatever
 `RR_SUBPROCESS_ENV` names (a bare `*` included). `ROCKETRIDE_` is the clients'
@@ -71,8 +96,7 @@ the three RocketRide database nodes reach their database through the server's
 doors, and the server runs every statement.
 
   Separately from what a task's environment holds, the built-in nodes never
-  read it for a credential: a node takes its key from its connection or its
-  settings.
+  read it for a credential: a node takes its key from the connection it names.
   The object store and its secret, the engine's address, its API key and the
   fetch-URL signing key stay in the engine: a task's files and state go
   through it.
@@ -83,8 +107,10 @@ in the engine.
 A task that runs a node someone published (see
 [Publishing a node](https://github.com/rocketride-org/rocketride-server/tree/develop/docs/development/nodes#publishing-a-node)) gets only the
 exact names on that list: no prefix passes, the `RR_SUBPROCESS_ENV` ones
-included. It runs only under `--runtime=docker` or `--runtime=k8s`, in the
-task's own container; under `--runtime=spawn` the run is refused.
+included. It runs under whichever runtime the operator chose with `--runtime`
+(a subprocess, a container, or a pod); under `--runtime=spawn` it runs on the
+server's host, so a server that runs nodes from developers it does not trust
+should use `--runtime=docker` or `--runtime=k8s`.
 
 No `AWS_*` variable reaches a task by default: the engine's AWS identity
 (boto3's environment chain: keys, profile, web-identity role, container
@@ -94,8 +120,8 @@ These rules, and the stricter ones below, are what the engine passes: under
 `--runtime=k8s` the cluster can add variables of its own to a task's pod (see
 [Tasks in containers](/operate/self-hosting/task-containers#what-the-cluster-needs)).
 
-A hosted engine, and any task that shares the engine's host, is stricter,
-whatever `RR_SUBPROCESS_ENV` says:
+A hosted engine is stricter, whatever `RR_SUBPROCESS_ENV` says (self-hosted
+engines, including `--runtime=spawn`, do not apply these extra rules):
 
 - no `AWS_*`, `GOOGLE_*`, `AZURE_*`, `CLOUDSDK_*`, `GCE_*` or `KUBERNETES_*`
   variable passes, nor `MSI_ENDPOINT`, `MSI_SECRET`, `IDENTITY_ENDPOINT`,
@@ -150,6 +176,17 @@ whatever `RR_SUBPROCESS_ENV` says:
   or falls inside a variable or family it never passes) is refused: the
   engine does not start, and no task starts, until the entry is replaced by
   the names the tasks need. The error names the entry
+- an `RR_SUBPROCESS_ENV` entry naming a vendor tracing or telemetry switch
+  (`LANGSMITH_*`, `LANGCHAIN_*`, `OTEL_*`, `MISTRAL_OTLP_*`,
+  `MISTRAL_SDK_TELEMETRY`, `ENABLE_GCS_PYTHON_CLIENT_OTEL_TRACES`), or a prefix
+  spanning or inside one, refuses server start and every task's start, naming
+  the entry. None of these reaches a task by default on any engine; self-hosted
+  opt-in is unchanged
+- no node uses the engine host's own Google identity (Google Cloud
+  Application Default Credentials), on a managed or a self-hosted engine:
+  `tool_vertex_search`, `db_firestore` and `tool_gcs` take a Google
+  connection whose credential is a service account, with its JSON key, and
+  a connection of another kind is refused for them
 - a variable that passes only by a prefix does
   not pass when its name looks like a secret: a `_`-separated part of it
   starts or ends with `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`,
@@ -187,6 +224,14 @@ whatever `RR_SUBPROCESS_ENV` says:
   trace level names (such as `debugOut`), separated by commas without spaces,
   refuses the run; the same holds for the `trace` parameter of `POST /task`
 
+On every engine, hosted or self-hosted, `HYDRA_DB_BASE_URL`, `REDUCTO_BASE_URL`,
+`TWELVELABS_BASE_URL`, and `LLAMA_CLOUD_BASE_URL` are no longer read by their
+nodes; set the address in the node's connection (Custom endpoint or region).
+While one is set in the engine's environment (for `HYDRA_DB_BASE_URL`, when it
+names an endpoint other than the public API), any pipeline holding its node is
+refused before start, even when the variable is not opted in via
+`RR_SUBPROCESS_ENV`.
+
 On every engine, hosted or self-hosted, a pipeline may not hold the engine's
 `$ENV[...]` macro, which would read the engine's own environment: whatever
 the platform left in a task's environment on a hosted engine, the operator's
@@ -213,9 +258,8 @@ Nothing fills it: not the server, not the engine, not a client, and the
 server takes no environment from a client to fill it from. Its setting takes it
 as it takes any other text (a setting that must be a number refuses it), so the
 placeholder reads the same for every caller. A secret belongs in the
-node's connection, and any other value is written in the node's setting. The
-values kept as your organisation's, team's or user's variables stay where
-they are; no pipeline reads them.
+node's connection, and any other value is written in the node's setting. No
+pipeline reads an organisation's, team's or user's variables.
 
 On every engine, a pipeline's own copy of an option the engine sets on a
 task's command line is not passed to the task: `--autoterm`, `--monitor`,
@@ -267,9 +311,8 @@ and the hosted server's `RR_ENCRYPTION_KEY`,
 `ROCKETRIDE_DB_BROKER_URL` and `ROCKETRIDE_DB_BROKER_TOKEN` spellings never
 reach a task either, nor does `RR_PARAM_TOKEN_SECRET`: the engine no longer
 seals a pipeline's parameters, so nothing reads it, but a deployment that
-still sets it keeps the same guarantee. On a hosted engine, and for a task that shares the
-engine's host, the same holds for the cloud identity and Hugging Face
-variables listed above.
+still sets it keeps the same guarantee. On a hosted engine, the same holds for
+the cloud identity and Hugging Face variables listed above.
 
 Set them in the engine's own environment or its `.env` file. Pipelines cannot
 change `RR_` variables.
@@ -299,10 +342,9 @@ it. A model that does (its `config.json` names classes of its own in
 loads, naming the model and the setting. On a self-hosted engine you can
 allow such a model by naming its exact id in `RR_TRUSTED_MODEL_CODE`, a
 comma-separated list (no wildcard, no prefix): the task's loaders and the
-model server read it from their own environment. A hosted engine, or one
-whose tasks share its host, refuses to start with `RR_TRUSTED_MODEL_CODE`
-set, and so does each task: there, the embedding and named-entity nodes run
-no model's repository code.
+model server read it from their own environment. A hosted engine refuses to
+start with `RR_TRUSTED_MODEL_CODE` set, and so does each task: there, the
+embedding and named-entity nodes run no model's repository code.
 
 Not covered yet: the background removal (`background_removal`) and image
 caption (`caption`) nodes load the model their profile names (BiRefNet,
@@ -358,8 +400,12 @@ reaches the engine.
 
 A Webhook, Chat, or Dropper source node generates no credential of its own.
 When the pipeline starts, the node's Endpoint Info shows its address,
-`developerId.pipelineId.source`, and its URL, `<server>/webhook/<address>`.
-Every request carries an account API key (`rr_...`) in the
+`developerId.pipelineId.source`, and its URL, `<server>/webhook/<address>`. The
+server's HTTP data doors are `<server>/webhook/<address>` and
+`<server>/task/data/<address>`. A key scoped to one exact endpoint (not a `.*`
+pattern) may also post to the bare `/webhook`. The 3.x paths
+`/webhook/{project_id}/{source}` and `/task/data/{project_id}/{source}` are
+gone. Every request carries an account API key (`rr_...`) in the
 `Authorization: Bearer <key>` header, and the server checks on every call that
 the key's account may send to that address. Whose key is on the request is who
 pays. A URL never carries a credential: `?auth=` is not accepted. The URL may
@@ -370,7 +416,9 @@ key's frozen team refuses every other team root.
 - **Endpoint-scoped key** - minted from the Endpoint Info panel: permission
   `task.data` on that one address, frozen to your home team. Hand this one to
   external systems that can set a request header (n8n, scripts, partners); it
-  reaches nothing else. A native provider webhook that cannot add a header,
+  reaches nothing else. An `endpoints`-scoped key never resolves `@spec` — its
+  name calls start at `@me`, so use a full account key or the IDE to test
+  against a Play'd run. A native provider webhook that cannot add a header,
   such as GitHub's or Stripe's (they sign the request with their own secret),
   needs an HTTPS relay that verifies the provider's signature, then adds the
   key and forwards the request: the server does not check provider signatures.
@@ -400,21 +448,17 @@ tokens until `MCP_EXPECTED_AUDIENCE` is set; see
 ## Pipeline file security
 
 A `.pipe` file is plain JSON, and what a node's setting holds is stored in it
-in plain text. Keep keys out of it: choose a connection for the node, and the
-pipeline names no key at all. A key written into a node's own setting (for
-quick local testing) is stored in plain text — treat that file as a secret.
-Nothing in a pipeline is filled in from an environment at run time: a `${...}`
-placeholder stays as written.
+in plain text. It holds no key: a node names its connection
+(`"connection": "<name>"`), and the key stays in the keyring. Nothing in a
+pipeline is filled in from an environment at run time: a `${...}` placeholder
+stays as written.
 
-Do not commit `.pipe` files containing embedded credentials to version control.
-Add them to `.gitignore`:
-
-```gitignore
-*.pipe
-```
+A key someone typed into a node's setting by hand is still in the file: the
+server refuses such a pipeline at validate and start, but the file already holds
+the key. Check a pipeline file for keys before you commit or share it.
 
 In CI/CD, keep keys in connections on the server the pipeline runs on; the
-pipeline file then holds none.
+pipeline file names the connection and holds no key.
 
 ## Dependency scanning
 

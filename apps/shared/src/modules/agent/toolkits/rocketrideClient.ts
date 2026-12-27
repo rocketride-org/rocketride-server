@@ -32,18 +32,24 @@
  * - `{ "filepath": ... }` for `use`, `submit`, `restart`, `validate` and `deploy.add` is read from the run's workspace
  *   view, unsaved edits included, and passed as `pipeline`.
  * - Results go through `toolText`, except `getService(s)` (static schemas, not redacted) and the run
- *   token of a `use`, `submit` or `deploy.run` result, which stays readable.
+ *   token of a `use`, `submit` or `deploy.run` result, which stays readable. A media item an answer
+ *   holds inline keeps everything but its bytes (withoutMediaBytes).
+ * - A call the server refuses only because its uses wait for their owners' answers asks the user
+ *   through the conversation's consent dialog (`allow`), and is made once more when they allowed it.
  */
 
-import { Question, type RocketRideClient } from 'rocketride';
+import { Question, type ConsentQuestion, type RocketRideClient } from 'rocketride';
 
 import { isEnvFile } from '../../vfs/envFiles';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
+import { consentQuestionOf, refusalDialogOf } from '../../../tools/pipelines/authRequired';
 import { DEVELOPER_REQUIRED_GUIDANCE, isDeveloperRequiredRefusal } from '../../../tools/pipelines/developerRequired';
+import { MEDIA_KINDS } from '../model';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
-import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, type ClientGetter, type JsonObject } from './common';
+import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, workspacePath, type ClientGetter, type JsonObject } from './common';
 import { envRefusal } from './filesystem';
+import { AGENT_TRACE_LEVEL, requestTrace, tracedWires } from './runTrace';
 
 // =============================================================================
 // CONSTANTS
@@ -52,7 +58,7 @@ import { envRefusal } from './filesystem';
 /** The methods that cannot work over JSON, each with the JSON way to do the job. */
 const NOT_JSON: Record<string, string> = {
 	pipe: 'it returns a live data pipe; send text with send(token, text)',
-	sendFiles: 'it needs browser File objects; send text with send(token, text)',
+	sendFiles: 'it needs browser File objects; send text with send(token, text), or ask the user to drop the file into the pipeline\'s Playground',
 	addMonitor: 'it delivers events to a callback nothing reads; poll getTaskStatus(token) instead',
 	'log.openEventStream': 'it returns a live stream; read the log with log.read or log.segment',
 	'database.sequelize': 'it needs a constructor; run SQL with database.query',
@@ -63,14 +69,7 @@ const NOT_JSON: Record<string, string> = {
 export const PIPELINE_METHODS = new Set(['use', 'submit', 'restart', 'validate', 'deploy.add']);
 
 /** The methods that start a run. They take a pipeline only by `filepath`, so what runs is a file the user can see and undo, validated on save. */
-const RUN_METHODS = new Set(['use', 'submit', 'restart']);
-
-/**
- * How a status read says the control is gone: the server answers that it no longer exists
- * (task_server.control_by_id), or that it is not found. Any other failure (a dropped connection) does
- * not say the run stopped.
- */
-const GONE_CONTROL = /no longer exists|not found/i;
+export const RUN_METHODS = new Set(['use', 'submit', 'restart']);
 
 /** The methods whose top-level `token` is the run token, kept readable. */
 const RUN_TOKEN_METHODS = new Set(['use', 'submit', 'deploy.run']);
@@ -80,6 +79,9 @@ const APP_REF_METHODS = new Set(['use', 'submit']);
 
 /** The guide that documents every client method. */
 const GUIDE = '.rocketride/docs/ROCKETRIDE_typescript_API.md';
+
+/** What the model reads when the user closed the consent dialog of a refused run without allowing it; the finish rule knows the call by it. */
+export const NOT_ALLOWED = 'the user did not allow the run to use their connections, so nothing ran. Do not start it again unless they ask';
 
 /** What a cut result tells the model to do. */
 const RESULT_HINT = 'ask for less, such as one item or a smaller page';
@@ -93,10 +95,12 @@ const SERVICE_HINT = 'the rest of this service is not available; validate report
 /** What the model reads about the RocketRide client, joined into the prompt with the toolkit. */
 const INSTRUCTIONS = `## RocketRide client
 
-- Call any RocketRide client method with rocketride_client, named as .rocketride/docs/ROCKETRIDE_typescript_API.md names it, with its arguments in order in params, because that guide documents every method.
+- Call any RocketRide client method with rocketride_client, with its arguments in order in params. The Guides section shows the common calls; .rocketride/docs/ROCKETRIDE_typescript_API.md documents the rest.
 - Skip the guide's install, environment and connect steps, because the client is already connected and signed in as the user.
-- Pass a workspace pipeline as {"filepath": "pipelines/<name>.pipe"}, because the tool reads it from the workspace, unsaved edits included.
-- Credentials come from Agent Connections: a node with a credentials block takes no key in the pipeline. When a node has no usable connection, ask the user to choose one with ask_user kind "connection", passing node (its component id, such as llm_openai_1) and, optionally, agent (the pipeline's agent key as credentials.agents() lists it).
+- Pass a workspace pipeline as {"filepath": "pipelines/<id>/<id>.pipe"}, because the tool reads it from the workspace, unsaved edits included.
+- A node with a credentials block names its connection in its config as "connection": "<name>" and takes no key in the pipeline. When validate or a refused run says a node's connection is missing or cannot serve it, ask the user with ask_user kind "connection", passing node (its component id, such as llm_openai_1), type (its connection type) and name (the name the node gives).
+- credentials.create, credentials.update and credentials.delete always stop for the user's OK.
+- A send or chat to a run you started can end with "Trace of this request": what each step received and which wired inputs received nothing. Read it before you change anything, and when the answer is empty or wrong, fix the first step that received nothing. For the content itself, start the run with "pipelineTraceLevel": "full".
 - Make file changes with the file tools, because they keep the editor in step and validate every .pipe save.`;
 
 /** What the model reads about `rocketride_client`: what to pass, what is refused, one example. */
@@ -104,12 +108,14 @@ const DESCRIPTION = `Call one RocketRide client method and return its result as 
 
 - method: the method as ROCKETRIDE_typescript_API.md names it, for example "validate", "use", "getTaskStatus", "deploy.add" or "log.read".
 - params: its arguments in order; leave it out when there are none.
-- For use, submit, restart, validate and deploy.add, pass a workspace pipeline as {"filepath": "pipelines/<name>.pipe"}.
+- For use, submit, restart, validate and deploy.add, pass a workspace pipeline as {"filepath": "pipelines/<id>/<id>.pipe"}.
+- To give a run its input: for a chat source, {"method": "chat", "params": [{"token": "<run token>", "question": "<text>"}]}; for a webhook or dropper source, {"method": "send", "params": ["<run token>", "<text>"]}.
+- Deploy a pipeline with deploy.add; deploy.addPipe and deploy.createPipe need a local disk and fail here.
 - For use and submit, a deployed app's own pipe runs by reference as {"app": {"appId": "<developerId>.<slug>", "pipe": "pipelines/<name>.pipe", "version": <n>}}.
 - Methods that hand out credentials, the raw call and request, and the fs* store methods are refused; the error says what to use instead.
 - Secret values in results show as [redacted], and long results are cut.
 
-Example: rocketride_client { "method": "use", "params": [{ "filepath": "pipelines/chat.pipe" }] } starts the pipeline and returns its token.`;
+Example: rocketride_client { "method": "use", "params": [{ "filepath": "pipelines/chat/chat.pipe" }] } starts the pipeline and returns its token.`;
 
 // =============================================================================
 // METHOD NAMES
@@ -285,11 +291,35 @@ function resultText(method: string, result: unknown, hide: (text: string) => str
 	if (method === 'getServices') return clip(JSON.stringify(catalogOf(result), null, 1), CATALOG_HINT);
 	if (method === 'getService') return clip(JSON.stringify(result, null, 1), SERVICE_HINT);
 
-	if (RUN_TOKEN_METHODS.has(method) && isJsonObject(result) && typeof result.token === 'string') {
-		const { token, ...rest } = result;
+	const shown = withoutMediaBytes(result);
+	if (RUN_TOKEN_METHODS.has(method) && isJsonObject(shown) && typeof shown.token === 'string') {
+		const { token, ...rest } = shown;
 		return clip(hide(JSON.stringify({ token, ...redactSecrets(rest, hide) }, null, 1)), RESULT_HINT);
 	}
-	return toolText(result, RESULT_HINT, hide);
+	return toolText(shown, RESULT_HINT, hide);
+}
+
+/** What stands in a tool result for an answer's inline media bytes. */
+function bytesLeftOut(chars: number): string {
+	return `[${chars} characters of base64 left out: ask without mediaReturn "inline" to get the item as a stored file's path]`;
+}
+
+/**
+ * A run's result with the inline bytes of every media item in its answers left out: an image, audio or
+ * video item the node returned inline (`data`, base64) keeps its type and anything else it holds, so the
+ * model learns what came back without the bytes reaching a tool result. Anything else is returned as it is.
+ */
+function withoutMediaBytes(result: unknown): unknown {
+	if (!isJsonObject(result) || !Array.isArray(result.answers)) return result;
+	const answers = result.answers.map((entry: unknown) => {
+		if (!isJsonObject(entry) || !Array.isArray(entry.answer)) return entry;
+		const items = entry.answer.map((item: unknown) => {
+			if (!isJsonObject(item) || !MEDIA_KINDS.some((kind) => kind === item.type) || !isJsonObject(item.value) || typeof item.value.data !== 'string') return item;
+			return { ...item, value: { ...item.value, data: bytesLeftOut(item.value.data.length) } };
+		});
+		return { ...entry, answer: items };
+	});
+	return { ...result, answers };
 }
 
 // =============================================================================
@@ -308,19 +338,27 @@ export class RocketRideClientToolkit extends AgentToolkit {
 	/** Hides the values the run's file tools hid. */
 	private readonly hide: (text: string) => string;
 	/** Hears each call that worked, to record the runs this conversation starts. */
-	private readonly runs?: Pick<RunLedger, 'afterCall'>;
+	private readonly runs?: Pick<RunLedger, 'afterCall' | 'owned'>;
+	/** Asks the user the consent question a refused run carries; resolves true once they allowed it. */
+	private readonly allow?: (question: ConsentQuestion) => Promise<boolean>;
+	/** Gives the running call one more use of the checked client once the user allowed it (the run's approvals). */
+	private readonly renew?: (method: string, params: readonly unknown[]) => boolean;
 
 	/**
 	 * Builds the toolkit.
 	 *
 	 * @param runs - The run ledger, when the run keeps one.
+	 * @param allow - Asks the user a refused run's consent question, when the conversation can show it; without it the refusal is the call's failure.
+	 * @param renew - The run's approvals' renew, so the retry of an asked call the user allowed passes the checked client.
 	 */
-	constructor(client: ClientGetter, vfs: IWorkspaceFileSystem, hide = (text: string): string => text, runs?: Pick<RunLedger, 'afterCall'>) {
+	constructor(client: ClientGetter, vfs: IWorkspaceFileSystem, hide = (text: string): string => text, runs?: Pick<RunLedger, 'afterCall' | 'owned'>, allow?: (question: ConsentQuestion) => Promise<boolean>, renew?: (method: string, params: readonly unknown[]) => boolean) {
 		super();
 		this.client = client;
 		this.vfs = vfs;
 		this.hide = hide;
 		this.runs = runs;
+		this.allow = allow;
+		this.renew = renew;
 	}
 
 	tools(): AgentTool[] {
@@ -353,28 +391,83 @@ export class RocketRideClientToolkit extends AgentToolkit {
 		const given = paramsOf(args.params);
 		const { owner, fn } = resolveMethod(requireClient(this.client), method);
 		const { params, path } = await withPipelineFile(method, given, this.vfs);
-		const clientParams = method === 'chat' ? chatParams(params) : params;
+		const version = path === undefined ? undefined : this.vfs.version(path);
+		const shaped = method === 'chat' ? chatParams(params) : params;
+		// step: a run the agent starts records its flow, so each answer can say what every step received
+		const clientParams = method === 'use' && isJsonObject(shaped[0]) && isJsonObject(shaped[0].pipeline) && shaped[0].pipelineTraceLevel === undefined ? [{ ...shaped[0], pipelineTraceLevel: AGENT_TRACE_LEVEL }, ...shaped.slice(1)] : shaped;
 		// step: a run's act (use, submit, restart) names the file it read, so the approval list can ask when the agent wrote it; the client call carries the pipeline only
 		const actParams = RUN_METHODS.has(method) && path !== undefined && isJsonObject(clientParams[0]) ? [{ ...clientParams[0], filepath: path }, ...clientParams.slice(1)] : clientParams;
 		return {
 			act: { name: method, params: actParams },
 			run: async () => {
-				let result: unknown;
-				try {
-					result = await fn.apply(owner, clientParams);
-				} catch (err) {
-					const reason = messageOf(err);
-					// An organization with no developer id runs nothing: the model is
-					// told what the user must do, as Play's own offer tells the user
-					if (isDeveloperRequiredRefusal(err)) throw new Error(`${method} failed: ${reason}. ${DEVELOPER_REQUIRED_GUIDANCE}`);
-					throw new Error(`${method} failed: ${reason}.`);
-				}
-				const note = await this.runs?.afterCall(method, params, result);
-				const text = resultText(method, result, this.hide);
-				return note ? `${text}\n${note}` : text;
+				// step: read before the call, since another request to the run may move the log position while this one is out
+				const run = this.runs?.owned(byToken(sentTo(method, clientParams)));
+				const from = run?.logSeq;
+				const result = await this.call(method, clientParams, () => fn.apply(owner, clientParams));
+				// step: a file saved since it was read is not what the run loaded, so the run is recorded as a run of no file
+				const unsaved = (): boolean => path === undefined || this.vfs.version(path) === version;
+				await this.runs?.afterCall(method, unsaved() ? actParams : clientParams, result, unsaved);
+				return resultText(method, result, this.hide) + (await this.traceNote(run, from, result));
 			},
 		};
 	}
+
+	/**
+	 * The account of the request a `send` or `chat` made to a run this conversation started with a trace:
+	 * what each step received, what failed and which wired inputs stayed empty (runTrace.ts).
+	 *
+	 * @param run - The run the request went to, when it is this conversation's.
+	 * @param from - Where the run's log stood before the request.
+	 * @returns The account, set off from the result, or '' when there is none.
+	 */
+	private async traceNote(run: RunRecord | undefined, from: number | undefined, result: unknown): Promise<string> {
+		const client = this.client();
+		if (!run?.wires || !client || !isJsonObject(result) || typeof result.traceId !== 'string') return '';
+		// hide goes in with the request: the account cuts its errors and values, and a value is hidden before its cut
+		return this.hide(await requestTrace(client, run, result.traceId, from, undefined, this.hide));
+	}
+
+	/**
+	 * Makes a prepared call. A run the server refused only because its uses wait for their owners'
+	 * answers asks the user the question it carries (the conversation shows the consent dialog), and
+	 * is made once more when they allowed it: the answer renews the call's approval for that one retry.
+	 *
+	 * @param method - The method, for the failure's words.
+	 * @param params - The call's arguments, as the client gets them.
+	 * @param make - Makes the call.
+	 * @returns The call's result.
+	 * @throws When the call fails, is refused again, or the user did not allow the run; the message says which.
+	 */
+	private async call(method: string, params: readonly unknown[], make: () => unknown): Promise<unknown> {
+		try {
+			return await make();
+		} catch (err) {
+			const question = this.allow && refusalDialogOf(err) === 'consent' ? consentQuestionOf(err) : null;
+			if (!question || !this.allow) throw callFailure(method, err);
+			if (!(await this.allow(question))) throw new Error(`${method} failed: ${NOT_ALLOWED}.`);
+			this.renew?.(method, params);
+			try {
+				return await make();
+			} catch (again) {
+				throw callFailure(method, again);
+			}
+		}
+	}
+}
+
+/**
+ * What the model reads when a call failed.
+ *
+ * @param method - The method.
+ * @param err - What the call threw.
+ * @returns `<method> failed: <reason>.`, with what the user must do when their organization has no developer id.
+ */
+function callFailure(method: string, err: unknown): Error {
+	const reason = messageOf(err);
+	// An organization with no developer id runs nothing: the model is
+	// told what the user must do, as Play's own offer tells the user
+	if (isDeveloperRequiredRefusal(err)) return new Error(`${method} failed: ${reason}. ${DEVELOPER_REQUIRED_GUIDANCE}`);
+	return new Error(`${method} failed: ${reason}.`);
 }
 
 // =============================================================================
@@ -382,20 +475,26 @@ export class RocketRideClientToolkit extends AgentToolkit {
 // =============================================================================
 
 /**
- * Says which runs this conversation started, so send, chat and tool reach them with no card, and
- * terminate and restart act on them without asking in Auto mode or with their grant on (approval.ts).
- * - A `use` the engine answers with `reused: false`, or a `submit` answered `resolved: '@spec'` and
- *   `converged: 'started'`, created a control; its status is read at once and recorded (control id,
- *   project_id, source, startTime, scope, conversation). A `deploy.run`, and a submit by name, is
- *   never recorded: its control may be anyone's.
+ * Says which runs this conversation acts on as its own, so send, chat and tool reach them with no card,
+ * and terminate and restart act on them without asking in Auto mode or with their grant on (approval.ts).
+ * - A `use`, or a `submit` that sent a pipeline (a workspace file, or an app's pipe by reference), is
+ *   recorded from a status read right after it (control id, project_id, source, startTime, scope,
+ *   conversation) when its reply names a control that is this conversation's: one the call created
+ *   (`converged: 'started'`), one already in the records, or one the user let the call put its pipeline
+ *   on (`adopt`, from the approval of a call that lands on a live run this conversation did not start).
+ * - The server answers a control that already served the caller with `converged: 'none'` (and a `use`
+ *   with `reused: true`), whether it restarted it in place with the pipeline sent or attached to it as it
+ *   runs (an identical pipeline, or `useExisting`); the reply does not say which. So a control outside
+ *   the records that no approval adopted is never recorded from such a reply. A `deploy.run`, and a
+ *   submit by name, is never recorded: what serves a name may be a run someone else started.
  * - Ownership is the control id alone: ids are random and never reused, while a control's startTime
  *   changes when its engine restarts or wakes from idle. Before a send, chat or tool goes free, and
  *   right before an unasked terminate or restart, `recheck` reads the status again: the control must
  *   still answer, in the scope it started in.
- * - An edited spec starts a NEW control (the old one lives until its idle ttl), so a fresh control for
- *   a project and source this conversation ran in an earlier turn supersedes that one, which is
- *   terminated through the approvals when they let it through without a card (else it stays up and the
- *   model is told). A control this turn started is never superseded automatically.
+ * - A caller has one control per pipe, and a pipeline sent again with changes restarts it in place
+ *   under the same token, so a reply replaces the record of its own token and leaves every other
+ *   record as it is. Nothing is stopped for the agent: a run stops when it is terminated or its idle
+ *   ttl ends.
  * Records live in the session file, so a reloaded conversation still owns its runs.
  */
 
@@ -425,6 +524,30 @@ export function byToken(token: unknown): RunTarget {
 	return { token: typeof token === 'string' && token ? token : undefined };
 }
 
+/**
+ * Whether submit's options sent a pipeline: a workspace file (read into `pipeline`) or an app's pipe by
+ * reference (`app`). A submit by `name` sent none, as the server tells the two apart.
+ */
+function sentPipeline(o: unknown): boolean {
+	return isJsonObject(o) && (o.name === undefined || o.name === null);
+}
+
+/** The token a send or chat is given; undefined for any other call. */
+export function sentTo(method: unknown, params: unknown): unknown {
+	const first: unknown = Array.isArray(params) ? params[0] : undefined;
+	return method === 'send' ? first : method === 'chat' && isJsonObject(first) ? first.token : undefined;
+}
+
+/** The workspace file a use, submit or restart names in its options, spelled as its read spells it (`./pipelines/a.pipe` is `pipelines/a.pipe`); undefined for an app's own pipe, and for a path the read refuses. */
+export function fileOf(o: unknown): string | undefined {
+	if (!isJsonObject(o) || typeof o.filepath !== 'string') return undefined;
+	try {
+		return workspacePath(o.filepath.trim());
+	} catch {
+		return undefined;
+	}
+}
+
 /** What the approvals ask about runs. */
 export interface RunOwnership {
 	/**
@@ -440,6 +563,14 @@ export interface RunOwnership {
 	 * @returns null when the run is still the one recorded, else why not.
 	 */
 	recheck(record: RunRecord): Promise<string | null>;
+	/**
+	 * The user let a call put its pipeline on a live run this conversation did not start: while the call
+	 * runs, a reply that names that run records it as this conversation's.
+	 *
+	 * @param token - The run's control id.
+	 * @returns Ends the adoption; called once the call settled, whatever its outcome.
+	 */
+	adopt(token: string): () => void;
 }
 
 /** What the ledger needs from its run. */
@@ -452,12 +583,6 @@ export interface RunLedgerOptions {
 	currentScope: () => string;
 	/** The conversation (session id). */
 	conversationId: string;
-	/**
-	 * Stops a superseded run through the approvals, never with a card (Approvals.runUnasked on a
-	 * `terminate` act): true once it ran, false when the approvals would ask or refuse. Absent: no
-	 * superseded run is stopped, and the model is told it is still up.
-	 */
-	terminate?: (token: string) => Promise<boolean>;
 }
 
 // =============================================================================
@@ -468,6 +593,8 @@ export interface RunLedgerOptions {
 export class RunLedger implements RunOwnership {
 	/** The records this run added, in order. */
 	readonly started: RunRecord[] = [];
+	/** The runs calls still running were let put their pipeline on (adopt), each with how many such calls hold it. */
+	private readonly adopted = new Map<string, number>();
 
 	/**
 	 * @param records - The conversation's records; the ledger adds to and refreshes this array in place.
@@ -495,98 +622,77 @@ export class RunLedger implements RunOwnership {
 		return null;
 	}
 
-	/**
-	 * Hears a rocketride_client call that worked: a fresh `use` or `submit` is recorded (and stops the
-	 * earlier control it supersedes), and a restart refreshes the record of the run it named.
-	 *
-	 * @returns A note for the model when an earlier run was stopped, else undefined.
-	 */
-	async afterCall(method: string, params: readonly unknown[], result: unknown): Promise<string | undefined> {
-		if (method === 'use' || method === 'submit') return this.recordStart(result);
-		if (method === 'restart') {
-			const record = this.owned(restartTarget(params[0]));
-			if (record) await this.refresh(record);
-		}
-		return undefined;
+	adopt(token: string): () => void {
+		this.adopted.set(token, (this.adopted.get(token) ?? 0) + 1);
+		let held = true;
+		return () => {
+			if (!held) return;
+			held = false;
+			const left = (this.adopted.get(token) ?? 1) - 1;
+			if (left > 0) this.adopted.set(token, left);
+			else this.adopted.delete(token);
+		};
 	}
 
 	/**
-	 * Records a control that `use`, or a `submit` of a pipeline, created, from a status read. An
-	 * earlier control this conversation started in an EARLIER turn for the same project and source is
-	 * superseded: the engine never applies an edited spec to it, and it would live on until its idle
-	 * ttl, so it is terminated through the approvals and its record dropped. In Auto, or with the runStops
-	 * grant, that happens with no card even when the user has attached to the earlier run since; the note
-	 * and the grant's description say so. A control started in this turn is never superseded: two runs of
-	 * edited copies in one turn must not stop each other.
+	 * Hears a rocketride_client call that worked: a `use`, or a `submit` that sent a pipeline, is recorded
+	 * when its reply names a control that is this conversation's (recordStart), and a restart refreshes the
+	 * record of the run it named.
 	 *
-	 * @returns A note naming the runs stopped, and those left up, or undefined.
+	 * @param unsaved - Whether the file the call read is still as it read it (recordStart).
 	 */
-	private async recordStart(result: unknown): Promise<string | undefined> {
-		if (!isJsonObject(result) || typeof result.token !== 'string') return undefined;
-		if (result.reused !== false && !(result.resolved === '@spec' && result.converged === 'started')) return undefined;
+	async afterCall(method: string, params: readonly unknown[], result: unknown, unsaved: () => boolean = () => true): Promise<void> {
+		if (method === 'use' || (method === 'submit' && sentPipeline(params[0]))) return this.recordStart(result, params[0], unsaved);
+		if (method === 'restart') {
+			const record = this.owned(restartTarget(params[0]));
+			if (record) await this.refresh(record, params[0]);
+		}
+	}
+
+	/**
+	 * Records the control a call's reply names, from a status read, when it is this conversation's: one the
+	 * call created (`converged: 'started'`), one already recorded (restarted in place, or attached as it
+	 * runs: the reply does not say which, and either way the record is read again), or one adopted for the
+	 * call. A record of the same token is replaced; every other record stays as it is. The wires are kept only
+	 * for a run known to record a trace: a run the call attached to keeps the level it was started with. A run
+	 * that ignored the pipeline sent goes on running another one, so it is no run of the file.
+	 *
+	 * @param options - The call's first argument, as its act names it: with the `filepath` it read.
+	 * @param unsaved - Whether that file is still as the call read it. Asked again once the status is read: a save
+	 *   that lands in that wait finds no record to take the file off.
+	 */
+	private async recordStart(result: unknown, options: unknown, unsaved: () => boolean): Promise<void> {
+		if (!isJsonObject(result) || typeof result.token !== 'string') return;
 		const { token } = result;
+		const earlier = this.owned(byToken(token));
+		if (result.converged !== 'started' && !this.adopted.has(token) && !earlier) return;
+		const ignored = Array.isArray(result.ignored) && result.ignored.includes('pipeline');
+		const path = ignored ? undefined : fileOf(options);
+		const wires = ignored ? earlier?.wires : result.converged === 'started' || earlier?.wires ? tracedWires(options) : undefined;
 		let record: RunRecord;
 		try {
 			const status = await this.status(token);
-			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId };
+			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId, path: unsaved() ? path : undefined, wires, logSeq: earlier?.logSeq };
 		} catch (err) {
-			console.log(`[agent] run ${token} started, but its status could not be read, so it is not recorded as this conversation's: ${messageOf(err)}`);
-			return undefined;
+			console.log(`[agent] run ${token} answered, but its status could not be read, so no new record of it is written: ${messageOf(err)}`);
+			return;
 		}
-		// step: only an earlier turn's run of the same pipeline is superseded; this turn's are left alone
-		const superseded = this.records.filter((r) => r.token !== token && r.projectId === record.projectId && r.source === record.source && r.scopeKey === record.scopeKey && !this.started.includes(r));
-		const at = this.records.findIndex((r) => r.token === token);
-		if (at >= 0) this.records.splice(at, 1);
-		this.records.push(record);
-		this.started.push(record);
-		const { gone, kept } = await this.terminateSuperseded(superseded);
-		const notes: string[] = [];
-		if (gone.length) notes.push(`Stopped this conversation's earlier run of the same pipeline (${gone.join(', ')}), even if the user had attached to it since; the new run replaces it, so use its token from now on.`);
-		if (kept.length) notes.push(`This conversation's earlier run of the same pipeline is still up (${kept.join(', ')}); the new run replaces it, so stop the old one with terminate when you no longer need it.`);
-		return notes.length ? notes.join(' ') : undefined;
+		// step: the token's earlier record, from this turn or an earlier one, gives way to the new one
+		const replace = (records: RunRecord[]): void => {
+			const at = records.findIndex((r) => r.token === token);
+			if (at >= 0) records.splice(at, 1);
+			records.push(record);
+		};
+		replace(this.records);
+		replace(this.started);
 	}
 
-	/**
-	 * Terminates earlier controls this conversation started, through the approvals with no card, and
-	 * drops their records. One whose terminate fails is dropped only when its status read says it is gone
-	 * (GONE_CONTROL); one the approvals would ask about, one that still answers, and one whose status can't
-	 * be read keep their records.
-	 *
-	 * @returns The control ids that are gone now, and those left up.
-	 */
-	private async terminateSuperseded(old: RunRecord[]): Promise<{ gone: string[]; kept: string[] }> {
-		const gone: string[] = [];
-		const kept: string[] = [];
-		const terminate = this.o.terminate;
-		for (const record of old) {
-			try {
-				// step: Ask mode without the runStops grant would need a card, so the run is left up and the model told
-				if (!terminate || !(await terminate(record.token))) {
-					kept.push(record.token);
-					continue;
-				}
-			} catch (err) {
-				// step: a control the server says no longer exists is gone already; one that still answers, or whose
-				// status could not be read for another reason (a dropped connection), leaves it recorded and up
-				const gone = await this.status(record.token).then(
-					() => false,
-					(statusErr: unknown) => GONE_CONTROL.test(messageOf(statusErr))
-				);
-				if (!gone) {
-					console.log(`[agent] the superseded run ${record.token} could not be confirmed stopped: ${messageOf(err)}`);
-					kept.push(record.token);
-					continue;
-				}
-			}
-			const at = this.records.indexOf(record);
-			if (at >= 0) this.records.splice(at, 1);
-			gone.push(record.token);
+	/** Refreshes a record after a restart, which keeps the run's trace level, and its pipeline when it sent none; one whose status cannot be read stays as it was, and its recheck then fails. */
+	private async refresh(record: RunRecord, options: unknown): Promise<void> {
+		if (isJsonObject(options) && options.pipeline) {
+			record.path = fileOf(options);
+			if (record.wires) record.wires = tracedWires({ pipelineTraceLevel: AGENT_TRACE_LEVEL, ...options });
 		}
-		return { gone, kept };
-	}
-
-	/** Refreshes a record after a restart; one whose status cannot be read stays as it was, and its recheck then fails. */
-	private async refresh(record: RunRecord): Promise<void> {
 		try {
 			const status = await this.status(record.token);
 			Object.assign(record, { projectId: status.project_id, source: status.source, startTime: status.startTime });

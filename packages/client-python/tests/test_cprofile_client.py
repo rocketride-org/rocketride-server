@@ -17,9 +17,10 @@ So these tests deliberately go through the public client methods rather than
 the same gap.  Argument forwarding is asserted on echoed values, not just on
 "did not raise" — dropping the arguments silently would otherwise still pass.
 
-Most cases work against a server with no session running, so they have no
-effect on anything else using the shared test server.  The ones that must
-start a session scope it to their own task, never the server process.
+Most cases work against a fresh private task with no session running (direct
+server profiling requires ``sys.admin``, which the OSS test server does not
+grant).  Using a distinct pipeline shape isolates its engine subprocess from
+any profiled task on the shared test server.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import uuid
 import pytest
 from echo_pipeline import get_echo_pipeline
 from rocketride import RocketRideClient
+from rocketride.core.exceptions import CommandException
 
 TEST_CONFIG = {
     'uri': os.getenv('ROCKETRIDE_URI', 'http://127.0.0.1:5565'),
@@ -37,6 +39,23 @@ TEST_CONFIG = {
 }
 
 NO_DATA = 'No profiling data available. Run a session first.'
+
+# A task session lives in its engine process, and anyone but an admin may
+# profile only a private engine whose key names them, so the runs profiled here
+# ask for one with the engine argument --isolated (a run without it is on a
+# shared engine, and the server ignores its threads and args). An isolated
+# engine is keyed by the pipeline's shape, a digest of the call's threads, args
+# and paying org, and the caller: two isolated runs of one caller with the same
+# shape, threads and args hold one engine. So each test takes a thread count no
+# other test or suite uses.
+ISOLATED = ['--isolated']
+
+
+def _unprofiled_pipeline(project_id: str) -> dict:
+    """Echo pipeline with a distinct lane wiring so it gets its own unprofiled engine."""
+    spec = get_echo_pipeline(project_id)
+    spec['components'][1]['input'] = [{'lane': 'table', 'from': 'webhook_1'}]
+    return spec
 
 
 @pytest.fixture
@@ -51,41 +70,68 @@ async def client():
             await rr.disconnect()
 
 
+@pytest.fixture
+async def unprofiled_task(client):
+    """A private task on an engine with no profiling session yet.
+
+    It runs with ISOLATED: without it the run lands on a shared engine, which
+    only sys.admin may profile. No fixture user starts a session, so the five
+    tests can share the one engine its threads and args key.
+    """
+    token = (
+        await client.use(
+            pipeline=_unprofiled_pipeline(f'cprofile_idle_{uuid.uuid4().hex[:8]}'), threads=13, args=ISOLATED
+        )
+    )['token']
+    try:
+        yield token
+    finally:
+        await _cleanup(client, token)
+
+
 class TestCProfileClientContract:
     """Every cprofile_* method must reach the server and carry its arguments."""
 
     @pytest.mark.asyncio
-    async def test_status_reaches_the_server(self, client):
+    async def test_direct_server_profiling_requires_sys_admin(self, client):
+        """Without a target, direct server profiling reaches the server and is refused without sys.admin."""
+        with pytest.raises(CommandException, match='Profiling requires a private engine or sys.admin'):
+            await client.cprofile_status()
+
+    @pytest.mark.asyncio
+    async def test_status_reaches_the_server(self, client, unprofiled_task):
         """The cheapest possible proof that the call is well-formed."""
-        status = await client.cprofile_status()
+        status = await client.cprofile_status(target=unprofiled_task)
 
         assert 'active' in status, status
 
     @pytest.mark.asyncio
-    async def test_stop_without_a_session_is_reported_not_raised(self, client):
+    async def test_stop_without_a_session_is_reported_not_raised(self, client, unprofiled_task):
         """No session: the server answers with an error status, not an exception."""
-        result = await client.cprofile_stop()
+        result = await client.cprofile_stop(target=unprofiled_task)
 
         assert result.get('status') == 'error', result
 
     @pytest.mark.asyncio
-    async def test_report_without_a_session_returns_the_placeholder(self, client):
-        result = await client.cprofile_report()
+    async def test_report_without_a_session_returns_the_placeholder(self, client, unprofiled_task):
+        result = await client.cprofile_report(target=unprofiled_task)
 
         assert result['report'] == NO_DATA
 
     @pytest.mark.asyncio
-    async def test_report_tree_forwards_its_tuning_arguments(self, client):
+    async def test_report_tree_forwards_its_tuning_arguments(self, client, unprofiled_task):
         """max_depth/min_pct/include_system are sent when the caller sets them."""
-        result = await client.cprofile_report_tree(max_depth=7, min_pct=0.5, include_system=False)
+        result = await client.cprofile_report_tree(
+            target=unprofiled_task, max_depth=7, min_pct=0.5, include_system=False
+        )
 
         # No session yet, so the server reports that rather than a tree — the
         # point here is that a call carrying four arguments is accepted at all
         assert result.get('error') == NO_DATA, result
 
     @pytest.mark.asyncio
-    async def test_threads_without_a_session_returns_the_placeholder(self, client):
-        result = await client.cprofile_threads()
+    async def test_threads_without_a_session_returns_the_placeholder(self, client, unprofiled_task):
+        result = await client.cprofile_threads(target=unprofiled_task)
 
         assert result == {'threads': [], 'error': NO_DATA}, result
 
@@ -96,7 +142,9 @@ class TestCProfileClientContract:
         Scoped to a task rather than the server process: an engine-level
         session would profile everything else using this shared test server.
         """
-        token = (await client.use(pipeline=get_echo_pipeline(f'cprofile_{uuid.uuid4().hex[:8]}')))['token']
+        token = (
+            await client.use(pipeline=get_echo_pipeline(f'cprofile_{uuid.uuid4().hex[:8]}'), threads=11, args=ISOLATED)
+        )['token']
         try:
             started = await client.cprofile_start(target=token, session='contract-session')
             assert started.get('status') == 'started', started
@@ -123,7 +171,9 @@ class TestCProfileClientContract:
         Data goes through the pipeline so engine worker threads run while
         profiled, not only the one answering these commands.
         """
-        token = (await client.use(pipeline=get_echo_pipeline(f'cprofile_{uuid.uuid4().hex[:8]}')))['token']
+        token = (
+            await client.use(pipeline=get_echo_pipeline(f'cprofile_{uuid.uuid4().hex[:8]}'), threads=12, args=ISOLATED)
+        )['token']
         try:
             assert (await client.cprofile_start(target=token)).get('status') == 'started'
             await client.send(token, 'profile me', {}, 'text/plain')

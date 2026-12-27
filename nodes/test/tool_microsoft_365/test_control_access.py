@@ -24,7 +24,8 @@
 """
 The Microsoft 365 tools' access tier and gate flags are the control's configuration.
 
-The tier (``access``) and the gates (``allowHardDelete``, ``allowPublicSharing``)
+The tier (each service's own access setting, ``wordAccess`` and so on) and the
+gates (``allowHardDelete``, ``allowPublicSharing``)
 decide what a call may do with the node's Graph credential, so they are read
 once, in ``beginGlobal``, from the control's config: a call's settings can
 neither raise the tier nor turn a gate on. The node classes are the real ones
@@ -45,21 +46,30 @@ from rocketlib.testing.credentials import StandInServer
 
 from test.framework.controls import bind_call, control_config
 
-#: The acting user, and the app the Microsoft 365 users connection holds.
+#: The Microsoft 365 connection in its app mode, as the node is served it: the app and the user it acts for.
 UPN = 'alice@contoso.com'
-FIELDS = {'tenantId': 'the-tenant', 'clientId': 'the-client', 'clientSecret': 'the-secret', 'scopes': [UPN]}
-
-#: logical type -> (its subpackage, the gate flags its AccessSpec declares)
-SERVICES = {
-    'rocketride.tool_excel': ('excel', ()),
-    'rocketride.tool_onedrive': ('onedrive', ('allowPublicSharing', 'allowHardDelete')),
-    'rocketride.tool_outlook_calendar': ('outlook_calendar', ()),
-    'rocketride.tool_outlook_mail': ('outlook_mail', ('allowHardDelete',)),
-    'rocketride.tool_word': ('word', ()),
+FIELDS = {
+    'credentialMode': 'app',
+    'tenantId': 'the-tenant',
+    'clientId': 'the-client',
+    'clientSecret': 'the-secret',
+    'userPrincipalName': UPN,
 }
 
+#: logical type of each service the app mode serves -> (its subpackage, the gate flags its AccessSpec declares,
+#: its access setting)
+SERVICES = {
+    'rocketride.tool_onedrive': ('onedrive', ('allowPublicSharing', 'allowHardDelete'), 'onedriveAccess'),
+    'rocketride.tool_outlook_calendar': ('outlook_calendar', (), 'outlookCalendarAccess'),
+    'rocketride.tool_outlook_mail': ('outlook_mail', ('allowHardDelete',), 'outlookMailAccess'),
+    'rocketride.tool_word': ('word', (), 'wordAccess'),
+}
+
+#: What the Microsoft 365 connection allows: every level of every service (the start checks the tier in either mode)
+ALLOWED = {'microsoft': {setting: '*' for _service, _flags, setting in SERVICES.values()}}
+
 #: A call's settings that would widen a read-only, gates-off OneDrive control.
-WIDENING = {'access': 'write', 'allowHardDelete': True, 'allowPublicSharing': True}
+WIDENING = {'onedriveAccess': 'write', 'allowHardDelete': True, 'allowPublicSharing': True}
 
 
 def _fresh(*names: str):
@@ -112,6 +122,11 @@ class _NoneView:
     def get(self, key, default=None):
         return None if key in self._keys else self._view.get(key, default)
 
+    @property
+    def node(self):
+        """The node's identity record (its provider), as the view holds it."""
+        return self._view.node
+
 
 def _control(monkeypatch, logical_type: str, stored: dict, view=None):
     """
@@ -120,25 +135,25 @@ def _control(monkeypatch, logical_type: str, stored: dict, view=None):
     Args:
         monkeypatch: The test's monkeypatch.
         logical_type: The service's logical type.
-        stored: The node's stored config beside the acting user.
+        stored: The node's stored config (it names no user: the connection does).
         view: An optional wrapper of the engine's view (``_NoneView``).
 
     Returns:
         ``(IGlobal, its IInstance module, the stand-in server)``.
     """
-    service, _flags = SERVICES[logical_type]
+    service, _flags, _setting = SERVICES[logical_type]
     base_global, service_global, service_instance = _fresh(
         'nodes.tool_microsoft_365.IGlobal',
         f'nodes.tool_microsoft_365.{service}.IGlobal',
         f'nodes.tool_microsoft_365.{service}.IInstance',
     )
-    server = StandInServer({'microsoft_users': dict(FIELDS)})
+    server = StandInServer({'microsoft': dict(FIELDS)}, scopes=ALLOWED)
     monkeypatch.setattr(service_global.IGlobal, 'server', server)
     # The auth is the Graph credential: a placeholder, so no token is asked for
-    monkeypatch.setattr(base_global, 'build_auth', lambda service, auth_type, cfg: object())
+    monkeypatch.setattr(base_global, 'app_auth', lambda service, fields: object())
     monkeypatch.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda *args, **kwargs: None))
 
-    config = control_config(logical_type, {'service': {'userPrincipalName': UPN}, **stored})
+    config = control_config(logical_type, dict(stored))
     glb = service_global.IGlobal()
     glb._config_restricted = config if view is None else view(config)
     glb.beginGlobal()
@@ -151,21 +166,21 @@ def _control(monkeypatch, logical_type: str, stored: dict, view=None):
 @pytest.mark.parametrize('logical_type', sorted(SERVICES))
 def test_the_tier_and_the_gates_are_the_controls_config(logical_type):
     """IGlobal.config serves the tier and every gate (it refuses a param), and none is a param of the node."""
-    _service, flags = SERVICES[logical_type]
-    config = control_config(logical_type, {'access': 'readonly', **dict.fromkeys(flags, True)})
+    _service, flags, setting = SERVICES[logical_type]
+    config = control_config(logical_type, {setting: 'readonly', **dict.fromkeys(flags, True)})
 
-    assert config.get('access') == 'readonly'
+    assert config.get(setting) == 'readonly'
     assert all(config.get(flag) is True for flag in flags)
-    assert not {'access', *flags} & set(config.param_keys)
+    assert not {setting, *flags} & set(config.param_keys)
 
 
 @pytest.mark.parametrize('logical_type', sorted(SERVICES))
 def test_a_calls_params_cannot_set_the_tier_or_a_gate(logical_type):
     """The overlay of a call's params refuses the tier and every gate, naming each: none is a parameter."""
-    _service, flags = SERVICES[logical_type]
+    _service, flags, setting = SERVICES[logical_type]
     config = control_config(logical_type)
 
-    for key, value in [('access', 'write'), *((flag, True) for flag in flags)]:
+    for key, value in [(setting, 'write'), *((flag, True) for flag in flags)]:
         with pytest.raises(ConfigError, match=f'"{key}" is not a parameter of this node'):
             config.overlay({key: value})
 
@@ -177,7 +192,7 @@ def test_the_start_resolves_the_controls_tier_and_gates(monkeypatch):
     glb, _instance, _server = _control(
         monkeypatch,
         'rocketride.tool_onedrive',
-        {'access': 'readonly', 'allowHardDelete': True, 'allowPublicSharing': False},
+        {'onedriveAccess': 'readonly', 'allowHardDelete': True, 'allowPublicSharing': False},
     )
 
     assert (glb.access.tier, glb.access.can_write) == ('readonly', False)
@@ -188,7 +203,7 @@ def test_the_start_resolves_the_controls_tier_and_gates(monkeypatch):
 
 @pytest.mark.parametrize('logical_type', sorted(SERVICES))
 def test_every_service_holds_the_tier_its_config_names(monkeypatch, logical_type):
-    glb, _instance, _server = _control(monkeypatch, logical_type, {'access': 'readonly'})
+    glb, _instance, _server = _control(monkeypatch, logical_type, {SERVICES[logical_type][2]: 'readonly'})
 
     assert glb.access.tier == 'readonly'
     assert glb.access.can_write is False
@@ -205,11 +220,11 @@ def test_gates_are_off_unless_the_config_turns_them_on(monkeypatch):
 
 def test_a_config_view_that_gives_none_keeps_the_gates_off_and_the_tier_read_only(monkeypatch):
     """A view that hands back None, as one the schema's default never filled would, widens nothing."""
-    keys = ('access', 'allowHardDelete', 'allowPublicSharing')
+    keys = ('onedriveAccess', 'allowHardDelete', 'allowPublicSharing')
     glb, _instance, _server = _control(
         monkeypatch,
         'rocketride.tool_onedrive',
-        {'access': 'write', 'allowHardDelete': True, 'allowPublicSharing': True},
+        {'onedriveAccess': 'write', 'allowHardDelete': True, 'allowPublicSharing': True},
         view=lambda config: _NoneView(config, keys),
     )
 
@@ -227,7 +242,7 @@ def test_only_an_explicit_true_turns_a_gate_on(monkeypatch):
     glb, _instance, _server = _control(
         monkeypatch,
         'rocketride.tool_onedrive',
-        {'access': 'write'},
+        {'onedriveAccess': 'write'},
         view=lambda config: _StringGates(config, ('allowHardDelete', 'allowPublicSharing')),
     )
 
@@ -239,7 +254,7 @@ def test_a_tier_the_service_does_not_offer_fails_the_start_without_echoing_it(mo
 
     class _AdminTier(_NoneView):
         def get(self, key, default=None):
-            return 'admin-tier' if key == 'access' else self._view.get(key, default)
+            return 'admin-tier' if key == 'onedriveAccess' else self._view.get(key, default)
 
     with pytest.raises(ValueError, match='access setting names no access level') as raised:
         _control(monkeypatch, 'rocketride.tool_onedrive', {}, view=lambda config: _AdminTier(config, ()))
@@ -252,7 +267,7 @@ def test_a_tier_that_is_not_a_string_fails_the_start_rather_than_taking_the_wide
 
     class _OddTier(_NoneView):
         def get(self, key, default=None):
-            return tier if key == 'access' else self._view.get(key, default)
+            return tier if key == 'onedriveAccess' else self._view.get(key, default)
 
     with pytest.raises(ValueError, match='access setting names no access level'):
         _control(monkeypatch, 'rocketride.tool_onedrive', {}, view=lambda config: _OddTier(config, ()))
@@ -270,9 +285,10 @@ def test_a_tier_that_is_not_a_string_fails_the_start_rather_than_taking_the_wide
 )
 def test_the_connection_check_refuses_a_call_that_sends_the_tier(monkeypatch, logical_type, check):
     """The diagnostics' own catch-all never swallows the refusal: the call is refused, not answered at the control's tier."""
-    glb, instance_module, _server = _control(monkeypatch, logical_type, {'access': 'readonly'})
+    setting = SERVICES[logical_type][2]
+    glb, instance_module, _server = _control(monkeypatch, logical_type, {setting: 'readonly'})
 
-    call = bind_call(instance_module.IInstance(), glb, {'access': 'write'})
+    call = bind_call(instance_module.IInstance(), glb, {setting: 'write'})
 
     with pytest.raises(ConfigError, match='is not a parameter of this node'):
         getattr(call, check)({})
@@ -280,7 +296,7 @@ def test_the_connection_check_refuses_a_call_that_sends_the_tier(monkeypatch, lo
 
 def test_a_call_that_sends_the_old_parameters_is_refused(monkeypatch):
     """A call's settings that still name the tier or a gate are refused when they are built."""
-    glb, instance_module, _server = _control(monkeypatch, 'rocketride.tool_onedrive', {'access': 'readonly'})
+    glb, instance_module, _server = _control(monkeypatch, 'rocketride.tool_onedrive', {'onedriveAccess': 'readonly'})
 
     call = bind_call(instance_module.IInstance(), glb, WIDENING)
 
@@ -290,7 +306,7 @@ def test_a_call_that_sends_the_old_parameters_is_refused(monkeypatch):
 
 def test_a_call_cannot_raise_the_tier_or_turn_a_gate_on(monkeypatch):
     """Whatever a call's settings say, every call is held to the control's read-only tier with its gates off."""
-    glb, instance_module, _server = _control(monkeypatch, 'rocketride.tool_onedrive', {'access': 'readonly'})
+    glb, instance_module, _server = _control(monkeypatch, 'rocketride.tool_onedrive', {'onedriveAccess': 'readonly'})
     sent = []
     monkeypatch.setattr(instance_module, 'request', lambda *args, **kwargs: sent.append(args) or {})
 
@@ -308,7 +324,7 @@ def test_a_call_cannot_raise_the_tier_or_turn_a_gate_on(monkeypatch):
 
 def test_a_write_control_keeps_its_gates_whatever_a_call_says(monkeypatch):
     """At the write tier the gates still hold: a call cannot turn on permanent delete or anonymous links."""
-    glb, instance_module, _server = _control(monkeypatch, 'rocketride.tool_onedrive', {'access': 'write'})
+    glb, instance_module, _server = _control(monkeypatch, 'rocketride.tool_onedrive', {'onedriveAccess': 'write'})
     sent = []
     monkeypatch.setattr(instance_module, 'request', lambda *args, **kwargs: sent.append(args) or {})
 
@@ -325,7 +341,7 @@ def test_a_write_control_keeps_its_gates_whatever_a_call_says(monkeypatch):
 def test_a_control_that_turns_a_gate_on_lets_every_call_use_it(monkeypatch):
     """The gate is the control's: turned on in its config, a call with no settings of its own may use it."""
     glb, instance_module, _server = _control(
-        monkeypatch, 'rocketride.tool_onedrive', {'access': 'write', 'allowHardDelete': True}
+        monkeypatch, 'rocketride.tool_onedrive', {'onedriveAccess': 'write', 'allowHardDelete': True}
     )
     sent = []
     monkeypatch.setattr(instance_module, 'request', lambda *args, **kwargs: sent.append(args) or {})

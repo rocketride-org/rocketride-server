@@ -32,7 +32,7 @@ PIPELINE = {
         {
             'id': 'llm_1',
             'provider': 'rocketride.llm_anthropic',
-            'config': {'model': 'claude-haiku-4-5'},
+            'config': {'connection': 'Anthropic', 'model': 'claude-haiku-5-5'},
             'input': [{'lane': 'questions', 'from': 'chat_1'}],
         },
         {
@@ -91,8 +91,11 @@ Proposed: {"action": "issue_refund", "amount_usd": 45, "order_id": "A-1001", "re
 Approve? [y/N] Rejected. Nothing ran.
 ```
 
-The model key is not part of the pipeline. Before the first run, validate the
-pipeline once by running this in place of `asyncio.run(main())`:
+The model key is not part of the pipeline: `llm_1` names a connection called
+`Anthropic`, and you, your home team or your workspace must have an Anthropic
+connection by that name. Add one in Settings > Agent Connections if none is
+there. Before the first run, validate the pipeline once by running this in place
+of `asyncio.run(main())`:
 
 ```python
 async def check():
@@ -103,9 +106,10 @@ async def check():
 asyncio.run(check())
 ```
 
-The first result reports that `llm_1` needs a connection, which is expected. Add an Anthropic connection in
-Settings > Agent Connections, choose it for the `llm_1` node, validate again,
-then run the example.
+Its `credentials` entry for `llm_1` has `status` `bound` when the name finds a
+connection you may use; otherwise its `message` says why (such as
+`no Anthropic connection called "Anthropic" is available to you`). Once it is
+`bound`, run the example.
 
 The example stops the pipeline before it asks the person, because the decision
 does not need it. A pipeline started with `use()` stops by itself after its idle

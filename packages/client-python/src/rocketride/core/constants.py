@@ -127,6 +127,11 @@ STREAM_WINDOW = 32
 # Acknowledged writes that may be unanswered before the sender waits for the oldest
 STREAM_ACKS_OUTSTANDING = 2
 
+# How long, in ms, a cancelled call waits for the server's answer to its cancel when the client has
+# no request_timeout (one set bounds it instead); after it the call ends TASK_CANCELLED, saying the
+# server did not confirm the cancel. Read at each cancel. The TypeScript SDK's has the same name and value
+CANCEL_ANSWER_MS = 30_000
+
 # The wire protocol major this SDK speaks. It is sent as `protocol` in the login
 # arguments; the server refuses a login whose protocol it does not speak.
 # One shared constant with the server and the TypeScript SDK.

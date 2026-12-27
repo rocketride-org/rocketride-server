@@ -23,7 +23,9 @@
 			"id": "llm_nebius_1",
 			"name": "Nebius",
 			"provider": "rocketride.llm_nebius",
-			"config": {},
+			"config": {
+				"connection": "Nebius"
+			},
 			"input": [
 				{
 					"lane": "questions",

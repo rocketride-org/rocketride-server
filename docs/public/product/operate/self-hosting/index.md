@@ -166,7 +166,7 @@ keep them across an upgrade:
 
 | What               | Where                                                                                                              | Notes                                                                                                                                                                                                                                                                                                                     |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Saved connections  | `~/.rocketlib/credentials.json` and `credentials.key` beside it, in the home folder of the user the engine runs as | The connections chosen in Settings > Agent Connections, encrypted with the key in `credentials.key`. Keep the two files together: one is unreadable without the other. `credentials.key` is a secret: store the backup as you store passwords. The engine writes the two files readable by its user alone. |
+| Saved connections  | `~/.rocketlib/credentials.json` and `credentials.key` beside it, in the home folder of the user the engine runs as | The connections added in Settings > Agent Connections, encrypted with the key in `credentials.key`. Keep the two files together: one is unreadable without the other. `credentials.key` is a secret: store the backup as you store passwords. The engine writes the two files readable by its user alone. |
 | Server variables   | `.env` in the runtime directory                                                                                    | Present once a client has saved a server variable; the engine reads it at start.                                                                                                                                                                                                                                          |
 | Account file store | `~/.rocketlib/store` in the home folder of the user the engine runs as                                             | What users and apps save on this server: their files, saved pipelines, published apps and run logs. `RR_STORE_URL` moves it (to another folder, or to S3 or Azure Blob); then back up that store instead.                                                                                                                 |
 | Task data          | `data/` beside the runtime directory (`/opt/data` for `/opt/rocketride-engine`)                                    | Every task's working folder.                                                                                                                                                                                                                                                                                              |
@@ -327,11 +327,13 @@ For a clustered deployment, see the Helm chart under `deploy/helm/rocketride/`.
 ## Provider credentials
 
 Pipelines that call external models or stores need those providers' API keys.
-A key is the node's connection, chosen in Settings > Agent Connections; the
-pipeline never holds it. A node with no connection takes its key in its own
-setting. Nothing fills a `${...}` placeholder in a pipeline: the server and
-the engine fill nothing from an environment. See
-[Nodes](/nodes) for each provider's required keys.
+A key is a field of a connection, added in Settings > Agent Connections and
+kept in the server's keyring; the pipeline never holds it. A node names its
+connection in its config (`"connection": "OpenAI"`), and a run looks the name up
+as the runner's own connection, else their home team's, else the workspace's.
+Nothing fills a `${...}` placeholder in a pipeline: the server and the engine
+fill nothing from an environment. See [Nodes](/nodes) for each provider's
+connection fields, and [Agent Connections](/concepts/how-agents-run#agent-connections).
 
 ## Related
 

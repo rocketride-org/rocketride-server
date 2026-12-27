@@ -166,7 +166,7 @@ class Owner:
     userId: str
     teamId: str = 'team-1'
     address: str = 'acme.monitor.webhook'
-    rung: str = 'spec'
+    rung: str = 'me'
     owner_kind: str = 'user'
     env_team: str = ''
     ttl: int = 0

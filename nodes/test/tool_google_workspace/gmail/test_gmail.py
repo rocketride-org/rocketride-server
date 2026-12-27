@@ -35,6 +35,12 @@ if str(_NODES_SRC) not in sys.path:
 _SERVICES_JSON = _NODES_SRC / 'nodes' / 'tool_google_workspace' / 'services.gmail.json'
 
 
+def _services_json() -> dict:
+    """The service's services file as the product reads it: JSON with ``//`` comment lines."""
+    lines = _SERVICES_JSON.read_text(encoding='utf-8').splitlines()
+    return json.loads('\n'.join(line for line in lines if not line.strip().startswith('//')))
+
+
 def _require_str(args, key, *, tool_name=''):
     value = args.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -153,11 +159,13 @@ class FakeGmail:
 
 
 def make_inst(access_tier='modify', results=None, config=None):
-    access = ga.resolve_google_access({'access': access_tier, **(config or {})}, ga.GMAIL)
+    access = ga.resolve_google_access({'gmailAccess': access_tier, **(config or {})}, ga.GMAIL)
     inst = IInstance.IInstance()
     service = FakeGmail(results or {})
     # The control serves the service of a tier; the binding resolved its access once
-    inst.IGlobal = types.SimpleNamespace(service=service, service_for=lambda tier: service)
+    inst.IGlobal = types.SimpleNamespace(
+        service=service, service_for=lambda tier: service, renew=lambda server: None, server=None, credential=None
+    )
     inst.__dict__['_google_access'] = access
     return inst
 
@@ -201,55 +209,6 @@ def test_message_list_max_results_float_rejected_not_truncated():
     inst = make_inst(results={'list': {'messages': []}})
     with pytest.raises(ValueError, match='"maxResults" must be an integer'):
         inst.message_list({'maxResults': 3.9})
-
-
-# ---------------------------------------------------------------------------
-# Refresh URL allowlist (SSRF gate on the untrusted token payload)
-# ---------------------------------------------------------------------------
-
-
-def _set_oauth_broker(monkeypatch, value):
-    """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
-    argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
-    monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
-
-
-def test_refresh_url_accepts_trusted_broker():
-    url = 'https://oauth2.rocketride.ai/refresh'
-    assert gmail_client.resolve_refresh_url(url) == url
-
-
-def test_refresh_url_none_passes_through():
-    assert gmail_client.resolve_refresh_url(None) is None
-    assert gmail_client.resolve_refresh_url('') is None
-
-
-@pytest.mark.parametrize(
-    'bad',
-    [
-        'http://oauth2.rocketride.ai/refresh',  # scheme downgrade
-        'https://evil.example.com/refresh',  # attacker host
-        'https://oauth2.rocketride.ai.evil.com/refresh',  # suffix confusion
-        'ftp://oauth2.rocketride.ai/refresh',
-    ],
-)
-def test_refresh_url_rejects_untrusted(bad):
-    with pytest.raises(ValueError):
-        gmail_client.resolve_refresh_url(bad)
-
-
-def test_refresh_url_rejects_non_string():
-    with pytest.raises(ValueError):
-        gmail_client.resolve_refresh_url({'url': 'https://oauth2.rocketride.ai'})
-
-
-def test_refresh_url_server_broker_adds_host(monkeypatch):
-    # The server hands its RR_OAUTH_BROKER_URL to the task as --oauth-broker
-    _set_oauth_broker(monkeypatch, 'https://broker.internal.example')
-    url = 'https://broker.internal.example/refresh'
-    assert gmail_client.resolve_refresh_url(url) == url
-    # Built-in hosts still allowed alongside the override.
-    assert gmail_client.resolve_refresh_url('https://oauth2.rocketride.ai/refresh')
 
 
 def test_message_get_cleans_headers():
@@ -457,8 +416,8 @@ def test_batch_delete_enforces_cap_and_gate():
 
 
 def test_services_json_declares_access_and_gmail_flags():
-    definitions = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))['propertyDefinitions']
-    assert 'access' in definitions
+    definitions = _services_json()['propertyDefinitions']
+    assert 'gmailAccess' in definitions
     # Every GMAIL spec flag must be exposed as a config property.
     for flag in ga.GMAIL.flags:
         assert flag in definitions, f'missing config property for GMAIL flag {flag!r}'
@@ -488,12 +447,21 @@ def _stubbed_google_sdk():
     def mocked(name):
         return any(name == pkg or name.startswith(pkg + '.') for pkg in _MOCKED_SDK)
 
+    def forget_sdk_classes():
+        """The node builds classes on the Google SDK on first use and keeps them: one built on the other SDK goes."""
+        client = sys.modules.get('nodes.tool_google_workspace.google_client')
+        if client is not None:
+            client._signed_in_class.cache_clear()
+            client._transport_error_types.cache_clear()
+
     saved = {name: sys.modules.pop(name) for name in [n for n in sys.modules if mocked(n)]}
     sys.path.insert(0, str(_MOCKS_DIR))
     importlib.invalidate_caches()
+    forget_sdk_classes()
     try:
         yield
     finally:
+        forget_sdk_classes()
         if str(_MOCKS_DIR) in sys.path:
             sys.path.remove(str(_MOCKS_DIR))
         for name in [n for n in sys.modules if mocked(n)]:
@@ -539,74 +507,55 @@ def test_stubbed_sdk_restores_the_real_sdk():
     assert leftovers == []
 
 
+def _sign_in(**grant):
+    """A Google sign-in as the server serves it, holding ``grant``."""
+    from nodes.core.signin import SignIn
+
+    return SignIn('google', {'fields': {'grant': json.dumps(grant)}})
+
+
 def test_mock_sdk_builds_service_and_lists(mock_google_sdk):
     pytest.importorskip('googleapiclient.discovery')
     pytest.importorskip('google.oauth2.service_account')
     from nodes.tool_google_workspace.gmail import client as gmail_client
+    from nodes.tool_google_workspace.google_client import ServiceAccount
 
-    svc = gmail_client.build_service('service', {'serviceKey': '{"type": "service_account"}'}, ['scope'])
+    svc = gmail_client.build_service(ServiceAccount('{"type": "service_account"}'), ['scope'])
     data = gmail_client.execute(svc.users().messages().list(userId='me'))
     assert data['messages'][0]['id'] == 'mock1'
 
 
-def test_mock_sdk_user_auth_builds_service(mock_google_sdk):
+def test_mock_sdk_sign_in_builds_service(mock_google_sdk):
     pytest.importorskip('googleapiclient.discovery')
     pytest.importorskip('google.oauth2.credentials')
     from nodes.tool_google_workspace.gmail import client as gmail_client
 
-    svc = gmail_client.build_service('user', {'userAuth': '{"access_token": "mock-tok"}'}, ['scope'])
+    svc = gmail_client.build_service(_sign_in(access_token='mock-tok'), ['scope'])
     assert gmail_client.execute(svc.users().labels().list(userId='me'))['labels'][0]['id'] == 'INBOX'
 
 
-def test_expired_token_no_refresh_path_raises(mock_google_sdk):
-    """Expired token with no oauth_server_url and no client creds → clear ValueError."""
+def test_a_sign_in_with_an_expiry_builds_a_service(mock_google_sdk):
+    """A token with expiry_date builds, the credentials carrying the sign-in's expiry."""
     pytest.importorskip('googleapiclient.discovery')
     pytest.importorskip('google.oauth2.credentials')
     from nodes.tool_google_workspace.gmail import client as gmail_client
     import time
 
-    expired_token = json.dumps(
-        {
-            'access_token': 'ya29.old',
-            'refresh_token': '1//x',
-            'expiry_date': int((time.time() - 3600) * 1000),  # 1 hour ago
-        }
+    svc = gmail_client.build_service(
+        _sign_in(access_token='mock-tok', expiry_date=int((time.time() + 3600) * 1000)), ['scope']
     )
-    with pytest.raises(ValueError, match='expired'):
-        gmail_client.build_service('user', {'userAuth': expired_token}, ['scope'])
-
-
-def test_valid_token_sets_expiry_on_credentials(mock_google_sdk):
-    """A fresh token with expiry_date sets creds.expiry so the library won't auto-refresh."""
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    from nodes.tool_google_workspace.gmail import client as gmail_client
-    import time
-
-    future_expiry_ms = int((time.time() + 3600) * 1000)
-    token = json.dumps({'access_token': 'mock-tok', 'expiry_date': future_expiry_ms})
-    svc = gmail_client.build_service('user', {'userAuth': token}, ['scope'])
     assert svc is not None
 
 
 def test_build_service_raises_on_scope_mismatch(mock_google_sdk):
-    """Token with only gmail.modify scope should raise immediately when settings scopes are required."""
+    """A sign-in granting only gmail.modify is refused for a tier that needs settings.basic."""
     pytest.importorskip('googleapiclient.discovery')
     pytest.importorskip('google.oauth2.credentials')
     from nodes.tool_google_workspace.gmail import client as gmail_client
 
-    token = json.dumps(
-        {
-            'access_token': 'tok',
-            'scope': 'https://www.googleapis.com/auth/gmail.modify',
-        }
-    )
-    with pytest.raises(ValueError, match='missing required scopes'):
-        gmail_client.build_service(
-            'user',
-            {'userAuth': token},
-            ['https://www.googleapis.com/auth/gmail.settings.basic'],
-        )
+    signin = _sign_in(access_token='tok', scope='https://www.googleapis.com/auth/gmail.modify')
+    with pytest.raises(ValueError, match='does not grant'):
+        gmail_client.build_service(signin, ['https://www.googleapis.com/auth/gmail.settings.basic'])
 
 
 def test_build_service_full_scope_token_not_blocked(mock_google_sdk):
@@ -615,29 +564,18 @@ def test_build_service_full_scope_token_not_blocked(mock_google_sdk):
     pytest.importorskip('google.oauth2.credentials')
     from nodes.tool_google_workspace.gmail import client as gmail_client
 
-    token = json.dumps({'access_token': 'tok', 'scope': 'https://mail.google.com/'})
-    svc = gmail_client.build_service(
-        'user',
-        {'userAuth': token},
-        ['https://www.googleapis.com/auth/gmail.settings.basic'],
-    )
-    assert svc is not None
+    signin = _sign_in(access_token='tok', scope='https://mail.google.com/')
+    assert gmail_client.build_service(signin, ['https://www.googleapis.com/auth/gmail.settings.basic']) is not None
 
 
 def test_build_service_no_scope_field_does_not_raise(mock_google_sdk):
-    """Token without a scope field should not trigger the scope check (broker may omit it)."""
+    """A sign-in naming no scope is not judged: there is nothing to check against."""
     pytest.importorskip('googleapiclient.discovery')
     pytest.importorskip('google.oauth2.credentials')
     from nodes.tool_google_workspace.gmail import client as gmail_client
 
-    token = json.dumps({'access_token': 'tok'})
-    # Should not raise even though settings scope is required — no scope metadata to check against
-    svc = gmail_client.build_service(
-        'user',
-        {'userAuth': token},
-        ['https://www.googleapis.com/auth/gmail.settings.basic'],
-    )
-    assert svc is not None
+    signin = _sign_in(access_token='tok')
+    assert gmail_client.build_service(signin, ['https://www.googleapis.com/auth/gmail.settings.basic']) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -646,8 +584,8 @@ def test_build_service_no_scope_field_does_not_raise(mock_google_sdk):
 
 
 def test_services_json_access_enum_matches_gmail_spec():
-    definitions = json.loads(_SERVICES_JSON.read_text(encoding='utf-8'))['propertyDefinitions']
-    enum_tiers = {v for v, _ in definitions['access']['enum']}
+    definitions = _services_json()['propertyDefinitions']
+    enum_tiers = {v for v, _ in definitions['gmailAccess']['enum']}
     spec_tiers = set(ga.GMAIL.scopes)
     assert spec_tiers == enum_tiers, f'tier mismatch between GMAIL spec and services.json: {spec_tiers ^ enum_tiers}'
 
@@ -702,11 +640,9 @@ class _HttpErr(Exception):
 
 
 def _inst_with_token(monkeypatch, access_tier: str, token: dict | None) -> 'IInstance.IInstance':
-    """Return an IInstance whose settings simulate a persisted user token."""
+    """Return an IInstance whose control holds a sign-in carrying ``token``."""
     inst = make_inst(access_tier)
-    token_json = json.dumps(token) if token is not None else ''
-    settings = {'authType': 'user', 'userAuth': token_json, 'access': access_tier}
-    monkeypatch.setattr(IInstance.IInstance, 'settings', property(lambda self: settings))
+    inst.IGlobal.credential = _sign_in(**(token or {'access_token': 'tok'}))
     return inst
 
 
@@ -720,7 +656,6 @@ def test_check_connection_missing_scope(monkeypatch):
     result = inst.check_connection({})
     assert not result['connection_ok']
     assert any('gmail.settings.basic' in s for s in result['missingScopes'])
-    assert result['authType'] == 'user'
 
 
 def test_check_connection_ok_with_full_scope(monkeypatch):
@@ -731,7 +666,6 @@ def test_check_connection_ok_with_full_scope(monkeypatch):
     result = inst.check_connection({})
     assert result['connection_ok']
     assert result.get('missingScopes', []) == []
-    assert result['authType'] == 'user'
 
 
 def test_check_connection_readonly_satisfied_by_modify(monkeypatch):

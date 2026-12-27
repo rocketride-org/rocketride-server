@@ -81,7 +81,7 @@ from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in
-from .test_launcher_docker import _LAUNCH_HOME_NAMES, _running_engine
+from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cut_through_the_secret, _masked, _running_engine
 from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
 from .test_task_engine import _stop_while_starting
 
@@ -479,6 +479,7 @@ def test_config_defaults(monkeypatch):
         'instance': 'box-5565',
         'node_selector': '',
         'tolerations': '',
+        'pod_annotations': '',
         'node': '',
         'runtime_class': '',
         'start_timeout': '120',
@@ -513,6 +514,9 @@ def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
         ({'RR_K8S_NODE_SELECTOR': 'pool'}, 'node_selector'),
         ({'RR_K8S_TOLERATIONS': 'dedicated=tasks'}, 'tolerations'),
         ({'RR_K8S_TOLERATIONS': '{"key": "dedicated"}'}, 'tolerations'),
+        ({'RR_K8S_POD_ANNOTATIONS': 'team=ingest'}, 'pod_annotations'),
+        ({'RR_K8S_POD_ANNOTATIONS': '["team"]'}, 'pod_annotations'),
+        ({'RR_K8S_POD_ANNOTATIONS': '{"team": "ingest", "karpenter.sh/do-not-disrupt": true}'}, 'pod_annotations'),
         ({'RR_K8S_NODE': 'same'}, 'NODE_NAME'),
         ({'RR_K8S_INSTANCE': '...'}, 'instance'),
         ({'RR_K8S_UV_OFFLINE': 'yes'}, 'uv_offline'),
@@ -530,6 +534,14 @@ def test_config_refuses_what_it_cannot_use(monkeypatch, environ, named):
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
     with pytest.raises(ValueError, match=named):
         k8s_config({}, environ)
+
+
+@pytest.mark.parametrize('setting', ['{"vault.example/role": "s3cr3t", "shard": 3}', '{"vault.example/role": "s3cr3t"'])
+def test_config_keeps_the_pod_annotations_out_of_its_refusal(setting):
+    """Every task's start raises it, to the client that asked for the task."""
+    with pytest.raises(ValueError, match='pod_annotations') as refused:
+        k8s_config({}, {'RR_K8S_IMAGE': 'registry.example/node:3.4.0', 'RR_K8S_POD_ANNOTATIONS': setting})
+    assert 's3cr3t' not in str(refused.value)
 
 
 def test_config_node_same_is_the_engines_own_node(monkeypatch):
@@ -931,6 +943,20 @@ async def test_another_engine_does_not_blame_the_metrics_for_a_kubectl_that_cann
     assert said == []
 
 
+async def test_a_refusal_the_metrics_look_warned_of_is_not_warned_of_again_by_a_reading(monkeypatch):
+    """One cause, one warning: a reading that fails as the look did says nothing more (#4537)."""
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: False)
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    launcher = _launcher(FakeKubectl(metrics=NO_METRICS_API))
+    await launcher.prepare()
+    await asyncio.wait_for(launcher._metrics_look, timeout=5)
+    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc').sample() is None
+    assert said == [
+        '[k8s] Tasks read zero CPU and memory: ' + _unread(f'kubectl get failed (exit 1): {NO_METRICS_API.stderr}')
+    ]
+
+
 async def test_a_hosted_engine_starts_tasks_once_the_cluster_has_its_metrics():
     """No restart: the next start looks again, and finds the metrics server installed meanwhile."""
     cli = FakeKubectl(metrics=NO_METRICS_API)
@@ -940,6 +966,24 @@ async def test_a_hosted_engine_starts_tasks_once_the_cluster_has_its_metrics():
     cli.responses['get --raw'] = CliResult(0, '{"kind": "PodMetricsList", "items": []}', '')
     await launcher.start(_spec())
     assert cli.log[:6] == ['delete', 'get', 'delete', 'get', 'watch', 'create']
+
+
+async def test_a_reading_that_fails_after_a_check_was_answered_is_warned_of(monkeypatch):
+    """The refusal of a start that failed is gone once a later start's check is answered: a reading's failure is new."""
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    cli = FakeKubectl(metrics=NO_METRICS_API)
+    launcher = _launcher(cli)
+    with pytest.raises(K8sError, match=r'metrics\.k8s\.io'):
+        await launcher.start(_spec())
+    cli.responses['get --raw'] = CliResult(0, '{"kind": "PodMetricsList", "items": []}', '')
+    await launcher.start(_spec())
+    cli.responses['get --raw'] = NO_METRICS_API
+    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc').sample() is None
+    assert [line for line in said if 'cannot be listed' in line] == [
+        f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: kubectl get failed (exit 1): '
+        f'{NO_METRICS_API.stderr}'
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1037,6 +1081,26 @@ async def test_manifest_places_the_pod_only_when_configured():
     assert not {'nodeSelector', 'tolerations', 'nodeName', 'runtimeClassName'} & set(
         plain.manifest()['spec']['template']['spec']
     )
+
+
+async def test_manifest_pod_asks_node_autoscalers_to_leave_it():
+    """An evicted pod is never made again: Karpenter and Cluster Autoscaler read these on the pod, not on the Job."""
+    cli = FakeKubectl()
+    await _launcher(cli).start(_spec())
+    assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
+        'karpenter.sh/do-not-disrupt': 'true',
+        'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+    }
+
+
+async def test_manifest_pod_annotations_add_to_the_defaults_and_replace_them():
+    cli = FakeKubectl()
+    await _launcher(cli, pod_annotations='{"karpenter.sh/do-not-disrupt": "8h", "team": "ingest"}').start(_spec())
+    assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
+        'karpenter.sh/do-not-disrupt': '8h',
+        'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+        'team': 'ingest',
+    }
 
 
 async def test_manifest_holds_no_environment_value_and_no_task_file():
@@ -1169,6 +1233,26 @@ def test_a_host_only_name_in_another_spelling_stays_out_of_a_pod(tmp_path):
     assert 'hf_home' not in env
     assert 'Xdg_Cache_Home' not in env
     assert env['LANG'] == 'C.UTF-8'
+
+
+def test_unmounted_rr_mock_stays_out_of_a_pod_and_mounted_rr_mock_uses_pod_path(tmp_path):
+    """Unmounted RR_MOCK carries a host path and is dropped; naming it in k8s.mounts puts the pod path in task_env."""
+    mocks = tmp_path / 'mocks'
+    mocks.mkdir()
+    spec = _spec(env={'RR_MOCK': str(mocks), 'rr_mock': str(mocks), 'LANG': 'C.UTF-8'})
+
+    unmounted_env = _launcher().task_env(spec, {})
+    assert 'RR_MOCK' not in unmounted_env
+    assert 'rr_mock' not in unmounted_env
+    assert unmounted_env['LANG'] == 'C.UTF-8'
+
+    mounted_launcher = _launcher(mounts='RR_MOCK')
+    mounted_spec = _spec(env={'RR_MOCK': str(mocks), 'LANG': 'C.UTF-8'})
+    directories, overrides = mounted_launcher.mounted_directories(mounted_spec)
+    assert directories == {'RR_MOCK': str(mocks)}
+    mounted_env = mounted_launcher.task_env(mounted_spec, overrides)
+    assert mounted_env['RR_MOCK'] == '/opt/data/mounts/RR_MOCK'
+    assert mounted_env['LANG'] == 'C.UTF-8'
 
 
 def test_payload_carries_the_mounted_directories(tmp_path):
@@ -1505,12 +1589,15 @@ async def test_a_pod_launch_without_a_folder_is_started_as_before(monkeypatch):
 
 
 async def test_a_variable_not_named_in_mounts_stays_a_host_path(tmp_path):
+    """Unmounted RR_MOCK does not leak its host path; other unmounted env vars are not copied into the payload."""
     spec = _spec()
     spec.env['RR_MOCK'] = str(tmp_path)
+    spec.env['CUSTOM_DATA'] = str(tmp_path)
     cli = FakeKubectl()
     await _launcher(cli).start(spec)
     assert cli.payload().getnames() == ['task.json', '.rr-env']
-    assert cli.task_environment()['RR_MOCK'] == str(tmp_path)
+    assert 'RR_MOCK' not in cli.task_environment()
+    assert cli.task_environment()['CUSTOM_DATA'] == str(tmp_path)
 
 
 async def test_a_mount_whose_directory_is_missing_stops_the_task(tmp_path):
@@ -2343,7 +2430,7 @@ async def test_a_job_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypat
 async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
     """A stop's delete runs in the background, and nobody waits for its answer: the log must say it was refused."""
     said = []
-    monkeypatch.setattr(k8, 'debug', said.append)
+    monkeypatch.setattr(k8, 'warning', said.append)
     cli = FakeKubectl(**{'delete pod': FORBIDDEN})
     launch = await _launcher(cli).start(_spec())
     launch.terminate()
@@ -2535,7 +2622,8 @@ def _attach_that_breaks(cli, chunks=(), end='exit'):
     [
         ([f'{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL),
         ([f'{"x" * 5000}\n{ATTACH_REFUSAL}\n'], f'{"x" * 5000}\n{ATTACH_REFUSAL}'[-4000:]),
-        (['y' * 3000] * 10 + [f'\n{ATTACH_REFUSAL}\n'], f'{"y" * 30000}\n{ATTACH_REFUSAL}'[-4000:]),
+        # Only the last 16000 bytes are kept, and their first line, cut, goes
+        (['y' * 3000] * 10 + [f'\n{ATTACH_REFUSAL}\n'], ATTACH_REFUSAL),
     ],
     ids=['refusal', 'long', 'many-chunks'],
 )
@@ -2564,6 +2652,32 @@ async def test_an_attach_whose_stderr_does_not_end_still_ends_the_start_with_wha
         await asyncio.wait_for(_launcher(cli).start(_spec()), 5)
     assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
     assert cli.calls[-1].args[:3] == ['delete', 'job', cli.job]
+
+
+@pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
+async def test_what_an_attach_that_ended_said_is_masked_before_it_is_cut(cut):
+    """What kubectl wrote in the start's error is masked before it is cut: no piece of a held value is left."""
+    said = _cut_through_the_secret() if cut else f'{ATTACH_REFUSAL} {TASK_SECRET}'
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, [f'{said}\n'])
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    assert TASK_SECRET[-10:] not in str(raised.value)
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {_masked(said)[-4000:]}'
+
+
+@pytest.mark.parametrize('then', ['blanks', 'refusal'])
+async def test_a_value_cut_at_the_start_of_the_kept_window_never_shows(then):
+    """Only the attach's last 16000 bytes are kept: the line they start inside goes, and a piece of a value with it."""
+    told = f'\n{ATTACH_REFUSAL}\n' if then == 'refusal' else ''
+    # The kept bytes start with the value's last 10 characters; blanks, which the strip drops, fill the rest
+    said = f'{TASK_SECRET}{told}{" " * (16000 - 10 - len(told))}'
+    cli = FakeKubectl()
+    _attach_that_breaks(cli, [said])
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    expected = ATTACH_REFUSAL if told else '(one line longer than the last 16000 bytes kept, not shown)'
+    assert str(raised.value) == f'kubectl attach ended before it took the task: {expected}'
 
 
 async def test_a_start_that_is_cancelled_deletes_the_job():
@@ -2900,6 +3014,153 @@ async def test_a_listing_that_fails_is_taken_again_by_the_next_task(monkeypatch)
         await sampler.sample()
     cli.run = answer
     assert await sampler.sample() == (pytest.approx(100.0), 2**20, None)
+
+
+@pytest.mark.parametrize(
+    'error',
+    [OSError('no kubectl binary'), ValueError('no time in the answer'), AttributeError('no items in the answer')],
+    ids=['os-error', 'value-error', 'attribute-error'],
+)
+async def test_a_listing_that_cannot_run_is_logged_once(monkeypatch, error):
+    """A list that fails for a reason other than K8sError says why, once (#4537)."""
+    monkeypatch.setattr(PodMetrics, 'min_interval', 0.0)
+    logged = []
+    monkeypatch.setattr(k8, 'warning', logged.append)
+    cli = FakeKubectl()
+
+    async def failing(args, *, stdin=None, check=True, timeout=None):
+        raise error
+
+    cli.run = failing
+    sampler = _sampler(cli)
+    assert await sampler.sample() is None
+    assert await sampler.sample() is None
+    assert [line for line in logged if 'cannot be listed' in line] == [
+        f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: {error}'
+    ]
+
+
+def _forward_fails_after_the_attach(cli, said, ended):
+    """The port-forward fails; before it does, the attach writes ``said``, then exits, or only closes its stderr."""
+    cli.forward_says = ['error: unable to forward port\n', '']
+    spawn_forward = cli.spawn
+
+    async def spawn(args):
+        """The attach's turn comes just before the port-forward's."""
+        if args[0] == 'port-forward':
+            if said:
+                cli.attach_process.stderr.feed(said)
+            if ended:
+                cli.attach_process.exit(1)
+            else:
+                # Still running, its stderr at an end: a read would find the words at once, with no clock to wait for
+                cli.attach_process.stderr.close()
+        return await spawn_forward(args)
+
+    cli.spawn = spawn
+
+
+@pytest.mark.parametrize(
+    'said, ended, carried',
+    [
+        ('Error from server (Forbidden): pods/attach\n', True, True),
+        ('', True, False),
+        ('Error from server (Forbidden): pods/attach\n', False, False),
+    ],
+    ids=['attach-ended', 'attach-ended-silently', 'attach-running'],
+)
+async def test_a_later_step_that_fails_carries_what_an_ended_attach_said(said, ended, carried):
+    """An attach refused after the start stream was taken names itself in the error; running or silent, adds nothing (#4537)."""
+    cli = FakeKubectl()
+    _forward_fails_after_the_attach(cli, said, ended)
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec())
+    assert 'port-forward to pod' in str(raised.value)
+    assert ('kubectl attach had ended' in str(raised.value)) is carried
+    ended_said = str(raised.value).endswith('; kubectl attach had ended: Error from server (Forbidden): pods/attach')
+    assert ended_said is carried
+
+
+@pytest.mark.parametrize('ended', [True, False], ids=['attach-ended', 'attach-running'])
+@pytest.mark.parametrize(
+    'step, error',
+    [('port-pool', RuntimeError), ('forward-spawn', OSError)],
+    ids=['port-pool-used-up', 'port-forward-cannot-run'],
+)
+async def test_a_later_step_that_fails_with_another_error_carries_what_an_ended_attach_said(step, error, ended):
+    """The port pool used up or a port-forward that cannot run, after a refused attach, names the attach too (#4537)."""
+    cli = FakeKubectl()
+    server = _server()
+    failure = error('no port is left' if step == 'port-pool' else 'too many open files')
+
+    def attach_refused_then_fail(*args):
+        """The attach writes its refusal and exits, or only closes its stderr; then the step fails."""
+        cli.attach_process.stderr.feed('Error from server (Forbidden): pods/attach\n')
+        if ended:
+            cli.attach_process.exit(1)
+        else:
+            cli.attach_process.stderr.close()
+        raise failure
+
+    if step == 'port-pool':
+        server.assign_port.side_effect = attach_refused_then_fail
+    else:
+        spawn = cli.spawn
+
+        async def spawn_or_fail(args):
+            """The port-forward cannot run; the watch can."""
+            if args[0] == 'port-forward':
+                attach_refused_then_fail()
+            return await spawn(args)
+
+        cli.spawn = spawn_or_fail
+    with pytest.raises((RuntimeError, OSError)) as raised:
+        await _launcher(cli, server=server).start(_spec())
+    if ended:
+        assert type(raised.value) is K8sError
+        assert str(raised.value) == f'{failure}; kubectl attach had ended: Error from server (Forbidden): pods/attach'
+    else:
+        assert raised.value is failure
+
+
+@pytest.mark.parametrize('reach', ['forward', 'pod'])
+async def test_a_removed_pods_error_carries_what_an_ended_attach_said(reach):
+    """A pod removed after a refused attach names the attach too; dialled by its IP, no later step can fail (#4537)."""
+    cli = FakeKubectl()
+    original = cli.attach
+
+    async def attach_then_lose_the_pod(args):
+        """While the stream is sent, the attach writes its refusal and exits, and the pod is deleted."""
+        process = await original(args)
+
+        async def drain():
+            process.stderr.feed('Error from server (Forbidden): pods/attach\n')
+            process.exit(1)
+            cli.emit('Running', event='DELETED')
+            await _settle()
+
+        process.stdin.drain = drain
+        return process
+
+    cli.attach = attach_then_lose_the_pod
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli, reach=reach).start(_spec())
+    assert str(raised.value) == (
+        f'Pod {cli.pod} was removed before it took the task; '
+        'kubectl attach had ended: Error from server (Forbidden): pods/attach'
+    )
+
+
+@pytest.mark.parametrize('cut', [False, True], ids=['whole', 'cut'])
+async def test_what_an_ended_attach_said_in_a_later_steps_error_is_masked(cut):
+    """The attach's words in a later step's error are masked before they are cut, as #4555's are (#4537)."""
+    said = _cut_through_the_secret() if cut else f'{ATTACH_REFUSAL} {TASK_SECRET}'
+    cli = FakeKubectl()
+    _forward_fails_after_the_attach(cli, f'{said}\n', ended=True)
+    with pytest.raises(K8sError) as raised:
+        await _launcher(cli).start(_spec(scrub=_masked))
+    assert TASK_SECRET[-10:] not in str(raised.value)
+    assert str(raised.value).endswith(f'; kubectl attach had ended: {_masked(said)[-4000:]}')
 
 
 async def test_metrics_sampler_returns_none_when_kubectl_times_out():

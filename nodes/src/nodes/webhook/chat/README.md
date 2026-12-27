@@ -36,7 +36,7 @@ answers it, and `response_answers` sends the answer back to the Playground.
     {
       "id": "llm_1",
       "provider": "rocketride.llm_openai",
-      "config": { "model": "gpt-4o-mini" },
+      "config": { "connection": "OpenAI", "model": "gpt-4o-mini" },
       "input": [{ "lane": "questions", "from": "source_1" }]
     },
     {
@@ -49,8 +49,8 @@ answers it, and `response_answers` sends the answer back to the Playground.
 }
 ```
 
-The OpenAI key is a connection, not part of the pipeline: choose an OpenAI
-connection for `llm_1` in Settings > Agent Connections. Start the pipeline,
+The OpenAI key is a connection, not part of the pipeline: `llm_1` names the
+connection `OpenAI`, which you add in Settings > Agent Connections. Start the pipeline,
 then click **Open in Playground** and type a question.
 
 ## Related

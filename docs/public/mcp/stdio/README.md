@@ -127,6 +127,7 @@ Tool results include both human-readable text and structured data:
 
 - **Text content**: Confirmation message plus extracted text from the pipeline result
 - **Structured content**: Raw pipeline result in `structuredContent.result` for programmatic access
+- **Media**: every image, audio and video the pipeline returns, an answer's media item and a Return Image, Return Audio or Return Video entry alike, comes as a `resource_link` block to the stored file, never as bytes. Media the pipeline returned by value is stored in your `.tmp` folder first (`.tmp/<32 hex digits><ext>`, with a link valid for one hour), and its entry in `structuredContent.result` then holds `mimeType`, `path`, `url` and `urlExpires`. A `data:` url counts as bytes by value: it is never sent. An app on a protocol version before 2025-06-18 gets no `resource_link` blocks: the link is in the result's JSON. One result stores at most 100 files and 64 MiB. Media past that, or media the store refuses (no `.tmp`, a failed write), is described by its `mimeType` and `size` with `inline: true` and an `unlinked` note, still without its bytes. A Return lane entry's `metadata` keeps only numbers, booleans and strings of up to 256 characters (no `data:` url), and none of it past 4,096 characters.
 
 ## MCP Resources
 
@@ -237,7 +238,7 @@ These are the install and config commands for the deprecated `rocketride-mcp` pa
 pip install rocketride-mcp
 ```
 
-Requires Python 3.10+ and `rocketride` >= 1.0.4. Then configure your MCP client (see the client examples below) and ask your AI assistant to process files through your running RocketRide pipelines.
+Requires Python 3.10+ and `rocketride` >= 2.0.0. Then configure your MCP client (see the client examples below) and ask your AI assistant to process files through your running RocketRide pipelines.
 
 ### Configuration
 
@@ -249,6 +250,7 @@ Set these environment variables (required; no config file is used):
 | `ROCKETRIDE_AUTH`   | Yes\*    | API authentication token                                            |
 | `ROCKETRIDE_APIKEY` | Yes\*    | Alternative to `ROCKETRIDE_AUTH`                                    |
 | `MCP_API_KEY`       | No (loopback) / Yes (non-loopback binds) | Bearer token for SSE server authentication      |
+| `MCP_ALLOWED_DIR`   | No (disables `run_pipeline` when unset)  | Directory `run_pipeline` in SSE mode may read   |
 
 \*Either `ROCKETRIDE_AUTH` or `ROCKETRIDE_APIKEY` must be set.
 
@@ -386,10 +388,13 @@ For remote or Docker deployments, the server can run as an HTTP/SSE server inste
 ```bash
 pip install rocketride-mcp[sse]
 export MCP_API_KEY=your-secret-token
+export MCP_ALLOWED_DIR=/path/to/inputs
 rocketride-mcp-sse --host 0.0.0.0 --port 8080
 ```
 
 SSE mode supports Bearer token authentication via the `MCP_API_KEY` environment variable. It is optional when binding localhost, but mandatory for non-loopback binds (the server refuses to start on hosts like `0.0.0.0` without it). The server speaks plain HTTP only, so the token is not encrypted on the way. For clients on another machine, put it behind a TLS proxy and connect with `https://`. The `/health` endpoint is always accessible for monitoring.
+
+`run_pipeline` is disabled unless `MCP_ALLOWED_DIR` is set to an existing directory (only `list_pipelines` stays available). Every caller with `MCP_API_KEY` can read and send any file the server process can read inside `MCP_ALLOWED_DIR`; symlinks are resolved and any path outside that directory is rejected. Point `MCP_ALLOWED_DIR` at a dedicated input directory—never `/` or a directory containing `.env` files, keys, or other secrets.
 
 ## Links
 

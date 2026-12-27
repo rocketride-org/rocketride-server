@@ -128,7 +128,7 @@ def _connection(case):
         name='Store',
         origin=connection['origin'],
         fields=dict(connection['fields']),
-        scopes=(),
+        scopes={},
     )
 
 

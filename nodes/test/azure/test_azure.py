@@ -75,7 +75,7 @@ def test_the_node_declares_the_azure_blob_connection_scoped_by_its_containers(no
     decl = credential_decl(definition, schema)
     assert decl.type == 'azure_blob'
     scopes = node_scopes(decl, {'containers': ['archive', 'reports']}, 'azure_1')
-    assert scopes.targets == ('archive', 'reports') and scopes.names == ()
+    assert scopes.values == (('containers', ('archive', 'reports')),)
 
 
 @pytest.mark.parametrize('account', ['ab', 'a' * 25])

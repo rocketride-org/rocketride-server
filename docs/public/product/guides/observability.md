@@ -25,8 +25,10 @@ Two identities matter, and they do different jobs:
 | **Control id** (`token`) | The opaque live handle `use()` returns beside the run's address (`developerId.pipelineId.source`) | Send data, poll status, terminate — dies with the control; never persist it |
 | **`projectId` + `source` (+ `teamId`)** | The pipeline's durable log identity | Monitoring subscriptions and everything recorded — outlives the run, works after it finished |
 
-Omitting `teamId` addresses your own **dev stream**; passing it addresses
-that team's **deploy continuum**. Team membership is the read right. Inside
+Omitting `teamId` addresses your own runs: the **dev stream** of the
+pipelines you sent, or, with `runKind: "deploy"`, your personal (`@me`)
+published run's stream. Passing it addresses that team's **deploy
+continuum**. Team membership is the read right. Inside
 the stream, `beginSeq` is a run's (and a trace's) permanent id.
 
 ## The two planes
@@ -67,12 +69,12 @@ its users typically want, so don't assume:
 | MCP server tools | `summary` | Assistants need replayable content to debug |
 | VS Code extension | `full` | Interactive debugging wants everything |
 
-A run recorded with `none` still has chapters and console output — but its
-traces are empty, which is the most common "why can't I replay this?" answer.
+A run whose chapter says `none` still has its chapter and console output — but its
+traces are usually empty, which is the most common "why can't I replay this?" answer.
 
 ## Retention
 
-Runs are kept **7 days (dev streams) / 30 days (deploy continuums)**, within a
+Runs are kept **30 days**, within a
 size budget of ~1 GB per stream: past it the oldest data is evicted first
 (a run larger than the budget keeps its newest part). A stream also holds at
 most 4,096 segments, and every run end seals at least one: once 4,096 runs (or
@@ -88,7 +90,7 @@ rather than returning partial silence.
 | You are… | Reach for | Where |
 | --- | --- | --- |
 | Writing Python/TypeScript | `get_task_status` / `add_monitor` live; `client.log` chapters, reads, and DVR sessions | [Python](/clients/python/logs) · [TypeScript](/clients/typescript/logs) |
-| In an AI assistant (MCP) | `monitor` and `list_running_pipelines` live; `log_chapters`/`log_read`/`log_traces`/`log_trace` for replay — traces render in the trace-viewer widget | [MCP tools](/connect/mcp/http/tools#replay-past-runs) |
+| In an AI assistant (MCP) | The `monitor`, `get_task_status` and `get_tasks` functions live; `log.chapters`/`log.read`/`log_traces`/`log_trace` for replay, all through `execute_read` | [MCP tools](/connect/mcp/http/tools#functions) |
 | In VS Code | The Status page, Flow and Trace tabs, and the component debugger | [VS Code usage](/clients/vscode/usage) |
 | Sending traces to an existing backend | `rocketride otel` over OTLP | [OpenTelemetry bridge](/clients/python/otel-bridge) |
 | Building your own ingester / dashboards | Raw `rrext_monitor` subscriptions over the WebSocket protocol | [WebSocket Events](/connect/websocket/observability) |
@@ -128,8 +130,8 @@ log isn't. List the chapters for `projectId + source`, pick the failed run's
 `beginSeq`, list its traces, and pull the failing object's full journey —
 every component it entered and left, with lane data at each hop. In the SDKs
 that's `chapters()`, then a DVR session's `get_traces()` → `get_trace()`; over
-MCP it's
-`log_chapters` → `log_traces` → `log_trace`.
+MCP it's the
+`log.chapters` → `log_traces` → `log_trace` functions.
 
 ## One naming trap
 

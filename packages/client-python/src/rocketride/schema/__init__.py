@@ -39,6 +39,15 @@ Question Models:
     QuestionHistory: Conversation history for contextual AI responses
     Answer: Structured response from AI containing answer and metadata
 
+Item Models (the content of an Answer, a Question and a history entry):
+    TextItem, JsonItem, ImageItem, AudioItem, VideoItem, ToolCallItem, ToolResultItem,
+    ReasoningItem, UnknownItem; their values MediaValue, ToolCallValue, ToolResultValue,
+    ReasoningValue; the unions Item, KnownItem, MediaItem
+    answer_items: The items of one answer entry, in any form a server writes it
+    parse_item: Validate one item from its wire form
+    join_text_items: Items with each run of consecutive text items joined into one
+    is_text_item, is_json_item, is_image_item, ...: Checks on an item's type
+
 Document Models:
     Doc: Represents a document or text to provide as context
     DocGroup: Collection of related documents
@@ -78,6 +87,37 @@ from .question import (
     ToolCallBlock,
     ToolResultBlock,
     UserMessage,
+    ITEM_TYPES,
+    AudioItem,
+    ImageItem,
+    Item,
+    JsonItem,
+    KnownItem,
+    MediaItem,
+    MediaReturn,
+    MediaValue,
+    ReasoningItem,
+    ReasoningValue,
+    TextItem,
+    ToolCallItem,
+    ToolCallValue,
+    ToolResultItem,
+    ToolResultValue,
+    UnknownItem,
+    VideoItem,
+    answer_items,
+    is_audio_item,
+    is_image_item,
+    is_json_item,
+    is_known_item,
+    is_media_item,
+    is_reasoning_item,
+    is_text_item,
+    is_tool_call_item,
+    is_tool_result_item,
+    is_video_item,
+    join_text_items,
+    parse_item,
 )
 
 __all__ = [
@@ -97,6 +137,37 @@ __all__ = [
     'ToolCallBlock',
     'ToolResultBlock',
     'UserMessage',
+    'ITEM_TYPES',
+    'AudioItem',
+    'ImageItem',
+    'Item',
+    'JsonItem',
+    'KnownItem',
+    'MediaItem',
+    'MediaReturn',
+    'MediaValue',
+    'ReasoningItem',
+    'ReasoningValue',
+    'TextItem',
+    'ToolCallItem',
+    'ToolCallValue',
+    'ToolResultItem',
+    'ToolResultValue',
+    'UnknownItem',
+    'VideoItem',
+    'answer_items',
+    'is_audio_item',
+    'is_image_item',
+    'is_json_item',
+    'is_known_item',
+    'is_media_item',
+    'is_reasoning_item',
+    'is_text_item',
+    'is_tool_call_item',
+    'is_tool_result_item',
+    'is_video_item',
+    'join_text_items',
+    'parse_item',
     'DocFilter',
     'DocMetadata',
     'Doc',

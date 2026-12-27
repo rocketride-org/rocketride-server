@@ -21,60 +21,61 @@ When the node configuration is validated, the node checks it against its schema 
 Choose a model from the **Model** selector to set the Qwen model id and token limits,
 then choose a connection (see Authentication); the connection holds the key and names the
 DashScope region that issued it, for every model. Each listed model keeps its model id and
-token values fixed. The default is **Qwen Flash (latest)** (`qwen-flash`).
+token values fixed. The default is **Qwen3.7-Plus** (`qwen3.7-plus`), Alibaba's balanced tier.
 
 The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
 ### Models
 
-The `(latest)` stable aliases always resolve to DashScope's current snapshot for their tier, so they do not go stale as new generations ship — prefer these unless you need to pin a specific release.
-
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Qwen Flash (latest) **(default)** | `qwen-flash` | 131,072 | 4,096 |
-| Qwen3.7 Max | `qwen3.7-max` | 1,000,000 | 131,072 |
-| Qwen3.7 Plus | `qwen3.7-plus` | 1,000,000 | 131,072 |
-| Qwen3.6 Flash | `qwen3.6-flash` | 1,000,000 | 65,536 |
-| Qwen Max (latest) | `qwen-max` | 32,768 | 8,192 |
-| Qwen Plus (latest) | `qwen-plus` | 1,000,000 | 32,768 |
-| Qwen Turbo (latest) | `qwen-turbo` | 131,072 | 8,192 |
+| Qwen4-35B-A3B | `qwen4-35b-a3b` | 1,000,000 | 128,000 |
+| Qwen4-Max | `qwen4-max` | 1,000,000 | 131,072 |
+| Qwen3.8-Max-0902 | `qwen3.8-max-0902` | 1,000,000 | 131,072 |
+| Qwen3.8-Flash | `qwen3.8-flash` | 1,000,000 | 131,072 |
+| Qwen3.8-27B | `qwen3.8-27b` | 1,000,000 | 131,072 |
+| Qwen3.8-2.4T-A95B | `qwen3.8-2.4t-a95b` | 1,000,000 | 131,072 |
+| Qwen3.8-Max | `qwen3.8-max` | 1,000,000 | 131,072 |
+| Qwen3.7-Flash | `qwen3.7-flash` | 1,000,000 | 65,536 |
+| Qwen3.7-Plus **(default)** | `qwen3.7-plus` | 1,000,000 | 131,072 |
+| Qwen3.7-Max | `qwen3.7-max` | 1,000,000 | 131,072 |
+| Qwen3.6-27B | `qwen3.6-27b` | 262,144 | 65,536 |
+| Qwen3.6-Flash | `qwen3.6-flash` | 1,000,000 | 65,536 |
+| Qwen3.6-35B-A3B | `qwen3.6-35b-a3b` | 262,144 | 65,536 |
+| Qwen3.6-Max-Preview | `qwen3.6-max-preview` | 262,144 | 65,536 |
+| Qwen3.6-Plus | `qwen3.6-plus` | 1,000,000 | 65,536 |
+| Qwen3.5-122B-A10B | `qwen3.5-122b-a10b` | 262,144 | 65,536 |
+| Qwen3.5-27B | `qwen3.5-27b` | 262,144 | 65,536 |
+| Qwen3.5-35B-A3B | `qwen3.5-35b-a3b` | 262,144 | 65,536 |
+| Qwen3.5-397B-A17B | `qwen3.5-397b-a17b` | 262,144 | 65,536 |
+| Qwen3-Coder-Next | `qwen3-coder-next` | 262,144 | 235,929 |
+| Qwen3-Max | `qwen3-max` | 262,144 | 65,536 |
+| Qwen3-Next-80B-A3B-Instruct | `qwen3-next-80b-a3b-instruct` | 262,144 | 235,929 |
+| Qwen3-Next-80B-A3B-Thinking | `qwen3-next-80b-a3b-thinking` | 262,144 | 235,929 |
+| Qwen3-Coder-30B-A3B-Instruct | `qwen3-coder-30b-a3b-instruct` | 262,144 | 235,929 |
+| Qwen3-30B-A3B-Instruct-2507 | `qwen3-30b-a3b-instruct-2507` | 262,144 | 32,000 |
+| Qwen3-30B-A3B-Thinking-2507 | `qwen3-30b-a3b-thinking-2507` | 81,920 | 32,768 |
 | Qwen Plus 0728 | `qwen-plus-2025-07-28` | 1,000,000 | 32,768 |
-| Qwen: Qwen3 14B | `qwen3-14b` | 131,072 | 16,384 |
-| Qwen: Qwen3 235B A22B | `qwen3-235b-a22b` | 131,072 | 8,192 |
-| Qwen: Qwen3 235B A22B Instruct 2507 | `qwen3-235b-a22b-2507` | 262,144 | 16,384 |
-| Qwen: Qwen3 235B A22B Thinking 2507 | `qwen3-235b-a22b-thinking-2507` | 131,072 | 117,964 |
-| Qwen: Qwen3 30B A3B | `qwen3-30b-a3b` | 131,072 | 16,384 |
-| Qwen: Qwen3 30B A3B Instruct 2507 | `qwen3-30b-a3b-instruct-2507` | 262,144 | 32,000 |
-| Qwen: Qwen3 30B A3B Thinking 2507 | `qwen3-30b-a3b-thinking-2507` | 81,920 | 32,768 |
-| Qwen: Qwen3 32B | `qwen3-32b` | 131,072 | 16,384 |
-| Qwen: Qwen3.5-122B-A10B | `qwen3.5-122b-a10b` | 262,144 | 81,920 |
-| Qwen: Qwen3.5-27B | `qwen3.5-27b` | 262,144 | 65,536 |
-| Qwen: Qwen3.5-35B-A3B | `qwen3.5-35b-a3b` | 262,144 | 16,384 |
-| Qwen: Qwen3.5 397B A17B | `qwen3.5-397b-a17b` | 262,144 | 65,536 |
-| Qwen: Qwen3.5-9B | `qwen3.5-9b` | 262,144 | 235,929 |
-| Qwen: Qwen3.5-Flash | `qwen3.5-flash-02-23` | 1,000,000 | 65,536 |
-| Qwen: Qwen3.5 Plus 2026-02-15 | `qwen3.5-plus-02-15` | 1,000,000 | 65,536 |
-| Qwen: Qwen3.5 Plus 2026-04-20 | `qwen3.5-plus-20260420` | 1,000,000 | 65,536 |
-| Qwen: Qwen3.6 27B | `qwen3.6-27b` | 262,144 | 65,536 |
-| Qwen: Qwen3.6 35B A3B | `qwen3.6-35b-a3b` | 262,144 | 235,929 |
-| Qwen: Qwen3.6 Max Preview | `qwen3.6-max-preview` | 262,144 | 65,536 |
-| Qwen: Qwen3.6 Plus | `qwen3.6-plus` | 1,000,000 | 65,536 |
-| Qwen: Qwen3.7 Flash | `qwen3.7-flash` | 1,000,000 | 65,536 |
-| Qwen: Qwen3.8 2.4T A95B | `qwen3.8-2.4t-a95b` | 1,048,576 | 262,144 |
-| Qwen: Qwen3.8 27B | `qwen3.8-27b` | 1,000,000 | 131,072 |
-| Qwen: Qwen3.8 Flash | `qwen3.8-flash` | 1,000,000 | 131,072 |
-| Qwen: Qwen3.8 Max (0902) | `qwen3.8-max-0902` | 1,000,000 | 131,072 |
-| Qwen: Qwen3 8B | `qwen3-8b` | 131,072 | 8,192 |
-| Qwen: Qwen3 Coder 480B A35B | `qwen3-coder` | 262,144 | 65,536 |
-| Qwen: Qwen3 Coder 30B A3B Instruct | `qwen3-coder-30b-a3b-instruct` | 262,144 | 235,929 |
-| Qwen: Qwen3 Coder Flash | `qwen3-coder-flash` | 1,000,000 | 65,536 |
-| Qwen: Qwen3 Coder Next | `qwen3-coder-next` | 262,144 | 235,929 |
-| Qwen: Qwen3 Coder Plus | `qwen3-coder-plus` | 1,000,000 | 65,536 |
-| Qwen: Qwen3 Max | `qwen3-max` | 262,144 | 65,536 |
-| Qwen: Qwen3 Max Thinking | `qwen3-max-thinking` | 262,144 | 65,536 |
-| Qwen: Qwen3 Next 80B A3B Instruct | `qwen3-next-80b-a3b-instruct` | 262,144 | 235,929 |
-| Qwen: Qwen3 Next 80B A3B Thinking | `qwen3-next-80b-a3b-thinking` | 262,144 | 235,929 |
+| Qwen-Flash | `qwen-flash` | 1,000,000 | 32,768 |
+| Qwen3-Coder-Flash | `qwen3-coder-flash` | 1,000,000 | 65,536 |
+| Qwen3-Coder-Plus | `qwen3-coder-plus` | 1,000,000 | 65,536 |
+| Qwen3-235B-A22B-Thinking-2507 | `qwen3-235b-a22b-thinking-2507` | 131,072 | 117,964 |
+| Qwen3-235B-A22B | `qwen3-235b-a22b` | 131,072 | 8,192 |
+| Qwen3-30B-A3B | `qwen3-30b-a3b` | 131,072 | 16,384 |
+| Qwen3-32B | `qwen3-32b` | 131,072 | 16,384 |
+| Qwen3-14B | `qwen3-14b` | 131,072 | 16,384 |
+| Qwen3-8B | `qwen3-8b` | 131,072 | 8,192 |
+| Qwen-Max | `qwen-max` | 32,768 | 8,192 |
+| Qwen-Plus | `qwen-plus` | 1,000,000 | 32,768 |
+| Qwen-Turbo | `qwen-turbo` | 131,072 | 8,192 |
 | Custom model | _(user-specified)_ | editable | editable |
+
+Deprecated models: `qwen3.7-max`, every Qwen3.6, Qwen3.5 and Qwen3 model, `qwen-max`, `qwen-plus`, `qwen-flash`,
+`qwen-turbo` and `qwen-plus-2025-07-28`. Alibaba has retired them, has scheduled their retirement, or sells a newer
+model of the same tier. The settings form does not offer them for a new choice. A pipeline that already uses one keeps
+it, and the form shows it marked deprecated. Move such pipelines to a current model, for example `qwen3.7-plus` in
+place of `qwen-plus` or `qwen3.6-plus`, `qwen3.8-flash` in place of `qwen-flash`, or `qwen4-max` in place of
+`qwen-max`.
 
 ### Custom model
 
@@ -88,8 +89,7 @@ output token limit (at least 1,024). The custom defaults are 131,072 total token
 The node has no `apikey`, `region` or `base_url` field and holds no key. Its service
 declares a `dashscope` credential, so the key is the one held by an **Agent Connections**
 connection of the Alibaba DashScope type: add one in Settings → Agent Connections with
-your DashScope API key and the URL of the region that issued it, then choose it for the
-node (for yourself, your team or the workspace).
+your DashScope API key and the URL of the region that issued it, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings).
 
 **The connection's URL picks the region.** Enter the region's host, without the
 `/compatible-mode/v1` path (the type adds it):
@@ -105,9 +105,7 @@ come from the same region. Another DashScope host that serves `/compatible-mode/
 (another Alibaba Cloud region, for instance) is reached the same way, with its host as the
 connection's URL.
 
-The node fetches its key when the pipeline starts. A pipeline started with no
-connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen").
+The node fetches its key when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 
@@ -141,11 +139,10 @@ provider's raw message is still reported as a warning before it is mapped.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string` | **Model**<br/>Qwen model |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |
-| `qwen.base_url` | `string` | **Base URL override**<br/>Optional. Overrides the endpoint selected by Region. Leave empty to use the regional endpoint. Set this to reach a DashScope host other than the three listed above, for example another Alibaba Cloud region. | `""` |
-| `qwen.profile` | `string` | **Model**<br/>Qwen AI model selection | `"qwen-flash"` |
-| `qwen.region` | `string` | **Region**<br/>DashScope regional endpoint. API keys are not interchangeable between regions. | `"us"` |
+| `model` | `string (selector)` | **Model**<br/>Qwen AI model selection<br/>One of: `qwen4-35b-a3b`, `qwen4-max`, `qwen3.8-max-0902`, `qwen3.8-flash`, `qwen3.8-27b`, `qwen3.8-2.4t-a95b`, `qwen3.8-max`, `qwen3.7-flash`, `qwen3.7-plus`, `qwen3.7-max`, `qwen3.6-27b`, `qwen3.6-flash`, `qwen3.6-35b-a3b`, `qwen3.6-max-preview`, `qwen3.6-plus`, `qwen3.5-122b-a10b`, `qwen3.5-27b`, `qwen3.5-35b-a3b`, `qwen3.5-397b-a17b`, `qwen3-coder-next`, `qwen3-max`, `qwen3-next-80b-a3b-instruct`, `qwen3-next-80b-a3b-thinking`, `qwen3-coder-30b-a3b-instruct`, `qwen3-30b-a3b-instruct-2507`, `qwen3-30b-a3b-thinking-2507`, `qwen-plus-2025-07-28`, `qwen-flash`, `qwen3-coder-flash`, `qwen3-coder-plus`, `qwen3-235b-a22b-thinking-2507`, `qwen3-235b-a22b`, `qwen3-30b-a3b`, `qwen3-32b`, `qwen3-14b`, `qwen3-8b`, `qwen-max`, `qwen-plus`, `qwen-turbo`, `custom` | `"qwen3.7-plus"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `131072` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `4096` |
 
 ## Dependencies
 

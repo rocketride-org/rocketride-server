@@ -157,8 +157,9 @@ task's own when the node asks for it.
 The image ships the versions of the engine's own packages worked out, and a
 node is installed under them. A node that needs another version of one of
 those packages gets that version in the task's own folder, for that task
-alone; working that out takes the network, since the engine's own packages
-are then worked out again with it. Two nodes of one pipeline that cannot be
+alone; when the server runs without `--modelserver`, working that out takes
+the network, since the engine's own packages, torch among them, are then
+worked out again with it. Two nodes of one pipeline that cannot be
 installed together are refused, by name.
 
 By default a task asks the package index which versions to use, and downloads
@@ -175,9 +176,11 @@ For an installation with no route to an index, set `RR_DOCKER_UV_OFFLINE` (or
 uses the cache alone: uv asks no index, and the versions are the ones the
 image was built with. When the cache cannot serve a step (two nodes that
 together need another version of a package than either needs alone, a node
-that needs another version of one of the engine's packages, or a published
-node whose packages the image never held), the task runs that step again with
-the network, and fails that step if it has no route to an index.
+that needs another version of one of the engine's packages when the server
+runs without `--modelserver`, or a published node whose packages the image
+never held), the task runs that step again with the network, and fails that
+step if it has no route to an index. With `--modelserver` torch is never
+installed, and such a node's step leaves it out and resolves from the cache.
 
 `UV_OFFLINE` is uv's setting, not a network control: code in a task that calls
 pip, or clears the variable, still reaches whatever the network allows.
@@ -405,6 +408,7 @@ Everything else is set in the engine's environment or its `.env` file:
 | `RR_K8S_INSTANCE`                             | `<hostname>-<engine port>`                         | Labels the engine's Jobs. It must stay the same across restarts so the engine can remove Jobs an earlier run left behind.                                                                                                                                                                               |
 | `RR_K8S_NODE_SELECTOR`                        | none                                               | `key=value[,key=value]`: the node labels a task's pod asks for.                                                                                                                                                                                                                                         |
 | `RR_K8S_TOLERATIONS`                          | none                                               | A JSON list of tolerations, as a pod spec holds them.                                                                                                                                                                                                                                                   |
+| `RR_K8S_POD_ANNOTATIONS`                      | the two [below](#node-autoscaling)                 | A JSON object of strings: annotations for each task's pod, added to the default ones; a default one named here takes the value given here.                                                                                                                                                              |
 | `RR_K8S_NODE`                                 | none                                               | The node tasks run on; `same` is the engine's own, read from `NODE_NAME`.                                                                                                                                                                                                                               |
 | `RR_K8S_RUNTIME_CLASS`                        | none                                               | The pods' runtime class.                                                                                                                                                                                                                                                                                |
 | `RR_K8S_START_TIMEOUT`                        | `120`                                              | Seconds a task's pod may take to run before the start fails.                                                                                                                                                                                                                                            |
@@ -427,6 +431,53 @@ dials that. `pod` and `forward` choose one way or the other wherever the engine
 runs. The task authenticates the engine with a per-run token either way. The
 task listens on IPv4 only, so dialling the pod's IP needs a cluster that gives
 pods an IPv4 address.
+
+### Node autoscaling
+
+A task's pod is never replaced, so a node autoscaler that empties a node to
+save on machines ends the tasks on it. The engine therefore puts two
+annotations on every task's pod, which tell the autoscaler to leave the node
+alone while the task runs:
+
+- `karpenter.sh/do-not-disrupt: "true"`:
+  [Karpenter](https://karpenter.sh/docs/concepts/disruption/#pod-level-controls)
+  leaves the node out of consolidation, and out of drift unless its NodePool
+  sets a `terminationGracePeriod`.
+- `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`:
+  [Cluster Autoscaler](https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md#what-types-of-pods-can-prevent-ca-from-removing-a-node)
+  does not scale the node down.
+
+A task can still lose its node, or its place on it, when:
+
+- the NodePool sets a `terminationGracePeriod`: once a node expires, drifts or
+  is deleted by hand, Karpenter waits for its tasks for that long, then deletes
+  their pods. Without it, the node takes no new pods and stays until they end;
+- a spot node is interrupted, or Karpenter repairs an unhealthy node;
+- the node is drained, by `kubectl drain` or an upgrade, or runs short of memory
+  or disk, or a pod of a higher priority needs the room.
+
+The other side of it is cost: a task that hangs, or one started with no idle
+limit (`ttl: 0`), keeps its node until it is stopped. A `terminationGracePeriod`
+on the NodePool bounds that for a node that has to be replaced. From Karpenter
+1.12 a duration protects a task for that long after its pod starts, and no
+longer:
+
+```bash
+RR_K8S_POD_ANNOTATIONS='{"karpenter.sh/do-not-disrupt": "8h"}'
+```
+
+An older Karpenter ignores a duration, and every version ignores `"1d"` (the
+units are `h`, `m` and `s`): the task is then not protected at all. To let both
+autoscalers empty nodes with tasks on them, set the first annotation to
+`"false"` and the second to `"true"`.
+
+On GKE Autopilot the second one, at `"false"`, asks for an
+[extended run time](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/extended-duration-pods)
+of up to 7 days, with limits of its own: no Spot pods, and higher minimum
+resource requests.
+
+An engine that runs as a pod needs the same annotations on its own pod
+(`engine.podAnnotations` in the Helm chart): its tasks stop with it.
 
 ### How it differs from docker
 

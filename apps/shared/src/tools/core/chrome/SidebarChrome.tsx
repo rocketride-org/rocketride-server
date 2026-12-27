@@ -487,9 +487,10 @@ export const SidebarChrome: React.FC<ISidebarChromeProps> = ({ items, headerSlot
 									{
 										// A dev tool the server does not serve the org keeps its tab and says so; its own sidebar never loads.
 										// These tabs are the module list's catalog modules, installed from the Modules list, which lists
-										// only dev tools; a ToolTab carries no categories, so a catalog id (not `builtin.`) is the test.
-										// Only RocketRide's own tools need its plan, and never in its own org (moduleAccess).
-										content: isModuleUsableOnPlan({ id: t.id, devTool: isStoreToolPin(t.id) }, account)
+										// only dev tools, so a catalog id (not `builtin.`) is the test; the tab's categories, when its host
+										// sent them, carry the freeOnEveryPlan tag. Only RocketRide's own tools need its plan, and never in
+										// its own org (moduleAccess).
+										content: isModuleUsableOnPlan({ id: t.id, devTool: isStoreToolPin(t.id), categories: t.categories }, account)
 											? (toolTabs.renderToolPanel?.(t.id) ?? <ToolPanel tool={t} onOpen={toolTabs.onOpenTool} onRemove={toolTabs.onRemoveTool} />)
 											: (
 												<EmptyState

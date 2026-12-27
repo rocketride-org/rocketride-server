@@ -38,7 +38,7 @@ import contextlib
 import pytest
 import pytest_asyncio
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional, Set
 
 
 # A store of the run's own. Without RR_STORE_URL the server code keeps its store under the
@@ -252,6 +252,14 @@ def pytest_configure(config):
         mode = _WarmupMode(config) if warmup_mode else _SkipReportMode(config)
         config.pluginmanager.register(mode, 'rocketride-collect-mode')
 
+    only = config.getoption('only_nodes', None)
+    if only is not None:
+        config.stash[_NODES] = scope.node_names(_NODES_SRC_DIR)
+        try:
+            config.stash[_ONLY_NODES] = scope.parse_only_nodes(only, config.stash[_NODES])
+        except ValueError as exc:
+            raise pytest.UsageError(str(exc)) from exc
+
 
 # =============================================================================
 # Dynamic Node Test Framework
@@ -259,7 +267,8 @@ def pytest_configure(config):
 
 from ai.common.utils.hardware import HardwareSnapshot  # noqa: E402
 
-from .framework import discover_testable_nodes, gate, warmup, NodeTestConfig, NodeTestRunner  # noqa: E402
+from .framework import discover_testable_nodes, gate, scope, warmup, NodeTestConfig, NodeTestRunner  # noqa: E402
+from .framework.runner import connection_group  # noqa: E402
 
 
 @pytest.fixture(scope='session')
@@ -336,6 +345,12 @@ SKIP_NODES = {
 
 _SNAPSHOT = pytest.StashKey[HardwareSnapshot]()
 _PLAN = pytest.StashKey[gate.Plan]()
+#: The nodes --only-nodes names (None: every node), and the node folders a test may belong to.
+_ONLY_NODES = pytest.StashKey[Optional[Set[str]]]()
+_NODES = pytest.StashKey[Set[str]]()
+#: This folder, and the node sources discovery reads (framework.discovery's default).
+_TESTS_DIR = Path(__file__).resolve().parent
+_NODES_SRC_DIR = _TESTS_DIR.parent / 'src' / 'nodes'
 
 
 def pytest_addoption(parser):
@@ -369,6 +384,13 @@ def pytest_addoption(parser):
         action='store_true',
         default=False,
         help='Run only the tests that reach the test server, the ones that can start a task; deselect the rest.',
+    )
+    group.addoption(
+        '--only-nodes',
+        metavar='NODE,...',
+        default=None,
+        help='Run only the tests of these nodes ("none": of no node) and the tests that belong to no node; '
+        'deselect the rest (framework/scope.py says which node a test belongs to).',
     )
 
 
@@ -435,6 +457,9 @@ def _params(config, test_key: str):
     Marks are applied here, not in `pytest_collection_modifyitems`, because xdist
     reads `xdist_group` during its own collection pass. Heavy tests share lanes
     (`hwN` groups) so that, under `--dist loadgroup`, each lane runs serially.
+    The tests of a node that takes a connection share one group per connection
+    type (`connection_group`), so two never add one name at once; a heavy one
+    keeps its lane.
     """
     plan = _plan(config)
     suite_timeout = _suite_timeout(config)
@@ -445,10 +470,13 @@ def _params(config, test_key: str):
             marks.append(pytest.mark.skip(reason=spec.skip))
         if spec.fail:
             marks.append(pytest.mark.hardware_unmet(reason=spec.fail, strict=spec.fail_strict))
+        group = connection_group(spec.config)
         if spec.heavy:
             marks.append(pytest.mark.xdist_group(f'hw{plan.lanes.get(spec.key, 0)}'))
             if spec.runnable:
                 marks.append(pytest.mark.requires_hardware(device=spec.device, need_gb=spec.need_gb))
+        elif group:
+            marks.append(pytest.mark.xdist_group(group))
         # Group timeouts only extend the suite limit; they never shorten it.
         if suite_timeout and spec.timeout and spec.timeout > suite_timeout:
             marks.append(pytest.mark.timeout(spec.timeout))
@@ -607,7 +635,12 @@ class _SkipReportMode(_CollectMode):
         self.collect_skips = []
 
     def pytest_collectreport(self, report):
-        """Record a module skipped at collection (``pytest.skip(allow_module_level=True)``)."""
+        """Record a module skipped at collection (``pytest.skip(allow_module_level=True)``).
+
+        With ``--only-nodes``, only a module of a named node or of no node: the others' tests are not selected.
+        """
+        if not _module_selected(self.config, report.nodeid):
+            return
         if report.skipped and isinstance(report.longrepr, tuple):
             category, text = gate.split_reason(str(report.longrepr[2]))
             self.collect_skips.append((report.nodeid, category, text, None))
@@ -688,9 +721,12 @@ def pytest_collection_modifyitems(config, items):
     are of tests a container can run. The doors themselves work there: they go over the task's connection to the
     engine. A node with the ``filesystem`` capability (local_text_output) is refused before such a task starts.
 
-    With ``--tasks-only``, first deselect every test that does not reach the test server: where the tasks run
+    With ``--only-nodes``, first deselect the tests of every other node (``_deselect_other_nodes``).
+
+    With ``--tasks-only``, then deselect every test that does not reach the test server: where the tasks run
     cannot change the result of a test that starts none (container:test, after nodes:test ran them all).
     """
+    _deselect_other_nodes(config, items)
     if config.getoption('tasks_only', False):
         dropped = [item for item in items if not _reaches_the_server(item)]
         if dropped:
@@ -712,3 +748,60 @@ def pytest_collection_modifyitems(config, items):
         node = params.get('node_test_config') or params.get('node_fulltest_config')
         if node and 'filesystem' in node[0].capabilities:
             item.add_marker(refused)
+
+
+def _node_of(item, nodes, files) -> Optional[str]:
+    """The node a test belongs to (framework/scope.py), or None: its dynamic test's node, else its file's.
+
+    ``files`` keeps each test file's node, so a file of many tests is read once.
+    """
+    params = getattr(getattr(item, 'callspec', None), 'params', {})
+    dynamic = params.get('node_test_config') or params.get('node_fulltest_config')
+    if dynamic:
+        return dynamic[0].node_name
+    path = str(item.path)
+    if path not in files:
+        files[path] = _node_of_path(path, nodes)
+    return files[path]
+
+
+def _node_of_path(path, nodes) -> Optional[str]:
+    """The node a test file, or a node's test folder, under nodes/test belongs to (framework/scope.py), or None."""
+    full = Path(path).resolve()
+    try:
+        parts = full.relative_to(_TESTS_DIR).parts
+    except ValueError:
+        parts = ()
+    if len(parts) == 1 and full.is_dir():
+        return parts[0] if parts[0] in nodes else None
+    return scope.node_of(parts, nodes)
+
+
+def _module_selected(config, nodeid) -> bool:
+    """Whether ``--only-nodes`` keeps the tests of the module a collection node id names."""
+    only = config.stash.get(_ONLY_NODES, None)
+    if only is None:
+        return True
+    node = _node_of_path(Path(config.rootpath, nodeid.split('::')[0]), config.stash[_NODES])
+    return node is None or node in only
+
+
+def _deselect_other_nodes(config, items) -> None:
+    """With ``--only-nodes``, deselect the tests that belong to a node it does not name.
+
+    A test that belongs to no node stays: it is not about one node (the framework's own tests, the contracts, the
+    checks over every node), and the CI selection that names the nodes runs it whatever changed.
+    """
+    only = config.stash.get(_ONLY_NODES, None)
+    if only is None:
+        return
+    nodes = config.stash[_NODES]
+    files = {}
+    dropped = []
+    kept = []
+    for item in items:
+        node = _node_of(item, nodes, files)
+        (dropped if node is not None and node not in only else kept).append(item)
+    if dropped:
+        items[:] = kept
+        config.hook.pytest_deselected(items=dropped)

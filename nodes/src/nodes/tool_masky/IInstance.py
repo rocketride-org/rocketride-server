@@ -85,9 +85,6 @@ class IInstance(IInstanceBase):
 
         Returns:
             The settings mapping (action, defaults, gates, budgets, per-action options).
-
-        Raises:
-            ValueError: The base URL is unusable.
         """
         if self._settings_map is None:
             settings = read_call_settings(self.settings)
@@ -129,7 +126,7 @@ class IInstance(IInstanceBase):
     def invoke(self, param: Any) -> Any:  # noqa: ANN401
         driver = self._driver()
         if driver is None:
-            raise RuntimeError("tool_masky: driver not initialized. Set the node's API Key")
+            raise RuntimeError('tool_masky: driver not initialized. Choose a Masky connection for the node')
         return driver.handle_invoke(param)
 
     # ------------------------------------------------------------------
@@ -163,7 +160,7 @@ class IInstance(IInstanceBase):
         driver = self._driver()
         settings = self._call_settings()
         if driver is None:
-            raise RuntimeError("tool_masky: driver not initialized. Set the node's API Key")
+            raise RuntimeError('tool_masky: driver not initialized. Choose a Masky connection for the node')
         action = settings.get('action', 'talking_head')
 
         if action == 'talking_head':

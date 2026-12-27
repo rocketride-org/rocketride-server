@@ -49,12 +49,6 @@ if _fresh_nodes:
 # Keep a direct reference; tests only touch google_client's pure functions.
 
 
-def _set_oauth_broker(monkeypatch, value):
-    """Put ``--oauth-broker=<value>`` (the server's RR_OAUTH_BROKER_URL) on the command line; None takes it off."""
-    argv = [a for a in sys.argv if not a.startswith('--oauth-broker=')]
-    monkeypatch.setattr(sys, 'argv', argv + ([f'--oauth-broker={value}'] if value else []))
-
-
 @pytest.fixture
 def service() -> google_client.GoogleService:
     return google_client.GoogleService(
@@ -63,46 +57,6 @@ def service() -> google_client.GoogleService:
         version='v4',
         superset_scopes=frozenset({'https://www.googleapis.com/auth/spreadsheets'}),
     )
-
-
-def test_resolve_token_uri_accepts_google_endpoints_and_rejects_untrusted_values(service):
-    assert google_client.resolve_token_uri(service, None) == 'https://oauth2.googleapis.com/token'
-    assert google_client.resolve_token_uri(service, 'https://accounts.google.com/o/oauth2/token') == (
-        'https://accounts.google.com/o/oauth2/token'
-    )
-
-    for value in ('http://oauth2.googleapis.com/token', 'https://attacker.example/token', 123):
-        with pytest.raises(ValueError, match='Test token_uri'):
-            google_client.resolve_token_uri(service, value)
-
-
-def test_resolve_refresh_url_accepts_broker_hosts_and_rejects_untrusted_values(service):
-    assert google_client.resolve_refresh_url(service, 'https://oauth2.rocketride.ai/refresh') == (
-        'https://oauth2.rocketride.ai/refresh'
-    )
-    assert google_client.resolve_refresh_url(service, 'https://oauth.rocketride.ai/refresh') == (
-        'https://oauth.rocketride.ai/refresh'
-    )
-    assert google_client.resolve_refresh_url(service, None) is None
-
-    for value in ('http://oauth2.rocketride.ai/refresh', 'https://attacker.example/refresh', 123):
-        with pytest.raises(ValueError):
-            google_client.resolve_refresh_url(service, value)
-
-
-def test_resolve_refresh_url_accepts_schemeless_server_broker(monkeypatch, service):
-    # The server hands its RR_OAUTH_BROKER_URL to the task as --oauth-broker
-    _set_oauth_broker(monkeypatch, 'broker.example.com')
-    url = 'https://broker.example.com/refresh'
-    assert google_client.resolve_refresh_url(service, url) == url
-
-
-def test_resolve_refresh_url_ignores_the_broker_variable_in_the_environment(monkeypatch, service):
-    # The node reads the task's command line, never the environment
-    _set_oauth_broker(monkeypatch, None)
-    monkeypatch.setenv('RR_OAUTH_BROKER_URL', 'https://broker.example.com')
-    with pytest.raises(ValueError, match='operator sets RR_OAUTH_BROKER_URL on the RocketRide server'):
-        google_client.resolve_refresh_url(service, 'https://broker.example.com/refresh')
 
 
 def test_is_rate_limit_403_prefers_structured_error_body():
@@ -219,175 +173,6 @@ def test_error_reason_code_returns_none_for_malformed_or_empty_bodies():
     assert google_client._error_reason_code(types.SimpleNamespace(content=b'')) is None
     assert google_client._error_reason_code(types.SimpleNamespace(content=b'not json')) is None
     assert google_client._error_reason_code(types.SimpleNamespace()) is None
-
-
-def _broker_credentials(monkeypatch, service, urlopen, *, token_extra=None):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    import googleapiclient.discovery
-
-    monkeypatch.setattr(google_client, '_broker_opener', lambda: types.SimpleNamespace(open=urlopen))
-    monkeypatch.setattr(googleapiclient.discovery, 'build', lambda *args, http, **kwargs: http.credentials)
-    token = {
-        'access_token': 'old-access',
-        'refresh_token': 'refresh-token',
-        'oauth_server_url': 'https://oauth.rocketride.ai/refresh',
-    }
-    token.update(token_extra or {})
-    return google_client.build_service(
-        service,
-        'user',
-        {'userAuth': json.dumps(token)},
-        ['https://www.googleapis.com/auth/spreadsheets'],
-    )
-
-
-def test_broker_refresh_wraps_malformed_response(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    from google.auth.exceptions import RefreshError
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'not-json'
-
-    creds = _broker_credentials(monkeypatch, service, lambda *_args, **_kwargs: _Response())
-    with pytest.raises(RefreshError, match='malformed response'):
-        creds.refresh(None)
-
-
-def test_broker_refresh_http_rejection_reports_status(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    import urllib.error
-    from google.auth.exceptions import RefreshError
-
-    def _raise(*_args, **_kwargs):
-        raise urllib.error.HTTPError('https://oauth.rocketride.ai/refresh', 401, 'Unauthorized', None, None)
-
-    creds = _broker_credentials(monkeypatch, service, _raise)
-    with pytest.raises(RefreshError, match=r'rejected by the broker \(HTTP 401\)'):
-        creds.refresh(None)
-
-
-def test_broker_refresh_missing_access_token_raises_refresh_error(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    from google.auth.exceptions import RefreshError
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'{"expiry_date": 1900000000000}'
-
-    creds = _broker_credentials(monkeypatch, service, lambda *_args, **_kwargs: _Response())
-    with pytest.raises(RefreshError, match='no access token'):
-        creds.refresh(None)
-    assert creds.token == 'old-access'
-
-
-def test_broker_refresh_without_expiry_clears_stale_expiry(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            return b'{"access_token": "fresh-token"}'
-
-    creds = _broker_credentials(
-        monkeypatch,
-        service,
-        lambda *_args, **_kwargs: _Response(),
-        token_extra={'expiry_date': 1000},
-    )
-    assert creds.expiry is not None
-    creds.refresh(None)
-    assert creds.token == 'fresh-token'
-    assert creds.expiry is None
-
-
-def test_broker_refresh_read_timeout_raises_refresh_error(monkeypatch, service):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    import socket
-    from google.auth.exceptions import RefreshError
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def read(self):
-            raise socket.timeout('read timed out')
-
-    creds = _broker_credentials(monkeypatch, service, lambda *_args, **_kwargs: _Response())
-    with pytest.raises(RefreshError, match='connection error'):
-        creds.refresh(None)
-
-
-def test_broker_refresh_invalid_expiry_raises_and_keeps_credentials_unchanged(service, monkeypatch):
-    pytest.importorskip('googleapiclient.discovery')
-    pytest.importorskip('google.oauth2.credentials')
-    pytest.importorskip('google.auth.exceptions')
-    from google.auth.exceptions import RefreshError
-
-    class _Response:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-        def read(self):
-            return b'{"access_token": "fresh", "expiry_date": "not-a-number"}'
-
-    monkeypatch.setattr(
-        google_client, '_broker_opener', lambda: types.SimpleNamespace(open=lambda *a, **k: _Response())
-    )
-    monkeypatch.setattr('googleapiclient.discovery.build', lambda *a, **kw: kw['http'].credentials)
-    creds = google_client.build_service(
-        service,
-        'user',
-        {
-            'userAuth': json.dumps(
-                {
-                    'access_token': 'stale',
-                    'refresh_token': 'refresh',
-                    'oauth_server_url': 'https://oauth.rocketride.ai/token',
-                }
-            )
-        },
-        ['https://www.googleapis.com/auth/spreadsheets'],
-    )
-    with pytest.raises(RefreshError, match='invalid expiry_date'):
-        creds.refresh(None)
-    # the half-update is the bug: neither token nor expiry may have changed
-    assert creds.token == 'stale'
 
 
 def _scripted_request(method, outcomes):
@@ -616,23 +401,6 @@ def _outbound_setting(monkeypatch, **setting):
     return outbound
 
 
-def test_the_broker_opener_follows_the_operators_proxy_and_no_other(monkeypatch):
-    import urllib.request
-
-    def proxies(opener):
-        return [h.proxies for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
-
-    # No setting: no proxy handler at all (the empty one only keeps urllib's default, which reads the
-    # environment, out), whatever the environment names
-    monkeypatch.setenv('HTTPS_PROXY', 'http://env-proxy.example:3128')
-    _outbound_setting(monkeypatch)
-    assert proxies(google_client._broker_opener()) == []
-    _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128')
-    assert {'http': 'http://proxy.corp.example:3128', 'https': 'http://proxy.corp.example:3128'} in proxies(
-        google_client._broker_opener()
-    )
-
-
 def test_the_api_transport_takes_the_operators_http_proxy_and_ca_and_says_an_https_proxy_goes_direct(monkeypatch):
     from .._operator_ca import private_ca
 
@@ -673,41 +441,3 @@ def test_the_api_transport_takes_the_operators_http_proxy_and_ca_and_says_an_htt
     _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128')
     assert google_client._new_http(5).proxy_info is None
     assert 'PySocks' in warned[-1]
-
-
-def test_the_broker_refresh_keeps_the_operators_proxy_whatever_no_proxy_says(monkeypatch):
-    import urllib.request
-
-    # urllib's own handler would skip the proxy for a host NO_PROXY names; the node reads nothing from it
-    monkeypatch.setenv('NO_PROXY', '*')
-    monkeypatch.setenv('no_proxy', '*')
-    _outbound_setting(monkeypatch, proxy='http://proxy.corp.example:3128', proxy_auth='ops:pw')
-    opener = google_client._broker_opener()
-    [handler] = [h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
-    request = urllib.request.Request('https://oauth2.rocketride.ai/refresh')
-    handler.proxy_open(request, 'http://ops:pw@proxy.corp.example:3128', 'https')
-    assert request.host == 'proxy.corp.example:3128' or request._tunnel_host == 'oauth2.rocketride.ai'
-    assert request.headers.get('Proxy-authorization', '').startswith('Basic ')
-
-
-def test_the_broker_refresh_goes_through_an_https_proxy_over_tls_and_says_nothing(monkeypatch):
-    # Failing first: with an https:// operator proxy the refresh went direct to the broker, and warned
-    import urllib.error
-    import urllib.request
-
-    from .._operator_ca import dialed
-
-    warned = []
-    rocketlib = sys.modules.get('rocketlib') or types.ModuleType('rocketlib')
-    monkeypatch.setitem(sys.modules, 'rocketlib', rocketlib)
-    monkeypatch.setattr(rocketlib, 'warning', warned.append, raising=False)
-    google_client._warn_once.cache_clear()
-    _outbound_setting(monkeypatch, proxy='https://proxy.corp.example:8443', proxy_auth='ops:pw')
-    opener = google_client._broker_opener()
-    [handler] = [h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)]
-    assert handler.proxies == {'http': 'https://ops:pw@proxy.corp.example:8443', 'https': handler.proxies['http']}
-    sockets = dialed(monkeypatch)
-    with pytest.raises(urllib.error.URLError):
-        opener.open(urllib.request.Request('https://oauth2.rocketride.ai/refresh', data=b'{}'), timeout=5)
-    assert sockets == [('proxy.corp.example', 8443)]
-    assert warned == []

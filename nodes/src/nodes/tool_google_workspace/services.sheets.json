@@ -2,6 +2,7 @@
 	"title": "Google Sheets",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_sheets://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -13,48 +14,13 @@
 		"Exposes Google Sheets operations as agent tools.\n",
 		"Read, write, append, and clear cell values; create spreadsheets; add, delete, duplicate, and copy sheets; and run ",
 		"arbitrary batchUpdate requests (formatting, charts, conditional formatting).\n",
-		"Authenticates via a Google service account, user OAuth, or a Google Sheets connection."
+		"Takes a Google connection: a person's Google sign-in, or, for runs with no one signing in (schedules, ",
+		"webhooks), a service account's key reaching the spreadsheets shared with the account's email, or acting for ",
+		"the Google Workspace user the connection names through domain-wide delegation."
 	],
 	"lanes": {},
-	//
-	// Optional:
-	//		Local property definitions. The authentication type is the selector,
-	//		this service's own: the service account and user branches are the
-	//		shared google.* fields, as every Google Workspace service has them,
-	//		and the connection branch holds nothing, its service account key being
-	//		a Google Sheets connection's (see "credentials"). The selector is a
-	//		root setting, as a credentials block's "when" names root settings
-	//		only, and a stored service or user configuration reads as before.
-	//
 	"propertyDefinitions": {
-		"sheets.authType": {
-			"type": "string",
-			"title": "Authentication Type",
-			"description": "Where the node's Google credential comes from: a service account key or a Google sign-in in these settings, or a Google Sheets connection (Settings > Agent Connections).",
-			"default": "service",
-			"enum": {
-				"service": {
-					"title": "Service",
-					"properties": ["google.adminEmail", "google.serviceKey"]
-				},
-				"user": {
-					"title": "User",
-					"properties": ["google.userAuth"]
-				},
-				"connection": {
-					"title": "Google Sheets connection (Settings > Agent Connections)"
-				}
-			}
-		},
-		"google_sheets_connection.serviceAccountKey": {
-			"type": "string",
-			"title": "Service account key",
-			"description": "The JSON key file of a Google Cloud service account with the Google Sheets API enabled on its project: its whole text, as Google downloads it. The account reaches the spreadsheets shared with its email. The node signs in with it for short-lived tokens scoped to its access level.",
-			"format": "textarea",
-			"secret": true,
-			"required": true
-		},
-		"access": {
+		"sheetsAccess": {
 			"type": "string",
 			"title": "Access level",
 			"description": [
@@ -68,23 +34,27 @@
 			]
 		}
 	},
-	"properties": ["type", "sheets.authType", "access"],
+	"properties": ["type", "sheetsAccess"],
 	//
-	// Optional:
-	//		The connection mode (authType "connection" only): a Google Sheets
-	//		connection the server holds, a service account's key. The node
-	//		fetches it when it starts, with self.server.credentials('google_sheets'),
-	//		and signs in with it as that service account; the signed token request
-	//		goes only to the key's token address, and the token only to the Sheets
-	//		API. The service account and user modes keep their own credential and
-	//		ask for no connection, and a stored pipeline with no authType is a
-	//		service account node, as before.
+	// Required:
+	//		The node's Google connection (core/services.common.google.json), in
+	//		one of two credential modes: user, the grant the person signed in
+	//		with, or serviceAccount, a service account's key and the Google
+	//		Workspace user it acts for (none: the service account itself; the
+	//		signed token request goes only to the key's token address, and the
+	//		token only to the Sheets API). beginGlobal reads it with
+	//		self.server.credentials('google') and branches on its
+	//		credentialMode. What the connection allows of sheetsAccess (the
+	//		Google accesses this service may use) is held by the connection; a
+	//		node whose level it does not allow is refused when the pipeline
+	//		starts, in either mode.
 	//
 	"credentials": {
-		"type": "google_sheets",
-		"label": "Google Sheets",
-		"description": "The Google Sheets API (sheets.googleapis.com), as a Google Cloud service account: its JSON key, which the node signs in with for short-lived tokens, reaching the spreadsheets shared with the account's email. The node sends the signed token request only to the key's token address and the token only to the Sheets API.",
-		"properties": ["google_sheets_connection.serviceAccountKey"],
-		"when": { "authType": ["connection"] }
+		"type": "google",
+		"label": "Google",
+		"description": "Google, in one of three ways: signed in as a person's Google account, for Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) with the accesses the connection lists, the server keeping the sign-in fresh and handing a node a short-lived token alone; as a Google Cloud service account with its JSON key, for Firestore, Cloud Storage, Vertex AI Vector Search and Google Workspace, acting for the Workspace user the connection names through the account's domain-wide delegation, or as the account itself; or with a Gemini API key, for the Gemini models. A service account connection reaches everything the account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["google.credentialMode"],
+		"credentialModes": ["user", "serviceAccount"],
+		"scopes": [{ "field": "sheetsAccess", "title": "Google Sheets access" }]
 	}
 }

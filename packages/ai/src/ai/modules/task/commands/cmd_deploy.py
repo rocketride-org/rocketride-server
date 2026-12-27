@@ -35,6 +35,9 @@
 #                 each row says whether it is ``deletable`` right now
 #   artifact      one immutable artifact's JSON, sha256-verified on load
 #   history       the immutable audit trail (who/what/when)
+#   uses          what publishing a version (or a pipeline not yet one) to
+#                 an audience would answer of its connections: ``uses`` and
+#                 ``unavailable``; it changes nothing
 #   delete        remove one deployed version's storage from the server
 #                 (apps and pipes alike) while nothing points at it: refused
 #                 when a rung pins it, it is in review, or its build runs
@@ -58,12 +61,19 @@
 
 import asyncio
 import json
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Tuple
+import sys
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from rocketlib import debug
 
 from ai.account import account
-from ai.account.app_deploy import _assert_owns_namespace, _developer_id_of, developer_id_required, publish_block_of
+from ai.account.app_deploy import (
+    _UPLOADING_VERSIONS,
+    _assert_owns_namespace,
+    _developer_id_of,
+    developer_id_required,
+    publish_block_of,
+)
 from ai.account.audience import (
     PUBLIC_AUDIENCE,
     Audience,
@@ -76,19 +86,26 @@ from ai.account.audience import (
     team_audience,
     user_audience,
 )
-from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle
+from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle, upload_lease
+from ai.account.file_store import roots_problem, roots_text
 from ai.account.store import StorageError
 from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
+from ai.account.pipe_deploy import build_status_of, incomplete_build_refusal
 from ai.account.pipe_bundle import (
+    bundle_readme,
     default_store_block,
     pipe_manifest,
     read_pipe_bundle,
+    readme_refusal,
     validate_store_block,
     write_pipe_content,
 )
 from ai.common.dap import DAPConn, TransportBase
+from ai.common.utils.string_utils import reject_lone_surrogates
 from ai.common.list_rows import paginate_rows, split_range_suffix
 
+from .artifact_check import look_at_rung, require_not_overtaken, require_whole_artifact
+from .. import connection_uses
 from ..address import validate_component_ids, validate_segment
 from ..deploy_events import broadcast_deploy_changed, broadcast_review_state, release_deployment_holds
 from ..deployment_failures import FAILURE_ACTION
@@ -124,24 +141,41 @@ _DEPLOY_MAY_HAVE_CHANGED = (
 
 #: The subcommands, on either door, that only read: a refusal of one may say that nothing changed and to send it
 #: again. Every other subcommand may write, and an unknown one is treated as one that does
-_READ_SUBCOMMANDS = frozenset({'versions', 'artifact', 'history', 'failures', 'list', 'get', 'preview', 'interfaces'})
+_READ_SUBCOMMANDS = frozenset(
+    {'versions', 'artifact', 'history', 'failures', 'uses', 'list', 'get', 'preview', 'interfaces'}
+)
 
 if TYPE_CHECKING:
     from ..task_scheduler import TaskScheduler
     from ..task_server import TaskServer
 
 
+#: The engine keeps an integer from the int64 low end up to, not including, the end of uint64: its JSON reader
+#: stores a plain integer literal up to 2^64 - 1 as an integer (``uintValue`` above 2^63 - 1), and a Python node
+#: receives it as an int (``IJson.cpp``)
+_ENGINE_INT_LOW = -(2.0**63)
+_ENGINE_INT_END = 2.0**64
+
+
 def _canonical_json(value: Any) -> Any:
-    """A pipeline dict with integer-valued floats as ints, for comparing a client's dict with the bundle's text.
+    """A pipeline dict with each whole number spelled one way: how a client's dict is compared, and how a version is stored.
 
     JavaScript has no integer type: a TypeScript client sends ``1.0`` as
     ``1``, while the bundle's ``.pipe`` text parses to the Python float
-    ``1.0``. Both describe one pipeline; the comparison must say so. The
-    caller compares the sorted JSON of the result, never Python equality:
-    ``True == 1`` there, and a boolean is not a number in the file.
+    ``1.0``. Both describe one pipeline; the comparison must say so, and the
+    version stored from either must be the same bytes. The caller compares
+    the sorted JSON of the result, never Python equality: ``True == 1``
+    there, and a boolean is not a number in the file.
+
+    A whole number is an int where the engine keeps one, from -2^63 up to
+    2^64 - 1, and a float beyond (JavaScript sends ``1e20`` as digits). Digits
+    beyond that no float holds exactly are left as sent.
     """
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
+    if type(value) is int or (isinstance(value, float) and value.is_integer()):
+        if _ENGINE_INT_LOW <= value < _ENGINE_INT_END:
+            return int(value)
+        if abs(value) <= sys.float_info.max and float(value) == value:
+            return float(value)
     if isinstance(value, dict):
         return {key: _canonical_json(item) for key, item in value.items()}
     if isinstance(value, list):
@@ -455,7 +489,7 @@ class _DeployBase(DAPConn):
         self.verify_team_permission(audience.id, perm)
         return team_audience(audience.id)
 
-    async def _require_publish_target(self, args: Dict[str, Any], org_id: str, project_id: str) -> str:
+    async def _require_publish_target(self, args: Dict[str, Any], org_id: str, project_id: str) -> Tuple[str, str]:
         """
         The deploy target of a verb that publishes: ``_require_team`` with the publish permission of the
         artifact's own kind (``PUBLISH_PERMISSIONS``).
@@ -471,7 +505,7 @@ class _DeployBase(DAPConn):
             project_id: The registry name being published.
 
         Returns:
-            The target's audience, as ``_require_team`` returns it.
+            ``(audience, kind)``: the target's audience and the registry kind (``'pipe'`` or ``'node'``).
 
         Raises:
             PermissionError: The caller lacks the kind's publish permission where it is needed.
@@ -482,7 +516,7 @@ class _DeployBase(DAPConn):
         permission = PUBLISH_PERMISSIONS.get(kind, PUBLISH_PERMISSIONS['pipe'])
         if kind == 'node' and not self._teams_with(permission):
             raise PermissionError(f"Permission '{permission}' denied")
-        return self._require_team(args, permission)
+        return self._require_team(args, permission), kind
 
     def _is_org_admin(self) -> bool:
         """True for org.admin on the caller's org — and for the sys.admin /
@@ -508,7 +542,9 @@ class _DeployBase(DAPConn):
                 out.append(team_id)
         return out
 
-    async def _require_store_publishable(self, org_id: str, project_id: str, version: int) -> None:
+    async def _require_store_publishable(
+        self, org_id: str, project_id: str, version: int, *, added: bool = False
+    ) -> None:
         """Refuse pointing the store at ``version`` unless the store gate passes.
 
         The gate is the app door's (``app_deploy.publish_block_of``), read off
@@ -522,10 +558,16 @@ class _DeployBase(DAPConn):
         point ``@public`` calls this first (``rrext_deploy_pipe deploy`` and
         ``add``'s ``deployTo``).
 
+        Args:
+            org_id: The org the version belongs to.
+            project_id: The registry name.
+            version: The version to point the store at.
+            added: The same request added it (``require_whole_artifact``).
+
         Raises:
             ValueError: The version is not on the rail, is an app's, declares
-                roots, records a build that did not end 'ok', or the gate
-                refuses it.
+                roots, records a build that did not end 'ok', has an artifact
+                no start could load, or the gate refuses it.
         """
         entries = await account.deployments_versions(org_id, project_id)
         entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
@@ -549,22 +591,21 @@ class _DeployBase(DAPConn):
         # A version the platform seeded is born 'ready' and records in its build whether its files were
         # stored (seed_nodes.seed_node): one whose seed stopped or failed has no package for a run to
         # download. A version uploaded through this door records no build, and its state says the same
-        metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
-        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-        build_status = str(build.get('status') or '')
-        if build_status and build_status != 'ok':
-            raise ValueError(
-                f'Version {version} of {project_id} is not complete (build {build_status!r}): '
-                'its files were not all stored, so the store cannot serve it'
-            )
+        refusal = incomplete_build_refusal(project_id, version, build_status_of(entry))
+        if refusal:
+            raise ValueError(refusal)
 
         # A pipeline that declares roots reaches team or org trees of its
         # publisher's org: the store serves callers of every org, so it is
         # refused there (plan 2.5)
-        artifact = await account.deployments_artifact(org_id, project_id, version)
-        if isinstance(artifact, dict) and artifact.get('roots'):
+        artifact = await require_whole_artifact(account, org_id, project_id, version, added=added)
+        roots = artifact.get('roots') if isinstance(artifact, dict) else None
+        problem = roots_problem(roots)
+        if problem:
+            raise ValueError(f'Version {version} of {project_id} can never start: {problem}')
+        if roots:
             raise ValueError(
-                f'Version {version} of {project_id} declares roots ({", ".join(map(str, artifact["roots"]))}): '
+                f'Version {version} of {project_id} declares roots ({roots_text(roots)}): '
                 'a pipeline that reaches team or org files cannot be published to @public'
             )
 
@@ -626,7 +667,9 @@ class _DeployBase(DAPConn):
             return team_audience(audience.id)
         raise PermissionError(f'No membership in team {audience.id!r}')
 
-    async def _notify_deploy_changed(self, org_id: str, team_id: str, project_id: str, action: str) -> None:
+    async def _notify_deploy_changed(
+        self, org_id: str, team_id: str, project_id: str, action: str, kind: str = 'pipe'
+    ) -> None:
         """Push an org-scoped invalidation event for a deployment mutation.
 
         Delegates to the ONE shared builder (``deploy_events``) so the
@@ -638,10 +681,10 @@ class _DeployBase(DAPConn):
         # Disable/remove is the kill switch: every run resolved through the
         # deployment releases its hold before anyone is told
         await release_deployment_holds(self._server, org_id, team_id, project_id, action)
-        # A public binding moved (a version published, repointed, enabled, disabled or removed there): on the
-        # platform's org, the credential types its nodes declare are read again from the rows. A schedule, a
-        # source's configuration and a run are a pipeline's and move no binding: they read nothing again
-        if team_id == PUBLIC_AUDIENCE and action in ('deploy', 'enabled', 'disabled', 'removed'):
+        # Only a node's public binding change can change declared credential types.
+        # Pipe mutations on @public never alter node declarations and must not trigger
+        # a full-org node scan.
+        if kind == 'node' and team_id == PUBLIC_AUDIENCE and action in ('deploy', 'enabled', 'disabled', 'removed'):
             from .. import node_store
 
             await node_store.public_binding_changed(org_id)
@@ -676,6 +719,7 @@ class _DeployBase(DAPConn):
             if not subcommand:
                 raise ValueError('Subcommand is required')
             if handler := handlers.get(subcommand):
+                reject_lone_surrogates(args)
                 response = await handler(request, args)
                 # Another principal gets no answer, while a refresh of the same person's session with the
                 # same rights still does. Only a read's refusal may say to send it again: a handler that
@@ -736,6 +780,7 @@ class DeployCommands(_DeployBase):
             'artifact': self._deploy_artifact,
             'history': self._deploy_history,
             'failures': self._deploy_failures,
+            'uses': self._deploy_uses,
         }
 
     # =========================================================================
@@ -745,9 +790,10 @@ class DeployCommands(_DeployBase):
     async def on_rrext_deploy(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """Handle DAP ``rrext_deploy`` — the GENERIC, kind-agnostic rail door.
 
-        Subcommands: ``add`` (upload a pipe|app|node deployment) and the rail
-        reads ``versions``/``artifact``/``history``. Pipe-specific control lives
-        on ``rrext_deploy_pipe``; app control on ``rrext_deploy_app``.
+        Subcommands: ``add`` (upload a pipe|app|node deployment), the rail
+        reads ``versions``/``artifact``/``history``/``failures``, and ``uses``
+        (the check before a publish). Pipe-specific control lives on
+        ``rrext_deploy_pipe``; app control on ``rrext_deploy_app``.
         """
         return await self._dispatch_deploy(request, self._deploy_subcommand_handlers, 'Deploy')
 
@@ -790,7 +836,12 @@ class DeployCommands(_DeployBase):
 
         The pipeline's components are checked against the nodes it names, as
         the rail serves them to the publisher, read first; a session replaced
-        while they were read is refused before anything is written. Every
+        while they were read is refused before anything is written. What the
+        version uses is read from those nodes and stored in its metadata
+        under ``uses`` (``connection_uses.uses_of``), in place of any the
+        caller sent; the reply's ``artifact`` carries it, and with
+        ``deployTo`` the reply's ``unavailable`` names the uses the target's
+        levels provide no connection for. Every
         write names the org and actor of one session snapshot, taken after
         that read and before the next await. A session replaced on the
         connection while the version was stored is refused
@@ -812,7 +863,10 @@ class DeployCommands(_DeployBase):
         if data is not None:
             if not isinstance(data, (bytes, bytearray)):
                 raise ValueError('data must be the pipeline bundle zip (binary frame), not text')
-            bundle = read_pipe_bundle(bytes(data))
+            pre_bundle_standing = session_standing(getattr(self, '_account_info', None))
+            bundle = await asyncio.to_thread(read_pipe_bundle, bytes(data))
+            require_standing(self, pre_bundle_standing, _DEPLOY_SESSION_CHANGED)
+            reject_lone_surrogates(bundle.pipeline, root='pipeline')
         pipeline = args.get('pipeline')
         if bundle is not None:
             # The packers fill a missing display name (pipe, then stem) with
@@ -826,6 +880,10 @@ class DeployCommands(_DeployBase):
                 _canonical_json(bundle.pipeline), sort_keys=True
             ):
                 raise ValueError("pipeline differs from the bundle's .pipe - deploy the bundle as it is on disk")
+        # One file is one version from Python and from JavaScript, which has
+        # no 1.0: both 1.0 and 1 are stored as 1, with one sha256. Versions
+        # already stored keep theirs
+        pipeline = _canonical_json(pipeline)
         # Shape first, then content: a missing/empty pipeline must report
         # itself, not a misleading "name is required".
         if not isinstance(pipeline, dict) or not pipeline:
@@ -883,19 +941,42 @@ class DeployCommands(_DeployBase):
         # components are checked against the nodes it names, as the rail serves them to the publisher. One
         # not served is left out, and the check names its provider unknown
         from .. import node_store
+        from ..pipeline import is_format_marker
 
-        standing = session_standing(getattr(self, '_account_info', None))
-        node_store.use(await node_store.resolve(self._account_info, pipeline, strict=False))
-        require_standing(
-            self,
-            standing,
-            "The session changed while the pipeline's nodes were read: nothing was added; deploy it again",
+        # What the version uses, read from its nodes as the rail serves them, now and never again. The server's
+        # key comes after the caller's metadata: a client that sends `uses` never has it stored as sent
+        uses: List[Dict[str, Any]] = []
+        # An unmarked pipe is refused by the publish on its format marker: its nodes are not read for it, so it
+        # records no uses (read without its rail nodes, a rail node's connection would be missing from them)
+        if is_format_marker(pipeline.get('schema')):
+            standing = session_standing(getattr(self, '_account_info', None))
+            node_store.use(await node_store.resolve(self._account_info, pipeline, strict=False))
+            require_standing(
+                self,
+                standing,
+                "The session changed while the pipeline's nodes were read: nothing was added; deploy it again",
+            )
+            uses = connection_uses.uses_of(pipeline)
+        metadata[connection_uses.USES_KEY] = uses
+        return await self._add_version(
+            request,
+            args,
+            project_id,
+            pipeline,
+            metadata,
+            write_content,
+            go_live_refusal=readme_refusal(*bundle_readme(store_block, bundle)),
         )
-        return await self._add_version(request, args, project_id, pipeline, metadata, write_content)
 
     async def _deploy_add_node(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
         """Check an uploaded ``.rrnode`` and store it as the next version of ``<developerId>.<name>``."""
-        from ai.account.node_deploy import inspect_package, summary_record, write_package, write_requirement_files
+        from ai.account.node_deploy import (
+            inspect_package,
+            summary_record,
+            write_definition_file,
+            write_package,
+            write_requirement_files,
+        )
 
         # A node is code that runs inside a run, so uploading one needs the node publish permission on at
         # least one team, whatever rung it is then pointed at, the caller's own space included
@@ -923,25 +1004,36 @@ class DeployCommands(_DeployBase):
         # versions, and a pipeline that names the node would then run whichever the rail pointed at. On a
         # standalone server every upload is in the platform's namespace, so this is what keeps them apart
         from ai.account.seed_apps import SEED_COMMENT
+        from ai.account.seed_nodes import seeded_node_ids
 
         seeded = await account.deployments_versions(self._org_id(), self._registry_id(node['nodeId']))
         # No await from here to the snapshot _add_version takes: it is the session that passed the check
         require_standing(
             self, standing, 'The session changed while the node was checked: nothing was added; upload it again'
         )
-        if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []):
+        if any(entry.get('comment') == SEED_COMMENT for entry in seeded or []) or node['nodeId'] in seeded_node_ids():
             raise ValueError(
                 f'{node["nodeId"]} is a node the platform provides: an upload may not take its name. '
                 'Choose another name for the node.'
             )
 
+        def_name = next(iter(sorted(node['services'])))
+        definition = node['services'][def_name]
+        # Keep meta.json lean (matching seeded nodes): store only the definition
+        # filename pointer and the already-computed summary/declaration inline,
+        # writing the full services.json under dist/ alongside requirement files.
+        stored_node = {k: v for k, v in node.items() if k not in ('services', 'icons')}
+        stored_node['definition'] = def_name
+        stored_node['uploaded'] = True
+
         async def write_content(org_id: str, user_id: str, entry: Dict[str, Any]) -> None:
             await write_package(org_id, user_id, entry, data)
-            # Its requirement files too, apart from the package: a run's task file is given them
+            # Its definition and requirement files apart from the package: read on demand without opening the zip
+            await write_definition_file(entry, def_name, definition)
             await write_requirement_files(entry, node['module'], data)
 
         return await self._add_version(
-            request, args, self._registry_id(node['nodeId']), artifact, {'node': node}, write_content
+            request, args, self._registry_id(node['nodeId']), artifact, {'node': stored_node}, write_content
         )
 
     async def _add_version(
@@ -952,11 +1044,15 @@ class DeployCommands(_DeployBase):
         artifact: Dict[str, Any],
         metadata: Dict[str, Any],
         write_content: Callable[[str, str, Dict[str, Any]], Awaitable[None]],
+        go_live_refusal: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Store ``artifact`` as the next version of ``project_id``, then point ``deployTo`` at it when asked.
 
         Shared by the pipe and node doors; each passes the content writer for
         its kind, called with the snapshot's org and user id and the new entry.
+        ``go_live_refusal`` says why the version may not be pointed at any
+        audience (a pipe's README rule): a ``deployTo`` is then refused once
+        its target is authorized, before anything is written.
         """
         full_name = project_id
 
@@ -990,6 +1086,8 @@ class DeployCommands(_DeployBase):
                 {'teamId': str(args['deployTo'])}, PUBLISH_PERMISSIONS[str(artifact.get('kind') or 'pipe')]
             )
             billing_team = self._billing_team_of(deploy_team)
+            if go_live_refusal:
+                raise ValueError(go_live_refusal)
 
         org_id = self._org_id()
         # Born state (plan S8): every version is born 'private' (team and
@@ -998,50 +1096,75 @@ class DeployCommands(_DeployBase):
         # version is promoted to 'ready' below, once its content is stored:
         # born 'private' first so a failed content write can always land on
         # 'failed' (there is no edge out of 'ready').
-        entry = await account.deployments_publish(
-            org_id,
-            project_id,
-            artifact,
-            actor,
-            comment=comment,
-            metadata=metadata,
-        )
-        # The content beside the artifact: the files the block declares and
-        # the readme references, in their layout. The registry row was
-        # allocated first because the version names the content paths; a
-        # declared file the zip lacks, or a failed write, flips the row
-        # 'failed' (the rail refuses to serve that state) and surfaces the
-        # cause by name, as the app door does.
+        # From here on the version exists, whatever becomes of the rest: every
+        # way out tells the org, after its state was marked, so a failed
+        # version shows on every open rail as a good one does
+        published_version = False
         try:
-            await write_content(org_id, user_id, entry)
-        except Exception as exc:
-            try:
-                await account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
-                marked = 'marked failed'
-            except Exception as flip_exc:
-                debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
-                marked = f'could not be marked failed: {flip_exc}'
-            raise ValueError(
-                f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
-            ) from exc
-        if not account.review_ladder:
-            # No reviewer exists: the deployer's version is approved as it is
-            # stored, the same posture the app door takes on OSS
-            entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
-        await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
-        await account.audit(
-            user_id,
-            'deploy',
-            'deploy_add',
-            request_data={'projectId': project_id, 'version': entry['version']},
-            org_id=org_id,
-        )
+            async with upload_lease(org_id, account=account):
+                entry = await account.deployments_publish(
+                    org_id,
+                    project_id,
+                    artifact,
+                    actor,
+                    comment=comment,
+                    metadata=metadata,
+                )
+                published_version = True
+                # The version as stored, its record of what it uses included: a later state change answers its row alone
+                published = entry
+                # The content beside the artifact: the files the block declares and
+                # the readme references, in their layout. The registry row was
+                # allocated first because the version names the content paths; a
+                # declared file the zip lacks, or a failed write, flips the row
+                # 'failed' (the rail refuses to serve that state) and surfaces the
+                # cause by name, as the app door does.
+                upload_key = (org_id, project_id, int(entry['version']))
+                _UPLOADING_VERSIONS.add(upload_key)
+                try:
+                    try:
+                        await write_content(org_id, user_id, entry)
+                    except BaseException as exc:
+                        try:
+                            await asyncio.shield(
+                                account.set_artifact_state(org_id, project_id, entry['version'], 'failed', actor)
+                            )
+                            marked = 'marked failed'
+                        except Exception as flip_exc:
+                            debug(f'[DEPLOY] could not flip {project_id} v{entry["version"]} to failed: {flip_exc}')
+                            marked = f'could not be marked failed: {flip_exc}'
+                        if not isinstance(exc, Exception):
+                            raise
+                        raise ValueError(
+                            f'deploy failed while storing the bundle content (version {entry["version"]} {marked}): {exc}'
+                        ) from exc
+                    if not account.review_ladder:
+                        # No reviewer exists: the deployer's version is approved as it is
+                        # stored, the same posture the app door takes on OSS
+                        entry = await account.set_artifact_state(org_id, project_id, entry['version'], 'ready', actor)
+                finally:
+                    _UPLOADING_VERSIONS.discard(upload_key)
+            if account.review_ladder:
+                await self._withdraw_stale_submissions(org_id, project_id, int(entry['version']), actor)
+            await account.audit(
+                user_id,
+                'deploy',
+                'deploy_add',
+                request_data={'projectId': project_id, 'version': entry['version']},
+                org_id=org_id,
+            )
+        finally:
+            if published_version:
+                await self._notify_deploy_changed(org_id, '', project_id, 'add')
 
         # The resolved org rides every deploy response (B1 transparency):
         # the caller always sees which organization the registry write
         # landed in — cross-org targeting goes through an org switch.
-        body: Dict[str, Any] = {'artifact': entry, 'orgId': org_id, 'fullName': full_name}
-        await self._notify_deploy_changed(org_id, '', project_id, 'add')
+        body: Dict[str, Any] = {
+            'artifact': connection_uses.with_uses(entry, published),
+            'orgId': org_id,
+            'fullName': full_name,
+        }
 
         # The version, its content, its state and its audit row are behind,
         # all under the snapshot's org and actor: the version exists and its
@@ -1060,15 +1183,35 @@ class DeployCommands(_DeployBase):
             # its gate on this door too: on a review-ladder server the version
             # just added is a draft, so it cannot go public
             if deploy_team == PUBLIC_AUDIENCE:
-                await self._require_store_publishable(org_id, project_id, int(entry['version']))
+                version = int(entry['version'])
+                before = await look_at_rung(account, org_id, deploy_team, project_id)
+                await self._require_store_publishable(org_id, project_id, version, added=True)
+                now = await look_at_rung(account, org_id, deploy_team, project_id)
                 require_standing(self, standing, session_changed)
+                require_not_overtaken(project_id, version, before, now, added=True)
             dep = await account.deployments_deploy(
                 org_id, deploy_team, project_id, entry['version'], actor, billing_team
             )
             self._scheduler.sync(org_id, dep)
-            body['deployment'] = self._describe(dep)
-            await self._notify_deploy_changed(org_id, deploy_team, project_id, 'deploy')
+            # Told first, and described last: the row is written for the session that asked, which may have ended
+            # while the pointer moved, and everyone who watches learns of the move all the same
+            kind = str(entry.get('kind') or artifact.get('kind') or 'pipe')
+            await self._notify_deploy_changed(org_id, deploy_team, project_id, 'deploy', kind=kind)
+            # Which of the connections the version uses the target's people have none of: a warning, never a
+            # refusal. Imported here: task_consent imports the task package's modules this one does
+            from ..task_consent import publication_subject
+
+            used = await connection_uses.publication_uses(
+                published,
+                deploy_team,
+                org_id=org_id,
+                account_info=self._account_info,
+                subject=publication_subject(org_id, project_id, int(entry['version'])),
+            )
+            if 'unavailable' in used:
+                body['unavailable'] = used['unavailable']
             self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
+            body['deployment'] = self._describe(dep)
         return self.build_response(request, body=body)
 
     async def _withdraw_stale_submissions(
@@ -1167,6 +1310,8 @@ class DeployCommands(_DeployBase):
         # Registry reads need org membership only (_org_id raises without
         # one) — any user in the org can see what is deployed.
         versions = await account.deployments_versions(self._org_id(), project_id)
+        # Each version with its record of what it uses, when it has one
+        versions = [connection_uses.with_uses(entry, entry) for entry in versions]
         # Envelope over the (per-project, bounded) registry list.
         body = paginate_rows(
             versions,
@@ -1174,6 +1319,73 @@ class DeployCommands(_DeployBase):
             searchable_keys=('pipelineName', 'comment'),
             default_sort=('version', 'desc'),
             tiebreak_key='version',
+        )
+        return self.build_response(request, body=body)
+
+    async def _deploy_uses(self, request: Dict[str, Any], args: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        The check before a publish: what publishing to ``teamId`` would answer of the connections, changing nothing.
+
+        For a version (``projectId`` and ``version``), the version's record of what it uses, as the publish
+        (``rrext_deploy_pipe deploy``) answers it. For a pipeline not yet a version (``pipeline``, its body), what
+        it uses read from its nodes as the rail serves them to the caller, as the add that publishes it
+        (``rrext_deploy add`` with ``deployTo``) records and answers it. Both answer through
+        ``connection_uses.audience_uses``, the publish replies' own function.
+
+        The caller is refused as that publish refuses them: for a version, the publish permission of its kind on
+        the target (``_require_publish_target``); for a body, ``task.control`` on one of their teams and the pipe
+        publish permission on the target (``_require_team``); for a personal target, a development team set
+        (``_billing_team_of``).
+
+        Args:
+            request: The DAP request.
+            args: ``teamId`` (the target, as ``deploy`` takes it) and either ``projectId`` with ``version`` or
+                ``pipeline``.
+
+        Returns:
+            The response whose body is ``{uses, unavailable}``: ``unavailable`` the entries of ``uses`` no
+            connection at the target's levels provides, each with its ``reason``. No ``unavailable`` when nothing
+            can be said of it; neither key for a version that records nothing.
+
+        Raises:
+            PermissionError: The caller could not publish there.
+            ValueError: No target, a version that is not on the rail, or a ``pipeline`` that is not an object.
+        """
+        # Imported here: task_consent imports the task package's modules this one does
+        from ..task_consent import publication_subject
+
+        org_id = self._org_id()
+        pipeline = args.get('pipeline')
+        # A working copy is no publication yet: no grant names it
+        subject = None
+        if pipeline is not None:
+            # A working copy: the add door's checks of the caller, then its pipeline read as that door reads it
+            if not isinstance(pipeline, dict) or not pipeline:
+                raise ValueError('pipeline must be an object')
+            if not self._teams_with('task.control'):
+                raise PermissionError("Permission 'task.control' denied")
+            team_id = self._require_team(args, PUBLISH_PERMISSIONS['pipe'])
+            self._billing_team_of(team_id)
+            from .. import node_store
+
+            node_store.use(await node_store.resolve(self._account_info, pipeline, strict=False))
+            uses = connection_uses.uses_of(pipeline)
+        else:
+            # A version: the deploy door's checks of the caller, then the version's record
+            project_id = self._registry_id(args.get('projectId'))
+            version = args.get('version')
+            if not isinstance(version, int) or isinstance(version, bool):
+                raise ValueError('version is required and must be an integer')
+            team_id, _kind = await self._require_publish_target(args, org_id, project_id)
+            self._billing_team_of(team_id)
+            entries = await account.deployments_versions(org_id, project_id)
+            entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
+            if entry is None:
+                raise ValueError(f'version {version} is not published for {project_id}')
+            uses = connection_uses.recorded_uses(entry)
+            subject = publication_subject(org_id, project_id, version)
+        body = await connection_uses.audience_uses(
+            uses, team_id, org_id=org_id, account_info=self._account_info, subject=subject
         )
         return self.build_response(request, body=body)
 

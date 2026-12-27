@@ -160,8 +160,8 @@ class AccountInfo(BaseModel):
     # send to (``developerId.pipelineId.source`` or ``developerId.pipelineId.*``).
     # None = unscoped (every address the account may reach). Loaded at
     # hydration; ENFORCED where the task address is resolved (the shared
-    # resolver and the HTTP door). A scoped key never attaches to the owner's
-    # @spec presence.
+    # resolver and the HTTP door). A scoped key reaches its user's own runs,
+    # a pipeline they sent included, within those addresses.
     endpoints: Optional[list[str]] = None
 
     # Apps on the user's desktop — full manifest entries with appStatus + onDesktop.
@@ -188,6 +188,11 @@ class AccountInfo(BaseModel):
     # plan's name or None). None on a server that sells no plans (open source):
     # nothing is gated on a plan there, and the field is left out of the reply.
     platformPlan: Optional[dict] = None
+
+    # The person's Desktop groups for the active org: {'version': 1, 'rev': int, 'groups': [...]},
+    # plus 'push': True where the server places team and workspace apps itself (the client's request gate reads it).
+    # Set by a server that stores groups; None elsewhere (open source), and then left out of the reply.
+    desktopLayout: Optional[dict] = None
 
     # True when the user is authenticated but not yet granted app access
     # (email did not match any allowed pattern in the user_grants table)
@@ -266,6 +271,11 @@ class AccountInfo(BaseModel):
         # an absent platformPlan as "no plan gates anything here".
         if data.get('platformPlan') is None:
             data.pop('platformPlan', None)
+
+        # A server that stores no Desktop groups says nothing about them: the
+        # client then draws its plain grid.
+        if data.get('desktopLayout') is None:
+            data.pop('desktopLayout', None)
 
         # Stamp each team's audience, composed by the one composer. A team id
         # the grammar cannot carry gets none: it is addressable by no client.
@@ -491,10 +501,14 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
 
     The watchers of plan 8.3 follow the run's OWNER:
 
-    - USER-owned runs (interactive dev runs, personal @me deploys, a caller's
-      own @public control) are PRIVATE: the owner holds full permissions,
+    - USER-owned runs (a pipeline the caller sent, personal @me deploys, a
+      caller's own @public control) are PRIVATE: the owner holds full permissions,
       everyone else none — the run's billing ``teamId`` NEVER grants
-      visibility into a personal run.
+      visibility into a personal run. When the caller authenticates with an
+      ``endpoints``-scoped key, its permissions on a user-owned run are capped
+      to the key's own grants (``org.admin`` when ``teams`` is non-empty, or
+      the union of its team permissions), so a ``task.data``-only endpoint key
+      cannot act beyond ``task.data``.
     - TEAM-owned runs resolve through team membership: members with
       ``task.monitor`` on the team watch every caller's control of it.
     - ORG-owned runs (@org, an unattended @public run) are watched by the
@@ -515,8 +529,8 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
     Args:
         account_info: The authenticated caller's session.
         control: The run's TaskControl (or any object carrying
-            ``owner_kind``/``owner_id``/``run_kind``/``teamId``, and
-            ``caller_id`` for an org-owned run).
+            ``owner_kind``/``owner_id``/``teamId``, and ``caller_id`` for an
+            org-owned run).
 
     Returns:
         Effective permission list, or empty list if the caller may not
@@ -531,11 +545,19 @@ def resolve_run_permissions(account_info: AccountInfo, control: Any) -> list[str
     if 'sys.admin' in sys_perms or 'internal' in sys_perms:
         return list(_FULL_TEAM_PERMISSIONS)
     user_id = getattr(account_info, 'userId', None)
+    org = getattr(account_info, 'organization', None) or {}
     if owner_kind == 'user':
-        return list(_FULL_TEAM_PERMISSIONS) if owner_id == user_id else []
+        if owner_id != user_id:
+            return []
+        if getattr(account_info, 'endpoints', None) is not None:
+            teams = org.get('teams') or []
+            if teams and 'org.admin' in (org.get('permissions') or []):
+                return list(_FULL_TEAM_PERMISSIONS)
+            held = {perm for team in teams for perm in (team.get('permissions') or ())}
+            return [perm for perm in _FULL_TEAM_PERMISSIONS if perm in held]
+        return list(_FULL_TEAM_PERMISSIONS)
 
     # An org-owned run: the active org's admins watch it, its caller uses it
-    org = getattr(account_info, 'organization', None) or {}
     if not owner_id or str(org.get('id') or '') != owner_id:
         return []
     if 'org.admin' in (org.get('permissions') or []):
@@ -559,12 +581,11 @@ def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]
     nothing else, whether a person sees a run:
 
     - ``'own'``: the run is theirs. It runs for them (``caller_id`` is their
-      user id), or it has no caller and they own it (their dev run, their
-      unattended ``@me`` run).
+      user id), or it has no caller and they own it (their unattended
+      ``@me`` run).
     - ``'org'``: they are an admin (``org.admin``) of their active org and the
       run is that org's: an org admin sees every run of the org, a member's
-      ``@me`` run included, but never a member's personal dev run
-      (``owner_kind`` user and ``run_kind`` dev), and never a run of another
+      sent pipelines and ``@me`` runs included, and never a run of another
       org. sys.admin and internal (pod service) credentials see every run, as
       this view.
     - ``'team'``: they hold ``team.admin`` or ``task.monitor`` on the run's
@@ -584,8 +605,7 @@ def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]
     Args:
         account_info: The authenticated session (None sees nothing).
         control: The run's TaskControl (or any object carrying
-            ``owner_kind``/``owner_id``/``run_kind``/``teamId``/``orgId``/
-            ``caller_id``).
+            ``owner_kind``/``owner_id``/``teamId``/``orgId``/``caller_id``).
 
     Returns:
         ``'own'``, ``'org'``, ``'team'`` or None.
@@ -594,8 +614,8 @@ def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]
         return None
     user_id = str(getattr(account_info, 'userId', '') or '')
     caller_id = str(getattr(control, 'caller_id', '') or '')
-    run_kind = getattr(control, 'run_kind', 'dev')
-    owner_kind = getattr(control, 'owner_kind', '') or ('team' if run_kind == 'deploy' else 'user')
+    # Every start stamps its owner kind; an unstamped one is a user's (TaskControl.owner_type)
+    owner_kind = getattr(control, 'owner_kind', '') or 'user'
     owner_id = str(getattr(control, 'owner_id', '') or '')
 
     # Step 1: their own run: it runs for them, or it has no caller and is theirs
@@ -609,8 +629,7 @@ def run_view(account_info: Optional[AccountInfo], control: Any) -> Optional[str]
     org = getattr(account_info, 'organization', None) or {}
     org_id = str(org.get('id') or '')
     run_org = str(getattr(control, 'orgId', '') or '') or (owner_id if owner_kind == 'org' else '')
-    personal_dev = owner_kind == 'user' and run_kind == 'dev'
-    if org_id and run_org == org_id and not personal_dev and 'org.admin' in (org.get('permissions') or []):
+    if org_id and run_org == org_id and 'org.admin' in (org.get('permissions') or []):
         return RUN_VIEW_ORG
 
     # Step 3: the team view of a run on a team; a personal run is never a team's
@@ -710,8 +729,8 @@ def team_order(account_info: AccountInfo) -> list[str]:
     hold nothing are skipped; the order is total, so there is no tie rule. The
     first entry is the caller's HOME team (``home_team``): the team layer of
     the caller's environment on every rung, and the ledger team of a
-    ``@spec`` run (plan 8.3; the other rungs bill the team whose publication
-    served).
+    pipeline the caller sends (plan 8.3; a publication's run bills the team
+    whose publication served).
 
     Source of the order: the STORED order on the membership
     (``org_members.team_order``, carried as ``AccountInfo.teamOrder``), with

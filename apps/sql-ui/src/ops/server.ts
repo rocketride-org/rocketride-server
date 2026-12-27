@@ -9,14 +9,15 @@
 //
 // ENDPOINT LIFECYCLE — direct-mode temp pipelines are refcounted, and the
 // refcount must have a single owner realm — and SAVES, which commit in the
-// realm that owns the saved-connection list. Statement traffic never
+// realm that owns the saved-database list. Statement traffic never
 // arrives here: frames run it on their own realm client (sqlEnv.ts).
 // =============================================================================
 
 import { ConnectionManager, createToolOpServer } from 'shell';
 import type { ToolChannel } from 'shell';
 import type { RocketRideClient } from 'rocketride';
-import { getSavedConnection, releaseDirectEndpoint, resolveEndpoint, upsertSavedConnection } from '../connect';
+import { directNodeId, getSavedDatabase, openRefusalOf, releaseDirectEndpoint, resolveEndpoint, upsertSavedDatabase } from '../connect';
+import type { OpenRefusal } from '../connect';
 import type { SqlOps } from './types';
 
 /** The realm's connected client, or throws the standard message. */
@@ -31,21 +32,23 @@ function needRealmClient(): RocketRideClient {
  * Serves the sql tool's ops on the controller mount.
  *
  * @param channel - The mount's channel.
+ * @param onRefused - Told of every open this realm refused, so the sidebar shows it too.
  * @returns Dispose.
  */
-export function serveSqlOps(channel: ToolChannel): () => void {
+export function serveSqlOps(channel: ToolChannel, onRefused?: (databaseId: string, refusal: OpenRefusal) => void): () => void {
 	const ops = createToolOpServer<SqlOps>(channel);
-	ops.serve('sql.resolveEndpoint', async ({ connId }) => {
-		const conn = getSavedConnection(connId);
-		if (!conn) throw new Error(`No saved connection '${connId}'.`);
+	ops.serve('sql.resolveEndpoint', async ({ databaseId }) => {
+		const db = getSavedDatabase(databaseId);
+		if (!db) throw new Error(`No saved database '${databaseId}'.`);
 		try {
-			return { endpoint: await resolveEndpoint(needRealmClient(), conn) };
+			return { endpoint: await resolveEndpoint(needRealmClient(), db) };
 		} catch (err) {
 			// Only a thrown error's message would cross the channel; the
-			// refusal rides back as a value so the frame still reads its code
-			const code = (err as { code?: unknown } | null)?.code;
-			const message = err instanceof Error ? err.message : String(err);
-			return { refused: { message, ...(typeof code === 'string' ? { code } : {}) } };
+			// refusal rides back as a value so the frame still reads its code,
+			// the node's entry and a level change
+			const refused = openRefusalOf(err, db.mode === 'direct' ? directNodeId(db.provider) : undefined);
+			onRefused?.(databaseId, refused);
+			return { refused };
 		}
 	});
 	ops.serve('sql.releaseEndpoint', async ({ key }) => {
@@ -55,8 +58,8 @@ export function serveSqlOps(channel: ToolChannel): () => void {
 	// reply waits for the store write, and a failed write is the caller's
 	// rejection (its message crosses the channel), so the editor closes only
 	// on a save that landed
-	ops.serve('sql.saveConnection', async ({ conn }) => {
-		await upsertSavedConnection(conn);
+	ops.serve('sql.saveDatabase', async ({ db }) => {
+		await upsertSavedDatabase(db);
 	});
 	return () => ops.dispose();
 }

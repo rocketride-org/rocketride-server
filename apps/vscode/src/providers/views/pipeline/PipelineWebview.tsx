@@ -15,6 +15,9 @@
  *     the pipeline:doc:<doc> retained topic, content changes go back through
  *     host.pipeline.contentSet, and save/publish/run resolve host-side
  *     (settings, snapshotting);
+ *   - a Play refused for its nodes' connections: the host answers the run
+ *     with the refusal, and this page shows the "Connections required"
+ *     dialog and the connection pane its lines open;
  *   - the OAuth round-trip (tokens land on the doc's retained topic and the
  *     applying content change is stamped saveAfter);
  *   - webview-state persistence for the view state.
@@ -31,20 +34,16 @@ import { pipelineEditorViewOf } from '../developerGateViews';
 import type { ViewState } from 'shared/tools/pipelines';
 import { createMirroredPrefsStore, useGridConfigAnswering, ConnectionManager } from 'shell';
 import { SHELL_PARTITION } from 'shell';
+import { withNodeConnection } from 'shared/tools/pipelines/requiredLines';
+import { AuthRequiredDialog } from 'shared/tools/pipelines/components/AuthRequiredDialog';
+import { refusedPlayStep } from 'shared/tools/pipelines/playRefused';
+import { PaneOverDialog } from 'shared/components/pane-over-dialog/PaneOverDialog';
+import type { IRefusedPlay, RefusedPlayEvent } from 'shared/tools/pipelines/playRefused';
+import { RUN_ANSWER_TIMEOUT_MS } from '../../../shared/util/runRefusal';
+import type { IPlayRefused } from '../../../shared/util/runRefusal';
 import { base64ToBytes, bytesToBase64 } from 'shared/components/assets/assetsModel';
 import { useMessaging } from '../hooks/useMessaging';
 import type { PipelineHostToWebview, PipelineWebviewToHost } from '../../types/pipelineTypes';
-
-// =============================================================================
-// CONSTANTS
-// =============================================================================
-
-/**
- * How long a run's answer may take: the host saves first, and an untitled
- * pipeline waits on the OS Save dialog, so the answer can follow a person,
- * not a round trip. A slower answer reads as not started.
- */
-const RUN_ANSWER_TIMEOUT_MS = 10 * 60_000;
 
 // =============================================================================
 // COMPONENT
@@ -204,6 +203,55 @@ const PipelineWebview: React.FC = () => {
 		[]
 	);
 
+	// --- A Play refused for its nodes' connections ------------------------------
+
+	// The extension host answers a refused Play with the refusal as plain data;
+	// it shows here as the "Connections required" dialog, whose line buttons
+	// open the connection pane over the editor, stepped by the shared
+	// playRefused.ts as the cloud steps it. The same refusal object stays
+	// while the dialog may come back, so its lines are checked again, not
+	// re-read. The ref is the current value a step reads.
+	const [refusedPlay, setRefusedPlay] = useState<IRefusedPlay | null>(null);
+	const refusedPlayRef = useRef<IRefusedPlay | null>(null);
+	const projectRef = useRef<any>(null);
+	projectRef.current = project;
+	// Run in the dialog goes through runAction, defined below
+	const runActionRef = useRef<(action: 'run', source?: string) => Promise<boolean> | void>(() => undefined);
+
+	/** Applies one step of the refused Play: the dialog or the pane, the name a saved pane writes into its node, and the run Run starts. */
+	const applyRefusal = useCallback(
+		(event: RefusedPlayEvent) => {
+			const step = refusedPlayStep(refusedPlayRef.current, event);
+			refusedPlayRef.current = step.state;
+			setRefusedPlay(step.state);
+			if (step.write) handleContentChanged(withNodeConnection(projectRef.current, step.write.nodeId, step.write.name));
+			if (step.run) void runActionRef.current('run', step.run.source);
+		},
+		[handleContentChanged]
+	);
+
+	/** Run, Restart and Stop: the host runs them; a refusal for the connections comes back for the dialog. */
+	const runAction = useCallback<IPipelineEditorHost['runAction']>((action, source) => {
+		const cm = ConnectionManager.getInstance();
+		if (action === 'stop') {
+			if (source) cm.emitOp('host.pipeline.stop', { doc: docRef.current, source });
+			return;
+		}
+		// A request, so the host's answer (did a run start?) comes back: the
+		// canvas's Open in Playground stops waiting on anything but true. A
+		// failure or an answer slower than the save dialog allows reads as not
+		// started.
+		return cm.request('host.pipeline.run', { doc: docRef.current, action, source }, { timeoutMs: RUN_ANSWER_TIMEOUT_MS }).then(
+			(answer: unknown) => {
+				const refusal = typeof answer === 'object' && answer !== null ? (answer as Partial<IPlayRefused>).refusal : undefined;
+				if (refusal) applyRefusal(source !== undefined ? { kind: 'refused', refusal, source } : { kind: 'refused', refusal });
+				return answer === true;
+			},
+			() => false
+		);
+	}, [applyRefusal]);
+	runActionRef.current = runAction;
+
 	const editorHost = useMemo<IPipelineEditorHost>(
 		() => ({
 			isDirty,
@@ -222,21 +270,7 @@ const PipelineWebview: React.FC = () => {
 			publish: async (comment: string, deployTo?: string): Promise<void> => {
 				await ConnectionManager.getInstance().request('host.pipeline.publish', { doc: docRef.current, comment, ...(deployTo ? { deployTo } : {}) } as never);
 			},
-			runAction: (action, source) => {
-				const cm = ConnectionManager.getInstance();
-				if (action === 'stop') {
-					if (source) cm.emitOp('host.pipeline.stop', { doc: docRef.current, source });
-					return;
-				}
-				// A request, so the host's answer (did a run start?) comes back:
-				// the canvas's Open in Playground stops waiting on a false. A
-				// failure or an answer slower than the save dialog allows reads
-				// as not started.
-				return cm.request('host.pipeline.run', { doc: docRef.current, action, source }, { timeoutMs: RUN_ANSWER_TIMEOUT_MS }).then(
-					(started) => started === true,
-					() => false
-				);
-			},
+			runAction,
 			openLink: (url) => ConnectionManager.getInstance().emitOp('host.pipeline.openLink', { url }),
 			// A node's front end: the extension opens the dev-tool panel bound
 			// to the running control's address and the node (plan 3.6), and
@@ -265,7 +299,7 @@ const PipelineWebview: React.FC = () => {
 			...(pendingOAuthTokens !== undefined ? { pendingOAuthTokens } : {}),
 			clearPendingOAuthTokens: () => setPendingOAuthTokens(undefined),
 		}),
-		[isDirty, isNew, isReadonly, viewState, cloudConnectionConfigured, oauthReturnUrl, pendingOAuthTokens, handleContentChanged, handleViewStateChange, assetOps]
+		[isDirty, isNew, isReadonly, viewState, cloudConnectionConfigured, oauthReturnUrl, pendingOAuthTokens, handleContentChanged, handleViewStateChange, assetOps, runAction]
 	);
 
 	// --- The account loading, or no developer id (SaaS): the gate, before the
@@ -280,7 +314,26 @@ const PipelineWebview: React.FC = () => {
 
 	// --- Render ----------------------------------------------------------------
 
-	return <PipelineEditor project={project} host={editorHost} />;
+	return (
+		<>
+			<PipelineEditor project={project} host={editorHost} />
+			{refusedPlay && (
+				<PaneOverDialog pane={refusedPlay.pane?.request ?? null} onPaneClosed={() => applyRefusal({ kind: 'paneClosed' })} onPaneSaved={(connection) => applyRefusal({ kind: 'paneSaved', connection })}>
+					<AuthRequiredDialog
+						refusal={refusedPlay.refusal}
+						pipelineName={typeof project?.name === 'string' ? project.name : ''}
+						pipeline={project ?? undefined}
+						services={ConnectionManager.getInstance().getCachedServices()?.services as Record<string, unknown> | undefined}
+						onOpenPane={(request, nodeId) => applyRefusal({ kind: 'openPane', request, nodeId })}
+						onChoose={(nodeId, name) => applyRefusal({ kind: 'choose', nodeId, name })}
+						onRun={() => applyRefusal({ kind: 'run' })}
+						onClear={() => applyRefusal({ kind: 'clear' })}
+						onClose={() => applyRefusal({ kind: 'close' })}
+					/>
+				</PaneOverDialog>
+			)}
+		</>
+	);
 };
 
 export default PipelineWebview;

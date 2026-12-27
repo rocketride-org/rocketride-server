@@ -33,9 +33,10 @@ validators, and the ``check_connection`` implementation. The decorated
 and description are per-service); it delegates to
 :meth:`_check_connection_impl`, optionally supplying a live probe.
 
-The access tier and the gate flags are this call's: ``_access`` resolves
-them from ``self.settings`` once per binding, and ``_svc`` asks the
-control for the service of that tier.
+The access tier and the gate flags are the node's settings: ``_access``
+resolves them from ``self.settings`` once per binding, and ``_svc`` renews
+the control's sign-in through this call's server, then asks the control for
+the service of that tier.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ from typing import Any, Callable
 
 from rocketlib import IInstanceBase
 
-from .google_client import GoogleService, token_scope_report
+from .google_client import GoogleService, scope_report
 
 
 class GoogleToolInstanceBase(IInstanceBase):
@@ -55,7 +56,8 @@ class GoogleToolInstanceBase(IInstanceBase):
     # -----------------------------------------------------------------------
 
     def _svc(self):
-        """Return the control's discovery service for this call's access tier."""
+        """Return the control's discovery service for this call's access tier, its sign-in renewed first when due."""
+        self.IGlobal.renew(self.server)
         return self.IGlobal.service_for(self._access().tier)
 
     def _access(self):
@@ -93,9 +95,10 @@ class GoogleToolInstanceBase(IInstanceBase):
         ``probe``: a cheap real API call taking the service handle; when it
         raises, connection_ok flips false and the error (plus, when Google
         supplies one, the structured reason code — accessNotConfigured,
-        forbidden, rateLimitExceeded, ...) is reported. A malformed user
-        token likewise reports connection_ok=False rather than being
-        swallowed — this tool exists precisely for the broken cases.
+        forbidden, rateLimitExceeded, ...) is reported. A sign-in that does
+        not grant the tier's scopes likewise reports connection_ok=False
+        rather than being swallowed — this tool exists precisely for the
+        broken cases.
 
         Without a probe, nothing here ever calls Google, so a client that
         constructs fine and a token whose claimed scopes look right can both
@@ -141,26 +144,13 @@ class GoogleToolInstanceBase(IInstanceBase):
                 reason_code = getattr(exc, 'reason_code', None)
                 if reason_code:
                     out['errorReason'] = reason_code
-        try:
-            cfg = self.settings
-            auth_type = cfg['authType']
-            out['authType'] = auth_type
-            if auth_type == 'user':
-                token_str = str(cfg.get('userAuth') or '').strip()
-                if token_str:
-                    checked.append('scopes')
-                    try:
-                        _granted, covered, missing = token_scope_report(self.SERVICE, cfg, out['requiredScopes'])
-                        if not covered:
-                            out['connection_ok'] = False
-                            out['missingScopes'] = missing
-                    except Exception as exc:
-                        out['connection_ok'] = False
-                        # A separate key: 'error' may already hold the probe's failure
-                        # (checked above the scope check), and overwriting it here would
-                        # lose that message.
-                        out['scopeError'] = f'invalid user token data: {str(exc)[:160]}'
-        except Exception:
-            pass  # config lookup diagnostics must never raise
+        # A sign-in's granted scopes against the tier's (a service account's key grants what it is asked for)
+        granted = getattr(self.IGlobal.credential, 'scopes', None)
+        if granted:
+            checked.append('scopes')
+            covered, missing = scope_report(self.SERVICE, granted, out['requiredScopes'])
+            if not covered:
+                out['connection_ok'] = False
+                out['missingScopes'] = missing
         out['checked'] = checked
         return out

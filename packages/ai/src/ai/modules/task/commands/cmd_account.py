@@ -39,10 +39,10 @@ AccountCommands: thin DAP router for all ``rrext_account_*`` commands.
 Exposes six command groups to the DAP dispatcher; each is a one-liner
 delegating to ``account.handle_account(conn, request)``:
 
-  - ``rrext_account_me``      — user profile (get, update, set_team_order, set_dev_team)
+  - ``rrext_account_me``      — user profile (get, update, set_team_order, set_dev_team, set_desktop, inbox)
   - ``rrext_account_keys``    — API keys (list, create, revoke)
   - ``rrext_account_org``     — organisation (get, update)
-  - ``rrext_account_members`` — org members (list, invite, update, remove)
+  - ``rrext_account_members`` — org members (list, invite, update, remove; app requests: request_*)
   - ``rrext_account_teams``   — teams (list, create, delete, get, add/update/remove member)
   - ``rrext_account_billing`` — billing (credits_balance, credits_packs, credits_checkout,
                                          prices, get, checkout, portal, cancel)

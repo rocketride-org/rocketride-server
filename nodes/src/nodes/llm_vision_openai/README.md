@@ -4,7 +4,7 @@ A RocketRide filter node that sends images to OpenAI's vision-capable models and
 
 ## What it does
 
-Accepts single image frames or streams of image documents and calls OpenAI's Chat Completions API with each image encoded as a base64 data URL (with `detail: "auto"`), returning the model's text response. Supports the GPT-4.1 and GPT-4o model families for use cases including image analysis, OCR, visual understanding, and scene description.
+Accepts single image frames or streams of image documents and calls OpenAI's Chat Completions API with each image encoded as a base64 data URL (with `detail: "auto"`), returning the model's text response. Supports the GPT-6 family (Astra, Sol, Terra and Luna) and the older GPT-4.1 and GPT-4o families for use cases including image analysis, OCR, visual understanding, and scene description.
 
 Uses the official **`openai` Python SDK** (`>=2.38.0`). The **Prompt** field defaults to `"Describe this image in detail."`.
 
@@ -23,7 +23,7 @@ When both lanes carry the same frame, the node makes only **one** API call per f
 
 Choose a model from the **Model** selector, then choose a connection (see Authentication)
 and set the prompts for the analysis task. Each listed model pins its model id and context limit. The default is
-**GPT-4.1** (`gpt-4.1`).
+**GPT-6.1 Terra** (`gpt-6.1-terra`), OpenAI's fast model for visual reasoning.
 
 The model settings (the selector, a custom model id and its token limits), the system prompt and the prompt are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which keeps its one connection and sends each request on the call's model. The call's output limit is sent to the provider as the request's output cap. A caller may choose the model, its limits and the system prompt; an LLM may set only the prompt, through a tool call.
 
@@ -31,12 +31,23 @@ The model settings (the selector, a custom model id and its token limits), the s
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| GPT-4.1 **(default)** | `gpt-4.1` | 1,047,576 | — |
-| GPT-4.1-mini | `gpt-4.1-mini` | 1,047,576 | — |
-| GPT-4.1-nano | `gpt-4.1-nano` | 1,047,576 | — |
+| GPT-6.3 Astra | `gpt-6.3-astra` | 1,050,000 | 128,000 |
+| GPT-6.2 Sol | `gpt-6.2-sol` | 1,050,000 | 128,000 |
+| GPT-6.1 Terra **(default)** | `gpt-6.1-terra` | 1,050,000 | 128,000 |
+| GPT-6 Luna | `gpt-6-luna` | 1,050,000 | 128,000 |
+| GPT-4.1 | `gpt-4.1` | 1,047,576 | — |
+| GPT-4.1 mini | `gpt-4.1-mini` | 1,047,576 | — |
+| GPT-4.1 nano | `gpt-4.1-nano` | 1,047,576 | — |
+| GPT-4o mini | `gpt-4o-mini` | 128,000 | — |
 | GPT-4o | `gpt-4o` | 128,000 | — |
-| GPT-4o-mini | `gpt-4o-mini` | 128,000 | — |
 | Custom model | _(user-specified)_ | editable | editable |
+
+Deprecated models: `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-4o` and `gpt-4o-mini`. The
+settings form does not offer them for a new choice. A pipeline that already uses one keeps
+it, and the form shows it marked deprecated. Move such pipelines to a current model, for
+example `gpt-6.1-terra` in place of `gpt-4.1` and `gpt-6-luna` in place of `gpt-4o-mini`. The GPT-6 models reason, and their thinking
+counts against the output cap, so each pins its whole output window (128,000 tokens): OpenAI
+asks for at least 25,000 tokens of room for reasoning and the answer.
 
 ### Custom model
 
@@ -47,7 +58,7 @@ sent to OpenAI as each request's output cap; the node lowers it to the context
 limit, requires at least 1,024, and reports it to nodes that ask for the model's
 output length.
 
-When the output limit is empty (always, for a listed model), each request carries
+When the output limit is empty (a retired GPT-4 model, or a Custom model left empty), each request carries
 an output cap of 4,096 tokens and a longer reply stops there; choose **Custom model**
 and set a higher output limit when you expect long answers. The output cap and the
 input (the image and the prompt) share the context window: keep the output limit
@@ -78,12 +89,9 @@ the system message. Use **Prompt** to describe the task for each image; it defau
 
 The node's configuration has no `apikey` field. Its service declares an `openai`
 credential, so the key is the one held by an **Agent Connections** connection of the
-OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then
-choose it for the node (for yourself, your team or the workspace). The node fetches the
+OpenAI type: add one in Settings → Agent Connections with your OpenAI API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches the
 key from its connection when the pipeline starts and keeps it in memory for the run.
-A pipeline started with no connection
-chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen").
+A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Upstream docs
 
@@ -99,12 +107,12 @@ connection chosen").
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `image_vision_openai.apikey` | `string` | **API Key**<br/>OpenAI API key. Get one at https://platform.openai.com/api-keys |  |
-| `image_vision_openai.profile` | `string` | **Vision Model**<br/>Select the OpenAI vision model to use | `"openai-4-1"` |
-| `model` | `string` | **Model**<br/>OpenAI Vision model |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Maximum context length in tokens |  |
-| `vision.prompt` | `string` | **Analysis Prompt**<br/>Describe what you want to analyze or extract from the image |  |
-| `vision.systemPrompt` | `string` | **System Instructions**<br/>Define the model's role and behavior for image analysis |  |
+| `model` | `string (selector)` | **Model**<br/>Select the OpenAI vision model to use<br/>One of: `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `gpt-4o-mini`, `gpt-4o`, `custom` | `"gpt-6.1-terra"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `1047576` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
+| `systemPrompt` | `string` | **System prompt**<br/>Instructions that frame how the model describes images. | `""` |
+| `prompt` | `string` | **Prompt**<br/>The question asked about every image. | `"Describe this image in detail."` |
 
 ## Dependencies
 

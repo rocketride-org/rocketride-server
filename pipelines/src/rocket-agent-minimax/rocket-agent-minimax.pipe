@@ -23,7 +23,9 @@
 			"id": "llm_minimax_1",
 			"name": "MiniMax",
 			"provider": "rocketride.llm_minimax",
-			"config": {},
+			"config": {
+				"connection": "MiniMax"
+			},
 			"input": [
 				{
 					"lane": "questions",

@@ -24,14 +24,12 @@
 # =============================================================================
 
 """
-Luxor Sandbox on a Luxor Sandbox connection: a node with no API key of its own runs on the key the server holds.
+Luxor Sandbox on its Luxor Sandbox connection: the node holds no key, API URL or gateway of its own.
 
-A node whose key is absent, or empty once resolved, asks the server for its ``tenki`` connection when the control
-starts and builds its client, held on the IGlobal instance, on the connection's key, API URL (Luxor's public API when
-it names none) and sandbox gateway (derived from that API URL when it names none): the key goes only there. An API URL
-or gateway of the node's own beside a connection is refused. Every stored configuration with a key of its own asks for
-no connection and runs exactly as before. The SDK is faked and the server is rocketlib's stand-in: nothing reaches a
-network.
+The node asks the server for its ``tenki`` connection when the control starts and builds its client, held on the
+IGlobal instance, on the connection's key, API URL (Luxor's public API when it names none) and sandbox gateway
+(derived from that API URL when it names none): the key goes only there. The SDK is faked and the server is
+rocketlib's stand-in: nothing reaches a network.
 """
 
 from __future__ import annotations
@@ -41,11 +39,47 @@ from rocketlib.testing.credentials import StandInServer
 
 from .test_tool_tenki import _KEY, _SERVICES, _global, _no_control_plane, logs, mod  # noqa: F401
 
-#: The key the server's connection holds in these tests: another workspace's than the node's own (_KEY)
+#: The key the server's connection holds in these tests
 CONNECTION_KEY = 'lx_connection-placeholder-for-tests'
 
 #: The connection the server hands the node in these tests: a key, on Luxor's public API
 CONNECTION = {'apikey': CONNECTION_KEY}
+
+#: The node's stored config: it names its connection under the type's standard name
+ON_CONNECTION = {'connection': 'Luxor Sandbox'}
+
+#: Every setting the node reads at start, at its schema default, for a resolved config written by hand
+_DEFAULTS = {
+    'cpu_cores': 0,
+    'memory_mb': 0,
+    'disk_size_gb': 0,
+    'max_duration_minutes': 60,
+    'pause_retention_hours': 24,
+    'exec_timeout_secs': 120,
+    'max_output_chars': 50000,
+    'image': '',
+    'label': '',
+    'secret_policies': [],
+    'allow_domains': [],
+    'git_auth_url': 'https://github.com/',
+    'git_auth_secret': '',
+    'toolGroups': [],
+}
+
+
+class _Config(dict):
+    """
+    A control's resolved config as the node reads it (``cfg.label``, ``cfg.get``), built by hand.
+
+    It stands a setting the services file no longer declares beside the node's own, which the engine's resolution
+    cannot hold.
+    """
+
+    def __getattr__(self, name):
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
 
 
 def _served(monkeypatch, fields=None) -> StandInServer:
@@ -59,10 +93,10 @@ def _served(monkeypatch, fields=None) -> StandInServer:
 # ==== The service file ================================================================
 
 
-def test_the_service_declares_a_luxor_sandbox_connection_for_a_node_with_no_key_only():
+def test_the_service_always_takes_a_luxor_sandbox_connection():
     block = _SERVICES['credentials']
     assert block['type'] == 'tenki' and block['label'] == 'Luxor Sandbox' and block['description']
-    assert block['when'] == {'apikey': [None]}
+    assert 'when' not in block
     assert block['properties'] == [
         'tenki_connection.apikey',
         'tenki_connection.base_url',
@@ -75,26 +109,29 @@ def test_the_service_declares_a_luxor_sandbox_connection_for_a_node_with_no_key_
         field = definitions[f'tenki_connection.{address}']
         assert field['format'] == 'url' and 'required' not in field and not field.get('secret'), address
     assert definitions['tenki_connection.base_url']['default'] == 'https://api.luxor.ai'
-    # The node keeps its own key, secret and optional now, with no environment name; no setting names one
-    own = definitions['tenki.apikey']
-    assert own['secret'] is True and own.get('optional') is True and 'required' not in own
+    # The key, API URL and gateway are the connection's only: the node declares none of its own, and no secret
+    for name in ('tenki.apikey', 'tenki.base_url', 'tenki.gateway_url'):
+        assert name not in definitions, name
+    own_secrets = [
+        name for name, field in definitions.items() if field.get('secret') and name not in block['properties']
+    ]
+    assert own_secrets == []
     assert [name for name, field in definitions.items() if 'env' in field] == []
     # The connection's fields are the connection's: none is in the node's own settings
     assert not set(block['properties']) & set(_SERVICES['properties'])
 
 
-# ==== The connection mode ===============================================================
+# ==== The connection ======================================================================
 
 
-def test_a_node_with_no_key_asks_once_and_its_client_gets_the_connections_key(monkeypatch, logs):  # noqa: F811
-    """Fails on a node with no connection: it stops with its missing-key error instead of asking."""
+def test_the_node_asks_once_and_its_client_gets_the_connections_key(monkeypatch, logs):  # noqa: F811
+    glb, built = _global(monkeypatch, ON_CONNECTION)
     served = _served(monkeypatch)
-    glb, built = _global(monkeypatch, {})
     opened = _no_control_plane(monkeypatch)
 
     glb.beginGlobal()
 
-    assert served.fetches == [('tenki', ())]
+    assert served.fetches == ['tenki']
     assert [(kwargs['auth_token'], kwargs['base_url'], kwargs['gateway_url']) for kwargs in built] == [
         (CONNECTION_KEY, 'https://api.luxor.ai', 'wss://sandbox-gateway.luxor.ai')
     ]
@@ -108,11 +145,11 @@ def test_a_node_with_no_key_asks_once_and_its_client_gets_the_connections_key(mo
 
 
 def test_the_connections_api_url_and_gateway_are_where_the_key_goes(monkeypatch, logs):  # noqa: F811
+    glb, built = _global(monkeypatch, ON_CONNECTION)
     _served(
         monkeypatch,
         {**CONNECTION, 'base_url': ' https://luxor.corp.example ', 'gateway_url': ' wss://gw.corp.example:8443 '},
     )
-    glb, built = _global(monkeypatch, {})
     opened = _no_control_plane(monkeypatch)
 
     glb.beginGlobal()
@@ -125,8 +162,8 @@ def test_the_connections_api_url_and_gateway_are_where_the_key_goes(monkeypatch,
 
 
 def test_a_connection_naming_no_gateway_takes_the_one_derived_from_its_api_url(monkeypatch, logs):  # noqa: F811
+    glb, built = _global(monkeypatch, ON_CONNECTION)
     _served(monkeypatch, {**CONNECTION, 'base_url': 'https://api.luxor.example', 'gateway_url': ''})
-    glb, built = _global(monkeypatch, {})
 
     glb.beginGlobal()
 
@@ -134,56 +171,56 @@ def test_a_connection_naming_no_gateway_takes_the_one_derived_from_its_api_url(m
     glb.endGlobal()
 
 
-def test_a_caller_keeps_a_session_per_account_so_the_connections_key_names_its_own(monkeypatch, logs):  # noqa: F811
+def test_a_caller_keeps_a_session_per_account_so_each_connections_key_names_its_own(monkeypatch, logs):  # noqa: F811
+    one, _ = _global(monkeypatch, ON_CONNECTION)
     _served(monkeypatch)
-    on_connection, _ = _global(monkeypatch, {})
-    on_connection.beginGlobal()
-    own, _ = _global(monkeypatch, {'apikey': _KEY})
-    own.beginGlobal()
-    assert on_connection.area != own.area
+    one.beginGlobal()
+    other, _ = _global(monkeypatch, ON_CONNECTION)
+    _served(monkeypatch, {'apikey': 'lx_another-workspace-placeholder'})
+    other.beginGlobal()
+    assert one.area != other.area
+
+
+# ==== No code path for a setting the node does not declare ===============================
 
 
 @pytest.mark.parametrize(
-    'same', ['https://api.luxor.ai/', 'HTTPS://API.Luxor.AI', 'https://api.luxor.ai:443', 'https://api.tenki.cloud']
-)
-def test_the_nodes_default_api_url_in_any_spelling_is_no_setting_of_its_own(monkeypatch, logs, same):  # noqa: F811
-    served = _served(monkeypatch)
-    glb, built = _global(monkeypatch, {'base_url': same})
-
-    glb.beginGlobal()
-
-    assert served.fetches == [('tenki', ())]
-    assert built[0]['auth_token'] == CONNECTION_KEY and built[0]['base_url'] == 'https://api.luxor.ai'
-    glb.endGlobal()
-
-
-@pytest.mark.parametrize(
-    'own',
+    'stored',
     [
-        {'base_url': 'https://luxor.self.example'},
-        {'base_url': 'https://api.luxor.ai/v2'},
-        {'gateway_url': 'wss://gw.self.example'},
+        {'apikey': _KEY, 'base_url': 'https://api.luxor.ai', 'gateway_url': ''},
+        {'apikey': _KEY, 'base_url': 'https://luxor.self.example', 'gateway_url': 'wss://gw.self.example'},
+        {'apikey': '', 'base_url': 'https://luxor.self.example', 'gateway_url': ''},
     ],
+    ids=['key', 'key-url-and-gateway', 'url-only'],
 )
-def test_an_api_url_or_gateway_of_the_nodes_own_beside_a_connection_is_refused(monkeypatch, logs, own):  # noqa: F811
+def test_the_node_has_no_code_path_for_a_key_api_url_or_gateway_of_its_own(monkeypatch, logs, stored):  # noqa: F811
+    """Red on the code that used the node's own key, or refused its own API URL, and asked for no connection."""
+    glb, built = _global(monkeypatch, {})
+    # A resolved config written by hand: the engine's resolution cannot hold a field the services file no longer has
+    glb._config_restricted = _Config({**_DEFAULTS, **stored})
     served = _served(monkeypatch)
-    glb, built = _global(monkeypatch, own)
     opened = _no_control_plane(monkeypatch)
 
-    with pytest.raises(ValueError, match="sandbox gateway are the connection's") as refused:
+    try:
         glb.beginGlobal()
+    except Exception as refused:
+        pytest.fail(f'the start failed: {refused}')
 
-    assert served.fetches == [] and built == [] and opened == []
-    assert 'self.example' not in str(refused.value) and CONNECTION_KEY not in str(refused.value)
+    assert served.fetches == ['tenki']
+    assert [(kwargs['auth_token'], kwargs['base_url'], kwargs['gateway_url']) for kwargs in built] == [
+        (CONNECTION_KEY, 'https://api.luxor.ai', 'wss://sandbox-gateway.luxor.ai')
+    ]
+    assert [kwargs['auth_token'] for kwargs in opened] == [CONNECTION_KEY]
+    glb.endGlobal()
 
 
 # ==== A refused fetch ===================================================================
 
 
 def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_no_client_is_built(monkeypatch, logs):  # noqa: F811
+    glb, built = _global(monkeypatch, ON_CONNECTION)
     served = _served(monkeypatch)
     served.refuse('tenki', 'unavailable', 'this node has no connection chosen')
-    glb, built = _global(monkeypatch, {})
     opened = _no_control_plane(monkeypatch)
 
     with pytest.raises(ValueError) as refused:
@@ -191,77 +228,31 @@ def test_a_refused_fetch_reaches_the_person_in_the_servers_words_and_no_client_i
 
     message = str(refused.value)
     assert 'this node has no connection chosen' in message and 'Settings > Agent Connections' in message
-    assert served.fetches == [('tenki', ())]
+    assert served.fetches == ['tenki']
     assert built == [] and opened == [] and glb.client is None
 
 
 def test_a_server_with_no_connection_for_the_node_is_refused_in_its_own_words(monkeypatch, logs):  # noqa: F811
+    glb, built = _global(monkeypatch, ON_CONNECTION)
     served = StandInServer()
     monkeypatch.setattr(mod.IGlobal, 'server', served)
-    glb, built = _global(monkeypatch, {})
 
     with pytest.raises(ValueError, match='the node has no connection of this type in this run'):
         glb.beginGlobal()
 
-    assert served.fetches == [('tenki', ())] and built == []
+    assert served.fetches == ['tenki'] and built == []
 
 
 @pytest.mark.parametrize('blank', ['', '   ', None])
 def test_a_connection_with_no_key_is_refused_before_a_client_exists(monkeypatch, logs, blank):  # noqa: F811
+    glb, built = _global(monkeypatch, ON_CONNECTION)
     _served(monkeypatch, {'apikey': blank, 'base_url': 'https://api.luxor.ai'})
-    glb, built = _global(monkeypatch, {})
     opened = _no_control_plane(monkeypatch)
 
     with pytest.raises(ValueError, match="connection's API key is empty"):
         glb.beginGlobal()
 
     assert built == [] and opened == []
-
-
-# ==== Every stored configuration with a key runs as before ================================
-
-
-def test_a_node_with_its_own_key_asks_for_no_connection_and_uses_its_own_settings(monkeypatch, logs):  # noqa: F811
-    served = _served(monkeypatch)
-    glb, built = _global(
-        monkeypatch,
-        {'apikey': _KEY, 'base_url': 'https://luxor.self.example', 'gateway_url': 'wss://gw.self.example'},
-    )
-    opened = _no_control_plane(monkeypatch)
-
-    glb.beginGlobal()
-
-    assert served.fetches == []
-    assert [(kwargs['auth_token'], kwargs['base_url'], kwargs['gateway_url']) for kwargs in built] == [
-        (_KEY, 'https://luxor.self.example', 'wss://gw.self.example')
-    ]
-    assert [kwargs['auth_token'] for kwargs in opened] == [_KEY]
-    glb.endGlobal()
-
-
-@pytest.mark.parametrize('stored_key', ['', '   ', '\t', _KEY], ids=['empty', 'spaces', 'tab', 'own-key'])
-def test_the_node_fetches_a_connection_exactly_when_the_servers_when_holds(monkeypatch, logs, stored_key):  # noqa: F811
-    """
-    The node asks for a connection exactly when the server's "when" holds for its key, a whitespace-only one too.
-
-    Red on the code that decided on the key as stored: a whitespace-only key, which the server reads as empty (and so
-    holds a connection for), skipped the fetch and failed the start.
-    """
-    from ai.modules.task.task_credentials import _empty
-
-    served = _served(monkeypatch)
-    glb, built = _global(monkeypatch, {'apikey': stored_key})
-    _no_control_plane(monkeypatch)
-
-    try:
-        glb.beginGlobal()
-    except Exception as refused:
-        pytest.fail(f'the start failed: {refused}')
-
-    on_connection = served.fetches == [('tenki', ())]
-    assert on_connection is _empty(stored_key)
-    assert [kwargs['auth_token'] for kwargs in built] == [CONNECTION_KEY if on_connection else _KEY]
-    glb.endGlobal()
 
 
 # ==== No error names a secret ===========================================================
@@ -271,14 +262,13 @@ def test_the_node_fetches_a_connection_exactly_when_the_servers_when_holds(monke
     ('fields', 'node'),
     [
         ({**CONNECTION, 'base_url': 'https://[luxor.example'}, {}),
-        (CONNECTION, {'base_url': 'https://luxor.self.example'}),
         (CONNECTION, {'label': 'Not A Label'}),
         (CONNECTION, {'secret_policies': ['GITHUB']}),
     ],
 )
 def test_no_refusal_on_a_connection_quotes_its_key(monkeypatch, logs, fields, node):  # noqa: F811
+    glb, built = _global(monkeypatch, {**ON_CONNECTION, **node})
     _served(monkeypatch, fields)
-    glb, built = _global(monkeypatch, node)
 
     with pytest.raises(Exception) as refused:
         glb.beginGlobal()

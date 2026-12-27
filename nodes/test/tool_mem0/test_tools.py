@@ -28,6 +28,7 @@ import types
 from pathlib import Path
 
 import pytest
+from rocketlib.testing.credentials import StandInServer
 
 _NODE_DIR = Path(__file__).resolve().parent.parent.parent / 'src' / 'nodes' / 'tool_mem0'
 
@@ -533,8 +534,11 @@ def test_every_request_goes_through_the_session_opened_at_start(monkeypatch):
     monkeypatch.setattr(IInstanceMod.requests, 'Session', _Session, raising=False)
     monkeypatch.setattr(IInstanceMod.requests, 'request', bypass)
     monkeypatch.setattr(IInstanceMod.time, 'sleep', lambda *a, **k: None)
+    # The node's Mem0 connection; the stand-in base carries no server, so it is set on the class
+    served = StandInServer({'mem0': {'api_key': ' m0_test ', 'base_url': 'https://api.mem0.ai/'}})
+    monkeypatch.setattr(IGlobal, 'server', served, raising=False)
     glb = _make_global()
-    glb.config = types.SimpleNamespace(api_key=' m0_test ', base_url='https://api.mem0.ai/')
+    glb.config = types.SimpleNamespace()
     glb.beginGlobal()
     session = glb.session
     assert session.trust_env is False
@@ -555,18 +559,14 @@ def test_every_request_goes_through_the_session_opened_at_start(monkeypatch):
     assert glb.session is None
 
 
-def test_a_blank_key_names_the_setting_never_a_variable():
-    """A whitespace-only key with no connection to be had fails the start naming the API key setting, not a variable.
-
-    A whitespace-only key is the connection mode, as the server's "when" reads it; this stand-in has no server, so
-    the start fails as a missing connection does.
-    """
+def test_a_start_with_no_connection_names_the_remedy_never_a_variable():
+    """With no connection to be had (this stand-in base has no server) the start names where to add one."""
     glb = _make_global()
-    glb.config = types.SimpleNamespace(api_key='   ', base_url='https://api.mem0.ai/')
+    glb.config = types.SimpleNamespace()
     with pytest.raises(ValueError) as refused:
         glb.beginGlobal()
     message = str(refused.value)
-    assert 'set its API key' in message and 'Settings > Agent Connections' in message
+    assert 'Mem0 connection' in message and 'Settings > Agent Connections' in message
     assert 'ROCKETRIDE_' not in message and '${' not in message
 
 

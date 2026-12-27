@@ -18,6 +18,7 @@
 // fields reassign it mid-session), so it is never a wire key.
 // =============================================================================
 
+import type { ConsentQuestion, MissingCredential } from 'rocketride';
 import type { ShellOpMap, ShellOpSpec } from 'shell/core';
 import type { IMintedEndpointKey } from '../tools/pipelines/components/pipeline-actions/endpointKey';
 import type { NewPipelineIdentity } from '../tools/pipelines/types';
@@ -72,9 +73,12 @@ export interface PipelineHostOpMap extends ShellOpMap {
 	/** Runs (or restarts) the document's pipeline: the host saves first
 	 *  (untitled documents drive the OS Save dialog; a cancelled dialog
 	 *  cancels the run) and injects run policy. Answers whether a run was
-	 *  started: false when the save or the start stopped it. A run needs
-	 *  tokens only; the server refuses one when the org has none. */
-	'host.pipeline.run': ShellOpSpec<{ doc: string; source?: string; action: 'run' | 'restart' }, boolean>;
+	 *  started: false when the save or the start stopped it, and the refusal
+	 *  itself, as plain data, when the server refused the run because nodes
+	 *  cannot run on the connection they name (TASK_AUTH_REQUIRED): the
+	 *  editor shows it in its dialog. A run needs tokens only; the server
+	 *  refuses one when the org has none. */
+	'host.pipeline.run': ShellOpSpec<{ doc: string; source?: string; action: 'run' | 'restart' }, boolean | { refusal: { code: string; message: string; missing: MissingCredential[]; consent?: ConsentQuestion } }>;
 	/** Stops the document's running source. */
 	'host.pipeline.stop': ShellOpSpec<{ doc: string; source: string }, void>;
 	/** Saves the document — same flow as the Ctrl+S keybinding. */

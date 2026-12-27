@@ -13,7 +13,8 @@
 		"readme": "./README.md",
 		"categories": [
 			"tools",
-			"devTool"
+			"devTool",
+			"freeOnEveryPlan"
 		],
 		"mode": "free",
 		"authenticated": true,

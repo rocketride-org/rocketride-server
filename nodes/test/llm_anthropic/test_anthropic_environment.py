@@ -82,7 +82,7 @@ def node(monkeypatch):
 
     monkeypatch.setattr(module, 'DefaultHttpxClient', client)
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'anthropic': {'apikey': KEY}})
+    cls.server = StandInServer({'anthropic': {'apikey': KEY}}, scopes={'anthropic': {'model': '*'}})
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='llm_1', name='llm_1', logicalType='rocketride.llm_anthropic', physicalType='python',

@@ -26,8 +26,8 @@ import { describe, it, expect, jest } from '@jest/globals';
 import { CredentialsApi } from '../src/client/credentials';
 import { redactProtocolMessage } from '../src/client/core/TransportBase';
 
-const summary = { id: 'row-1', scope: 'user', scopeId: 'user-1', scopeName: 'Ada Lovelace', type: 'qdrant', name: 'prod-vectors', origin: 'https://q.example.com', status: 'active' };
-const record = { ...summary, fields: { 'url': 'https://q.example.com' }, scopes: [], createdAt: '2026-11-30T18:04:05Z', updatedAt: '2026-11-30T18:04:05Z', canEdit: true };
+const summary = { id: 'row-1', scope: 'user', scopeId: 'user-1', scopeName: 'Ada Lovelace', type: 'qdrant', name: 'prod-vectors', origin: 'https://q.example.com', status: 'active', canEdit: true, used: true, scopes: { collection: ['docs'] }, revision: '3' };
+const record = { ...summary, fields: { 'url': 'https://q.example.com' }, createdAt: '2026-11-30T18:04:05Z', updatedAt: '2026-11-30T18:04:05Z' };
 
 function fakeClient(body: unknown) {
 	return { call: jest.fn(async () => body) } as any;
@@ -41,39 +41,12 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'context' });
 	});
 
-	it('types sends the types subcommand and unwraps the list', async () => {
-		const type = { type: 'qdrant', label: 'Qdrant', description: 'A Qdrant cluster', fields: [{ name: 'apikey', path: 'apikey', type: 'string', secret: true }] };
+	it('types sends the types subcommand and unwraps the list, each type with its standard name', async () => {
+		const type = { type: 'qdrant', label: 'Qdrant', standardName: 'Qdrant', description: 'A Qdrant cluster', fields: [{ name: 'apikey', path: 'apikey', type: 'string', secret: true }] };
 		const client = fakeClient({ types: [type] });
 		expect(await new CredentialsApi(client).types()).toEqual([type]);
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'types' });
 		expect(await new CredentialsApi(fakeClient({})).types()).toEqual([]);
-	});
-
-	it('agents sends the agents subcommand and unwraps the list', async () => {
-		const agent = { key: 'dev:docBrain', name: 'Doc brain', nodes: [{ nodeId: 'qdrant_1', title: 'Knowledge base', type: 'qdrant', scopes: ['invoices'], choices: { user: 'row-1', teams: {} } }] };
-		const client = fakeClient({ agents: [agent] });
-		expect(await new CredentialsApi(client).agents()).toEqual([agent]);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'agents' });
-		expect(await new CredentialsApi(fakeClient({})).agents()).toEqual([]);
-	});
-
-	it('choose sends the agent, node and one change per level and returns the choices', async () => {
-		const choices = { user: 'row-1', teams: {} };
-		const client = fakeClient({ agentKey: 'dev:docBrain', nodeId: 'qdrant_1', choices });
-		const changes = [
-			{ level: { kind: 'user' as const }, connectionId: 'row-1' },
-			{ level: { kind: 'team' as const, teamId: 'team-1' }, connectionId: null },
-		];
-		expect(await new CredentialsApi(client).choose('dev:docBrain', 'qdrant_1', changes)).toEqual(choices);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'choose', agentKey: 'dev:docBrain', nodeId: 'qdrant_1', changes });
-		expect(await new CredentialsApi(fakeClient({})).choose('dev:docBrain', 'qdrant_1', changes)).toEqual({ teams: {} });
-	});
-
-	it('allow sends the credential and the scopes and returns the record', async () => {
-		const client = fakeClient({ ...record, scopes: ['invoices'] });
-		const allowed = await new CredentialsApi(client).allow('row-1', ['invoices']);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'allow', credentialId: 'row-1', scopes: ['invoices'] });
-		expect(allowed.scopes).toEqual(['invoices']);
 	});
 
 	it('create sends fields and secret fields apart and returns the summary', async () => {
@@ -103,13 +76,6 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'test', credentialId: 'row-1' });
 	});
 
-	it('test sends the targets named, and returns each target\'s result', async () => {
-		const result = { ok: false, available: true, message: 'failed: HTTP 404, NoSuchBucket', results: [{ scope: 'docs', ok: false, status: 404, code: 'NoSuchBucket', message: 'HTTP 404, NoSuchBucket' }] };
-		const client = fakeClient(result);
-		expect(await new CredentialsApi(client).test('row-1', ['docs'])).toEqual(result);
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'test', credentialId: 'row-1', scopes: ['docs'] });
-	});
-
 	it('list sends no filter by default and unwraps the list', async () => {
 		const client = fakeClient({ credentials: [record] });
 		expect(await new CredentialsApi(client).list()).toEqual([record]);
@@ -125,6 +91,16 @@ describe('CredentialsApi', () => {
 
 		// Typed on the record, optional: a credential the proxy serves as it was saved answers none
 		expect(listed.map((row) => row.problem)).toEqual([undefined, problem]);
+	});
+
+	it('list answers, per connection, whether it is the one its name finds and whether the caller may change it', async () => {
+		// A team's connection the caller has overridden with one of their own of the same name: not the one used
+		const overridden = { ...record, id: 'row-3', scope: 'team', scopeId: 'team-1', scopeName: 'Builders', canEdit: false, used: false };
+		const listed = await new CredentialsApi(fakeClient({ credentials: [record, overridden] })).list();
+		expect(listed.map((row) => [row.id, row.used, row.canEdit])).toEqual([
+			['row-1', true, true],
+			['row-3', false, false],
+		]);
 	});
 
 	it('list sends only the filters given and answers an empty list when the server sends none', async () => {
@@ -149,10 +125,16 @@ describe('CredentialsApi', () => {
 		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', name: 'renamed', fields: { 'url': 'https://q2.example.com' }, secretFields: { 'apikey': 'k2' }, destination: { 'url': 'https://q2.example.com' } });
 	});
 
-	it('update sends the scopes a form loaded beside those it saves (R254)', async () => {
+	it('update sends what the connection allows from now beside its other changes', async () => {
 		const client = fakeClient(record);
-		await new CredentialsApi(client).update('row-1', { fields: { 'url': 'https://q2.example.com', 'scopes': ['docs', 'new'] }, scopesLoaded: ['docs', 'old'] });
-		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', fields: { 'url': 'https://q2.example.com', 'scopes': ['docs', 'new'] }, scopesLoaded: ['docs', 'old'] });
+		await new CredentialsApi(client).update('row-1', { fields: { 'url': 'https://q2.example.com' }, scopes: { collection: ['docs', 'new'] } }).catch(() => undefined);
+		expect(client.call.mock.calls).toEqual([['rrext_credentials', { subcommand: 'update', credentialId: 'row-1', fields: { 'url': 'https://q2.example.com' }, scopes: { collection: ['docs', 'new'] } }]]);
+	});
+
+	it('update sends the revision the editor loaded, which the server refuses once another write moved it', async () => {
+		const client = fakeClient(record);
+		await new CredentialsApi(client).update('row-1', { scopes: { collection: ['docs'] }, revision: '4' });
+		expect(client.call).toHaveBeenCalledWith('rrext_credentials', { subcommand: 'update', credentialId: 'row-1', scopes: { collection: ['docs'] }, revision: '4' });
 	});
 
 	it('delete sends the credential and resolves to undefined', async () => {

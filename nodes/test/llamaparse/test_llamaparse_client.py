@@ -967,7 +967,7 @@ def test_the_key_is_fetched_once_and_dropped_at_the_end(parser_module, monkeypat
     iglobal = _iglobal(monkeypatch, server)
     iglobal.beginGlobal()
 
-    assert server.fetches == [('llamaparse', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['llamaparse'], 'one fetch, in beginGlobal'
     assert (iglobal._apikey, iglobal._base_url) == (_KEY, 'https://api.cloud.eu.llamaindex.ai')
     iglobal.endGlobal()
     assert iglobal._apikey is None and iglobal._parsers is None

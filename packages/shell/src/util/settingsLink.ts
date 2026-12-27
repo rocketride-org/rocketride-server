@@ -25,7 +25,7 @@
  *
  * The URL form of `shell:openOverlay { id: 'settings', section }`, for a link
  * from outside the page: a server's `TASK_AUTH_REQUIRED` refusal names one as
- * its `authUrl` (`?appid=rocketride.pipeBuilder&settings=agent-connections:agent:<key>`).
+ * its `authUrl` (`?appid=rocketride.pipeBuilder&settings=agent-connections:agents`).
  * The section id is a registry section's or a rich section's, as the
  * overlay's `section` takes it.
  *

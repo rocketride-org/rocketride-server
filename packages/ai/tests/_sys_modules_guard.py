@@ -84,11 +84,10 @@ fixed, so the entry goes. Under xdist the workers hand each match to the
 controller on the test reports, and the controller judges.
 
 Cost: one pass over ``sys.modules`` before each setup and one after each
-teardown, plus a pass over the names the live wider fixtures own; linear in
-both. Measured on the engine's interpreter with 100 owned names: about 0.5 ms
-per test at 1,552 modules with the packages/ai watched set; with the nodes
-watched set, 0.8 ms at 1,559 modules (930 watched), 3.5 ms at 5,000 (1,791
-watched) and 4.9 ms at 8,000 (2,541 watched).
+teardown (a copy, compared with the last one; the watched entries are picked
+again only when something changed), plus a pass over the names the live wider
+fixtures own; linear in both. Measured over a full packages/ai run on Linux
+(17,676 tests, 8,616 modules loaded at its end): about 2 ms per test.
 
 ``--<option>=report`` records every leak (to ``--<option>-log``, one JSON line
 each) and fails nothing: the survey mode. ``--<option>=off`` checks nothing.
@@ -97,6 +96,7 @@ each) and fails nothing: the survey mode. ``--<option>=off`` checks nothing.
 import importlib
 import importlib.machinery
 import json
+import operator
 import sys
 import types
 from pathlib import Path
@@ -185,6 +185,8 @@ def changes(before: Dict[str, Any], after: Dict[str, Any]) -> List[Tuple[str, st
     Returns:
         (module name, what happened) for each leak, sorted by name.
     """
+    if before is after:
+        return []
     found = []
     for name, mod in before.items():
         now = after.get(name, _MISSING)
@@ -296,6 +298,16 @@ def _put(name: str, value: Any) -> None:
         sys.modules[name] = value
 
 
+def _same_entries(one: Dict[str, Any], other: Dict[str, Any]) -> bool:
+    """
+    Whether two copies of ``sys.modules`` hold the same objects under the same names, in the same order.
+
+    Objects are compared by identity: a stand-in may define ``__eq__`` and compare equal to what it replaced.
+    A change of order alone answers False: that costs a new snapshot, never a verdict.
+    """
+    return len(one) == len(other) and all(map(operator.is_, one.values(), other.values())) and list(one) == list(other)
+
+
 def import_pinned(names: Iterable[str]) -> Dict[str, Any]:
     """
     Import each pinned name once, and keep the real modules.
@@ -366,6 +378,12 @@ class SysModulesGuard:
         self._dest = option.replace('-', '_')
         self._property = f'{option}:expected'
         self._config = None
+        #: ``sys.modules`` as ``watched_modules`` last saw it (its modules stay alive until the next snapshot), and
+        #: the watched entries of it
+        self._seen: Dict[str, Any] = {}
+        self._seen_watched: Dict[str, Any] = {}
+        #: path of a test or a test module -> whether it is under ``root`` (kept: resolving a path asks the disk)
+        self._known_paths: Dict[Any, bool] = {}
         #: test node id -> the watched modules before its setup
         self._test_snapshots: Dict[str, Dict[str, Any]] = {}
         #: test module node id -> the leak its import left (failed on its first test)
@@ -424,11 +442,20 @@ class SysModulesGuard:
         """
         The watched entries of ``sys.modules``: name -> object.
 
+        Most tests change nothing in ``sys.modules``. While it holds what it
+        held at the last call, that call's snapshot is returned again, so two
+        snapshots that are the same object have no change between them.
+
         Returns:
-            The watched names and the objects they hold now.
+            The watched names and the objects they hold now (shared between calls: not to be modified).
         """
-        watched = self.watched
-        return {name: mod for name, mod in list(sys.modules.items()) if name.partition('.')[0] in watched}
+        now = dict(sys.modules)
+        if not _same_entries(self._seen, now):
+            watched = self.watched
+            kept = {name: mod for name, mod in now.items() if name.partition('.')[0] in watched}
+            # Only once the snapshot is whole: an exception above must not leave an older one passing for this one
+            self._seen, self._seen_watched = now, kept
+        return self._seen_watched
 
     def expected_key(self, nodeid: str, name: str) -> Optional[ExpectedKey]:
         """
@@ -451,11 +478,10 @@ class SysModulesGuard:
         """Whether a test module or test at ``path`` belongs to this guard's tree."""
         if path is None:
             return False
-        try:
-            Path(path).resolve().relative_to(self.root)
-        except ValueError:
-            return False
-        return True
+        known = self._known_paths.get(path)
+        if known is None:
+            known = self._known_paths[path] = Path(path).resolve().is_relative_to(self.root)
+        return known
 
     def mode(self) -> str:
         """fail, report or off (fail before the options are read)."""
@@ -597,7 +623,7 @@ class SysModulesGuard:
             # when it is finalized, not here
             changed = {
                 name: (before.get(name, _MISSING), after.get(name, _MISSING))
-                for name in {*before, *after}
+                for name in (() if before is after else {*before, *after})
                 if before.get(name, _MISSING) is not after.get(name, _MISSING)
             }
             if changed:

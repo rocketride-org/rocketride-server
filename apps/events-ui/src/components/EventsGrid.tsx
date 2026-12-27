@@ -24,9 +24,9 @@
 // EVENTS-UI — EVENT STREAM GRID (LOCAL CardDataGrid)
 // =============================================================================
 
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import type { CSSProperties } from 'react';
-import { Card, CardDataGrid, monoEl, mutedEl } from 'shell';
+import { Button, Card, CardDataGrid, monoEl, mutedEl } from 'shell';
 import type { GridColumnDefinition } from 'shell';
 import type { EventRow } from '../types';
 import { eventColor } from '../styles';
@@ -49,12 +49,41 @@ export interface IEventsGridProps {
 // =============================================================================
 
 const styles = {
+	headerActions: {
+		display: 'inline-flex',
+		alignItems: 'center',
+		gap: 8,
+	} as CSSProperties,
 	// Muted live count in the grid's card-header action slot.
 	headerCount: {
 		fontSize: 11,
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
 };
+
+/**
+ * Serialize captured event rows with their full `body` payloads for JSON export.
+ *
+ * @param rows - The captured event rows.
+ * @returns Tab-indented JSON string containing every field including `body`.
+ */
+export function serializeEventsForExport(rows: readonly EventRow[]): string {
+	return JSON.stringify(rows, null, '\t');
+}
+
+function downloadEventsJson(rows: readonly EventRow[]): void {
+	const json = serializeEventsForExport(rows);
+	const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+	const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+	const url = URL.createObjectURL(blob);
+	const link = document.createElement('a');
+	link.href = url;
+	link.download = `events-monitor-${stamp}.json`;
+	document.body.appendChild(link);
+	link.click();
+	document.body.removeChild(link);
+	URL.revokeObjectURL(url);
+}
 
 // =============================================================================
 // CELL FACTORIES
@@ -167,22 +196,51 @@ export const EventsGrid: React.FC<IEventsGridProps> = ({ rows, onRowClick }) => 
 					headerSort: false,
 					formatter: (cell) => mutedEl(String(cell.getValue() ?? '')),
 				},
+				{
+					title: 'Body',
+					field: 'body',
+					rrType: 'json',
+					rrDescription: 'Full DAP event payload object; hidden by default, addable from the columns menu.',
+					headerSort: false,
+					formatter: (cell) => {
+						let raw: string;
+						try {
+							raw = JSON.stringify(cell.getValue() ?? {});
+						} catch {
+							raw = String(cell.getValue() ?? '');
+						}
+						return mutedEl(raw.length > 200 ? `${raw.slice(0, 200)}…` : raw);
+					},
+				},
 			] satisfies GridColumnDefinition[],
 		[],
 	);
 
+	const handleExportJson = useCallback(() => {
+		downloadEventsJson(rows);
+	}, [rows]);
+
 	return (
-		// The grid IS the card: its two-row header carries the title and the live
-		// count. `fill` makes the card fill the remaining page height, and the
-		// grid's height="100%" + paginate={false} turns it into an internally
-		// scrolling log (virtualized) rather than a paginated table.
+		// The grid IS the card: its two-row header carries the title, the live
+		// count, and a full-payload Export JSON button. `fill` makes the card
+		// fill the remaining page height, and the grid's height="100%" +
+		// paginate={false} turns it into an internally scrolling log
+		// (virtualized) rather than a paginated table.
 		<Card noBodyPadding fill>
 			<CardDataGrid<EventRow>
 				title="Event Stream"
-				actions={<span style={styles.headerCount}>{rows.length.toLocaleString()} events</span>}
+				actions={
+					<span style={styles.headerActions}>
+						<span style={styles.headerCount}>{rows.length.toLocaleString()} events</span>
+						<Button variant="ghost" small disabled={rows.length === 0} onClick={handleExportJson}>
+							Export JSON
+						</Button>
+					</span>
+				}
 				columns={columns}
 				data={rows}
 				tableId="events-monitor"
+				noExport
 				paginate={false}
 				height="100%"
 				onRowClick={onRowClick}

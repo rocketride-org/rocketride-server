@@ -19,7 +19,7 @@
 		{
 			"id": "llm_anthropic_1",
 			"provider": "rocketride.llm_anthropic",
-			"config": { "model": "claude-sonnet-4-6" },
+			"config": { "connection": "Anthropic", "model": "claude-sonnet-5-5" },
 			"control": [{ "classType": "llm", "from": "agent_llamaindex_1" }],
 			"ui": { "position": { "x": 130, "y": 360 }, "measured": { "width": 150, "height": 66 }, "nodeType": "default", "formDataValid": true }
 		},

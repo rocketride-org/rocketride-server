@@ -26,32 +26,10 @@
  * Toggling stores the new value; the field frame's reset deletes the key.
  */
 
-import { CSSProperties, ReactElement } from 'react';
+import { ReactElement } from 'react';
 
+import { Checkbox } from '../../checkbox/Checkbox';
 import { fieldStyles } from './PropertyField';
-
-// =============================================================================
-// Styles
-// =============================================================================
-
-const styles = {
-	row: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 8,
-		fontSize: 13,
-		color: 'var(--rr-text-primary)',
-		cursor: 'pointer',
-	} as CSSProperties,
-
-	box: {
-		width: 16,
-		height: 16,
-		margin: 0,
-		accentColor: 'var(--rr-color-primary)',
-		cursor: 'pointer',
-	} as CSSProperties,
-};
 
 // =============================================================================
 // Props
@@ -92,10 +70,5 @@ export interface IBooleanWidgetProps {
  * @returns The control.
  */
 export default function BooleanWidget({ id, value, ghost, caption, onChange, disabled, describedBy, required, invalid, label }: IBooleanWidgetProps): ReactElement {
-	return (
-		<label style={{ ...styles.row, ...(ghost ? fieldStyles.ghostControl : {}), ...(disabled ? { cursor: 'default', opacity: 0.6 } : {}) }}>
-			<input id={id} type="checkbox" style={styles.box} checked={value} disabled={disabled} aria-describedby={describedBy} aria-required={required || undefined} aria-invalid={invalid || undefined} aria-label={label} onChange={(event) => onChange(event.target.checked)} />
-			<span>{caption ?? (value ? 'Enabled' : 'Disabled')}</span>
-		</label>
-	);
+	return <Checkbox id={id} label={caption ?? (value ? 'Enabled' : 'Disabled')} checked={value} disabled={disabled} aria-describedby={describedBy} aria-required={required} aria-invalid={invalid} aria-label={label} style={ghost ? fieldStyles.ghostControl : undefined} onChange={onChange} />;
 }

@@ -22,21 +22,20 @@
 
 /**
  * The New Pipeline form (plan §2.1, §9): the pipelines editor's UNBOUND
- * state, shown for an untitled document that has no pipeline yet. It asks the
- * one thing the author must decide, the pipeline's NAME, which is its short id
- * (`project_id`, one dot-free segment); the developer id is derived from the
- * publisher, never typed. Create writes the bundle `pipelines/<name>/<name>.pipe`
- * with `project_id: <name>` and opens it; the file may later be called
- * anything, since the identity lives inside it.
+ * state, shown for an untitled document that has no pipeline yet. It asks one
+ * thing: the pipeline's NAME, what people see. Its short id (`project_id`,
+ * one dot-free segment) is made from the name, and can be changed under a
+ * closed "Details" with the identity it gives; the developer id is derived
+ * from the publisher, never typed. Create writes the bundle
+ * `pipelines/<id>/<id>.pipe` with `project_id: <id>` and opens it; the file
+ * may later be called anything, since the identity lives inside it.
  *
- * Mirrors the App Builder's New App form (apps/shared/.../new-app/NewAppForm):
- * name, display name, the derived identity summary, a footer with Cancel and
- * Create. Hosts supply only transport, through the editor's host seam.
+ * Hosts supply only transport, through the editor's host seam.
  */
 
-import React, { useCallback, useState } from 'react';
+import React, { useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Button, Card, InputField, commonStyles } from 'shell';
+import { Button, Card, Disclosure, InputField, commonStyles } from 'shell';
 import { SHORT_ID_PATTERN } from '../sidebar/bundles';
 import type { NewPipelineIdentity } from '../types';
 
@@ -60,7 +59,7 @@ export interface INewPipelineFormProps {
 	locationPrefix?: string;
 	/** Footer note when identity.workspaceOpen is false. */
 	noWorkspaceNote?: string;
-	/** Create the pipeline named `name` (its short id) with the display name. */
+	/** Create the pipeline with the short id `name` and the name people see. */
 	onCreate: (name: string, displayName: string) => void;
 	/** Close the untitled document without creating anything. */
 	onCancel: () => void;
@@ -73,13 +72,12 @@ export interface INewPipelineFormProps {
 const styles: Record<string, CSSProperties> = {
 	page: { flex: 1, overflow: 'auto', padding: 24, display: 'flex', justifyContent: 'center', alignItems: 'flex-start' },
 	cardWrap: { width: '100%', maxWidth: 640 },
-	heading: { margin: '0 0 4px', fontSize: 15, fontWeight: 600 },
-	subheading: { margin: '0 0 14px', fontSize: 12, color: 'var(--rr-text-secondary)' },
+	heading: { margin: '0 0 14px', fontSize: 15, fontWeight: 600 },
 	field: { display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 },
 	fieldLabel: { fontSize: 12, fontWeight: 600 },
 	input: { width: '100%' },
-	inputInvalid: { borderColor: 'var(--rr-text-error, #c33)' },
-	fieldError: { fontSize: 12, color: 'var(--rr-text-error, #c33)' },
+	inputInvalid: { borderColor: 'var(--rr-color-error)' },
+	fieldError: { fontSize: 12, color: 'var(--rr-color-error)' },
 	divider: { height: 1, background: 'var(--rr-border)', margin: '14px 0' },
 	identity: { display: 'flex', flexDirection: 'column', gap: 6 },
 	identityRow: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 },
@@ -89,7 +87,7 @@ const styles: Record<string, CSSProperties> = {
 	chipSource: { fontSize: 11, color: 'var(--rr-text-secondary)' },
 	footer: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 },
 	footerNote: { flex: 1, fontSize: 12, color: 'var(--rr-text-secondary)' },
-	footerError: { flex: 1, fontSize: 12, color: 'var(--rr-text-error, #c33)' },
+	footerError: { flex: 1, fontSize: 12, color: 'var(--rr-color-error)' },
 };
 
 // =============================================================================
@@ -97,18 +95,19 @@ const styles: Record<string, CSSProperties> = {
 // =============================================================================
 
 /**
- * A display name derived from the short id while the author has not typed
- * one: `doc-brain_v2` → `Doc Brain V2`.
+ * The short id made from a pipeline's name: lower case, each run of spaces
+ * an underscore, and every mark the id does not take dropped:
+ * `Support bot v2` → `support_bot_v2`.
  *
- * @param name - The short id.
- * @returns The derived display name.
+ * @param name - The name people see.
+ * @returns The id; empty when the name holds nothing an id takes.
  */
-export function deriveDisplayName(name: string): string {
+export function pipelineIdOf(name: string): string {
 	return name
-		.split(/[-_]+/)
-		.filter(Boolean)
-		.map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-		.join(' ');
+		.trim()
+		.toLowerCase()
+		.replace(/\s+/g, '_')
+		.replace(/[^a-z0-9_-]/g, '');
 }
 
 // =============================================================================
@@ -122,11 +121,13 @@ export function deriveDisplayName(name: string): string {
  * @returns The form.
  */
 export const NewPipelineForm: React.FC<INewPipelineFormProps> = ({ identity, creating, error, locationPrefix = 'pipelines/', noWorkspaceNote, onCreate, onCancel }) => {
-	const [name, setName] = useState('');
 	const [displayName, setDisplayName] = useState('');
-	const [displayTouched, setDisplayTouched] = useState(false);
+	// The id the person typed under Details; null while it follows the name
+	const [typedId, setTypedId] = useState<string | null>(null);
+	const [detailsOpen, setDetailsOpen] = useState(false);
 
-	// Step 1: the name is the short id; one dot-free segment (plan §2.1, B5)
+	// Step 1: the id is made from the name until the person types one; one dot-free segment (plan §2.1, B5)
+	const name = typedId ?? pipelineIdOf(displayName);
 	const nameValid = SHORT_ID_PATTERN.test(name);
 	// A taken name is a folder or file the bundle would overwrite. Two files
 	// carrying one id are the publisher's own concern: no
@@ -136,22 +137,19 @@ export const NewPipelineForm: React.FC<INewPipelineFormProps> = ({ identity, cre
 
 	// Step 2: the identity summary; the developer id is derived, never typed
 	const developerId = identity.developerId || '<developerId>';
-	const shownName = nameValid ? name : '<name>';
+	const shownName = nameValid ? name : '<id>';
 	const address = `${developerId}.${shownName}`;
 	const location = `${locationPrefix}${shownName}/${shownName}.pipe`;
 
-	const onNameChange = useCallback(
-		(value: string) => {
-			setName(value);
-			if (!displayTouched) setDisplayName(deriveDisplayName(value));
-		},
-		[displayTouched]
-	);
+	/** Create, when the form allows it (the button, and Enter in the name). */
+	const create = (): void => {
+		if (canCreate) onCreate(name, displayName.trim());
+	};
 
 	const note = !identity.workspaceOpen
 		? (noWorkspaceNote ?? 'Open a workspace first. The pipeline is created in it.')
 		: identity.developerId
-			? 'The developer id is your organization’s; it is added when the pipeline is published, never typed here.'
+			? ''
 			: 'Your organization has no developer id yet; the pipeline can be authored, but nothing runs or publishes until an admin claims one.';
 
 	return (
@@ -159,49 +157,48 @@ export const NewPipelineForm: React.FC<INewPipelineFormProps> = ({ identity, cre
 			<div style={styles.cardWrap}>
 				<Card>
 					<h3 style={styles.heading}>Name your pipeline</h3>
-					<p style={styles.subheading}>The name is the pipeline&rsquo;s id; the display name is what people see</p>
-					<div style={styles.field}>
-						<label htmlFor="pipelineName" style={styles.fieldLabel}>
-							Pipeline name
-						</label>
-						<InputField id="pipelineName" type="text" spellCheck={false} placeholder="letters, digits, underscores, hyphens" value={name} onChange={(e) => onNameChange(e.target.value.trim())} style={{ ...styles.input, ...(name !== '' && !nameValid ? styles.inputInvalid : {}) }} />
-						{name !== '' && !nameValid && <div style={styles.fieldError}>One segment of letters, digits, underscores and hyphens; no dots (the developer id is added when it is published).</div>}
-						{collision && <div style={styles.fieldError}>&quot;{locationPrefix}{name}&quot; already exists.</div>}
-					</div>
 					<div style={styles.field}>
 						<label htmlFor="pipelineDisplayName" style={styles.fieldLabel}>
-							Display name
+							Name
 						</label>
 						<InputField
 							id="pipelineDisplayName"
 							type="text"
-							spellCheck={false}
+							autoFocus
+							placeholder="My chat"
 							value={displayName}
-							onChange={(e) => {
-								setDisplayTouched(true);
-								setDisplayName(e.target.value);
+							onChange={(e) => setDisplayName(e.target.value)}
+							onKeyDown={(e) => {
+								if (e.key === 'Enter') create();
 							}}
 							style={styles.input}
 						/>
+						{displayName.trim() !== '' && !nameValid && <div style={styles.fieldError}>{typedId === null ? 'Use a letter or a digit in the name, or choose the id under Details.' : 'The id is one segment of letters, digits, underscores and hyphens; no dots (the developer id is added when it is published).'}</div>}
+						{collision && <div style={styles.fieldError}>&quot;{locationPrefix}{name}&quot; already exists: choose another name, or another id under Details.</div>}
 					</div>
-					<div style={styles.divider} />
-					<h3 style={styles.heading}>Identity</h3>
-					<p style={styles.subheading}>How the pipeline is addressed and where it lives</p>
-					<div style={styles.identity}>
-						<div style={styles.identityRow}>
-							<span style={styles.identityKey}>Developer ID</span>
-							<span style={styles.chip}>{developerId}</span>
-							<span style={styles.chipSource}>{identity.developerId ? 'from your organization' : 'not claimed yet'}</span>
+					<Disclosure summary="Details" open={detailsOpen} onToggle={setDetailsOpen} id="pipelineDetails">
+						<div style={styles.field}>
+							<label htmlFor="pipelineName" style={styles.fieldLabel}>
+								Id
+							</label>
+							<InputField id="pipelineName" type="text" spellCheck={false} placeholder="letters, digits, underscores, hyphens" value={name} onChange={(e) => setTypedId(e.target.value.trim())} style={{ ...styles.input, ...(name !== '' && !nameValid ? styles.inputInvalid : {}) }} />
 						</div>
-						<div style={styles.identityRow}>
-							<span style={styles.identityKey}>Address</span>
-							<span style={styles.identityValue}>{address}</span>
+						<div style={styles.identity}>
+							<div style={styles.identityRow}>
+								<span style={styles.identityKey}>Developer ID</span>
+								<span style={styles.chip}>{developerId}</span>
+								<span style={styles.chipSource}>{identity.developerId ? 'from your organization' : 'not claimed yet'}</span>
+							</div>
+							<div style={styles.identityRow}>
+								<span style={styles.identityKey}>Address</span>
+								<span style={styles.identityValue}>{address}</span>
+							</div>
+							<div style={styles.identityRow}>
+								<span style={styles.identityKey}>Location</span>
+								<span style={styles.identityValue}>{location}</span>
+							</div>
 						</div>
-						<div style={styles.identityRow}>
-							<span style={styles.identityKey}>Location</span>
-							<span style={styles.identityValue}>{location}</span>
-						</div>
-					</div>
+					</Disclosure>
 					<div style={styles.divider} />
 					<div style={styles.footer}>
 						<div style={error ? styles.footerError : styles.footerNote}>{error ?? note}</div>
@@ -210,7 +207,7 @@ export const NewPipelineForm: React.FC<INewPipelineFormProps> = ({ identity, cre
 						<Button variant="secondary" disabled={creating} onClick={onCancel}>
 							Cancel
 						</Button>
-						<Button variant="primary" disabled={!canCreate} onClick={() => onCreate(name, displayName.trim())}>
+						<Button variant="primary" disabled={!canCreate} onClick={create}>
 							{creating ? 'Creating…' : 'Create Pipeline'}
 						</Button>
 					</div>

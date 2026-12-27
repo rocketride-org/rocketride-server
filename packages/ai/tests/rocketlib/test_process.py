@@ -47,6 +47,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from rocketlib.filters import IGlobalBase, IInstanceBase
+from tests.thread_cpu import another_thread_reads_cpu, assert_booked_once, run_long_step
 
 process = importlib.import_module('rocketlib.process')
 
@@ -81,8 +82,7 @@ class RecordingMeter:
         self.request = contextvars.ContextVar('test_request', default=None)
         self.booked = []
         self.holds = {}
-        self.excluded = []
-        self._local = threading.local()
+        self.restored = []
         self._lock = threading.Lock()
 
     def current_request(self):
@@ -105,20 +105,12 @@ class RecordingMeter:
         self.request.set(None)
         return previous
 
-    def restore(self, previous, excluded_ms):
+    def restore(self, previous):
         self.request.set(previous)
+        # The request an engine-work block was detached from (a block nested in one detaches from none)
         if previous is not None:
             with self._lock:
-                self.excluded.append((previous, excluded_ms))
-            self._local.ms = getattr(self._local, 'ms', 0.0) + excluded_ms
-
-    def take_excluded(self):
-        ms = getattr(self._local, 'ms', 0.0)
-        self._local.ms = 0.0
-        return ms
-
-    def exclude(self, ms):
-        self._local.ms = getattr(self._local, 'ms', 0.0) + ms
+                self.restored.append(previous)
 
     def total(self, request, name):
         with self._lock:
@@ -425,6 +417,230 @@ class TestThreads:
         assert process.ProcessApi().submit(lambda: 'still running').result() == 'still running'
 
 
+class _HandClocks:
+    """Thread clocks a test moves by hand (ms), readable from any thread: the table's clock maker."""
+
+    def __init__(self):
+        self.now = {}
+        self.failing = False
+
+    def __call__(self):
+        ident = threading.get_ident()
+        self.now.setdefault(ident, 0.0)
+
+        def read():
+            if self.failing:
+                raise OSError('the clock cannot be read')
+            return self.now[ident]
+
+        return read
+
+    def use(self, ms):
+        """The calling thread uses ``ms`` of CPU, also before the table first reads it."""
+        ident = threading.get_ident()
+        self.now[ident] = self.now.get(ident, 0.0) + ms
+
+
+class TestThreadTable:
+    """_THREADS: a thread's CPU goes to its innermost frame's request, settled at each frame edge and each snapshot."""
+
+    def test_a_sample_books_a_running_frames_cpu_and_its_end_only_the_rest(self, meter):
+        clocks = _HandClocks()
+        table = process._ThreadTable(clocks)
+        frame = table.begin(5)
+        clocks.use(300.0)
+        table.sample()  # the step still runs: what it used so far is its request's now
+        assert meter.booked == [(5, {'cpu_thread': 300.0})]
+        clocks.use(200.0)
+        table.end(frame)
+        clocks.use(700.0)  # after its end the thread's CPU is nobody's
+        table.sample()
+        assert meter.booked == [(5, {'cpu_thread': 300.0}), (5, {'cpu_thread': 200.0})]
+
+    def test_the_innermost_frame_takes_the_threads_cpu(self, meter):
+        """A step (5) runs engine work (None) and a coroutine step (6): each ms goes to one frame, once."""
+        clocks = _HandClocks()
+        table = process._ThreadTable(clocks)
+        step = table.begin(5)
+        clocks.use(100.0)
+        engine = table.begin(None)
+        clocks.use(50.0)
+        table.sample()
+        clocks.use(50.0)
+        table.end(engine)
+        coroutine = table.begin(6)
+        clocks.use(30.0)
+        table.end(coroutine)
+        clocks.use(20.0)
+        table.end(step)
+        assert meter.total(5, 'cpu_thread') == 120.0
+        assert meter.total(6, 'cpu_thread') == 30.0
+        assert sum(timers['cpu_thread'] for _, timers in meter.booked) == 150.0  # the engine work's 100: none's
+
+    def test_a_threads_cpu_outside_its_frames_is_nobodys(self, meter):
+        clocks = _HandClocks()
+        table = process._ThreadTable(clocks)
+        clocks.use(1000.0)  # a pool thread's life before the item
+        frame = table.begin(5)
+        clocks.use(10.0)
+        table.end(frame)
+        clocks.use(500.0)  # between two items
+        frame = table.begin(5)
+        clocks.use(10.0)
+        table.end(frame)
+        assert meter.total(5, 'cpu_thread') == 20.0
+
+    def test_a_read_that_fails_is_skipped_and_the_frames_end_books_it(self, meter):
+        clocks = _HandClocks()
+        table = process._ThreadTable(clocks)
+        frame = table.begin(5)
+        clocks.use(100.0)
+        clocks.failing = True
+        table.sample()
+        assert meter.booked == []
+        clocks.failing = False
+        clocks.use(50.0)
+        table.end(frame)
+        assert meter.total(5, 'cpu_thread') == 150.0
+
+    def test_a_read_that_fails_as_a_frame_begins_never_books_the_time_before_it(self, meter):
+        clocks = _HandClocks()
+        table = process._ThreadTable(clocks)
+        frame = table.begin(5)
+        table.end(frame)  # marked at 0
+        clocks.use(1000.0)  # between two items: nobody's
+        clocks.failing = True
+        frame = table.begin(6)
+        clocks.failing = False
+        clocks.use(10.0)
+        table.sample()  # the first read of this frame: its mark
+        clocks.use(20.0)
+        table.end(frame)
+        assert meter.total(6, 'cpu_thread') == 20.0  # never the 1000 ms before it
+
+    def test_an_edge_left_unread_gives_neither_frame_the_others_cpu(self, meter):
+        """A read that fails where a frame begins or ends inside another: the CPU around that edge is nobody's."""
+        clocks = _HandClocks()
+        table = process._ThreadTable(clocks)
+        outer = table.begin(5)
+        clocks.use(100.0)
+        table.sample()  # 5: 100
+        clocks.use(10.0)  # 5's, but its edge is left unread
+        clocks.failing = True
+        inner = table.begin(6)
+        clocks.failing = False
+        clocks.use(20.0)  # 6's, before its first read
+        table.sample()  # the first read inside 6: its mark
+        clocks.use(30.0)
+        table.sample()  # 6: 30
+        clocks.use(5.0)  # 6's, but its end is left unread
+        clocks.failing = True
+        table.end(inner)
+        clocks.failing = False
+        clocks.use(40.0)  # 5's again, before the next read
+        table.sample()  # the first read after the edge: its mark
+        clocks.use(60.0)
+        table.end(outer)  # 5: 60
+        assert meter.total(5, 'cpu_thread') == 160.0  # never 6's 5 ms
+        assert meter.total(6, 'cpu_thread') == 30.0  # never 5's 10 ms
+
+    def test_a_frame_ended_out_of_turn_leaves_the_frame_inside_it_running(self, meter):
+        clocks = _HandClocks()
+        table = process._ThreadTable(clocks)
+        outer = table.begin(5)
+        inner = table.begin(6)
+        clocks.use(10.0)
+        table.end(outer)  # not the innermost: the inner frame keeps the thread
+        clocks.use(20.0)
+        table.end(inner)
+        clocks.use(40.0)
+        table.sample()
+        assert meter.total(5, 'cpu_thread') == 0.0
+        assert meter.total(6, 'cpu_thread') == 30.0
+
+    def test_a_thread_whose_clock_only_it_can_read_is_settled_at_its_frames_edges(self, meter):
+        """A platform with no way to read another thread's clock: the frame books at its end, as before."""
+        table = process._ThreadTable(lambda: None)
+        burnt, release = threading.Event(), threading.Event()
+
+        def work():
+            frame = table.begin(5)
+            _burn(0.2)
+            burnt.set()
+            assert release.wait(30)
+            table.end(frame)
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        try:
+            assert burnt.wait(30)
+            table.sample()
+            assert meter.booked == []
+        finally:
+            release.set()
+            worker.join()
+        assert meter.total(5, 'cpu_thread') >= 150.0
+
+    def test_every_supported_platform_reads_a_threads_cpu_from_another(self):
+        """Linux, Windows and macOS: no fallback to booking at the end (macOS is checked in CI only)."""
+        if sys.platform.startswith('linux') or sys.platform in ('win32', 'darwin'):
+            assert process._clock_of_this_thread() is not None
+
+    def test_another_threads_clock_reads_its_own_cpu(self):
+        """The reader a thread made, called from another thread, agrees with the thread's own clock."""
+        made, burnt, release = [], threading.Event(), threading.Event()
+
+        def work():
+            made.append(process._clock_of_this_thread())
+            _burn(0.2)
+            made.append(time.thread_time() * 1000.0)
+            burnt.set()
+            assert release.wait(30)
+
+        worker = threading.Thread(target=work)
+        worker.start()
+        try:
+            assert burnt.wait(30)
+            clock, own = made
+            if clock is None:
+                pytest.skip('no reader of another thread here')
+            read = clock()  # from this thread, while the worker waits
+        finally:
+            release.set()
+            worker.join()
+        # The same counter read later from outside: no lower, and at most a clock tick plus the last steps higher
+        assert own - 0.5 <= read <= own + 25.0
+        assert read >= 150.0
+
+    def test_a_long_item_on_the_metered_pool_weighs_while_it_runs(self, meter):
+        """The snapshot path: _THREADS.sample() books what a running item used so far, the end the rest."""
+        if not another_thread_reads_cpu():
+            pytest.skip('no reader of another thread here: an item books its CPU at its end only')
+        meter.request.set(5)
+
+        def read():
+            process._THREADS.sample()
+            return meter.total(5, 'cpu_thread')
+
+        running, final, own = run_long_step(lambda work: process.ProcessApi().submit(work).result, read)
+        assert running >= 250.0, 'the running item weighed before its end'
+        assert len([request for request, _ in meter.booked if request == 5]) == 2
+        assert_booked_once(final, own)
+
+    def test_a_reader_that_is_made_but_cannot_read_leaves_the_thread_to_its_own_clock(self, monkeypatch):
+        """A reader that fails its first read is not used: the thread settles at its frames' edges, and it is said once."""
+
+        def unreadable(clock):
+            raise OSError('the clock cannot be read')
+
+        said = []
+        clocks = SimpleNamespace(pthread_getcpuclockid=lambda ident: 7, clock_gettime=unreadable)
+        monkeypatch.setattr(process, 'time', clocks)
+        monkeypatch.setattr(process, '_clock_unavailable', said.append)
+        assert process._clock_of_this_thread() is None
+        assert len(said) == 1
+
+
 class TestLoops:
     """A loop of the node's own books each task's steps to the request the task was made in, once."""
 
@@ -586,7 +802,7 @@ class TestLoops:
                 _burn(0.5)
             loop = api.new_event_loop()
             try:
-                loop.run_until_complete(step())  # booked by the step meter, then kept off this thread's
+                loop.run_until_complete(step())  # the step is the innermost frame: its CPU is not this thread's frame's
             finally:
                 loop.close()
             _burn(0.05)
@@ -604,15 +820,20 @@ class TestLoops:
 
     @pytest.mark.full
     def test_engine_work_left_on_a_pooled_thread_is_not_taken_off_the_next_item(self, monkeypatch):
-        """N1: an exclusion recorded on a pool thread before an item runs is dropped, not subtracted from that item."""
+        """N1: engine work a pool thread ran before an item is neither the item's nor taken off it."""
         import ai.web.metrics as web_metrics
         from ai.web.metrics.metrics import MetricsManager
 
         fresh = MetricsManager()
         monkeypatch.setattr(web_metrics, '_metrics', fresh)
         monkeypatch.setattr(process, '_meter', web_metrics._MetricsProcessMeter())
-        # The pool's one thread records 500 ms of engine work before it runs anything
-        pool = process.MeteredExecutor(max_workers=1, initializer=lambda: fresh._exclude_thread_cpu(500.0))
+
+        def engine_work():
+            with process._engine_work():
+                _burn(0.3)
+
+        # The pool's one thread runs 300 ms of engine work before it runs anything
+        pool = process.MeteredExecutor(max_workers=1, initializer=engine_work)
 
         previous = fresh._set_current_trace(43)
         try:
@@ -620,7 +841,7 @@ class TestLoops:
         finally:
             fresh._set_current_trace(previous)
             pool.shutdown()
-        # Subtracted, the leftover would leave the item nothing booked
+        # Taken off the item, the pool thread's 300 ms of engine work would leave it nothing
         assert 80.0 <= fresh._trace_timer(43, 'cpu_thread') < 200.0
 
     @pytest.mark.full
@@ -642,7 +863,7 @@ class TestLoops:
         def work():
             loop = api.new_event_loop()
             try:
-                loop.run_until_complete(step())  # the step books 100; its 300 are kept off this thread
+                loop.run_until_complete(step())  # the step books 100; its 300 are none's (innermost frames)
             finally:
                 loop.close()
             _burn(0.05)
@@ -697,9 +918,9 @@ class TestLoops:
             def detach(self):
                 return (41, 0.0)
 
-            def restore(self, previous, excluded_ms):
+            def restore(self, previous):
                 request, charged = previous  # raises on another meter's None
-                restored.append((request, charged, excluded_ms))
+                restored.append((request, charged))
 
         started = process._NoMeter()  # detach() returns None
         arrived = _TupleMeter()
@@ -1330,22 +1551,27 @@ class TestNodeApi:
             node_global.process.iglobal.get('w')
 
     def test_begin_and_end_global_run_as_engine_work(self, meter):
-        """No request inside the hooks (what they start is charged to none); their CPU is kept off the request."""
+        """No request inside the hooks (what they start is charged to none); their CPU is not the request's."""
         seen = []
 
         class Global(IGlobalBase):
             def beginGlobal(self):
                 seen.append(process._meter.current_request())
                 self.process.thread(lambda: seen.append(process._meter.current_request())).join()
-                _burn(0.05)
+                _burn(0.2)
 
         meter.request.set(7)
-        Global().beginGlobal()
+        frame = process._THREADS.begin(7)  # the request step the hook runs in
+        try:
+            Global().beginGlobal()
+        finally:
+            process._THREADS.end(frame)
 
         assert seen == [None, None]
         assert meter.request.get() == 7
-        ((request, excluded_ms),) = meter.excluded
-        assert request == 7 and excluded_ms >= 40
+        assert meter.restored == [7]
+        # The hook's 200 ms are booked to none; what is left is the step's own overhead, in clock ticks
+        assert meter.total(7, 'cpu_thread') < 100.0
 
     def test_a_subclass_hook_calling_super_closes_the_pools_once_after_it_ends(self, meter):
         events = []
@@ -1368,7 +1594,7 @@ class TestNodeApi:
         node_global.endGlobal()
 
         assert events == [('base', False), ('sub', False)]
-        assert len(meter.excluded) == 1  # one engine-work block, not one per class
+        assert meter.restored == [3]  # one engine-work block, not one per class
         with pytest.raises(KeyError):
             node_global.process.iglobal.get('w')
 
@@ -1416,7 +1642,7 @@ class TestNodeApi:
         assert made[0].closed
         with pytest.raises(KeyError):
             node_global.process.iglobal.get('w')
-        assert len(meter.excluded) == 1  # closed inside the hook's engine work
+        assert meter.restored == [10]  # closed inside the hook's engine work
 
     def test_a_begin_global_that_fails_before_giving_an_item_back_ends_its_worker(self, meter):
         taken = []
@@ -1488,7 +1714,7 @@ class TestNodeApi:
         Sub().beginGlobal()
 
         assert seen == [('base', None), ('sub', None)]
-        assert len(meter.excluded) == 1  # one engine-work block, not one per class
+        assert meter.restored == [9]  # one engine-work block, not one per class
 
     @pytest.mark.parametrize('own_end_global', [True, False])
     def test_closing_the_pools_is_engine_work_too(self, meter, own_end_global):
@@ -1497,7 +1723,7 @@ class TestNodeApi:
         class _Costly(_Thing):
             def close(self):
                 seen.append(process._meter.current_request())
-                _burn(0.05)
+                _burn(0.2)
 
         class Global(IGlobalBase):
             if own_end_global:
@@ -1509,12 +1735,16 @@ class TestNodeApi:
         node_global.process.iglobal.define_pool('w', create=_Costly, max_items=1)
         node_global.process.iglobal.put('w', node_global.process.iglobal.get('w'))  # one idle item to close
         meter.request.set(6)
-        node_global.endGlobal()
+        frame = process._THREADS.begin(6)  # the request step the teardown runs in
+        try:
+            node_global.endGlobal()
+        finally:
+            process._THREADS.end(frame)
 
         assert seen == [None]  # no request current while the pools close
         assert meter.request.get() == 6
-        ((request, excluded_ms),) = meter.excluded  # one engine-work block, the teardown in it
-        assert request == 6 and excluded_ms >= 40
+        assert meter.restored == [6]  # one engine-work block, the teardown in it
+        assert meter.total(6, 'cpu_thread') < 100.0  # its 200 ms are booked to none
 
     @pytest.mark.full
     def test_a_node_global_built_on_a_metered_worker_is_not_the_requests_cpu(self, meter):

@@ -56,11 +56,11 @@ def _iglobal(monkeypatch, server):
 
 
 def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
-    server = StandInServer({'anthropic': {'apikey': KEY}})
+    server = StandInServer({'anthropic': {'apikey': KEY}}, scopes={'anthropic': {'model': '*'}})
     glb = _iglobal(monkeypatch, server)
 
     glb.beginGlobal()
-    assert server.fetches == [('anthropic', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['anthropic'], 'one fetch, in beginGlobal'
     assert [client.kwargs['api_key'] for client in BUILT] == [KEY]
 
     glb.endGlobal()
@@ -70,7 +70,7 @@ def test_the_key_is_fetched_once_and_the_client_closed_at_the_end(monkeypatch):
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'anthropic': {'apikey': KEY}})
+    server = StandInServer({'anthropic': {'apikey': KEY}}, scopes={'anthropic': {'model': '*'}})
     server.refuse('anthropic', 'not_chosen', 'No connection is chosen for this node')
     glb = _iglobal(monkeypatch, server)
 
@@ -94,7 +94,7 @@ class _FailingChatAnthropic(_ChatAnthropic):
 
 def test_a_failed_start_closes_both_clients(monkeypatch):
     """The chat fails to build after its clients exist: no endGlobal follows a failed start, so the chat closes them."""
-    glb = _iglobal(monkeypatch, StandInServer({'anthropic': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'anthropic': {'apikey': KEY}}, scopes={'anthropic': {'model': '*'}}))
     monkeypatch.setattr(_chat_module(glb), '_ChatAnthropic', _FailingChatAnthropic)
 
     with pytest.raises(RuntimeError, match='could not be built'):
@@ -107,7 +107,7 @@ def test_a_failed_start_closes_both_clients(monkeypatch):
 
 def test_a_failed_async_client_closes_the_client_built_before_it(monkeypatch):
     """The async client fails to build after the sync one exists: the failed start closes the sync client."""
-    glb = _iglobal(monkeypatch, StandInServer({'anthropic': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'anthropic': {'apikey': KEY}}, scopes={'anthropic': {'model': '*'}}))
     module = _chat_module(glb)
     built = []
     real = module.DefaultHttpxClient

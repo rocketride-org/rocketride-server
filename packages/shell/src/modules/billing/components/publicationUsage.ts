@@ -35,7 +35,7 @@ export interface PublicationRow extends Record<string, unknown> {
 	id: string;
 	/** Published pipe name, `developerId.pipeId`. */
 	publication: string;
-	/** Version label (`v4`), or `--` for a development run. */
+	/** Version label (`v4`), or `--` for a pipeline the person sent (no publication answered). */
 	version: string;
 	/** Who answered: the org's team name, or the rung's own wording. */
 	team: string;
@@ -79,16 +79,16 @@ export function monthPeriod(now: Date): UsagePeriod {
 /**
  * Who answered a publication row, in the pane's words.
  *
- * A development run has no publication; `@me` answers for the caller alone;
- * a team publication shows the org's team name, and an answering team the
- * org cannot name (another org's publication) shows the rung.
+ * `@me` answers for the caller alone: a personal publication, or a pipeline
+ * the person sent (that row has no version); a team publication shows the
+ * org's team name, and an answering team the org cannot name (another org's
+ * publication) shows the rung.
  *
  * @param row - One server row.
  * @returns The "Publishing team" cell text.
  */
 export function publishingTeamLabel(row: PublicationUsage): string {
-	// Step 1: the rungs that have no team to name
-	if (row.rung === 'dev') return 'Development run';
+	// Step 1: the rung that has no team to name
 	if (row.rung === 'me') return 'Only me';
 	// Step 2: the org's own team, by name
 	if (row.teamName) return row.teamName;

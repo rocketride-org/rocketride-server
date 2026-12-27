@@ -31,6 +31,13 @@ and each component whose service declares a
 ``credentials`` block must resolve against its node's current schema and give
 its scopes from literals, the way a start, a restart and a validation read
 them. Nothing fills a ``${...}``, so a scope is the text as written.
+
+Each node of a pipeline file that takes a connection (its service's
+``credentials`` declaration applies to its config, ``when`` included) names
+its connection's default name (``keyring.default_connection_name``: its
+type's standard name, then the title of the one credential mode it takes when
+it takes exactly one, ``Google API key``) as the first key of its config, and
+no other node holds a ``connection`` key.
 """
 
 import json
@@ -43,8 +50,11 @@ import pytest
 from rocketlib import ConfigError, IJson, resolveConfig
 
 from ai.common.node_config import node_schema
+from ai.connections.catalogue import catalogue_types
+from ai.credentials.credential_types import credential_types
+from ai.credentials.keyring import default_connection_name
 from ai.modules.task.pipeline import format_marker_problem
-from ai.modules.task.task_credentials import read_scopes, service_credential
+from ai.modules.task.task_credentials import node_credential, read_scopes, service_credential
 
 try:
     import json5
@@ -207,6 +217,82 @@ def _scope_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
         except Exception as error:
             problems.append(f'{name} {node_id}: {error}')
     return problems
+
+
+#: The node config key that names a node's connection.
+CONNECTION = 'connection'
+
+
+def _connection_problems(name: str, pipeline: Dict[str, Any]) -> List[str]:
+    """
+    Each node of ``pipeline`` that takes a connection and does not name its default connection name first, or that
+    takes none and names one.
+
+    Args:
+        name: What the problems are named by (the file).
+        pipeline: The pipeline as the file holds it.
+
+    Returns:
+        One line per problem.
+    """
+    problems = []
+    for component in pipeline.get('components') or []:
+        if not isinstance(component, dict) or not isinstance(component.get('provider'), str):
+            continue
+        config = component.get('config') if isinstance(component.get('config'), dict) else {}
+        node = f'{name} {component.get("id")}'
+        # The server's own decision: the service declares a credential and its when holds for this config
+        decl = node_credential(component['provider'], config)
+        if decl is None:
+            if CONNECTION in config:
+                problems.append(f'{node}: names a connection, but takes none')
+            continue
+        # The name the shell gives a connection added for this node, and looks it up by (connectionNameFor)
+        resolved = catalogue_types().get(decl.type) or {}
+        wanted = default_connection_name(
+            credential_types().get(decl.type).label, resolved.get('properties'), decl.credential_modes
+        )
+        if config.get(CONNECTION) != wanted:
+            problems.append(f'{node}: names {config.get(CONNECTION)!r}, not its {decl.type} default name {wanted!r}')
+        elif next(iter(config)) != CONNECTION:
+            problems.append(f'{node}: its connection is not the first key of its config')
+    return problems
+
+
+def test_every_node_that_takes_a_connection_names_its_default_name_and_no_other_node_names_one():
+    """A node that takes a connection names its default connection name, first in its config; no other node names one."""
+    problems = []
+    for relpath in _bundled():
+        problems.extend(_connection_problems(relpath, _pipeline(relpath)))
+    assert problems == []
+
+
+def test_the_connection_scan_reads_a_when_and_refuses_a_missing_or_stray_name():
+    """
+    The scan is not vacuous: a node missing its name, one naming another, and one whose when rules it out.
+
+    A node that takes one credential mode of its type names the standard name then that mode's title: a Gemini node
+    naming the bare Google name is a problem, as one naming the default name is not.
+    """
+    pipeline = {
+        'schema': 2,
+        'components': [
+            {'id': 'llm_1', 'provider': 'rocketride.llm_anthropic', 'config': {'model': 'claude-sonnet-4-6'}},
+            {'id': 'llm_2', 'provider': 'rocketride.llm_anthropic', 'config': {'connection': 'Claude'}},
+            {'id': 'http_1', 'provider': 'rocketride.tool_http_request', 'config': {'connection': 'HTTP API'}},
+            {'id': 'http_2', 'provider': 'rocketride.tool_http_request', 'config': {'authType': 'connection'}},
+            {'id': 'web_1', 'provider': 'rocketride.webhook', 'config': {}},
+            {'id': 'gemini_1', 'provider': 'rocketride.llm_gemini', 'config': {'connection': 'Google'}},
+            {'id': 'gemini_2', 'provider': 'rocketride.llm_gemini', 'config': {'connection': 'Google API key'}},
+        ],
+    }
+    assert _connection_problems('scan', pipeline) == [
+        "scan llm_1: names None, not its anthropic default name 'Anthropic'",
+        "scan llm_2: names 'Claude', not its anthropic default name 'Anthropic'",
+        'scan http_1: names a connection, but takes none',
+        "scan http_2: names None, not its http default name 'HTTP API'",
+        "scan gemini_1: names 'Google', not its google default name 'Google API key'",
+    ]
 
 
 def test_every_credentialed_node_of_a_shipped_pipeline_reads_its_scopes_from_literals():

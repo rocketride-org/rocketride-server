@@ -37,8 +37,11 @@ Thin wrapper around requests with two distinct surfaces:
   REST API key.
 
 ``preflight`` turns an unreachable instance into an actionable, deploy-aware
-error (the localhost-in-Docker footgun). All requests thread the node's ``verify_tls`` setting
-so a self-signed local n8n over HTTPS can be reached with verification off.
+error (the localhost-in-Docker footgun). All requests thread the n8n connection's ``verify_tls``
+field so a self-signed local n8n over HTTPS can be reached with verification off.
+A request that carries the API key or a webhook credential follows no redirect:
+requests would carry a custom header (the key, a header-auth value) to whatever
+host the redirect names, so the redirect is an error naming that host.
 Every function takes the caller's one ``requests.Session`` (``open_http_session``).
 """
 
@@ -49,7 +52,7 @@ import os
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -63,6 +66,8 @@ PREFLIGHT_TIMEOUT = 5
 
 # Transient statuses worth retrying on idempotent GETs.
 _RETRY_STATUSES = {429, 500, 502, 503, 504}
+# The statuses a redirect answers with: a request carrying a credential follows none of them.
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _MAX_GET_RETRIES = 2
 _MAX_BACKOFF = 8.0
 # Cap on workflows/executions paged through, to bound a runaway scan.
@@ -142,13 +147,15 @@ def call(
 ) -> Any:
     """Make an authenticated n8n public-API call and return parsed JSON.
 
-    Raises ``ValueError`` with a human-readable message on missing key,
-    transport failure, or HTTP error. Returns ``{}`` for 204 No Content.
+    The call carries the API key, so it follows no redirect: a redirect is an
+    error naming the host it points to. Raises ``ValueError`` with a
+    human-readable message on missing key, redirect, transport failure, or
+    HTTP error. Returns ``{}`` for 204 No Content.
     """
     if not api_key:
         raise ValueError(
             'n8n API key is required for this operation (listing workflows or polling '
-            "executions). Set the node's API Key (X-N8N-API-KEY)."
+            "executions). Set the n8n connection's API Key (X-N8N-API-KEY)."
         )
 
     url = f'{base_url}{API_PREFIX}{path}'
@@ -162,7 +169,14 @@ def call(
     while True:
         try:
             resp = http.request(
-                method_u, url, headers=headers, params=clean_params, json=body, timeout=timeout, verify=verify_tls
+                method_u,
+                url,
+                headers=headers,
+                params=clean_params,
+                json=body,
+                timeout=timeout,
+                verify=verify_tls,
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             if method_u == 'GET' and attempt < _MAX_GET_RETRIES:
@@ -176,6 +190,9 @@ def call(
             time.sleep(_retry_delay(resp, attempt))
             continue
         break
+
+    if resp.status_code in _REDIRECT_STATUSES:
+        raise ValueError(_redirect_refusal(url, resp))
 
     if resp.status_code == 204:
         return {}
@@ -216,21 +233,27 @@ def trigger_webhook(
     (not the workflow id). ``test_mode`` targets ``/webhook-test/`` (the editor's
     one-shot listener) instead of the activated production ``/webhook/`` route.
 
-    Raises ``ValueError`` on transport failure or HTTP error; a 404 is mapped to
-    a clear "activate/publish the workflow" message since a production webhook
-    only exists once the workflow is active.
+    A webhook call that carries the connection's webhook credential follows no
+    redirect: a redirect is an error naming the host it points to. One with no
+    credential follows redirects.
+
+    Raises ``ValueError`` on redirect (with a credential), transport failure or
+    HTTP error; a 404 is mapped to a clear "activate/publish the workflow"
+    message since a production webhook only exists once the workflow is active.
     """
     segment = 'webhook-test' if test_mode else 'webhook'
     url = f'{base_url}/{segment}/{path.lstrip("/")}'
     headers, basic_auth = _apply_webhook_auth(auth)
+    signed = bool(headers) or basic_auth is not None
 
     kwargs: Dict[str, Any] = {
         'headers': headers,
         'auth': basic_auth,
         'timeout': timeout,
-        # The node's own Verify TLS setting, as call and preflight pass it (their named exceptions in the node
+        # The n8n connection's Verify TLS field, as call and preflight pass it (their named exceptions in the node
         # lint); a key of this dict, so that rule does not see it here
         'verify': verify_tls,
+        'allow_redirects': not signed,
     }
     if files:
         # multipart/form-data: text fields (data=) + binary parts (files=)
@@ -246,6 +269,9 @@ def trigger_webhook(
     except requests.RequestException as exc:
         # The type only: requests' InvalidSchema and InvalidURL quote the whole URL, a login in it included
         raise ValueError(f'n8n webhook request failed: {type(exc).__name__}') from None
+
+    if signed and resp.status_code in _REDIRECT_STATUSES:
+        raise ValueError(_redirect_refusal(url, resp))
 
     if resp.status_code == 404:
         raise ValueError(
@@ -477,7 +503,7 @@ def _unreachable_message(base_url: str, exc: Exception) -> str:
             'Desktop, or add `extra_hosts: ["host.docker.internal:host-gateway"]` on Linux), or '
             'put n8n on the same Docker network and use http://n8n:5678.'
         )
-    return f'{base} Is n8n running and is the Base URL correct?'
+    return f"{base} Is n8n running, and is the n8n connection's URL correct?"
 
 
 def _without_login(url: str) -> str:
@@ -519,6 +545,28 @@ def _in_container() -> bool:
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def _redirect_refusal(url: str, resp: 'requests.Response') -> str:
+    """
+    The sentence a redirect on a request carrying the connection's credential meets: it names the host, never a secret.
+
+    Args:
+        url: The URL the request was sent to.
+        resp: n8n's redirect answer.
+
+    Returns:
+        The refusal, naming the host the redirect points to (no path, query or login).
+    """
+    try:
+        target = urlparse(urljoin(url, resp.headers.get('Location') or '')).hostname or ''
+    except ValueError:
+        target = ''
+    shown = target or 'an address that names no host'
+    return (
+        f"n8n answered with a redirect to {shown}; the node follows no redirect with the n8n connection's API key or "
+        "webhook credential. Set the connection's URL to the address n8n answers on itself."
+    )
 
 
 def _retry_delay(resp: 'requests.Response', attempt: int) -> float:

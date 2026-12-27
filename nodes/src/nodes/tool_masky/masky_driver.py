@@ -287,7 +287,7 @@ class MaskyDriver(ToolsBase):
 
         Args:
             server_name: The tool namespace (``masky`` when blank).
-            client: The Masky client built from the configuration's key and base URL.
+            client: The Masky client built from the Masky connection's key and endpoint.
             include_media_urls: Whether tool results keep signed media URLs (a call view takes the call's).
             settings: The default settings (a call view takes the call's settings with its control's gates).
             is_cancelled: Tells a wait that the pipeline was cancelled.
@@ -774,7 +774,7 @@ class MaskyDriver(ToolsBase):
 
         The driver on the IGlobal serves every caller whose resolved configuration
         is identical, possibly in different organizations. It holds only what that
-        configuration determines (the client built from its key and base URL) and
+        configuration determines (the client built from its connection's key and endpoint) and
         Masky's public pricing, the same for each of them. Everything a call makes
         (its images, jobs, conversations, the avatar owners it resolved, the live
         action's conversation) lives on the view this returns, never on the shared

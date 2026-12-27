@@ -29,7 +29,7 @@ page boundaries, coordinates, or the original table-cell grid.
 
 The node has no key or address field: add a LlamaParse connection in Settings >
 Agent Connections (region **North America** or **Europe (EU)**, or a **Custom
-endpoint** for your own LlamaCloud), choose it for the node (see
+endpoint** for your own LlamaCloud), name it in the node's settings (see
 Authentication), and start with the default **Simple options** configuration. Simple mode builds the
 LlamaParse constructor arguments from the visible controls; **Advanced JSON
 configuration** instead parses the supplied JSON and merges its options into
@@ -104,8 +104,7 @@ forwarding that setting.
 The node has no API key field and holds no key. Its service declares a
 `llamaparse` credential, so the key is the one held by an **Agent Connections**
 connection of the LlamaParse type: add one in Settings > Agent Connections
-with your LlamaCloud API key and the region that issued it, then choose it for
-the node. The region is **North America** (`https://api.cloud.llamaindex.ai`,
+with your LlamaCloud API key and the region that issued it, then name it in the node's settings. The region is **North America** (`https://api.cloud.llamaindex.ai`,
 the default, where every pipe that set no `base_url` parsed) or **Europe (EU)**
 (`https://api.cloud.eu.llamaindex.ai`); a key works only in its own region. A
 self-hosted or BYOC LlamaCloud is the connection's **Custom endpoint**; one
@@ -121,7 +120,7 @@ key to the client itself. A pipe that relied on
 `LLAMA_CLOUD_BASE_URL` for the EU or its own LlamaCloud needs a connection for
 that region, or one with that address as its Custom endpoint.
 
-The node fetches its key when the pipeline starts. A run with no connection chosen for the node is refused before it starts.
+The node fetches its key when the pipeline starts. A run while the node names no connection is refused before it starts.
 
 Saving the node checks its configuration locally and never calls LlamaParse;
 a connection's key is tested in Agent Connections. When LlamaParse refuses the

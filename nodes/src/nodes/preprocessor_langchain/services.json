@@ -10,6 +10,7 @@
 	//		The protocol is the endpoint protocol
 	//
 	"protocol": "rocketride.preprocessor_langchain://",
+	"permission": "read",
 	//
 	// Required:
 	//		Class type of the node - what it does
@@ -106,6 +107,7 @@
 			"minimum": 1
 		},
 		"langchain.splitter.separators": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Split separators",
@@ -113,6 +115,7 @@
 			"default": "'\\n\\n', '\\n', ' ', ''"
 		},
 		"langchain.splitter.separator": {
+			"advanced": true,
 			"param": true,
 			"type": "string",
 			"title": "Split separator",

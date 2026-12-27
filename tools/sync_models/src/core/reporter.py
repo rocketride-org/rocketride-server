@@ -28,7 +28,7 @@ class ProviderReport:
         provider: Display name (e.g. "openai", "anthropic")
         added: list of (model_id, profile) tuples for new branches
         updated: list of (model_id, field_name, old_val, new_val) for changed branch constants
-        deprecated: list of model ids whose branch title is now marked `` (deprecated)``
+        deprecated: list of model ids whose branch now carries ``"deprecated": true``
         held: list of (model_id, reason) for new models the sync found but holds for a human
               (a leaf the branches need that it does not write, or a possible alias of a branch)
         limits_held: list of (model_id, field, old_val, new_val, reason) for limit changes the
@@ -305,7 +305,7 @@ def format_pr_body(report: SyncReport) -> str:
             lines.append('')
 
         if pr.deprecated:
-            lines.append('**Deprecated** (no longer in API) — the branch title now ends ` (deprecated)`:')
+            lines.append('**Deprecated** (no longer in API) — the branch now carries `"deprecated": true`:')
             lines.append('')
             for key in pr.deprecated:
                 lines.append(f'- `{key}`')
@@ -359,8 +359,8 @@ def format_pr_body(report: SyncReport) -> str:
 
         if pr.reappeared_deprecated:
             lines.append(
-                '**Listed again but still deprecated** (a branch records no author for its mark, so the sync '
-                'never lifts one: clear ` (deprecated)` from the title by hand if the model is back):'
+                '**Listed again but still deprecated** (a branch records no author for its flag, so the sync '
+                'never lifts one: remove `"deprecated": true` from the branch by hand if the model is back):'
             )
             lines.append('')
             for key in pr.reappeared_deprecated:

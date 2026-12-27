@@ -44,25 +44,67 @@
  *
  * The form is context-free: everything arrives through props and the
  * CONTAINER owns the config, dirty tracking, what Save does, and — for the
- * expose chip — the pipeline's `parameters` map. Hosts without OAuth flows
- * mount it without an OAuthEnvProvider and the login buttons render disabled.
+ * expose chip — the pipeline's `parameters` map. An `oauth2` field (a sign-in
+ * connection's grant) shows only whether a grant is held, with Disconnect:
+ * signing in is the connection screen's, never this form's.
  *
  * A schema with a `credentials` block keeps the connection's own fields out
  * of the node's properties and out of validation: they belong to the
- * connection, typed in Settings › Agent Connections and kept in the keyring.
- * Which connection the node uses is chosen there too, never in this form. A
+ * connection, typed on the connection screen and kept in the keyring. A
  * value still stored under one of them, from before the field moved, stays
  * an unknown key but does not fail a submit: there is no field here to fix it.
+ * The node names its connection at the root of its config (`connection`).
+ * That key is no schema property: this form draws no field for it, never
+ * reports it, and keeps it through every edit; the node panel draws the
+ * connection field above the form.
+ *
+ * `"deprecated": true` on a field, a group, a choice of a list or a branch of
+ * a selector is read here and in the model for every kind of field: a
+ * deprecated field or group is drawn only while the config holds a value for
+ * it, a control lists a deprecated choice only while it is in use, each with
+ * "(deprecated)" after its title, and a deprecated choice is never the
+ * default (model.ts, `choicesFor` and `defaultOf`).
+ *
+ * `"advanced": true` on a field, a group or a selector marks a setting few
+ * people change. Its field is drawn under one closed "More options" line
+ * below the others, a selector with its chosen branch and a group with its
+ * children. The line starts open when a setting under it holds a value
+ * other than its declared default or shows a problem, and a refused submit
+ * opens it again, so nothing a person set or must fix stays out of sight.
+ * A flagged field that must be given (required with no default, or left to
+ * choose by the connection) stays above the line. The flag changes where a
+ * field is drawn and nothing else: its value, its default and its
+ * validation are those of any other field.
+ *
+ * What the node's connection allows (`allowed`, by the path of each setting
+ * it narrows) goes through the same rule: a choice is offered when it is
+ * allowed and not deprecated (`isOffered`), and the default is the declared
+ * one when it is offered. A number is held to the allowed range; text the
+ * connection lists exactly is a dropdown of those values, and text it lists
+ * with a pattern stays a text box whose value is checked as typed. A setting
+ * the connection allows exactly one value for is drawn fixed at that value,
+ * "Set by <connection>"; a submit writes that value into the config and the
+ * form checks the config with it, so a selector's branch is the one drawn.
+ * Once stored it is the node's own value. A setting with nothing stored whose declared default
+ * the connection does not allow (or that declares none) shows no default: it
+ * asks "Choose a <setting>". A submit is refused until the person chooses
+ * only when the connection allows nothing there, as the server refuses the
+ * run; otherwise it is only asked, as a start judges no value the node does
+ * not store and the node checks the value it uses. A stored value that is not allowed is
+ * kept and marked "not allowed by <connection>". The comparison is the one
+ * every side makes (scopes.ts, `allows`).
  */
 
 import { CSSProperties, ReactNode, forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import type { ServiceParamDescriptor, ServiceProperty } from 'rocketride';
 import { Banner } from '../banner/Banner';
 import { Button } from '../button/Button';
+import { Disclosure } from '../disclosure/Disclosure';
 import { commonStyles } from '../../themes/styles';
 
 import { withoutCredentialFields } from './credentialFields';
-import { IConfigTree, INodeSchema, clearSecure, deleteAtPath, dottedNames, effectiveValue, enumOptions, flattenLeaves, getAtPath, isFlagged, isGroup, isStoredSecurely, leafKind, paramDescriptor, selectorBranches, setAtPath, withoutRetiredKeys } from './model';
+import { IAllowedValues, IConfigTree, INodeSchema, MORE_OPTIONS, arrayItem, chooseSentence, chooseWords, choicesFor, clearSecure, defaultOf, deleteAtPath, dottedNames, effectiveValue, flattenLeaves, getAtPath, holdsValue, isDeprecated, isFlagged, isGroup, isReachable, isStoredSecurely, leafKind, markDeprecated, mustChoose, notAllowedBy, paramDescriptor, selectorBranches, setAtPath, setByConnection, usesOnlyValue, withoutRetiredKeys } from './model';
+import { allows, allowsSome, exactValues, only, rangeOf } from './scopes';
 import { IConfigProblem, isStaleCredentialValue, validateConfig } from './validate';
 import ArrayWidget from './widgets/ArrayWidget';
 import BooleanWidget from './widgets/BooleanWidget';
@@ -163,12 +205,10 @@ export interface INodeConfigFormProps {
 	onError?: (problems: IConfigProblem[]) => void;
 	/** Disables every field (e.g. while the container saves). Optional. */
 	disabled?: boolean;
-	/** The node's logical type (OAuth scope lookup). Optional. */
+	/** The node's logical type: the validator tolerates a root `type` that echoes it. Optional. */
 	provider?: string;
-	/** The canvas node id (OAuth state round-trips, element ids). Optional. */
+	/** The canvas node id, in each field's element id. Optional. */
 	nodeId?: string;
-	/** The node's display name (sent on the OAuth redirect). Optional. */
-	nodeName?: string;
 	/** Expose-chip support; absent → no chips (hosts without a parameters map). Optional. */
 	exposure?: INodeConfigExposure;
 	/**
@@ -201,6 +241,27 @@ export interface INodeConfigFormProps {
 	 * Optional.
 	 */
 	removableSecrets?: readonly string[];
+	/**
+	 * What the node's connection allows, by the path of each setting it
+	 * narrows (the connection's entry for the setting, its name, and whether
+	 * the value is one path segment). Each such field offers only what is
+	 * allowed: a choice lists the allowed choices that are not deprecated; a
+	 * number is held to the allowed range; text becomes a dropdown of the
+	 * listed values, or stays a text box checked as typed when a listed value
+	 * is a pattern; a field whose connection allows exactly one value is
+	 * drawn fixed at it; one left to choose asks for a value (see the file's
+	 * comment). A stored value that is not allowed
+	 * stays, marked "not allowed by <connection>". Absent: nothing narrows
+	 * the fields. Optional.
+	 */
+	allowed?: IAllowedValues;
+	/**
+	 * The field paths another form over the same config draws (the connection
+	 * screen keeps its rarely used fields under "More options"). This form
+	 * draws no field for them and lists none of their problems; their problems
+	 * still block a submit and reach `onError`. Optional.
+	 */
+	drawnElsewhere?: ReadonlySet<string>;
 }
 
 /** The held list when the host passes none. */
@@ -216,13 +277,17 @@ const NO_HELD_SECRETS: readonly string[] = [];
  * @param props - {@link INodeConfigFormProps}.
  * @returns The form element.
  */
-const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config: given, onChange, onSubmit, onError, disabled = false, provider, nodeId, nodeName, exposure, notes, heldSecrets = NO_HELD_SECRETS, onHeldSecretsChange, removableSecrets = NO_HELD_SECRETS }, ref) {
+const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(function NodeConfigForm({ schema, config: given, onChange, onSubmit, onError, disabled = false, provider, nodeId, exposure, notes, heldSecrets = NO_HELD_SECRETS, onHeldSecretsChange, removableSecrets = NO_HELD_SECRETS, allowed, drawnElsewhere }, ref) {
 	// Required-empty messages stay quiet until the leaf was touched or a submit
 	// was attempted; every other problem (type, enum, bounds, stale selector)
 	// shows at once.
 	const [touched, setTouched] = useState<Set<string>>(() => new Set());
 	const [submitted, setSubmitted] = useState(false);
 	const [exposingPath, setExposingPath] = useState<string | null>(null);
+	// "More options" as the person left it; null until they click it, and again after a refused submit
+	const [moreToggled, setMoreToggled] = useState<boolean | null>(null);
+	// Whether a setting under "More options" has held a value other than its default, or shown a problem: once open for that, it stays open
+	const moreNeeded = useRef(false);
 
 	// The config the form edits: a root key an old pipe may still carry
 	// (RETIRED_ROOT_KEYS) is left out, so no edit or submit hands it back
@@ -239,18 +304,46 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// validator leaves them out by the same rule. A secret held securely
 	// satisfies its requirement without a value in the config
 	const ownSchema = useMemo(() => withoutCredentialFields(schema), [schema]);
-	// `provider` rides the check so the resolver's tolerated root `type` echo is not a problem
-	// this form refuses the save for (validate.ts, step 1)
-	const problems = useMemo(
-		() => validateConfig(schema, config, provider).filter((problem) => !isStoredSecurely(held, problem.path)),
-		[schema, config, held, provider]
-	);
-	const problemAt = useMemo(() => new Map(problems.map((problem) => [problem.path, problem.message])), [problems]);
-	// What keeps a submit from passing: every problem but a value left under a
-	// credential's field, which has no field here to fix it in
-	const blocking = useMemo(() => problems.filter((problem) => !isStaleCredentialValue(schema, problem)), [schema, problems]);
 	// Declared names holding a dot ("gpt-5.2") segment as one key
 	const dotted = useMemo(() => dottedNames(ownSchema.properties), [ownSchema.properties]);
+	// The settings whose connection allows exactly one value the node uses: a fixed field
+	const onlyPaths = useMemo(() => new Set(Object.keys(allowed ?? {}).filter((path) => usesOnlyValue(getAtPath(config, path, dotted), allowed?.[path]))), [allowed, config, dotted]);
+	// The config a submit saves: each reachable fixed setting with nothing stored holds the connection's one value,
+	// so what the form draws, what it checks and what the server reads are the same
+	const saving = useMemo(() => {
+		const byPath = new Map(flattenLeaves(ownSchema.properties).map((entry) => [entry.path, entry]));
+		let next = config;
+		for (const path of onlyPaths) {
+			const entry = byPath.get(path);
+			const one = only(allowed?.[path]?.entry);
+			const stored = getAtPath(config, path, dotted);
+			if (!entry || one === null || (stored !== undefined && stored !== null && stored !== '') || !isReachable(config, entry, byPath, dotted)) continue;
+			next = setAtPath(next, path, leafKind(entry.property) === 'array' ? [one] : one, dotted);
+		}
+		return next;
+	}, [allowed, config, dotted, onlyPaths, ownSchema.properties]);
+	// `provider` rides the check so the resolver's tolerated root `type` echo is not a problem
+	// this form refuses the save for (validate.ts, step 1)
+	const problems = useMemo(() => validateConfig(schema, saving, provider).filter((problem) => !isStoredSecurely(held, problem.path)), [schema, saving, held, provider]);
+	const problemAt = useMemo(() => new Map(problems.map((problem) => [problem.path, problem.message])), [problems]);
+	// The reachable settings the person must choose a value for (mustChoose), each with the sentence its field shows
+	const unchosen = useMemo(() => {
+		const leaves = flattenLeaves(ownSchema.properties);
+		const byPath = new Map(leaves.map((entry) => [entry.path, entry]));
+		const found = new Map<string, string>();
+		for (const [path, allowance] of Object.entries(allowed ?? {})) {
+			const entry = byPath.get(path);
+			if (!entry || !mustChoose(getAtPath(config, path, dotted), entry.property, allowance) || !isReachable(config, entry, byPath, dotted)) continue;
+			found.set(path, chooseSentence(String(entry.property.title ?? entry.property.name ?? path), allowance.connection));
+		}
+		return found;
+	}, [allowed, config, dotted, ownSchema.properties]);
+	// The settings left to choose that a start refuses: one the connection allows nothing for. A start
+	// judges no value the node does not store; the node checks the value it uses on each use
+	const refusing = useMemo(() => new Set([...unchosen.keys()].filter((path) => !allowsSome(allowed?.[path]?.entry))), [allowed, unchosen]);
+	// What keeps a submit from passing: every problem but a value left under a
+	// credential's field, which has no field here to fix it in; and every setting left to choose that a start refuses
+	const blocking = useMemo(() => [...problems.filter((problem) => !isStaleCredentialValue(schema, problem) && !refusing.has(problem.path)), ...[...unchosen].filter(([path]) => refusing.has(path)).map(([path, message]): IConfigProblem => ({ path, message }))], [schema, problems, unchosen, refusing]);
 	// Every path the schema declares a leaf at, whether or not a field renders
 	// for it. It decides which sentence a problem with no field gets: a path
 	// the schema does not declare is a key the node has no setting for, and one
@@ -268,14 +361,16 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 			submit: () => {
 				setSubmitted(true);
 				if (blocking.length > 0) {
+					// A problem under a closed "More options" opens it
+					setMoreToggled(null);
 					onError?.(blocking);
 					return false;
 				}
-				onSubmit(config);
+				onSubmit(saving);
 				return true;
 			},
 		}),
-		[blocking, config, onSubmit, onError]
+		[blocking, saving, onSubmit, onError]
 	);
 
 	// --- The three primitives ----------------------------------------------
@@ -333,26 +428,40 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// a stale set — and the failure would be a message that lingers after its
 	// problem is fixed, or none when there is one.
 	//
-	// Collected rather than re-derived because render() skips on four separate
-	// rules (`hidden`, a constant or unrenderable kind, an empty group, and an
-	// unreachable selector branch), and a second copy of those rules in this
+	// Collected rather than re-derived because render() skips on five separate
+	// rules (`hidden`, a deprecated field or group holding nothing, a constant
+	// or unrenderable kind, an empty group, and an unreachable selector
+	// branch), and a second copy of those rules in this
 	// file would be right today and wrong the first time one of them changes.
 	const rendered = new Set<string>();
 
-	const render = (properties: ServiceProperty[] | undefined, keyPrefix: string): ReactNode[] => {
+	// The fields drawn under "More options" THIS render (`"advanced": true`),
+	// and whether one of them holds a value other than its declared default
+	// (a connection stores each field at its default) or shows a problem. Plain locals
+	// filled by render(), for the reason `rendered` is one.
+	const more: ReactNode[] = [];
+	let moreHolds = false;
+	let moreProblem = false;
+
+	const render = (properties: ServiceProperty[] | undefined, keyPrefix: string, inMore = false): ReactNode[] => {
 		const out: ReactNode[] = [];
 		for (const [index, property] of (properties ?? []).entries()) {
 			if (!property || typeof property !== 'object') continue;
 			if (isFlagged(property, 'hidden')) continue;
+			// A deprecated field or group is drawn only while the config holds a value under it
+			const deprecated = isDeprecated(property);
+			if (deprecated && !holdsValue(config, property, dotted)) continue;
 			const key = `${keyPrefix}/${typeof property.path === 'string' ? property.path : (property.name ?? index)}`;
+			// A setting few people change, not already under one that is
+			const advanced = !inMore && isFlagged(property, 'advanced');
 
 			// A grouped subsection: no value of its own, children carry the paths
 			if (isGroup(property)) {
-				const children = render(property.properties as ServiceProperty[], key);
+				const children = render(property.properties as ServiceProperty[], key, inMore || advanced);
 				if (children.length === 0) continue;
-				out.push(
+				(advanced ? more : out).push(
 					<div key={key} style={styles.group}>
-						{property.title ? <div style={styles.groupTitle}>{String(property.title)}</div> : null}
+						{property.title ? <div style={styles.groupTitle}>{markDeprecated(String(property.title), deprecated)}</div> : null}
 						<div style={styles.groupBody}>{children}</div>
 					</div>
 				);
@@ -361,24 +470,63 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 
 			const path = typeof property.path === 'string' ? property.path : '';
 			if (!path) continue;
+			// Another form over the same config draws it
+			if (drawnElsewhere?.has(path)) continue;
 			const kind = leafKind(property);
 			if (kind === 'constant' || kind === 'other') continue;
+
+			// What the node's connection allows here, and the value under it; none
+			// while the person must choose one
+			const allowance = allowed?.[path];
+			const stored = getAtPath(config, path, dotted);
+			const choose = unchosen.get(path) ?? null;
+			// Under "More options", unless it must be given: required with no default, or left to choose
+			const down = advanced && choose === null && !(isFlagged(property, 'required') && (property.default === undefined || property.default === null));
+			const under = inMore || down;
+			const sink = down ? more : out;
+			if (under && stored !== undefined && stored !== null && JSON.stringify(stored) !== JSON.stringify(property.default)) moreHolds = true;
+			const value = choose ? undefined : effectiveValue(config, property, dotted, allowance);
+			const title = String(property.title ?? property.name ?? path);
+
 			// Past every skip: this leaf gets a field, so its own problem has
 			// somewhere to appear and the banner must not repeat it.
 			rendered.add(path);
 
-			const stored = getAtPath(config, path, dotted);
-			const value = effectiveValue(config, property, dotted);
+			// Exactly one allowed value: the node uses it, shown fixed by the
+			// connection; a selector's chosen branch still draws its own fields
+			if (onlyPaths.has(path) && allowance) {
+				const one = only(allowance.entry);
+				const id = elementId(path);
+				const label = choicesFor(property, [one], allowance).find(([choice]) => choice === one)?.[1] ?? String(one);
+				sink.push(
+					<PropertyField key={key} id={id} title={markDeprecated(title, deprecated)} description={setByConnection(title, allowance.connection)} error={null}>
+						<EnumWidget id={id} options={[[one, label]]} value={one} onChange={() => undefined} disabled describedBy={`${id}-help`} />
+					</PropertyField>
+				);
+				const chosen = kind === 'selector' ? selectorBranches(property).find(([branchValue]) => branchValue === one) : undefined;
+				const children = chosen ? render(chosen[1]?.properties, `${key}=${chosen[0]}`, under) : [];
+				if (children.length > 0) sink.push(<div key={`${key}@branch`} style={styles.branch}>{children}</div>);
+				continue;
+			}
+
 			const ghost = stored === undefined || stored === null;
-			const hasDefault = property.default !== undefined && property.default !== null;
+			const fallback = choose ? undefined : allowance ? defaultOf(property, allowance) : property.default;
+			const hasDefault = fallback !== undefined && fallback !== null;
 			const readonly = disabled || isFlagged(property, 'readonly');
-			const required = isFlagged(property, 'required');
-			const title = String(property.title ?? property.name ?? path);
+			const required = isFlagged(property, 'required') || (choose !== null && refusing.has(path));
 			const description = typeof property.description === 'string' ? property.description : '';
-			const message = messageFor(path);
+			// A setting the connection narrows: choices mark what it does not allow
+			// in their list; text it lists exactly is a dropdown; any other value it
+			// does not allow says so at the field
+			const choiceKind = kind === 'selector' || kind === 'enum' || (kind === 'array' && Array.isArray(arrayItem(property)?.enum));
+			const listed = allowance && !choiceKind && (kind === 'string' || kind === 'array') ? exactValues(allowance.entry) : null;
+			const present = value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && value.length === 0);
+			const refused = allowance && !choiceKind && !listed && present && !allows(allowance.entry, value, allowance) ? notAllowedBy(allowance.connection) : null;
+			const message = choose ?? messageFor(path) ?? refused;
+			if (under && message) moreProblem = true;
 			const id = elementId(path);
 			// Reset is an edit: it goes with the control when the field is read-only
-			const frame = { id, title, description, required, ghost: ghost && hasDefault, onReset: !readonly && !ghost && (hasDefault || !required) ? () => reset(path) : undefined, error: message, expose: exposeFor(path) };
+			const frame = { id, title: markDeprecated(title, deprecated), description, required, ghost: ghost && hasDefault, onReset: !readonly && !ghost && (hasDefault || !required) ? () => reset(path) : undefined, error: message, expose: exposeFor(path) };
 			// The message and help the frame renders, announced with the control
 			const describedBy = (shownError: string | null): string | undefined => [shownError ? `${id}-error` : '', description ? `${id}-help` : ''].filter(Boolean).join(' ') || undefined;
 
@@ -387,9 +535,10 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 				const branches = selectorBranches(property);
 				const branch = branches.find(([branchValue]) => branchValue === value);
 				const stale = value !== undefined && value !== null && !branch;
-				out.push(
+				if (under && stale) moreProblem = true;
+				sink.push(
 					<PropertyField key={key} {...frame} error={stale ? null : message}>
-						<EnumWidget id={id} options={enumOptions(property)} value={value} ghost={ghost && hasDefault} onChange={(next) => set(path, next)} disabled={readonly} required={required} invalid={Boolean(message) || stale} describedBy={describedBy(stale ? null : message)} />
+						<EnumWidget id={id} options={choicesFor(property, [value], allowance)} value={value} ghost={ghost && hasDefault} onChange={(next) => set(path, next)} disabled={readonly} required={required} invalid={Boolean(message) || stale} describedBy={describedBy(stale ? null : message)} />
 						{stale && (
 							<div style={styles.stale}>
 								<span>
@@ -403,8 +552,8 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 					</PropertyField>
 				);
 				if (branch) {
-					const children = render(branch[1]?.properties, `${key}=${branch[0]}`);
-					if (children.length > 0) out.push(<div key={`${key}@branch`} style={styles.branch}>{children}</div>);
+					const children = render(branch[1]?.properties, `${key}=${branch[0]}`, under);
+					if (children.length > 0) sink.push(<div key={`${key}@branch`} style={styles.branch}>{children}</div>);
 				}
 				continue;
 			}
@@ -413,23 +562,22 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 			let control: ReactNode;
 			switch (kind) {
 				case 'enum':
-					control = <EnumWidget id={id} options={enumOptions(property)} value={value} ghost={ghost && hasDefault} onChange={(next) => set(path, next)} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
+					control = <EnumWidget id={id} options={choicesFor(property, [value], allowance)} value={value} ghost={ghost && hasDefault} onChange={(next) => set(path, next)} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
 					break;
 				case 'boolean':
 					control = <BooleanWidget id={id} value={value === true} ghost={ghost} onChange={(next) => set(path, next)} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
 					break;
 				case 'array':
-					control = <ArrayWidget id={id} property={property} stored={stored} value={Array.isArray(value) ? value : []} ghost={ghost} onChange={(next) => set(path, next)} disabled={readonly} required={required} describedBy={describedBy(message)} />;
+					control = <ArrayWidget id={id} property={property} stored={stored} value={Array.isArray(value) ? value : []} ghost={ghost} onChange={(next) => set(path, next)} disabled={readonly} required={required} describedBy={describedBy(message)} allowance={allowance} />;
 					break;
 				case 'upload':
 					control = <UploadWidget id={id} stored={stored} storedSecurely={isStoredSecurely(held, path)} accept={typeof (property.options as Record<string, unknown> | undefined)?.accept === 'string' ? ((property.options as Record<string, unknown>).accept as string) : undefined} onChange={(next) => (next === undefined ? reset(path) : set(path, next))} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
 					break;
 				case 'oauth2': {
 					const oauthProvider = oauthProviderOf(title) ?? 'google';
-					// Signed in: a grant in the config, or one the caller holds securely (a connection's, heldSecrets);
-					// a pipeline node holds none, so only its config's value counts there
+					// Signed in: a grant in the config, or one the connection holds securely (heldSecrets)
 					const authenticated = (typeof stored === 'string' && stored.length > 0) || isStoredSecurely(held, path);
-					control = <OAuthWidget provider={oauthProvider} authenticated={authenticated} config={config} nodeProvider={provider} nodeId={nodeId} nodeName={nodeName} onDisconnect={() => reset(path)} disabled={readonly} />;
+					control = <OAuthWidget provider={oauthProvider} authenticated={authenticated} onDisconnect={() => reset(path)} disabled={readonly} />;
 					break;
 				}
 				case 'object':
@@ -437,29 +585,43 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 					// non-object the same way the server would
 					control = <TextWidget id={id} type="string" stored={stored === undefined ? undefined : typeof stored === 'string' ? stored : JSON.stringify(stored, null, 2)} defaultValue={hasDefault ? JSON.stringify(property.default) : undefined} multiline onChange={(next) => set(path, parseJsonOrKeep(next))} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
 					break;
-				default:
+				default: {
+					// Text the connection lists exactly: a dropdown of those values, a stored one it does not list kept and marked
+					if (listed && allowance) {
+						const options: Array<[unknown, string]> = listed.map((entry): [unknown, string] => [entry, entry]);
+						if (present && !listed.includes(String(value))) options.unshift([value, `${String(value)} (${notAllowedBy(allowance.connection)})`]);
+						control = <EnumWidget id={id} options={options} value={present ? value : undefined} ghost={ghost && hasDefault} onChange={(next) => set(path, next)} disabled={readonly} required={required} invalid={Boolean(message)} describedBy={describedBy(message)} />;
+						break;
+					}
+					// A number the connection narrows: within both the declared and the allowed range
+					const bounds = allowance ? rangeOf(allowance.entry) : null;
+					const declaredMin = typeof property.minimum === 'number' ? property.minimum : undefined;
+					const declaredMax = typeof property.maximum === 'number' ? property.maximum : undefined;
+					const minimum = bounds ? Math.max(bounds[0], declaredMin ?? bounds[0]) : declaredMin;
+					const maximum = bounds ? Math.min(bounds[1], declaredMax ?? bounds[1]) : declaredMax;
 					control = (
 						<TextWidget
 							id={id}
 							type={kind === 'number' || kind === 'integer' ? kind : 'string'}
 							stored={stored}
-							defaultValue={property.default}
+							defaultValue={fallback}
 							onChange={(next) => set(path, next)}
 							multiline={property.format === 'textarea'}
 							secret={isFlagged(property, 'secret')}
 							storedSecurely={isStoredSecurely(held, path)}
 							onRemove={!readonly && removableSecrets.includes(path) && isStoredSecurely(held, path) ? () => reset(path) : undefined}
-							placeholder={typeof property.placeholder === 'string' ? property.placeholder : undefined}
-							minimum={typeof property.minimum === 'number' ? property.minimum : undefined}
-							maximum={typeof property.maximum === 'number' ? property.maximum : undefined}
+							placeholder={choose ? chooseWords(title) : typeof property.placeholder === 'string' ? property.placeholder : undefined}
+							minimum={minimum}
+							maximum={maximum}
 							disabled={readonly}
 							required={required}
 							invalid={Boolean(message)}
 							describedBy={describedBy(message)}
 						/>
 					);
+				}
 			}
-			out.push(
+			sink.push(
 				<PropertyField key={key} {...frame}>
 					{control}
 				</PropertyField>
@@ -477,6 +639,12 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// again and silent. Order here is load-bearing.
 	const fields = render(ownSchema.properties, '');
 
+	// "More options" is open as the person left it; untouched, it is open once
+	// a setting under it has held a value other than its default, or shown a
+	// problem, and stays open while they clear that value
+	if (moreHolds || moreProblem) moreNeeded.current = true;
+	const moreOpen = moreToggled ?? moreNeeded.current;
+
 	// What blocks the save with no field to say so. Without this the host's
 	// only notice was the `onError` callback, and a host that passes none (the
 	// SQL app's connection editor) left the user pressing Save with nothing
@@ -488,8 +656,8 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 	// attempt is the whole of the rule here. Every stored-shape problem — an
 	// unknown key, a flat dotted key, a scalar where a group belongs — says
 	// something else and so shows on open, which is what a field with such a
-	// problem already does.
-	const orphans = blocking.filter((problem) => !rendered.has(problem.path) && (problem.message !== 'is required' || submitted));
+	// problem already does. A field another form draws says its own.
+	const orphans = blocking.filter((problem) => !rendered.has(problem.path) && !drawnElsewhere?.has(problem.path) && (problem.message !== 'is required' || submitted));
 
 	// WHICH ADVICE each of them gets. Only `unknownKey` means "this node has
 	// no such setting": `declaredPaths` holds LEAVES, so a group or a
@@ -520,6 +688,13 @@ const NodeConfigForm = forwardRef<INodeConfigFormHandle, INodeConfigFormProps>(f
 			)}
 
 			{fields}
+
+			{/* The settings few people change (`"advanced": true`), closed until asked for or needed */}
+			{more.length > 0 && (
+				<Disclosure id={`rr-cfg-more-${nodeId ?? 'node'}`} summary={MORE_OPTIONS} open={moreOpen} onToggle={setMoreToggled}>
+					{more}
+				</Disclosure>
+			)}
 
 			{exposing && exposure && exposingPath && (
 				<ExposeNameDialog

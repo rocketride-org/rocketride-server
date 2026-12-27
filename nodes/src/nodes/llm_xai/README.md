@@ -18,7 +18,7 @@ Saving the node checks its configuration against the schema (and a custom contex
 
 ## Configuration
 
-Choose a model from the **Model** selector to set the model id, context limit, and output limit. Listed models keep those values fixed, while **Custom model** exposes the model id, context limit and output limit for another xAI model. The default is **Grok 3** (`grok-3`).
+Choose a model from the **Model** selector to set the model id, context limit, and output limit. Listed models keep those values fixed, while **Custom model** exposes the model id, context limit and output limit for another xAI model. The default is **Grok 4.3** (`grok-4.3`).
 
 The model settings (the selector, a custom model id and its token limits) are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits; an LLM may not, through a tool call.
 
@@ -26,22 +26,33 @@ The model settings (the selector, a custom model id and its token limits) are pe
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Grok 3 **(default)** | `grok-3` | 131,072 | 131,072 |
+| Grok 4.6 | `grok-4.6` | 500,000 | 128,000 |
+| Grok 4.5 | `grok-4.5` | 500,000 | 128,000 |
+| Grok 4.3 **(default)** | `grok-4.3` | 1,000,000 | 128,000 |
+| Grok 4.20 Multi-Agent Beta | `grok-4.20-multi-agent` | 1,000,000 | 128,000 |
+| Grok Build 0.1 | `grok-build-0.1` | 256,000 | 230,400 |
+| Grok 4.20 | `grok-4.20` | 1,000,000 | 1,000,000 |
 | Grok 4.1 Fast | `grok-4-1-fast-reasoning` | 2,000,000 | 4,096 |
 | Grok 4.1 Fast Non-Reasoning | `grok-4-1-fast-non-reasoning` | 2,000,000 | 4,096 |
-| Grok Code Fast 1 | `grok-code-fast-1` | 256,000 | 10,000 |
 | Grok 4 Fast | `grok-4-fast-reasoning` | 2,000,000 | 4,096 |
 | Grok 4 Fast Non-Reasoning | `grok-4-fast-non-reasoning` | 2,000,000 | 4,096 |
+| Grok Code Fast 1 | `grok-code-fast-1` | 256,000 | 10,000 |
 | Grok 4 | `grok-4-0709` | 256,000 | 256,000 |
 | Grok 3 Mini | `grok-3-mini` | 131,072 | 131,072 |
-| xAI: Grok 4.20 | `grok-4.20` | 2,000,000 | 1,800,000 |
-| xAI: Grok 4.20 Multi-Agent | `grok-4.20-multi-agent` | 2,000,000 | 1,800,000 |
-| xAI: Grok 4.3 | `grok-4.3` | 1,000,000 | 900,000 |
-| xAI: Grok 4.5 | `grok-4.5` | 500,000 | 450,000 |
-| xAI: Grok Build 0.1 | `grok-build-0.1` | 256,000 | 230,400 |
-| xAI: Grok Latest | `grok-latest` | 500,000 | 450,000 |
-| SpaceXAI: Grok 4.6 | `grok-4.6` | 500,000 | 450,000 |
+| Grok 3 | `grok-3` | 131,072 | 131,072 |
 | Custom model | _(user-specified)_ | editable | editable |
+
+xAI states no output maximum for its models. Its API reference says the output limit
+"Defaults to 128,000 when unset" and counts only visible output, not reasoning, so the current
+models are sent 128,000 and the prompt keeps the rest of the context window.
+
+Deprecated models: `grok-build-0.1`, `grok-4.20`, `grok-4-1-fast-reasoning`,
+`grok-4-1-fast-non-reasoning`, `grok-4-fast-reasoning`, `grok-4-fast-non-reasoning`,
+`grok-code-fast-1`, `grok-4-0709`, `grok-3-mini` and `grok-3`. The settings form does not
+offer them for a new choice. A pipeline that already uses one keeps it, and the form shows it
+marked deprecated. Move such pipelines to a current model: xAI serves every retired Grok 3,
+Grok 4 and Grok 4 Fast model with `grok-4.3`, and `grok-4.3` replaces `grok-4.20` at the same
+price.
 
 ### Custom model
 
@@ -51,11 +62,8 @@ For **Custom model**, enter an xAI model id and a positive context limit. The in
 
 The node has no `apikey` field and holds no key. Its service declares an `xai`
 credential, so the key is the one held by an **Agent Connections** connection of the
-xAI type: add one in Settings → Agent Connections with your xAI API key, then choose
-it for the node (for yourself, your team or the workspace). The node fetches its key
-when the pipeline starts. A pipeline started with no connection
-chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no
-connection chosen").
+xAI type: add one in Settings → Agent Connections with your xAI API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key
+when the pipeline starts. A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ---
 
@@ -72,10 +80,10 @@ connection chosen").
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string` | **Model**<br/>xAI model |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
-| `xai.profile` | `string` | **Model**<br/>LLM model | `"grok-3"` |
+| `model` | `string (selector)` | **Model**<br/>LLM model<br/>One of: `grok-4.6`, `grok-4.5`, `grok-4.3`, `grok-4.20-multi-agent`, `grok-build-0.1`, `grok-4.20`, `grok-4-1-fast-reasoning`, `grok-4-1-fast-non-reasoning`, `grok-4-fast-reasoning`, `grok-4-fast-non-reasoning`, `grok-code-fast-1`, `grok-4-0709`, `grok-3-mini`, `grok-3`, `custom` | `"grok-4.3"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `131072` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `131072` |
 
 ## Dependencies
 

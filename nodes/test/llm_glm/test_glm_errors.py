@@ -47,7 +47,9 @@ def _chat(monkeypatch):
     """The chat the node's IGlobal builds on its connection."""
     monkeypatch.setitem(sys.modules, 'depends', types.SimpleNamespace(depends=lambda requirements: None))
     monkeypatch.setattr(node_chat, 'ChatOpenAI', _ChatOpenAI)
-    monkeypatch.setattr(node_global.IGlobal, 'server', StandInServer({_TYPE: dict(_FIELDS)}))
+    monkeypatch.setattr(
+        node_global.IGlobal, 'server', StandInServer({_TYPE: dict(_FIELDS)}, scopes={_TYPE: {'model': '*'}})
+    )
     node = node_global.IGlobal()
     node.glb = types.SimpleNamespace(logicalType=_LOGICAL_TYPE, connConfig=dict(_CONFIG))
     node.IEndpoint = types.SimpleNamespace(endpoint=types.SimpleNamespace(bag={}))
@@ -74,12 +76,10 @@ def test_a_refused_key_names_the_connection_and_never_the_providers_words(monkey
     assert mapped.__cause__ is None and mapped.__suppress_context__
 
 
-def test_another_answer_names_its_status_and_the_providers_words(monkeypatch):
-    """An answer other than a 401 names its status and the provider's own words, sanitized."""
-    error = _answer(400, 'Invalid request: temperature must be between 0 and 1')
+def test_another_answer_names_its_status_and_leaves_the_providers_words_to_the_log(monkeypatch):
+    """An answer other than a 401 names its status; the provider's words, which may name the request, are not shown."""
+    error = _answer(400, 'Invalid request: temperature must be between 0 and 1 (request req_7f3a9c2e)')
 
     mapped = _chat(monkeypatch).map_exception(error)
 
-    assert str(mapped) == (
-        'GLM (Z.ai): Z.ai answered with an error (HTTP 400): Invalid request: temperature must be between 0 and 1'
-    )
+    assert str(mapped) == 'GLM (Z.ai): Z.ai answered with an error (HTTP 400): the run log holds its message'

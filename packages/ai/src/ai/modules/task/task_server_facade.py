@@ -78,6 +78,7 @@ async def start_server_task_as_team(
     caller_account: Any = None,
     deployment_epoch: Optional[float] = None,
     listing: Optional[Listing] = None,
+    launch: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Execute ``pipeline`` as a DEPLOYMENT run — no stored credential; return the control's KEY.
 
@@ -106,13 +107,17 @@ async def start_server_task_as_team(
         org's own: a ``@public`` run is billed to the caller's org while its
         address stays the publisher's.
       - ``version`` is the artifact version the run starts from; ``pinned``
-        says the call named it and it is not the rung's published version
-        (plan 3.2), so the control has an identity of its own.
+        says the call named it (the rung's published version included, plan
+        3.2), so the control has an identity of its own.
       - ``caller_account`` is the caller's own session (a ``submit(name)``
         start): the pipeline's declared roots resolve through it (plan 2.5).
         None for a run with no caller.
       - ``listing`` is the store listing of that version (plan 8.4): what
         the control's store gate re-checks per request; default free.
+      - ``launch`` is an isolated name call's own ``threads`` and ``args``
+        (``--isolated`` among them): they ride the execute arguments, so the
+        run starts on an isolated engine of the caller's with them. None for
+        every other run.
 
     Returns:
         The started control's registry KEY (an in-process handle for the
@@ -187,22 +192,26 @@ async def start_server_task_as_team(
     # reads 'ttl', and a deploy run ALWAYS sends it. 0 means no window
     # (run until the pipeline exits); N means seconds until shutdown (the
     # 'fixed window' schedule option). Omitting it would silently apply
-    # the server's DEFAULT idle timeout, which is a dev-task policy.
-    # The per-source execution settings ride the same way as a dev run:
+    # the server's DEFAULT idle timeout, which is a caller's run's policy.
+    # The per-source execution settings ride the same way as a sent pipeline's:
     # 'pipelineTraceLevel' plus '--trace=debugOut' in the task args.
     arguments: Dict[str, Any] = {'pipeline': pipeline, 'ttl': int(ttl) if ttl else 0}
     if trace_level:
         arguments['pipelineTraceLevel'] = trace_level
     if debug_out:
         arguments['args'] = ['--trace=debugOut']
+    # An isolated name call's own engine settings, as it sent them
+    for name in ('threads', 'args'):
+        if (launch or {}).get(name) is not None:
+            arguments[name] = launch[name]
     exec_response = await conn.request('execute', arguments=arguments)
 
     # The response carries the control id in the token slot (plan section
     # 1): the registry key the in-process callers hold. Nothing is resolved
-    # through the caller rungs: for a @me deploy the synthetic account IS the
-    # owning user, so a name walk would try @spec first and hand back that
-    # user's Play'd run of the same pipeline (same address) instead of this
-    # deploy run.
+    # through the caller rungs: for a @me publication the synthetic account
+    # IS the owning user, so a name walk would hand back that user's own
+    # control of the same pipeline (same address), a pipeline they sent
+    # included, instead of this run.
     return server.control_by_key(exec_response['body']['token']).key
 
 
@@ -213,6 +222,8 @@ async def start_server_task_as_team(
 
 class _InProcessConn(TaskConn):
     """TaskConn wired to an _InProcessTransport instead of a real socket."""
+
+    logs_refusals = False
 
     def __init__(self, server: 'TaskServer', *, deploy_dispatch: bool = False):
         """

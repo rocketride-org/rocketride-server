@@ -6,7 +6,7 @@ A RocketRide database node that answers natural-language questions against a Pos
 
 Plays two roles in a pipeline. As a pipeline node, it receives natural-language questions on the `questions` lane, asks a connected LLM to translate them into SQL, executes the query, and emits the results; it also accepts structured data on the `answers` lane and inserts it into the configured table. As a tool node, agents call it directly through nine functions: five that are always available (`get_data`, `get_schema`, `refresh_schema`, `get_sql`, `dialect`) and four raw-SQL ones gated behind `allow_execute` (`execute`, `begin`, `commit`, `rollback`).
 
-Uses SQLAlchemy with the psycopg2 driver (`psycopg2-binary`). The node holds no host, user or password: it reaches PostgreSQL with the connection chosen for it in Agent Connections, fetched when the pipeline starts (see Authentication).
+Uses SQLAlchemy with the psycopg2 driver (`psycopg2-binary`). The node holds no host, user or password: it reaches PostgreSQL with the connection it names in Agent Connections, fetched when the pipeline starts (see Authentication).
 
 Safety defaults: generated SQL must be shaped like a `SELECT` (see Notes), is validated with `EXPLAIN` against the live database, and runs in a read-only transaction with a 60-second statement timeout; raw SQL execution is disabled by default via `allow_execute`.
 
@@ -92,7 +92,7 @@ Four more tool functions run raw SQL and explicit transactions. All four are gat
 
 The node keeps no connection pool. Each pipe has its own connection to the database: it is opened by the pipe's first call that needs the database and closed when the pipe ends, however it ends — closed by the client, cancelled, failed, or reaped after 60 seconds with no call, whether or not its client is still connected (a call still running is not reaped, and each call starts the 60 seconds again), so keep a transaction's calls together. A transaction is plain tool calls on one open pipe: open a pipe, send `begin`, then `execute` as often as needed, then `commit` or `rollback`, and close the pipe; every tool call that names the pipe runs on the same connection, so the transaction carries from one call to the next, and any number of `begin`/`commit` cycles may run on one pipe. A pipe that ends with a transaction still open has it rolled back: closing the connection ends it, and PostgreSQL rolls back the transaction of a session that goes away in any case.
 
-A tool call that names no pipe (a standalone call) gets a binding of its own that ends with the call, so it connects, runs as one committed unit, and disconnects. `begin`, `commit` and `rollback` without an open pipe are refused, because the transaction would end with the call. The `session_id` argument of earlier versions is refused too rather than ignored: ignoring it would commit a statement its caller believed was inside a transaction.
+A tool call that names no pipe (a standalone call) gets a binding of its own that ends with the call, so it connects, runs as one committed unit, and disconnects. `begin`, `commit` and `rollback` without an open pipe are refused, because the transaction would end with the call, and so is a statement that starts or ends a transaction sent with `execute`. On an open pipe a plain `BEGIN`, `COMMIT` or `ROLLBACK` sent with `execute` does what the tool does, and answers with no rows; one with options (`BEGIN ISOLATION LEVEL ...`, `COMMIT AND CHAIN`) is refused before it is sent, and the transaction is as it was. For a start with options, send `begin`, then `SET TRANSACTION ...` as its first statement; for an end with `AND CHAIN`, send the plain `COMMIT` or `ROLLBACK`, then `begin`. Outside a transaction, a text that holds a whole transaction (`BEGIN; ...; COMMIT`) runs as it is written. While one is open on the pipe, a text of several statements one of which starts or ends a transaction is refused before it is sent: its `COMMIT` would save the pipe's transaction, and the `commit` or `rollback` after it would answer for nothing. Send its statements one call each. The text is split as the server splits it, by the session's `standard_conforming_strings`: if you set it off on the pipe, a backslash in a string is read as an escape, as the server then reads it. The `session_id` argument of earlier versions is refused too rather than ignored: ignoring it would commit a statement its caller believed was inside a transaction.
 
 A failed `execute` raises `SQL execution failed:` followed by PostgreSQL's own primary message, identically inside a transaction and outside one. What is removed is the tail: SQLAlchemy's `[SQL: ...]` / `[parameters: ...]` echo, PostgreSQL's `LINE n:` quotation of the statement, and its DETAIL, HINT and CONTEXT blocks. The primary sentence itself is passed through as PostgreSQL wrote it, so it can name a value the statement carried or touched — `invalid input syntax for type integer: "..."` names the offending value even when an `INSERT ... SELECT` or a `CAST` read it from another table. That is deliberate rather than overlooked: reaching this tool at all requires **Allow direct query execution**, and a caller who has that can read the same data with a `SELECT`, so the error channel grants no access a query would not. The full text stays in the server log.
 
@@ -142,20 +142,35 @@ SELECT-only check and the read-only transaction.
 The node has no host, user or password field. Its service declares a
 `postgres` credential, so the password lives in an **Agent Connections**
 connection of the PostgreSQL type, kept encrypted in the server's keyring: add
-one in Settings → Agent Connections with the server's host, port, user and
-password and the databases it may open, then choose it for the node (for
-yourself, your team or the workspace). The node fetches the connection when the
+one in Settings → Agent Connections with the server's host, user and password
+and the databases it may open (the port, 5432 unless you change it, the
+read-only login, the TLS settings and the session options are under More
+options), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches the connection when the
 pipeline starts and logs in to PostgreSQL with its user and password, and its
 TLS settings and certificates.
 
 The connection must allow the node's database, and the server checks it when the
-node logs in. The node asks for the connection's write tier (it inserts rows);
-a connection with a separate read-only user gives that user only to a node
-that asks for reads. Grant the database user what the node should be able to
-do and no more: its grants are what PostgreSQL enforces.
+node logs in; leave the node's database empty to use the one its connection
+allows. Reads use the connection's read-only user when it has one and its main
+user otherwise; writes use the main user and need **May write**, which a new
+connection has on. With May write on and a read-only user given, the node's
+generated queries run as the read-only user, and its inserts and `execute`
+statements as the main user. With May write off the node refuses to insert
+rows, and `execute` refuses anything but one `SELECT`, before anything is sent.
 
-A pipeline started with no connection chosen for the node is refused with
-`TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one
+PostgreSQL reaches no other database by name (a three-part name is an error
+there); it reaches one through `dblink` or a foreign server (`postgres_fdw`),
+whose target sits in a string. So, when the connection allows only some
+databases, the node refuses before it is sent a statement that calls a
+`dblink` function or creates, changes or imports from a foreign server, and
+one it cannot read (an unclosed string or comment), with
+`<connection> (<whose>) does not allow a statement whose databases cannot be
+told`. The check reads only what the node already holds, and it is a check the
+node makes, not a wall: grant each database user what the node should be able
+to do and no more, since its grants are what PostgreSQL enforces.
+
+A pipeline started while the node names no connection is refused with
+`TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"), and so is one
 whose connection does not allow the node's database.
 
 ## Limitations
@@ -210,23 +225,21 @@ Rows arriving on the `answers` lane are inserted into the configured `table`:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `postgresdb.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `postgresdb.database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. | `"postgres"` |
-| `postgresdb.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `postgresdb.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `postgresdb.profile` | `string` |  | `"default"` |
-| `postgresdb.table` | `string` | **Table name**<br/>Name of table | `"table"` |
+| `db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
+| `database` | `string` | **Database name**<br/>Name of database. The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
+| `table` | `string` | **Table name**<br/>Name of table | `"table"` |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
 
 ### Supabase (`services.supabase.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `postgresdb.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
-| `postgresdb.database` | `string` | **Database name**<br/>Name of database (Supabase default is 'postgres'). The node's connection must allow it. | `"postgres"` |
-| `postgresdb.db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `postgresdb.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
-| `postgresdb.profile` | `string` |  | `"default"` |
-| `postgresdb.table` | `string` | **Table name**<br/>Name of table | `"table"` |
+| `db_description` | `string` | **Database description**<br/>What is this database used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
+| `database` | `string` | **Database name**<br/>Name of database (Supabase default is 'postgres'). The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
+| `table` | `string` | **Table name**<br/>Name of table | `"table"` |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if EXPLAIN rejects the generated SQL | `5` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit the execute, begin, commit, and rollback tool functions to run raw SQL without LLM translation or safety checks. Leave OFF unless a trusted application explicitly needs to issue SQL directly. | `false` |
 
 ## Dependencies
 

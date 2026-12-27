@@ -49,6 +49,8 @@ export interface ToolTab {
 	moduleId?: string;
 	/** Registry version resolving the remote entry URL. */
 	registryVersion?: number;
+	/** The entry's manifest categories; the plan lock reads the `freeOnEveryPlan` tag from them. */
+	categories?: readonly string[];
 }
 
 /**

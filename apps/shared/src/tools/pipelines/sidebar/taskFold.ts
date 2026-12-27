@@ -42,9 +42,9 @@ export interface TaskLifecycleEvent {
 	 * unique across developers). Absent on a server that predates it.
 	 */
 	address?: string;
-	/** The rung that serves the run: `spec` (your own Play run), `me`, `team`, `org` or `public`. */
+	/** The rung that serves the run: `me` (your own run, sent or published to you), `team`, `org` or `public`. */
 	rung?: string;
-	/** The registry version a published run serves (absent on a `spec` run). */
+	/** The registry version a published run serves (absent on a run of a pipeline you sent). */
 	version?: number;
 	/** True when the run serves a version the caller pinned (`:N`). */
 	pinned?: boolean;
@@ -106,9 +106,10 @@ export function runMatchesEntry(entry: { projectId?: string; sources?: ReadonlyA
  * developer's run of the same project and source: its begin does not start
  * the local row, and its end does not end it. A run with no address (a
  * server that predates it) keeps its project and source identity. Two
- * controls at ONE address (the Builder's Play and an app's run of the same
- * pipeline) share the key: the entry holds both runs, by control id, and
- * ends with the last of them (see TaskRunIdentity).
+ * controls at ONE address (your run of a pipeline and your own app's run of
+ * it, which the server keeps as a control of its own) share the key: the
+ * entry holds both runs, by control id, and ends with the last of them (see
+ * TaskRunIdentity).
  *
  * @param projectId - The run's project id.
  * @param sourceId - The run's source component id.
@@ -143,8 +144,8 @@ function runOf(projectId: string | undefined, sourceId: string | undefined, addr
 /**
  * Whether a kept run is the run an event names.
  *
- * By control id when both carry one: two controls at one address (the
- * Builder's Play and an app's run of the same pipeline) are two runs. A run
+ * By control id when both carry one: two controls at one address (your run
+ * of a pipeline and your own app's run of it) are two runs. A run
  * kept without a control id (a dashboard row has none) is the named run
  * when the address agrees.
  *
@@ -502,8 +503,8 @@ export function foldTaskEvent(
 			// monitors its status; its next request sends a begin.
 			// The end is its own run's: another developer's run of the same
 			// project and source has another key, and keeps its entry and its
-			// row. And another run of the SAME entry (the Builder's Play and
-			// an app's run of one pipeline are two controls at one address)
+			// row. And another run of the SAME entry (your run of a pipeline
+			// and your own app's run of it are two controls at one address)
 			// keeps the entry running: only its last run's end ends it.
 			const existing = nextActive.get(key);
 			const remaining = run ? liveRuns(existing).filter((kept) => !isRun(kept, run)) : [];
@@ -619,7 +620,7 @@ export function runCanBeNamed(run: TaskRunRef): boolean {
  * A live run of a LOCAL pipeline's source, named for an action on its row.
  *
  * The row is one entry, and the entry may hold more than one live control
- * (the Builder's Play and an app's run of the same pipeline). A Stop on the
+ * (your run of a pipeline and your own app's run of it). A Stop on the
  * row ends one of the controls the entry really holds; the next press ends
  * the next.
  *

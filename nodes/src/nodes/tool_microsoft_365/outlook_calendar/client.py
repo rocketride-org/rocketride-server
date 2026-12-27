@@ -28,22 +28,15 @@
 from __future__ import annotations
 
 import functools
-import urllib.parse
 
 from .. import graph_client
 
 SERVICE = graph_client.GraphService(product='Outlook Calendar', superset_scopes=frozenset({'Calendars.ReadWrite'}))
 
-token_scope_report = functools.partial(graph_client.token_scope_report, SERVICE)
 request = functools.partial(graph_client.request, SERVICE)
 
 # Graph's ceiling this node applies to list_events' $top.
 MAX_TOP = 100
-
-
-def _seg(value: str) -> str:
-    """URL-encode a single path segment (event/calendar ids may contain '!' etc.)."""
-    return urllib.parse.quote(value, safe='')
 
 
 # ---------------------------------------------------------------------------

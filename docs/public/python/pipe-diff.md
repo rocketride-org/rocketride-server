@@ -343,7 +343,7 @@ if diff.has_semantic_changes:
 | `PipeDiff` | The whole diff: `node_changes`, `edge_changes`, `version_change` (an `(old, new)` tuple or `None`), `layout_changed`, `viewport_changes`, `pipeline_changes` (the top-level fields a run reads, as `FieldChange`s), and the `has_semantic_changes` property that decides the exit code. |
 | `NodeChange` | One component change: `id`, `kind` (`added` / `removed` / `provider` / `config`), `provider_old`, `provider_new`, `field_changes`. A node whose provider *and* config changed yields two entries. |
 | `FieldChange` | One field-level change: `path` (e.g. `config.default.strlen`, `ui.position.x`), `kind` (`added` / `removed` / `changed`), `old`, `new`. |
-| `EdgeChange` | One wire: `from_id`, `lane` (the data `lane`, or the control `classType` such as `llm` / `tool` / `memory`), `to_id`, `kind` (`added` / `removed`). |
+| `EdgeChange` | One wire: `from_id`, `lane` (the data `lane`, or the control `classType` such as `llm` / `tool` / `memory`), `to_id`, `kind` (`added` / `removed`), `wire` (`'input'` by default for data lanes, or `'control'` for control wires; JSON output includes `"wire": "control"` only for control edges). |
 
 ### Reporters
 

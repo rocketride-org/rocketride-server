@@ -163,7 +163,7 @@ publications; nothing in the file decides whose it is.
 
 Your organization claims its developer id once (an org admin, self-service:
 letters and underscores only). While connected to RocketRide Cloud with no
-developer id for the organization, Rocket Builder and the VS Code
+developer id for the organization, RocketRide and the VS Code
 extension's tool views (the sidebar's tools, the pipeline editor, the App
 Builder, the dev tools) show a page that asks for it in place of their
 content; a member is told an org admin must set it, with the admins' names
@@ -559,7 +559,8 @@ settings and no token; an `.npmrc` with an `_authToken`, `_auth` or
 `_password` line on any registry is refused the same way, unless its value
 is only an environment reference (`_authToken=${NPM_TOKEN}`). The server build runs rsbuild
 with `.env` loading off, so a `PUBLIC_*` value in a `.env` file never reaches
-the bundle. Credentials live in Agent Connections; public build-time
+the bundle. Keys live in connections, which the app's `.pipe` files name
+(`"connection": "<name>"`); public build-time
 settings (a feature flag, a public endpoint) go in the app's own source — a
 config module such as `src/config.ts` — never in `.env` files.
 
@@ -652,7 +653,8 @@ interface AppLayoutProps {
 	sidebarViews?: SidebarViewContainer[]; // optional: one activity-rail icon per view; REQUIRED for the rail chromes
 	sidebarMode?: 'rocketride' | 'vscode' | 'cursor'; // chrome projection ('vscode' default when sidebarViews is declared; without sidebarViews always the classic column); a non-'default' General > Sidebar user setting overrides it
 	showStatus?: boolean;   // show the status bar (default false)
-	status?: ReactNode;     // status-bar middle slot; implies showStatus
+	status?: ReactNode;     // status-bar app slot, after the connection identity; implies showStatus
+	statusCenter?: ReactNode; // centred status-bar column (e.g. a mode switch); implies showStatus
 	children: ReactNode;    // the client-area content
 }
 ```
@@ -673,13 +675,13 @@ without their own `content` share the `sidebar` node and read
 an explicit opt-in. `sidebarMode: 'cursor'` swaps the vertical rail for a
 horizontal icon strip across the panel top (closed, a slim reopen strip
 remains). The status bar's connection identity is stock; your
-`status` node fills its middle slot.
+`status` node follows it, and a `statusCenter` node sits in a centred column.
 
 | Zone | Owner | Content |
 |---|---|---|
 | **Sidebar** | Shell frame + your `sidebar` node / `sidebarViews` | Activity rail, app-identity panel header, your navigation, account footer |
 | **Client Area** | Your app | Whatever you render inside `AppLayout` |
-| **Status Bar** | Shell (opt-in via `showStatus`/`status`) | Connection status + your middle slot |
+| **Status Bar** | Shell (opt-in via `showStatus`/`status`) | Connection status + your slot, optional centre |
 | **Debug Panel** | Shell (ALT+D) | Live log of every `shell:*` event |
 | **Overlays** | Shell | Account, Settings, Environment (sidebar footer, or `shell:openOverlay`) |
 
@@ -961,7 +963,7 @@ Four places hold per-app state. Pick by who changes the value and what it is:
 
 | You want… | Use | Where the user sees it |
 |---|---|---|
-| A value the **user** chooses (time format, API key, result limit) | A **setting**: declare it in the manifest under `contributes.configuration`, read it with `useWorkspace().settings` — see [Declaring settings](#declaring-settings-contributesconfiguration) | The shell's **Settings page**, under your app's group. Your app renders no control for it. |
+| A value the **user** chooses (time format, result limit) | A **setting**: declare it in the manifest under `contributes.configuration`, read it with `useWorkspace().settings` — see [Declaring settings](#declaring-settings-contributesconfiguration) | The shell's **Settings page**, under your app's group. Your app renders no control for it. |
 | UI state your **app** remembers (selected tab, collapsed section, zoom) | **Prefs**: `usePrefs()` — [below](#prefs--small-ui-preferences) | Nowhere; it just comes back on reload. |
 | Anything else your app wants persisted (open documents, layout, drafts) | **App state**: `updateAppState()` — [below](#app-state--your-opaque-blob) | Nowhere; opaque to the shell. |
 | Data | The server: pipelines, the file store (`client.fs*`) | — |
@@ -1070,7 +1072,7 @@ or `rocketride_graph` belong to the organization, team or person the node's
   place. Only a member leaving, a team being deleted or an organization being
   deleted retains a database; after 30 days it is dumped and deleted.
 - An open transaction holds one of the database's server connections until
-  it ends; one operation runs 30 seconds at most and one result holds 1 MiB
+  it ends; one operation runs 30 seconds at most and one result holds 16 MiB
   and 25,000 rows at most; there are no storage, table or query-rate quotas. Backups cover the whole cluster
   only, and there is no export: read data out through the nodes.
 
@@ -1111,10 +1113,16 @@ connection manager).
 Apps ship pipelines as `.pipe` files (JSON) in their source and run them
 through the shared client by reference: `use({ app: { pipe } })` names the
 file by its path from the app's folder, and the server loads it from the
-app's deployed version. The run is verifiably the app's, so it uses the
-connections chosen for the app in Agent Connections (agent key
-`app:<appId>/<project_id>`); see "Running an app's own pipe by reference" in
-`ROCKETRIDE_typescript_API.md`:
+app's deployed version. Each node that takes a connection names it in the
+pipe (`"connection": "OpenAI"`), and the run finds that name for the person
+running the app: their own, else their home team's, else their workspace's.
+An app published by another organization asks the person (or their admin)
+for consent before its first run. See "Running an app's own pipe by
+reference" in `ROCKETRIDE_typescript_API.md`. This form works only once the app
+is deployed: a dev preview refuses it unless `app.version` names a deployed
+version. While building, import the pipe
+(`import pipe from '../pipelines/summarizer.pipe'`) and run
+`use({ pipeline: pipe })`. The example below is the deployed form:
 
 ```typescript
 import { useEffect, useState } from 'react';
@@ -1212,8 +1220,9 @@ wins.
 Instead of sending the imported pipeline, your app can name one of its
 deployed `.pipe` files: `use({ app: { pipe: 'pipelines/summarize.pipe' } })`
 (also `submit` and `validate`). The server loads the pipe from a deployed
-version of your app that it serves the user, so the run uses the connections
-the user's organization chose for your app. In an app loaded from a deployed
+version of your app that it serves the user, so each node finds the
+connection its pipe names among the user's own, their home team's and their
+workspace's. In an app loaded from a deployed
 version, your app's client fills `appId` and the version the shell loaded.
 The full rules are in `ROCKETRIDE_typescript_API.md` ("Running an app's own
 pipe by reference").
@@ -1238,41 +1247,28 @@ by reference passes `app:` instead, as above. Read
 before authoring the `.pipe` content itself, and
 `ROCKETRIDE_typescript_API.md` for the full client reference.
 
-**Catalog nodes only.** A store app's pipelines may use only catalog nodes:
-the nodes that ship with the engine (`nodes/src/nodes` in the server repo;
-the node catalog on the docs site). A custom node (published to one
-server with `rocketride deploy add <node>.rrnode --kind node --deploy-to @me`,
-or read from the node sources a server is started with, `--nodes=<folder>`)
-exists only on that server. Without `--deploy-to` the upload is a version
-no audience is served: a pipeline that names the node is refused until
-the version is published to one (`@me`, a team, `@public`). A node folder
-written by hand into the engine's own `nodes/` directory is not a way to
-add a node: that directory holds the nodes runs download from the server,
-and a hand-written folder there is read only by a task on the engine's host
-that is served a node of the same name, in place of the served version.
-RocketRide
-Cloud loads none, and also refuses the few catalog nodes marked `nosaas`,
-so being in the catalog is necessary, not sufficient. Store reviewers
-reject a submission whose pipelines reference a provider outside the
-catalog, and nothing before review checks it: the Package and Store
-preflights do not read `.pipe` providers, and
-`.rocketride/services-catalog.json` mirrors whichever engine the workspace
-last synced from, local nodes included, so on a self-hosted engine with
-custom nodes that file is not the catalog. Decide this before building.
-If the catalog has no node for a step, keep that logic in the app (the app
-already sends documents, controls pipes and makes decisions), or give an
-agent step bounded Python through `tool_python` (sandboxed: allowlisted
-imports only, no network, filesystem or subprocess access). Only a step
-that must run inside the engine is a candidate for a catalog node, and
-that goes through an issue in the server repo, not into the app. Never
-scaffold a custom node for a store app.
+**Custom nodes in a store app.** A store app's pipelines may use the nodes that
+ship with RocketRide and custom nodes that are public. A custom node starts
+private: `--deploy-to @me` serves it to its author alone, and a team can be
+served next. On RocketRide Cloud, publishing it to `@public` needs a RocketRide
+review first, as an app does, so submit the node before, or together with, the
+app that uses it: a pipeline that names a node its users are not served is
+refused. A self-hosted server has no review step: `--deploy-to @public` serves
+the node to everyone on that server at once. Without
+`--deploy-to` an upload is a version no audience is served. RocketRide Cloud
+also refuses the few built-in nodes marked `nosaas`.
 
 ### Secrets and configuration
 
-No key ever ships inside your app bundle or `.pipe` file. A node with a
-`credentials` block takes its key from the connection chosen for it in
-Agent Connections; your app's pipe, run by reference, uses the app's
-connection choices. Every other setting (model, URL, collection, prompt) is
+No key ever ships inside your app bundle or `.pipe` file. A node that needs
+a key names its connection in the `.pipe` (`"connection": "<name>"`, by
+convention the type's standard name); your app's pipe, run by reference,
+finds that name for the person running it. Deploying the app refuses a pipe
+in which a node that takes a connection names none, naming the file and the
+node. The server records what the app uses (each connection's type and name,
+per pipe) in the version's `uses`; the app's store page ends with "What this
+agent uses", and publishing answers `unavailable` for the connections the
+audience does not have. Every other setting (model, URL, collection, prompt) is
 written in the node's settings; a value that should vary per request is a
 pipeline parameter, passed per call with `submit`/`pipe`/`send` params, and
 only for a field the node marks as a parameter, never a secret. Nothing fills
@@ -1358,8 +1354,8 @@ it as unreliable.
 
 - Isolation — whatever state the pipeline holds in memory (accumulated
   documents, warm models, conversation state) belongs to that user alone.
-- Cost — each user's task runs and bills under their own identity, on the
-  connections chosen for its nodes.
+- Cost — each user's task runs and bills under their own identity, on its
+  nodes' connections.
 - Cleanup — each instance idles out on its own `ttl`; `terminate(token)`
   ends only that user's instance. Pass `useExisting: true` routinely so a
   reload re-attaches instead of erroring while the previous instance lives.
@@ -1834,16 +1830,19 @@ tokens needs no theme-specific code.
 | Variable | Purpose |
 |---|---|
 | `--rr-bg-default` / `--rr-bg-paper` | Main / card-panel backgrounds |
-| `--rr-bg-surface` / `--rr-bg-surface-alt` | Raised / alternate surfaces |
+| `--rr-bg-panel` / `--rr-bg-card` | Floating panel (sheet, menu) / tile or card inside it |
+| `--rr-bg-surface-alt` | Alternate (recessed) surface |
 | `--rr-bg-widget` / `--rr-bg-input` | Widget-toolbar / input backgrounds |
 | `--rr-bg-list-hover` / `--rr-bg-list-active` | List row hover/active |
 | `--rr-text-primary` / `--rr-text-secondary` / `--rr-text-disabled` / `--rr-text-link` | Text colors |
 | `--rr-brand` / `--rr-accent` / `--rr-accent-faded` | Brand and accent colors |
 | `--rr-border` / `-hover` / `-focus` / `-input` | Border colors |
 | `--rr-color-success` / `-warning` / `-error` / `-info` | Semantic status colors |
+| `--rr-scm-added` / `-modified` / `-deleted` | Source-control change colors (file decorations, diff lines) |
 | `--rr-font-family`, `--rr-font-size` / `-sm` / `-xs` | Primary font and sizes |
 | `--rr-icon-color` | Default icon tint |
 | `--rr-chart-blue` … `--rr-chart-red` | Categorical chart palette (blue, green, yellow, purple, orange, red) |
+| `--rr-chart-1` … `--rr-chart-20` | Numbered series for charts with many categories; series index n takes `--rr-chart-(n mod 20 + 1)` |
 
 There is no monospace token — use a fallback stack:
 `fontFamily: 'var(--rr-font-mono, Consolas, monospace)'`.
@@ -2019,7 +2018,7 @@ audiences at them.
 
 ### Register as a developer (once per organization)
 
-If your org has no developer id yet, Rocket Builder and the VS Code
+If your org has no developer id yet, RocketRide and the VS Code
 extension's tool views show the developer-id page in place of their content
 while connected to RocketRide Cloud (Settings, sign-out and organization
 switching stay available; offline use is not gated): an org admin claims a
@@ -2099,10 +2098,10 @@ that audience again revives it.
   (review always tracks your current work — to ship older code, deploy it
   again as a new version). Submitting flips the version `private → submit`.
 - **Withdraw** cancels your own submission (`submit → private`).
-- Reviewers reject a submission whose bundled `.pipe` files reference a
-  node outside the catalog (see 'Catalog nodes only' under Embedding
-  Pipelines). No preflight checks this for you: read the providers in your
-  `.pipe` files before you submit.
+- Every custom node the bundled `.pipe` files name must be public, or the
+  app's users cannot run it (see 'Custom nodes in a store app' under
+  Embedding Pipelines). No preflight checks this for you: read the
+  providers in your `.pipe` files before you submit.
 - The verdict lands as `ready` (approved — publishable to `@public`) or
   `rejected`, pushed live to your App Builder (`app:statusChanged`), with
   reviewer notes on rejection.

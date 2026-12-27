@@ -51,7 +51,8 @@ seed_node() {
 # Installs warmed file $1 with no network, laid out as a run has it: a node's file with the
 # node's folder mounted read-only where a run that downloaded it has it. $2 is
 # Python run after the install, in the same engine, with target_dir() imported.
-# The rest of the arguments go to docker run.
+# The rest of the arguments go to docker run. $prelude runs first in the engine.
+prelude=''
 install_offline() {
     req=$1
     after=$2
@@ -61,9 +62,9 @@ install_offline() {
         # A run resolves its nodes in a folder of its own, the node's folder named to the installer,
         # as the warm step resolved it; the node's file then installs into that folder
         run --network none -e UV_OFFLINE=1 "$@" -v "$seed_nodes/$node:/opt/rocketride/nodes/$node:ro" "$image" ./engine -c \
-            "import tempfile; from depends import depends, install_nodes, target_dir, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/$node']); install_nodes(); depends('$req')$after"
+            "${prelude}import tempfile; from depends import depends, install_nodes, target_dir, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/$node']); install_nodes(); depends('$req')$after"
     else
-        run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c "from depends import depends, target_dir; depends('$req')$after"
+        run --network none -e UV_OFFLINE=1 "$@" "$image" ./engine -c "${prelude}from depends import depends, target_dir; depends('$req')$after"
     fi
 }
 
@@ -84,22 +85,39 @@ fi
 total=0
 missed=0
 failed=''
-for req in $warmed; do
-    total=$((total + 1))
-    if ! out=$(install_offline "$req" '' 2>&1); then
-        echo "  not from the cache: $req"
-        # Its last lines say why: as a rule, the package uv found no wheel for
-        printf '%s\n' "$out" | tail -n 15 | sed 's/^/    | /'
-        missed=$((missed + 1))
-        failed="$failed $req"
-    fi
-done
+# Installs each file of $1 offline, $prelude first
+install_each_offline() {
+    for req in $1; do
+        total=$((total + 1))
+        if ! out=$(install_offline "$req" '' 2>&1); then
+            echo "  not from the cache: $req"
+            # Its last lines say why: as a rule, the package uv found no wheel for
+            printf '%s\n' "$out" | tail -n 15 | sed 's/^/    | /'
+            missed=$((missed + 1))
+            failed="$failed $req"
+        fi
+    done
+}
+install_each_offline "$warmed"
+
+# A node that needs another version of one of the engine's packages resolves the
+# engine's own files again. Without a model server that resolve asks for torch,
+# whose CUDA packages the cache does not hold: the warm step lists such files in
+# needs-network.txt, with those of a node that resolves only with torch left
+# out. With one, the run leaves torch out and resolves from the cache: a task of
+# a server started with --modelserver installs them offline.
+# shellcheck disable=SC2016 # expands inside the container, where the image sets it
+needs_network=$(run "$image" sh -c 'cat "$UV_CACHE_DIR/needs-network.txt"')
+prelude="import sys; sys.argv.append('--modelserver=ws://model-server.invalid:5590'); "
+install_each_offline "$needs_network"
+prelude=''
 
 if [ -n "$failed" ]; then
     echo "FATAL: $missed of $total requirement files did not install offline:"
     for req in $failed; do echo "  $req"; done
     echo "Rerun one for its whole output: docker run --rm --pull never --network none -e UV_OFFLINE=1 $image ./engine -c \"from depends import depends; depends('<file>')\""
     echo "For a node's file nodes/<name>/..., add: -v $seed_nodes/<name>:/opt/rocketride/nodes/<name>:ro, and run instead: \"import tempfile; from depends import depends, install_nodes, use_environment, use_node_folders; use_environment(tempfile.mkdtemp()); use_node_folders(['nodes/<name>']); install_nodes(); depends('<file>')\""
+    echo "A file of needs-network.txt is installed with a model server: put \"import sys; sys.argv.append('--modelserver=ws://model-server.invalid:5590'); \" first."
     exit 1
 fi
 

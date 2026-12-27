@@ -25,7 +25,8 @@
  * nav builder: a source is attached only while a page listens, a replace
  * keeps one source per id, an unregister removes only its own registration
  * (even of a source registered twice), the merged snapshot is stable between changes,
- * and the nav carries counts, severity and icons with a group total.
+ * the nav carries counts, severity and icons with a group total, and the
+ * Desktop look lays it out under its own labels and folds.
  * Run via `./builder shell:test`.
  */
 
@@ -33,7 +34,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import type { SettingsRichSection } from '../../providers/SettingsProvider';
-import { buildSettingsNav } from './settingsNav';
+import { buildSettingsNav, deskNavOf } from './settingsNav';
 import { getRegisteredSettingsSections, onRegisteredSettingsSectionsChanged, registerSettingsSections } from './settingsSections';
 import type { SettingsSectionSource } from './settingsSections';
 
@@ -190,4 +191,17 @@ test('the nav carries counts, severity and icons; a group totals its members', (
 	// A plain entry and a group without counts carry no badge
 	assert.equal('count' in menu.entries[0], false);
 	assert.equal('count' in buildSettingsNav([{ id: 'x', title: 'X', group: { id: 'g', label: 'G' } }]).entries[0], false);
+});
+
+test("the Desktop look's nav: own groups, Apps & agents folded, then the apps' plain sections before their groups", () => {
+	const ac = { id: 'agent-connections', label: 'Agent Connections' };
+	const menu = buildSettingsNav([
+		{ id: 'account:profile', title: 'Profile', group: { id: 'account', label: 'Account' }, order: 10 },
+		{ id: 'agent-connections', title: 'Connections', group: ac, order: 30 },
+		{ id: 'ag:rag', title: 'My Rag', group: ac, order: 30 },
+		{ id: 'builder', title: 'Builder', group: { id: 'rocket-builder', label: 'Rocket Builder' } },
+		{ id: 'general', title: 'General' },
+	]);
+	const drawn = deskNavOf(menu).map((item) => (item.kind === 'label' ? `label:${item.label}` : item.kind === 'row' ? `row:${item.entry.id}` : `fold:${item.label}:${item.entries.map((e) => e.id).join(',')}`));
+	assert.deepEqual(drawn, ['label:Account', 'row:account:profile', 'label:Agent Connections', 'row:agent-connections', 'fold:Apps & agents:ag:rag', 'label:App settings', 'row:general', 'fold:Rocket Builder:builder']);
 });

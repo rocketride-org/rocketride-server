@@ -50,17 +50,21 @@ Public surface:
 - ``ConnectionOrigin``, ``ConnectionOriginError`` — the scheme, host, port and
   path a connection names, and the check that holds every URL its key
   travels to them (``connection_origin``).
+- ``refuse_login`` — refuse a host, URL, URI or endpoint that carries a login;
+  ``refuse_url_login`` — the same for a web URL, judging its host part only
+  (``address_login``).
 
 Implementations live in submodules (``string_utils``, ``content_blocks``,
 ``tool_args``,
 ``config_utils``, ``agent_tools``, ``file_utils``, ``cuda_utils``, ``hardware``,
 ``http_retry``, ``image_utils``, ``url_utils``, ``process_hooks``,
 ``pinned_http``, ``no_env_http``, ``no_env_openai``, ``async_close``, ``url_policy``,
-``connection_origin``); this
+``connection_origin``, ``address_login``); this
 package re-exports them so
 the canonical import path is ``from ai.common.utils import <name>``.
 """
 
+from .address_login import refuse_login, refuse_url_login
 from .agent_tools import langchain_messages_to_transcript, normalize_bound_tools
 from .async_close import close_async_client
 from .config_utils import config_int, parse_bool
@@ -131,6 +135,8 @@ __all__ = [
     'openai_ignores_the_environment',
     'post_with_retry',
     'probe_hardware',
+    'refuse_login',
+    'refuse_url_login',
     'optional_bool',
     'optional_int',
     'optional_str',

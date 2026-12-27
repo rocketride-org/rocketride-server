@@ -377,7 +377,9 @@ class DatabaseBackend:
         # commit or rollback operation, so the handle's record of its transaction stays right
         verb = rules.transaction_verb(statement)
         if verb is not None:
-            return {**_EMPTY, **(self._begin({}) if verb == 'begin' else self._finish(commit=verb == 'commit'))}
+            if verb == 'begin':
+                return {**_EMPTY, **self._begin({})}
+            return {**_EMPTY, **self._finish(commit=verb == 'commit', as_sql=True)}
         # BEGIN ISOLATION LEVEL ... (or READ ONLY, DEFERRABLE): begin, with those modes
         opened = rules.begin_modes(statement)
         if opened is not None:
@@ -464,12 +466,15 @@ class DatabaseBackend:
                     self._send(conn, modes.sql())
         return {'inTransaction': self._pc.in_transaction}
 
-    def _finish(self, *, commit: bool) -> Dict[str, Any]:
-        """End the handle's transaction; a commit of an aborted one is rolled back and says so."""
+    def _finish(self, *, commit: bool, as_sql: bool = False) -> Dict[str, Any]:
+        """End the handle's transaction; a commit of an aborted one is rolled back and says so.
+
+        ``as_sql`` marks an end sent as SQL through execute (``PipeConnection.finish``).
+        """
         try:
             # PipeConnection commits or rolls back. A commit of a transaction an earlier statement aborted is rolled
             # back there, and refused in words, so a node is never told a discarded write succeeded
-            self._pc.finish(commit=commit)
+            self._pc.finish(commit=commit, as_sql=as_sql)
         except (pipe.AbortedCommitError, pipe.NoTransactionOpenError):
             raise
         except pipe.TransactionAbortedError as exc:
@@ -567,10 +572,12 @@ class DatabaseBackend:
         # times become tagged values the node's side turns back)
         as_row = list if row_mode == 'array' else (lambda row: dict(zip(columns, row)))
         rows = encode_rows([as_row(row) for row in fetched])
-        # Step 4: measured as it will travel; past the limit nothing is returned and the node is told why
-        if len(json.dumps(rows, separators=(',', ':'), ensure_ascii=False).encode('utf-8')) > MAX_REPLY_BYTES:
+        # Step 4: the whole body, measured as the service measures a reply, here where the statement's unit has not
+        # committed yet; past the limit nothing is returned, nothing is committed and the node is told why
+        body = {'columns': columns, 'rows': rows, 'affectedRows': 0}
+        if door.reply_bytes(body) > MAX_REPLY_BYTES:
             raise DoorQueryFailure(door.KIND_OVERFLOW, _TOO_LARGE)
-        return {'columns': columns, 'rows': rows, 'affectedRows': 0}
+        return body
 
     # ---- Connecting -----------------------------------------------------------
 

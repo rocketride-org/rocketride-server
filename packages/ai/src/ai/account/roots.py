@@ -35,7 +35,6 @@ decides nothing about spelling itself.
     @me                  @me/reports/q3.pdf      the caller
     @<team>              @Development/kb         a team, by name
     @org                 @org/policies           the caller's active org
-    @spec                @spec/acme.docBrain     the caller's spec runs
     @public              @public/acme.docBrain   the store
     =user/<uid>          =user/1234/notes        a user, by id
     =team/<tid>          =team/1234/kb           a team, by id
@@ -44,7 +43,7 @@ decides nothing about spelling itself.
 
 Spelling rules:
 
-- Root words (``me``, ``org``, ``spec``, ``public``, and the kind words
+- Root words (``me``, ``org``, ``public``, and the kind words
   ``user``, ``team``, ``org``, ``control`` of an id root) and team names match
   ignoring case; the server writes words in lowercase and names in the casing
   it was given. Ids compare exactly.
@@ -56,6 +55,9 @@ Spelling rules:
   separators drop, empty and ``.`` segments collapse, so ``\\=team\\x``,
   ``/=team/x`` and ``=team//x`` all decide as ``=team/x``.
 - An unknown form raises ``RootError``. There is no default branch.
+- The retired words ``@team``, ``@user`` and ``@spec`` raise
+  ``RetiredRootError`` naming the word, so each grammar names what to write
+  instead. ``spec`` stays a reserved team name.
 
 Team names are part of the grammar (``@<team>``), so the rule for what a team
 may be called lives here too: ``RESERVED_TEAM_NAMES``, ``team_name_key`` and
@@ -74,13 +76,15 @@ KIND_NONE = 'none'
 KIND_ME = 'me'
 KIND_TEAM = 'team'
 KIND_ORG = 'org'
-KIND_SPEC = 'spec'
 KIND_PUBLIC = 'public'
 KIND_USER = 'user'
 KIND_CONTROL = 'control'
 
 #: The ``@`` words that are roots of their own (never team names).
-_NAME_WORDS = (KIND_ME, KIND_ORG, KIND_SPEC, KIND_PUBLIC)
+_NAME_WORDS = (KIND_ME, KIND_ORG, KIND_PUBLIC)
+
+#: A retired ``@`` word: no root and no team's name (a pipeline the caller sends runs under ``@me``).
+_RETIRED_SPEC = 'spec'
 
 #: The kinds an ``=`` root may name.
 _ID_KINDS = (KIND_USER, KIND_TEAM, KIND_ORG, KIND_CONTROL)
@@ -106,14 +110,14 @@ class RootError(ValueError):
 
 class RetiredRootError(RootError):
     """
-    A text opens with a retired root word, ``@team`` or ``@user``.
+    A text opens with a retired root word, ``@team``, ``@user`` or ``@spec``.
 
     Each grammar that reads roots names the replacement in its own terms (a
     publish target says "publish to", a task address "write"), so the word
     rides on the error and the reader composes its own message.
 
     Attributes:
-        word: ``team`` or ``user``, the retired word as the grammar keys it.
+        word: ``team``, ``user`` or ``spec``, the retired word as the grammar keys it.
     """
 
     def __init__(self, word: str, message: str):
@@ -361,18 +365,20 @@ def parse_root(text: str) -> Root:
     if head.startswith('@'):
         name = head[1:]
         if not name:
-            raise RootError("'@' needs a root: @me, @<team>, @org, @spec or @public")
+            raise RootError("'@' needs a root: @me, @<team>, @org or @public")
         key = team_name_key(name)
         tail = parts[1:]
         _check_first_entry(tail)
         if key in _NAME_WORDS:
             return Root(key, '', False, '/'.join(tail))
-        # The words a team can never be named are no roots either: '@team/x'
-        # and '@user' are the retired spellings, refused by name
+        # The words a team can never be named are no roots either: '@team/x',
+        # '@user' and '@spec' are the retired spellings, refused by name
         if key == KIND_TEAM:
             raise RetiredRootError(KIND_TEAM, "'@team' is not a root: name the team (@<name>) or write =team/<tid>")
         if key == KIND_USER:
             raise RetiredRootError(KIND_USER, "'@user' is not a root: write @me")
+        if key == _RETIRED_SPEC:
+            raise RetiredRootError(_RETIRED_SPEC, "'@spec' is not a root: a pipeline you send runs under @me")
         return Root(KIND_TEAM, check_team_name(name), False, '/'.join(tail))
 
     # Step 3: an = root names its kind, then its id

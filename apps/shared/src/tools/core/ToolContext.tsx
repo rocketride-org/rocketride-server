@@ -68,8 +68,9 @@ export interface BuiltinToolServices extends ToolHostServices {
 	/** HOST-VARIANT: the pipelines entry feed where the host's workspace
 	 *  VIEW (staged files, virtual roots) defines what exists (rocket-ui).
 	 *  Hosts without it omit this and the tool discovers over
-	 *  `workspaceFs` itself. `subscribe` replays the current list. */
-	pipelineEntries?: { subscribe: (cb: (entries: ProjectEntry[]) => void) => () => void; refresh: () => void };
+	 *  `workspaceFs` itself. `subscribe` replays the current list; null
+	 *  until the first listing has answered. */
+	pipelineEntries?: { subscribe: (cb: (entries: ProjectEntry[] | null) => void) => () => void; refresh: () => void };
 	/** HOST-VARIANT: the appdev FRAME BODIES. The apps tool owns its document
 	 *  identities (tool:apps/newapp, tool:apps/<appId>) and routes docKeys;
 	 *  the builder/wizard internals are host adapters. A host without this

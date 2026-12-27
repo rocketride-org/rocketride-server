@@ -4,24 +4,40 @@
 // =============================================================================
 
 /**
- * ConversationPane — one connection on the right: the agent's header, then
+ * ConversationPane — one opened agent on the right: the agent's header, then
  * either its conversation (the shell's MessageList with the Playground's
  * bubble bodies, and the bottom bar for what its source takes) or, for an
  * agent that takes no requests here, the page of what you can do with it.
- * The browser app and the dev tool frame both mount it.
+ * A published agent's run is started as it is opened, so what its start asks
+ * comes up then, before anything is typed, in the server's order: the
+ * shell's connection screen for a connection the person lacks, then, once it
+ * is saved, the consent dialog; a question typed meanwhile is sent once it
+ * all is answered. A request refused for its connections opens the
+ * connection screen over the pane from its answer's button; one refused
+ * until its uses are allowed opens the shell's consent dialog by itself, and
+ * is sent again once the dialog allowed them. One whose request waits for an
+ * admin is sent again when the shell hears the person's account change (an
+ * admin's answer refreshes it). The browser app and the dev tool frame both
+ * mount it.
  */
 
 import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, EmptyState, MessageList, useShellConnection } from 'shell';
+import { Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, useAuthUser, useConnections, useShellConnection, useShellEvent } from 'shell';
+import type { ConnectionPaneRequest } from 'shell';
+import type { ConsentQuestion } from 'rocketride';
 import { AgentHeader } from './AgentHeader';
 import { AgentTile } from './AgentTile';
 import { BottomBar } from './BottomBar';
 import { playgroundBodies } from './Bodies';
 import { OnItsOwnPage } from './OnItsOwnPage';
 import { loadAgent } from '../core/agentInfo';
+import { planHeld } from '../core/friendly';
+import type { FailureViewer } from '../core/friendly';
 import type { AgentSessionMeta } from '../core/history';
 import type { AgentInfo, AgentSource } from '../core/model';
-import { failureOf } from '../core/send';
+import { openingNeed } from '../core/refusal';
+import { askOnOpen, failureOf, openingFor } from '../core/send';
+import type { Opening, SendFailure } from '../core/send';
 import { useConversation } from '../core/useConversation';
 
 // =============================================================================
@@ -34,6 +50,8 @@ const styles = {
 		flexDirection: 'column',
 		height: '100%',
 		minHeight: 0,
+		// The connection screen is a contained panel: it covers this pane
+		position: 'relative',
 		backgroundColor: 'var(--rr-bg-default)',
 	} as CSSProperties,
 	center: {
@@ -64,14 +82,17 @@ const styles = {
 	} as CSSProperties,
 };
 
+/** The agents whose run was started as they were opened on this page, by pipe (one start each, unless its question was cancelled). */
+const openingsOnPage = new Map<string, Opening>();
+
 // =============================================================================
 // TYPES
 // =============================================================================
 
 /** Props for {@link ConversationPane}. */
 export interface IConversationPaneProps {
-	/** The connection's id: the address the agent was opened with (its source's, once the host re-keys it). */
-	connectionId: string;
+	/** The agent's id: the address the agent was opened with (its source's, once the host re-keys it). */
+	agentId: string;
 	/** The conversation to show, or null for a new one. */
 	sessionId: string | null;
 	/** Simple view. */
@@ -84,7 +105,7 @@ export interface IConversationPaneProps {
 	onNewConversation: () => void;
 	/** Back to the picker. */
 	onChooseAnother: () => void;
-	/** Opens another of the agent's sources as its own connection (its page's other ways in, the header's switcher). */
+	/** Opens another of the agent's sources as its own agent (its page's other ways in, the header's switcher). */
 	onUseSource: (address: string, name: string) => void;
 	/**
 	 * The agent was read (its name, icon and whether it takes requests here).
@@ -100,26 +121,28 @@ export interface IConversationPaneProps {
 // =============================================================================
 
 /**
- * Renders one connection.
+ * Renders one agent.
  *
  * @param props - {@link IConversationPaneProps}.
  * @returns The pane.
  */
-export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionId, sessionId, simple, onToggleView, onSaved, onNewConversation, onChooseAnother, onUseSource, onAgentRead }) => {
+export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, sessionId, simple, onToggleView, onSaved, onNewConversation, onChooseAnother, onUseSource, onAgentRead }) => {
 	const { client, isConnected } = useShellConnection();
 	const [agent, setAgent] = useState<AgentInfo | null>(null);
 	const [agentError, setAgentError] = useState<string | null>(null);
 	const [aboutOpen, setAboutOpen] = useState(false);
 	// Whether this pane has read its agent: only its first read is the open.
 	const readBefore = useRef(false);
+	// The pane's conversation, where the question box is
+	const rootRef = useRef<HTMLDivElement>(null);
 
-	// step: read the agent once per connection, when connected
+	// step: read the agent once per opened agent, when connected
 	useEffect(() => {
 		if (!client || !isConnected) return undefined;
 		let cancelled = false;
 		setAgent(null);
 		setAgentError(null);
-		loadAgent(client, connectionId)
+		loadAgent(client, agentId)
 			.then((info) => {
 				if (cancelled) return;
 				setAgent(info);
@@ -128,6 +151,13 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 				const first = !readBefore.current;
 				readBefore.current = true;
 				onAgentRead?.(info, first);
+				// step: an agent opened for the first time on this page starts its run now, so what its
+				// start asks (a connection, then consent) is asked before anything is typed; a question typed
+				// meanwhile is kept
+				if (first && client) {
+					const opening = openingFor(openingsOnPage, info.pipe, () => askOnOpen(client, info));
+					if (opening) void opening.result.then((failure) => askNeed(failure, () => cancelled || opening.asked, opening, false));
+				}
 			})
 			.catch((err: unknown) => {
 				if (!cancelled) setAgentError(failureOf(err).message);
@@ -135,11 +165,98 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 		return () => {
 			cancelled = true;
 		};
-		// eslint-disable-next-line react-hooks/exhaustive-deps -- read once per connection; the callback is the host's
-	}, [client, isConnected, connectionId]);
+		// eslint-disable-next-line react-hooks/exhaustive-deps -- read once per opened agent; the callback is the host's
+	}, [client, isConnected, agentId]);
 
-	const conversation = useConversation({ client, agent, connectionId, sessionId, onSaved });
-	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent'), [simple, agent]);
+	// The consent dialog, with the refused answer's row it was opened from (null: asked as the agent was opened); null while closed.
+	// A request refused for consent opens it by itself; one already open stays.
+	const [consent, setConsent] = useState<{ question: ConsentQuestion; answerId: number | null } | null>(null);
+	const conversation = useConversation({ client, agent, agentId, sessionId, onSaved, onConsentAsked: (question, answerId) => setConsent((open) => open ?? { question, answerId }) });
+	// The connection screen, with the refused answer's row whose button opened it (null: opened by the opening); null while closed.
+	// Saving closes it and sends that answer's request again by itself; one the opening opened asks the opening's next question.
+	const [pane, setPane] = useState<{ request: ConnectionPaneRequest; answerId: number | null } | null>(null);
+	// The refused answers whose request waits for an admin (null: the one asked on opening), sent again once one answers
+	const waitingFor = useRef(new Set<number | null>());
+	// The connections the person may edit: a refusal's line offers Edit for those, View for the rest
+	const { connections } = useConnections();
+	const editable = useMemo(() => new Set(connections.filter((connection) => connection.canEdit).map((connection) => connection.id)), [connections]);
+	const editableNow = useRef(editable);
+	editableNow.current = editable;
+	// Who reads a failure: an admin is told where to buy tokens, a member is not.
+	// No platformPlan means a server that sells no plans: never offer one there.
+	const authUser = useAuthUser();
+	const who = useMemo<FailureViewer>(() => {
+		const plan = authUser?.platformPlan;
+		return { admin: authUser?.organization?.permissions?.includes('org.admin') ?? false, held: planHeld(plan) };
+	}, [authUser]);
+	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent', editable, (request, answerId) => setPane({ request, answerId }), (question, answerId) => setConsent({ question, answerId }), who), [simple, agent, editable, who]);
+
+	/**
+	 * Starts the agent's run, and asks what its start refused for, in the server's order: the connection
+	 * screen for a connection the person lacks, else the consent dialog. Once the start asks nothing more
+	 * after an answer (`again`), a question sent meanwhile and refused at the start is sent again.
+	 *
+	 * @param failure - The start's refusal, or null once the run started.
+	 * @param gone - True once this pane was replaced or another pane asked: the pane shown asks instead.
+	 * @param opening - The page's opening this answers, marked asked here; null for a start asked again.
+	 * @param again - True when asked again after the screen the opening opened saved.
+	 */
+	function askNeed(failure: SendFailure | null, gone: () => boolean, opening: Opening | null, again: boolean): void {
+		if (gone()) return;
+		if (opening) opening.asked = true;
+		const need = openingNeed(failure, editableNow.current);
+		if (need?.kind === 'connection') setPane({ request: need.request, answerId: null });
+		else if (need?.kind === 'consent') setConsent((open) => open ?? { question: need.question, answerId: null });
+		else if (again) conversation.consentAnswered(null, true);
+	}
+
+	/** The question box takes the focus once the screen or the dialog over it closes, so the question is typed without a click. */
+	const focusQuestion = (): void => {
+		rootRef.current?.querySelector('textarea')?.focus();
+	};
+
+	/** The connection screen saved: it closes; the opening asks its next question, or the refused answer it was opened from is asked again. */
+	const paneSaved = (): void => {
+		const from = pane;
+		setPane(null);
+		focusQuestion();
+		if (from && from.answerId === null && agent && client) void askOnOpen(client, agent).then((failure) => askNeed(failure, () => false, null, true));
+		else conversation.connectionSaved(from?.answerId ?? null);
+	};
+
+	/** The connection screen closed unsaved: one the opening opened asks again the next time the agent is opened. */
+	const closePane = (): void => {
+		if (pane?.answerId === null && agent) openingsOnPage.delete(agent.pipe);
+		setPane(null);
+		focusQuestion();
+	};
+
+	/**
+	 * The consent dialog closed: once it allowed what was asked, the refused request is sent again; after Cancel nothing is.
+	 * A dialog asked on opening that was cancelled asks again the next time the agent is opened.
+	 *
+	 * @param allowed - True when the dialog ran.
+	 */
+	const closeConsent = (allowed: boolean): void => {
+		const answered = consent;
+		setConsent(null);
+		focusQuestion();
+		if (!answered) return;
+		if (answered.answerId === null && !allowed && !waitingFor.current.has(null) && agent) openingsOnPage.delete(agent.pipe);
+		if (allowed) waitingFor.current.delete(answered.answerId);
+		conversation.consentAnswered(answered.answerId, allowed);
+	};
+
+	// step: an admin's answer refreshes the person's account (the server pushes it to the one who asked):
+	// each request waiting here is sent again, once; the server's start says whether it now runs. The
+	// one whose dialog is still open is the dialog's to start again (its onRun)
+	useShellEvent('shell:accountUpdate', () => {
+		const waiting = [...waitingFor.current].filter((answerId) => !consent || answerId !== consent.answerId);
+		for (const answerId of waiting) {
+			waitingFor.current.delete(answerId);
+			conversation.consentAnswered(answerId, true);
+		}
+	});
 
 	// ── Not yet read ──────────────────────────────────────────────────────
 	if (agentError) {
@@ -198,7 +315,7 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 		</div>
 	);
 	return (
-		<div style={styles.pane}>
+		<div ref={rootRef} style={styles.pane}>
 			{header}
 			{conversation.loadError ? (
 				<div style={styles.center}>
@@ -209,6 +326,19 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ connectionI
 			)}
 			{/* The bar shows once the conversation is open: nothing typed or dropped while it loads, or after it failed to load, has a conversation to land in. */}
 			{!conversation.loading && !conversation.loadError && <BottomBar source={source!} agentName={agent.listing.name} connected={isConnected} onText={conversation.sendText} onFiles={conversation.sendFiles} />}
+			<ConnectionPane request={pane?.request ?? null} onClose={closePane} onSaved={paneSaved} />
+			{consent && (
+				<ConsentDialog
+					question={consent.question}
+					agentName={agent.listing.name}
+					onRun={() => closeConsent(true)}
+					onClose={() => closeConsent(false)}
+					onWaiting={(words) => {
+						waitingFor.current.add(consent.answerId);
+						conversation.consentWaiting(consent.answerId, words);
+					}}
+				/>
+			)}
 		</div>
 	);
 };

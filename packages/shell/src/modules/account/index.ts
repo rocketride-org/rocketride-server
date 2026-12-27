@@ -43,9 +43,9 @@ export type { BillingPanelProps } from './components/BillingPanel';
 // SHARED PRIMITIVES
 // =============================================================================
 
-export { Badge, PermPill, Avatar, RowIcon, Modal, PermGrid, ExpiryOpts } from './components/shared';
-export { initials, avatarColor, relativeTime } from './components/shared';
-export { S, PERMS, PERM_DISPLAY, EXPIRY_OPTS } from './components/shared';
+export { Badge, Avatar, PermGrid } from './components/shared';
+export { initials, avatarColor } from './components/shared';
+export { PERMS, PERM_DISPLAY } from './components/shared';
 
 // =============================================================================
 // TYPES

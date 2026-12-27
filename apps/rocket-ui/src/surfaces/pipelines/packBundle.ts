@@ -168,6 +168,24 @@ function requireUnderCap(rel: string, bytes: Uint8Array, cap: number): void {
 	if (bytes.byteLength > cap) throw new Error(`${rel} is ${(bytes.byteLength / 1024).toFixed(0)} KB, over the ${(cap / 1024).toFixed(0)} KB cap.`);
 }
 
+/**
+ * The README as text, refused by name when it is not UTF-8: the SDK packers'
+ * rule and sentence. One leading byte-order mark is dropped.
+ *
+ * @param rel - The file's path, for the error.
+ * @param bytes - The bytes read.
+ * @returns The text.
+ * @throws Error when the bytes are not UTF-8 text (a NUL never is).
+ */
+function readmeTextOf(rel: string, bytes: Uint8Array): string {
+	try {
+		if (!bytes.includes(0)) return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+	} catch {
+		// Not UTF-8: refused below, by name
+	}
+	throw new Error(`${rel} is not UTF-8 text: save it as UTF-8 and deploy again`);
+}
+
 // =============================================================================
 // PACK
 // =============================================================================
@@ -185,8 +203,8 @@ function requireUnderCap(rel: string, bytes: Uint8Array, cap: number): void {
  * @returns The pipe dict, its store block and the zip.
  * @throws Error when the pipe is not valid JSON, its `store` block is malformed,
  *   a packed file carries an uncommitted change (manual commit mode), a listed
- *   file is missing, escapes the pipe's directory or breaches its cap, or the
- *   zip is over the deploy cap.
+ *   file is missing, escapes the pipe's directory or breaches its cap, the
+ *   README is not UTF-8 text, or the zip is over the deploy cap.
  */
 export async function packPipe(client: RocketRideClient, pipePath: string): Promise<PackedPipe> {
 	// Step 1: the pipe, parsed (the artifact the server snapshots)
@@ -224,7 +242,7 @@ export async function packPipe(client: RocketRideClient, pipePath: string): Prom
 		const readme = await readOne(client, pipeDir, readmeRel);
 		requireUnderCap(readmeRel, readme, MAX_README_BYTES);
 		bytes.set(readmeRel, readme);
-		readmeText = new TextDecoder().decode(readme);
+		readmeText = readmeTextOf(readmeRel, readme);
 	}
 	const { declared, referenced } = pipeStoreFiles(store, readmeText, readmeRel);
 	const iconRel = store.icon ? normalizePosixPath(store.icon) : null;

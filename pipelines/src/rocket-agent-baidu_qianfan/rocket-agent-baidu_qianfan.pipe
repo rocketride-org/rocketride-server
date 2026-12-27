@@ -23,7 +23,9 @@
 			"id": "llm_baidu_qianfan_1",
 			"name": "Baidu Qianfan",
 			"provider": "rocketride.llm_baidu_qianfan",
-			"config": {},
+			"config": {
+				"connection": "Baidu Qianfan"
+			},
 			"input": [
 				{
 					"lane": "questions",

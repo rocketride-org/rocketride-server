@@ -26,12 +26,13 @@ MongoDB Atlas save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``), and the semantic check is a format check of the
-connection string and the database and collection names. No network call is
-made, so this module stays import-light.
+database and collection names. The connection string is the node's MongoDB
+Atlas connection's, which only a start fetches. No network call is made, so
+this module stays import-light.
 
-The sign-in check (``auth_refusal``) lives here too, so the save and the start
-(``IGlobal._build_client``, before pymongo reads the string) refuse the same
-strings: a connection string whose ``authMechanism`` or
+The sign-in check (``auth_refusal``) lives here, import-light, and the start
+(``IGlobal._build_client``, before pymongo reads the string) runs it: it
+refuses a connection string whose ``authMechanism`` or
 ``authMechanismProperties`` would have pymongo sign in with what the engine
 holds (its cloud identity, its AWS role, its Kerberos tickets, its client
 certificate, a token file on its disk) and send that to the server the string
@@ -46,8 +47,6 @@ from urllib.parse import unquote_plus
 
 from rocketlib import IValidatorBase, warning
 
-# The path and the query after the cluster host are optional in an SRV URI
-MONGODB_SRV_RE = re.compile(r'^mongodb\+srv://[^:]+:[^@]+@[a-zA-Z0-9\-]+\.[a-zA-Z0-9]+\.mongodb\.net(?:/.*)?$')
 INVALID_DATABASE_CHARS = ('/', '\\', ' ', '"', '$', '*', '<', '>', ':', '|', '?')
 
 # The authentication mechanisms a connection string may name. Each signs in with what the string itself
@@ -79,7 +78,7 @@ TOKEN_FILE_REFUSED = (
 )
 # The TLS options pymongo reads as a path on the engine's disk (pymongo/common.py, validate_readable). A client
 # certificate presented from the engine's disk is the refused X509 sign-in by another name, and a node takes
-# no revocation list of its own; a CA is the node's CA certificate setting, its PEM text, not a file. Keyed by
+# no revocation list of its own; a CA is the connection's CA certificate field, its PEM text, not a file. Keyed by
 # the lower-cased name; each refusal names the option as written in pymongo's documentation, never the value.
 TLS_FILE_REFUSED = {
     name.lower(): (
@@ -88,7 +87,7 @@ TLS_FILE_REFUSED = {
     )
     for name in ('tlsCertificateKeyFile', 'tlsCAFile', 'tlsCRLFile')
 }
-TLS_FILE_REFUSED['tlscafile'] += ", and give the CA's PEM certificate in the node's CA certificate setting instead"
+TLS_FILE_REFUSED['tlscafile'] += ", and give the CA's PEM certificate in the connection's CA certificate field instead"
 # The TLS options that turn the check of the server's certificate, or of its name, off (pymongo/common.py:
 # tlsInsecure implies the other two). With either check off, anyone on the path may pose as the cluster and take the
 # password the string signs in with, so each is refused, as the options that read the engine's disk are. A value of
@@ -158,7 +157,7 @@ def auth_refusal(uri: str) -> Optional[str]:
     hiding an option from this check. SCRAM and no authentication pass.
 
     Args:
-        uri: The node's connection string, stripped.
+        uri: The connection's connection string, stripped.
 
     Returns:
         A fixed sentence naming the option, or None when the string may be used.
@@ -191,37 +190,17 @@ def probe_connection(config: Mapping) -> None:
     """
     Validate MongoDB config at save-time with lightweight format checks.
 
-    Checks first that the connection string signs in with nothing of the
-    engine's (``auth_refusal``), then that the host matches the Atlas
-    ``mongodb+srv`` URI shape and that the database and collection names
-    respect MongoDB naming restrictions. Reports problems with ``warning()``
-    and never raises: the user is still editing the node. The start refuses
-    the same strings (``IGlobal._build_client``). An empty connection string
-    is the connection mode: its string is the connection's, checked at the
-    start, so only the names are checked here.
+    Checks that the database and collection names respect MongoDB naming
+    restrictions. Reports problems with ``warning()`` and never raises: the
+    user is still editing the node. The connection string is the MongoDB
+    Atlas connection's, which only a start fetches, and the start checks it
+    (``IGlobal._build_client``).
 
     Args:
-        config: The resolved node config (host, database, collection).
+        config: The resolved node config (database, collection).
     """
-    host = (config['host'] or '').strip()
     database = (config['database'] or '').strip()
     collection = (config['collection'] or '').strip()
-
-    # No string of the node's own is the connection mode (services.json "when"): the string is the MongoDB Atlas
-    # connection's, which only a start fetches, and the start checks it. The names below are still the node's
-    if host:
-        # Before the shape: a string that would sign in as the engine is named for that, whatever its shape
-        refusal = auth_refusal(host)
-        if refusal:
-            warning(refusal)
-            return
-
-        if not MONGODB_SRV_RE.match(host):
-            warning(
-                'Host must be a valid MongoDB SRV URI '
-                "(e.g., 'mongodb+srv://user:pass@cluster.abc12.mongodb.net/?retryWrites=true')"
-            )
-            return
 
     if not database:
         warning('Database name is required and cannot be empty')
@@ -248,11 +227,11 @@ def probe_connection(config: Mapping) -> None:
 
 
 class IValidator(IValidatorBase):
-    """Schema check through the resolver, then the format checks."""
+    """Schema check through the resolver, then the name checks."""
 
     def validateConfig(self, syntaxOnly: bool = False) -> None:
         """
-        Validate the stored config and, unless ``syntaxOnly``, check the connection string format.
+        Validate the stored config and, unless ``syntaxOnly``, check the database and collection names.
 
         Args:
             syntaxOnly (bool): True checks the shape only.

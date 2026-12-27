@@ -617,10 +617,12 @@ class _DevEngine(_ReportingEngine):
     _cancel_refusal_reports = TaskEngine._cancel_refusal_reports
 
     def __init__(self):
-        """A dev run, with no pipeline activity yet."""
+        """A private engine a request started (its pipeline events are its activity), with none yet."""
         super().__init__()
         self.id = 'dev-engine'
         self._run_kind = 'dev'
+        self.shared = False
+        self._run_trigger = ''
         self._last_pipeline_event = 0.0
         self._last_event_time = 0.0
 

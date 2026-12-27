@@ -1,0 +1,554 @@
+# MIT License
+#
+# Copyright (c) 2026 Aparavi Software AG
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
+"""
+The engine map (``ai.modules.task.engine_map``): its rows, and the feed that sends them.
+
+The controls are real ``TaskControl`` objects and the IGlobal sets a real
+``GlobalSlotRegistry``; an engine is a stand-in carrying the attributes the
+rows read, and a viewer a stand-in connection. The six cases of the mockup: a
+shared engine with three holders, a private engine, a listener engine, a
+dormant task, a restarted task with a pipe draining on its old engine, and an
+old IGlobal set being released.
+"""
+
+import time
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from rocketride import EVENT_TYPE
+from ai.modules.task.engine_map import EngineMapFeed, build_engine_map, engine_ref, feed_of
+from ai.modules.task.global_slots import GlobalSlotRegistry
+from ai.modules.task.task_control import Drain, EngineShape, OpenPipe, TaskControl
+from ai.modules.task.types import EngineState
+
+PIPELINE = {
+    'schema': 2,
+    'name': 'Support bot',
+    'components': [
+        {'id': 'chat_1', 'provider': 'chat'},
+        {'id': 'llm_1', 'provider': 'llm_openai'},
+    ],
+}
+
+
+def _engine(key, *, shared=False, self_driven=False, state=EngineState.RUNNING, holds=()):
+    """A stand-in engine: what the rows read of a ``TaskEngine``."""
+    return SimpleNamespace(
+        engine_key=key,
+        shared=shared,
+        self_driven=self_driven,
+        state=state,
+        source='chat_1',
+        dormant_reason=None,
+        listener_restart_notice=None,
+        holds=frozenset(holds),
+        global_slots=GlobalSlotRegistry(),
+        _pipeline=PIPELINE,
+        _threads=4,
+        _launch=SimpleNamespace(pid=4242),
+        _status=SimpleNamespace(
+            startTime=4000.0, status='Working', metrics=SimpleNamespace(cpu_percent=12.4, cpu_memory_mb=300.2)
+        ),
+    )
+
+
+def _control(n, engine, *, user='user-1', **fields):
+    """A real control named by ``n``, holding ``engine``."""
+    key = f'=control/{n:032x}'
+    return TaskControl(
+        id='acme.bot.chat_1',
+        control_id=key,
+        key=key,
+        address='acme.bot.chat_1',
+        userId=user,
+        caller_id=user,
+        orgId='org-1',
+        owner_kind='user',
+        project_id='bot',
+        source='chat_1',
+        pipeline=PIPELINE,
+        global_key=f'gk-{n}',
+        task=engine,
+        **fields,
+    )
+
+
+def _built(engine, control, node='chat_1', *, user=None, global_key=None, incarnation=1, action='built'):
+    """Apply one slot announcement of ``control`` to the engine's registry."""
+    body = {
+        'action': action,
+        'node': node,
+        'controlId': control.key if control is not None else '',
+        'orgId': 'org-1' if control is not None else '',
+        'userId': (user or control.userId) if control is not None else '',
+        'globalKey': (global_key or control.global_key) if control is not None else '',
+        'incarnation': incarnation,
+        'stackIndex': 0,
+    }
+    holders = {control.key} if control is not None else set()
+    assert engine.global_slots.apply(body, 4500.0, holders) is not None
+
+
+def _map(controls, operator=True, connections=()):
+    """The map of ``controls`` as one viewer is sent it."""
+    return build_engine_map(controls, connections, operator)
+
+
+def _row(rows, control):
+    """The control's row."""
+    return next(row for row in rows['controls'] if row['controlId'] == control.control_id)
+
+
+# ---------------------------------------------------------------------------
+# The rows
+# ---------------------------------------------------------------------------
+
+
+def test_three_controls_on_one_shared_engine_point_to_the_same_engine_row():
+    """A shared engine is one row; each holder has its own row, its own user and its own set."""
+    engine = _engine('shape-hash', shared=True)
+    controls = [_control(n, engine, user=f'user-{n}') for n in (1, 2, 3)]
+    engine.holds = frozenset(c.key for c in controls)
+    for control in controls:
+        _built(engine, control)
+
+    rows = _map(controls)
+
+    assert len(rows['engines']) == 1
+    assert rows['engines'][0]['kind'] == 'shared'
+    assert rows['engines'][0]['holders'] == 3
+    assert rows['engines'][0]['shape'] == ['chat', 'llm_openai']
+    assert {row['engineId'] for row in rows['controls']} == {engine_ref(engine)}
+    assert [row['userId'] for row in rows['controls']] == ['user-1', 'user-2', 'user-3']
+    assert sorted(row['controlId'] for row in rows['globalSets']) == sorted(c.control_id for c in controls)
+    assert all(row['state'] == 'ready' and row['current'] for row in rows['globalSets'])
+
+
+def test_a_private_engines_process_figures_go_to_whoever_sees_its_control():
+    """A private engine serves one owner's controls: its key, pid, CPU and memory are theirs to read."""
+    engine = _engine('shape-hash:user-1')
+    control = _control(1, engine)
+    engine.holds = frozenset({control.key})
+
+    viewer = _map([control], operator=False)['engines'][0]
+
+    assert viewer['kind'] == 'private'
+    assert (viewer['key'], viewer['pid']) == ('shape-hash:user-1', 4242)
+    assert (viewer['cpuPercent'], viewer['memoryMb'], viewer['holders']) == (12, 300, 1)
+
+
+def test_a_shared_engines_process_figures_go_to_an_operator_only():
+    """A shared engine's figures are every holder's work: a holder is sent its kind, shape and state alone."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    engine.holds = frozenset({control.key, 'someone-else'})
+
+    operator = _map([control], operator=True)['engines'][0]
+    holder = _map([control], operator=False)['engines'][0]
+
+    assert (operator['key'], operator['holders']) == ('shape-hash', 2)
+    assert set(holder) == {'id', 'kind', 'shape', 'state', 'startTime'}
+
+
+def test_a_holder_of_a_shared_engine_reads_its_own_counts_and_none_of_the_engines_status():
+    """The row is the control's own: its bindings in flight, and no status line of a shared engine."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    control.stats.totalCount = 5
+    control.stats.completed(10)
+    control.stats.completed(10)
+
+    row = _row(_map([control], operator=False), control)
+
+    assert row['requestsInFlight'] == 3
+    assert row['status'] is None
+    assert (row['stats']['completed'], row['stats']['completedSize']) == (2, 20)
+
+
+def test_a_listener_engines_own_set_belongs_to_its_one_control():
+    """A self-driven engine's default set names no control: it is shown on the one control that holds the engine."""
+    engine = _engine('shape-hash~control:org-1', self_driven=True)
+    control = _control(1, engine)
+    engine.holds = frozenset({control.key})
+    _built(engine, None)
+
+    rows = _map([control])
+
+    assert rows['engines'][0]['kind'] == 'self-driven'
+    assert [row['controlId'] for row in rows['globalSets']] == [control.control_id]
+
+
+def test_a_dormant_control_points_to_no_engine_and_its_stopped_engine_is_not_listed():
+    """An engine that stopped has no process: the control reads dormant and holds nothing in the map."""
+    engine = _engine('shape-hash:user-1', state=EngineState.STOPPED)
+    engine.dormant_reason = 'ttl'
+    control = _control(1, engine)
+
+    rows = _map([control])
+
+    assert _row(rows, control)['state'] == 'dormant'
+    assert _row(rows, control)['engineId'] is None
+    assert rows['engines'] == []
+
+
+def test_a_restarted_control_awaits_a_request_while_its_pipe_drains_on_the_old_engine():
+    """The control points to no engine yet; the old engine is listed through the drain and the open pipe."""
+    old = _engine('old-shape', shared=True)
+    control = _control(1, old)
+    old.holds = frozenset({control.key})
+    control.moved_to = EngineShape(key='new-shape', shared=True, threads=4)
+    control.draining = [Drain(engine=old, global_key='gk-old')]
+    control.open_pipes = {
+        3: [OpenPipe(engine=old, trace_id='chat_1.7.1', correlation_id='c1', opener=('user-1', 'org-1', ''), bytes=64)]
+    }
+    _built(old, control, global_key='gk-old')
+
+    rows = _map([control])
+    row = _row(rows, control)
+
+    assert row['state'] == 'awaiting'
+    assert row['engineId'] is None
+    assert [(d['engineId'], d['globalKey']) for d in row['draining']] == [(engine_ref(old), 'gk-old')]
+    assert row['draining'][0]['since'] == control.draining[0].since
+    assert row['openPipes'] == [
+        {
+            'engineId': engine_ref(old),
+            'slot': 3,
+            'traceId': 'chat_1.7.1',
+            'bytes': 64,
+            'openerId': 'user-1',
+            'openerName': None,
+        }
+    ]
+    assert [engine['id'] for engine in rows['engines']] == [engine_ref(old)]
+    # The set the draining requests run on is the drain's own, so it is the current one there
+    assert [(s['globalKey'], s['current']) for s in rows['globalSets']] == [('gk-old', True)]
+
+
+def test_an_old_configurations_set_is_shown_releasing_beside_the_new_one():
+    """One control, one engine, two sets: the earlier configuration's is releasing and not current."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    engine.holds = frozenset({control.key})
+    _built(engine, control, global_key='gk-before')
+    _built(engine, control, global_key='gk-before', action='releasing')
+    _built(engine, control, incarnation=2)
+
+    sets = {row['globalKey']: row for row in _map([control])['globalSets']}
+
+    assert (sets['gk-before']['state'], sets['gk-before']['current']) == ('releasing', False)
+    assert sets['gk-before']['releasingSince'] == 4500.0
+    assert (sets['gk-1']['state'], sets['gk-1']['current']) == ('ready', True)
+    assert sets['gk-1']['releasingSince'] is None
+    assert sets['gk-before']['id'] != sets['gk-1']['id']
+
+
+def test_one_control_has_a_set_for_each_of_its_callers():
+    """Two callers of one control on one engine are two sets, each with its caller."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    engine.holds = frozenset({control.key})
+    _built(engine, control, user='user-1')
+    _built(engine, control, user='user-9', incarnation=2)
+
+    callers = sorted(row['callerId'] for row in _map([control])['globalSets'])
+
+    assert callers == ['user-1', 'user-9']
+
+
+def test_a_set_of_a_control_the_viewer_does_not_see_is_left_out():
+    """Only the listed controls' sets are in the map, whatever else the engine holds."""
+    engine = _engine('shape-hash', shared=True)
+    mine, other = _control(1, engine, user='user-1'), _control(2, engine, user='user-2')
+    engine.holds = frozenset({mine.key, other.key})
+    _built(engine, mine)
+    _built(engine, other)
+
+    rows = _map([mine])
+
+    assert [row['controlId'] for row in rows['controls']] == [mine.control_id]
+    assert [row['controlId'] for row in rows['globalSets']] == [mine.control_id]
+
+
+def test_names_come_from_the_accounts_of_the_open_connections():
+    """A user or org with a connection open has a name; one without has the id alone."""
+    engine = _engine('shape-hash', shared=True)
+    known, unknown = _control(1, engine, user='user-1'), _control(2, engine, user='user-2')
+    connection = SimpleNamespace(
+        _account_info=SimpleNamespace(
+            userId='user-1', displayName='Ada', email='', organization={'id': 'org-1', 'name': 'Acme'}
+        )
+    )
+
+    rows = _map([known, unknown], connections=[connection])
+
+    assert (_row(rows, known)['userName'], _row(rows, known)['orgName']) == ('Ada', 'Acme')
+    assert _row(rows, unknown)['userName'] is None
+
+
+# ---------------------------------------------------------------------------
+# Failing
+# ---------------------------------------------------------------------------
+
+
+def test_three_failed_bindings_in_a_row_read_as_failing_and_one_that_completes_clears_it():
+    """Failing is about now: the streak of failures, never the lifetime count."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+
+    control.stats.failed()
+    control.stats.failed()
+    assert _row(_map([control]), control)['failing'] is False
+
+    control.stats.failed()
+    row = _row(_map([control]), control)
+    assert (row['failing'], row['failingReason'], row['stats']['failedStreak']) == (True, 'requests', 3)
+
+    control.stats.completed()
+    row = _row(_map([control]), control)
+    assert (row['failing'], row['stats']['failed']) == (False, 3)
+
+
+def test_a_control_whose_engine_crashed_and_has_not_come_back_reads_as_failing():
+    """An engine that crashed after it ran leaves its control dormant and failing until a request starts it again."""
+    engine = _engine('shape-hash:user-1', state=EngineState.STOPPED)
+    engine.dormant_reason = 'crash'
+    control = _control(1, engine)
+
+    row = _row(_map([control]), control)
+
+    assert (row['state'], row['failing'], row['failingReason']) == ('dormant', True, 'engine')
+
+
+def test_an_engine_that_stopped_idle_is_dormant_and_not_failing():
+    """Stopping on the inactivity timer is no failure."""
+    engine = _engine('shape-hash:user-1', state=EngineState.STOPPED)
+    engine.dormant_reason = 'ttl'
+    control = _control(1, engine)
+
+    assert _row(_map([control]), control)['failing'] is False
+
+
+# ---------------------------------------------------------------------------
+# The feed: one snapshot, then what changed
+# ---------------------------------------------------------------------------
+
+
+def _viewer(conn_id, *, visible=None, operator=True):
+    """A stand-in subscribed connection that sees ``visible`` (None: every control)."""
+    conn = SimpleNamespace(
+        _monitors={'*': EVENT_TYPE.DASHBOARD},
+        _session_epoch=1,
+        _account_info=None,
+        send_event=AsyncMock(),
+        get_connection_id=lambda: conn_id,
+        scope=(visible, operator),
+    )
+    conn.engine_map_scope = lambda controls: conn.scope
+    return conn
+
+
+def _server(controls, conns):
+    """A stand-in server holding ``controls`` and the connections."""
+
+    async def send_within(conn_id, send, what):
+        await send
+
+    return SimpleNamespace(
+        _task_control={c.key: c for c in controls},
+        _connections={c.get_connection_id(): c for c in conns},
+        _send_within=send_within,
+        debug_message=MagicMock(),
+    )
+
+
+def _bodies(conn):
+    """The bodies of the dashboard events ``conn`` was sent."""
+    assert all(call.args == ('apaevt_dashboard',) for call in conn.send_event.await_args_list)
+    return [call.kwargs['body'] for call in conn.send_event.await_args_list]
+
+
+@pytest.mark.asyncio
+async def test_a_subscriber_is_sent_the_whole_map_once_and_nothing_while_nothing_changes():
+    """The snapshot is the picture; a tick with no change sends no event."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    conn = _viewer(1)
+    feed = EngineMapFeed(_server([control], [conn]))
+    try:
+        await feed.attach(conn)
+        await feed.tick()
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    (snapshot,) = _bodies(conn)
+    assert (snapshot['action'], snapshot['seq']) == ('engine_map', 0)
+    assert [row['controlId'] for row in snapshot['controls']] == [control.control_id]
+    assert [row['id'] for row in snapshot['engines']] == [engine_ref(engine)]
+
+
+@pytest.mark.asyncio
+async def test_a_change_sends_the_changed_row_whole_and_only_that_row():
+    """A pipe opening on one control sends that control's row; the other control and the engine are not resent."""
+    engine = _engine('shape-hash', shared=True)
+    first, second = _control(1, engine), _control(2, engine)
+    conn = _viewer(1)
+    feed = EngineMapFeed(_server([first, second], [conn]))
+    try:
+        await feed.attach(conn)
+        first.open_pipes = {
+            1: [OpenPipe(engine=engine, trace_id='chat_1.1.1', correlation_id='c', opener=('user-1', 'org-1', ''))]
+        }
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    update = _bodies(conn)[1]
+    assert (update['action'], update['seq']) == ('engine_map_update', 1)
+    assert [row['controlId'] for row in update['controls']] == [first.control_id]
+    assert len(update['controls'][0]['openPipes']) == 1 and 'rung' in update['controls'][0]
+    assert (update['engines'], update['globalSets']) == ([], [])
+    assert update['removed'] == {'controls': [], 'engines': [], 'globalSets': []}
+
+
+@pytest.mark.asyncio
+async def test_a_control_that_ended_and_the_engine_it_alone_pointed_to_are_removed():
+    """Rows that left are named by id: the control, its set, and the engine nothing listed points to any more."""
+    engine = _engine('shape-hash:user-1')
+    control = _control(1, engine)
+    engine.holds = frozenset({control.key})
+    _built(engine, control)
+    conn = _viewer(1)
+    server = _server([control], [conn])
+    feed = EngineMapFeed(server)
+    try:
+        await feed.attach(conn)
+        set_id = _bodies(conn)[0]['globalSets'][0]['id']
+        del server._task_control[control.key]
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    update = _bodies(conn)[1]
+    assert update['removed'] == {
+        'controls': [control.control_id],
+        'engines': [engine_ref(engine)],
+        'globalSets': [set_id],
+    }
+
+
+@pytest.mark.asyncio
+async def test_each_viewer_is_sent_only_the_controls_it_sees_on_a_shared_engine():
+    """Two holders of one shared engine: each gets its own control and set, the engine without figures."""
+    engine = _engine('shape-hash', shared=True)
+    mine, theirs = _control(1, engine, user='user-1'), _control(2, engine, user='user-2')
+    engine.holds = frozenset({mine.key, theirs.key})
+    _built(engine, mine)
+    _built(engine, theirs)
+    me, them = _viewer(1, visible={mine.key}, operator=False), _viewer(2, visible={theirs.key}, operator=False)
+    feed = EngineMapFeed(_server([mine, theirs], [me, them]))
+    try:
+        await feed.attach(me)
+        await feed.attach(them)
+        theirs.stats.totalCount += 1
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    snapshot = _bodies(me)[0]
+    assert [row['controlId'] for row in snapshot['controls']] == [mine.control_id]
+    assert [row['controlId'] for row in snapshot['globalSets']] == [mine.control_id]
+    assert 'holders' not in snapshot['engines'][0] and 'cpuPercent' not in snapshot['engines'][0]
+    # The other holder's request changed the other holder's row alone: this viewer hears nothing of it
+    assert len(_bodies(me)) == 1
+    assert [row['controlId'] for row in _bodies(them)[1]['controls']] == [theirs.control_id]
+    assert theirs.control_id not in str(_bodies(me))
+    assert 'user-2' not in str(_bodies(me))
+
+
+@pytest.mark.asyncio
+async def test_a_run_the_viewer_stops_seeing_is_removed_from_its_map():
+    """Sight is judged every tick: a run that left it is removed, though it still runs."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    conn = _viewer(1, visible={control.key}, operator=False)
+    feed = EngineMapFeed(_server([control], [conn]))
+    try:
+        await feed.attach(conn)
+        conn.scope = (set(), False)
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    assert _bodies(conn)[1]['removed']['controls'] == [control.control_id]
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_whose_permission_lapsed_or_who_unsubscribed_is_fed_nothing_more():
+    """No scope, no DASHBOARD bit, another session or a closed connection: the feed forgets the viewer."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    lapsed, unsubscribed, resigned, closed = (_viewer(n) for n in (1, 2, 3, 4))
+    server = _server([control], [lapsed, unsubscribed, resigned, closed])
+    feed = EngineMapFeed(server)
+    try:
+        for conn in (lapsed, unsubscribed, resigned, closed):
+            await feed.attach(conn)
+        lapsed.scope = None
+        unsubscribed._monitors = {'*': EVENT_TYPE.SUMMARY}
+        resigned._session_epoch = 2
+        del server._connections[4]
+        control.stats.totalCount += 1
+        await feed.tick()
+        assert feed.viewers == 0
+    finally:
+        feed.stop()
+
+    assert [len(_bodies(conn)) for conn in (lapsed, unsubscribed, resigned, closed)] == [1, 1, 1, 1]
+
+
+@pytest.mark.asyncio
+async def test_an_idle_control_reads_the_same_last_activity_every_tick():
+    """Idle time is never pushed: the row carries when the control was last active, which does not move by itself."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    conn = _viewer(1)
+    feed = EngineMapFeed(_server([control], [conn]))
+    try:
+        await feed.attach(conn)
+        time.sleep(0.05)
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    assert len(_bodies(conn)) == 1
+
+
+def test_a_server_has_one_feed():
+    """Every subscriber of a server is fed by the same feed."""
+    server = _server([], [])
+
+    assert feed_of(server) is feed_of(server)

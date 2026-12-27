@@ -94,7 +94,7 @@ def test_d01_login_intents_permissions(live_bot):
     # The intents the *node* would request. _bot_runner is stubbed so _startup
     # builds the bot without opening a second Gateway session.
     async def _intents(**overrides):
-        endpoint = make_endpoint(live_bot.bot, botToken='intent-probe-only', **overrides)
+        endpoint = make_endpoint(live_bot.bot, token='intent-probe-only', **overrides)
         endpoint._bot_runner = mock.AsyncMock()
         await endpoint._startup()
         intents = endpoint._bot.intents
@@ -764,12 +764,12 @@ def test_d14_typing_indicator(live_bot):
 
 def test_d15_fatal_startup_paths(live_bot):
     """Missing token, invalid token, and a missing privileged intent all fail fast."""
-    missing = make_endpoint(live_bot.bot, botToken='')
+    missing = make_endpoint(live_bot.bot, token='')
     with pytest.raises(RuntimeError, match='missing bot token'):
         live_bot.run(missing._startup())
     print('\nD15 missing token: RuntimeError raised by _startup')
 
-    invalid = make_endpoint(live_bot.bot, botToken='live-harness-deliberately-invalid-token')
+    invalid = make_endpoint(live_bot.bot, token='live-harness-deliberately-invalid-token')
     live_bot.run(invalid._startup())
     assert invalid._shutdown_event.wait(timeout=60), '_bot_runner never reported a terminal failure'
     assert invalid._fatal_error == 'Discord Bot: login failed (invalid token)'
@@ -781,7 +781,7 @@ def test_d15_fatal_startup_paths(live_bot):
         return
     from .live_support import load_token
 
-    intent = make_endpoint(live_bot.bot, botToken=load_token(), includeMemberMetadata=True)
+    intent = make_endpoint(live_bot.bot, token=load_token(), includeMemberMetadata=True)
     live_bot.run(intent._startup())
     assert intent._shutdown_event.wait(timeout=60), 'missing privileged intent did not fail the source'
     assert intent._fatal_error is not None

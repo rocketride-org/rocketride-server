@@ -29,19 +29,26 @@ calendar/) subclasses :class:`MicrosoftToolGlobalBase`, sets ``SERVICE`` (its
 :class:`GraphService` profile) and ``SPEC_NAME`` (its AccessSpec in
 ``nodes.core.microsoft_access``), and inherits the whole beginGlobal /
 endGlobal lifecycle. Save-time validation lives in the sibling ``IValidator``
-modules. Unlike the Google Workspace base, there is no discovery-service build
-here - Graph is plain REST, so ``build_auth`` returns a :class:`GraphAuth`
-credential object rather than a service handle. Service-specific post-build
-state hooks in via :meth:`_after_begin`.
+modules. Graph is plain REST, so the control holds a :class:`GraphAuth`
+rather than a service handle. Service-specific post-build state hooks in via
+:meth:`_after_begin`.
 
-The credential (``authType`` and its branch) is the control's. The app
-(``service``) mode fetches the app's tenant, client and secret from the node's
-Microsoft 365 users connection when the pipeline starts. The ``user`` mode
-signs in as before and asks for no connection. The access
-tier and the gate flags (allowHardDelete, allowPublicSharing) are the
-control's configuration too, resolved once here into ``access``, so a call
-cannot raise the tier or turn a gate on: every call of the control is held to
-the same tier and gates.
+One service per package, whichever way it signs in: beginGlobal fetches the
+node's one Microsoft 365 connection (``self.server.credentials('microsoft')``)
+and branches on the credential mode the connection states
+(``credentialMode``). In the ``user`` mode the node calls Graph as the person
+who signed in (``/me``) and keeps the access token as a
+:class:`~nodes.core.signin.SignIn`, which each call renews through its own
+instance's server before it nears its expiry. In the ``app`` mode it acts as
+the connection's app registration (its tenant, client and secret) for the one
+user the connection names (``/users/<userPrincipalName>``); the node's config
+names no user. Which modes a node takes is its services file's
+``credentialModes`` (Excel: ``user`` alone), which the server holds the
+connection to. In either mode the connection must allow the node's access
+tier. The access tier and the gate flags (allowHardDelete,
+allowPublicSharing) are the control's configuration, resolved once here into
+``access``, so a call cannot raise the tier or turn a gate on: every call of
+the control is held to the same tier and gates.
 """
 
 from __future__ import annotations
@@ -51,7 +58,16 @@ from typing import Any, Mapping
 
 from rocketlib import IGlobalBase
 
-from .graph_client import GraphService, acting_user, build_auth
+from .graph_client import GraphService, SignedInAuth, acting_user, app_auth
+
+#: The credential type of the Microsoft 365 connection
+CREDENTIAL_TYPE = 'microsoft'
+
+#: The connection's credential mode in which a person signed in (its ``grant``)
+USER_MODE = 'user'
+
+#: The connection's credential mode in which an app registration acts for one user
+APP_MODE = 'app'
 
 
 class MicrosoftToolGlobalBase(IGlobalBase):
@@ -63,6 +79,13 @@ class MicrosoftToolGlobalBase(IGlobalBase):
     auth: Any = None
     spec: Any = None
     cfg: Any = None
+    #: The sign-in's SignIn in the connection's user mode: None in its app mode, and before the start
+    signin: Any = None
+    #: The user an app-mode control acts for (the connection's userPrincipalName, as ``acting_user`` reads it);
+    #: empty in the user mode, and before the start
+    acting: str = ''
+    #: The connection as the server served it (what it allows among it); held from beginGlobal to endGlobal
+    connection: Any = None
     #: The access tier and gate flags every call of the control is held to (the node's settings), as
     #: ``resolve_control_access`` resolves them; None before the start, so no call is admitted by it
     access: Any = None
@@ -101,14 +124,83 @@ class MicrosoftToolGlobalBase(IGlobalBase):
         except MicrosoftAccessError as error:
             raise ValueError(str(error)) from None
 
+    @property
+    def signed_in(self) -> bool:
+        """Whether this control calls Graph as the person who signed in (the connection's user mode), not as an app."""
+        return self.signin is not None
+
+    def _connect(self) -> None:
+        """
+        Fetch the node's Microsoft 365 connection, once, and hold it.
+
+        Raises:
+            ValueError: No connection could be had, in the server's words (a connection in a mode this node
+                does not take is refused by the server here).
+        """
+        try:
+            self.connection = self.server.credentials(CREDENTIAL_TYPE)
+        except Exception as e:
+            raise ValueError(
+                f'{self.SERVICE.product} signs in with a Microsoft 365 connection, and none could be had ({e}); '
+                "name the connection in this node's settings, or add one on the connection screen"
+            ) from None
+
+    def _sign_in(self) -> None:
+        """
+        Hold the token of the connection's sign-in (its user mode).
+
+        Raises:
+            ValueError: The connection served no token. Never quotes one.
+        """
+        from nodes.core.signin import SignIn
+
+        self.signin = SignIn(CREDENTIAL_TYPE, self.connection)
+        self.auth = SignedInAuth(self.signin)
+
+    def _act_as_app(self) -> None:
+        """
+        Act as the connection's app registration (its app mode), for the one user the connection names.
+
+        Every Graph call of every Microsoft 365 service in this mode targets one user's mailbox,
+        calendar or OneDrive (``/users/<name>``), so a connection that names no user is refused here,
+        at the start, rather than on the first call.
+
+        Raises:
+            ValueError: The connection names no user to act as, a name no user has, or holds no app registration.
+        """
+        fields = self.connection.fields
+        # The name read here is the name the Graph path is built from (acting_user: the same stripping, the same
+        # refusals), so a name can never be checked in one form and sent in another
+        upn = acting_user(fields.get('userPrincipalName'))
+        if not upn:
+            raise ValueError(
+                f'{self.SERVICE.product} acts for one user (its Graph calls target /users/<name>), and the '
+                f"Microsoft 365 connection '{self.connection.name}' is an app registration that names no user to "
+                'act as: give the connection its Act as user (the user principal name the app acts for)'
+            )
+        self.acting = upn
+        # The connection's fields alone: the config is not unpacked into the auth
+        self.auth = app_auth(self.SERVICE, fields)
+
+    def require_allowed(self, setting: str, value: Any) -> None:
+        """
+        Refuse a value of a scoped setting the control's connection does not allow.
+
+        Args:
+            setting: The scoped setting (the service's access setting).
+            value: The value the node would use.
+
+        Raises:
+            rocketlib.CredentialRefused: ``not_allowed``, in the server's words naming the connection and the value.
+        """
+        self.connection.require(setting, value)
+
     def beginGlobal(self) -> None:
         from depends import depends  # type: ignore
 
         # The shared requirements.txt lives at the tool_microsoft_365/ level.
         depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
-        # The resolved view holds the active authType branch flattened beside the
-        # access tier and the gate flags (allowPublicSharing, allowHardDelete).
         cfg = self.config
         self.spec = self._spec()
         self.cfg = cfg
@@ -118,35 +210,37 @@ class MicrosoftToolGlobalBase(IGlobalBase):
         # so a tier the service does not offer fails the start first
         self.access = self._resolve_access(cfg)
 
-        if cfg['authType'] == 'user':
-            self.auth = build_auth(self.SERVICE, cfg['authType'], cfg)
+        self._connect()
+        # The node's access level is one the connection allows, in either mode, or the start is refused
+        self.require_allowed(self.spec.setting, self.access.tier)
+        # The connection states how it reaches Graph; the server has already refused a mode this node does not take
+        mode = self.connection.fields.get('credentialMode')
+        if mode == USER_MODE:
+            self._sign_in()
+        elif mode == APP_MODE:
+            self._act_as_app()
         else:
-            # The app mode: the tenant, client and secret are its Microsoft 365 users connection's
-            # deferred: an engine-path import
-            from ai.common.scopes import scopes_admit
-
-            creds = self.server.credentials('microsoft_users')
-            # The connection lists the users the app may act as: the node's acting user must be one.
-            # Read by the one rule every type's list is read by, so a list of "*" or "*@example.com"
-            # admits as the server would admit it.
-            #
-            # The name CHECKED here is the name the Graph path is built from (acting_user: the same
-            # stripping, the same refusals), so a name can never be admitted in one form and sent in
-            # another. Without that, a list of "*@example.com" would admit
-            # "victim@example-other.com#@example.com" and the path, cut at the "#", would reach a
-            # user the list does not cover. A name the node does not give is refused here too.
-            upn = acting_user(cfg)
-            users = tuple(creds.fields.get('scopes') or ())
-            if not upn or not scopes_admit(users, upn):
-                raise ValueError("The Microsoft 365 users connection does not list this node's acting user")
-            # The connection's fields alone: the config is not unpacked into the auth.
-            # The app branch of build_auth reads the tenant, the client and its secret, which are
-            # all the connection's; the acting user is checked above and is not part of the auth.
-            self.auth = build_auth(self.SERVICE, cfg['authType'], creds.fields)
+            raise ValueError(
+                f"{self.SERVICE.product}: the Microsoft 365 connection '{self.connection.name}' states no credential "
+                f'mode this node knows ({USER_MODE} or {APP_MODE}); edit the connection and choose how it signs in'
+            )
         self._after_begin(cfg)
+
+    def renew(self, server: Any) -> None:
+        """
+        Ask the server again for the sign-in's token when it nears its expiry, through the calling instance's server.
+
+        Args:
+            server: The calling instance's ``self.server``, which carries the call's binding.
+        """
+        if self.signin is not None:
+            self.signin.token(server)
 
     def endGlobal(self) -> None:
         self.auth = None
         self.spec = None
         self.cfg = None
+        self.signin = None
+        self.acting = ''
+        self.connection = None
         self.access = None

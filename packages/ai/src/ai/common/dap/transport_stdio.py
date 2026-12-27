@@ -96,6 +96,7 @@ Usage Patterns:
 import json
 import asyncio
 from typing import Callable, Dict, Any, Optional
+from rocketride._json_numbers import dumps_json
 from rocketride.core.redaction import traced
 from ai.constants import CONST_EXIT_FRAME_WAIT_SECONDS, CONST_TRANSPORT_PROCESS_WAIT_TIMEOUT
 from . import TransportBase
@@ -610,7 +611,7 @@ class TransportStdio(TransportBase):
                 self._debug_protocol(traced('SEND', message))
 
             # Serialize message to JSON with newline delimiter
-            json_content = json.dumps(message, separators=(',', ':'))
+            json_content = dumps_json(message, separators=(',', ':'))
             message_bytes = (json_content + '\n').encode('utf-8')
 
             # Send to subprocess stdin
@@ -889,6 +890,7 @@ class TransportStdio(TransportBase):
         - '>DL*json_data' - pip install info
         - '>USR**json' - User data for prompting
         - '>SSE*json' - Real-time node-to-UI message (pipe_id + traceId + type + optional data)
+        - '>GLB*json' - An IGlobal slot was built, marked for release or ended (for the engine's registry only)
         - '>DUMP*file_name' - Crash dump written
         - '>EXIT*exit_code_hex*exit_message' - Process exit (code Crash: the engine caught a crash), see _exit_frame
         - '>CUT*1*text' / '>CUT*0*text' - A piece of a node line the engine's output sink cut, and its last piece
@@ -1044,7 +1046,7 @@ class TransportStdio(TransportBase):
                     }
                 )
 
-        # Parse user messages: '>USR*htmlstr'
+        # Parse user messages: '>USR*json' (bare list, or {'traceId': int, 'notes': [...]})
         elif message.startswith('>USR*'):
             try:
                 parts = message.split('*', 1)
@@ -1053,11 +1055,17 @@ class TransportStdio(TransportBase):
                     value = json.loads(jsonmessage)
                 else:
                     value = []
-                await self._transport_receive(
-                    {'type': 'event', 'event': 'apaevt_status_user', 'body': {'notes': value}}
-                )
+                if isinstance(value, dict):
+                    if 'notes' not in value or not isinstance(value['notes'], list):
+                        raise ValueError('USR object must contain a list in "notes"')
+                    body: Dict[str, Any] = {'notes': value['notes']}
+                    if 'traceId' in value:
+                        body['traceId'] = value['traceId']
+                else:
+                    body = {'notes': value}
+                await self._transport_receive({'type': 'event', 'event': 'apaevt_status_user', 'body': body})
             # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
-            except (json.JSONDecodeError, RecursionError, IndexError) as e:
+            except (ValueError, RecursionError, IndexError) as e:
                 self._debug_message(f'Malformed USR message: {message}, error: {e}')
                 await self._transport_receive(
                     {
@@ -1260,6 +1268,21 @@ class TransportStdio(TransportBase):
                 )
             except Exception as e:
                 self._debug_message(f'Malformed SSE message: {message}, error: {e}')
+
+        # Parse IGlobal slot announcements: '>GLB*{"action": "built" | "releasing" | "ended", "controlId": ...,
+        # "incarnation": 7, ...}' (IPythonGlobalBase::announceSlot; the registry reads and checks the fields). The
+        # line names controls, so it is for the engine's own registry
+        # (TaskEngine, global_slots) and a malformed one is dropped, never echoed as output: on a shared engine
+        # an output line reaches other holders
+        elif message.startswith('>GLB*'):
+            try:
+                payload = json.loads(message.split('*', 1)[1])
+                if not isinstance(payload, dict):
+                    raise ValueError('not an object')
+                await self._transport_receive({'type': 'event', 'event': 'apaevt_global_slot', 'body': payload})
+            # RecursionError, not a ValueError, is what json.loads raises for JSON nested past its depth limit
+            except (ValueError, RecursionError, IndexError) as e:
+                self._debug_message(f'Malformed GLB message dropped: {e}')
 
         # Parse the pieces of a node line the engine's output sink cut:
         # '>CUT*1*text' is a piece the sink ended itself (at its longest line,

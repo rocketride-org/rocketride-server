@@ -333,12 +333,14 @@ class PublicationUsage(TypedDict):
 
     Attributes:
         pipe: Published pipe name, ``developerId.pipeId``.
-        rung: Rung that answered: ``dev``, ``me``, ``team``, ``org`` or ``public``.
-        team: Answering team (the publication's audience slot), or None for a
-            development run.
+        rung: Rung that answered: ``me``, ``team``, ``org`` or ``public``. A
+            pipeline a person sent answers on ``me``.
+        team: Answering team (the publication's audience slot), or None when
+            no publication answered (a pipeline a person sent).
         teamName: Display name of the answering team when it is one of the
             org's own teams, else None.
-        version: Artifact version that answered, or None for a development run.
+        version: Artifact version that answered, or None when no publication
+            answered (a pipeline a person sent).
         requestCount: Requests served in the period.
         credits: Consumption per resource type (absolute values).
     """

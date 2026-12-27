@@ -33,14 +33,14 @@ import re
 import functools
 import json
 import urllib.error
-import urllib.parse
 import urllib.request
+
+from ai.common.utils.url_path import path_of, path_segment
 
 from .. import graph_client
 
 SERVICE = graph_client.GraphService(product='OneDrive', superset_scopes=frozenset({'Files.ReadWrite.All'}))
 
-token_scope_report = functools.partial(graph_client.token_scope_report, SERVICE)
 request = functools.partial(graph_client.request, SERVICE)
 
 # Graph's ceiling for a single PUT .../content upload; above this a resumable
@@ -50,11 +50,6 @@ SIMPLE_UPLOAD_LIMIT = 4 * 1024 * 1024
 CHUNK_SIZE = 5 * 1024 * 1024
 # Above this, onedrive_download returns a downloadUrl instead of inlining bytes.
 DOWNLOAD_INLINE_LIMIT = 1024 * 1024
-
-
-def _seg(value: str) -> str:
-    """URL-encode a single path segment (item/permission ids may contain '!' etc.)."""
-    return urllib.parse.quote(value, safe='')
 
 
 _ITEM_ID_RE = re.compile(r'[A-Za-z0-9!]{15,}$')
@@ -68,26 +63,29 @@ def looks_like_item_id(value: str) -> bool:
 def it(base: str, item: str) -> str:
     """Item address for a drive path ('Docs/a.pdf', containing '/') or a single-segment item id.
 
-    A path may have multiple already-valid segments, so each segment is
-    percent-encoded (``safe='/'`` preserves the separators) before being
-    interpolated into the ``root:/{path}:`` addressing form — an unencoded
-    space raises ``http.client.InvalidURL`` and an unencoded ``#`` truncates
-    the path, silently addressing the wrong item. A bare item id is a single
-    path component and is URL-escaped via ``_seg``. Leading/trailing
-    separators are dropped, so ``''``, ``'/'`` and ``'root'`` all address the
-    drive root (``root://:`` is not a valid Graph path).
+    A path's segments are each percent-encoded (``path_of``) before being
+    interpolated into the ``root:/{path}:`` addressing form, so a space or a
+    ``#`` stays inside its segment; a ``.`` or ``..`` segment, an empty one, a
+    backslash, a %-escape or a control character is refused, so no path
+    leaves the acting user's drive. A bare item id is a single path component
+    (``path_segment``). Leading/trailing separators are dropped, so ``''``,
+    ``'/'`` and ``'root'`` all address the drive root (``root://:`` is not a
+    valid Graph path).
+
+    Raises:
+        ValueError: A path or an id that could reach another path.
     """
     item = item.strip('/')
     if not item or looks_like_item_id(item):
-        return f'{base}/drive/items/{_seg(item or "root")}'
-    return f'{base}/drive/root:/{urllib.parse.quote(item, safe="/")}:'
+        return f'{base}/drive/items/{path_segment(item or "root", "item")}'
+    return f'{base}/drive/root:/{path_of(item, "path")}:'
 
 
 def parent_ref(target_folder: str) -> dict:
-    """``parentReference`` body for a target given as a drive path or an item id."""
+    """``parentReference`` body for a target given as a drive path (each segment held as ``it`` holds it) or an item id."""
     if looks_like_item_id(target_folder):
         return {'id': target_folder}
-    return {'path': f'/drive/root:/{urllib.parse.quote(target_folder, safe="/")}'}
+    return {'path': f'/drive/root:/{path_of(target_folder, "target folder")}'}
 
 
 def upload_chunk(auth, session_url: str, chunk: bytes, start: int, end: int, total: int) -> dict:

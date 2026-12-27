@@ -53,7 +53,7 @@ function makeClientShell(): { client: RocketRideClient; calls: Array<{ command: 
 	shell.buildRequest = (command: string, fields: { arguments: Record<string, unknown> }) => ({ command, ...fields });
 	shell.request = async (request: { command: string; arguments: Record<string, unknown> }) => {
 		calls.push({ command: request.command, args: request.arguments });
-		return { success: true, body: { token: 'ctl-1', resolved: '@spec' } };
+		return { success: true, body: { token: 'ctl-1', resolved: '@me' } };
 	};
 	shell.debugMessage = () => undefined;
 	return { client, calls };
@@ -99,6 +99,16 @@ describe('an app pipe by reference', () => {
 		expect(result.errors).toEqual([]);
 	});
 
+	it("validate() sends appId beside a pipeline: its connections are keyed in the app's namespace", async () => {
+		const { client, calls } = makeClientShell();
+		const pipeline = { schema: 2, components: [], project_id: 'p' };
+		await client.validate({ pipeline, appId: 'store.viewer' });
+		expect(calls[0]).toEqual({ command: 'rrext_validate', args: { pipeline, appId: 'store.viewer' } });
+		// Without it, none is sent: the server keys under the session's developer id
+		await client.validate({ pipeline });
+		expect(calls[1].args).not.toHaveProperty('appId');
+	});
+
 	it('refuses app beside a pipeline, a file, a name, a token or an app id, before any request', async () => {
 		const { client, calls } = makeClientShell();
 		const pipeline = { schema: 2, components: [], project_id: 'p' };
@@ -110,6 +120,7 @@ describe('an app pipe by reference', () => {
 		await expect(client.submit({ app: APP, appId: 'store.viewer' })).rejects.toThrow('takes no appId');
 		await expect(client.validate({ app: APP, pipeline })).rejects.toThrow('exactly one of pipeline or app');
 		await expect(client.validate({})).rejects.toThrow('exactly one of pipeline or app');
+		await expect(client.validate({ app: APP, appId: 'store.viewer' })).rejects.toThrow('takes no appId');
 		expect(calls).toEqual([]);
 	});
 

@@ -171,7 +171,9 @@ tiktoken downloads them from, `openaipublic.blob.core.windows.net`: the build
 needs to reach it. `./builder container:test` builds them and checks the node image as a run gets it: with capabilities dropped the
 engine is non-dumpable, every requirement file the cache was warmed from
 installs from it with no network (a node's file with that node's folder mounted
-where a run puts it), tiktoken's encodings load with no network, and a uid
+where a run puts it; with a model server, which leaves torch out, the files of
+a node that needs another version of one of the engine's packages or resolves
+only with torch left out), tiktoken's encodings load with no network, and a uid
 other than 1000 in the image's group can write what a run writes and install
 (`docker/test-node-image.sh`).
 That last one matters because a task runs as the engine's own uid and gid with
@@ -181,7 +183,9 @@ resolution needs a local inference runtime — torch, or onnxruntime, which
 depends() installs as the 430 MB onnxruntime-gpu on Linux — are not warmed: the
 warm step lists them, and fails the build unless the file is installed only
 without a model server (`inference_allowed` in `docker/warm-wheel-cache.sh`) —
-otherwise every run would download it. Then it runs `nodes:test` with every task
+otherwise every run would download it. A node the installer refuses as a
+conflict with the engine's packages is listed too; a node whose resolve fails
+three times for another reason (the index out of reach) fails the build. Then it runs `nodes:test` with every task
 in a container (`--runtime=docker`, see the self-hosting docs) and compares
 nothing by itself: the same tests pass under both runtimes. Without a daemon the
 image and test steps skip loudly; the staging steps before them (`nodes:build`,

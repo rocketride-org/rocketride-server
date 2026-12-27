@@ -24,6 +24,8 @@
 
 """Configuration for media_inspect."""
 
+import threading
+
 from rocketlib import IGlobalBase
 
 
@@ -34,11 +36,21 @@ class IGlobal(IGlobalBase):
     per-call parameter the instance reads from ``self.settings``.
     """
 
+    def first_without_media(self) -> bool:
+        """True for this caller's first object without audio or video, however many arrive together."""
+        with self._without_media_lock:
+            first = not self._without_media
+            self._without_media = True
+        return first
+
     def beginGlobal(self):
         """Install the dependencies; every key of the node is read per call from its settings."""
         from depends import load_depends
 
         load_depends(__file__)
+        # Whether this caller was told that an object brought no audio or video
+        self._without_media = False
+        self._without_media_lock = threading.Lock()
 
     def endGlobal(self):
         """No persistent media or storage binding is retained by the global."""

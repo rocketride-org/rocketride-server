@@ -11,7 +11,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { connectionKey, describeSources, otherWaysIn, pickSource, takesFile, takesHint, wayHint, wayName, waysIn } from '../src/core/sources';
+import { agentKey, describeSources, otherWaysIn, pickSource, takesFile, takesHint, wayHint, wayName, waysIn } from '../src/core/sources';
 import type { SourceLike, SourceMap } from '../src/core/sources';
 
 // What the server says about each node, from nodes/src/nodes/*/services*.json.
@@ -98,10 +98,10 @@ test('wayHint: the bar hint, or "Takes questions." for typed input only', () => 
 	assert.equal(wayHint(tools), '');
 });
 
-test('connectionKey: the source the pipe address resolved to, else the address as opened', () => {
+test('agentKey: the source the pipe address resolved to, else the address as opened', () => {
 	const sources = describeSources(sourcesOf({ 'a.p.ask': 'chat' }));
-	assert.equal(connectionKey(pickSource(sources, 'a.p'), 'a.p'), 'a.p.ask');
-	assert.equal(connectionKey(null, 'a.p'), 'a.p');
+	assert.equal(agentKey(pickSource(sources, 'a.p'), 'a.p'), 'a.p.ask');
+	assert.equal(agentKey(null, 'a.p'), 'a.p');
 });
 
 test('takesFile and takesHint: tags takes any file; a media lane only its own type', () => {

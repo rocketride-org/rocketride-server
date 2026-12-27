@@ -94,9 +94,9 @@ The tool-server name defaults to `postgres` and labels this node in the messages
 
 ## Authentication
 
-The node has no host, port, user or password field. Its service declares a `postgres` credential, so the password lives in an **Agent Connections** connection of the PostgreSQL type, kept encrypted in the server's keyring: add one in Settings → Agent Connections with the server's host, port, user and password and the databases it may open, then choose it for the node (for yourself, your team or the workspace). The node fetches its connection when the pipeline starts, and each store, when it opens, logs in to PostgreSQL directly with the connection's host, port, user and password and its TLS settings (a root certificate, a client certificate and key are written to files only the engine's user can read, and removed when the pipeline ends). The password may be left empty for a server that lets its user in without one (trust authentication), as libpq allows; a server that asks for a password then refuses the login. A refused login is reported with the driver's own error. The connection must allow the node's database, which is checked when the pipeline starts; the node asks for the connection's write tier, since it creates its table and writes chunks.
+The node has no host, port, user or password field. Its service declares a `postgres` credential, so the password lives in an **Agent Connections** connection of the PostgreSQL type, kept encrypted in the server's keyring: add one in Settings → Agent Connections with the server's host, port, user and password and the databases it may open, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its connection when the pipeline starts, and each store, when it opens, logs in to PostgreSQL directly with the connection's host, port, user and password and its TLS settings (a root certificate, a client certificate and key are written to files only the engine's user can read, and removed when the pipeline ends). The password may be left empty for a server that lets its user in without one (trust authentication), as libpq allows; a server that asks for a password then refuses the login. A refused login is reported with the driver's own error. The connection must allow the node's database, which is checked when the pipeline starts; leave the database empty to use the one the connection allows. The node creates its table and writes chunks, so its connection needs **May write** on: without it the node logs in as the connection's read-only user and refuses every write before anything is sent.
 
-A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen"), and so is one whose connection does not allow the node's database.
+A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one"), and so is one whose connection does not allow the node's database.
 
 A save checks the table's name and probes nothing: the connection is the keyring's, which a save does not open, and it is tested from the Agent Connections screens.
 
@@ -153,12 +153,11 @@ transaction rolls back and the previous rows remain in place.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `postgres.profile` | `string` | **Type of PostgreSQL host**<br/>Connect to... | `"local"` |
-| `postgres.provider` | `string` |  | const: `"postgres"` |
-| `postgres.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names postgres.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"postgres"` |
-| `vector.collection` | `string` | **Table**<br/>Name of the table to store vectors. | `"rocketride"` |
-| `vector.local.database` | `string` | **Database**<br/>Name of the database. The node's connection must allow it. | `"postgres"` |
-| `vector.similarity` | `string` | **Similarity Metric**<br/>The similarity metric to use for vector search | `"cosine"` |
+| `database` | `string` | **Database**<br/>Name of the database. The node's connection must allow it. Leave it empty to use the one database the connection allows. |  |
+| `collection` | `string` | **Table**<br/>Name of the table to store vectors. | `"rocketride"` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `similarity` | `string` | **Similarity Metric**<br/>The similarity metric to use for vector search | `"cosine"` |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names postgres.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"postgres"` |
 
 ## Dependencies
 

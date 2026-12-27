@@ -21,7 +21,7 @@
 # SOFTWARE.
 # =============================================================================
 
-from rocketlib import AVI_ACTION, IInstanceBase
+from rocketlib import AVI_ACTION, IInstanceBase, warning
 from .IGlobal import IGlobal
 
 
@@ -39,7 +39,19 @@ class IInstance(IInstanceBase):
         self._active_lane = None
 
     def endInstance(self):
-        self._audio = None
+        """
+        End the instance; a stream that never got its END is ended here.
+
+        Its player still holds the lock every player of this node shares, so
+        ffmpeg is ended and the END the stream missed releases the lock.
+        """
+        audio, self._audio = getattr(self, '_audio', None), None
+        if audio is not None and self._active_lane is not None:
+            audio.end_decoding()
+            try:
+                audio.writeAVI(AVI_ACTION.END, '', b'')
+            except Exception as e:
+                warning(f'audio_player: ending an unfinished {self._active_lane} stream failed: {e}')
         self._active_lane = None
 
     def _guard_lane(self, lane: str, action: int):

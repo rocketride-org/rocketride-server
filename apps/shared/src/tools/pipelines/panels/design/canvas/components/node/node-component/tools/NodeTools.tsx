@@ -73,7 +73,7 @@ export default function NodeTools({ invokeSourceKeys }: INodeToolsProps): ReactE
 				display: 'flex',
 				justifyContent: 'center',
 				gap: '40px',
-				backgroundColor: 'var(--rr-bg-surface)',
+				backgroundColor: 'var(--rr-bg-paper)',
 				padding: '0.3rem 0.6rem 0.4rem',
 			}}
 		>

@@ -28,6 +28,7 @@ import os
 
 from typing import Any, Dict, Mapping
 
+from ai.common.database.logins import login_of
 from ai.common.database.tls import libpq_connect_args, libpq_hosts, pem_file
 from ai.common.store import StoreGlobalBase
 
@@ -66,17 +67,24 @@ class IGlobal(StoreGlobalBase):
 
     CREDENTIAL_TYPE = 'postgres'
 
-    # Its connection lists the databases it may open, and the node names one
-    CREDENTIAL_CONFIG_TARGETS = ('database',)
+    # Its service scopes the database, which the node names (or takes from its connection when the
+    # connection allows exactly one)
+    SCOPED_SETTINGS = ('database',)
 
     def _build_client(self, creds: Any) -> Any:
-        """Take the login from the connection: its server, its user and its TLS settings, on the node's database."""
+        """Take the login from the connection: its server, its user and its TLS settings, on the node's database.
+
+        The user is the write login when the connection hands one (its May write is on), else the read-only
+        user, and then the node writes nothing (``may_write``). The database is the one the node names, or
+        the connection's one, checked against the connection before this is called (``scoped``).
+        """
         fields = creds.fields
+        login = login_of(creds)
+        self.may_write = login.may_write
         params: Dict[str, Any] = {
-            'user': fields['user'],
-            'password': fields['password'],
-            # Trimmed, as the store reads it, so the session opens the database the node names
-            'dbname': (self.config['database'] or '').strip(),
+            'user': login.user,
+            'password': login.password,
+            'dbname': self.scoped['database'],
             'connect_timeout': CONNECT_TIMEOUT,
         }
         # The field holds up to eight hosts, each with its own port where it differs: libpq

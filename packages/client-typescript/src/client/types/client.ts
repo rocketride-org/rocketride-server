@@ -30,6 +30,7 @@
  */
 
 import { ConnectionException } from '../exceptions/index.js';
+import type { ConnectionUse } from './deploy.js';
 
 /**
  * Stack trace information for errors.
@@ -346,6 +347,29 @@ export interface OrgInfo {
 	isLastAdmin?: boolean;
 }
 
+/** One app in a Desktop group. `by`: who put it there ('me', 'team:<id>', 'org'); an app can carry several. */
+export interface DesktopGroupApp {
+	id: string;
+	by: string[];
+}
+
+/** One Desktop group. The first group of a layout has id 'mine'. */
+export interface DesktopGroup {
+	id: string;
+	name: string;
+	collapsed: boolean;
+	apps: DesktopGroupApp[];
+}
+
+/** The person's Desktop groups in the active organization. Pass `rev` back to `account.setDesktop()`. */
+export interface DesktopLayout {
+	version: 1;
+	rev: number;
+	groups: DesktopGroup[];
+	/** Set when team and workspace apps arrive by push; a Remove on their tiles then sticks. */
+	push?: boolean;
+}
+
 /**
  * Full identity and authorisation payload returned by the server after a
  * successful authentication handshake (`auth` command).
@@ -354,8 +378,6 @@ export interface OrgInfo {
  * an `apaext_account` event (e.g. after a plan change). The `userToken`
  * field is used for subsequent reconnects in persist mode.
  */
-
-
 export interface ConnectResult {
 	/**
 	 * Short-lived RocketRide session token (`rr_…`) that can be replayed on
@@ -396,7 +418,7 @@ export interface ConnectResult {
 	/**
 	 * ID of the user's HOME team (the first of `teamOrder`). It carries NO
 	 * authorization meaning: it is the billing and environment-layer context
-	 * for dev runs and for `@me` publishes. Team-scoped operations always name
+	 * for pipelines you send and for `@me` publishes. Team-scoped operations always name
 	 * their team explicitly — there is no default-team fallback.
 	 */
 	devTeam: string;
@@ -466,7 +488,19 @@ export interface ConnectResult {
 	 * plan's name or null. Absent from a server that sells no plans (open
 	 * source): nothing is gated on a plan there.
 	 */
-	platformPlan?: { appId: string; status: string; plan: string | null };
+	platformPlan?: {
+		appId: string;
+		status: string;
+		plan: string | null;
+		/** The plan's token allowance for the current period, when the plan has one; `interval` says how often a held plan's tokens come. */
+		allowance?: { tokens: number; periodStart: string | null; periodDays: number; interval?: 'month' | 'year' | null } | null;
+	};
+
+	/**
+	 * The person's Desktop groups. Absent from a server that does not store
+	 * groups (open source): draw today's grid.
+	 */
+	desktopLayout?: DesktopLayout;
 
 	/**
 	 * True when the user is authenticated but not yet granted full app access.
@@ -594,6 +628,9 @@ export interface AppManifestEntry {
 	/** The publisher's developer id, derived by the server from the id's namespace (`acme` for `acme.reports`); never authored. */
 	publisher?: string;
 
+	/** The publishing organization's display name, how a person is shown who published it. Absent when the organization has no name on record or the server could not read it: show `publisher` then. */
+	publisherName?: string;
+
 	/** URL of the version's readme (`/apps/<id>/v<N>/...`, `/pipelines/<id>/v<N>/...` for an agent). Absent when the manifest declares none. */
 	readme?: string;
 
@@ -613,6 +650,9 @@ export interface AppManifestEntry {
 	/** The rung whose publication answers the caller: `'personal'`, `'team'`, `'org'` or `'public'`. */
 	rung?: string;
 
+	/** The answering team's id on a `'team'` rung entry. Absent on every other rung. */
+	teamId?: string;
+
 	/** An agent entry's one-line pitch from its store block. Absent on an app. */
 	tagline?: string;
 
@@ -624,6 +664,13 @@ export interface AppManifestEntry {
 
 	/** The source an agent entry's address names when it names none. Absent on an app. */
 	defaultSource?: string;
+
+	/**
+	 * What the entry's version uses: one entry per node of its pipelines that
+	 * takes a connection (an app's carry `pipe`). Absent for a version that
+	 * records nothing: read that as "not recorded", never as "uses nothing".
+	 */
+	uses?: ConnectionUse[];
 }
 
 /**

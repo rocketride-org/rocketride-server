@@ -2,6 +2,7 @@
 	"title": "Landing.ai Extract",
 	"version": "1.0.0",
 	"protocol": "rocketride.landing_ai_extract://",
+	"permission": "read",
 	"classType": ["data"],
 	"capabilities": [],
 	"register": "filter",

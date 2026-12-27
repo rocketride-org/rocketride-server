@@ -44,13 +44,9 @@ Pipeline agents address the functions below as `<node id>.<function>`. The confi
 
 ## Configuration
 
-Provide the Atlas connection URI, database, collection, and retrieval score. The node creates the collection and its indexes when it first receives documents. Keep those index choices stable for an existing collection; this implementation checks for an index name but does not rebuild a differently shaped vector index for you.
+Choose the node's MongoDB Atlas connection, then set the database, collection, and retrieval score. The node creates the collection and its indexes when it first receives documents. Keep those index choices stable for an existing collection; this implementation checks for an index name but does not rebuild a differently shaped vector index for you.
 
-### Connection URI, database, and collection
-
-The host is a MongoDB SRV URI in the form `mongodb+srv://user:password@cluster.example.mongodb.net`, optionally followed by a path and query options such as `/?retryWrites=true`. The URI carries the credentials; the node has no separate API key. Left empty, the node uses a MongoDB Atlas connection instead (see [Agent Connections](#agent-connections)). The runtime client is constructed from the URI, including its credentials. Use this node only with an Atlas endpoint that supports the indexes it creates; a connection string for some other MongoDB deployment is not an equivalent replacement.
-
-**CA certificate** (optional) is the PEM certificate of the CA behind the server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the machine's usual roots and the server's outbound CA, never instead of them, and giving one turns TLS on for a URI that does not already. A URI that turns TLS off (`tls=false` or `ssl=false`) cannot take one: remove that option, or set `tls=true`, before adding the CA. The server's outbound CA never turns TLS on for such a URI. It takes the place of a `tlsCAFile` in the URI, which the node refuses.
+### Database and collection
 
 Database names cannot contain `/`, `\\`, spaces, quotes, `$`, `*`, `<`, `>`, `:`, `|`, or `?`, and are at most 64 characters. Collection names cannot start with `system.`, cannot contain `$`, and are at most 120 characters. Correct invalid names before saving: the validation is intended to catch a doomed deployment rather than let the first ingest fail later.
 
@@ -84,13 +80,13 @@ The name defaults to `atlas` and labels this store in tool-response messages. Pi
 
 ## Authentication
 
-Supply the MongoDB SRV URI, including its credentials, as the host value; it is the only credential the node takes, and the runtime client is constructed from it. The node has no separate local or unauthenticated profile.
+The node signs in with its **MongoDB Atlas** connection (Settings > Agent Connections > Add connection > MongoDB Atlas, then name it in the node's settings, for yourself, your team or the workspace); its own settings hold no credential. The connection holds the connection string and an optional CA certificate; the database, the collection and every other setting are the node's. The node fetches the connection when the pipeline starts and keeps its client until the pipeline ends; the user name and password go only to the cluster the string names. A pipeline whose node has no connection fails to start with a sentence naming what to do.
 
-### Agent Connections
+The connection string is a MongoDB SRV URI in the form `mongodb+srv://user:password@cluster.example.mongodb.net`, optionally followed by a path and query options such as `/?retryWrites=true`. The URI carries the credentials; there is no separate API key. Use this node only with an Atlas endpoint that supports the indexes it creates; a connection string for some other MongoDB deployment is not an equivalent replacement.
 
-With **Connection string** empty, the node holds no credential of its own: it uses the connection string a **MongoDB Atlas** connection holds (Settings > Agent Connections > Add connection > MongoDB Atlas, then choose it for the node, for yourself, your team or the workspace). The connection holds the connection string only; the database, the collection and every other setting stay the node's. The node fetches the connection when the pipeline starts and keeps its client until the pipeline ends; the user name and password go only to the cluster the string names. The connection's string is checked as the node's own is (below). A pipeline whose node has neither a connection string nor a connection fails to start with a sentence naming what to do. The node's **CA certificate** setting is used for the connection's cluster as for its own string. Every pipeline saved with a connection string runs exactly as before and asks for no connection.
+The connection's **CA certificate** (optional) is the PEM certificate of the CA behind the server's own certificate, for a server behind a private CA or with a self-signed certificate. It is trusted beside the machine's usual roots and the server's outbound CA, never instead of them, and giving one turns TLS on for a URI that does not already. A URI that turns TLS off (`tls=false` or `ssl=false`) cannot take one: remove that option, or set `tls=true`, before adding the CA. The server's outbound CA never turns TLS on for such a URI. It takes the place of a `tlsCAFile` in the URI, which the node refuses.
 
-The node signs in only with what the URI itself holds: a user name and password (SCRAM, the default, or PLAIN), or for `authMechanism=MONGODB-AWS` an AWS key and secret as the user name and password. A URI whose `authMechanism` would sign in with what the engine holds (`MONGODB-OIDC`, `GSSAPI`, `MONGODB-X509`, or `MONGODB-AWS` without a key and secret in the URI), or whose `authMechanismProperties` names `ENVIRONMENT` or a token file, is named in a warning when it is saved and refused when the node starts. The same holds for a TLS option pymongo reads from the engine's disk (`tlsCertificateKeyFile`, `tlsCAFile`, `tlsCRLFile`; the refusal of `tlsCAFile` names the **CA certificate** setting in its place), for one that turns off the check of the cluster's certificate or name (`tlsInsecure`, `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`, unless set to `false`), and for an option part holding a second `?`. The warning and the refusal name the option and never the URI.
+The node signs in only with what the URI itself holds: a user name and password (SCRAM, the default, or PLAIN), or for `authMechanism=MONGODB-AWS` an AWS key and secret as the user name and password. A URI whose `authMechanism` would sign in with what the engine holds (`MONGODB-OIDC`, `GSSAPI`, `MONGODB-X509`, or `MONGODB-AWS` without a key and secret in the URI), or whose `authMechanismProperties` names `ENVIRONMENT` or a token file, is refused when the node starts. The same holds for a TLS option pymongo reads from the engine's disk (`tlsCertificateKeyFile`, `tlsCAFile`, `tlsCRLFile`; the refusal of `tlsCAFile` names the connection's **CA certificate** in its place), for one that turns off the check of the cluster's certificate or name (`tlsInsecure`, `tlsAllowInvalidCertificates`, `tlsAllowInvalidHostnames`, unless set to `false`), and for an option part holding a second `?`. The refusal names the option and never the URI, and says the string is changed under Settings > Agent Connections.
 
 ## Notes
 
@@ -121,10 +117,10 @@ The agent `search` function performs semantic retrieval and the agent `upsert` f
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `atlas.provider` | `string` |  | const: `"atlas"` |
-| `atlas.serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names atlas.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"atlas"` |
-| `vector.cloud.host` |  | Enter the server IP address e.g. <your-instance-name>.<region>.atlas.io |  |
-| `vector.database` |  |  | `"rocketride_db"` |
+| `score` | `number` | **Retrieval Score**<br/>Minumum retrieval score | `0.7` |
+| `database` | `string` | **Database**<br/>Enter the name of the database | `"rocketride_db"` |
+| `collection` | `string` | **Collection**<br/>Enter the name of the collection | `"ROCKETRIDE"` |
+| `serverName` | `string` | **Tool Server Name**<br/>Label for this store in tool-response messages (for example, a refused write names atlas.delete). Pipeline agents address the available functions as node-id.function; apps use the function name and node ID. Changing this label does not change those addresses. See the node README for the available functions and their tool-exposure and write-permission settings. | `"atlas"` |
 
 ## Dependencies
 

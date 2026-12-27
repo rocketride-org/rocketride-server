@@ -39,6 +39,7 @@ depends(requirements)
 from requests.status_codes import codes as status_codes
 from fastapi.responses import JSONResponse
 
+from ai.common.schema import Answer
 from ai.common.utils.outbound import aiohttp_kwargs
 
 from rocketlib import (
@@ -51,6 +52,32 @@ from rocketlib import (
     getObject,
     AVI_ACTION,
 )
+
+
+def _first_answer_text(results: Dict[str, Any]) -> str:
+    """The text of a pipeline's first answer, read as an Answer in whatever form the response node wrote it.
+
+    A failed model call is the answer's ``error``, never its text: nothing of
+    it is sent to the chat (the failure is logged by its code alone). Images,
+    audio and video in the answer are not text and are not sent.
+
+    Args:
+        results: The pipeline's response (``entry.response.toDict()``).
+
+    Returns:
+        The answer's text; '' when there is no answer or it failed.
+
+    Raises:
+        ValueError: The answers entry is not an answer in any form.
+    """
+    answers = results.get('answers', [])
+    if not answers:
+        return ''
+    answer = Answer.fromEntry(answers[0])
+    if answer.error is not None:
+        debug(f'Telegram: the pipeline answered with an error ({answer.error.code})')
+        return ''
+    return answer.getText()
 
 
 def _failure(e: BaseException) -> str:
@@ -80,11 +107,8 @@ def _failure(e: BaseException) -> str:
 #: How long ``_run`` waits for the bot's start, in seconds.
 START_TIMEOUT = 30
 
-#: The credential type the connection mode asks the server for (services.json "credentials")
+#: The credential type the endpoint asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'telegram'
-
-#: Where the bot token comes from (the root setting authMode); absent or anything else is the node's own settings
-AUTH_MODES = ('settings', 'connection')
 
 
 class IEndpoint(IEndpointBase):
@@ -106,9 +130,8 @@ class IEndpoint(IEndpointBase):
     #: What each of the session's requests takes so the operator's outbound proxy and CA apply (aiohttp_kwargs):
     #: ``ssl``, and ``proxy`` when the install names one. Read once, when the session opens
     _outbound: Dict[str, Any] = {}
+    #: The Telegram connection's bot token (set on the instance in beginEndpoint)
     _bot_token: str = ''
-    #: The Telegram connection's bot token, in the connection mode only (set on the instance in beginEndpoint)
-    _connection_token: str = ''
     _mode: str = 'polling'
     _webhook_url: str = ''
     _webhook_secret: str = ''
@@ -116,34 +139,18 @@ class IEndpoint(IEndpointBase):
     _webhook_refusal: str = ''
     _inflight: set
 
-    def _auth_mode(self) -> str:
-        """Where the bot token comes from: the root setting ``authMode``; absent or unknown is the node's settings."""
-        try:
-            mode = self.endpoint.serviceConfig['authMode']
-        except Exception:
-            return 'settings'
-        return mode if isinstance(mode, str) and mode in AUTH_MODES else 'settings'
-
     def beginEndpoint(self) -> None:
         """
-        In the connection mode, fetch the node's Telegram connection for this control and hold its token here.
+        Fetch the node's Telegram connection for this control and hold its bot token here.
 
         A self-driven source asks in beginEndpoint: the control's own work, which the server answers as such
-        (``rocketlib.credentials``). The token stays on this instance until endEndpoint. A bot token in the node's
-        own settings beside a connection is refused rather than either one silently winning.
+        (``rocketlib.credentials``). The token stays on this instance until endEndpoint.
 
         Raises:
-            RuntimeError: A bot token of the node's own beside the connection, no connection to be had (the server's
-                words, and what to do), or a connection whose token is empty. Never quotes a token.
+            RuntimeError: No connection to be had (the server's words, and what to do), or a connection whose token
+                is empty. Never quotes a token.
         """
         super().beginEndpoint()
-        if self._auth_mode() != 'connection':
-            return
-        if str(self._get_telegram_config().get('botToken') or '').strip():
-            raise RuntimeError(
-                'Telegram Bot signs in with a Telegram connection, so its own Bot Token must be empty; clear it, or '
-                'set Sign in with to these settings'
-            )
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
         except Exception as e:
@@ -154,24 +161,23 @@ class IEndpoint(IEndpointBase):
         token = str(fields.get('token') or '').strip()
         if not token:
             raise RuntimeError("Telegram Bot: the Telegram connection's bot token is empty")
-        self._connection_token = token
+        self._bot_token = token
 
     def endEndpoint(self) -> None:
-        """The control is done with the endpoint: the bot token it held (the connection's, or its own) goes with it."""
-        for name in ('_connection_token', '_bot_token'):
-            self.__dict__.pop(name, None)
+        """The control is done with the endpoint: the connection's bot token it held goes with it."""
+        self.__dict__.pop('_bot_token', None)
         super().endEndpoint()
 
     def _get_telegram_config(self) -> Dict[str, Any]:
         """Read the Telegram config block from serviceConfig parameters.
 
         The engine strips the field namespace prefix ('telegram.') before
-        storing values, so keys arrive flat: 'botToken', 'mode', 'webhookUrl'.
+        storing values, so keys arrive flat: 'mode', 'webhookUrl'.
 
         Returns:
-            Dict[str, Any]: Flat configuration dictionary with keys such as
-                'botToken', 'mode', and 'webhookUrl'. Returns an empty dict
-                if the config block is missing or cannot be read.
+            Dict[str, Any]: Flat configuration dictionary with the keys
+                'mode' and 'webhookUrl'. Returns an empty dict if the config
+                block is missing or cannot be read.
         """
         try:
             parameters = self.endpoint.serviceConfig['parameters']
@@ -595,10 +601,9 @@ class IEndpoint(IEndpointBase):
             pipe.open(entry)
             pipe.writeText(text)
             pipe.close()
-            results = entry.response.toDict()
-            answers = results.get('answers', [])
+            answer = _first_answer_text(entry.response.toDict())
             monitorCompleted(len(text.encode('utf-8')))
-            return answers[0] if answers else ''
+            return answer
         except Exception as e:
             monitorFailed(len(text.encode('utf-8')))
             debug(f'Telegram: text pipeline error: {type(e).__name__}')
@@ -728,10 +733,9 @@ class IEndpoint(IEndpointBase):
                 pipe.writeTagEndObject()
 
             pipe.close()
-            results = entry.response.toDict()
-            answers = results.get('answers', [])
+            answer = _first_answer_text(entry.response.toDict())
             monitorCompleted(len(file_data))
-            return answers[0] if answers else ''
+            return answer
 
         except Exception as e:
             monitorFailed(len(file_data))
@@ -832,8 +836,7 @@ class IEndpoint(IEndpointBase):
         """
         # Read config HERE (sync context)
         config = self._get_telegram_config()
-        # The bot token: the connection's, fetched in beginEndpoint, in the connection mode; else the node's own
-        self._bot_token = self._connection_token if self._auth_mode() == 'connection' else config.get('botToken', '')
+        # The bot token is the connection's, fetched in beginEndpoint
         self._mode = config.get('mode', 'polling')
         self._webhook_url = config.get('webhookUrl', '')
         debug(f'Telegram _run: mode={self._mode!r} token_present={bool(self._bot_token)}')

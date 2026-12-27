@@ -479,9 +479,9 @@ ErrorOr<Text> MsSharepointNode::getSiteId(const Text &siteName) noexcept {
             return MONERR(warning, Ec::Warning,
                           "Site lookup stopped after", SHAREPOINT_MAX_PAGES,
                           "pages of sites without finding", siteName);
+        // Only on the Graph origin: the link is asked with the token
         auto tempClient =
-            graphClient(graphText(responseValues, "@odata.nextLink"),
-                        "a next page's link", getHttpConfig());
+            nextPageClient(graphText(responseValues, "@odata.nextLink"));
         if (!tempClient) return tempClient.ccode();
         http_response responseNextLink;
         const RequestCallBack requestCallBackNextLink =
@@ -643,9 +643,9 @@ ErrorOr<const std::list<Text>> MsSharepointNode::getItemIds(
             return MONERR(warning, Ec::Warning, "Item lookup stopped after",
                           SHAREPOINT_MAX_PAGES, "pages");
         http_request requestNextLink(methods::GET);
+        // Only on the Graph origin: the link is asked with the token
         auto tempClient =
-            graphClient(graphText(responseValues, "@odata.nextLink"),
-                        "a next page's link", getHttpConfig());
+            nextPageClient(graphText(responseValues, "@odata.nextLink"));
         if (!tempClient) return tempClient.ccode();
         http_response responseNextLink;
         const RequestCallBack requestCallBackNextLink =

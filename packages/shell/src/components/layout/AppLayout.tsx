@@ -35,7 +35,8 @@
 // chrome around it (app-switcher header, account/connection footer) is the
 // platform's guaranteed navigation and is rendered by the layout machinery,
 // never by apps. The status bar's connection identity is likewise stock;
-// `status` adds app content to its middle slot.
+// `status` adds app content after it, and `statusCenter` adds content
+// centred on the bar.
 //
 // Because the sidebar and status nodes are ordinary children of the app's own
 // tree, the app is ONE program: state, module singletons, and callbacks are
@@ -97,9 +98,14 @@ export interface AppLayoutProps {
 	sidebarViews?: SidebarViewContainer[];
 	/** Show the status bar (stock connection identity). Defaults to false. */
 	showStatus?: boolean;
-	/** App content for the status bar's middle slot. Providing it implies
-	    `showStatus`. */
+	/** App content for the status bar's app slot, after the connection
+	    identity (in the left column when `statusCenter` is set). Providing it
+	    implies `showStatus`. */
 	status?: ReactNode;
+	/** App content for the status bar's centred column (e.g. a mode switch).
+	    It stays put whatever the `status` slot shows. Providing it implies
+	    `showStatus`. */
+	statusCenter?: ReactNode;
 	/** The app's client-area content. */
 	children: ReactNode;
 }
@@ -114,7 +120,7 @@ export interface AppLayoutProps {
  *
  * @param props - See {@link AppLayoutProps}.
  */
-export const AppLayout: React.FC<AppLayoutProps> = ({ sidebar, sidebarMode, sidebarViews, showStatus, status, children }) => {
+export const AppLayout: React.FC<AppLayoutProps> = ({ sidebar, sidebarMode, sidebarViews, showStatus, status, statusCenter, children }) => {
 	// The shell chrome renders these nodes OUTSIDE the app's subtree, so they
 	// carry the app's scope and its reporter with them: the client a sidebar or
 	// status-bar component gets stamps the app's id on its runs, and useReport()
@@ -125,7 +131,8 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ sidebar, sidebarMode, side
 	const carry = useCallback((node: ReactNode) => withAppScope(withReporter(node, reporter), app), [app, reporter]);
 	const scopedSidebar = useMemo(() => carry(sidebar ?? null), [sidebar, carry]);
 	const scopedViews = useMemo(() => sidebarViews?.map((view) => (view.content == null ? view : { ...view, content: carry(view.content) })) ?? null, [sidebarViews, carry]);
-	const scopedStatus = useMemo(() => carry(status ?? (showStatus ? <></> : null)), [status, showStatus, carry]);
+	const scopedStatus = useMemo(() => carry(status ?? (showStatus || statusCenter != null ? <></> : null)), [status, showStatus, statusCenter, carry]);
+	const scopedStatusCenter = useMemo(() => (statusCenter == null ? null : carry(statusCenter)), [statusCenter, carry]);
 
 	// Bridge the declared chrome nodes into the shell slots. A non-null
 	// status registration is what summons the bar, so a bare `showStatus`
@@ -133,6 +140,6 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ sidebar, sidebarMode, side
 	// and mode declarations ride the same sidebar registration; the frame
 	// clamps the mode to what the declared data supports.
 	useSidebarContent(scopedSidebar, { views: scopedViews, mode: sidebarMode ?? null });
-	useStatusBarContent(scopedStatus);
+	useStatusBarContent(scopedStatus, { center: scopedStatusCenter });
 	return <div style={styles.screen}>{children}</div>;
 };

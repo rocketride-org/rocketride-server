@@ -79,8 +79,11 @@ class IInstance(LLMBase):
                 settings = self.settings
                 question.addQuestion(settings.prompt)
 
-                # Call the vision model with the call's system instruction
-                answer = self.IGlobal.chat.chat(question, system_prompt=system_prompt_for(settings))
+                # Call the vision model with the call's system instruction, on a model the node's
+                # connection allows: the chat refuses any other before anything is sent
+                chat = self.IGlobal.chat
+                with chat.calling(chat.call):
+                    answer = chat.chat(question, system_prompt=system_prompt_for(settings))
 
                 # Emit the description as text output
                 self.instance.writeText(answer.getText())

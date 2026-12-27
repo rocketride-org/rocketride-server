@@ -44,9 +44,13 @@ SCHEMAS = {
                 'name': 'service',
                 'properties': [{'name': 'model', 'path': 'service.model', 'type': 'string', 'default': 'small'}],
             },
-            {'name': 'apikey', 'path': 'apikey', 'type': 'string', 'secret': True},
+            {'name': 'apikey', 'path': 'apikey', 'type': 'string'},
+            {'name': 'budget', 'path': 'budget', 'type': 'integer', 'default': 10},
         ],
-        'params': [{'field': 'max_edge', 'type': 'integer', 'default': 640, 'minimum': 1, 'tool': True}],
+        'params': [
+            {'field': 'max_edge', 'type': 'integer', 'default': 640, 'minimum': 1, 'tool': True},
+            {'field': 'budget', 'type': 'integer', 'default': 10, 'tool': False},
+        ],
     },
     'rocketride.detector': DETECTOR,
     # A selector with three choices, each carrying its own windowSize: one short name, three settings
@@ -156,9 +160,9 @@ def test_a_target_must_name_a_config_key_of_the_node(catalog):
 
 
 def test_a_target_must_be_a_param_flagged_key(catalog):
-    # A secret and a plain non-param key are refused the same way: the
-    # resolver's param set decides (selectors, secrets and env-valued keys
-    # are never in it)
+    # Every key without the param flag is refused the same way: the
+    # resolver's param set decides (selectors and env-valued keys are never
+    # in it)
     for key in ('apikey', 'model'):
         errors = parameters.validate_parameters(_pipeline(parameters={'x': f'depth_1.{key}'}))
         assert len(errors) == 1 and 'not a per-call parameter' in errors[0]['message']
@@ -250,7 +254,7 @@ def test_two_names_for_one_leaf_never_hide_a_value(catalog):
 
 
 def test_a_map_target_that_is_not_a_param_is_refused_at_call_time_too(catalog):
-    # A map that slipped past validate (an older artifact) still cannot set a secret
+    # A map that slipped past validate (an older artifact) still cannot set a key without the param flag
     per_node, errors = parameters.resolve_call_params(_pipeline(), {'k': 'depth_1.apikey'}, {'k': 'sk-x'})
     assert per_node == {} and errors[0]['name'] == 'k'
 
@@ -297,8 +301,37 @@ def test_a_selector_whose_branch_does_not_resolve_is_refused_by_name(catalog):
     pipeline['components'][2]['config'] = {}
     per_node, errors = parameters.resolve_call_params(pipeline, DETECT_MAP, {'method': 'iqr'})
     assert per_node == {}
-    assert [e['name'] for e in errors] == ['method']
-    assert '"iqr.quantiles" is required' in errors[0]['reason']
+    # The resolver's own sentence names the setting the branch lacks by its path ("iqr.quantiles" is
+    # required), which is the pipeline's interior: the caller is told the branch does not resolve
+    assert errors == [{'name': 'method', 'reason': 'selects a branch that does not resolve'}]
+
+
+def test_a_selector_value_that_is_none_of_its_choices_is_refused_by_its_public_name(catalog):
+    per_node, errors = parameters.resolve_call_params(_pipeline(), {'how': 'detect_1.method'}, {'how': 'median'})
+    assert per_node == {}
+    assert [e['name'] for e in errors] == ['how'] and errors[0]['reason'].startswith('"how" ')
+
+
+def test_a_reason_names_the_parameter_by_its_public_name_never_its_path(catalog):
+    # Every reason the call gets is the caller's: the public name, never the leaf's schema path (iqr.sensitivity)
+    per_node, errors = parameters.resolve_call_params(
+        _pipeline(),
+        {'method': 'detect_1.method', 'sensitivity': 'detect_1.iqr.sensitivity'},
+        {'method': 'iqr', 'sensitivity': 'high'},
+    )
+    assert per_node == {}
+    assert errors == [{'name': 'sensitivity', 'reason': '"sensitivity" expects number, got str'}]
+
+
+def test_a_map_target_into_the_pipelines_interior_is_refused_without_naming_it(catalog):
+    # A map that slipped past validate names a key the node lacks, or a component that does not resolve:
+    # the reason says so without the component's id or the key, which are the publisher's
+    _per_node, errors = parameters.resolve_call_params(_pipeline(), {'x': 'depth_1.nope'}, {'x': 1})
+    assert errors == [{'name': 'x', 'reason': 'the setting it targets is not one its node has'}]
+    pipeline = _pipeline()
+    pipeline['components'].append({'id': 'ghost_1', 'provider': 'rocketride.unknown_node', 'config': {}})
+    _per_node, errors = parameters.resolve_call_params(pipeline, {'x': 'ghost_1.key'}, {'x': 1})
+    assert errors == [{'name': 'x', 'reason': 'the setting it targets does not resolve in this pipeline'}]
 
 
 def test_an_array_is_one_param_validated_by_its_item(catalog):
@@ -307,6 +340,8 @@ def test_an_array_is_one_param_validated_by_its_item(catalog):
     per_node, errors = parameters.resolve_call_params(_pipeline(), DETECT_MAP, {'frames': [1, -1]})
     assert per_node == {}
     assert errors[0]['name'] == 'frames' and 'must be >= 0' in errors[0]['reason']
+    # The element is named under the parameter's public name
+    assert errors[0]['reason'].startswith('"frames[1]" ')
 
 
 def test_the_views_cache_resolves_each_component_once(catalog, monkeypatch):
@@ -329,7 +364,15 @@ def test_a_parameter_is_described_by_public_name_with_its_descriptor_and_no_targ
     pipeline = _pipeline(parameters={'maxEdge': 'depth_1.max_edge'})
     # The node's default shows while the component configures nothing
     assert parameters.describe_parameters(pipeline) == [
-        {'name': 'maxEdge', 'default': 640, 'type': 'integer', 'minimum': 1}
+        {'name': 'maxEdge', 'default': 640, 'type': 'integer', 'minimum': 1, 'tool': True}
+    ]
+
+
+def test_a_parameter_tells_whether_an_llm_may_set_it(catalog):
+    pipeline = _pipeline(parameters={'maxEdge': 'depth_1.max_edge', 'budget': 'depth_1.budget'})
+    assert [(entry['name'], entry['tool']) for entry in parameters.describe_parameters(pipeline)] == [
+        ('maxEdge', True),
+        ('budget', False),
     ]
 
 
@@ -349,7 +392,7 @@ def test_an_entry_that_names_no_parameter_leaf_is_left_out(catalog):
             'malformed': 'depth_1',
         }
     )
-    # An unknown component, a secret, a leaf without the param flag and a malformed target tell nothing
+    # An unknown component, leaves without the param flag and a malformed target tell nothing
     assert [entry['name'] for entry in parameters.describe_parameters(pipeline)] == ['maxEdge']
 
 

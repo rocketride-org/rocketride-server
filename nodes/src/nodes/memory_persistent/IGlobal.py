@@ -7,13 +7,12 @@
 Persistent Memory node — global (per-control) state.
 
 The backend is the control's: on the ``redis`` branch the IGlobal holds the
-connection pool to the configured Redis, and on the ``connection`` branch the
-pool to the Redis of its Redis connection (held on the instance); on the
-``memory`` branch it holds nothing, because the sessions live in each
+connection pool to the Redis of its Redis connection (held on the instance);
+on the ``memory`` branch it holds nothing, because the sessions live in each
 binding's ``self.state``, which the server keeps in the caller's scope so any
-replica serves the next call. The history
-cap, the summarization and the session time to live are per-call parameters
-the instance reads from its settings.
+replica serves the next call. The history cap, the summarization and the
+session time to live are per-call parameters the instance reads from its
+settings.
 """
 
 from __future__ import annotations
@@ -23,15 +22,15 @@ from typing import Any, Dict, Optional
 
 from rocketlib import IGlobalBase
 
-from ai.common.utils import parse_bool
+from ai.common.utils import parse_bool, refuse_login
 
 from .memory_store import RedisBackend
 
-#: The credential type the connection backend asks the server for (services.json "credentials")
+#: The credential type the redis backend asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'memory_redis'
 
 #: The backend whose Redis address and login are the node's Redis connection (services.json "when")
-CONNECTION_BACKEND = 'connection'
+CONNECTION_BACKEND = 'redis'
 
 #: The port a Redis connection that names none is reached on
 DEFAULT_PORT = 6379
@@ -71,24 +70,20 @@ def _connection_port(value: Any) -> int:
 
 
 class IGlobal(IGlobalBase):
-    """Global state for memory_persistent: the Redis pool on either Redis branch, else nothing."""
+    """Global state for memory_persistent: the Redis pool on the redis branch, else nothing."""
 
     redis = None
     # The Redis connection's values, as RedisBackend takes them, for a node on
-    # the connection backend; None for a node on its own settings
+    # the redis backend; None on the memory backend
     connection: Optional[Dict[str, Any]] = None
 
     def beginGlobal(self) -> None:
-        """Connect to the control's Redis: its own on the ``redis`` backend, its connection's on ``connection``."""
-        # The memory branch keeps its sessions in each binding's self.state: nothing to hold here
-        config = self.config
-        backend = config.backend
-        if backend not in ('redis', CONNECTION_BACKEND):
+        """Connect to the Redis of the control's Redis connection on the ``redis`` backend."""
+        # The same rule as the services.json "when": the memory branch keeps its sessions in each binding's
+        # self.state, so it holds nothing here and takes no connection
+        if self.config.backend != CONNECTION_BACKEND:
             return
-
-        # The same rule as the services.json "when": the connection backend, and nothing else
-        if backend == CONNECTION_BACKEND:
-            self.connection = self._fetch_connection()
+        self.connection = self._fetch_connection()
 
         from depends import depends  # type: ignore
 
@@ -96,24 +91,15 @@ class IGlobal(IGlobalBase):
         requirements = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'requirements.txt')
         depends(requirements)
 
-        # A node on a connection connects with the connection's values only
-        if backend == CONNECTION_BACKEND:
-            self.redis = RedisBackend(**self.connection)
-            return
-
-        self.redis = RedisBackend(
-            host=config.redis_host,
-            port=config.redis_port,
-            password=config.get('redis_password') or None,
-        )
+        # The connection's values only
+        self.redis = RedisBackend(**self.connection)
 
     def _fetch_connection(self) -> Dict[str, Any]:
         """
         The Redis connection, fetched from the server for this control, as ``RedisBackend`` takes it.
 
-        The login goes only to the connection's server. The node's own host,
-        port and password are not read beside it; the session and history
-        settings stay the node's.
+        The login goes only to the connection's server; the session and
+        history settings stay the node's.
 
         Returns:
             ``{'host', 'port', 'password', 'username', 'ssl'}``; an empty
@@ -122,8 +108,8 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ValueError: No connection could be had (the server's words, and
-                what to do), or one with no host or an unusable port. Never
-                quotes a secret.
+                what to do), or one with no host, a login in its host, or an
+                unusable port. Never quotes a secret or the host.
         """
         try:
             fields = self.server.credentials(CONNECTION_TYPE).fields
@@ -135,6 +121,8 @@ class IGlobal(IGlobalBase):
         host = str(fields.get('host') or '').strip()
         if not host:
             raise ValueError('memory_persistent: the Redis connection holds no host')
+        # The host is a plain field, and redis-py quotes it in its connection errors: no login in it
+        refuse_login(host, "memory_persistent: the Redis connection's host")
         port = _connection_port(fields.get('port'))
         # Do NOT strip the password: whitespace is valid in passwords
         return {

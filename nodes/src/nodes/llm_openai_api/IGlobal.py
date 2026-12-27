@@ -66,6 +66,8 @@ class IGlobal(IGlobalBase):
             ca = str(creds.fields.get('caCertificate') or '').strip()
 
         self._chat = Chat(provider, self.config, bag, creds.fields.get('apikey'), base_url, ca)
+        # Every call's model is checked against the models the connection allows
+        self._chat.connection = creds
 
     def endGlobal(self):
         """Close the chat's clients and let it go."""

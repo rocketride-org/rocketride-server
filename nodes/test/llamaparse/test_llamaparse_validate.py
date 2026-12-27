@@ -144,6 +144,6 @@ def test_a_syntax_only_validation_reads_no_block(no_network, validator_module, w
 
 @pytest.mark.parametrize('syntax_only', [False, True])
 def test_a_stored_key_does_not_fit_the_schema(no_network, validator_module, syntax_only):
-    # The key is the connection's now; a pipe that still holds one is converted first (legacy.dropped)
+    # The key is the connection's: the schema declares none, so a config holding one is refused
     with pytest.raises(ConfigError, match='api_key'):
         _validator(validator_module, {'api_key': 'llx-REAL-key'}).validateConfig(syntaxOnly=syntax_only)

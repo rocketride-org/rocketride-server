@@ -114,6 +114,38 @@ class TestMerge:
         assert profile['modelTotalTokens'] == 65536
         assert profile['apikey'] == ''
 
+    def _added_title(self, current_profiles, title_mappings, entry, model_sources):
+        """The title merge gives the one new model ``entry``."""
+        _updated, result = merge(
+            current_profiles=current_profiles,
+            api_models=[{'id': 'test-model-a'}, {'id': 'test-model-b'}, entry],
+            title_mappings=title_mappings,
+            token_overrides={entry['id']: 65536},
+            output_token_overrides={},
+            default_output_tokens=4096,
+            model_sources=model_sources,
+        )
+        assert [key for key, _profile in result.added] == [entry['id']]
+        return result.added[0][1]['title']
+
+    def test_a_new_model_takes_the_provider_name_as_written(self, current_profiles, title_mappings):
+        """The provider API's own name is the title, whatever it holds."""
+        entry = {'id': 'test-model-c', 'name': 'Test Model C: Preview'}
+        assert self._added_title(current_profiles, title_mappings, entry, ['provider']) == 'Test Model C: Preview'
+
+    def test_an_openrouter_listing_name_loses_its_vendor_prefix(self, current_profiles, title_mappings):
+        """OpenRouter writes "Vendor: Model"; the title is the model's name alone."""
+        entry = {'id': 'test-model-c', 'name': 'TestVendor: Test Model C', '_source': 'openrouter'}
+        assert self._added_title(current_profiles, title_mappings, entry, ['openrouter']) == 'Test Model C'
+
+    def test_an_openrouter_cache_name_loses_its_vendor_prefix(self, current_profiles, title_mappings, monkeypatch):
+        """A provider entry with no name takes OpenRouter's, without the vendor."""
+        monkeypatch.setattr(
+            merger, '_OPENROUTER_CACHE', {'test-model-c': (65536, 4096, 'TestVendor: Test Model C', None, False)}
+        )
+        entry = {'id': 'test-model-c'}
+        assert self._added_title(current_profiles, title_mappings, entry, ['provider', 'openrouter']) == 'Test Model C'
+
     def test_missing_model_deprecated(self, current_profiles, title_mappings):
         # test-model-b is absent from API
         api_models = [{'id': 'test-model-a'}]
@@ -344,9 +376,9 @@ class TestPatcher:
         result_lines = [line.strip() for line in result.splitlines()]
         assert all(comment in result_lines for comment in comments)
 
-        # The new model is a branch, before custom
+        # The new model is a branch, first: a new model is the newest
         branches = list(json5.loads(result)['properties'][0]['enum'])
-        assert branches == ['test-model-a', 'test-model-b', 'test-model-c', 'custom']
+        assert branches == ['test-model-c', 'test-model-a', 'test-model-b', 'custom']
 
         # A model the profiles leave out keeps its branch: a write never deletes one
         assert '"test-model-b": {' in result
@@ -711,35 +743,36 @@ class TestSwappedOutputTokens:
         target = tmp_path / rel
         target.parent.mkdir(parents=True)
         target.write_bytes((repo_root / rel).read_bytes())
-        # Seeded by hand: patch() itself holds an output that grows past 2x
+        # Seeded by hand on a current model (a deprecated branch is exempt): patch() itself holds an
+        # output that grows past 2x
         node = patcher.read_selector(str(target))
-        output = patcher._constant_entries(node.branches['gpt-4o'])['modelOutputTokens'].get('default')
-        target.write_text(node.text[: output.start] + '128000' + node.text[output.end :], encoding='utf-8')
+        output = patcher._constant_entries(node.branches['gpt-5.5'])['modelOutputTokens'].get('default')
+        target.write_text(node.text[: output.start] + '1050000' + node.text[output.end :], encoding='utf-8')
 
         errors, _ = sync_models.check_swapped_outputs(tmp_path, ['llm_openai'], sync_models._load_config())
-        assert errors == [('llm_openai', 'gpt-4o', 128000)]
+        assert errors == [('llm_openai', 'gpt-5.5', 1050000)]
 
-    @pytest.mark.parametrize('override, failing', [(8192, True), (128000, False)])
+    @pytest.mark.parametrize('override, failing', [(8192, True), (1050000, False)])
     def test_an_override_confirms_only_the_value_it_states(self, tmp_path, override, failing):
-        # A capped branch stores 128000/128000 and an override proposes 8192: the sync holds
-        # 8192 (below a tenth), so the file keeps 128000 and the override confirms nothing
+        # A capped branch stores 1050000/1050000 and an override proposes 8192: the sync holds
+        # 8192 (below a tenth), so the file keeps 1050000 and the override confirms nothing
         repo_root = Path(__file__).resolve().parents[3]
         rel = sync_models._SERVICES_JSON_PATHS['llm_openai']
         target = tmp_path / rel
         target.parent.mkdir(parents=True)
         target.write_bytes((repo_root / rel).read_bytes())
         node = patcher.read_selector(str(target))
-        output = patcher._constant_entries(node.branches['gpt-4o'])['modelOutputTokens'].get('default')
-        target.write_text(node.text[: output.start] + '128000' + node.text[output.end :], encoding='utf-8')
+        output = patcher._constant_entries(node.branches['gpt-5.5'])['modelOutputTokens'].get('default')
+        target.write_text(node.text[: output.start] + '1050000' + node.text[output.end :], encoding='utf-8')
         assert patcher.held_limits(
-            {'modelTotalTokens': 128000, 'modelOutputTokens': 128000}, {'modelOutputTokens': 8192}
+            {'modelTotalTokens': 1050000, 'modelOutputTokens': 1050000}, {'modelOutputTokens': 8192}
         )
         config = sync_models._load_config()
-        config['model_output_tokens']['overrides']['gpt-4o'] = override
+        config['model_output_tokens']['overrides']['gpt-5.5'] = override
 
         errors, _ = sync_models.check_swapped_outputs(tmp_path, ['llm_openai'], config)
 
-        assert (errors == [('llm_openai', 'gpt-4o', 128000)]) is failing
+        assert (errors == [('llm_openai', 'gpt-5.5', 1050000)]) is failing
 
 
 # ---------------------------------------------------------------------------
@@ -1186,6 +1219,11 @@ class TestReasoningLookup:
     def test_a_model_the_cache_does_not_know_falls_back_to_the_family(self):
         assert _is_reasoning_model('deepseek-ai/DeepSeek-R1') is True
         assert _is_reasoning_model('some-org/plain-chat-model') is False
+
+    def test_qwen_4_is_a_reasoning_family(self):
+        """Qwen 4 thinks by default (https://ollama.com/library/qwen4), under any tag."""
+        assert _is_reasoning_model('qwen4:latest') is True
+        assert _is_reasoning_model('qwen4-max') is True
 
     def test_a_listed_non_reasoning_model_stays_false(self):
         assert _is_reasoning_model('openai/gpt-4o') is False

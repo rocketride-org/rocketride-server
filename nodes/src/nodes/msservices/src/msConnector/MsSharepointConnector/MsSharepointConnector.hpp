@@ -95,42 +95,17 @@ struct SharePointCppConfig : public MsConfig {
     //---------------------------------------------------------------------
     static Error __fromJson(engine::store::IServiceConfig &serviceConfig,
                             std::shared_ptr<MsConfig> msConfig) noexcept {
+        // THE NODE'S TENANT says which directory this source reads and keys
+        // its state (getConfigSubKey), so it stays where a person set it. The
+        // app signs in at its CONNECTION's tenant, and a connection for
+        // another tenant than this one is refused (the endpoint checks that
+        // where it fetches). The client id and secret are the SharePoint
+        // connection's alone: the endpoint fetches them
         if (auto ccode = serviceConfig.parameters.lookupAssign(
-                             "tenant", msConfig->m_tenantId) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "clientId", msConfig->m_clientId) ||
-                         serviceConfig.parameters.lookupAssign(
-                             "clientSecret", msConfig->m_clientSecret))
+                "tenant", msConfig->m_tenantId))
             return ccode;
-
-        // WHERE THE APP REGISTRATION COMES FROM, a root setting of the node
-        // and not one of its parameters, because a connection is decided at
-        // validate and at start (the credentials block's `when` keys on it)
-        // and a per-call value would switch modes after that. Absent means
-        // the node's own settings, which is what every stored pipeline has
-        Text authMode;
-        serviceConfig.serviceConfig.lookupAssign("authMode", authMode);
-        msConfig->m_fromConnection = authMode.lowerCase() == "connection"_tv;
-
-        // THE TENANT IS THE NODE'S IN BOTH MODES. It says which directory
-        // this source reads, so it stays where a person set it, and a
-        // connection minted for another tenant is refused rather than
-        // followed (the endpoint checks that where it fetches)
         if (!msConfig->m_tenantId)
             return APERR(Ec::InvalidParam, "Missing required tenantId");
-
-        // The two the connection supplies are required of the SETTINGS mode
-        // only, and refused there exactly as before. In connection mode a
-        // stored value is ignored rather than refused: a pipeline that
-        // carried one before it was pointed at a connection keeps working,
-        // and the fetch overwrites both
-        if (!msConfig->m_fromConnection) {
-            if (!msConfig->m_clientId)
-                return APERR(Ec::InvalidParam, "Missing required clientId");
-            if (!msConfig->m_clientSecret)
-                return APERR(Ec::InvalidParam,
-                             "Missing required clientSecret");
-        }
 
         // Done
         return {};

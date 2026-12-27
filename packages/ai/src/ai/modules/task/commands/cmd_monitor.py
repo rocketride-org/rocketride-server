@@ -52,9 +52,10 @@ with different event subscription levels. It acts as an event distribution
 hub that respects access permissions and client preferences.
 """
 
+import json
 import time
 import asyncio
-from typing import TYPE_CHECKING, Awaitable, Callable, Dict, Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.audience import deploy_scope_of, parse_audience
 from ai.account.models import (
@@ -65,10 +66,13 @@ from ai.account.models import (
     run_view,
 )
 from rocketride import EVENT_TYPE, TASK_STATE, TASK_STATUS
+from rocketride.core.constants import STREAM_EVENT
+from .. import run_log_seal
 from ..address import in_endpoint_scope
+from ..engine_map import feed_of
 from ai.account.app_deploy import _developer_id_of
-from ai.account.roots import KIND_ME, KIND_ORG, KIND_SPEC, KIND_TEAM, format_root
-from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address
+from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, format_root
+from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address, refuse_team_option
 from ai.modules.task.task_control import RESOLVE_ATTACH
 from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenied, require_session
 
@@ -76,8 +80,10 @@ from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenie
 MONITOR_SESSION_CHANGED = 'The session changed while the monitor was set: set it again'
 
 #: The event types that describe the platform, no one caller's runs: subscribed
-#: and delivered only to a platform operator (``_is_platform_operator``)
-PLATFORM_WIDE_TYPES = EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD | EVENT_TYPE.MODEL
+#: and delivered only to a platform operator (``_is_platform_operator``).
+#: DASHBOARD is not one of them: it needs task.monitor (``_dashboard_admitted``),
+#: and only its events about the platform are an operator's
+PLATFORM_WIDE_TYPES = EVENT_TYPE.OPS | EVENT_TYPE.MODEL
 
 #: The platform-wide types no run carries: subscribed on the ``*`` wildcard only
 WILDCARD_ONLY_TYPES = EVENT_TYPE.OPS | EVENT_TYPE.MODEL
@@ -125,6 +131,31 @@ def unregister_subscription_listener(listener: SubscriptionListener) -> None:
     _SUBSCRIPTION_LISTENERS[:] = [entry for entry in _SUBSCRIPTION_LISTENERS if entry[1] != listener]
 
 
+_MONITOR_ARGS = frozenset(
+    {
+        'token',
+        'projectId',
+        'source',
+        'pipeId',
+        'teamId',
+        'runKind',
+        'version',
+        'types',
+        'listenType',
+        # Retired, but known: refuse_team_option answers a non-empty one with the
+        # rooted-address hint, and an empty one changes nothing
+        'team',
+    }
+)
+_MONITOR_ARG_HINTS = {
+    'pipe_id': 'pipeId',
+    'project_id': 'projectId',
+    'team_id': 'teamId',
+    'run_kind': 'runKind',
+    'listen_type': 'listenType',
+}
+
+
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
     from ..task_control import TaskControl
@@ -136,12 +167,13 @@ def owner_key(run_kind: str, owner_id: str, project_id: str, source: str, versio
     Build the owner-scoped monitor subscription key for a run.
 
     Monitor keys are ALWAYS owner-scoped — there is no unscoped project
-    key: a deploy run's owner is its team OR its user (@me), a dev run's
-    owner is its user, so two teams' deploys, two users' dev runs, and a
-    dev-vs-deploy pair of the same pipeline all land on distinct keys and
-    never alias. The run_kind SEGMENT is what separates a user's dev run
-    from that same user's personal (@me) deploy of the same pipeline —
-    both are user-owned, so owner_id alone would alias them.
+    key: a publication's run (``deploy``) is owned by its team OR its user
+    (@me), a pipeline the caller sent (``dev``) by its user, so two teams'
+    runs, two users' sent pipelines, and a sent-vs-published pair of the
+    same pipeline all land on distinct keys and never alias. The run_kind
+    SEGMENT (``TaskControl.run_kind``) is what separates a user's sent
+    pipeline from that same user's run of their personal (@me) publication
+    — both are user-owned, so owner_id alone would alias them.
 
     run_kind is a REQUIRED leading argument (mirroring the key layout) so
     a call site can never silently omit it and collapse the continua.
@@ -154,8 +186,8 @@ def owner_key(run_kind: str, owner_id: str, project_id: str, source: str, versio
     Args:
         run_kind (str): 'dev' | 'deploy' — the run's continuum
         owner_id (str): The run's owner — teamId for @team deploys, the org
-            id for @org (and unattended @public) runs, userId for dev runs,
-            @me deploys and a caller's @public run
+            id for @org (and unattended @public) runs, userId for sent
+            pipelines, @me deploys and a caller's @public run
         project_id (str): Project identity of the run
         source (str): Source component id of the run
         version (Optional[int]): The pinned version, or None
@@ -175,6 +207,172 @@ def owner_wildcard_key(run_kind: str, owner_id: str, project_id: str) -> str:
     shares ONE layout definition and cannot drift from ``owner_key``.
     """
     return f'p.{run_kind}.{owner_id}.{project_id}.*'
+
+
+def control_key(control: 'TaskControl') -> str:
+    """
+    The subscription key of one control, as a subscription by its token names it.
+
+    A subscription by token names the CONTROL, not its owner's continuum: a
+    control that takes another identity in place (a publication's run become
+    its caller's sent run) keeps its key, so the monitors that named it by
+    token keep hearing it. Delivery still asks, per event, whether the
+    connection sees the run as it is then (``run_view``, the endpoint scope).
+
+    Args:
+        control: The run.
+
+    Returns:
+        The key ``c.{controlKey}``.
+    """
+    return f'c.{control.key}'
+
+
+def control_monitor_keys(control: 'TaskControl') -> List[str]:
+    """
+    The subscription keys a control's events reach, the run's own key first.
+
+    The one definition of which monitors hear a run: event delivery merges
+    the subscriptions under these keys (``_deliver_task_event``), and the ttl
+    sweep keeps an isolated run its caller watches through them
+    (``MonitorCommands.watches``). A key for one pipe of the run is the first
+    key followed by ``.<pipeId>``. The bare ``'*'`` subscription is not among
+    them: it names no run.
+
+    Args:
+        control: The run.
+
+    Returns:
+        The run's own key (:func:`owner_key`), then the project wildcard of
+        its owner when that differs, then, for a pinned run, the all-sources
+        key of its version, then the control's own key (:func:`control_key`).
+    """
+    # Step 1: the run's own key, by its owner, project, source and pinned version
+    project_key = owner_key(
+        control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
+    )
+    keys = [project_key]
+
+    # Step 2: every source of the owner's project
+    project_wildcard_key = owner_wildcard_key(control.run_kind, control.owner_id, control.project_id)
+    if project_wildcard_key != project_key:
+        keys.append(project_wildcard_key)
+
+    # Step 3: a pinned run also reaches the all-sources subscription of its version
+    if control.pinned_version is not None:
+        keys.append(owner_key(control.run_kind, control.owner_id, control.project_id, '*', control.pinned_version))
+
+    # Step 4: the control itself, as a subscription by its token names it
+    keys.append(control_key(control))
+    return keys
+
+
+_SEQ_PREFIX = '{"type": "event", "seq": 0,'
+
+
+class PreparedBroadcastEvent:
+    """
+    Per-broadcast cache of invariant monitor routing keys and serialized JSON frames.
+
+    Built once per fan-out (in ``TaskServer._fan_out_task_event`` /
+    ``broadcast_server_event``) so N subscribers share one ``owner_key`` /
+    ``run_log_seal.backstop`` / ``json.dumps`` pass instead of repeating all
+    three N times on the single asyncio event loop (R14-C07-04-b2).
+    """
+
+    __slots__ = (
+        'event_name',
+        'control_id',
+        'body',
+        'control',
+        'keys',
+        'is_binary',
+        '_suffix_by_protocol',
+        '_fallback_by_protocol',
+    )
+
+    def __init__(
+        self,
+        event_name: str,
+        body: Optional[Dict[str, Any]],
+        *,
+        control_id: Optional[str] = None,
+        control: Any = None,
+        keys: Optional[Tuple[str, ...]] = None,
+    ) -> None:
+        self.event_name = event_name
+        self.control_id = control_id
+        self.body = body
+        self.control = control
+        self.keys = keys
+        self.is_binary = event_name == STREAM_EVENT and isinstance(body, dict) and 'data' in body
+        self._suffix_by_protocol: Dict[int, Optional[str]] = {}
+        self._fallback_by_protocol: Dict[int, Dict[str, Any]] = {}
+
+    @classmethod
+    def for_task(cls, control: Any, event: Optional[Dict[str, Any]]) -> 'PreparedBroadcastEvent':
+        """Precompute monitor keys and bind ``control`` once for a task-event broadcast."""
+        evt_name = event.get('event', 'unknown') if isinstance(event, dict) else 'unknown'
+        body = event.get('body', None) if isinstance(event, dict) else None
+        # The keys _deliver_task_event merges: the run's monitor keys (control_monitor_keys), a pipe key under
+        # the run's own key and under the control's (a subscription by token), and the bare '*'
+        keys: List[str] = control_monitor_keys(control)
+        pipe_id = body.get('pipeId') if isinstance(body, dict) else None
+        if pipe_id is not None:
+            keys.extend((f'{keys[0]}.{pipe_id}', f'{control_key(control)}.{pipe_id}'))
+        keys.append('*')
+        return cls(evt_name, body, control_id=control.id, control=control, keys=tuple(keys))
+
+    @classmethod
+    def for_server(cls, event: Optional[Dict[str, Any]]) -> 'PreparedBroadcastEvent':
+        """Prepare a server-level broadcast event for shared serialization."""
+        evt_name = event.get('event', 'unknown') if isinstance(event, dict) else 'unknown'
+        body = event.get('body', None) if isinstance(event, dict) else None
+        return cls(evt_name, body, control_id='', control=None, keys=('*',))
+
+    def matches_monitors(self, monitors: Dict[str, EVENT_TYPE], event_type: EVENT_TYPE) -> bool:
+        """True if any precomputed subscription key in ``monitors`` admits ``event_type``."""
+        if not monitors or not self.keys:
+            return False
+        for k in self.keys:
+            pref = monitors.get(k)
+            if pref and (event_type & pref):
+                return True
+        return False
+
+    def render(
+        self,
+        protocol: int,
+        seq: int,
+        *,
+        encode_wire: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    ) -> str:
+        """Render the wire JSON text for ``protocol`` and per-connection ``seq``."""
+        if protocol not in self._suffix_by_protocol:
+            msg: Dict[str, Any] = {'type': 'event', 'seq': 0, 'event': self.event_name}
+            if self.body is not None:
+                body_copy = dict(self.body) if isinstance(self.body, dict) else self.body
+                msg['body'] = body_copy
+            if self.control_id is not None:
+                body_dict = msg.get('body')
+                if isinstance(body_dict, dict):
+                    body_dict['__id'] = self.control_id
+                elif body_dict is None:
+                    msg['body'] = {'__id': self.control_id}
+            msg = run_log_seal.backstop(msg)
+            if encode_wire is not None:
+                msg = encode_wire(msg)
+            serialized = json.dumps(msg)
+            if serialized.startswith(_SEQ_PREFIX):
+                self._suffix_by_protocol[protocol] = serialized[len(_SEQ_PREFIX) :]
+            else:
+                self._suffix_by_protocol[protocol] = None
+                self._fallback_by_protocol[protocol] = msg
+
+        suffix = self._suffix_by_protocol[protocol]
+        if suffix is not None:
+            return f'{{"type": "event", "seq": {seq},{suffix}'
+        return json.dumps({**self._fallback_by_protocol[protocol], 'seq': seq})
 
 
 class MonitorCommands(DAPConn):
@@ -237,6 +435,9 @@ class MonitorCommands(DAPConn):
         event: Dict[str, Any],
         user_id: str = None,
         org_id: str = None,
+        *,
+        prepared: Optional[PreparedBroadcastEvent] = None,
+        operator: bool = False,
     ) -> None:
         """
         Send a server-level event if this connection is subscribed via the '*' wildcard.
@@ -253,6 +454,8 @@ class MonitorCommands(DAPConn):
             event: DAP event payload with 'event' and 'body' keys.
             user_id: Optional user scope -- only deliver to this user.
             org_id: Optional org scope -- only deliver to connections in this org.
+            operator: The event is about the platform, not about one user's
+                account or runs (a failed sign-in): only an operator receives it.
         """
         # Step 1: must be subscribed to wildcard
         if '*' not in self._monitors:
@@ -268,10 +471,15 @@ class MonitorCommands(DAPConn):
         # Step 3: bitmask must match
         if not (event_type & self._monitors['*']):
             return
-        # Step 3b: the platform-wide streams (OPS, DASHBOARD, MODEL) are masked
-        # at DELIVERY too (plan 7.5, B31): a permission that lapsed mid-session
+        # Step 3b: OPS is every shared engine's internals and MODEL the
+        # model server every tenant's models run on, an operator's alone;
+        # DASHBOARD needs task.monitor, and an event of it that is about
+        # the platform is an operator's too. All are masked at
+        # DELIVERY (plan 7.5, B31): a permission that lapsed mid-session
         # stops them at once, whatever the retained subscription says
-        if event_type & PLATFORM_WIDE_TYPES and not self._is_platform_operator():
+        if (event_type & PLATFORM_WIDE_TYPES or operator) and not self._is_platform_operator():
+            return
+        if event_type & EVENT_TYPE.DASHBOARD and not self._dashboard_admitted():
             return
         # Step 4: org scoping
         if org_id is not None and hasattr(self, '_account_info') and self._account_info:
@@ -285,11 +493,14 @@ class MonitorCommands(DAPConn):
         if user_id is not None and hasattr(self, '_account_info') and self._account_info:
             if self._account_info.userId != user_id:
                 return
-        await self.send_event(event.get('event', 'unknown'), body=event.get('body'))
+        if prepared is not None and not prepared.is_binary and hasattr(self, 'send_prepared_event'):
+            await self.send_prepared_event(prepared)
+        else:
+            await self.send_event(event.get('event', 'unknown'), body=event.get('body'))
 
     def _is_platform_operator(self) -> bool:
         """
-        Whether this connection may see platform-wide streams (``OPS``, ``DASHBOARD``, ``MODEL`` on ``*``).
+        Whether this connection may see what is platform-wide: ``OPS`` and ``MODEL``, and the operator's part of ``DASHBOARD``.
 
         Returns:
             True for ``sys.admin`` or the server's own ``internal`` identity.
@@ -297,12 +508,56 @@ class MonitorCommands(DAPConn):
         perms = getattr(getattr(self, '_account_info', None), 'sysPermissions', None) or []
         return 'sys.admin' in perms or 'internal' in perms
 
+    def _dashboard_admitted(self) -> bool:
+        """
+        Whether this connection may receive the ``DASHBOARD`` stream: an operator, or a credential with ``task.monitor``.
+
+        The stream then carries only what the connection may see: the events
+        of its own user (each broadcast names one), and in the engine map the
+        runs ``run_view`` shows it (``engine_map_scope``). A key scoped to
+        endpoints receives no server event at all (``send_server_event``).
+
+        Returns:
+            True when the stream is the connection's to receive.
+        """
+        if self._is_platform_operator():
+            return True
+        try:
+            self.verify_permission('task.monitor')
+            return True
+        except PermissionError:
+            return False
+
+    def engine_map_scope(self, controls: List['TaskControl']) -> Optional[Tuple[Optional[Set[str]], bool]]:
+        """
+        What this connection sees of the engine map right now (``engine_map.EngineMapFeed``).
+
+        Args:
+            controls: The server's controls.
+
+        Returns:
+            None when the connection may not receive the map. Otherwise
+            ``(visible, operator)``: for an operator every control (``visible``
+            is None) and the shared engines' process figures; for anyone else
+            the registry keys of the runs ``run_view`` shows them and their
+            credential admits, and no shared engine's figures.
+        """
+        if getattr(getattr(self, '_account_info', None), 'endpoints', None) is not None:
+            return None
+        if not self._dashboard_admitted():
+            return None
+        if self._is_platform_operator():
+            return None, True
+        return {control.key for control in controls if self._may_monitor(control)}, False
+
     async def send_task_event(
         self,
         event_type: EVENT_TYPE,
         key: str,
         event: Dict[str, Any] = None,
         direct: bool = False,
+        *,
+        prepared: Optional[PreparedBroadcastEvent] = None,
     ) -> None:
         """
         Forward a task event to this connection when its session admits it (``_deliver_task_event``).
@@ -319,12 +574,14 @@ class MonitorCommands(DAPConn):
             key (str): The originating control's registry key
             event (Dict[str, Any]): The event payload (``event`` and ``body``)
             direct (bool): This connection OPENED the event's binding (plan 7.5)
+            prepared (PreparedBroadcastEvent, optional): Shared precomputed keys
+                and lazily serialized frame cache for this broadcast.
         """
         if event_type & EVENT_TYPE.TASK:
             async with self._task_order:
-                await self._deliver_task_event(event_type, key, event, direct)
+                await self._deliver_task_event(event_type, key, event, direct, prepared=prepared)
         else:
-            await self._deliver_task_event(event_type, key, event, direct)
+            await self._deliver_task_event(event_type, key, event, direct, prepared=prepared)
 
     async def _deliver_task_event(
         self,
@@ -332,6 +589,8 @@ class MonitorCommands(DAPConn):
         key: str,
         event: Dict[str, Any] = None,
         direct: bool = False,
+        *,
+        prepared: Optional[PreparedBroadcastEvent] = None,
     ) -> None:
         """
         Forward a task event to subscribed monitors based on their subscription preferences.
@@ -385,10 +644,30 @@ class MonitorCommands(DAPConn):
             # body, stamped once by the task — every monitor sees the SAME
             # stamps the run log recorded, and the DAP envelope stays pure
             # protocol (each connection mints its own header seq).
-            await self.send_event(evt_name, id=control.id, body=body)
+            if prepared is not None and not prepared.is_binary and hasattr(self, 'send_prepared_event'):
+                await self.send_prepared_event(prepared)
+            else:
+                await self.send_event(evt_name, id=control.id, body=body)
 
-        # Get the task by its registry key
+        # Fast-path before control lookup, permission checks, and key derivation:
+        # a non-direct connection with no matching monitor subscription drops the event quickly.
+        # When prepared keys are available, check them directly instead of scanning all subscriptions.
+        if not direct:
+            if not self._monitors:
+                return
+            if prepared is not None and prepared.keys is not None:
+                if not prepared.matches_monitors(self._monitors, event_type):
+                    return
+            else:
+                event_mask = getattr(event_type, 'value', event_type)
+                if not any(getattr(pref, 'value', pref) & event_mask for pref in self._monitors.values()):
+                    return
+
+        # Verify the control is still live in the registry at delivery time; if prepared carried a
+        # snapshot of a control that was since removed or replaced under key, refuse delivery.
         control = self._server.control_by_key(key)
+        if prepared is not None and prepared.control is not None and control is not prepared.control:
+            return
 
         # Whether this person sees the run at all is THE one rule (run_view):
         # the caller their own run in full, the team view (team.admin or
@@ -422,42 +701,42 @@ class MonitorCommands(DAPConn):
             await _send_event(event_type)
             return
 
-        # Build the base owner-scoped key: events land on the key of the
-        # run's OWNER (team for @team deploys, user for dev and @me), so a
-        # dev run, an @me deploy, and a @team deploy of the same pipeline
-        # never alias in the keyspace. Every match below, '*' included,
-        # carries only a run this connection sees (run_view above).
-        project_key = owner_key(
-            control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
-        )
+        # Precomputed keys already verified a matching monitor above
+        if prepared is not None and prepared.keys is not None:
+            await _send_event(event_type)
+            return
+
+        # The owner-scoped keys the run's events reach (control_monitor_keys):
+        # events land on the key of the run's OWNER (team for @team deploys,
+        # user for a sent pipeline and @me), so a sent run, an @me deploy, and a @team
+        # deploy of the same pipeline never alias in the keyspace. Every
+        # match below, '*' included, carries only a run this connection sees
+        # (run_view above).
+        keys = control_monitor_keys(control)
+        project_key = keys[0]
 
         # Gather all matching subscription keys and merge their preferences
         # so each subscriber receives the event at most once.
         merged_preference = EVENT_TYPE(0)
 
-        # Pipe-scoped check (most specific) — SSE events carry the slot as pipeId
-        pipe_id = (event or {}).get('body', {}).get('pipeId')
-        if pipe_id is not None:
-            pipe_key = f'{project_key}.{pipe_id}'
-            if pipe_key in self._monitors:
-                merged_preference |= self._monitors[pipe_key]
+        # Pipe-scoped check (most specific) — SSE carries the slot as `pipeId`,
+        # FLOW (`apaevt_flow`) carries it as `id` (under the run's own key, or
+        # under the control's for a subscription by token)
+        body = event.get('body') if isinstance(event, dict) else None
+        if isinstance(body, dict):
+            pipe_id = body.get('pipeId')
+            if pipe_id is None and event_type == EVENT_TYPE.FLOW:
+                pipe_id = body.get('id')
+            if pipe_id is not None:
+                for pipe_key in (f'{project_key}.{pipe_id}', f'{control_key(control)}.{pipe_id}'):
+                    if pipe_key in self._monitors:
+                        merged_preference |= self._monitors[pipe_key]
 
-        # Project-scoped check (exact source match)
-        if project_key in self._monitors:
-            merged_preference |= self._monitors[project_key]
-
-        # Project-wildcard check (all sources of the owner's project:
-        # p.{runKind}.{ownerId}.{projectId}.*)
-        project_wildcard_key = owner_wildcard_key(control.run_kind, control.owner_id, control.project_id)
-        if project_wildcard_key != project_key and project_wildcard_key in self._monitors:
-            merged_preference |= self._monitors[project_wildcard_key]
-        # A pinned run also reaches the all-sources subscription of its version
-        if control.pinned_version is not None:
-            versioned_wildcard_key = owner_key(
-                control.run_kind, control.owner_id, control.project_id, '*', control.pinned_version
-            )
-            if versioned_wildcard_key in self._monitors:
-                merged_preference |= self._monitors[versioned_wildcard_key]
+        # The run's own key, its owner's project wildcard, for a pinned run
+        # the all-sources key of its version, and the control's own key
+        for key in keys:
+            if key in self._monitors:
+                merged_preference |= self._monitors[key]
 
         # Global wildcard check (all tasks)
         if '*' in self._monitors:
@@ -469,6 +748,28 @@ class MonitorCommands(DAPConn):
             await _send_event(merged_preference)
 
         return
+
+    def watches(self, control: 'TaskControl') -> bool:
+        """
+        Whether this connection holds a subscription that names ``control``.
+
+        A subscription names the run when its key is one the run's events
+        reach (:func:`control_monitor_keys`: the run's own key, its owner's
+        project wildcard, the all-sources key of its pinned version, the
+        control's own key a subscription by token holds) or a pipe key under
+        the run's own key or the control's. The bare ``'*'`` subscription
+        names no run. Whose connection this is is the caller's question
+        (``TaskServer._watched``).
+
+        Args:
+            control: The run.
+
+        Returns:
+            True when a subscription of this connection names the run.
+        """
+        keys = control_monitor_keys(control)
+        prefixes = (f'{keys[0]}.', f'{control_key(control)}.')
+        return any(key in keys or key.startswith(prefixes) for key in self._monitors)
 
     def _credential_admits(self, view: Optional[str]) -> bool:
         """
@@ -530,6 +831,7 @@ class MonitorCommands(DAPConn):
         project_id: str = None,
         source: str = None,
         epoch: Optional[int] = None,
+        wildcard: bool = False,
     ) -> None:
         """
         Send immediate catch-up events for newly enabled subscription bits.
@@ -545,6 +847,9 @@ class MonitorCommands(DAPConn):
           so the client can display a "not running" indicator.
         - TASK: Sends the list of all currently active tasks owned by this user,
           so the client knows which tasks are already in-progress.
+        - DASHBOARD, on the wildcard: sends the engine map (every task the
+          caller sees, the engine each points to, the IGlobal sets) and has
+          the feed send what changes from then on (``engine_map``).
         - A type served from outside the task server (MODEL): its registered
           listener is told, and sends its own (``register_subscription_listener``).
 
@@ -571,6 +876,8 @@ class MonitorCommands(DAPConn):
                 lock's wait is behind; otherwise ``SessionChanged`` is raised
                 (never swallowed) and nothing more is sent. None checks
                 nothing.
+            wildcard (bool): The subscription is the wildcard's ('*'), the
+                only one the DASHBOARD stream is delivered through.
 
         Raises:
             SessionChanged: ``epoch`` moved before a catch-up was sent.
@@ -592,16 +899,11 @@ class MonitorCommands(DAPConn):
                     # Task is running: send current status, under the same
                     # permission as a live status update
                     if self._may_monitor(control):
-                        # The same projection the live status carries (plan 7.5)
+                        # The same view polled status and task lists read (handles moved controls)
                         await self.send_event(
                             event='apaevt_status_update',
                             id=control.id,
-                            body=control.project_status(
-                                control.task.get_status().model_dump(),
-                                control.task.shared,
-                                control.own_tokens(),
-                                control.own_advisory(),
-                            ),
+                            body=control.status_view(),
                         )
                 elif project_id is not None and source is not None:
                     # Task is not running: send empty state so client shows "not running"
@@ -642,6 +944,20 @@ class MonitorCommands(DAPConn):
                 raise
             except Exception:
                 pass
+
+        # A dashboard subscription on the wildcard is answered with the whole
+        # engine map, so the monitor draws from this one event, and the feed
+        # then sends it what changes. EVERY such subscription is answered, not
+        # only the first: asking again is how a client gets a new snapshot (an
+        # update it lost, a second view sharing the connection's one
+        # subscription). A subscription to one run that names every type
+        # ('all') carries the bit too, and is sent no map
+        if wildcard and curr & EVENT_TYPE.DASHBOARD:
+            still_the_session()
+            try:
+                await feed_of(self._server).attach(self)
+            except Exception as e:
+                self.debug_message(f'Failed to send the engine map: {e}')
 
         # What serves a type from outside the task server sends its own
         # catch-up (register_subscription_listener), to this session only
@@ -755,11 +1071,12 @@ class MonitorCommands(DAPConn):
 
         Subscription keys are owner-scoped (see :func:`owner_key`).
         ``team_id`` set addresses the team's deploy run; absent, the
-        caller's OWN runs — the dev continuum by default, or the caller's
-        personal (@me) deploy continuum when ``run_kind='deploy'``. A
-        project/source subscription therefore only ever receives the
-        caller's own events — a teammate's dev run is watchable only via
-        its task token.
+        caller's OWN runs — their sent pipelines' continuum (``dev``) by
+        default, or the caller's personal (@me) deploy continuum when
+        ``run_kind='deploy'``. A project/source subscription therefore only
+        ever receives the caller's own events — a teammate's sent run is
+        watchable only via its task token. A subscription by token names the
+        control itself (:func:`control_key`), whatever identity it has then.
 
         Args:
             token (str): Unique identifier for the task to monitor
@@ -770,7 +1087,7 @@ class MonitorCommands(DAPConn):
             team_id (str): Owner team — subscribe to that team's deploy run;
                 empty subscribes the caller's own runs
             run_kind (str): Teamless scope selector: '' / 'dev' = the
-                caller's dev runs; 'deploy' = the caller's personal @me
+                caller's sent pipelines; 'deploy' = the caller's personal @me
                 deploy runs. Ignored when team_id is set (a team scope is
                 always the deploy continuum).
             org_id (str): The active org — subscribe to the org's deploy
@@ -809,11 +1126,18 @@ class MonitorCommands(DAPConn):
             # Only token can be specified
             if project_id or source:
                 raise ValueError('You must specifiy either token or project_id/source, not both')
-            # Platform-wide bits on the wildcard are an operator's (plan 7.5):
-            # OPS is every shared engine's internals, DASHBOARD every
-            # connection, MODEL the model server every tenant's models run on
+            # OPS and MODEL on the wildcard are an operator's (plan 7.5): every
+            # shared engine's internals, and the model server every tenant's
+            # models run on. DASHBOARD needs task.monitor: it carries the
+            # caller's own account events and the runs they see
             if type & PLATFORM_WIDE_TYPES and not self._is_platform_operator():
-                raise PermissionError('OPS, DASHBOARD and MODEL subscriptions require sys.admin')
+                raise PermissionError('OPS and MODEL subscriptions require sys.admin')
+            if type & EVENT_TYPE.DASHBOARD and not self._dashboard_admitted():
+                raise PermissionError(
+                    'DASHBOARD subscriptions require task.monitor '
+                    '(ALL includes DASHBOARD; name individual event types instead, '
+                    'e.g. TASK, SUMMARY, FLOW, OUTPUT, SSE)'
+                )
 
             event_key = '*'
             event_id = None
@@ -834,11 +1158,10 @@ class MonitorCommands(DAPConn):
             resolution = await self._server.resolve_target(info, token, 'task.monitor', mode=RESOLVE_ATTACH)
             control = resolution.control
 
-            # Build the key from the resolved run's OWNER so subscribe and
-            # delivery agree regardless of how the subscription was addressed
-            event_key = owner_key(
-                control.run_kind, control.owner_id, control.project_id, control.source, control.pinned_version
-            )
+            # The key names the resolved CONTROL, however the token addressed
+            # it: the control keeps it when it takes another identity in
+            # place, and delivery judges each event on the run as it is then
+            event_key = control_key(control)
             event_id = control.id
             filter_name = control.id
 
@@ -886,8 +1209,9 @@ class MonitorCommands(DAPConn):
             # subscription before the launch). When it does, ONE resolver
             # names it (plan 3.2): the caller's developer id, the pipe and the
             # source; a key's endpoints scope is enforced inside it. The
-            # address is ROOTED at the continuum the key names (=team/<tid>/,
-            # @me/ or @spec/), so a dev-keyed subscription never reads a
+            # address is ROOTED at the owner the key names (=team/<tid>/,
+            # =org/<oid>/ or @me/), and on @me the run found must be of the
+            # kind the key names, so a dev-keyed subscription never reads a
             # personal deploy's status, nor the reverse; the all-sources
             # scope ('*') is no address at all
             developer_id = _developer_id_of(self)
@@ -906,9 +1230,11 @@ class MonitorCommands(DAPConn):
                 elif org_id:
                     target = format_root(KIND_ORG, org_id, True, address)
                 else:
-                    target = format_root(KIND_ME if key_kind == 'deploy' else KIND_SPEC, rest=address)
+                    target = format_root(KIND_ME, rest=address)
                 resolution = await self._server.resolve_target(info, target, 'task.monitor', mode=RESOLVE_ATTACH)
                 control = resolution.control
+                if control.run_kind != key_kind:
+                    raise TaskError(TaskError.NOT_REGISTERED, f'no {key_kind} run of {address!r} is running')
 
                 # The task is running, we can fill it in
                 event_id = control.id
@@ -918,6 +1244,9 @@ class MonitorCommands(DAPConn):
                 raise
 
             except Exception:
+                # Nothing of the requested continuum runs: no control rides on (one of another continuum the
+                # lookup found included), so the catch-up sends that continuum's empty status
+                control = None
                 event_id = None
                 filter_name = f'<Project:{address or project_id + "." + source}>'
 
@@ -987,7 +1316,9 @@ class MonitorCommands(DAPConn):
                 # broadcast's await had the subscription cleared with it, and
                 # is sent nothing of the previous session's run
                 require_session(self, epoch, session_changed)
-                await self._send_updates(control, prev, type, project_id=project_id, source=source, epoch=epoch)
+                await self._send_updates(
+                    control, prev, type, project_id=project_id, source=source, epoch=epoch, wildcard=event_key == '*'
+                )
 
             # The change is done (a removal stays removed), but its completion
             # (the event id, the success reply) goes only to the session that
@@ -1033,45 +1364,75 @@ class MonitorCommands(DAPConn):
                 code ``TASK_PERMISSION_DENIED`` rides the error packet, so a
                 client stops asking instead of retrying (F67). A session that
                 changed meanwhile keeps its own refusal (``SessionChanged``).
+            TaskError: ``TASK_INVALID_ARGUMENT`` (``field='team'``) for the
+                retired ``team`` option
             Exception: If subscription setup or status update fails
         """
+        valid_event_names = ', '.join(sorted(EVENT_TYPE.__members__.keys()))
+        all_valid_bits = 0
+        for member in EVENT_TYPE.__members__.values():
+            all_valid_bits |= member.value
 
-        def strings_to_bitmask(event_strings: List[str]) -> int:
+        def strings_to_bitmask(event_strings: List[Any]) -> int:
             """
             Convert an array of event type name strings into a combined integer bitmask.
 
-            Each string is matched case-insensitively against the EVENT_TYPE enum.
-            Unrecognised strings are silently ignored (with a console warning) so that
-            clients sending unknown type names do not cause a hard failure.
+            Each entry must be a string matching an EVENT_TYPE member name
+            (case-insensitive). Unknown names or non-string entries raise
+            ``TaskError(TASK_INVALID_ARGUMENT)`` instead of being dropped so a
+            typo can never silently narrow or remove a subscription.
 
             Args:
-                event_strings (List[str]): List of EVENT_TYPE member names, e.g.
+                event_strings (List[Any]): List of EVENT_TYPE member names, e.g.
                     ['SUMMARY', 'TASK', 'SSE'].
 
             Returns:
                 int: OR-combination of the matching EVENT_TYPE values.
-                    Returns 0 if the list is empty or all names are unrecognised.
+                    Returns 0 for an empty list (explicit unsubscribe).
             """
             bitmask = 0
             for event_str in event_strings:
-                try:
-                    # Convert string to enum and OR it into the bitmask
-                    event_type = EVENT_TYPE[event_str.upper()]
-                    bitmask |= event_type.value
-                except KeyError:
-                    print(f"Warning: Unknown event type '{event_str}' ignored")
+                if not isinstance(event_str, str):
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        f'types entries must be EVENT_TYPE names (got {type(event_str).__name__})',
+                        field='types',
+                    )
+                event_type = EVENT_TYPE.__members__.get(event_str.upper())
+                if event_type is None:
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        f"Unknown event type '{event_str}'; valid names are: {valid_event_names}",
+                        field='types',
+                    )
+                bitmask |= event_type.value
             return bitmask
+
+        # Parse monitoring configuration from request arguments
+        args = request.get('arguments')
+        if args is None:
+            args = {}
+        elif not isinstance(args, dict):
+            raise TaskError(TaskError.INVALID_ARGUMENT, 'Monitor arguments must be an object')
+
+        unknown = [k for k in args if k not in _MONITOR_ARGS]
+        if unknown:
+            first = unknown[0]
+            expected = _MONITOR_ARG_HINTS.get(first)
+            hint = f': use {expected!r}' if expected else ''
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'Unknown monitor argument {first!r}{hint}',
+                field=first,
+            )
 
         # The token slot (a control id or an address), if the subscription is task-addressed
         token = self.get_token_slot(request)
 
-        # Parse monitoring configuration from request arguments
-        args = request.get('arguments', {})
-
         # Get the project_id/source/pipeId if specified. Optional teamId
         # selects the team scope (that team's deploy run). Absent teamId is
         # the caller's OWN runs, where optional runKind picks the continuum:
-        # absent/'dev' = dev runs (today's behavior), 'deploy' = the
+        # absent/'dev' = the caller's sent pipelines, 'deploy' = the
         # caller's personal @me deploy runs — the ONE case teamId-presence
         # cannot express.
         project_id = args.get('projectId', None)
@@ -1086,6 +1447,8 @@ class MonitorCommands(DAPConn):
         ):
             raise ValueError('version must be a positive integer, or omitted')
         version = raw_version
+        # The retired team option names no team here: ignored, the caller's own run would answer for it
+        refuse_team_option(args)
 
         # A deployment row's audience passed back unchanged (plan 2.5): a
         # team's deploy run, the org's (its admins watch it, plan 8.3), or
@@ -1102,18 +1465,39 @@ class MonitorCommands(DAPConn):
         types = args.get('types', None)
 
         # Handle string array, integer bitmask, and legacy listenType formats
-        if isinstance(types, list):
+        bitmask_field = 'types'
+        if types is None:
+            # Fallback to legacy listenType or no events
+            bitmask_field = 'listenType'
+            listen_type = args.get('listenType', 0)
+            if isinstance(listen_type, bool) or not isinstance(listen_type, int):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'listenType must be an integer bitmask',
+                    field='listenType',
+                )
+            bitmask_value = listen_type
+        elif isinstance(types, list):
             bitmask_value = strings_to_bitmask(types)
-        elif isinstance(types, int):
+        elif isinstance(types, int) and not isinstance(types, bool):
             bitmask_value = types
-        elif isinstance(types, str) and types.isdigit():
+        elif isinstance(types, str) and types.isascii() and types.isdigit():
             bitmask_value = int(types)
         else:
-            # Fallback to legacy listenType or no events
-            listen_type = args.get('listenType', 0)
-            bitmask_value = int(listen_type) if isinstance(listen_type, (int, float)) else 0
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                'types must be a list of EVENT_TYPE names or an integer bitmask',
+                field='types',
+            )
 
-        # Create EVENT_TYPE enum from the bitmask
+        if bitmask_value < 0 or (bitmask_value & ~all_valid_bits) != 0:
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'Invalid event type bitmask {bitmask_value}; valid names are: {valid_event_names}',
+                field=bitmask_field,
+            )
+
+        # Create EVENT_TYPE enum from the validated bitmask
         event_type = EVENT_TYPE(bitmask_value)
 
         # Update the subscription registry. A refusal for want of permission

@@ -90,16 +90,8 @@ class _MetricsProcessMeter:
         # No request current on this thread: neither its context's nor its step's
         return _metrics._detach()
 
-    def restore(self, previous: Any, excluded_ms: float) -> None:
-        if _metrics._restore(previous) and excluded_ms > 0:
-            _metrics._exclude_thread_cpu(excluded_ms)
-
-    def take_excluded(self) -> float:
-        return _metrics._take_excluded_thread_cpu()
-
-    def exclude(self, ms: float) -> None:
-        if ms > 0:
-            _metrics._exclude_thread_cpu(ms)
+    def restore(self, previous: Any) -> None:
+        _metrics._restore(previous)
 
 
 # rocketlib does not import ai: the process API charges through what is

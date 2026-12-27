@@ -28,11 +28,11 @@
 // services.json, in a top-level `credentials` block beside `properties`:
 // `{"type": "qdrant", "properties": ["qdrant.url", "qdrant.apikey"], ...}`.
 // The block's "properties" are ordinary property definitions: the
-// connection's own fields, typed only in Settings › Agent Connections and
-// stored in the keyring. They never render among the node's properties, they
-// are never validated as the node's, and the `.pipe` holds no connection
-// name: which connection a node uses is chosen per person, team and workspace
-// in Settings.
+// connection's own fields, typed only on the connection screen and stored in
+// the keyring. They never render among the node's properties and they are
+// never validated as the node's. The node's config names its connection at
+// its root (`"connection": "Sales DB"`), and the name is looked up for
+// whoever runs the pipeline.
 //
 // This module reads the block and strips its fields from the node's schema.
 // =============================================================================

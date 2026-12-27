@@ -33,6 +33,7 @@
 import asyncio
 import os
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
@@ -75,9 +76,10 @@ class NoAccountCheck(RuntimeError):
     """A doors hook was asked of an edition that checks nothing: a multi-tenant account with no override.
 
     Raised by ``AccountBase.credential_limits``'s default off the
-    single-tenant edition, and by ``AccountBase.person_teams``'s default on
-    any edition that did not override it; the doors refuse the open on it
-    (its type is logged, never its text).
+    single-tenant edition, and by ``AccountBase.person_teams``'s and
+    ``AccountBase.is_org_member``'s defaults on any edition that did not
+    override them; the doors refuse the open on it (its type is logged, never
+    its text), and a start refuses the run.
     """
 
 
@@ -181,6 +183,14 @@ class AccountBase(ABC):
         """
         ...
 
+    async def authenticate_headless(self, credential: str):
+        """Authenticate a credential without assembling UI app/desktop manifests.
+
+        Used by headless HTTP routes (such as ``/webhook``, ``/task/data``, and
+        asset/pipeline serving) that never read ``AccountInfo.apps``.
+        """
+        return await self.authenticate(credential)
+
     # =========================================================================
     # CONCRETE SHARED — both editions use these; override if needed
     # =========================================================================
@@ -221,6 +231,26 @@ class AccountBase(ABC):
             The owning org id, or ``None`` when no other org claims it.
         """
         return None
+
+    async def org_names(self, org_ids: Iterable[str]) -> Dict[str, str]:
+        """
+        The display names of organizations, by id: how a person is shown which organization published an agent.
+
+        Read from each org's record (``get_organization``). An org with no record, or no name, is left out.
+
+        Args:
+            org_ids: The organization ids.
+
+        Returns:
+            ``{org id: name}`` for the orgs that have one.
+        """
+        names: Dict[str, str] = {}
+        for org_id in dict.fromkeys(str(org) for org in org_ids if org):
+            org = await self.get_organization(org_id)
+            name = (org or {}).get('name')
+            if isinstance(name, str) and name.strip():
+                names[org_id] = name
+        return names
 
     async def scopes_gone(self, scopes: Iterable[Tuple[str, str]]) -> Set[Tuple[str, str]]:
         """
@@ -573,6 +603,23 @@ class AccountBase(ABC):
 
     async def check_spend(self, org_id: str) -> 'str | None':
         """Why the org may not open a pipe, or None if it may. OSS has no balance, so it always may."""
+        return None
+
+    async def concurrency_limit(self, org_id: str) -> Optional[int]:
+        """
+        How many task controls the org may have active at once.
+
+        The server asks when a new control would be registered for the org
+        (``TaskServer.start_task``) and refuses the start when the org's
+        registered controls already reach the limit. OSS has no plans, so it
+        sets no limit.
+
+        Args:
+            org_id: Organisation the controls are billed to.
+
+        Returns:
+            The limit, or None for no limit.
+        """
         return None
 
     async def has_subscription(self, org_id: str, registry_name: str) -> bool:
@@ -995,6 +1042,57 @@ class AccountBase(ABC):
         """
         raise NoAccountCheck("no account check of a person's team memberships on this server")
 
+    async def is_org_member(self, org_id: str, user_id: str) -> bool:
+        """
+        Whether a person is an active member of an org, in any role, with or without a team.
+
+        Called by the server for each run of a personal publication with no
+        person behind it (a schedule, a webhook, a run-now): such a run is
+        refused once its publisher is no longer a member of the org. Read
+        live at each start, never cached.
+
+        This default checks nothing, so it raises :class:`NoAccountCheck`
+        and the run is refused: a multi-tenant server whose account never
+        overrode this hook must not run a departed publisher's pipeline on a
+        guess. The OSS edition answers for its one person; the SaaS edition
+        reads the org's membership rows.
+
+        Args:
+            org_id: The org of the run (the control's ``orgId``).
+            user_id: The publisher (the control's owner).
+
+        Returns:
+            True for an active member, False for anyone else.
+
+        Raises:
+            NoAccountCheck: An edition with no override; the run is refused.
+        """
+        raise NoAccountCheck("no account check of a person's membership on this server")
+
+    async def member_home_team(self, org_id: str, user_id: str) -> str:
+        """
+        A member's home team in an org now: the first team of their team order, as their own session reports it.
+
+        Called by the server for each run of a personal publication with no person behind it: such a run looks its
+        nodes' connections up at its publisher's own levels, their home team's being the one they have now, never
+        the team stamped on the publication when it was published. Read live at each start, never cached.
+
+        This default checks nothing, so it raises :class:`NoAccountCheck` and the run is refused: a multi-tenant
+        server whose account never overrode this hook must not read a team's connections on a guess. The OSS
+        edition answers its one team; the SaaS edition reads the member's stored team order.
+
+        Args:
+            org_id: The org of the run (the control's ``orgId``).
+            user_id: The publisher (the control's owner).
+
+        Returns:
+            The team id; '' for a member with no team, or a person who is not an enabled, active member.
+
+        Raises:
+            NoAccountCheck: An edition with no override; the run is refused.
+        """
+        raise NoAccountCheck("no account check of a member's home team on this server")
+
     # =========================================================================
     # DEPLOYMENTS — the teams-as-environments interface.
     #
@@ -1166,6 +1264,28 @@ class AccountBase(ABC):
         async with self._desktop_lock(org_id, user_id):
             return await self._desktop_backend().read(org_id, user_id) or []
 
+    async def _desktop_app_ids_if_stored(self, user_id: str, org_id: str) -> Optional[list]:
+        """Return the stored desktop list, or None when the user has not been seeded yet."""
+        async with self._desktop_lock(org_id, user_id):
+            return await self._desktop_backend().read(org_id, user_id)
+
+    @contextmanager
+    def _deployments_read_snapshot(self):
+        """Scope a per-request read snapshot on the file deployment backend when available."""
+        backend = getattr(self, '_deployments_backend', None)
+        if backend is None:
+            try:
+                backend = self._deployment_backend()
+            except Exception:
+                yield
+                return
+        snap = getattr(backend, 'read_snapshot', None)
+        if snap is None:
+            yield
+            return
+        with snap():
+            yield
+
     async def decorate_desktop(
         self, user_id: str, org_id: str, apps: list, inventory: Optional[list] = None, seed: bool = True
     ) -> list:
@@ -1272,10 +1392,11 @@ class AccountBase(ABC):
         from .pipe_deploy import desktop_pipe_tiles
 
         try:
-            if desktop_ids is None:
-                user_id = str(getattr(account_info, 'userId', '') or '')
-                desktop_ids = await self.desktop_app_ids_stored(user_id, self._org_id_of(account_info))
-            return await desktop_pipe_tiles(self, account_info, desktop_ids)
+            with self._deployments_read_snapshot():
+                if desktop_ids is None:
+                    user_id = str(getattr(account_info, 'userId', '') or '')
+                    desktop_ids = await self.desktop_app_ids_stored(user_id, self._org_id_of(account_info))
+                return await desktop_pipe_tiles(self, account_info, desktop_ids)
         except Exception as exc:
             debug(f'[account] the desktop shows no agents: {exc}')
             return []
@@ -1312,6 +1433,73 @@ class AccountBase(ABC):
         return await self._deployment_backend().publish_set(
             org_id, kind, app_id, audience, version, snapshot, actor, state=state
         )
+
+    async def deployments_publish_guarded(
+        self,
+        org_id: str,
+        project_id: str,
+        pipeline: dict,
+        actor: dict,
+        guard,
+        comment: str = '',
+        metadata: dict = None,
+        state: str = None,
+    ) -> dict:
+        """``deployments_publish`` behind ``guard``: awaited with the catalog, it raises to refuse the write.
+
+        On the file registry the guard runs inside the catalog's
+        compare-and-swap write. An edition that keeps its registry elsewhere
+        (it overrides ``deployments_publish``) gets the guard awaited with
+        None right before its own write.
+        """
+        if type(self).deployments_publish is AccountBase.deployments_publish:
+            return await self._deployment_backend().publish(
+                org_id, project_id, pipeline, actor, comment, metadata=metadata, state=state, guard=guard
+            )
+        await guard(None)
+        return await self.deployments_publish(
+            org_id, project_id, pipeline, actor, comment=comment, metadata=metadata, state=state
+        )
+
+    async def deployments_set_build_guarded(
+        self, org_id: str, project_id: str, version: int, build: dict, guard
+    ) -> dict:
+        """``deployments_set_build`` behind ``guard`` (as ``deployments_publish_guarded``)."""
+        if type(self).deployments_set_build is AccountBase.deployments_set_build:
+            return await self._deployment_backend().set_build(org_id, project_id, version, build, guard=guard)
+        await guard(None)
+        return await self.deployments_set_build(org_id, project_id, version, build)
+
+    async def publish_set_guarded(
+        self,
+        org_id: str,
+        kind: str,
+        app_id: str,
+        audience: dict,
+        version: int,
+        snapshot: dict,
+        actor: dict,
+        guard,
+    ) -> dict | None:
+        """``publish_set`` behind ``guard``: given the current binding (or None), it returns the state to write or None to skip.
+
+        On the file registry the guard runs inside the catalog's
+        compare-and-swap write, so a binding another writer made after the
+        caller's last read is the one the guard sees. An edition that keeps
+        its bindings elsewhere (it overrides ``publish_set``) gets the guard
+        checked against ``publish_get`` right before its own write.
+
+        Returns:
+            The written binding, or None when the guard left it as it is.
+        """
+        if type(self).publish_set is AccountBase.publish_set:
+            return await self._deployment_backend().publish_set(
+                org_id, kind, app_id, audience, version, snapshot, actor, guard=guard
+            )
+        state = await guard(await self.publish_get(org_id, kind, app_id, audience))
+        if state is None:
+            return None
+        return await self.publish_set(org_id, kind, app_id, audience, version, snapshot, actor, state=state)
 
     async def set_artifact_state(self, org_id: str, project_id: str, version: int, new_state: str, actor: dict) -> dict:
         """Transition one deployment's review state (submit/approve/reject)."""
@@ -1758,38 +1946,58 @@ class AccountBase(ABC):
             # The read, the seed, the change and the write sit under the
             # lock, so two requests for one user cannot lose an update; the
             # identity push follows the write.
-            org = getattr(info, 'organization', None)
-            orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
-            try:
-                reachable = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
-            except InventoryUnavailableError:
-                # No gate without the registry — and no first desktop written
-                # from an outage either.
-                return conn.build_error(request, 'The app catalog is unavailable; try again.')
-            if sub == 'desktop_add':
-                # The gate by kind, the name row's answer (G2): a pipe must
-                # serve the caller a listed version through the one resolver;
-                # an app must be in the reachable catalog. Removal needs no
-                # gate: any name leaves the list.
-                try:
-                    kind = desktop_kind(await self.deployments_kinds(org_id, [app_id]), app_id)
-                except Exception as exc:
-                    debug(f'[account] desktop_add: the name rows did not answer: {exc}')
-                    return conn.build_error(request, 'The app catalog is unavailable; try again.')
-                if kind == 'pipe':
-                    if await reachable_pipe_entry(self, info, app_id) is None:
-                        return conn.build_error(request, 'Agent not found')
-                elif app_id not in reachable:
-                    return conn.build_error(request, 'App not found')
-            async with self._desktop_lock(org_id, user_id):
-                desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable)
-                changed = [*desktop, app_id] if sub == 'desktop_add' else [a for a in desktop if a != app_id]
-                changed = list(dict.fromkeys(changed))
-                if changed != desktop:
-                    await self._desktop_backend().write(org_id, user_id, changed)
-            # A removal names what it took off: the push carries a removed
-            # pipe, flagged off the desktop, to every session of the user
-            await push_account(conn._server, user_id, removed=(app_id,) if sub == 'desktop_remove' else ())
+            with self._deployments_read_snapshot():
+                stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                reachable: Optional[list] = None
+                org = getattr(info, 'organization', None)
+                orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
+
+                async def _ensure_reachable() -> list:
+                    nonlocal reachable
+                    if reachable is None:
+                        reachable = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
+                    return reachable
+
+                if sub == 'desktop_add':
+                    # The gate by kind, the name row's answer (G2): a pipe must
+                    # serve the caller a listed version through the one resolver;
+                    # an app must be in the reachable catalog. Removal needs no
+                    # gate: any name leaves the list.
+                    try:
+                        kind = desktop_kind(await self.deployments_kinds(org_id, [app_id]), app_id)
+                    except Exception as exc:
+                        debug(f'[account] desktop_add: the name rows did not answer: {exc}')
+                        return conn.build_error(request, 'The app catalog is unavailable; try again.')
+                    if kind == 'pipe':
+                        try:
+                            entry = await reachable_pipe_entry(self, info, app_id)
+                        except Exception as exc:
+                            debug(f'[account] desktop_add: {app_id} could not be resolved: {exc}')
+                            return conn.build_error(request, 'The app catalog is unavailable; try again.')
+                        if entry is None:
+                            return conn.build_error(request, 'Agent not found')
+                    else:
+                        try:
+                            if app_id not in await _ensure_reachable():
+                                return conn.build_error(request, 'App not found')
+                        except InventoryUnavailableError:
+                            return conn.build_error(request, 'The app catalog is unavailable; try again.')
+
+                if stored is None:
+                    try:
+                        await _ensure_reachable()
+                    except InventoryUnavailableError:
+                        return conn.build_error(request, 'The app catalog is unavailable; try again.')
+
+                async with self._desktop_lock(org_id, user_id):
+                    desktop = await self._desktop_ids_unlocked(user_id, org_id, reachable or [])
+                    changed = [*desktop, app_id] if sub == 'desktop_add' else [a for a in desktop if a != app_id]
+                    changed = list(dict.fromkeys(changed))
+                    if changed != desktop:
+                        await self._desktop_backend().write(org_id, user_id, changed)
+                # A removal names what it took off: the push carries a removed
+                # pipe, flagged off the desktop, to every session of the user
+                await push_account(conn._server, user_id, removed=(app_id,) if sub == 'desktop_remove' else ())
             if sub == 'desktop_add':
                 return conn.build_response(request, body={'added': True, 'appId': app_id})
             return conn.build_response(request, body={'removed': True, 'appId': app_id})
@@ -1893,30 +2101,42 @@ class AccountBase(ABC):
         args = request.get('arguments') or {}
         offset = args.get('offset', 0)
         limit = min(args.get('limit', 20), 100)
-        apps = await self.get_public_apps()
         info = getattr(conn, '_account_info', None)
         user_id = getattr(info, 'userId', None) if info else None
-        if user_id:
-            # The agents beside the apps, signed in only (the pipe feed's
-            # rule). They never seed a first desktop: the seed below is the
-            # app inventory alone.
-            apps = apps + await self.catalog_pipes(info)
-            # The public rung is a SUBSET of what the caller can reach: a
-            # first desktop seeded from it would leave the team-only apps
-            # off, so the seed is the caller's whole reachable inventory.
-            org = getattr(info, 'organization', None)
-            orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
-            try:
-                inventory = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
-                await self.decorate_desktop(user_id, self._org_id_of(info), apps, inventory)
-            except InventoryUnavailableError:
-                # The registry did not answer: membership from the stored
-                # desktop (or none), and no first desktop written.
-                await self.decorate_desktop(user_id, self._org_id_of(info), apps, seed=False)
-        else:
-            for entry in apps:
-                entry['appStatus'] = 'auth'
-                entry['onDesktop'] = False
+        with self._deployments_read_snapshot():
+            apps = await self.get_public_apps()
+            if user_id:
+                # The agents beside the apps, signed in only (the pipe feed's
+                # rule). They never seed a first desktop: the seed below is the
+                # app inventory alone.
+                apps = apps + await self.catalog_pipes(info)
+                org_id = self._org_id_of(info)
+                # Only assemble the full user inventory when the desktop has not
+                # been seeded yet; once a stored desktop exists, reading it
+                # avoids an extra full-org app scan on every catalog call.
+                stored = await self._desktop_app_ids_if_stored(user_id, org_id)
+                if stored is not None:
+                    desktop = set(stored)
+                    for entry in apps:
+                        entry['appStatus'] = 'free'
+                        entry['onDesktop'] = entry.get('id') in desktop
+                else:
+                    # The public rung is a SUBSET of what the caller can reach: a
+                    # first desktop seeded from it would leave the team-only apps
+                    # off, so the seed is the caller's whole reachable inventory.
+                    org = getattr(info, 'organization', None)
+                    orgs = [org if isinstance(org, dict) else {'id': getattr(org, 'id', 'local')}] if org else []
+                    try:
+                        inventory = [a.get('id') for a in await self.get_apps_for_user(user_id, orgs)]
+                        await self.decorate_desktop(user_id, org_id, apps, inventory)
+                    except InventoryUnavailableError:
+                        # The registry did not answer: membership from the stored
+                        # desktop (or none), and no first desktop written.
+                        await self.decorate_desktop(user_id, org_id, apps, seed=False)
+            else:
+                for entry in apps:
+                    entry['appStatus'] = 'auth'
+                    entry['onDesktop'] = False
         # Shell-compatibility narrowing, shape parity with SaaS.
         shell = args.get('shell')
         if shell:

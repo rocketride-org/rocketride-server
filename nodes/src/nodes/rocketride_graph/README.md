@@ -119,12 +119,12 @@ Query timeout (ms) defaults to 30,000 and is applied inside each query's
 transaction. Reduce it to protect an interactive pipeline from expensive
 traversals; increase it only for known queries that legitimately need more
 time. The server allows a graph query 30 seconds at most: the setting takes up
-to 600,000 ms, and anything above 30,000 runs as 30,000. A result is 1 MiB at
+to 600,000 ms, and anything above 30,000 runs as 30,000. A result is 16 MiB at
 most, refused past it, never cut. It
 works with the row cap: one limits execution time and the other limits returned
 data.
 
-The 1 MiB counts the rows as the node receives them: each row as compact
+The 16 MiB counts the reply as the node receives it: its column names and each row as compact
 JSON in UTF-8 (a node or relationship with its id, label and properties).
 
 ### Allow direct query execution
@@ -277,7 +277,7 @@ value's text, so one such value is refused, in words, when its text passes
 3,000 one-hop paths in one value. The node before the doors decoded such values
 in its own process and returned them. Return rows instead of one collected
 value (`MATCH (n) RETURN n`, not `RETURN collect(n)`): each row is its own
-value, and the result as a whole is bounded by the 1 MiB a reply may hold. A value
+value, and the result as a whole is bounded by the 16 MiB a reply may hold. A value
 with no entities (lists and maps of numbers, strings and booleans, however
 large) is never refused by this bound.
 
@@ -286,7 +286,7 @@ large) is never refused by this bound.
 Every graph query goes through the RocketRide server, which holds each one to
 fixed limits. None of them is a setting, of the node or of the server:
 
-- **1 MiB a reply, and 1 MiB a request.** A result larger than that is
+- **16 MiB a reply, and 16 MiB a request.** A result larger than that is
   refused in words, never cut and never shrunk to fit: ask for fewer rows at
   once, or read a large value in parts.
 - **25,000 rows a result.**

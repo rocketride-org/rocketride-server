@@ -23,7 +23,9 @@
 			"id": "llm_xai_1",
 			"name": "xAI",
 			"provider": "rocketride.llm_xai",
-			"config": {},
+			"config": {
+				"connection": "xAI"
+			},
 			"input": [
 				{
 					"lane": "questions",

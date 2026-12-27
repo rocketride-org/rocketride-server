@@ -929,6 +929,22 @@ class GeneratedQueryInTransactionError(ValueError):
     """A generated query, or the plan of one, was asked for while a transaction is open on the pipe."""
 
 
+class ReadOnlyUnavailableError(PermissionError):
+    """A statement that must run read only was sent in a transaction the database cannot make read only."""
+
+
+#: The statement that makes a transaction READ ONLY, so the database itself refuses a write in it, by dialect. It
+#: opens a unit of work, and a transaction ``begin`` opens on MySQL and MariaDB, which fix a transaction's access
+#: mode when it starts and refuse to change it once it has. PostgreSQL takes it at any point of a transaction
+#: (:data:`_READ_ONLY_AT_ANY_POINT`), so it is sent before each statement inside one. Every other dialect has none.
+_READ_ONLY_OPENING = {
+    'postgresql': 'SET TRANSACTION READ ONLY',
+    'mysql': 'START TRANSACTION READ ONLY',
+    'mariadb': 'START TRANSACTION READ ONLY',
+}
+_READ_ONLY_AT_ANY_POINT = frozenset({'postgresql'})
+
+
 # What every generated-query path answers while the pipe's transaction is open: the tools, the questions lane, the
 # plan and the query itself, on every database
 GENERATED_QUERY_IN_TRANSACTION = (
@@ -940,13 +956,14 @@ GENERATED_QUERY_IN_TRANSACTION = (
 #: What ``begin`` answers while the pipe's transaction is open, on a node's own connection or through the door
 TRANSACTION_ALREADY_OPEN = 'A transaction is already open on this pipe: commit or roll it back before beginning another'
 
-#: The refusal of a commit or rollback with no transaction open while work of the last one may be in the database. It
-#: carries no code (unlike NoTransactionOpenError), and the database door raises the same words for its own
-#: ``no_transaction_work`` kind (door_session.KIND_ERRORS).
+#: The refusal of a commit or rollback with no transaction open while work sent since the last begin may be in the
+#: database. It carries no code (unlike NoTransactionOpenError), and the database door raises the same words for its
+#: own ``no_transaction_work`` kind (door_session.KIND_ERRORS).
 NO_TRANSACTION_WORK = (
-    'No transaction is open on this pipe, and work of its last one may be in the database: it '
-    'was committed, its commit did not answer, or the database kept work sent in it on its own. '
-    'Check what is in the database before repeating that work, then send begin.'
+    'No transaction is open on this pipe, and work sent on it since its last begin may be in the database: the '
+    'transaction was committed, its commit did not answer, the database kept work sent in it on its own, or it was '
+    'ended by SQL and a statement sent after that was committed by itself. Check what is in the database before '
+    'repeating that work, then send begin.'
 )
 
 #: The refusal of every statement on a pipe whose transaction ended in a failure, until a rollback, a commit or a
@@ -1214,6 +1231,12 @@ class PipeConnection:
         # (a statement sent through execute, an insert lane's batch) and when its COMMIT is sent. Only begin clears
         # it, so no refusal after the transaction's loss or end says nothing of it was committed
         self._may_be_durable = False
+        # Whether the pipe's last transaction was ended by a COMMIT or ROLLBACK sent as SQL. Its caller may still be
+        # sending as if inside it (an SDK transaction handle does), so a unit run after it sets the mark above;
+        # only begin clears it
+        self._ended_as_sql = False
+        # Whether begin opened the pipe's transaction READ ONLY (``_READ_ONLY_OPENING``)
+        self._read_only = False
         # Whether the pipe's last transaction ended in a failure the caller has not acknowledged: set where the
         # transaction is let go without the caller's commit or rollback, cleared by finish, begin and close
         self._ended = False
@@ -1237,6 +1260,26 @@ class PipeConnection:
         No transaction is open then (``in_transaction`` is False), and every statement is refused until one does.
         """
         return self._ended
+
+    def parameter_status(self, name: str) -> Optional[str]:
+        """The current value of a setting the server reports on this pipe's connection (its ParameterStatus).
+
+        psycopg2 and psycopg apply each report as they read a reply, so a SET sent on the pipe shows at once.
+
+        Args:
+            name: The setting, such as ``standard_conforming_strings``.
+
+        Returns:
+            Its value; None when the pipe holds no connection or its driver reports no settings.
+        """
+        with self._lock:
+            conn = self._conn
+            if conn is None or conn.invalidated:
+                return None
+            try:
+                return conn.connection.dbapi_connection.info.parameter_status(name)
+            except Exception:
+                return None
 
     @property
     def joins_transaction(self) -> bool:
@@ -1321,13 +1364,17 @@ class PipeConnection:
             # unit from committing the caller's transaction should a caller take the wrong one
             if self._trans is not None:
                 raise RuntimeError('A transaction is open on this pipe; this work does not run inside it')
-            # Step 2: the block is one transaction: rolled back when it raises, committed when it ends
+            # Step 2: after a transaction ended by SQL its caller may take this unit for work of that transaction, so
+            # from here on no refusal says nothing since its begin was committed
+            if self._ended_as_sql:
+                self._may_be_durable = True
+            # Step 3: the block is one transaction: rolled back when it raises, committed when it ends
             try:
                 yield conn
             except BaseException:
                 self._rollback_quietly(conn)
                 raise
-            # Step 3: a commit the database refuses leaves SQLAlchemy's transaction inactive but still on the
+            # Step 4: a commit the database refuses leaves SQLAlchemy's transaction inactive but still on the
             # connection, which would refuse the pipe's next statement (PendingRollbackError), and on some databases
             # the transaction itself stays open; the connection goes, and the commit's own error is raised
             try:
@@ -1462,7 +1509,7 @@ class PipeConnection:
             with self.connection() as conn:
                 yield conn
 
-    def execute(self, sql: str, params: list | None, row_mode: str, max_rows: int) -> dict:
+    def execute(self, sql: str, params: list | None, row_mode: str, max_rows: int, *, read_only: bool = False) -> dict:
         """Run one raw statement: in the open transaction, or as a unit of its own when none is open.
 
         Args:
@@ -1470,25 +1517,42 @@ class PipeConnection:
             params: Its positional values for ``$1..$n``.
             row_mode: ``'object'`` or ``'array'``.
             max_rows: The most rows the result may carry.
+            read_only: Run it where the database refuses a write: a unit of its own opens READ ONLY, and so must
+                the open transaction (``_READ_ONLY_OPENING``).
 
         Returns:
             ``{'rows': [...], 'affected_rows': N}``.
+
+        Raises:
+            ReadOnlyUnavailableError: ``read_only``, and the open transaction is one the database cannot make read
+                only; nothing is sent.
         """
         with self._lock:
             # Step 1: no transaction: the statement commits when it succeeds, and rolls back when it fails or its
-            # result overflows
+            # result overflows; read only, the unit opens READ ONLY where the dialect has it
             if self._trans is None:
                 with self.unit() as conn:
+                    opening = _READ_ONLY_OPENING.get(conn.dialect.name) if read_only else None
+                    if opening is not None:
+                        exec_as_written(conn, opening)
                     return _run_statement(conn, sql, params, row_mode, max_rows)
             with self.connection() as conn:
-                # Step 2: inside the transaction, a savepoint statement in a form the pipe recognises maps onto its
+                # Step 2: read only, the open transaction must be one the database keeps read only: PostgreSQL's is
+                # made so before the statement, a MySQL or MariaDB one only when begin opened it so
+                dialect = conn.dialect.name if read_only else ''
+                if read_only and dialect not in _READ_ONLY_AT_ANY_POINT and not self._read_only:
+                    raise ReadOnlyUnavailableError(f'A transaction on {dialect} cannot be made read only')
+
+                # Step 3: inside the transaction, a savepoint statement in a form the pipe recognises maps onto its
                 # managed savepoints; anything else is sent as written below
                 match = _SAVEPOINT_STMT.match(sql)
                 if match:
                     self._savepoint(conn, match)
                     return {'rows': [], 'affected_rows': 0}
+                if read_only and dialect in _READ_ONLY_AT_ANY_POINT:
+                    exec_as_written(conn, _READ_ONLY_OPENING[dialect])
 
-                # Step 3: any other statement marks the transaction right before it is sent: what SQL the caller
+                # Step 4: any other statement marks the transaction right before it is sent: what SQL the caller
                 # wrote commits by itself is not read from its text (a COMMIT sent as SQL, DDL on MySQL, which commits
                 # even when the DDL then fails, a write to a table that does not roll back), so from then on no
                 # refusal of the transaction says nothing of it was committed. Its binding comes first and marks
@@ -1497,14 +1561,19 @@ class PipeConnection:
                 def mark() -> None:
                     self._may_be_durable = True
 
-                # Step 4: the statement runs in the transaction; a failure leaves it open for the caller
+                # Step 5: the statement runs in the transaction; a failure leaves it open for the caller
                 return _run_statement(conn, sql, params, row_mode, max_rows, before_send=mark)
 
-    def begin(self) -> None:
+    def begin(self, *, read_only: bool = False) -> None:
         """Open a transaction on this pipe's connection; it lasts until ``finish`` or ``close``.
 
         A begin on a pipe whose last transaction ended in a failure acknowledges that and opens a new one; a begin
         that fails leaves the pipe as it was, still refusing statements.
+
+        Args:
+            read_only: Open it READ ONLY where the database fixes that when a transaction starts (MySQL, MariaDB:
+                ``_READ_ONLY_OPENING``). PostgreSQL's is made read only before each statement instead
+                (``execute``).
 
         Raises:
             ValueError: A transaction is already open on this pipe.
@@ -1521,12 +1590,28 @@ class PipeConnection:
                     # Step 3: connection() left nothing open after the pipe's last call, so the begin is the
                     # transaction's; nothing of a new transaction can be committed yet
                     self._trans = conn.begin()
-                    self._may_be_durable = False
+                    durable, ended_as_sql = self._may_be_durable, self._ended_as_sql
+                    self._may_be_durable = self._ended_as_sql = False
+                    # Step 4: read only, a transaction whose access mode is fixed at its start opens READ ONLY; an
+                    # opening the database refuses leaves no transaction open
+                    dialect = conn.dialect.name if read_only else ''
+                    opening = _READ_ONLY_OPENING.get(dialect)
+                    self._read_only = False
+                    if opening is not None and dialect not in _READ_ONLY_AT_ANY_POINT:
+                        try:
+                            exec_as_written(conn, opening)
+                        except BaseException:
+                            # No transaction opened, so what the last one may have left in the database still holds
+                            self._trans = None
+                            self._may_be_durable, self._ended_as_sql = durable, ended_as_sql
+                            self._rollback_quietly(conn)
+                            raise
+                        self._read_only = True
             except BaseException:
                 self._ended = self._ended or ended
                 raise
 
-    def finish(self, *, commit: bool) -> None:
+    def finish(self, *, commit: bool, as_sql: bool = False) -> None:
         """Commit or roll back the transaction begin opened on this pipe; the pipe keeps its connection unless that fails.
 
         A commit that fails before COMMIT is sent says so with ``TRANSACTION_NOT_COMMITTED`` (no transaction open,
@@ -1543,8 +1628,13 @@ class PipeConnection:
         an aborted transaction is, since nothing of it can be committed. A caller that sends its commit again is then
         told no transaction is open; none of the three answers runs or saves anything.
 
+        A transaction ended by SQL (``as_sql``) leaves a caller that may go on sending as if inside it: a statement
+        or insert batch run after it, each a unit of its own, takes the code away from these refusals until the next
+        begin, as work written in the transaction does.
+
         Args:
             commit: True to commit, False to roll back.
+            as_sql: Whether the caller sent it as SQL (a COMMIT or ROLLBACK through execute), not as the tool.
 
         Raises:
             NoTransactionOpenError: No transaction is open on this pipe, and nothing since its last begin can be in
@@ -1562,6 +1652,7 @@ class PipeConnection:
             # rollback has nothing left to do, and a commit is refused, coded only when nothing was written in it
             if self._ended:
                 self._ended = False
+                self._ended_as_sql = self._ended_as_sql or as_sql
                 if not commit:
                     return
                 if self._may_be_durable:
@@ -1582,6 +1673,9 @@ class PipeConnection:
                 if self._may_be_durable:
                     raise ValueError(NO_TRANSACTION_WORK)
                 raise NoTransactionOpenError('No transaction is open on this pipe: send begin on it first')
+            # Step 1b: this call ends the transaction however it goes, a connection lost before the end included; one
+            # ended by SQL is marked so before anything can fail
+            self._ended_as_sql = self._ended_as_sql or as_sql
             with self._acknowledging(), self.connection() as conn:
                 # Step 2: the transaction leaves the pipe whatever happens below; the caller begins anew to retry,
                 # and the mark stays until then

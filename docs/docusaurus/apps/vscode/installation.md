@@ -56,6 +56,6 @@ its OAuth code against the same effective server.
 Pipeline defaults (TTL, trace level, restart behavior, task arguments, debug
 output, default paths) and the agent integrations (Copilot, Claude Code,
 Cursor, Windsurf, CLAUDE.md, AGENTS.md) are **workspace settings**, edited in
-the RocketRide Settings page (*RocketRide: Settings* → Rocket Builder /
+the RocketRide Settings page (*RocketRide: Settings* → RocketRide /
 Integrations). They are stored on the connected server and follow you between
 VS Code and the cloud workbench — they are not VS Code configuration keys.

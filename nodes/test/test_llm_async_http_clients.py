@@ -175,12 +175,19 @@ CASES = [
         'llm_xai', 'rocketride.llm_xai', {'xai': {'apikey': _KEY}}, {'model': 'grok-4-1-fast-reasoning'}, '_chat', _xai
     ),
     _Case('llm_anthropic', 'rocketride.llm_anthropic', {'anthropic': {'apikey': _KEY}}, {}, '_chat', _anthropic),
-    _Case('llm_ollama', 'rocketride.llm_ollama', {}, {'serverbase': 'http://127.0.0.1:11434'}, '_chat', _openai),
+    _Case(
+        'llm_ollama',
+        'rocketride.llm_ollama',
+        {'ollama': {'serverbase': 'http://127.0.0.1:11434'}},
+        {},
+        '_chat',
+        _openai,
+    ),
     _Case(
         'llm_vision_ollama',
         'rocketride.image_vision_ollama',
+        {'ollama': {'serverbase': 'http://127.0.0.1:11434'}},
         {},
-        {'serverbase': 'http://127.0.0.1:11434'},
         '_chat',
         _openai,
     ),
@@ -188,10 +195,29 @@ CASES = [
     _Case(
         'llm_vision_mistral', 'rocketride.image_vision_mistral', {'mistral': {'apikey': _KEY}}, {}, '_chat', _mistral
     ),
-    _Case('llm_gemini', 'rocketride.llm_gemini', {'gemini': {'apikey': _KEY}}, {}, '_chat', _gemini),
-    _Case('llm_vision_gemini', 'rocketride.image_vision_gemini', {'gemini': {'apikey': _KEY}}, {}, '_chat', _gemini),
     _Case(
-        'accessibility_describe', 'rocketride.accessibility_describe', {'gemini': {'apikey': _KEY}}, {}, 'chat', _gemini
+        'llm_gemini',
+        'rocketride.llm_gemini',
+        {'google': {'credentialMode': 'apiKey', 'apikey': _KEY}},
+        {},
+        '_chat',
+        _gemini,
+    ),
+    _Case(
+        'llm_vision_gemini',
+        'rocketride.image_vision_gemini',
+        {'google': {'credentialMode': 'apiKey', 'apikey': _KEY}},
+        {},
+        '_chat',
+        _gemini,
+    ),
+    _Case(
+        'accessibility_describe',
+        'rocketride.accessibility_describe',
+        {'google': {'credentialMode': 'apiKey', 'apikey': _KEY}},
+        {},
+        'chat',
+        _gemini,
     ),
 ]
 
@@ -237,7 +263,13 @@ def _trust(client: Any) -> Tuple[str, Any]:
 
 @pytest.mark.parametrize('case', CASES, ids=[case.folder for case in CASES])
 def test_the_sdk_async_client_reads_nothing_from_the_environment_and_closes_with_the_node(monkeypatch, case):
-    glb = _iglobal(monkeypatch, case.folder, case.logical_type, StandInServer(case.credentials), case.config)
+    glb = _iglobal(
+        monkeypatch,
+        case.folder,
+        case.logical_type,
+        StandInServer(case.credentials, scopes={kind: {'model': '*'} for kind in case.credentials}),
+        case.config,
+    )
 
     glb.beginGlobal()
     chat = getattr(glb, case.chat)
@@ -260,7 +292,11 @@ def test_the_sdk_async_client_reads_nothing_from_the_environment_and_closes_with
 
 def test_each_embedder_gets_an_async_client_of_its_own_and_closes_it(monkeypatch):
     glb = _iglobal(
-        monkeypatch, 'embedding_openai', 'rocketride.embedding_openai', StandInServer({'openai': {'apikey': _KEY}}), {}
+        monkeypatch,
+        'embedding_openai',
+        'rocketride.embedding_openai',
+        StandInServer({'openai': {'apikey': _KEY}}, scopes={'openai': {'model': '*'}}),
+        {},
     )
     wrapper_module = importlib.import_module(type(glb).__module__.rsplit('.', 1)[0] + '.OpenAIEmbeddingWrapper')
 
@@ -349,7 +385,13 @@ def _server_setting(monkeypatch, *, proxy: str = '', ca: str = '') -> None:
 
 def _built(monkeypatch, case: _Case) -> Tuple[Any, Any, List[Any]]:
     """The node begun on its connection: its IGlobal, its chat, and every HTTP client its SDK holds, sync first."""
-    glb = _iglobal(monkeypatch, case.folder, case.logical_type, StandInServer(case.credentials), case.config)
+    glb = _iglobal(
+        monkeypatch,
+        case.folder,
+        case.logical_type,
+        StandInServer(case.credentials, scopes={kind: {'model': '*'} for kind in case.credentials}),
+        case.config,
+    )
     glb.beginGlobal()
     chat = getattr(glb, case.chat)
     sync_client, async_clients = case.clients(chat)

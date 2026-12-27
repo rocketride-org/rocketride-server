@@ -52,7 +52,7 @@ import { DatabaseIcon } from '../icons';
 
 /** Props for the {@link TableDesignView} component. */
 export interface TableDesignViewProps {
-	/** The connection the table lives on. */
+	/** The database the table lives on. */
 	endpoint: SqlEndpoint;
 	/** The table being altered, or null for create-table mode. */
 	table: string | null;

@@ -43,11 +43,14 @@ class MicrosoftAccessError(PermissionError):
 
 @dataclass(frozen=True)
 class AccessSpec:
-    """Per-service access contract: tier->scopes, default tier, honored gate flags."""
+    """Per-service access contract: tier->scopes, default tier, honored gate flags, and the setting holding the tier."""
 
     scopes: dict[str, list[str]]
     default: str
     flags: tuple[str, ...] = ()
+    # The node setting that holds the tier: one name per service, so a Microsoft 365 connection's allowed part
+    # (kept by setting name) says which service may use which tier
+    setting: str = 'access'
 
     def __post_init__(self) -> None:
         """Validate the spec at construction."""
@@ -135,7 +138,7 @@ def _resolve_flags(config: dict, spec: AccessSpec) -> dict[str, bool]:
 
 def resolve_microsoft_access(config: dict, spec: AccessSpec) -> MicrosoftAccess:
     """Resolve a node's config + AccessSpec into a MicrosoftAccess (scopes + gates)."""
-    tier = (str(config.get('access') or '').strip()) or spec.default
+    tier = (str(config.get(spec.setting) or '').strip()) or spec.default
     if tier not in spec.scopes:
         raise MicrosoftAccessError(f'unknown access tier {tier!r}; expected one of {sorted(spec.scopes)}')
     return MicrosoftAccess(
@@ -178,12 +181,12 @@ def resolve_control_access(config: Any, spec: AccessSpec) -> MicrosoftAccess:
         MicrosoftAccessError: The tier is not a string, or names no tier the service offers; the
             message is ``CONTROL_ACCESS_REFUSED``, which never repeats the value.
     """
-    tier = config.get('access')
+    tier = config.get(spec.setting)
     if tier is None or (isinstance(tier, str) and not tier.strip()):
         tier = FAIL_SAFE_TIER
     elif not isinstance(tier, str):
         raise MicrosoftAccessError(CONTROL_ACCESS_REFUSED)
-    stored = {'access': tier.strip(), **{name: config.get(name) is True for name in spec.flags}}
+    stored = {spec.setting: tier.strip(), **{name: config.get(name) is True for name in spec.flags}}
     try:
         return resolve_microsoft_access(stored, spec)
     except MicrosoftAccessError:
@@ -197,10 +200,12 @@ EXCEL = AccessSpec(
     # require_write on the mutating tools.
     scopes={'readonly': ['Files.ReadWrite'], 'write': ['Files.ReadWrite']},
     default='write',
+    setting='excelAccess',
 )
 WORD = AccessSpec(
     scopes={'readonly': ['Files.Read'], 'write': ['Files.ReadWrite']},
     default='write',
+    setting='wordAccess',
 )
 ONEDRIVE = AccessSpec(
     # The invite gate also uses User.ReadBasic.All, but that scope is REQUESTED
@@ -210,6 +215,7 @@ ONEDRIVE = AccessSpec(
     scopes={'readonly': ['Files.Read'], 'write': ['Files.ReadWrite']},
     default='write',
     flags=('allowPublicSharing', 'allowHardDelete'),
+    setting='onedriveAccess',
 )
 OUTLOOK_MAIL = AccessSpec(
     scopes={
@@ -219,6 +225,7 @@ OUTLOOK_MAIL = AccessSpec(
     },
     default='modify',
     flags=('allowHardDelete',),
+    setting='outlookMailAccess',
 )
 OUTLOOK_CALENDAR = AccessSpec(
     scopes={
@@ -226,4 +233,5 @@ OUTLOOK_CALENDAR = AccessSpec(
         'write': ['Calendars.ReadWrite'],
     },
     default='write',
+    setting='outlookCalendarAccess',
 )

@@ -26,13 +26,13 @@
 //
 // Every view and dialog reaches the engine through this ONE seam. Each realm
 // now holds a real RocketRideClient (the realm client's requests ride the
-// shell bus), so statement traffic, schema reads, service definitions,
-// validation and keyring connections all run locally on it in BOTH
-// implementations (the connection dialog's pipe picker reads the catalog and
+// shell bus), so statement traffic, schema reads, service definitions
+// and validation all run locally on it in BOTH
+// implementations (the database dialog's pipe picker reads the catalog and
 // `interfaces()` on the realm's client too). What still differs is ENDPOINT
 // LIFECYCLE:
 //
-//   LOCAL  (createLocalSqlEnv)  — the realm that owns the saved-connection
+//   LOCAL  (createLocalSqlEnv)  — the realm that owns the saved-database
 //          list resolves/releases endpoints itself (the full app).
 //   REMOTE (createRemoteSqlEnv) — a dev-tool document frame forwards
 //          resolve/release to the tool's sidebar controller, which
@@ -45,8 +45,8 @@
 import { createContext, useContext } from 'react';
 import type { RocketRideClient } from 'rocketride';
 import type { ISqlOpsClient } from './ops';
-import { createSqlSession, keyringFromClient, releaseDirectEndpoint, resolveEndpoint } from './connect';
-import type { SqlEndpoint, SqlKeyring, SqlSession, SavedSqlConnection } from './connect';
+import { createSqlSession, releaseDirectEndpoint, resolveEndpoint } from './connect';
+import type { SqlEndpoint, SqlSession, SavedDatabase } from './connect';
 
 // =============================================================================
 // THE SEAM
@@ -58,19 +58,16 @@ export interface SqlEnv {
 	ready: boolean;
 	/** The session for an endpoint (cached; all statement traffic). */
 	getSession(endpoint: SqlEndpoint): SqlSession;
-	/** Resolve a saved connection to a live endpoint (direct mode starts
+	/** Resolve a saved database to a live endpoint (direct mode starts
 	 *  or reattaches its temp pipeline). */
-	resolveEndpoint(conn: SavedSqlConnection): Promise<SqlEndpoint>;
-	/** Stop a direct connection's temp pipeline, fire-and-forget (best
+	resolveEndpoint(db: SavedDatabase): Promise<SqlEndpoint>;
+	/** Stop a direct database's temp pipeline, fire-and-forget (best
 	 *  effort — the idle TTL is the backstop). */
 	releaseEndpoint(key: string): void;
 	/** One service definition (the direct path's config schema). */
 	getService(provider: string): Promise<unknown>;
 	/** Server-side single-component pipeline validation. */
 	validate(pipeline: Record<string, unknown>): Promise<unknown>;
-	/** The keyring calls over the realm's client (the connection a direct
-	 *  record logs in with). Throws while disconnected. */
-	keyring(): SqlKeyring;
 }
 
 const SqlEnvContext = createContext<SqlEnv | null>(null);
@@ -115,9 +112,8 @@ export function getLocalSession(client: RocketRideClient, endpoint: SqlEndpoint)
 }
 
 /** The env members every realm runs on its own client (both factories). */
-function clientBackedEnv(need: () => RocketRideClient): Pick<SqlEnv, 'getSession' | 'getService' | 'validate' | 'keyring'> {
+function clientBackedEnv(need: () => RocketRideClient): Pick<SqlEnv, 'getSession' | 'getService' | 'validate'> {
 	return {
-		keyring: () => keyringFromClient(need()),
 		getSession: (endpoint) => getLocalSession(need(), endpoint),
 		getService: (provider) => need().getService(provider),
 		validate: (pipeline) => need().validate({ pipeline }),
@@ -126,7 +122,7 @@ function clientBackedEnv(need: () => RocketRideClient): Pick<SqlEnv, 'getSession
 
 /**
  * The environment of a realm that owns endpoint lifecycle itself (the full
- * app, which also owns the saved-connection list).
+ * app, which also owns the saved-database list).
  *
  * @param client - The realm's connected client, or null while disconnected.
  * @returns The environment (rebuild on client/connection change).
@@ -139,7 +135,7 @@ export function createLocalSqlEnv(client: RocketRideClient | null): SqlEnv {
 	return {
 		ready: client !== null,
 		...clientBackedEnv(need),
-		resolveEndpoint: (conn) => resolveEndpoint(need(), conn),
+		resolveEndpoint: (db) => resolveEndpoint(need(), db),
 		releaseEndpoint: (key) => {
 			if (client) void releaseDirectEndpoint(client, key);
 		},
@@ -168,7 +164,7 @@ export function createRemoteSqlEnv(ops: ISqlOpsClient, client: RocketRideClient 
 	return {
 		ready: client !== null,
 		...clientBackedEnv(need),
-		resolveEndpoint: (conn) => ops.resolveEndpoint(conn.id),
+		resolveEndpoint: (db) => ops.resolveEndpoint(db.id),
 		releaseEndpoint: (key) => ops.releaseEndpoint(key),
 	};
 }

@@ -29,7 +29,7 @@
 // detach — rather than reaching into its state. Two consequences shape every
 // test here:
 //
-//  * every test binds its OWN connection key, because the bag and the
+//  * every test binds its OWN database key, because the bag and the
 //    recording flags outlive a single test, exactly as they outlive a single
 //    component in the app;
 //  * every attach is paired with a detach in a `finally`, because the detach
@@ -96,11 +96,11 @@ function fakePrefs(initial: Record<string, unknown> = {}): IFakePrefs {
 }
 
 /**
- * The entries written for one connection.
+ * The entries written for one database.
  *
  * @param prefs - The fake file.
- * @param key - The connection's endpoint key.
- * @returns The entries, or undefined when the connection was never written.
+ * @param key - The database's endpoint key.
+ * @returns The entries, or undefined when the database was never written.
  */
 function storedEntries(prefs: IFakePrefs, key: string): HistoryEntry[] | undefined {
 	const bag = prefs.values[PREF_HISTORY] as Record<string, HistoryEntry[]> | undefined;
@@ -108,10 +108,10 @@ function storedEntries(prefs: IFakePrefs, key: string): HistoryEntry[] | undefin
 }
 
 /**
- * The recording switch written for one connection.
+ * The recording switch written for one database.
  *
  * @param prefs - The fake file.
- * @param key - The connection's endpoint key.
+ * @param key - The database's endpoint key.
  * @returns The stored flag, or undefined when none was written.
  */
 function storedRecording(prefs: IFakePrefs, key: string): boolean | undefined {
@@ -146,7 +146,7 @@ function settle(): Promise<void> {
 
 describe('history store — the recording switch', () => {
 	it('writes a switch-off through immediately, not on the batch', () => {
-		const key = 'conn-write-through';
+		const key = 'db-write-through';
 		const prefs = fakePrefs();
 		const detach = attachPrefs(prefs.api);
 		try {
@@ -161,8 +161,8 @@ describe('history store — the recording switch', () => {
 	});
 
 	it('keeps recording off across the detach that cancels pending writes', async () => {
-		const off = 'conn-kept-off';
-		const on = 'conn-kept-on';
+		const off = 'db-kept-off';
+		const on = 'db-kept-on';
 		const prefs = fakePrefs();
 
 		const first = attachPrefs(prefs.api);
@@ -177,7 +177,7 @@ describe('history store — the recording switch', () => {
 		// What a RELOAD would read, since module memory is gone by then and
 		// only the file speaks. A batched switch-off never gets this far: the
 		// detach above cancels it, the file keeps saying nothing, and the next
-		// load resumes recording on a connection the user switched off.
+		// load resumes recording on a database the user switched off.
 		assert.equal(storedRecording(prefs, off), false);
 
 		const second = attachPrefs(prefs.api);
@@ -186,7 +186,7 @@ describe('history store — the recording switch', () => {
 			emitRun(on, run('kept-on-1', 'SELECT 1'));
 			await settle();
 			assert.equal(storedEntries(prefs, off), undefined);
-			// The control: the same pipeline DID record the other connection,
+			// The control: the same pipeline DID record the other database,
 			// so the silence above is the switch and not a broken fixture.
 			assert.equal(storedEntries(prefs, on)?.length, 1);
 		} finally {
@@ -195,7 +195,7 @@ describe('history store — the recording switch', () => {
 	});
 
 	it('does not let an in-memory switch outlive the file it came from', async () => {
-		const key = 'conn-stale-override';
+		const key = 'db-stale-override';
 		const prefs = fakePrefs({ [PREF_RECORDING]: { [key]: true } });
 
 		// One attach is enough to put `true` into the store's memory.
@@ -216,7 +216,7 @@ describe('history store — the recording switch', () => {
 	});
 
 	it('lands a switch flipped while no bridge was mounted', async () => {
-		const key = 'conn-detached-flip';
+		const key = 'db-detached-flip';
 		// Nothing is mounted, so there is nowhere to write; the intent must
 		// still survive to the next hydrate rather than being forgotten.
 		setRecording(key, false);
@@ -238,7 +238,7 @@ describe('history store — the recording switch', () => {
 
 describe('history store — runs that beat hydration', () => {
 	it('drops a queued run when the stored switch turns out to be off', async () => {
-		const key = 'conn-early-off';
+		const key = 'db-early-off';
 		// Before hydration a stored `false` is indistinguishable from "never
 		// set", and the default is on — so the run has to wait, not record.
 		emitRun(key, run('early-off-1', 'SELECT card_number FROM payments'));
@@ -254,7 +254,7 @@ describe('history store — runs that beat hydration', () => {
 	});
 
 	it('records a queued run once the switch is known to be on', async () => {
-		const key = 'conn-early-on';
+		const key = 'db-early-on';
 		emitRun(key, run('early-on-1', 'SELECT 1'));
 
 		const prefs = fakePrefs();
@@ -274,7 +274,7 @@ describe('history store — runs that beat hydration', () => {
 
 describe('history store — reloading bounded entries', () => {
 	it('keeps two statements that share a stored prefix', async () => {
-		const key = 'conn-shared-prefix';
+		const key = 'db-shared-prefix';
 		const prefix = 'SELECT '.padEnd(DEFAULT_HISTORY_LIMITS.maxSqlChars, 'a');
 		const prefs = fakePrefs();
 

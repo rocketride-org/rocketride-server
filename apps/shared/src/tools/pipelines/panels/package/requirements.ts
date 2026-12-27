@@ -28,14 +28,17 @@
  * The pure half of PACKAGE › Requirements for a pipeline (named-pipes mockup
  * 2.10, plan Step 6): what deploying needs, the public
  * parameters, and the store ladder. Everything here is a function of the
- * document and the version rail — no host, no React — so the page renders
- * the answer and the tests pin it.
+ * document, the version rail and the server's check of the connections the
+ * document uses (which the page asks and holds) — no host, no React — so the
+ * page renders the answer and the tests pin it.
  *
  * Engine sharing is deliberately NOT a line here (decided 2026-11-16): it is
  * the engine's decision from the shape, not a publisher-facing requirement.
  */
 
 import type { PipeStoreBlock } from 'rocketride';
+import { audienceOf, publishCheckLines } from '../../../../components/deploy/publishCheck';
+import type { PublishCheck } from '../../../../components/deploy/publishCheck';
 import type { IRequirementItem } from '../../../../components/requirements';
 
 // =============================================================================
@@ -100,20 +103,54 @@ export function publicParametersOf(project: IRequirementsProject): IPublicParame
 }
 
 // =============================================================================
+// CONNECTIONS
+// =============================================================================
+
+/**
+ * The connections row: read off the check of the document the page holds
+ * (the server's answer for the person's own levels). A node that names no
+ * connection fails it, since deploying refuses such a node; a name that
+ * finds nothing for the person warns; anything not yet answered waits.
+ *
+ * @param check - The check, or null while not asked.
+ * @returns The row.
+ */
+export function connectionsRequirement(check: PublishCheck | null): IRequirementItem {
+	const id = 'connections';
+	if (!check) return { id, state: 'pending', label: 'Connections not checked', note: 'checked once this host is connected' };
+	if (check.state === 'checking') return { id, state: 'pending', label: 'Checking the connections it uses' };
+	if (check.state === 'refused') return { id, state: 'warn', label: 'The connections it uses could not be checked', note: check.text };
+	if (check.state === 'not_recorded') return { id, state: 'pending', label: 'What it uses is not known yet' };
+
+	// step: one line per connection, as the Publish dialog draws them, for the person
+	const lines = publishCheckLines(check, audienceOf('@me', 'Me'), false);
+	if (lines.length === 0) return { id, state: 'pass', label: 'Uses no connections' };
+	const unnamed = lines.filter((line) => line.use.name === null);
+	if (unnamed.length > 0) return { id, state: 'fail', label: `${unnamed.length} node${unnamed.length === 1 ? ' has' : 's have'} no connection yet: open ${unnamed.length === 1 ? 'it' : 'each'} and pick one, or add one`, note: unnamed.map((line) => line.use.node).join(', ') };
+	const missing = lines.filter((line) => line.ok === false);
+	if (missing.length > 0) return { id, state: 'warn', label: `${missing.length} connection${missing.length === 1 ? ' is' : 's are'} not available to you`, note: missing.map((line) => line.name).join(', ') };
+	const names = lines.map((line) => line.name).join(', ');
+	if (lines.some((line) => line.ok === null)) return { id, state: 'pass', label: 'Every node names its connection', note: `${names}; whether you have them could not be checked` };
+	return { id, state: 'pass', label: 'Every connection it uses is available to you', note: names };
+}
+
+// =============================================================================
 // WHAT DEPLOYING NEEDS
 // =============================================================================
 
 /**
  * The "To deploy" rows: the identity the registry accepts, the parameters map
- * the door validates, the developer namespace the address needs, and the
+ * the door validates, the connections its nodes name, the developer
+ * namespace the address needs, and the
  * store listing every pipeline carries (the default block where the document
  * has none) with the README it declares.
  *
  * @param project - The pipeline document.
  * @param developerId - The org's developer id, '' while none is claimed.
+ * @param connections - The check of the connections the document uses, for the person's own levels; null while not asked.
  * @returns The rows, in page order.
  */
-export function deployRequirements(project: IRequirementsProject, developerId: string): IRequirementItem[] {
+export function deployRequirements(project: IRequirementsProject, developerId: string, connections: PublishCheck | null): IRequirementItem[] {
 	const items: IRequirementItem[] = [];
 	const shortId = project.project_id ?? '';
 
@@ -137,6 +174,9 @@ export function deployRequirements(project: IRequirementsProject, developerId: s
 	if (params.length === 0) items.push({ id: 'parameters', state: 'pass', label: 'Parameters map valid', note: 'no public parameters' });
 	else if (dangling.length > 0) items.push({ id: 'parameters', state: 'fail', label: 'Parameters map points at missing components', note: dangling.map((p) => p.name).join(', ') });
 	else items.push({ id: 'parameters', state: 'pass', label: 'Parameters map valid', note: `${params.length} public parameter${params.length === 1 ? '' : 's'}` });
+
+	// step: every node that takes a connection names one (deploying refuses one that does not), and each name finds one for the person
+	items.push(connectionsRequirement(connections));
 
 	// step: the address needs the org's developer namespace
 	if (developerId) items.push({ id: 'developer', state: 'pass', label: 'Developer id claimed', note: `published as ${developerId}.${shortId || '{pipeId}'}` });
@@ -214,8 +254,12 @@ export function storeLadder(project: IRequirementsProject, versions: IRequiremen
  */
 export function requirementsLead(deploy: IRequirementItem[]): string {
 	const failing = deploy.filter((c) => c.state === 'fail').length;
+	const pending = deploy.filter((c) => c.state === 'pending').length;
 	const warning = deploy.filter((c) => c.state === 'warn').length;
 	if (failing > 0) return `${failing} item${failing === 1 ? ' needs' : 's need'} fixing before this pipeline can deploy.`;
+	if (pending > 0) return `${pending} item${pending === 1 ? ' is' : 's are'} not checked yet.`;
+	// step: the connections row's warning is about the person's connections, not the store listing
+	if (deploy.some((c) => c.id === 'connections' && c.state === 'warn')) return 'Nothing stops it deploying, but the connections it uses need a look.';
 	if (warning > 0) return `Everything deploying needs is in place. ${warning} optional item${warning === 1 ? '' : 's'} would complete its listing.`;
 	return 'Everything is in place. Deploy it from DEPLOY whenever you like.';
 }

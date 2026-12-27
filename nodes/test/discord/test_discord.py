@@ -751,23 +751,13 @@ class TestLooksLikeError:
         ):
             assert looks_like_error(text, generic=False) is False, text
 
-    def test_the_engine_llm_error_answer_is_an_error(self):
-        # Live F40: the engine's LLM layer turned a provider failure into this
-        # answer text, and it was posted to Discord with sanitizeReplies on.
-        assert looks_like_error('**LLM error** — ValueError: An error occurred with the API.') is True
-        assert looks_like_error('  **LLM error**: Rate limit exceeded. Please try again later.') is True
-
-    def test_the_agent_llm_error_without_bold_is_an_error(self):
-        # Review of #2547: the RocketRide agent reports ``LLM error: {exc}``.
-        assert looks_like_error('LLM error: y') is True
-        assert looks_like_error('**LLM error** — X: y') is True
-
-    def test_prose_that_opens_with_llm_error_and_a_dash_is_posted(self):
-        # Pre-review of #2547: only the engine's ``**LLM error** — Name:`` form
-        # takes a dash.
+    def test_text_that_opens_with_llm_error_is_posted(self):
+        # A failed model call, an LLM node's or an agent's, is the answer's
+        # ``error`` and has no text (the endpoint reads it there, see
+        # test_process_message), so these words open only an answer about errors.
+        assert looks_like_error('LLM error: y') is False
         assert looks_like_error('LLM error — this means the model call failed. Check your key.') is False
         assert looks_like_error('LLM error - quota exceeded') is False
-        assert looks_like_error("**LLM error** — APIStatusError: Error code: 429 - {'error': 'x'}") is True
 
     def test_prose_that_names_a_traceback_is_posted(self):
         # Pre-review of #2547: only the real shape (a ``File "`` frame next) counts.
@@ -851,8 +841,6 @@ class TestLooksLikeError:
         for text in (
             "Error code: 401 - {'error': {'message': 'bad key'}}",
             "Exception: Error code: 429 - {'error': 'quota'}",
-            '**LLM error** — X: y',
-            'LLM error: y',
             'Traceback (most recent call last):\n  File "x"',
             'chat.py:412 raised while answering',
             'agent base _run failed run_id=42',
@@ -888,14 +876,11 @@ class TestLooksLikeError:
     def test_a_hyphenated_llm_error_word_is_not_an_error(self):
         # Review of #2547: ``LLM error-handling ...`` is an answer about errors.
         assert looks_like_error('LLM error-handling in RocketRide works by retrying.', generic=False) is False
-        assert looks_like_error('**LLM error** — X: y', generic=False) is True
-        assert looks_like_error('LLM error: y', generic=False) is True
 
     def test_an_error_wrapped_as_the_final_answer_is_an_error(self):
         for text in (
             "Thought: done\nFinal Answer: Error code: 401 - {'error': 'key sk-1'}",
             '{"type":"final","content":"Error code: 401 - {\'error\': \'key sk-1\'}"}',
-            'Thought: done\n{"type": "final", "content": "**LLM error** — X: y"}',
         ):
             assert looks_like_error(text) is True, text
 
@@ -1145,7 +1130,6 @@ class TestServicesJsonSchema:
 
     def test_all_config_fields_present(self, schema):
         required = [
-            'discord.botToken',
             'discord.guildIds',
             'discord.channelIds',
             'discord.ignoreBots',
@@ -1242,13 +1226,6 @@ class TestServicesJsonSchema:
     def test_text_attachment_max_chars_cannot_be_negative(self, schema):
         """0 means no limit; a negative cap has no meaning."""
         assert schema['propertyDefinitions']['discord.textAttachmentMaxChars']['minimum'] == 0
-
-    def test_bot_token_is_an_optional_secret_a_connection_can_stand_in_for(self, schema):
-        # Optional: with Sign in with set to a Discord connection the node's own token stays empty
-        token = schema['propertyDefinitions']['discord.botToken']
-        assert token['secret'] is True
-        assert token.get('optional') is True and 'required' not in token
-        assert 'env' not in token
 
     def test_source_lanes(self, schema):
         lanes = schema['lanes']['_source']

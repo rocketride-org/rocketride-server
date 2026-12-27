@@ -30,6 +30,8 @@ import { ConnectionManager, commitStagedCloudCredentials } from '../connection/c
 import { DeployManager } from '../connection/deploy-manager';
 import { ConfigManager, type SettingsSnapshot } from '../config';
 import { CloudAuthProvider } from '../auth/CloudAuthProvider';
+import { providerSignInReturnUrl, startProviderSignIn } from '../auth/providerSignIn';
+import { SETTINGS_SIGN_IN_TOPIC } from '../shared/util/settingsSignIn';
 import { getConnectionManager, getEngineRegistry, setCachedEngineVersions, setCachedDockerTags } from '../extension';
 import { clientHoldsPlatformPlan } from '../shared/util/subscriptionGate';
 import { getLogger } from '../shared/util/output';
@@ -44,6 +46,8 @@ export interface ISettingsOpsDeps {
 	context: vscode.ExtensionContext;
 	/** Fire-and-forget op to every attached realm (BusHost.broadcastEmitOp). */
 	broadcast: (op: string, params: unknown) => void;
+	/** Publishes a retained topic every realm reads (BusHost.retained.publish). */
+	publishRetained: (topic: string, snapshot: unknown) => void;
 }
 
 /** The host-side hooks the extension wires to the pages' panel lifecycle. */
@@ -85,7 +89,7 @@ const WELCOME_DISMISSED_KEY = 'rocketride.welcomeDismissed';
  * context.subscriptions.
  */
 export function registerVscodeSettingsOps(bus: IOpBus, deps: ISettingsOpsDeps): ISettingsOpsController {
-	const { context, broadcast } = deps;
+	const { context, broadcast, publishRetained } = deps;
 	const configManager = ConfigManager.getInstance();
 	const versions = new VersionCatalog(context);
 
@@ -137,7 +141,7 @@ export function registerVscodeSettingsOps(bus: IOpBus, deps: ISettingsOpsDeps): 
 			},
 		};
 
-		return { settings, isSubscribed: clientHoldsPlatformPlan(getConnectionManager()?.getClient()) };
+		return { settings, isSubscribed: clientHoldsPlatformPlan(getConnectionManager()?.getClient()), oauthReturnUrl: providerSignInReturnUrl() };
 	};
 
 	/**
@@ -261,6 +265,8 @@ export function registerVscodeSettingsOps(bus: IOpBus, deps: ISettingsOpsDeps): 
 			return { hasApiKey: configManager.hasApiKey() };
 		},
 		'host.settings.getOpenArgs': () => openArgs,
+		// A connection's sign-in: the return is published on the retained topic the Settings page reads
+		'host.settings.oauthStart': (p) => startProviderSignIn(typeof p.url === 'string' ? p.url : '', (tokens, state) => publishRetained(SETTINGS_SIGN_IN_TOPIC, { tokens, state })),
 
 		'host.cloud.status': () => buildCloudStatus(),
 		'host.cloud.signIn': async (p) => {

@@ -341,14 +341,19 @@ def parse_target(text: str) -> Target:
         to the caller) and deciding who may publish there is the door's work.
 
     Raises:
-        AudienceError: The text is any other form: ``@spec``, a control, a
+        AudienceError: The text is any other form: the retired ``@spec``, a control, a
             bare word, or a root followed by a path.
     """
     try:
         root = parse_root(text)
     except RetiredRootError as e:
-        # The retired spellings name their replacement (plan 11.1 B43)
-        raise AudienceError(TEAM_TARGET_RETIRED if e.word == KIND_TEAM else USER_TARGET_RETIRED) from e
+        # The retired spellings of a publish target name their replacement (plan 11.1 B43); '@spec' never
+        # was a publish target
+        if e.word == KIND_TEAM:
+            raise AudienceError(TEAM_TARGET_RETIRED) from e
+        if e.word == KIND_USER:
+            raise AudienceError(USER_TARGET_RETIRED) from e
+        raise AudienceError(f'Not a publish target: {text!r} ({e})') from e
     except RootError as e:
         raise AudienceError(f'Not a publish target: {text!r} ({e})') from e
     if root.rest:

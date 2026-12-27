@@ -60,8 +60,8 @@ database node validates and executes.
 
 Choose a model from the **Model** selector and choose a connection (see
 Authentication) — that is the whole configuration for most pipelines. Each listed model pins its model id,
-context window, and output limit. The default is **Claude Sonnet 4.6**
-(`claude-sonnet-4-6`).
+context window, and output limit. The default is **Claude Sonnet 5.5**
+(`claude-sonnet-5-5`).
 
 The model settings (the selector, a custom model id and its token limits) and extended thinking are per-call parameters: a pipeline can expose them in its `parameters` map, and each call then sends its own values to the same running node, which builds its client once from its connection and binds the call's values onto each request. A caller may choose the model and its limits and turn thinking on; an LLM may not, through a tool call.
 
@@ -69,33 +69,34 @@ The model settings (the selector, a custom model id and its token limits) and ex
 
 | Model | Model id | Context tokens | Output tokens |
 | ----- | -------- | -------------- | ------------- |
-| Claude Sonnet 4.6 **(default)** | `claude-sonnet-4-6` | 1,000,000 | 128,000 |
-| Claude Opus 4.6 | `claude-opus-4-6` | 1,000,000 | 128,000 |
-| Claude Haiku 4.5 | `claude-haiku-4-5` | 200,000 | 64,000 |
-| Claude Sonnet 4.5 | `claude-sonnet-4-5` | 1,000,000 | 64,000 |
-| Claude Opus 4.5 | `claude-opus-4-5` | 200,000 | 64,000 |
-| Anthropic: Claude Opus 4.7 | `claude-opus-4-7` | 1,000,000 | 128,000 |
-| Anthropic: Claude 3 Haiku | `claude-3-haiku` | 200,000 | 4,096 |
-| Anthropic: Claude Fable 5 | `claude-fable-5` | 1,000,000 | 128,000 |
-| Anthropic: Claude Fable Latest | `claude-fable-latest` | 1,000,000 | 128,000 |
-| Anthropic: Claude Opus 4 | `claude-opus-4` | 200,000 | 32,000 |
-| Anthropic: Claude Opus 4.1 (deprecated) | `claude-opus-4-1` | 200,000 | 32,000 |
-| Anthropic: Claude Opus 4.8 | `claude-opus-4-8` | 1,000,000 | 128,000 |
-| Anthropic: Claude Opus Latest | `claude-opus-latest` | 1,000,000 | 128,000 |
-| Anthropic: Claude Sonnet 4 | `claude-sonnet-4` | 1,000,000 | 64,000 |
-| Anthropic: Claude Sonnet 5 | `claude-sonnet-5` | 1,000,000 | 128,000 |
-| Anthropic Claude Sonnet Latest | `claude-sonnet-latest` | 1,000,000 | 128,000 |
-| Claude Opus 5.5 | `claude-opus-5-5` | 1,000,000 | 128,000 |
-| Claude Sonnet 5.5 | `claude-sonnet-5-5` | 1,000,000 | 128,000 |
+| Claude Fable 5.2 | `claude-fable-5-2` | 1,000,000 | 128,000 |
 | Claude Haiku 5.5 | `claude-haiku-5-5` | 1,000,000 | 128,000 |
+| Claude Sonnet 5.5 **(default)** | `claude-sonnet-5-5` | 1,000,000 | 128,000 |
+| Claude Opus 5.5 | `claude-opus-5-5` | 1,000,000 | 128,000 |
+| Claude Fable 5.1 | `claude-fable-5-1` | 1,000,000 | 128,000 |
 | Claude Opus 5 | `claude-opus-5` | 1,000,000 | 128,000 |
-| Anthropic: Claude Fable 5.1 | `claude-fable-5-1` | 1,000,000 | 128,000 |
+| Claude Sonnet 5 | `claude-sonnet-5` | 1,000,000 | 128,000 |
+| Claude Fable 5 | `claude-fable-5` | 1,000,000 | 128,000 |
+| Claude Opus 4.8 | `claude-opus-4-8` | 1,000,000 | 128,000 |
+| Claude Opus 4.7 | `claude-opus-4-7` | 1,000,000 | 128,000 |
+| Claude Sonnet 4.6 | `claude-sonnet-4-6` | 1,000,000 | 128,000 |
+| Claude Opus 4.6 | `claude-opus-4-6` | 1,000,000 | 128,000 |
+| Claude Opus 4.5 | `claude-opus-4-5` | 200,000 | 64,000 |
+| Claude Haiku 4.5 | `claude-haiku-4-5` | 200,000 | 64,000 |
+| Claude Sonnet 4.5 | `claude-sonnet-4-5` | 200,000 | 64,000 |
+| Claude Opus 4.1 | `claude-opus-4-1` | 200,000 | 32,000 |
 | Custom model | _(user-specified)_ | editable | editable |
 
-The `*-latest` models track Anthropic's current model aliases and update as
-Anthropic promotes new versions; pin a specific model when reproducibility
-matters. Models marked **(deprecated)** remain selectable for existing pipelines;
-move new pipelines to a current model.
+Deprecated models: `claude-fable-5`, `claude-opus-4-8`, `claude-opus-4-7`,
+`claude-sonnet-4-6`, `claude-opus-4-6`, `claude-opus-4-5`, `claude-haiku-4-5`,
+`claude-sonnet-4-5` and `claude-opus-4-1`. The settings form does not offer them
+for a new choice. A pipeline that already uses one keeps it, and the form shows
+it marked deprecated. Move such pipelines to a current model, for example
+`claude-sonnet-5-5` in place of an older Sonnet, `claude-opus-5-5` in place of an
+older Opus, `claude-fable-5-2` in place of `claude-fable-5`, or
+`claude-haiku-5-5` in place of `claude-haiku-4-5`. Anthropic has retired
+`claude-opus-4-1` and `claude-sonnet-4-5`, and retires `claude-opus-4-5` on
+January 22, 2027: a call to a retired model fails.
 
 ### Custom model
 
@@ -109,8 +110,8 @@ enter.
 
 The `extendedThinking` toggle (off by default) requests the model's reasoning
 stream. Two switches must both be on for thinking to activate: the selected
-model's `reasoning` flag (pinned per model in `services.json`; Claude 3 Haiku and
-the Custom model carry none) and this node's toggle. It affects the interactive
+model's `reasoning` flag (pinned per model in `services.json`; the Custom model
+carries none) and this node's toggle. It affects the interactive
 streaming path only — the agent / `expectJson` path never requests thinking.
 Provider-correct parameters are chosen by model; see Notes for the exact
 per-model behavior.
@@ -120,10 +121,9 @@ per-model behavior.
 The node has no `apikey` field and holds no key. Its service declares an
 `anthropic` credential, so the key is the one held by an **Agent Connections**
 connection of the Anthropic type: add one in Settings → Agent Connections with
-your Anthropic API key, then choose it for the node (for yourself, your team or
-the workspace). The node fetches its key when the pipeline starts.
-A pipeline started with no connection chosen for the node is
-refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+your Anthropic API key, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its key when the pipeline starts.
+A pipeline started while the node names no connection is
+refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ## Notes
 
@@ -171,16 +171,16 @@ tested in Agent Connections.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `anthropic.profile` | `string` | **Model**<br/>LLM model | `"claude-sonnet-4-6"` |
+| `model` | `string (selector)` | **Model**<br/>LLM model<br/>One of: `claude-fable-5-2`, `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `claude-opus-5`, `claude-sonnet-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-opus-4-6`, `claude-opus-4-5`, `claude-haiku-4-5`, `claude-sonnet-4-5`, `claude-opus-4-1`, `custom` | `"claude-sonnet-5-5"` |
+| `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
+| `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `200000` |
+| `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `128000` |
 | `extendedThinking` | `boolean` | **Extended thinking**<br/>Enable Anthropic extended thinking (reasoning) for this node. Off by default. Applies to reasoning-capable models on the interactive chat path. | `false` |
-| `model` | `string` | **Model**<br/>Anthropic model |  |
-| `modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |
-| `modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens |  |
 
 ## Dependencies
 
-- `langchain-anthropic`
-- `anthropic`
+- `langchain-anthropic` `>=1.7.13`
+- `anthropic` `>=2`
 - `langchain-core`
 - `langchain`
 

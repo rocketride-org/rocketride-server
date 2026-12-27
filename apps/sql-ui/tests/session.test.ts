@@ -20,17 +20,17 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 // =============================================================================
-// SESSION — tool calls by address, and the revival retry of direct connections
+// SESSION — tool calls by address, and the revival retry of direct databases
 // =============================================================================
 
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import type { RocketRideClient } from 'shell';
-import type { DirectConnection, SqlEndpoint } from '../src/connect';
+import type { DirectDatabase, SqlEndpoint } from '../src/connect';
 import { createSqlSession } from '../src/connect/session';
-import { resolveEndpoint, setDirectAppId } from '../src/connect/resolver';
-import { applySavedConnections, getSavedConnections, resetSavedConnections } from '../src/connect/savedConnections';
-import { isOldProfileForm } from '../src/connect/keyring';
+import { resolveEndpoint } from '../src/connect/resolver';
+import { setDirectAppId } from '../src/connect';
+import { applySavedDatabases, resetSavedDatabases } from '../src/connect/savedDatabases';
 
 // =============================================================================
 // FAKES
@@ -61,28 +61,31 @@ const ENDPOINT: SqlEndpoint = {
 	nodeName: 'Orders DB',
 };
 
-/** A direct connection: its temp pipeline can be revived. */
-const DIRECT: DirectConnection = {
+/** A direct database: its temp pipeline can be revived. */
+const DIRECT: DirectDatabase = {
 	id: 'c1',
 	name: 'Shop',
 	mode: 'direct',
 	provider: 'rocketride.db_mysql',
-	config: { host: 'localhost' },
-	connectionId: 'conn-k1',
+	connection: { type: 'mysql', name: 'Shop DB', level: 'user' },
+	database: 'shop',
 };
 
-/** The keyring of a fake client: a choice is accepted and kept nowhere. */
-const KEYRING = { choose: async () => ({ teams: {} }) };
+/** What a fake start answers of its run: started, its database node on the person's own connection the record names. */
+const BOUND = { converged: 'started', credentials: { db_mysql_1: { id: 'db-k1', name: 'Shop DB', level: 'user' } } };
+
+/** The signed-in account a fake client answers: its organization's developer id names a temp pipeline's namespace. */
+const ACCOUNT = () => ({ organization: { developerId: 'acme' } });
 
 // A revival starts the record as the realm's list holds it now, and refuses
-// one the list no longer holds: the realm resolving a direct connection
+// one the list no longer holds: the realm resolving a direct database
 // holds its record, so these tests do too.
-before(() => applySavedConnections([DIRECT]));
-after(() => resetSavedConnections());
+before(() => applySavedDatabases({ databases: [DIRECT], outdated: [] }));
+after(() => resetSavedDatabases());
 
 /**
  * Build a fake client whose `tool()` answers through `behave` and whose
- * `use()` starts a temp pipeline at the address `acme.sqlconn-c1.tools_1`.
+ * `use()` starts a temp pipeline at the address `acme.sqldb-c1.tools_1`.
  *
  * @param behave - Answer (or throw) per recorded call and its index.
  * @returns The fake and its records.
@@ -91,10 +94,11 @@ function fakeClient(behave: (call: IToolCall, index: number) => unknown): IFakeC
 	const calls: IToolCall[] = [];
 	const state = { starts: 0 };
 	const client = {
-		credentials: KEYRING,
+		getAccountInfo: ACCOUNT,
+		getService: async () => ({ properties: [{ name: 'database', path: 'database' }] }),
 		use: async () => {
 			state.starts += 1;
-			return { token: 'acme.sqlconn-c1.tools_1' };
+			return { token: 'acme.sqldb-c1.tools_1', ...BOUND };
 		},
 		terminate: async () => undefined,
 		tool: async ({ address, nodeId, tool, input }: { address: string; nodeId: string; tool: string; input: Record<string, unknown> }) => {
@@ -173,14 +177,37 @@ describe('retry policy', () => {
 		assert.equal(fake.starts, 1);
 	});
 
-	it('revives a direct connection once and retries an idempotent statement on the same address', async () => {
+	it('a statement refused because its run is gone (the server ended it) starts the run again and is sent once more: it never ran', async () => {
+		const gone = (_call: IToolCall, index: number): unknown => {
+			if (index === 0) throw Object.assign(new Error('the task is not registered'), { code: 'TASK_NOT_REGISTERED' });
+			return { rows: [], affected_rows: 1 };
+		};
+		const fake = fakeClient(gone);
+		const endpoint = await resolveEndpoint(fake.client, DIRECT);
+		const result = await createSqlSession(fake.client, endpoint).execute("INSERT INTO orders (id) VALUES ('x')").catch((error: unknown) => (error as Error).message);
+		assert.deepEqual(result, { rows: [], affected_rows: 1 });
+		assert.deepEqual([fake.calls.length, fake.starts], [2, 2]);
+	});
+
+	it('a statement whose run was stopped under it starts the run again for the next one, and is not sent twice', async () => {
+		const stopped = (_call: IToolCall, index: number): unknown => {
+			if (index === 0) throw Object.assign(new Error('the task was stopped'), { code: 'TASK_STOPPED' });
+			return { rows: [], affected_rows: 1 };
+		};
+		const fake = fakeClient(stopped);
+		const endpoint = await resolveEndpoint(fake.client, DIRECT);
+		await assert.rejects(createSqlSession(fake.client, endpoint).execute("INSERT INTO orders (id) VALUES ('x')"), /stopped/);
+		assert.deepEqual([fake.calls.length, fake.starts], [1, 2]);
+	});
+
+	it('revives a direct database once and retries an idempotent statement on the same address', async () => {
 		const fake = fakeClient(failFirst({ rows: [{ id: 1 }], affected_rows: 0 }));
 		const endpoint = await resolveEndpoint(fake.client, DIRECT);
-		assert.equal(endpoint.address, 'acme.sqlconn-c1.tools_1');
+		assert.equal(endpoint.address, 'acme.sqldb-c1.tools_1');
 		const session = createSqlSession(fake.client, endpoint);
 		const result = await session.execute('SELECT * FROM orders', { idempotent: true });
 		assert.deepEqual(result, { rows: [{ id: 1 }], affected_rows: 0 });
-		assert.deepEqual(fake.calls.map((c) => c.address), ['acme.sqlconn-c1.tools_1', 'acme.sqlconn-c1.tools_1']);
+		assert.deepEqual(fake.calls.map((c) => c.address), ['acme.sqldb-c1.tools_1', 'acme.sqldb-c1.tools_1']);
 		assert.equal(fake.starts, 2);
 	});
 
@@ -197,14 +224,15 @@ describe('retry policy', () => {
 		}
 	});
 
-	it('revives a direct connection under the app that opened it, after the shell switched apps', async () => {
+	it('revives a direct database under the app that opened it, after the shell switched apps', async () => {
 		const appIds: Array<string | undefined> = [];
 		let toolCalls = 0;
 		const client = {
-			credentials: KEYRING,
+			getAccountInfo: ACCOUNT,
+			getService: async () => ({ properties: [{ name: 'database', path: 'database' }] }),
 			use: async (spec: { appId?: string }) => {
 				appIds.push(spec.appId);
-				return { token: 'acme.sqlconn-c1.tools_1' };
+				return { token: 'acme.sqldb-c1.tools_1', ...BOUND };
 			},
 			terminate: async () => undefined,
 			tool: async () => {
@@ -222,95 +250,6 @@ describe('retry policy', () => {
 		} finally {
 			setDirectAppId(undefined);
 		}
-	});
-});
-
-// =============================================================================
-// A RECORD SAVED IN THE OLD PROFILE FORM
-// =============================================================================
-
-describe('a record saved in the old profile form', () => {
-	/** Every call a start could make on the client, by name, and the node configs `use()` was given. */
-	function recordingClient(): { client: RocketRideClient; calls: string[]; configs: unknown[] } {
-		const calls: string[] = [];
-		const configs: unknown[] = [];
-		const client = {
-			credentials: {
-				choose: async () => {
-					calls.push('credentials.choose');
-					return { teams: {} };
-				},
-			},
-			use: async (spec: { pipeline: { components: Array<{ provider: string; config: unknown }> } }) => {
-				calls.push('use');
-				configs.push(spec.pipeline.components.find((c) => c.provider === 'rocketride.db_mysql')?.config);
-				return { token: 'acme.sqlconn-c1.tools_1' };
-			},
-			terminate: async () => {
-				calls.push('terminate');
-			},
-			tool: async () => {
-				calls.push('tool');
-				return { rows: [], affected_rows: 0 };
-			},
-		} as unknown as RocketRideClient;
-		return { client, calls, configs };
-	}
-
-	/** Old form: the profile selector at the root, the settings in the profile's block. */
-	const OLD: DirectConnection = {
-		id: 'c-old',
-		name: 'Legacy shop',
-		mode: 'direct',
-		provider: 'rocketride.db_mysql',
-		config: { profile: 'default', default: { database: 'shop' } },
-		connectionId: 'conn-k1',
-	};
-
-	/** Current form: nested by the node's own group, no profile key. */
-	const NESTED: DirectConnection = {
-		id: 'c-nested',
-		name: 'Nested shop',
-		mode: 'direct',
-		provider: 'rocketride.db_mysql',
-		config: { mysql: { database: 'shop' } },
-		connectionId: 'conn-k1',
-	};
-
-	before(() => applySavedConnections([DIRECT, OLD, NESTED]));
-	after(() => applySavedConnections([DIRECT]));
-
-	it('is refused by name with what to do, and nothing reaches the client', async () => {
-		const fake = recordingClient();
-		const saved = JSON.stringify(OLD);
-		await assert.rejects(resolveEndpoint(fake.client, OLD), (err: Error) => {
-			assert.equal(err.message, 'Legacy shop was saved by an older version and can no longer be opened: delete it and add the connection again');
-			return true;
-		});
-		assert.deepEqual(fake.calls, []);
-		// The record is left as it was: not rewritten, not deleted
-		assert.equal(JSON.stringify(OLD), saved);
-		assert.ok(getSavedConnections().some((conn) => conn.id === OLD.id && JSON.stringify(conn) === saved));
-	});
-
-	it('a current nested record is started with its config as saved', async () => {
-		const fake = recordingClient();
-		await resolveEndpoint(fake.client, NESTED);
-		assert.deepEqual(fake.calls, ['credentials.choose', 'use']);
-		assert.deepEqual(fake.configs, [{ mysql: { database: 'shop' } }]);
-	});
-
-	it('a flat record still goes through, its login fields left out as before', async () => {
-		const fake = recordingClient();
-		await resolveEndpoint(fake.client, DIRECT);
-		assert.deepEqual(fake.calls, ['credentials.choose', 'use']);
-		assert.deepEqual(fake.configs, [{}]);
-	});
-
-	it('tells the old form by its root profile key alone', () => {
-		assert.equal(isOldProfileForm(OLD.config), true);
-		assert.equal(isOldProfileForm(NESTED.config), false);
-		assert.equal(isOldProfileForm(DIRECT.config), false);
 	});
 });
 

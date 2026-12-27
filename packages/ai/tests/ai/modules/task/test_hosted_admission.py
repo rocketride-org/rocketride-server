@@ -66,9 +66,9 @@ async def test_a_hosted_restart_with_arguments_its_launch_would_refuse_touches_n
     catalog, engines, monkeypatch, args, refusal
 ):
     """Refused in the launch's own words before the spec goes on the control: the engine and its hold stay."""
-    # A live control, and the engine is hosted from here on
+    # A live isolated control (its arguments reach its engine), and the engine is hosted from here on
     ts = _server()
-    control = await _start(ts, _pipeline())
+    control = await _start(ts, _pipeline(), args=['--isolated'])
     before = _snapshot(control)
     monkeypatch.setattr(task_server_module, '_is_saas_engine', lambda: True)
 
@@ -87,13 +87,13 @@ async def test_a_hosted_restart_with_arguments_its_launch_takes_starts_on_the_ne
 ):
     """A --trace the hosted launch takes is admitted: the control moves, and its next request starts the engine."""
     ts = _server()
-    control = await _start(ts, _pipeline())
+    control = await _start(ts, _pipeline(), args=['--isolated'])
     old = control.task
     monkeypatch.setattr(task_server_module, '_is_saas_engine', lambda: True)
 
     await _restart(ts, control, _pipeline(), args=['--trace=debugOut'])
 
-    # Off policy on @spec, the arguments key an engine of their own, which the restart does not start
+    # An isolated run's other arguments key another engine of its own, which the restart does not start
     assert control.moved and engines == [(old, 'restart')] and dict(ts._engines) == {}
     engine = await ts.ensure_engine(control)
     assert engine.engine_key == control.spec_engine_key and engine._launch_args['args'] == ['--trace=debugOut']

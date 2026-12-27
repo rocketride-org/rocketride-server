@@ -22,14 +22,13 @@
 # =============================================================================
 
 """
-Checks on a database-login connection's fields, the sslmode its TLS takes, and its login tiers.
+Checks on a database-login connection's fields, and the sslmode its TLS takes.
 
 The credentials commands check a login connection's form with
 :func:`client_cert_problem` (its client certificate and key load together)
 and :func:`options_problem` (a postgres connection's options set session
 settings only). The credential call reads the sslmode a host's TLS takes on
-the hosted server (:meth:`TlsPolicy.mode_for`), and a connection's scopes are
-read against the login tiers (:data:`LOGIN_TIERS`).
+the hosted server (:meth:`TlsPolicy.mode_for`).
 
 Nothing here logs or returns a password or a key: a check answers with a
 sentence naming the fields, and a :class:`LoginRefused` carries a stable code
@@ -56,18 +55,6 @@ IPAddress = Union[ipaddress.IPv4Address, ipaddress.IPv6Address]
 
 #: libpq's sslmode values, the credential's ``sslmode`` field (default ``prefer``)
 SSLMODES = ('disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full')
-
-#: The tier names a login type's scopes take
-READ_SCOPE = 'read'
-WRITE_SCOPE = 'write'
-
-#: The tiers, which share a login connection's scopes list with the databases it allows
-LOGIN_TIERS = (READ_SCOPE, WRITE_SCOPE)
-
-#: Why no database named as a tier is granted: it would grant that tier too
-LOGIN_TIER_REFUSAL = (
-    "read and write are the tier names; a database with that name can't be granted through a login connection"
-)
 
 #: The largest client certificate chain a connection may carry (PEM text): a connection CA field's limit
 MAX_ROOTCERT = MAX_CONNECTION_CA
@@ -418,11 +405,7 @@ __all__: List[str] = [
     'MAX_CLIENT_KEY',
     'MAX_OPTIONS',
     'MAX_ROOTCERT',
-    'LOGIN_TIERS',
-    'LOGIN_TIER_REFUSAL',
-    'READ_SCOPE',
     'SSLMODES',
-    'WRITE_SCOPE',
     'LoginRefused',
     'ClientCert',
     'TlsPolicy',

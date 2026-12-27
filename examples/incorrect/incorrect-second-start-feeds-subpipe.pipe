@@ -53,6 +53,7 @@
       "provider": "rocketride.llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
+        "connection": "OpenAI-compatible server",
         "model": "llama3.1",
         "modelTotalTokens": 32768
       },
@@ -139,6 +140,7 @@
       "provider": "rocketride.llm_openai_api",
       "name": "OpenAI-Compatible API",
       "config": {
+        "connection": "OpenAI-compatible server",
         "model": "llama3.1",
         "modelTotalTokens": 32768
       },

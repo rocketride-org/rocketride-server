@@ -192,15 +192,16 @@ export class CloudAuthProvider implements vscode.UriHandler, vscode.Disposable {
 	/**
 	 * Registers a one-shot callback to receive node-OAuth tokens once the
 	 * broker's deep link (`/auth/google` or `/auth/microsoft`) returns.
-	 * Waiters are keyed by the node id that started the login (the broker
-	 * echoes it inside `state`), so concurrent logins from different editors
-	 * cannot overwrite or misroute each other. Both providers' consent
+	 * Waiters are keyed by the sign-in's own unguessable state, sent to the
+	 * broker as `node_id` (the broker echoes it inside `state`): only the
+	 * return of that sign-in reaches its waiter, so a crafted deep link or a
+	 * concurrent login from another editor is never taken. Both providers' consent
 	 * screens can't render in a webview iframe, so the login runs in the
 	 * system browser and returns via this deep link. The registry is shared
 	 * across providers — ProjectProvider arms every node-OAuth login through
 	 * this same call regardless of which provider it targets.
 	 *
-	 * @param nodeId   The pipeline node that initiated the login.
+	 * @param nodeId   The sign-in's state, as the broker URL's `node_id` carries it.
 	 * @param callback Invoked with the raw `tokens` and `state` query strings.
 	 * @return A disposer that unregisters the waiter (call on launch failure).
 	 */
@@ -218,23 +219,17 @@ export class CloudAuthProvider implements vscode.UriHandler, vscode.Disposable {
 		const tokens = params.get('tokens');
 		const state = params.get('state') ?? '';
 
-		// The broker echoes the originating node_id inside the state JSON; use
-		// it to pick the matching waiter. Fall back to a sole waiter for broker
-		// responses without one, and reject when the target is ambiguous.
+		// The broker echoes the sign-in's state as node_id inside its state
+		// JSON: only the waiter armed with that state takes the return. A
+		// return that names none, or one no sign-in waits for, reaches no one.
 		let nodeId: string | undefined;
 		try {
 			nodeId = (JSON.parse(state || '{}') as { node_id?: string }).node_id;
 		} catch {
-			/* malformed state, resolved below */
+			/* malformed state: it names no waiter */
 		}
-		let callback = nodeId ? this.pendingGoogleOAuth.get(nodeId) : undefined;
-		if (callback) {
-			this.pendingGoogleOAuth.delete(nodeId as string);
-		} else if (!nodeId && this.pendingGoogleOAuth.size === 1) {
-			const [soleKey, soleCallback] = this.pendingGoogleOAuth.entries().next().value as [string, (tokens: string, state: string) => void];
-			this.pendingGoogleOAuth.delete(soleKey);
-			callback = soleCallback;
-		}
+		const callback = nodeId ? this.pendingGoogleOAuth.get(nodeId) : undefined;
+		if (callback) this.pendingGoogleOAuth.delete(nodeId as string);
 
 		if (error) {
 			vscode.window.showErrorMessage(`${label} sign-in failed: ${params.get('error_description') || error}`);
@@ -245,7 +240,7 @@ export class CloudAuthProvider implements vscode.UriHandler, vscode.Disposable {
 			return;
 		}
 		if (!callback) {
-			vscode.window.showWarningMessage(`${label} sign-in completed, but no pipeline editor was waiting for it.`);
+			vscode.window.showWarningMessage(`${label} sign-in completed, but the window that asked for it is closed: sign in again from the connection.`);
 			return;
 		}
 		callback(tokens, state);

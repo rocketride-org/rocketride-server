@@ -24,7 +24,7 @@
 
 A file keyring whose key cannot be read cannot say a row's connection id.
 That is the run's own failure, and never hides the refusal that names the
-nodes nobody chose a connection for.
+nodes that cannot run on the connection the ladder gives them.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ import pytest
 
 from ai.credentials.credentials_file import CredentialsFileError
 from ai.credentials.keyring import keyring_backend
-from ai.modules.task.task_credentials import REASON_NOT_CHOSEN
+from ai.modules.task.task_credentials import NOT_ALLOWED
 from ai.modules.task.types import TaskError
 
 # The credentialed catalog's fixtures, used by name
@@ -42,11 +42,9 @@ from .test_credentials import _node, _proxied, _start_told, _stored, catalog, en
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures('catalog', 'engines', 'stores', 'keyring')
-async def test_a_keyring_that_cannot_say_a_connection_id_never_hides_a_node_with_no_row():
-    """store_1 has a row on a keyring whose key cannot be read; store_2 has none: the refusal names store_2."""
+async def test_a_keyring_that_cannot_say_a_connection_id_never_hides_a_node_that_cannot_run():
+    """store_1 runs on a row of a keyring whose key cannot be read; store_2 needs a collection it lacks: the refusal names store_2."""
     ring = keyring_backend()
-    ring.everyone = None
-    ring.choose('user', 'user-a', 'store_1', 'row-1')
 
     def connection_id(row_id):
         raise CredentialsFileError('The key file cannot be read')
@@ -55,9 +53,9 @@ async def test_a_keyring_that_cannot_say_a_connection_id_never_hides_a_node_with
     ts = _proxied()
 
     with pytest.raises(TaskError) as refused:
-        await _start_told(ts, _stored(_node('store_1'), _node('store_2', collection='stinky', access='write')))
+        await _start_told(ts, _stored(_node('store_1'), _node('store_2', collection='absent')))
 
     assert refused.value.code == TaskError.AUTH_REQUIRED
     assert [(entry['node'], entry['reason']) for entry in refused.value.wire_fields()['missing']] == [
-        ('store_2', REASON_NOT_CHOSEN)
+        ('store_2', NOT_ALLOWED)
     ]

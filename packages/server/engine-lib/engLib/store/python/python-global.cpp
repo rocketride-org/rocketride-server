@@ -33,6 +33,7 @@ std::mutex IPythonGlobalBase::s_registryLock;
 std::condition_variable IPythonGlobalBase::s_registryIdle;
 std::set<IPythonGlobalBase *> IPythonGlobalBase::s_registry;
 Opt<async::Thread> IPythonGlobalBase::s_sweeper;
+std::atomic<uint64_t> IPythonGlobalBase::s_lastIncarnation{0};
 
 //-------------------------------------------------------------------------
 /// @details
@@ -60,7 +61,20 @@ static ErrorOr<py::object> loadOptionalSubmodule(const Text &path,
         // find_spec imports the parent package only, so an absent file costs
         // nothing more than the (empty) package __init__
         auto pyUtil = py::module_::import("importlib.util");
-        if (pyUtil.attr("find_spec")(moduleName).is_none()) return {};
+        if (pyUtil.attr("find_spec")(moduleName).is_none()) {
+            auto sysModules = py::module_::import("sys").attr("modules");
+            const auto pyPath = py::str(std::string(path));
+            if (sysModules.contains(pyPath)) {
+                py::object parent = sysModules[pyPath];
+                if (!parent.is_none() && py::hasattr(parent, name))
+                    return APERR(Ec::InvalidModule, name,
+                                 "must be defined in its own submodule",
+                                 moduleName,
+                                 _ts("(", name, ".py), not in ", path,
+                                     "/__init__.py"));
+            }
+            return {};
+        }
 
         pyModule = py::module_::import(moduleName);
         return {};
@@ -383,8 +397,13 @@ Error IPythonGlobalBase::endFilterGlobal() noexcept {
     for (auto &[key, slot] : slots) {
         std::lock_guard<std::mutex> guard(slot->lock);
 
+        // Only a slot that was announced as built is announced as ended
+        const bool wasBuilt = slot->built.load();
+
         slot->retired = true;
         ccode = endSlot(*slot) || ccode;
+
+        if (wasBuilt) announceSlot(*slot, "ended", "endpoint");
     }
 
     // Release the endpoint, the class and the module
@@ -506,8 +525,63 @@ Error IPythonGlobalBase::buildSlot(GlobalSlot &slot, const Text &controlId,
     }
 
     slot.built = true;
+    slot.incarnation = ++s_lastIncarnation;
     LOG(Python, "Built the IGlobal", slot.key.text(), "on", pipeType.id);
+
+    // The server hears of it now. A release that marked the slot while it
+    // was still being built found nothing to announce then (releaseKey), so
+    // the mark is announced here: the slot ends with the binding building it
+    announceSlot(slot, "built");
+    if (slot.released.load()) announceSlot(slot, "releasing");
     return {};
+}
+
+//-------------------------------------------------------------------------
+/// @details
+///		Tell the server what became of one slot of this node: a `>GLB`
+///		monitor line carrying the slot's key (control, org, user and the
+///		configuration's fingerprint), its incarnation, this node and its
+///		stack index. The server keeps its picture of the engine's IGlobals
+///		from these lines alone, so it never has to ask: a slot is announced
+///		when it is built, when a release marks it while a binding still
+///		holds it, and when it ends, with what ended it. The incarnation
+///		tells a slot from a newer one of the same key built while it was
+///		still held, so the old one's end never ends the new one's record.
+///
+///		The line is the ENGINE's to write and never a node's (monitorOther
+///		refuses the tag), and it names controls, so the server reads it for
+///		itself and forwards it to no client. Only an app monitor's lines
+///		reach a server; any other monitor would print the line as text
+///	@param[in]	slot
+///		The slot, locked by the caller; its key is all-empty for the
+///		default slot
+///	@param[in]	action
+///		"built", "releasing" or "ended"
+///	@param[in]	why
+///		For "ended": "idle", "released", "capped" or "endpoint"
+//-------------------------------------------------------------------------
+void IPythonGlobalBase::announceSlot(const GlobalSlot &slot,
+                                     const char *action,
+                                     const char *why) noexcept {
+    auto &monitor = ::engine::config::monitor();
+    if (!monitor || !monitor->isAppMonitor()) return;
+
+    const SlotKey &key = slot.key;
+    json::Value payload(json::objectValue);
+    payload["action"] = json::Value(std::string(action));
+    if (why) payload["reason"] = json::Value(std::string(why));
+    payload["controlId"] = json::Value(std::string(key.controlId));
+    payload["orgId"] = json::Value(std::string(key.orgId));
+    payload["userId"] = json::Value(std::string(key.userId));
+    payload["globalKey"] = json::Value(std::string(key.fingerprint));
+    payload["incarnation"] =
+        json::Value(static_cast<json::UInt64>(slot.incarnation));
+    payload["node"] = json::Value(std::string(pipeType.id));
+    if (m_stackIndex)
+        payload["stackIndex"] =
+            json::Value(static_cast<json::UInt>(*m_stackIndex));
+
+    monitor->other("GLB", payload.stringify(false));
 }
 
 //-------------------------------------------------------------------------
@@ -763,6 +837,9 @@ void IPythonGlobalBase::retireSlot(const SlotPtr &slot,
     }
 
     LOG(Python, "Ended the", why, "IGlobal", slot->key.text(), "on", pipeType.id);
+
+    // Step 4: the server hears of it, with what ended it
+    announceSlot(*slot, "ended", why);
 }
 
 //-------------------------------------------------------------------------
@@ -847,8 +924,14 @@ void IPythonGlobalBase::releaseKey(const Text &controlId,
         // the sweep or the endpoint retired it first. The lock is taken
         // without the GIL, as the sweep takes it
         std::lock_guard<std::mutex> guard(slot->lock);
-        if (slot->retired || !slot->built.load() || slot->bindings.load() != 0)
+        if (slot->retired || !slot->built.load()) continue;
+
+        // A binding still holds it: it ends at that binding's release, and
+        // the server hears now that it is on its way out
+        if (slot->bindings.load() != 0) {
+            announceSlot(*slot, "releasing");
             continue;
+        }
 
         // Step 4: the retire protocol ends and erases it
         retireSlot(slot, "released");

@@ -24,7 +24,7 @@
 import os
 import re
 import urllib.parse
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Optional
 
 from depends import depends
 
@@ -42,11 +42,8 @@ from ai.common.database.tls import pem_file
 from ai.common.utils import parse_bool
 from ai.common.utils.outbound import connection_roots_pem, roots_pem
 
-#: The credential type the connection mode asks the server for (services.json "credentials")
+#: The credential type the node asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'clickhouse'
-
-#: The Sign in with choice whose host and login are the node's ClickHouse connection (services.json "when")
-CONNECTION_MODE = 'connection'
 
 # clickhouse-driver inlines bind values client-side, so wherever ClickHouse repeats the statement or its
 # input it repeats the caller's values. The message is cut at the first of these.
@@ -117,22 +114,6 @@ def _disconnect_driver(dbapi_connection: Any, connection_record: Any) -> None:
         pass
 
 
-def _wants_connection(config: Mapping[str, Any]) -> bool:
-    """Tell whether a node signs in with its ClickHouse connection: Sign in with "connection", and nothing else.
-
-    The services.json "when" says the same, so the server holds a connection for exactly the nodes that ask for one.
-    A stored configuration with no authMode, an empty password included (a user ClickHouse lets in without one),
-    signs in with its own settings, as before.
-
-    Args:
-        config: The control's resolved config.
-
-    Returns:
-        True when Sign in with is the connection.
-    """
-    return config.get('authMode') == CONNECTION_MODE
-
-
 def _host_with_port(host: str, port: Optional[int]) -> str:
     """Join the connection's host and port as the DSN takes them, a bare IPv6 literal bracketed.
 
@@ -178,34 +159,27 @@ class IGlobal(DatabaseGlobalBase):
     foreign keys; ``clickhouse-sqlalchemy`` reflects an empty FK list and a
     best-effort primary key, so the dialect-agnostic base works unchanged.
 
-    Signing in with a ClickHouse connection (``authMode`` "connection"), the
-    host, port, user, password and TLS are the connection's, fetched once in
-    beginGlobal and held on the instance until endGlobal; the database and the
-    table stay the node's.
+    The host, port, user, password, TLS and database are the node's
+    ClickHouse connection's, fetched once in beginGlobal and held on the
+    instance until endGlobal; the table is the node's. The connection names
+    the database the node signs in to and lists no allowed databases: a
+    statement naming another database reaches what the user's grants allow.
     """
 
-    #: The connection mode's login (host, user, password, tls), held from the start to endGlobal; None on the
-    #: node's own settings
-    connection: Optional[Dict[str, str]] = None
+    #: The connection's login (host, user, password, tls, database), held from the start to endGlobal; None before
+    #: the fetch. The base's ``connection`` is a Credential's place, which ``check_databases`` reads, and stays None here
+    login: Optional[Dict[str, str]] = None
 
     def beginGlobal(self) -> None:
-        """Fetch the ClickHouse connection when Sign in with names it, then start as the base does.
+        """Fetch the node's ClickHouse connection, then start as the base does.
 
         Raises:
-            ValueError: On the connection mode, a password of the node's own is set beside the connection, no
-                connection could be had (the server's words, and what to do), or it holds no usable host.
-                Never quotes a password.
+            ValueError: No connection could be had (the server's words, and what to do), or it holds no usable
+                host. Never quotes a password.
         """
-        config = self.config
-        if _wants_connection(config):
-            # Refused before anything is fetched: a password of the node's own beside the connection would leave
-            # unclear which one is sent, so neither one silently wins
-            if config.get('password') not in (None, ''):
-                raise ValueError(
-                    'ClickHouse signs in with a ClickHouse connection, so its own Password must be empty; clear it, '
-                    'or set Sign in with to these settings'
-                )
-            self.connection = self._fetch_connection()
+        # The node's config is resolved first: one its schema refuses stops the start before anything is fetched
+        _ = self.config
+        self.login = self._fetch_connection()
         try:
             super().beginGlobal()
         except BaseException:
@@ -219,7 +193,7 @@ class IGlobal(DatabaseGlobalBase):
         try:
             super().endGlobal()
         finally:
-            self.connection = None
+            self.login = None
             for path in self.__dict__.pop('_pem_files', []):
                 try:
                     os.remove(path)
@@ -227,13 +201,7 @@ class IGlobal(DatabaseGlobalBase):
                     pass
 
     def validateConfig(self):
-        """Probe the node's own server as the base does; the connection mode is not probed.
-
-        Its host and login are the connection's, which only a start fetches, and a start checks it.
-        """
-        if _wants_connection(self.config):
-            return
-        super().validateConfig()
+        """Probe nothing at the save: the host and login are the connection's, which only a start fetches and checks."""
 
     def _fetch_connection(self) -> Dict[str, str]:
         """
@@ -245,9 +213,10 @@ class IGlobal(DatabaseGlobalBase):
         TLS switch.
 
         Returns:
-            ``{'host', 'user', 'password', 'tls'}``: the host joined with the connection's port, an empty user
-            read as ``default``, the password as given, and ``tls`` as the flag string ``_build_connection_url``
-            reads.
+            ``{'host', 'user', 'password', 'tls', 'database'}``: the host joined with the connection's port, an
+            empty user read as ``default``, the password as given, ``tls`` as the flag string
+            ``_build_connection_url`` reads, and the database stripped, an empty one read as ClickHouse's
+            ``default``.
 
         Raises:
             ValueError: No connection could be had (the server's words, and what to do), or its host is empty,
@@ -258,8 +227,8 @@ class IGlobal(DatabaseGlobalBase):
             fields = self.server.credentials(CONNECTION_TYPE).fields
         except Exception as e:
             raise ValueError(
-                f'ClickHouse signs in with a ClickHouse connection, but none could be had ({e}); choose a connection '
-                'for this node in its settings, or add one under Settings > Agent Connections'
+                f'ClickHouse signs in with its ClickHouse connection, but none could be had ({e}); choose a '
+                'connection for this node in its settings, or add one under Settings > Agent Connections'
             ) from None
         host = str(fields.get('host') or '').strip()
         if not host:
@@ -282,6 +251,8 @@ class IGlobal(DatabaseGlobalBase):
             # A row saved by an API or CLI client may hold the flag as a string or a number ("true", 1, "1"): read
             # by identity those would connect in plain text
             'tls': 'true' if parse_bool(fields.get('tls')) else '',
+            # A connection that names no database signs in to ClickHouse's own default one
+            'database': str(fields.get('database') or '').strip() or 'default',
         }
 
     def _create_engine(self, url: str, **kwargs: Any) -> Engine:
@@ -300,39 +271,30 @@ class IGlobal(DatabaseGlobalBase):
         return engine
 
     def _connection_params(self, config: Dict[str, Any]) -> Dict[str, str]:
-        """Map the resolved node config to a flat ClickHouse connection-params dict.
+        """Map the fetched connection and the resolved node config to a flat ClickHouse connection-params dict.
 
-        The resolver has applied the schema defaults (host, user, database,
-        table, tls) and flattened the keys to their short names ('host', not
-        'clickhouse.host'); the password has no default, so an unset one is None.
-        'tls' is a ClickHouse-specific option (not present on the MySQL/PostgreSQL
-        nodes). It is distinct from the "secret" flag on the password property,
-        which only marks the value as a masked secret.
+        The host, user, password, tls and database are the connection's,
+        fetched in beginGlobal (``_fetch_connection``). The table is the
+        node's: the resolver has applied the schema defaults and flattened the
+        keys to their short names ('table', not 'clickhouse.table').
 
-        Signing in with a ClickHouse connection, the host, user, password and
-        tls are the connection's (fetched in beginGlobal); the database and the
-        table are still the node's.
+        Args:
+            config: The control's resolved config.
+
+        Returns:
+            ``{host, user, password, tls, database, table}``.
+
+        Raises:
+            ValueError: No connection was fetched.
         """
-        if _wants_connection(config):
-            if self.connection is None:
-                raise ValueError(
-                    'ClickHouse signs in with a ClickHouse connection, but none was fetched; the node fetches it '
-                    'when it starts'
-                )
-            return {
-                **self.connection,
-                'database': config['database'].strip(),
-                'table': config['table'].strip(),
-            }
+        if self.login is None:
+            raise ValueError(
+                'ClickHouse signs in with its ClickHouse connection, but none was fetched; the node fetches it when '
+                'it starts'
+            )
         return {
-            'host': config['host'].strip(),
-            'user': config['user'].strip(),
-            'password': config['password'] or '',  # Do not strip: whitespace is valid in passwords
-            'database': config['database'].strip(),
+            **self.login,
             'table': config['table'].strip(),
-            # Normalised to a flag string so the params dict stays Dict[str, str];
-            # consumed by _build_connection_url below.
-            'tls': 'true' if config['tls'] else '',
         }
 
     def _build_connection_url(self, params: Dict[str, str]) -> str:

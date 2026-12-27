@@ -34,7 +34,7 @@ Two refusals, decided from the listing of the version a publication points at
   plan and where to subscribe).
 
 The publisher's own org is never asked for a subscription, nor is a caller on
-their own ``@spec`` or ``@me`` rung. A ``free`` listing is never refused.
+their own ``@me`` rung. A ``free`` listing is never refused.
 
 The decision is made where the publication row is in hand (the resolver,
 before an engine starts) and remembered ON THE CONTROL for
@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from ai.account.base import SubscriptionRequiredError
 
 from .task_control import Listing
+from .types import TaskPermissionDenied
 
 if TYPE_CHECKING:
     from .task_control import TaskControl
@@ -62,7 +63,7 @@ if TYPE_CHECKING:
 ACCOUNT_KEY_REQUIRED = 'account key'
 
 #: The rungs a caller reaches only as their own: no subscription is asked.
-OWN_RUNGS = ('spec', 'me')
+OWN_RUNGS = ('me',)
 
 #: The catalog page of the hosted deployment, where a caller subscribes.
 CATALOG_PATH = '/catalog'
@@ -119,12 +120,12 @@ def require_account_key(listing: Listing, endpoints: Optional[Any], address: str
         address: The address the caller named.
 
     Raises:
-        PermissionError: The key is scoped and the listing is not free;
+        TaskPermissionDenied: The key is scoped and the listing is not free;
             ``required`` names what was needed.
     """
     if endpoints is None or not listing.paid:
         return
-    error = PermissionError(
+    error = TaskPermissionDenied(
         f'{address!r} is a {listing.mode} pipeline: call it with your account key, not a key scoped to endpoints'
     )
     error.required = ACCOUNT_KEY_REQUIRED
@@ -169,7 +170,7 @@ async def subscription_refusal(
 
 
 def _publication_of(control: 'TaskControl') -> Optional[tuple]:
-    """The ``(publisher org, registry name)`` a control serves through, or None for a dev run."""
+    """The ``(publisher org, registry name)`` a control serves through, or None for a sent pipeline's run."""
     deployment = control.deployment
     if deployment is None:
         return None

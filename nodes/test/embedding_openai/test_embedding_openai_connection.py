@@ -16,6 +16,8 @@ import pytest
 
 from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
+from ai.common.schema import Doc, Question
+
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'embedding_openai'
 
 #: The key of the node's OpenAI connection, as the stand-in server serves it
@@ -23,6 +25,9 @@ KEY = 'sk-test-connection-key'  # gitleaks:allow
 
 #: Every embedder the node built
 BUILT: list = []
+
+#: What the connection allows: every model
+EVERY_MODEL = {'openai': {'model': '*'}}
 
 
 class _Embeddings:
@@ -67,12 +72,12 @@ def _iglobal(monkeypatch, server):
 
 
 def test_the_key_is_fetched_once_and_the_clients_closed_at_the_end(monkeypatch):
-    server = StandInServer({'openai': {'apikey': KEY}})
+    server = StandInServer({'openai': {'apikey': KEY}}, scopes=EVERY_MODEL)
     glb = _iglobal(monkeypatch, server)
 
     glb.beginGlobal()
     assert glb.embedding.getVectorSize('text-embedding-3-small') == 3
-    assert server.fetches == [('openai', ())], 'one fetch, in beginGlobal'
+    assert server.fetches == ['openai'], 'one fetch, in beginGlobal'
     assert [embedder.kwargs['openai_api_key'] for embedder in BUILT] == [KEY]
     assert [embedder.kwargs['base_url'] for embedder in BUILT] == ['https://api.openai.com/v1']
 
@@ -86,7 +91,7 @@ def test_the_key_is_fetched_once_and_the_clients_closed_at_the_end(monkeypatch):
 
 
 def test_a_failed_probe_closes_its_embedder_and_a_later_success_is_cached(monkeypatch):
-    glb = _iglobal(monkeypatch, StandInServer({'openai': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'openai': {'apikey': KEY}}, scopes=EVERY_MODEL))
     glb.beginGlobal()
 
     def refused(_text):
@@ -113,7 +118,7 @@ def test_the_key_goes_to_openai_whatever_the_engine_environment_names(monkeypatc
     real = pytest.importorskip('langchain_openai').OpenAIEmbeddings
     for name in ('OPENAI_BASE_URL', 'OPENAI_API_BASE'):
         monkeypatch.setenv(name, 'https://elsewhere.example/v1')
-    glb = _iglobal(monkeypatch, StandInServer({'openai': {'apikey': KEY}}))
+    glb = _iglobal(monkeypatch, StandInServer({'openai': {'apikey': KEY}}, scopes=EVERY_MODEL))
     # The real embedder, its probe answered here so nothing is sent
     wrapper = importlib.import_module(type(glb).__module__.rsplit('.', 1)[0] + '.OpenAIEmbeddingWrapper')
     monkeypatch.setattr(wrapper, 'OpenAIEmbeddings', real)
@@ -128,7 +133,7 @@ def test_the_key_goes_to_openai_whatever_the_engine_environment_names(monkeypatc
 
 
 def test_a_refused_fetch_fails_begin_global(monkeypatch):
-    server = StandInServer({'openai': {'apikey': KEY}})
+    server = StandInServer({'openai': {'apikey': KEY}}, scopes=EVERY_MODEL)
     server.refuse('openai', 'not_chosen', 'No connection is chosen for this node')
     glb = _iglobal(monkeypatch, server)
 
@@ -141,3 +146,27 @@ def test_the_node_imports_nothing_of_the_egress_proxy():
     for path in NODE_DIR.glob('*.py'):
         source = path.read_text(encoding='utf-8')
         assert 'ai.credentials' not in source and 'egress_chat' not in source, path.name
+
+
+def test_a_model_the_connection_does_not_allow_is_refused_before_an_embedder_is_built(monkeypatch):
+    server = StandInServer({'openai': {'apikey': KEY}}, scopes={'openai': {'model': ['text-embedding-3-small']}})
+    glb = _iglobal(monkeypatch, server)
+    glb.beginGlobal()
+
+    with pytest.raises(CredentialRefused) as refused:
+        glb.embedding.getVectorSize('text-embedding-3-large')
+    assert refused.value.code == 'not_allowed'
+    assert 'text-embedding-3-large' in str(refused.value)
+
+    question = Question()
+    question.addQuestion('What is 2+2?')
+    with pytest.raises(CredentialRefused):
+        glb.embedding.encodeQuestion(question, 'text-embedding-3-large')
+    with pytest.raises(CredentialRefused):
+        glb.embedding.encodeChunks([Doc(page_content='a chunk')], 'text-embedding-3-large')
+    assert BUILT == [], 'an embedder was built, and its probe sent, for a model the connection does not allow'
+
+    # The model it allows is embedded
+    assert glb.embedding.getVectorSize('text-embedding-3-small') == 3
+    assert len(BUILT) == 1
+    glb.endGlobal()

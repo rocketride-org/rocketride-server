@@ -59,11 +59,11 @@ The record is kept under a digest of the connection's key, workspace and API and
 
 ## Authentication
 
-The node has no `apikey`, `workspace_id` or `api_url` field and holds no key. Its service declares a `hotdata` credential, so the key is the one held by an **Agent Connections** connection of the Hotdata type: add one in Settings → Agent Connections with your Hotdata API key and **Workspace ID**, then choose it for the node (for yourself, your team or the workspace). The node fetches the connection when the pipeline starts and sends its key (`Authorization: Bearer`) and workspace (`X-Workspace-Id`) with each request. A key that serves two workspaces is two connections.
+The node has no `apikey`, `workspace_id` or `api_url` field and holds no key. Its service declares a `hotdata` credential, so the key is the one held by an **Agent Connections** connection of the Hotdata type: add one in Settings → Agent Connections with your Hotdata API key and **Workspace ID**, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches the connection when the pipeline starts and sends its key (`Authorization: Bearer`) and workspace (`X-Workspace-Id`) with each request. A key that serves two workspaces is two connections.
 
 For one of Hotdata's alternate environments (the node's former **API URL**), set its address as the connection's **Custom endpoint**, and for one behind a private CA, that CA as its **CA certificate**. The node reaches every database and table the key can.
 
-A pipeline started with no connection chosen for the node is refused with `TASK_AUTH_REQUIRED` naming the node ("no connection chosen").
+A pipeline started while the node names no connection is refused with `TASK_AUTH_REQUIRED` naming the node ("has no connection yet: pick one in its settings, or add one").
 
 ### Uploads
 
@@ -148,7 +148,7 @@ Hotdata runs **Apache DataFusion 54 behind the PostgreSQL parser dialect**. Trea
 
 | Symptom                                           | Cause                                                                                                   |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TASK_AUTH_REQUIRED` ("no connection chosen") when the pipeline starts | No level chose a Hotdata connection for the node: add one in Settings → Agent Connections and choose it |
+| `TASK_AUTH_REQUIRED` ("has no connection yet: pick one in its settings, or add one") when the pipeline starts | No level chose a Hotdata connection for the node: add one in Settings → Agent Connections and choose it |
 | `HTTP 401` / `HTTP 404` from `get_data`           | Wrong API key, workspace (the connection's) or database ID. Raised at once: only a rejected SQL statement is retried |
 | `raw SQL execution is disabled`                   | Turn on `allow_execute`, or use `get_data` instead                                                      |
 | `only one statement per call`                     | Hotdata rejects semicolon-separated batches                                                             |
