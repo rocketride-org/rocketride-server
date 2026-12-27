@@ -1760,9 +1760,9 @@ class DockerLauncher(Launcher):
                     TOLD_NOT_RUNNING,
                 )
             await asyncio.sleep(0.05)
-        # Refused looks say nothing of the container, which may be running
-        told = TOLD_NOT_REACHED if last_inspect.failed else TOLD_TOO_SLOW
-        raise DockerError(f'Container {container_id[:12]} did not start{last_inspect.suffix()}', told)
+        raise DockerError(
+            f'Container {container_id[:12]} did not start{last_inspect.suffix()}', last_inspect.told_out_of_time()
+        )
 
     async def _container_address(
         self, container_id: str, process: asyncio.subprocess.Process, last_inspect: _LastInspect
@@ -1887,7 +1887,7 @@ class DockerLauncher(Launcher):
             except asyncio.TimeoutError:
                 raise DockerError(
                     f'Container {container_id[:12]} did not start within {CONST_CLI_TIMEOUT:g} s{last_inspect.suffix()}',
-                    TOLD_TOO_SLOW,
+                    last_inspect.told_out_of_time(),
                 ) from None
         except BaseException:
             # A stop that comes while a failed start rolls back cancels it: the rollback runs to its end all the same,
@@ -2039,6 +2039,10 @@ class _LastInspect:
     def suffix(self) -> str:
         """``: docker inspect failed: <why>`` when the last inspect failed, else ''."""
         return f': docker inspect failed: {self.failed}' if self.failed else ''
+
+    def told_out_of_time(self) -> str:
+        """The reason of a start whose time was up: a refused look says nothing of the container, which may run."""
+        return TOLD_NOT_REACHED if self.failed else TOLD_TOO_SLOW
 
 
 def _network_ip(networks_json: str, network: str) -> str:

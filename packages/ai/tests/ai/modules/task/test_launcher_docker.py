@@ -1461,15 +1461,24 @@ async def test_a_start_the_cli_gave_up_on_names_the_refused_state_inspect_too(mo
     assert raised.value.told == TOLD_NOT_RUNNING
 
 
-@pytest.mark.parametrize('looked', ['state', 'address'])
-async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypatch, looked):
+@pytest.mark.parametrize(
+    'looked, why, told',
+    [
+        ('state', ': docker inspect failed: Error response from daemon: permission denied', TOLD_NOT_REACHED),
+        ('address', ': docker inspect failed: Error response from daemon: permission denied', TOLD_NOT_REACHED),
+        ('state', '', TOLD_TOO_SLOW),
+    ],
+    ids=['state', 'address', 'answered'],
+)
+async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypatch, looked, why, told):
     """A start that runs out of time still names why its last inspect failed, of the state or of the address (#4537)."""
     cli = FakeCli()
+    cli.states = ['running'] if why else ['created']
     answer = cli.responses['inspect']
 
     def refused(args):
-        """The inspect the case names is refused; the other one answers."""
-        if ('{{.State.Status}}' in args) == (looked == 'state'):
+        """The inspect the case names is refused, if the case says why; the other one answers."""
+        if why and ('{{.State.Status}}' in args) == (looked == 'state'):
             return CliResult(1, '', 'Error response from daemon: permission denied\n')
         return answer(args)
 
@@ -1480,7 +1489,7 @@ async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypa
     deadlines = []
 
     async def run(args, *, stdin=None, env=None, check=True, timeout=dk.CONST_CLI_TIMEOUT):
-        """The fake CLI: the first inspect the case names is refused, and the start's time is up at the second one."""
+        """The fake CLI: the first inspect the case names gets its answer, and the start's time is up at the second one."""
         if args[0] == 'inspect' and ('{{.State.Status}}' in args) == (looked == 'state'):
             looks.append(args)
             if len(looks) > 1:
@@ -1505,15 +1514,13 @@ async def test_a_start_that_times_out_still_says_why_the_inspect_failed(monkeypa
     # The module's own view of asyncio, then its wait_for: patched in this order, the real asyncio is never touched
     patch_module_sleep(monkeypatch, dk, instantly())
     monkeypatch.setattr(dk.asyncio, 'wait_for', wait_for)
-    with pytest.raises(
-        DockerError,
-        match=f'did not start within {dk.CONST_CLI_TIMEOUT:g} s: docker inspect failed: .*permission denied',
-    ) as raised:
+    with pytest.raises(DockerError) as raised:
         await _launcher(cli).start(_spec())
+    assert str(raised.value) == f'Container c0ffee did not start within {dk.CONST_CLI_TIMEOUT:g} s{why}'
     # Each wait the start reached went through the fake, so no clock decided the outcome
     assert deadlines == [dk.CONST_CLI_TIMEOUT] * (1 if looked == 'state' else 2)
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
-    assert raised.value.told == TOLD_TOO_SLOW
+    assert raised.value.told == told
 
 
 # ---------------------------------------------------------------------------
