@@ -1358,7 +1358,7 @@ class DockerLaunch(Launch):
                     f'[docker] container {self.container_id[:12]}',
                     lambda: remove_container(self._cli, self.container_id, again=True),
                     e,
-                    self._container_gone,
+                    self._container_gone if self._port else None,
                 )
                 raise
         self._container_gone()
@@ -2132,7 +2132,7 @@ class DockerLauncher(Launcher):
             try:
                 await remove_container(self._cli, container_id)
             except Exception as e:
-                self._hold(container_id, e, give_port_back if started else None)
+                self._hold(container_id, e, give_port_back if started and port else None)
                 if started:
                     return
         give_port_back()

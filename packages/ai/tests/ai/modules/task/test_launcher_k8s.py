@@ -499,6 +499,14 @@ def test_config_instance_survives_a_restart(monkeypatch):
     assert k8s_config({}, {'RR_K8S_INSTANCE': 'eas-pod'})['instance'] == 'eas-pod'
 
 
+def test_config_writes_seconds_without_leading_zeros(monkeypatch):
+    """The start timeout goes on the pod as text, and a sweep reads no text longer than nine digits."""
+    monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
+    config = k8s_config({}, {'RR_K8S_START_TIMEOUT': '0000000120', 'RR_K8S_TTL': '060'})
+    assert (config['start_timeout'], config['ttl']) == ('120', '60')
+    assert k8.start_limit({'annotations': {'rocketride.start-timeout': config['start_timeout']}}) == 120
+
+
 def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
     monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
     assert k8s_config({}, {'RR_K8S_IMAGE_PULL_POLICY': 'never'})['image_pull_policy'] == 'Never'
@@ -2756,9 +2764,10 @@ async def test_the_pods_are_not_swept_before_the_cluster_is_known(monkeypatch):
     assert cli.calls == []
 
 
-async def test_pods_the_cluster_keeps_do_not_stand_before_the_others(monkeypatch):
-    """The names go on several command lines, and one the cluster refuses ends none of the others: a sweep asks for
-    every abandoned pod, or as many as fit one line would hide all the later ones for good.
+@pytest.mark.parametrize('why', ['denied by policy', 'timed out after 60 s'])
+async def test_pods_the_cluster_keeps_do_not_stand_before_the_others(why, monkeypatch):
+    """The names go on several command lines, and one the cluster refuses, or does not answer in time, ends none of the
+    others: a sweep asks for every abandoned pod, or as many as fit one line would hide all the later ones for good.
     """
     monkeypatch.setattr(k8, 'CONST_ABANDONED_PER_DELETE', 2)
     said = []
@@ -2769,7 +2778,9 @@ async def test_pods_the_cluster_keeps_do_not_stand_before_the_others(monkeypatch
     def delete(args, stdin):
         """The cluster refuses rr-0 and rr-1, and deletes the others."""
         cluster.pods = [pod for pod in cluster.pods if pod['name'] not in args or pod['name'] in ('rr-0', 'rr-1')]
-        return CliResult(1, '', 'denied by policy') if 'rr-0' in args else CliResult(0, '', '')
+        if 'rr-0' in args and why.startswith('timed out'):
+            raise K8sError(f'kubectl delete {why}')
+        return CliResult(1, '', why) if 'rr-0' in args else CliResult(0, '', '')
 
     cli.responses['delete pod'] = delete
     launcher = _launcher(cli)
@@ -2777,7 +2788,7 @@ async def test_pods_the_cluster_keeps_do_not_stand_before_the_others(monkeypatch
     cluster.pods = [_pending_pod(f'rr-{i}', annotations={'rocketride.start-timeout': '1'}) for i in range(5)]
     await cluster.passes(launcher, 660)
     assert [call[2:-2] for call in cli.deletes('pod')] == [['rr-0', 'rr-1'], ['rr-2', 'rr-3'], ['rr-4']]
-    assert len(said) == 1 and 'kubectl delete pod failed: denied by policy' in said[0]
+    assert len(said) == 1 and why in said[0]
 
 
 async def test_a_pod_already_being_deleted_is_not_asked_for_again(monkeypatch):

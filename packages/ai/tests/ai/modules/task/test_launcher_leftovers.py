@@ -83,8 +83,8 @@ class _Things:
         self.tried = []
         self.gone = []
 
-    def hold(self, leftovers, name):
-        """Hold ``name``, whose removal was refused once."""
+    def hold(self, leftovers, name, port=True):
+        """Hold ``name``, whose removal was refused once; with a ``port`` something follows once it is gone."""
 
         async def remove():
             """The runtime's answer."""
@@ -92,7 +92,7 @@ class _Things:
             if name in self.refused:
                 raise RuntimeError(f'{name} refused')
 
-        leftovers.hold(name, remove, RuntimeError('refused'), lambda: self.gone.append(name))
+        leftovers.hold(name, remove, RuntimeError('refused'), (lambda: self.gone.append(name)) if port else None)
 
 
 async def test_one_that_keeps_failing_stops_none_of_the_others(said):
@@ -183,16 +183,27 @@ async def test_no_more_than_so_many_are_held(monkeypatch, said):
     monkeypatch.setattr(base, 'CONST_LEFTOVERS_HELD', 2)
     leftovers, things = Leftovers(), _Things('a', 'b')
     for name in 'abc':
-        things.hold(leftovers, name)
+        things.hold(leftovers, name, port=False)
     assert ['keeps trying' in line for line in said['warning']] == [True, True, False]
     assert said['warning'][2].startswith('c was not removed (refused); it may still run, and the engine does not try')
     await _pass(leftovers)
     assert things.tried == ['a', 'b']
     things.refused.clear()
     await _pass(leftovers)
-    things.hold(leftovers, 'd')
+    things.hold(leftovers, 'd', port=False)
     await _pass(leftovers)
-    assert things.gone == ['a', 'b', 'd']
+    assert things.tried == ['a', 'b', 'a', 'b', 'd']
+
+
+async def test_what_keeps_a_port_is_held_however_many_there_are(monkeypatch, said):
+    """One not held would keep its port taken for good, and there are no more of them than ports."""
+    monkeypatch.setattr(base, 'CONST_LEFTOVERS_HELD', 1)
+    leftovers, things = Leftovers(), _Things('a')
+    things.hold(leftovers, 'a', port=False)
+    things.hold(leftovers, 'b')
+    assert ['keeps trying' in line for line in said['warning']] == [True, True]
+    await _pass(leftovers)
+    assert things.gone == ['b']
 
 
 async def test_a_look_with_nothing_held_starts_no_pass(said):

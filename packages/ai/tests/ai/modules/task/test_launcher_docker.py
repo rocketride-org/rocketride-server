@@ -1737,6 +1737,33 @@ async def test_a_container_that_was_not_removed_is_removed_by_a_later_pass(rm, r
     assert len(said) == 1
 
 
+@pytest.mark.parametrize('ending', ['cleanup', 'rollback'])
+@pytest.mark.parametrize('publish, held', [('true', True), ('false', False)], ids=['with a port', 'without'])
+async def test_past_the_cap_only_a_container_that_keeps_a_port_is_held(publish, held, ending, monkeypatch):
+    """The list has a cap. A container with a published port is taken past it, or the port never comes back."""
+    monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
+    monkeypatch.setattr(base, 'CONST_LEFTOVERS_HELD', 0)
+    said = []
+    monkeypatch.setattr(base, 'warning', said.append)
+    server = _server()
+    cli = FakeCli(rm=CliResult(1, '', 'Error response from daemon: could not kill'))
+    launcher = _launcher(cli, server=server, publish=publish)
+    if ending == 'cleanup':
+        launch = await launcher.start(_spec())
+        with pytest.raises(DockerError, match='could not kill'):
+            await launch.cleanup()
+    else:
+        cli.states = ['created']
+        with pytest.raises(DockerError, match='did not start'):
+            await launcher.start(_spec())
+    assert len(said) == 1 and ('keeps trying' in said[0]) is held
+
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await _cleanup_pass(launcher)
+    assert cli.commands().count('rm') == 1 + held
+    assert server.release_port.call_count == held
+
+
 async def test_a_removal_still_in_progress_keeps_the_port():
     """After an rm -f that hung, "already in progress" is that same removal, still stuck: the container may hold its
     port, which goes back only when the daemon knows the container no more.

@@ -435,6 +435,8 @@ def k8s_config(config: Mapping[str, Any], environ: Mapping[str, str]) -> Dict[st
     for key in ('start_timeout', 'ttl'):
         if not (merged[key].isascii() and merged[key].isdigit()) or int(merged[key]) == 0:
             raise ValueError(f'k8s.{key} must be a number of seconds above zero, not {merged[key]!r}')
+        # Without leading zeros: the pod's annotation is read back by its length too (start_limit)
+        merged[key] = str(int(merged[key]))
     if not merged['namespace']:
         raise ValueError('k8s.namespace must name the namespace tasks run in')
     for name in filter(None, (n.strip() for n in merged['mounts'].split(','))):
@@ -1963,7 +1965,7 @@ class K8sLauncher(Launcher):
         has been Pending is counted from when this engine first saw it, so the cluster's clock does not matter.
 
         Raises:
-            K8sError: If the cluster refused any of it, or kubectl did not end in time.
+            K8sError: If the cluster refused any of it, or a kubectl did not end in time.
         """
         # The metadata alone, not each pod's whole spec; as JSON, since an annotation can hold any text, a newline too
         listed = await self._cli.run(
@@ -1987,16 +1989,18 @@ class K8sLauncher(Launcher):
             if limit is not None and now - self._pending[uid] > limit + CONST_ABANDONED_GRACE:
                 abandoned.append(pod['name'])
         refused = []
-        # A refusal does not end the sweep: those the cluster keeps must not stand before the others
+        # A delete that is refused or does not end in time ends none of the others: the pods the cluster keeps must not
+        # stand before them in every sweep
         for i in range(0, len(abandoned), CONST_ABANDONED_PER_DELETE):
             names = abandoned[i : i + CONST_ABANDONED_PER_DELETE]
-            deleted = await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'], check=False)
-            if deleted.returncode != 0:
-                refused.append(deleted.stderr.strip())
+            try:
+                await self._cli.run(['delete', 'pod', *names, '--ignore-not-found', '--wait=false'])
+            except K8sError as e:
+                refused.append(str(e))
             else:
                 debug(f'[k8s] deleted {len(names)} pod(s) that no start waited for any more: {", ".join(names)}')
         if refused:
-            raise K8sError(f'kubectl delete pod failed: {"; ".join(refused)[:1000]}')
+            raise K8sError('; '.join(refused)[:1000])
 
     async def _roll_back(
         self, job: str, port: Optional[int], process: Optional[asyncio.subprocess.Process], create: str

@@ -93,7 +93,8 @@ CONST_CONTAINER_ENGINE_DIR = '/opt/rocketride'
 #: ten times a pass, not once for each thing it kept
 CONST_LEFTOVERS_REFUSED_PER_PASS = 10
 
-#: The most leftovers held at once: a runtime that never removes anything must not fill the engine's memory
+#: The leftovers held at once before no more are taken, but for those that keep a port: a runtime that never removes
+#: anything must not fill the engine's memory
 CONST_LEFTOVERS_HELD = 1000
 
 #: Seconds between two sweeps of the starts nobody waits for any more, whichever engine made them
@@ -474,14 +475,15 @@ class Leftovers:
             name: What it is called, for the log too.
             remove: Removes it: returns once it is gone or the cluster took the delete, raises when it may stay.
             why: What its removal failed with.
-            gone: Called once when it is gone, for what it kept taken.
+            gone: Called once when it is gone; only for one that keeps a port taken.
         """
         if name in self._held:
             return
         reason = str(why) or type(why).__name__
         if isinstance(why, asyncio.CancelledError):
             reason = 'its removal was cut short'
-        if len(self._held) >= CONST_LEFTOVERS_HELD:
+        # One that keeps a port is held all the same, or the port never comes back; there are no more of them than ports
+        if gone is None and len(self._held) >= CONST_LEFTOVERS_HELD:
             warning(
                 f'{name} was not removed ({reason}); it may still run, and the engine does not try again: '
                 f'{len(self._held)} others wait for that already'
