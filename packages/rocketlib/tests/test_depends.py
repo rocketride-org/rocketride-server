@@ -8,6 +8,7 @@ directory" into ``tmp_path`` so nothing touches a real engine cache.
 
 import errno
 import hashlib
+import io
 import os
 import sys
 import threading
@@ -2498,6 +2499,70 @@ class TestCacheFirst:
 _REAL_COMPILE_CONSTRAINTS = depends._compile_constraints
 
 
+class TestAReaderWithoutTheLock:
+    """Windows refuses to replace or remove a file that is open, so a writer of the shared base files waits out a
+    process reading them without install.lock. The refusal is imitated: elsewhere the change goes through.
+    """
+
+    @staticmethod
+    def _base(exe_dir, monkeypatch):
+        """A base set whose key is out of date, and a uv that writes what it is asked to; returns the arguments
+        of _ensure_base_constraints().
+        """
+
+        def run(args, **kwargs):
+            with open(args[args.index('--output-file') + 1], 'w', encoding='utf-8') as f:
+                f.write('pyjwt==2.13.0\n')
+            return SimpleNamespace(returncode=0, stderr='', stdout='')
+
+        monkeypatch.setattr(depends, '_uv_available', lambda: True)
+        monkeypatch.setattr(depends, '_uv_abs_path', lambda: 'uv')
+        monkeypatch.setattr(depends, 'updateProgress', lambda message: None)
+        monkeypatch.setattr(depends.subprocess, 'run', run)
+        _write(exe_dir / 'cache' / 'base-constraints.txt', 'pyjwt==2.0.0\n')
+        _write(exe_dir / 'cache' / 'base.hash', 'the key of other base files')
+        return [str(_write(exe_dir / 'ai' / 'requirements.txt', 'pyjwt\n'))], []
+
+    @staticmethod
+    def _refuse(monkeypatch, operation, name, times):
+        """``os.<operation>`` is refused that many times for the file called ``name``; returns the refusals."""
+        real = getattr(os, operation)
+        refused = []
+
+        def refusing(*paths):
+            if os.path.basename(str(paths[-1])) == name and len(refused) < times:
+                refused.append(paths)
+                raise PermissionError(errno.EACCES, 'Access is denied', str(paths[-1]))
+            return real(*paths)
+
+        monkeypatch.setattr(depends.os, operation, refusing)
+        return refused
+
+    @pytest.mark.parametrize(
+        ('operation', 'name'),
+        [('remove', 'base.hash'), ('replace', 'base-constraints.txt'), ('replace', 'base.hash')],
+        ids=['the-old-key', 'the-new-constraints', 'the-new-key'],
+    )
+    def test_a_base_compile_waits_for_a_reader_to_close_the_file(self, exe_dir, monkeypatch, operation, name):
+        base_files, base_overrides = self._base(exe_dir, monkeypatch)
+        refused = self._refuse(monkeypatch, operation, name, times=3)
+
+        base_path = depends._ensure_base_constraints(base_files, base_overrides)
+
+        assert len(refused) == 3
+        with open(base_path, encoding='utf-8') as f:
+            assert f.read() == 'pyjwt==2.13.0\n'
+        assert depends._base_constraints_current(base_files, base_overrides)
+
+    def test_a_file_that_stays_refused_is_raised_after_the_wait(self, exe_dir, monkeypatch):
+        base_files, base_overrides = self._base(exe_dir, monkeypatch)
+        monkeypatch.setattr(depends, '_READER_WAIT_SECONDS', 0.1)
+        self._refuse(monkeypatch, 'replace', 'base-constraints.txt', times=1000)
+
+        with pytest.raises(PermissionError):
+            depends._ensure_base_constraints(base_files, base_overrides)
+
+
 class TestRunEnvironment:
     """A run with a folder of its own keeps its constraints there and installs its nodes' packages into it."""
 
@@ -2649,7 +2714,9 @@ class TestRunEnvironment:
         assert 'alpha' in (env_cache / 'combined.txt').read_text(encoding='utf-8')
         assert (env_cache / 'overrides-combined.txt').exists()
         # Beside the base set's own files, the snapshot of it this run resolved under, named for its content
-        snapshot = f'base-constraints.{hashlib.sha256(self.BASE_PINS.encode()).hexdigest()[:16]}.txt'
+        # The content is the shared file's bytes: text mode writes them with CRLF on Windows
+        stored = (run.cache / 'base-constraints.txt').read_bytes()
+        snapshot = f'base-constraints.{hashlib.sha256(stored).hexdigest()[:16]}.txt'
         assert sorted(os.listdir(run.cache)) == [
             'base-combined.txt',
             snapshot,
@@ -2658,6 +2725,8 @@ class TestRunEnvironment:
             'base.hash',
             'install.lock',
         ]
+        assert (run.cache / snapshot).read_bytes() == stored
+        assert (run.cache / snapshot).read_text(encoding='utf-8') == self.BASE_PINS
         assert depends.target_dir() == str(run.env / 'site-libs')
         # A node's verdict is the run's; that of a file of no node of the run stays shared
         assert depends._verdict_path(str(node_requirements)).startswith(str(env_cache / 'satisfied'))
@@ -2701,6 +2770,7 @@ class TestRunEnvironment:
         key_file = run.cache / 'base.hash'
         key = key_file.read_text(encoding='utf-8')
         real_open = open
+        read_started = []
         changed = []
 
         def change_the_shared_file():
@@ -2712,15 +2782,19 @@ class TestRunEnvironment:
             elif change == 'other-inputs':
                 _write(key_file, 'the key of other base files')
 
-        def open_then_change(path, *args, **kwargs):
-            handle = real_open(path, *args, **kwargs)
-            if not changed and str(path) == str(shared) and args == ('rb',):
-                # The read is under way: the old file is open, and the new one takes its name
-                changed.append(path)
-                change_the_shared_file()
-            return handle
+        def read_then_change(path, *args, **kwargs):
+            if read_started or str(path) != str(shared) or args != ('rb',):
+                return real_open(path, *args, **kwargs)
+            # The reader gets the old content, and the new file takes the name before it checks what it read. The
+            # old one is closed first: Windows refuses to replace an open file (see TestAReaderWithoutTheLock)
+            read_started.append(path)
+            with real_open(path, 'rb') as handle:
+                old = handle.read()
+            change_the_shared_file()
+            changed.append(path)
+            return io.BytesIO(old)
 
-        monkeypatch.setattr(depends, 'open', open_then_change, raising=False)
+        monkeypatch.setattr(depends, 'open', read_then_change, raising=False)
         locks = []
 
         class _RecordingLock(depends.FileLock):
@@ -2732,7 +2806,7 @@ class TestRunEnvironment:
 
         depends.ensure_constraints()
 
-        assert changed, 'the shared file was never read without the lock'
+        assert changed, 'the shared file was not changed under a read without the lock'
         assert locks == [str(run.cache / 'install.lock')]
         # The run holds what was read under the lock: a new compile when the key no longer matched, else the
         # file the other process left

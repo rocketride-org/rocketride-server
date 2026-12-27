@@ -1276,6 +1276,36 @@ def _resolver_tail(output: str) -> str:
         return "the resolver's output is withheld here; it is in the server's debug trace"
 
 
+#: How long a replace or remove that Windows refuses is tried again for, while a reader has the file open
+_READER_WAIT_SECONDS = 5.0
+
+
+def _past_readers(change, *paths: str) -> None:
+    """
+    Replace or remove a file that a process without install.lock may be reading.
+
+    Windows refuses either while the file is open. A reader has one of these
+    files open only for as long as it takes to read it, so the change is tried
+    again for a while before the refusal stands.
+
+    Args:
+        change: ``os.replace`` or ``os.remove``.
+        *paths: Its arguments.
+
+    Raises:
+        PermissionError: The change is still refused after ``_READER_WAIT_SECONDS``.
+    """
+    deadline = time.monotonic() + _READER_WAIT_SECONDS
+    while True:
+        try:
+            change(*paths)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
 def _load_stored_hash(hash_file: str) -> Optional[str]:
     """Load the stored hash from file."""
     try:
@@ -1291,7 +1321,7 @@ def _save_hash(hash_file: str, hash_value: str):
     try:
         with open(tmp_path, 'w') as f:
             f.write(hash_value)
-        os.replace(tmp_path, hash_file)
+        _past_readers(os.replace, tmp_path, hash_file)
     except BaseException:
         try:
             if os.path.exists(tmp_path):
@@ -1664,7 +1694,7 @@ def _compile_constraints(
                 if compile_once(offline=True).returncode == 0:
                     debug(f'Constraints compiled from cache while index unreachable: {constraints_path}')
                     if os.path.exists(staged_path):
-                        os.replace(staged_path, constraints_path)
+                        _past_readers(os.replace, staged_path, constraints_path)
                     return
                 if _fallback_to_installed('while index unreachable'):
                     return
@@ -1685,7 +1715,7 @@ def _compile_constraints(
                 raise exc_cls(f'{_COMPILE_FAILED}{tail}')
 
         if os.path.exists(staged_path):
-            os.replace(staged_path, constraints_path)
+            _past_readers(os.replace, staged_path, constraints_path)
     finally:
         # One that cannot be removed is only left behind (the next compile writes over it): raised here,
         # it would take the place of the compile's own result
@@ -1835,7 +1865,7 @@ def _ensure_base_constraints(base_files: list[str], base_overrides: list[str]) -
     _combine_requirements(base_overrides, overrides)
     # No key while the compile runs: one that fails, or a process that stops, compiles again next time
     if os.path.exists(key_file):
-        os.remove(key_file)
+        _past_readers(os.remove, key_file)
     _compile_constraints(base_path, combined, overrides)
     _save_hash(key_file, key)
     return base_path
