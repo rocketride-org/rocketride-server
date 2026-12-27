@@ -1223,10 +1223,6 @@ class _Delegate:
 
     def __init__(self, iterator: Any, check: Callable[[Any], Any]) -> None:
         self._iterator, self._check = iterator, check
-        # Only when the iterator has one: without the attribute, ``yield from`` raises the exception itself
-        throw = getattr(iterator, 'throw', None)
-        if throw is not None:
-            self.throw = functools.partial(self._advance, throw)
 
     def __iter__(self) -> '_Delegate':
         return self
@@ -1236,6 +1232,13 @@ class _Delegate:
 
     def send(self, value: Any) -> Any:
         return self._advance(self._iterator.send, value)
+
+    def __getattr__(self, name: str) -> Any:
+        # ``yield from`` looks ``throw`` up when an exception is thrown in, not when it starts. Only when the iterator
+        # has one then: without the attribute, ``yield from`` raises the exception itself
+        if name != 'throw':
+            raise AttributeError(name)
+        return functools.partial(self._advance, self._iterator.throw)
 
     def close(self) -> None:
         close = getattr(self._iterator, 'close', None)

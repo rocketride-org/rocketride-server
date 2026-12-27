@@ -1784,6 +1784,42 @@ def test_yield_from_an_outside_iterator_without_throw_raises_as_python_does(thro
 
 
 @pytest.mark.parametrize(
+    'change',
+    [
+        lambda iterator: setattr(iterator, 'throw', lambda *args: 'handled'),
+        lambda iterator: setattr(iterator, 'throw', None),
+    ],
+    ids=['throw appears after the delegation starts', 'throw is set to None after the delegation starts'],
+)
+def test_yield_from_an_outside_iterator_resolves_throw_when_it_is_thrown_into(change):
+    """Python looks ``throw`` up on the delegate at the throw, not when ``yield from`` starts."""
+    from ai.common import sandbox
+
+    class Iterator:
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            return 1
+
+    def delegating(value):
+        try:
+            yield from value
+        except Exception as error:
+            yield type(error)
+
+    def outcome(iterator, guard):
+        generator = delegating(
+            sandbox._guarded_delegate(iterator, foreign={id(iterator): iterator}) if guard else iterator
+        )
+        next(generator)
+        change(iterator)
+        return generator.throw(KeyError('thrown'))
+
+    assert outcome(Iterator(), guard=True) == outcome(Iterator(), guard=False)
+
+
+@pytest.mark.parametrize(
     'code, expected',
     [
         ('[a, b] = [1, 2]\nresult = a + b', 3),
