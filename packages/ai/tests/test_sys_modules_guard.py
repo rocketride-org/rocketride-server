@@ -189,6 +189,39 @@ class TestRules:
         assert instance.expected_key('tests/x/test_b.py::test_one', 'azure.storage') is None
 
 
+class TestSnapshot:
+    @pytest.fixture
+    def instance(self, tmp_path):
+        return guard.SysModulesGuard(watched={'azure'}, expected={}, option='probe', source='-', root=tmp_path)
+
+    def test_the_snapshot_is_the_same_object_while_nothing_changed(self, instance):
+        before = instance.watched_modules()
+        assert instance.watched_modules() is before
+
+    def test_a_stand_in_that_compares_equal_to_the_module_it_replaced_is_seen(self, instance, monkeypatch):
+        from unittest.mock import ANY
+
+        monkeypatch.setitem(sys.modules, 'azure._guard_probe', json)
+        before = instance.watched_modules()
+        monkeypatch.setitem(sys.modules, 'azure._guard_probe', ANY)
+        assert [name for name, _what in guard.changes(before, instance.watched_modules())] == ['azure._guard_probe']
+
+    def test_a_renamed_entry_is_seen_though_the_objects_are_the_same(self, instance, monkeypatch):
+        monkeypatch.setitem(sys.modules, 'azure._guard_probe', json)
+        before = instance.watched_modules()
+        # The last entry leaves and comes back under another name: the objects and their order stay as they were
+        del sys.modules['azure._guard_probe']
+        monkeypatch.setitem(sys.modules, 'azure._guard_other', json)
+        assert guard.changes(before, instance.watched_modules()) == [('azure._guard_probe', 'dropped')]
+
+    def test_a_snapshot_that_failed_is_not_taken_for_the_last_one(self, instance, monkeypatch):
+        instance.watched_modules()
+        monkeypatch.setitem(sys.modules, 42, json)  # no name of a module: the snapshot fails on it
+        for _ in range(2):
+            with pytest.raises(AttributeError):
+                instance.watched_modules()
+
+
 class TestPinned:
     def test_a_pinned_name_is_imported_once_watched_and_kept_only_when_real(self, tmp_path, monkeypatch):
         monkeypatch.setitem(sys.modules, 'ai._guard_probe_stand_in', types.ModuleType('ai._guard_probe_stand_in'))

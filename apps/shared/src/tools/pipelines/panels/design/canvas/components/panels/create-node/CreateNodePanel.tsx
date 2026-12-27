@@ -25,7 +25,7 @@ import { Search, Plus, List, LayoutGrid } from 'lucide-react';
 import { useFlowGraph } from '../../../context/FlowGraphContext';
 import { useFlowProject } from '../../../context/FlowProjectContext';
 import { useFlowConnections } from '../../../context/FlowConnectionsContext';
-import { HELD_MARK, heldConnectionTypes, holdsConnection } from '../../../../../../heldConnections';
+import { HELD_MARK, heldConnections, holdsConnection } from '../../../../../../heldConnections';
 import { usePrefs } from 'shell';
 import { IService, IServiceCapabilities } from '../../../types';
 import { Icon } from '../../../util/Icon';
@@ -326,9 +326,9 @@ interface ICreateNodePanelProps {
 export default function CreateNodePanel({ onClose }: ICreateNodePanelProps): ReactElement {
 	const { inventory } = useFlowProject();
 	const { addNode, setTempNode } = useFlowGraph();
-	// The connection types the person holds: their providers' nodes are marked
+	// The connections the person holds: the nodes that can use one are marked
 	const { connections } = useFlowConnections();
-	const held = useMemo(() => heldConnectionTypes(connections), [connections]);
+	const held = useMemo(() => heldConnections(connections), [connections]);
 	// The one shared prefs accessor: drives the list/icon view-mode persistence
 	// below (the drawer width rides the same store via DetailPanel's persistKey).
 	const { getPref, setPref } = usePrefs();

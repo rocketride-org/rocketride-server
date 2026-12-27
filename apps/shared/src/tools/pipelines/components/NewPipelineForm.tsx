@@ -76,8 +76,8 @@ const styles: Record<string, CSSProperties> = {
 	field: { display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 12 },
 	fieldLabel: { fontSize: 12, fontWeight: 600 },
 	input: { width: '100%' },
-	inputInvalid: { borderColor: 'var(--rr-text-error, #c33)' },
-	fieldError: { fontSize: 12, color: 'var(--rr-text-error, #c33)' },
+	inputInvalid: { borderColor: 'var(--rr-color-error)' },
+	fieldError: { fontSize: 12, color: 'var(--rr-color-error)' },
 	divider: { height: 1, background: 'var(--rr-border)', margin: '14px 0' },
 	identity: { display: 'flex', flexDirection: 'column', gap: 6 },
 	identityRow: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 },
@@ -87,7 +87,7 @@ const styles: Record<string, CSSProperties> = {
 	chipSource: { fontSize: 11, color: 'var(--rr-text-secondary)' },
 	footer: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 },
 	footerNote: { flex: 1, fontSize: 12, color: 'var(--rr-text-secondary)' },
-	footerError: { flex: 1, fontSize: 12, color: 'var(--rr-text-error, #c33)' },
+	footerError: { flex: 1, fontSize: 12, color: 'var(--rr-color-error)' },
 };
 
 // =============================================================================

@@ -9,19 +9,27 @@
 //
 // Settings is drawn in every app and in the VS Code extension, so it is
 // coloured only from the --rr-* theme tokens: each host's own theme shows
-// through. Hover, focus, narrow layout and motion need real CSS, so the rules
-// live in one sheet injected once per document; class names start rr-set-
-// (the page) and rr-ovl- (the dialog around it).
+// through. The buttons, cards, inputs, selects, checkboxes, chips, pickers and
+// menus are the shell's shared controls (Button, Card, InputField, SelectMenu,
+// Checkbox, Chip, ToggleGroup, AnchoredPopup with commonStyles' menu); this
+// sheet holds only the LAYOUT around them (the window, the nav column, row
+// spacing, the narrow rules) and the few parts the shell has no control for
+// (the switch, the gear, the in-place question, the nav rows and fold, the
+// theme tiles), each coloured from the same tokens the nearest shared
+// control uses. Class names start rr-set- (the page) and rr-ovl- (the
+// dialog around it).
 //
-// Two looks share the sections' rules. By default a settings editor: square
-// corners, bordered cards, accent buttons. With .is-desk (the Desktop's look)
-// a floating window: round corners, white cards, ink buttons. The values
-// that differ are custom properties set on .rr-set.
+// Two layouts share the sections. By default a settings editor: a search bar,
+// then a side menu beside the section. With .is-desk (the Desktop's look) a
+// floating window: a nav column, then the section under a head band. The
+// look changes the layout only, never a colour.
 //
 // Written for older browsers too: no flexbox gap (margins on siblings, under
 // .rr-set so they win over each control's own margin:0), no :focus-visible (rings under [data-rr-kbd], see util/keyboardMode), no
 // aspect-ratio, no inset.
 // =============================================================================
+
+import { EASE, LIFT_LG } from '../../themes/styles';
 
 /** The id of the injected sheet. */
 const SHEET_ID = 'rr-settings-css';
@@ -42,10 +50,7 @@ const T = {
 /** Colours, tokens only. */
 const C = {
 	panel: 'var(--rr-bg-default)',
-	nav: 'var(--rr-bg-panel, var(--rr-bg-paper))',
-	card: 'var(--rr-bg-card, var(--rr-bg-default))',
-	input: 'var(--rr-bg-input, var(--rr-bg-default))',
-	inputLine: 'var(--rr-border-input, var(--rr-border-hover))',
+	nav: 'var(--rr-bg-panel)',
 	soft: 'var(--rr-bg-toolbar-hover)',
 	line: 'var(--rr-border)',
 	line2: 'var(--rr-border-hover)',
@@ -54,19 +59,26 @@ const C = {
 	focus: 'var(--rr-border-focus)',
 	error: 'var(--rr-color-error)',
 	shadow: 'var(--rr-shadow-widget)',
-	r: 'var(--rr-set-r)',
-	ink: 'var(--rr-set-ink)',
-	onInk: 'var(--rr-set-on-ink)',
+	// Button's primary fill and its text (Button.tsx primary), for the switch and the meter
+	ink: 'var(--rr-bg-button)',
+	onInk: 'var(--rr-fg-button)',
+	// SidebarMenu's row states, for the Desktop nav rows
+	rowHover: 'var(--rr-bg-list-hover)',
+	rowOn: 'var(--rr-bg-list-active)',
+	rowOnFg: 'var(--rr-fg-list-active)',
 };
+
+/** Corners of the kit's own parts (the gear, the secret box, the nav rows): SidebarMenu's row radius. */
+const R = '5px';
 
 /** The sheet's text. */
 const SETTINGS_CSS = [
-	// The dialog (cloud overlay only). The Desktop's: the scrim fades in, the panel rises, a phone gets the whole screen
+	// The dialog (cloud overlay only). The Desktop's: the scrim fades in, the panel rises, a phone gets the whole screen. One surface in both
 	`.rr-ovl-scrim{position:absolute;top:0;right:0;bottom:0;left:0;z-index:200;display:flex;align-items:center;justify-content:center}`,
-	`.rr-ovl-scrim::before{content:'';position:absolute;top:0;right:0;bottom:0;left:0;background:rgba(0,0,0,.45)}`,
+	`.rr-ovl-scrim::before{content:'';position:absolute;top:0;right:0;bottom:0;left:0;background:${C.shadow}}`,
 	`.rr-ovl-dialog{position:relative;display:flex;flex-direction:column;overflow:hidden;width:min(940px,90vw);height:min(85vh,900px);border-radius:8px;background:${C.panel};box-shadow:0 8px 40px ${C.shadow}}`,
-	`.rr-ovl-scrim.is-desk::before{background:rgba(0,0,0,.36);animation:rr-ovl-fade .2s both}`,
-	`.rr-ovl-scrim.is-desk > .rr-ovl-dialog{border-radius:16px;background:${C.nav};box-shadow:0 0 0 1px ${C.line},0 2px 6px ${C.shadow},0 24px 60px ${C.shadow};animation:rr-ovl-rise .24s cubic-bezier(.2,.8,.2,1) both}`,
+	`.rr-ovl-scrim.is-desk::before{animation:rr-ovl-fade .2s both}`,
+	`.rr-ovl-scrim.is-desk > .rr-ovl-dialog{border-radius:16px;box-shadow:0 0 0 1px ${C.line},${LIFT_LG};animation:rr-ovl-rise .24s ${EASE} both}`,
 	`@keyframes rr-ovl-fade{from{opacity:0}to{opacity:1}}`,
 	`@keyframes rr-ovl-rise{from{opacity:0;transform:translateY(12px) scale(.98)}to{opacity:1;transform:none}}`,
 	// Full screen wherever 90vw falls under the 600px the page needs for its two columns (NARROW_BELOW), and on a phone held sideways
@@ -74,14 +86,12 @@ const SETTINGS_CSS = [
 	`@media (prefers-reduced-motion:reduce){.rr-ovl-scrim.is-desk::before,.rr-ovl-scrim.is-desk > .rr-ovl-dialog{animation:none}}`,
 
 	// The page. A settings editor: the title, a search bar, then a side menu beside the section
-	`.rr-set{position:relative;display:flex;flex-direction:column;flex:1;height:100%;min-height:0;background:${C.panel};color:${C.text};font-family:${F};--rr-set-r:5px;--rr-set-h:32px;--rr-set-btn:var(--rr-accent);--rr-set-btn-fg:var(--rr-accent);--rr-set-btn-bg:transparent;--rr-set-btn-hover:${C.soft};--rr-set-ink:var(--rr-brand);--rr-set-on-ink:var(--rr-fg-button);--rr-set-mark:var(--rr-accent);--rr-set-faint:var(--rr-text-disabled)}`,
-	`.rr-set button{font-family:${F}}`,
+	`.rr-set{position:relative;display:flex;flex-direction:column;flex:1;height:100%;min-height:0;background:${C.panel};color:${C.text};font-family:${F}}`,
 	`.rr-set button:focus,.rr-set input:focus,.rr-set select:focus{outline:0}`,
 	`[data-rr-kbd] .rr-set button:focus,[data-rr-kbd] .rr-set a:focus{outline:2px solid ${C.focus};outline-offset:2px}`,
 	`[data-rr-kbd] .rr-set input[type=checkbox]:focus{outline:2px solid ${C.focus};outline-offset:2px}`,
 	`.rr-set-bar{flex:none;display:flex;align-items:center;padding:16px 24px 12px;border-bottom:1px solid ${C.line}}`,
 	`.rr-set .rr-set-bar > * + *{margin-left:12px}`,
-	`.rr-set-bar .rr-set-input{max-width:480px}`,
 	`.rr-set-bar .rr-set-count{flex:none;margin:0 0 0 12px}`,
 	`.rr-set-split{flex:1;min-height:0;display:flex;font:${T.body}}`,
 	`.rr-set-side{flex:none;width:200px;box-sizing:border-box;overflow-y:auto;padding:12px 8px;border-right:1px solid ${C.line};background:var(--rr-bg-surface-alt)}`,
@@ -89,21 +99,18 @@ const SETTINGS_CSS = [
 	`.rr-set-title h3{margin:0;font:${T.section};outline:0}`,
 
 	// The Desktop's: a nav column, then the section under a head band
-	`.rr-set.is-desk{flex-direction:row;background:${C.nav};font:${T.body};--rr-set-r:8px;--rr-set-h:36px;--rr-set-btn:${C.line2};--rr-set-btn-fg:${C.text};--rr-set-btn-bg:${C.card};--rr-set-btn-hover:${C.nav};--rr-set-ink:${C.text};--rr-set-on-ink:${C.panel};--rr-set-mark:${C.focus};--rr-set-faint:${C.text2}}`,
+	`.rr-set.is-desk{flex-direction:row;font:${T.body}}`,
 	`.rr-set-nav{position:relative;flex:none;width:224px;display:flex;flex-direction:column;min-height:0;background:${C.nav};border-right:1px solid ${C.line}}`,
 	`.rr-set-nav-top{flex:none;padding:20px 10px 4px}`,
 	`.rr-set-nav-top h2{margin:0 10px 16px;font:${T.subhead};color:${C.text}}`,
 	`.rr-set-search{position:relative}`,
 	`.rr-set-search svg{position:absolute;left:10px;top:9px;color:${C.text2};pointer-events:none}`,
-	`.rr-set-search input{display:block;box-sizing:border-box;width:100%;height:32px;margin:0;padding:0 10px 0 30px;border:0;border-radius:8px;background:${C.soft};color:${C.text};font:${T.body}}`,
-	`.rr-set-search input::placeholder{color:${C.text2}}`,
-	`.rr-set-search input:focus{box-shadow:0 0 0 1px ${C.focus}}`,
 	`.rr-set-count{margin:4px 10px 0;font:${T.small};color:${C.text2}}`,
 	`.rr-set-nav-list{flex:1;min-height:0;overflow-y:auto;padding:0 10px 20px}`,
 	`.rr-set-nav-group{margin:12px 10px 4px;font:${T.label};letter-spacing:.04em;text-transform:uppercase;color:${C.text2}}`,
-	`.rr-set-nav-row{display:flex;align-items:center;box-sizing:border-box;width:100%;height:34px;margin:0;padding:0 10px 0 18px;border:0;border-radius:8px;background:transparent;color:${C.text2};font:${T.body};text-align:left;cursor:pointer}`,
-	`.rr-set-nav-row:hover{background:${C.soft};color:${C.text}}`,
-	`.rr-set-nav-row.is-on{background:${C.card};color:${C.text};font-weight:600;box-shadow:0 0 0 1px ${C.line}}`,
+	`.rr-set-nav-row{display:flex;align-items:center;box-sizing:border-box;width:100%;height:34px;margin:0;padding:0 10px 0 18px;border:0;border-radius:${R};background:transparent;color:${C.text2};font:${T.body};text-align:left;cursor:pointer}`,
+	`.rr-set-nav-row:hover{background:${C.rowHover};color:${C.text}}`,
+	`.rr-set-nav-row.is-on{background:${C.rowOn};color:${C.rowOnFg};font-weight:600}`,
 	`.rr-set-nav-ic{flex:none;display:flex;align-items:center;justify-content:center;width:15px;height:15px;margin-right:10px}`,
 	`.rr-set-nav-ic svg{width:15px;height:15px}`,
 	`.rr-set-nav-dot{width:5px;height:5px;border-radius:50%;background:currentColor;opacity:.6}`,
@@ -119,8 +126,6 @@ const SETTINGS_CSS = [
 	`.rr-set-head h3{flex:1;min-width:0;margin:0;font:${T.heading};letter-spacing:-.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;outline:0}`,
 	`.rr-set-back{display:none !important}`,
 	`.rr-set.is-deep .rr-set-back{display:inline-flex !important;margin:0 8px 0 -12px}`,
-	`.rr-set-icon-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;margin:0;padding:0;border:0;border-radius:${C.r};background:transparent;color:${C.text2};cursor:pointer}`,
-	`.rr-set-icon-btn:hover{background:${C.soft};color:${C.text}}`,
 	`.rr-set-scroll{flex:1;min-width:0;min-height:0;overflow-y:auto}`,
 	`.rr-set-body{box-sizing:border-box;padding:24px 28px 40px}`,
 	`.rr-set.is-desk .rr-set-body{max-width:720px}`,
@@ -129,16 +134,13 @@ const SETTINGS_CSS = [
 	`.rr-set-foot{flex:none;display:flex;justify-content:flex-end;padding:12px 20px;border-top:1px solid ${C.line};background:${C.panel}}`,
 	`.rr-set .rr-set-foot > * + *{margin-left:8px}`,
 
-	// Cards, rows, words
-	`.rr-set-card{padding:0 16px;border:1px solid ${C.line};border-radius:8px;background:var(--rr-bg-paper)}`,
-	`.rr-set.is-desk .rr-set-card{padding:4px 20px;border:0;border-radius:12px;background:${C.card};box-shadow:0 0 0 1px ${C.line}}`,
-	`.rr-set-card h4{margin:14px 0 4px;font:${T.subhead};color:${C.text}}`,
+	// Rows and words (the card is the shell's Card)
 	`.rr-set-lead{margin:0;color:${C.text2};max-width:60ch}`,
 	`.rr-set-note{margin:0 0 8px;font:${T.small};color:${C.text2}}`,
-	`.rr-set-card > .rr-set-note:last-child{margin:4px 0 14px}`,
+	`.rr-set-note:last-child{margin-bottom:0}`,
 	`.rr-set-p{margin:12px 0}`,
 	`.rr-set-error{margin:6px 0 0;font:${T.small};color:${C.error}}`,
-	`.rr-set-card > .rr-set-error{margin:0 0 14px}`,
+	`.rr-set-row + .rr-set-error{margin:0 0 14px}`,
 	`.rr-set .rr-set-stack > .rr-set-error{margin-top:12px}`,
 	`.rr-set .rr-set-card-head > .rr-set-note{margin:0}`,
 	// A tick and a word ("Current", "Verified") where a button would be
@@ -146,7 +148,7 @@ const SETTINGS_CSS = [
 	`.rr-set-note.is-tick > svg{margin-right:4px}`,
 	`.rr-set-row{display:flex;align-items:center;padding:14px 0;border-top:1px solid ${C.line}}`,
 	`.rr-set .rr-set-row > * + *{margin-left:16px}`,
-	`.rr-set-card h4 + .rr-set-row,.rr-set-card > .rr-set-row:first-child,.rr-set-note + .rr-set-row,.rr-set-inline:first-child{border-top:0}`,
+	`.rr-set-row:first-child,.rr-set-note + .rr-set-row,.rr-set-inline:first-child,.rr-set-person:first-child{border-top:0}`,
 	`.rr-set-row-main{flex:1;min-width:0}`,
 	`.rr-set-row-main b{display:block;font-weight:600}`,
 	`.rr-set-row-main > span{display:block;margin-top:2px;font:${T.small};color:${C.text2};word-break:break-word}`,
@@ -165,37 +167,22 @@ const SETTINGS_CSS = [
 	`.rr-set.is-desk .rr-set-sechead b{font:${T.subhead}}`,
 	`.rr-set.is-desk .rr-set-sechead span,.rr-set.is-desk .rr-set-srow-cat{display:none}`,
 	`.rr-set-srow{position:relative;margin:6px 0;padding:10px 12px 12px;border-left:3px solid transparent;border-radius:3px}`,
-	`.rr-set-srow.is-changed{border-left-color:var(--rr-set-mark)}`,
+	`.rr-set-srow.is-changed{border-left-color:var(--rr-accent)}`,
 	`.rr-set-srow-cat{font-weight:400;color:${C.text2}}`,
-	`.rr-set.is-desk .rr-set-srow{margin:0 0 0 -20px;padding:12px 0 12px 17px;border-radius:0}`,
+	`.rr-set.is-desk .rr-set-srow{margin:0 0 0 -16px;padding:12px 0 12px 13px;border-radius:0}`,
 
-	// Buttons and inputs
-	`.rr-set-btn{display:inline-flex;align-items:center;justify-content:center;flex:none;box-sizing:border-box;height:32px;margin:0;padding:0 12px;border:1px solid var(--rr-set-btn);border-radius:${C.r};background:var(--rr-set-btn-bg);color:var(--rr-set-btn-fg);font:${T.button};white-space:nowrap;cursor:pointer;text-decoration:none}`,
-	`.rr-set-btn > svg{flex:none;margin-right:6px}`,
-	`.rr-set-btn:hover{background:var(--rr-set-btn-hover)}`,
-	`.rr-set-btn:active{transform:scale(.97)}`,
-	`.rr-set-btn.is-primary{background:${C.ink};color:${C.onInk};border-color:${C.ink}}`,
-	`.rr-set-btn.is-primary:hover{opacity:.88}`,
-	`.rr-set-btn.is-ghost{border-color:transparent;background:transparent;color:${C.text2}}`,
-	`.rr-set-btn.is-ghost:hover{background:${C.soft};color:${C.text}}`,
-	`.rr-set-btn.is-icon{width:32px;padding:0}`,
-	`.rr-set-btn.is-icon > svg{margin:0}`,
-	`.rr-set-btn[disabled]{opacity:.5;cursor:default;transform:none}`,
-	`.rr-set-input{display:block;box-sizing:border-box;width:100%;height:var(--rr-set-h);margin:0;padding:7px 10px;border:1px solid ${C.inputLine};border-radius:${C.r};background:${C.input};color:${C.text};font:${T.body}}`,
-	`.rr-set-input:focus{border-color:${C.focus}}`,
-	`.rr-set-input.is-error{border-color:${C.error}}`,
-	`.rr-set-input[readonly]{background:${C.soft};color:${C.text2}}`,
-	`select.rr-set-input{cursor:pointer}`,
+	// Fields: a label over a shared InputField
 	`.rr-set-field{display:block;position:relative}`,
 	`.rr-set fieldset.rr-set-field{margin:0;padding:0;border:0;min-width:0}`,
 	`.rr-set-field > span,.rr-set-field > legend{display:block;margin-bottom:6px;padding:0;font:${T.small};font-weight:600;color:${C.text2}}`,
 	`.rr-set-field > .rr-set-note.is-tick{position:absolute;right:10px;bottom:9px;font-style:normal}`,
-	`.rr-set-input.has-tick{padding-right:90px}`,
 	`.rr-set-form{padding:16px 0}`,
 	`.rr-set .rr-set-form > * + *{margin-top:14px}`,
 	`.rr-set-inline{display:flex;align-items:center;padding:14px 0;border-top:1px solid ${C.line}}`,
 	`.rr-set .rr-set-inline > * + *{margin-left:8px}`,
-	`.rr-set-inline .rr-set-input{flex:1;min-width:0;height:32px}`,
+	// InputField (class rr-input-field) takes the free width of an inline row; its look is its own
+	`.rr-set-inline > .rr-input-field{flex:1;min-width:0}`,
+	`.rr-set-redeem .rr-input-field{max-width:320px}`,
 
 	// Card heads, counts, links, help lines
 	`.rr-set-card-head{display:flex;align-items:center;justify-content:space-between;padding:14px 0}`,
@@ -207,29 +194,23 @@ const SETTINGS_CSS = [
 	`.rr-set-help{margin:0;font:${T.small};color:${C.text2};max-width:60ch}`,
 	`.rr-set-link{display:inline;height:auto;margin:0;padding:0;border:0;background:none;font:inherit;font-weight:600;color:${C.text};text-decoration:underline;cursor:pointer}`,
 	`.rr-set-link:hover{opacity:.75}`,
-	`.rr-set-btn.is-danger{color:${C.error};border-color:currentColor;background:transparent}`,
 	`.rr-set-ask,.rr-set-picker{padding:0 0 14px}`,
 	`.rr-set-ask .rr-set-p{margin:0 0 10px}`,
 
-	// A row's "..." menu
+	// A row's "..." menu: AnchoredPopup with commonStyles.popupMenu / menuRow; only the wrap and the "why" line here
 	`.rr-set-menu-wrap{position:relative;display:inline-flex;flex:none}`,
 	// A setting's gear: shown while the row is hovered or its menu holds focus
 	`.rr-set-gear{position:absolute;top:8px;right:8px;visibility:hidden}`,
 	`.rr-set-srow:hover > .rr-set-gear,.rr-set-gear:focus-within{visibility:visible}`,
-	`.rr-set-gear-btn{display:block;width:26px;height:26px;padding:0;border:0;border-radius:${C.r};background:transparent;color:${C.text2};cursor:pointer}`,
+	`.rr-set-gear-btn{display:block;width:26px;height:26px;padding:0;border:0;border-radius:${R};background:transparent;color:${C.text2};cursor:pointer}`,
 	`.rr-set-gear-btn > svg{display:block;margin:0 auto}`,
-	`.rr-set-menu{position:absolute;right:0;top:calc(100% + 4px);z-index:5;display:block;box-sizing:border-box;min-width:220px;max-width:260px;padding:4px;border-radius:${C.r};background:${C.card};box-shadow:0 0 0 1px ${C.line},0 4px 12px ${C.shadow}}`,
-	`.rr-set-menu button{display:flex;align-items:center;box-sizing:border-box;width:100%;height:32px;margin:0;padding:0 10px;border:0;border-radius:6px;background:none;color:${C.text};font:${T.body};text-align:left;white-space:nowrap;cursor:pointer}`,
-	`.rr-set-menu button:hover,.rr-set-menu button:focus{background:${C.soft};outline:0}`,
-	`.rr-set-menu button[aria-disabled],.rr-set-menu button[disabled]{color:${C.text2};cursor:not-allowed}`,
-	`.rr-set-menu hr{height:1px;margin:4px 6px;border:0;background:${C.line}}`,
 	`.rr-set-menu-why{display:block;margin-top:2px;padding:2px 10px 6px;font:${T.small};color:${C.text2};white-space:normal}`,
 
-	// On/off switch
+	// On/off switch: the shell has no switch control; Button primary's tokens
 	`.rr-set-toggle{position:relative;flex:none;display:block;width:40px;height:24px;cursor:pointer}`,
 	`.rr-set-toggle input{position:absolute;top:0;left:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}`,
 	`.rr-set-toggle i{position:absolute;top:0;right:0;bottom:0;left:0;border-radius:12px;background:${C.line2};transition:background .15s;pointer-events:none}`,
-	`.rr-set-toggle i::after{content:'';position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.2);transition:transform .18s cubic-bezier(.2,.8,.2,1)}`,
+	`.rr-set-toggle i::after{content:'';position:absolute;left:3px;top:3px;width:18px;height:18px;border-radius:50%;background:var(--rr-bg-default);box-shadow:0 1px 2px ${C.shadow};transition:transform .18s ${EASE}}`,
 	`.rr-set-toggle input:checked + i{background:${C.ink}}`,
 	`.rr-set-toggle input:checked + i::after{transform:translateX(16px);background:${C.onInk}}`,
 	`[data-rr-kbd] .rr-set-toggle input:focus + i{outline:2px solid ${C.focus};outline-offset:2px}`,
@@ -237,7 +218,7 @@ const SETTINGS_CSS = [
 	// Tokens meter and a new key's secret
 	`.rr-set-meter{height:8px;margin-top:12px;border-radius:4px;background:${C.soft};overflow:hidden}`,
 	`.rr-set-meter > i{display:block;height:100%;border-radius:4px;background:${C.ink}}`,
-	`.rr-set-secret{display:flex;align-items:center;margin-bottom:14px;padding:8px 8px 8px 12px;border-radius:${C.r};background:${C.soft}}`,
+	`.rr-set-secret{display:flex;align-items:center;margin-bottom:14px;padding:8px 8px 8px 12px;border-radius:${R};background:${C.soft}}`,
 	`.rr-set .rr-set-secret > * + *{margin-left:8px}`,
 	`.rr-set-secret code{flex:1;min-width:0;word-break:break-all;font:${T.small};font-family:var(--rr-font-mono, monospace)}`,
 
@@ -255,15 +236,10 @@ const SETTINGS_CSS = [
 	`.rr-set-mail{display:block;margin-top:2px;font:${T.small};color:${C.text2};overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
 	`.rr-set-chips{display:flex;justify-content:flex-end;flex-wrap:wrap;max-width:240px;min-width:0;margin:-3px 0}`,
 	`.rr-set-chips > *{margin:3px 0 3px 6px}`,
-	`.rr-set-chip{display:inline-block;box-sizing:border-box;max-width:160px;height:22px;line-height:22px;padding:0 8px;border:0;border-radius:6px;background:${C.soft};color:${C.text};font:${T.label};white-space:nowrap;overflow:hidden;text-overflow:ellipsis}`,
-	`button.rr-set-chip{cursor:pointer}`,
-	`button.rr-set-chip:hover{background:${C.line}}`,
-	`.rr-set-chip.is-more{flex:none;background:transparent;box-shadow:inset 0 0 0 1px ${C.line2}}`,
 	`.rr-set-pacts{display:flex;flex:none}`,
 	`.rr-set .rr-set-pacts > * + *{margin-left:4px}`,
-	`.rr-set-pacts .rr-set-btn{height:28px;padding:0 8px}`,
 	`.rr-set-person-ask{padding-left:44px}`,
-	`.rr-set .rr-set-card > .rr-set-note.is-indent{margin:0 0 14px;padding-left:44px}`,
+	`.rr-set .rr-set-note.is-indent{margin:0 0 14px;padding-left:44px}`,
 	`.rr-set-pacts > .rr-set-note{margin:0;line-height:28px}`,
 	// The invite form unfolds under the card's head; its rows sit flush
 	`.rr-set-invite{border-top:1px solid ${C.line}}`,
@@ -279,9 +255,8 @@ const SETTINGS_CSS = [
 	`.rr-set-wsname > span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
 	`.rr-set-wsmark{display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;margin-right:8px;border-radius:5px;background:${C.text};color:${C.panel};font-size:11px;font-weight:700}`,
 	// Redeem a code: a short field, its answer right under it
-	`.rr-set-redeem .rr-set-input{max-width:320px}`,
 	`.rr-set-redeem .rr-set-inline + p{margin:-6px 0 14px}`,
-	`.rr-set-card.is-top{margin-bottom:16px}`,
+	`.rr-set-top{margin-bottom:16px}`,
 	`.rr-set-teamlink{display:flex;align-items:center;box-sizing:border-box;width:calc(100% + 24px);margin:0 -12px;padding:14px 12px;border:0;border-top:1px solid ${C.line};border-radius:0;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}`,
 	`.rr-set-teamlink:first-child{border-top:0}`,
 	`.rr-set-teamlink:hover{background:${C.soft}}`,
@@ -292,58 +267,20 @@ const SETTINGS_CSS = [
 	`.rr-set-how h5{margin:0 0 4px;font:${T.small};font-weight:600;color:${C.text}}`,
 	`.rr-set-how ul{margin:0;padding-left:16px}`,
 	`.rr-set-how li + li{margin-top:2px}`,
-	`.rr-set-pick{display:flex;flex-wrap:wrap;margin:-4px}`,
-	`.rr-set-pick label{position:relative;display:inline-flex;margin:4px}`,
-	`.rr-set-pick input{position:absolute;top:0;left:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}`,
-	`.rr-set-pick span{display:inline-flex;align-items:center;height:32px;padding:0 12px;border-radius:999px;font:${T.body};box-shadow:inset 0 0 0 1px ${C.line2};background:${C.card};pointer-events:none}`,
-	`.rr-set-pick input:checked + span{background:${C.ink};color:${C.onInk};box-shadow:none}`,
-	`[data-rr-kbd] .rr-set-pick input:focus + span{outline:2px solid ${C.focus};outline-offset:2px}`,
 	`.rr-set-app-ic{flex:none;display:flex}`,
 
-	// Agent Connections pages
+	// A lead line with an action at its right
 	`.rr-set-actop{display:flex;align-items:flex-start}`,
 	`.rr-set .rr-set-actop > * + *{margin-left:16px}`,
 	`.rr-set-actop .rr-set-lead{flex:1}`,
-	`.rr-set-card h4.rr-set-cap{letter-spacing:.04em;text-transform:uppercase;color:${C.text2}}`,
-	`.rr-set:not(.is-desk) .rr-set-card > h4.rr-set-cap:first-child{margin:0 -16px;padding:10px 16px;font:${T.label};background:var(--rr-bg-titleBar-inactive)}`,
-	`.rr-set-accard{padding-bottom:6px}`,
-	`.rr-set-acrow{display:flex;align-items:center;min-height:48px;box-sizing:border-box;padding:8px 0;border-top:1px solid ${C.line};cursor:pointer}`,
-	`.rr-set-cap + .rr-set-acrow{border-top:0}`,
-	`.rr-set .rr-set-acrow > * + *{margin-left:10px}`,
-	`.rr-set-acrow:hover .rr-set-acname{text-decoration:underline}`,
-	`[data-rr-kbd] .rr-set-acrow:focus{outline:2px solid ${C.focus};outline-offset:-2px}`,
-	`.rr-set-acrow:focus{outline:0}`,
-	`.rr-set-acname{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
-	`.rr-set-acmeta{font:${T.small};color:${C.text2};white-space:nowrap}`,
-	`.rr-set-acname + .rr-set-acmeta{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}`,
-	`.rr-set-acrow .rr-set-btn{height:28px;padding:0 10px}`,
-	`.rr-set-acmeta.is-fixed{flex:none}`,
-	`.rr-set-acstatus{flex:1;min-width:0;display:flex;align-items:center;justify-content:flex-end;overflow:hidden;white-space:nowrap;text-align:right;font:${T.small}}`,
-	`.rr-set .rr-set-acstatus > * + *{margin-left:6px}`,
-	`.rr-set-acfrom{color:${C.text2};overflow:hidden;text-overflow:ellipsis}`,
-	`.rr-set-acnone{margin:10px 0;color:${C.text2}}`,
-	`.rr-set-acadd{padding:6px 0 8px}`,
-	`.rr-set-acproblem{padding:0 0 10px}`,
-	`.rr-set-acbad{font:${T.small};font-weight:600;color:${C.error}}`,
-	`.rr-set-acwarn{font:${T.small};font-weight:600;color:var(--rr-color-warning)}`,
-	`.rr-set-acbadge{display:inline-flex;align-items:center;flex:none;height:24px;padding:0 10px;border-radius:12px;font:${T.label};white-space:nowrap;background:${C.soft};box-shadow:0 0 0 1px ${C.line}}`,
-	`.rr-set .rr-set-acbadge > * + *{margin-left:6px}`,
-	`.rr-set-acdot{flex:none;display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--rr-color-success)}`,
-	`.rr-set-acdot.is-warning{background:var(--rr-color-warning)}`,
-	`.rr-set-acdot.is-error{background:${C.error}}`,
-	`.rr-set-acdot.is-muted{background:var(--rr-text-disabled, ${C.text2})}`,
-	`.rr-set-acempty{padding:20px}`,
-	`.rr-set-acempty .rr-set-note{margin:4px 0 0}`,
-	`.rr-set-nav-fold{display:flex;align-items:center;box-sizing:border-box;width:100%;height:34px;margin:2px 0 0;padding:0 10px 0 12px;border:0;border-radius:8px;background:transparent;color:${C.text2};font:${T.label};letter-spacing:.04em;text-transform:uppercase;text-align:left;cursor:pointer}`,
-	`.rr-set-nav-fold:hover{background:${C.soft}}`,
-	`.rr-set-nav-fold > svg{flex:none;margin-right:10px;transition:transform .18s cubic-bezier(.2,.8,.2,1)}`,
+	
+	`.rr-set-nav-fold{display:flex;align-items:center;box-sizing:border-box;width:100%;height:34px;margin:2px 0 0;padding:0 10px 0 12px;border:0;border-radius:${R};background:transparent;color:${C.text2};font:${T.label};letter-spacing:.04em;text-transform:uppercase;text-align:left;cursor:pointer}`,
+	`.rr-set-nav-fold:hover{background:${C.rowHover}}`,
+	`.rr-set-nav-fold > svg{flex:none;margin-right:10px;transition:transform .18s ${EASE}}`,
 	`.rr-set-nav-fold[aria-expanded='false'] > svg{transform:rotate(-90deg)}`,
 	`.rr-set-nav-fold > span{flex:1}`,
 	`.rr-set-nav-fold[aria-expanded='true'] .rr-set-nav-count{display:none}`,
-	`.rr-set-nav-find{display:block;box-sizing:border-box;width:calc(100% - 8px);height:32px;margin:4px 4px 6px;padding:0 10px;border:1px solid ${C.inputLine};border-radius:8px;background:${C.input};color:${C.text};font:${T.body}}`,
-	`.rr-set-nav-find:focus{border-color:${C.focus}}`,
 	`.rr-set-nav-none{margin:4px 10px 8px 18px;font:${T.small};color:${C.text2}}`,
-	`.rr-set.is-narrow .rr-set-nav-find{height:44px}`,
 	`@media (prefers-reduced-motion: reduce){.rr-set-nav-fold > svg{transition:none}}`,
 
 	// Theme and tile choices
@@ -383,24 +320,16 @@ const SETTINGS_CSS = [
 	`.rr-set.is-narrow.is-finding .rr-set-nav-list,.rr-set.is-narrow.is-finding .rr-set-head{display:none}`,
 	`.rr-set.is-narrow.is-finding .rr-set-main{display:flex}`,
 	// 16px fields: iOS Safari zooms the page into a smaller one
-	`.rr-set.is-narrow .rr-set-search input,.rr-set.is-narrow .rr-set-input,.rr-set.is-narrow .rr-set-nav-find{font-size:16px}`,
 	`.rr-set.is-narrow .rr-set-back{display:inline-flex !important;margin:0 8px 0 0}`,
 	`.rr-set.is-narrow .rr-set-head{height:52px;padding:0 8px}`,
-	`.rr-set.is-narrow .rr-set-head .rr-set-icon-btn{width:40px;height:40px}`,
 	`.rr-set.is-narrow .rr-set-body{padding:16px 16px 32px}`,
-	`.rr-set.is-narrow .rr-set-card{padding:4px 16px}`,
 	`.rr-set.is-narrow .rr-set-srow{margin-left:-16px;padding-left:13px}`,
 	`.rr-set.is-narrow .rr-set-row{flex-wrap:wrap}`,
 	`.rr-set.is-narrow .rr-set-row > .rr-set-row-main{flex:1 1 100%}`,
 	`.rr-set.is-narrow .rr-set-row > * + *{margin:8px 0 0}`,
 	`.rr-set.is-narrow .rr-set-btns,.rr-set.is-narrow .rr-set-inline{flex-wrap:wrap}`,
-	`.rr-set.is-narrow .rr-set-btn{height:40px}`,
 	`.rr-set.is-narrow .rr-set-actop{flex-direction:column}`,
 	`.rr-set.is-narrow .rr-set-actop > * + *{margin:12px 0 0}`,
-	`.rr-set.is-narrow .rr-set-acmeta.is-used{display:none}`,
-	`.rr-set.is-narrow .rr-set-acrow.is-node{flex-wrap:wrap}`,
-	`.rr-set.is-narrow .rr-set-acrow.is-node .rr-set-acname{flex:1 1 0}`,
-	`.rr-set.is-narrow .rr-set-acrow.is-node .rr-set-acstatus{flex-basis:100%;justify-content:flex-start;text-align:left;white-space:normal;order:5;margin:4px 0 0}`,
 	`.rr-set.is-narrow .rr-set-nav-fold{height:40px;padding-left:10px}`,
 	`.rr-set.is-narrow .rr-set-person{flex-wrap:wrap}`,
 	// Chips and actions on a second line under the name; the "..." stays on the first

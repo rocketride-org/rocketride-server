@@ -30,13 +30,13 @@ class IGlobal(IGlobalBase):
 
     Manages the singleton lifecycle of the Gemini Vision chat instance
     used for accessibility-optimized scene descriptions, built from the
-    key of the node's ``gemini`` connection.
+    Gemini API key of the node's ``google`` connection (API key mode).
     """
 
     chat = None
 
     def beginGlobal(self):
-        """Fetch the node's Gemini connection and build the chat from its key."""
+        """Fetch the node's Google connection (API key mode) and build the chat from its key."""
         from depends import depends  # type: ignore
 
         requirements = os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt'
@@ -46,8 +46,9 @@ class IGlobal(IGlobalBase):
         # Shared runtime state
         bag = self.IEndpoint.endpoint.bag
 
-        # The node's connection: the key comes from its fields
-        creds = self.server.credentials('gemini')
+        # The node's Google connection, in API key mode (the server refuses
+        # another mode): the Gemini API key comes from its fields
+        creds = self.server.credentials('google')
 
         # Create the chat interface on the resolved config (defaults applied, flat)
         self.chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'])

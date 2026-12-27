@@ -28,12 +28,12 @@ from ai.common.chat import ChatBase
 
 
 class IGlobal(IGlobalBase):
-    """The Gemini chat of one caller, built from the key of the node's ``gemini`` connection."""
+    """The Gemini chat of one caller, built from the key of the node's ``google`` connection (API key mode)."""
 
     chat: Optional[ChatBase] = None
 
     def beginGlobal(self):
-        """Fetch the node's Gemini connection and build the chat from its key."""
+        """Fetch the node's Google connection (API key mode) and build the chat from its key."""
         from depends import depends  # type: ignore
 
         # Load the requirements
@@ -45,8 +45,9 @@ class IGlobal(IGlobalBase):
         # Get our bag
         bag = self.IEndpoint.endpoint.bag
 
-        # The node's connection: the key comes from its fields
-        creds = self.server.credentials('gemini')
+        # The node's Google connection, in API key mode (the server refuses
+        # another mode): the Gemini API key comes from its fields
+        creds = self.server.credentials('google')
 
         # Get a chat to interface
         self._chat = Chat(self.config.node.provider, self.config, bag, creds.fields['apikey'])

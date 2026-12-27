@@ -361,7 +361,7 @@ Client packages (TypeScript, Python, MCP) and the VS Code extension are platform
 - **pnpm 10**: Package manager and workspace orchestration
 - **vcpkg**: C++ dependency management with NuGet binary caching via GitHub Packages
 - **CMake + Ninja**: C++ build system
-- **Node.js 20**: TypeScript compilation and npm publishing
+- **Node.js 24**: TypeScript compilation and npm publishing
 - **Python 3.12**: Python package building and PyPI publishing
 
 ## Troubleshooting

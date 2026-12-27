@@ -52,9 +52,10 @@ with different event subscription levels. It acts as an event distribution
 hub that respects access permissions and client preferences.
 """
 
+import json
 import time
 import asyncio
-from typing import TYPE_CHECKING, Dict, Any, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.audience import deploy_scope_of, parse_audience
 from ai.account.models import (
@@ -65,6 +66,8 @@ from ai.account.models import (
     run_view,
 )
 from rocketride import EVENT_TYPE, TASK_STATE, TASK_STATUS
+from rocketride.core.constants import STREAM_EVENT
+from .. import run_log_seal
 from ..address import in_endpoint_scope
 from ai.account.app_deploy import _developer_id_of
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, format_root
@@ -74,6 +77,30 @@ from ai.modules.task.types import SessionChanged, TaskError, TaskPermissionDenie
 
 #: The refusal of a monitor change whose session was replaced while it awaited (R314)
 MONITOR_SESSION_CHANGED = 'The session changed while the monitor was set: set it again'
+
+_MONITOR_ARGS = frozenset(
+    {
+        'token',
+        'projectId',
+        'source',
+        'pipeId',
+        'teamId',
+        'runKind',
+        'version',
+        'types',
+        'listenType',
+        # Retired, but known: refuse_team_option answers a non-empty one with the
+        # rooted-address hint, and an empty one changes nothing
+        'team',
+    }
+)
+_MONITOR_ARG_HINTS = {
+    'pipe_id': 'pipeId',
+    'project_id': 'projectId',
+    'team_id': 'teamId',
+    'run_kind': 'runKind',
+    'listen_type': 'listenType',
+}
 
 
 # Only import for type checking to avoid circular import errors
@@ -187,6 +214,114 @@ def control_monitor_keys(control: 'TaskControl') -> List[str]:
     return keys
 
 
+_SEQ_PREFIX = '{"type": "event", "seq": 0,'
+
+
+class PreparedBroadcastEvent:
+    """
+    Per-broadcast cache of invariant monitor routing keys and serialized JSON frames.
+
+    Built once per fan-out (in ``TaskServer._fan_out_task_event`` /
+    ``broadcast_server_event``) so N subscribers share one ``owner_key`` /
+    ``run_log_seal.backstop`` / ``json.dumps`` pass instead of repeating all
+    three N times on the single asyncio event loop (R14-C07-04-b2).
+    """
+
+    __slots__ = (
+        'event_name',
+        'control_id',
+        'body',
+        'control',
+        'keys',
+        'is_binary',
+        '_suffix_by_protocol',
+        '_fallback_by_protocol',
+    )
+
+    def __init__(
+        self,
+        event_name: str,
+        body: Optional[Dict[str, Any]],
+        *,
+        control_id: Optional[str] = None,
+        control: Any = None,
+        keys: Optional[Tuple[str, ...]] = None,
+    ) -> None:
+        self.event_name = event_name
+        self.control_id = control_id
+        self.body = body
+        self.control = control
+        self.keys = keys
+        self.is_binary = event_name == STREAM_EVENT and isinstance(body, dict) and 'data' in body
+        self._suffix_by_protocol: Dict[int, Optional[str]] = {}
+        self._fallback_by_protocol: Dict[int, Dict[str, Any]] = {}
+
+    @classmethod
+    def for_task(cls, control: Any, event: Optional[Dict[str, Any]]) -> 'PreparedBroadcastEvent':
+        """Precompute monitor keys and bind ``control`` once for a task-event broadcast."""
+        evt_name = event.get('event', 'unknown') if isinstance(event, dict) else 'unknown'
+        body = event.get('body', None) if isinstance(event, dict) else None
+        # The keys _deliver_task_event merges: the run's monitor keys (control_monitor_keys), a pipe key under
+        # the run's own key and under the control's (a subscription by token), and the bare '*'
+        keys: List[str] = control_monitor_keys(control)
+        pipe_id = body.get('pipeId') if isinstance(body, dict) else None
+        if pipe_id is not None:
+            keys.extend((f'{keys[0]}.{pipe_id}', f'{control_key(control)}.{pipe_id}'))
+        keys.append('*')
+        return cls(evt_name, body, control_id=control.id, control=control, keys=tuple(keys))
+
+    @classmethod
+    def for_server(cls, event: Optional[Dict[str, Any]]) -> 'PreparedBroadcastEvent':
+        """Prepare a server-level broadcast event for shared serialization."""
+        evt_name = event.get('event', 'unknown') if isinstance(event, dict) else 'unknown'
+        body = event.get('body', None) if isinstance(event, dict) else None
+        return cls(evt_name, body, control_id='', control=None, keys=('*',))
+
+    def matches_monitors(self, monitors: Dict[str, EVENT_TYPE], event_type: EVENT_TYPE) -> bool:
+        """True if any precomputed subscription key in ``monitors`` admits ``event_type``."""
+        if not monitors or not self.keys:
+            return False
+        for k in self.keys:
+            pref = monitors.get(k)
+            if pref and (event_type & pref):
+                return True
+        return False
+
+    def render(
+        self,
+        protocol: int,
+        seq: int,
+        *,
+        encode_wire: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+    ) -> str:
+        """Render the wire JSON text for ``protocol`` and per-connection ``seq``."""
+        if protocol not in self._suffix_by_protocol:
+            msg: Dict[str, Any] = {'type': 'event', 'seq': 0, 'event': self.event_name}
+            if self.body is not None:
+                body_copy = dict(self.body) if isinstance(self.body, dict) else self.body
+                msg['body'] = body_copy
+            if self.control_id is not None:
+                body_dict = msg.get('body')
+                if isinstance(body_dict, dict):
+                    body_dict['__id'] = self.control_id
+                elif body_dict is None:
+                    msg['body'] = {'__id': self.control_id}
+            msg = run_log_seal.backstop(msg)
+            if encode_wire is not None:
+                msg = encode_wire(msg)
+            serialized = json.dumps(msg)
+            if serialized.startswith(_SEQ_PREFIX):
+                self._suffix_by_protocol[protocol] = serialized[len(_SEQ_PREFIX) :]
+            else:
+                self._suffix_by_protocol[protocol] = None
+                self._fallback_by_protocol[protocol] = msg
+
+        suffix = self._suffix_by_protocol[protocol]
+        if suffix is not None:
+            return f'{{"type": "event", "seq": {seq},{suffix}'
+        return json.dumps({**self._fallback_by_protocol[protocol], 'seq': seq})
+
+
 class MonitorCommands(DAPConn):
     """
     DAP-based event monitoring and subscription manager for task events.
@@ -247,6 +382,8 @@ class MonitorCommands(DAPConn):
         event: Dict[str, Any],
         user_id: str = None,
         org_id: str = None,
+        *,
+        prepared: Optional[PreparedBroadcastEvent] = None,
     ) -> None:
         """
         Send a server-level event if this connection is subscribed via the '*' wildcard.
@@ -295,7 +432,10 @@ class MonitorCommands(DAPConn):
         if user_id is not None and hasattr(self, '_account_info') and self._account_info:
             if self._account_info.userId != user_id:
                 return
-        await self.send_event(event.get('event', 'unknown'), body=event.get('body'))
+        if prepared is not None and not prepared.is_binary and hasattr(self, 'send_prepared_event'):
+            await self.send_prepared_event(prepared)
+        else:
+            await self.send_event(event.get('event', 'unknown'), body=event.get('body'))
 
     def _is_platform_operator(self) -> bool:
         """
@@ -313,6 +453,8 @@ class MonitorCommands(DAPConn):
         key: str,
         event: Dict[str, Any] = None,
         direct: bool = False,
+        *,
+        prepared: Optional[PreparedBroadcastEvent] = None,
     ) -> None:
         """
         Forward a task event to this connection when its session admits it (``_deliver_task_event``).
@@ -329,12 +471,14 @@ class MonitorCommands(DAPConn):
             key (str): The originating control's registry key
             event (Dict[str, Any]): The event payload (``event`` and ``body``)
             direct (bool): This connection OPENED the event's binding (plan 7.5)
+            prepared (PreparedBroadcastEvent, optional): Shared precomputed keys
+                and lazily serialized frame cache for this broadcast.
         """
         if event_type & EVENT_TYPE.TASK:
             async with self._task_order:
-                await self._deliver_task_event(event_type, key, event, direct)
+                await self._deliver_task_event(event_type, key, event, direct, prepared=prepared)
         else:
-            await self._deliver_task_event(event_type, key, event, direct)
+            await self._deliver_task_event(event_type, key, event, direct, prepared=prepared)
 
     async def _deliver_task_event(
         self,
@@ -342,6 +486,8 @@ class MonitorCommands(DAPConn):
         key: str,
         event: Dict[str, Any] = None,
         direct: bool = False,
+        *,
+        prepared: Optional[PreparedBroadcastEvent] = None,
     ) -> None:
         """
         Forward a task event to subscribed monitors based on their subscription preferences.
@@ -395,10 +541,30 @@ class MonitorCommands(DAPConn):
             # body, stamped once by the task — every monitor sees the SAME
             # stamps the run log recorded, and the DAP envelope stays pure
             # protocol (each connection mints its own header seq).
-            await self.send_event(evt_name, id=control.id, body=body)
+            if prepared is not None and not prepared.is_binary and hasattr(self, 'send_prepared_event'):
+                await self.send_prepared_event(prepared)
+            else:
+                await self.send_event(evt_name, id=control.id, body=body)
 
-        # Get the task by its registry key
+        # Fast-path before control lookup, permission checks, and key derivation:
+        # a non-direct connection with no matching monitor subscription drops the event quickly.
+        # When prepared keys are available, check them directly instead of scanning all subscriptions.
+        if not direct:
+            if not self._monitors:
+                return
+            if prepared is not None and prepared.keys is not None:
+                if not prepared.matches_monitors(self._monitors, event_type):
+                    return
+            else:
+                event_mask = getattr(event_type, 'value', event_type)
+                if not any(getattr(pref, 'value', pref) & event_mask for pref in self._monitors.values()):
+                    return
+
+        # Verify the control is still live in the registry at delivery time; if prepared carried a
+        # snapshot of a control that was since removed or replaced under key, refuse delivery.
         control = self._server.control_by_key(key)
+        if prepared is not None and prepared.control is not None and control is not prepared.control:
+            return
 
         # Whether this person sees the run at all is THE one rule (run_view):
         # the caller their own run in full, the team view (team.admin or
@@ -432,6 +598,11 @@ class MonitorCommands(DAPConn):
             await _send_event(event_type)
             return
 
+        # Precomputed keys already verified a matching monitor above
+        if prepared is not None and prepared.keys is not None:
+            await _send_event(event_type)
+            return
+
         # The owner-scoped keys the run's events reach (control_monitor_keys):
         # events land on the key of the run's OWNER (team for @team deploys,
         # user for a sent pipeline and @me), so a sent run, an @me deploy, and a @team
@@ -445,13 +616,18 @@ class MonitorCommands(DAPConn):
         # so each subscriber receives the event at most once.
         merged_preference = EVENT_TYPE(0)
 
-        # Pipe-scoped check (most specific) — SSE events carry the slot as pipeId
-        pipe_id = (event or {}).get('body', {}).get('pipeId')
-        # (under the run's own key, or under the control's for a subscription by token)
-        if pipe_id is not None:
-            for pipe_key in (f'{project_key}.{pipe_id}', f'{control_key(control)}.{pipe_id}'):
-                if pipe_key in self._monitors:
-                    merged_preference |= self._monitors[pipe_key]
+        # Pipe-scoped check (most specific) — SSE carries the slot as `pipeId`,
+        # FLOW (`apaevt_flow`) carries it as `id` (under the run's own key, or
+        # under the control's for a subscription by token)
+        body = event.get('body') if isinstance(event, dict) else None
+        if isinstance(body, dict):
+            pipe_id = body.get('pipeId')
+            if pipe_id is None and event_type == EVENT_TYPE.FLOW:
+                pipe_id = body.get('id')
+            if pipe_id is not None:
+                for pipe_key in (f'{project_key}.{pipe_id}', f'{control_key(control)}.{pipe_id}'):
+                    if pipe_key in self._monitors:
+                        merged_preference |= self._monitors[pipe_key]
 
         # The run's own key, its owner's project wildcard, for a pinned run
         # the all-sources key of its version, and the control's own key
@@ -612,16 +788,11 @@ class MonitorCommands(DAPConn):
                     # Task is running: send current status, under the same
                     # permission as a live status update
                     if self._may_monitor(control):
-                        # The same projection the live status carries (plan 7.5)
+                        # The same view polled status and task lists read (handles moved controls)
                         await self.send_event(
                             event='apaevt_status_update',
                             id=control.id,
-                            body=control.project_status(
-                                control.task.get_status().model_dump(),
-                                control.task.shared,
-                                control.own_tokens(),
-                                control.own_advisory(),
-                            ),
+                            body=control.status_view(),
                         )
                 elif project_id is not None and source is not None:
                     # Task is not running: send empty state so client shows "not running"
@@ -818,6 +989,12 @@ class MonitorCommands(DAPConn):
             # Platform-wide bits on the wildcard are an operator's (plan 7.5):
             # OPS is every shared engine's internals, DASHBOARD every connection
             if type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
+                if type & EVENT_TYPE.DASHBOARD:
+                    raise PermissionError(
+                        'OPS and DASHBOARD subscriptions require sys.admin '
+                        '(ALL includes DASHBOARD; name individual event types instead, '
+                        'e.g. TASK, SUMMARY, FLOW, OUTPUT, SSE)'
+                    )
                 raise PermissionError('OPS and DASHBOARD subscriptions require sys.admin')
 
             event_key = '*'
@@ -1047,38 +1224,66 @@ class MonitorCommands(DAPConn):
                 retired ``team`` option
             Exception: If subscription setup or status update fails
         """
+        valid_event_names = ', '.join(sorted(EVENT_TYPE.__members__.keys()))
+        all_valid_bits = 0
+        for member in EVENT_TYPE.__members__.values():
+            all_valid_bits |= member.value
 
-        def strings_to_bitmask(event_strings: List[str]) -> int:
+        def strings_to_bitmask(event_strings: List[Any]) -> int:
             """
             Convert an array of event type name strings into a combined integer bitmask.
 
-            Each string is matched case-insensitively against the EVENT_TYPE enum.
-            Unrecognised strings are silently ignored (with a console warning) so that
-            clients sending unknown type names do not cause a hard failure.
+            Each entry must be a string matching an EVENT_TYPE member name
+            (case-insensitive). Unknown names or non-string entries raise
+            ``TaskError(TASK_INVALID_ARGUMENT)`` instead of being dropped so a
+            typo can never silently narrow or remove a subscription.
 
             Args:
-                event_strings (List[str]): List of EVENT_TYPE member names, e.g.
+                event_strings (List[Any]): List of EVENT_TYPE member names, e.g.
                     ['SUMMARY', 'TASK', 'SSE'].
 
             Returns:
                 int: OR-combination of the matching EVENT_TYPE values.
-                    Returns 0 if the list is empty or all names are unrecognised.
+                    Returns 0 for an empty list (explicit unsubscribe).
             """
             bitmask = 0
             for event_str in event_strings:
-                try:
-                    # Convert string to enum and OR it into the bitmask
-                    event_type = EVENT_TYPE[event_str.upper()]
-                    bitmask |= event_type.value
-                except KeyError:
-                    print(f"Warning: Unknown event type '{event_str}' ignored")
+                if not isinstance(event_str, str):
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        f'types entries must be EVENT_TYPE names (got {type(event_str).__name__})',
+                        field='types',
+                    )
+                event_type = EVENT_TYPE.__members__.get(event_str.upper())
+                if event_type is None:
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        f"Unknown event type '{event_str}'; valid names are: {valid_event_names}",
+                        field='types',
+                    )
+                bitmask |= event_type.value
             return bitmask
+
+        # Parse monitoring configuration from request arguments
+        args = request.get('arguments')
+        if args is None:
+            args = {}
+        elif not isinstance(args, dict):
+            raise TaskError(TaskError.INVALID_ARGUMENT, 'Monitor arguments must be an object')
+
+        unknown = [k for k in args if k not in _MONITOR_ARGS]
+        if unknown:
+            first = unknown[0]
+            expected = _MONITOR_ARG_HINTS.get(first)
+            hint = f': use {expected!r}' if expected else ''
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'Unknown monitor argument {first!r}{hint}',
+                field=first,
+            )
 
         # The token slot (a control id or an address), if the subscription is task-addressed
         token = self.get_token_slot(request)
-
-        # Parse monitoring configuration from request arguments
-        args = request.get('arguments', {})
 
         # Get the project_id/source/pipeId if specified. Optional teamId
         # selects the team scope (that team's deploy run). Absent teamId is
@@ -1116,18 +1321,39 @@ class MonitorCommands(DAPConn):
         types = args.get('types', None)
 
         # Handle string array, integer bitmask, and legacy listenType formats
-        if isinstance(types, list):
+        bitmask_field = 'types'
+        if types is None:
+            # Fallback to legacy listenType or no events
+            bitmask_field = 'listenType'
+            listen_type = args.get('listenType', 0)
+            if isinstance(listen_type, bool) or not isinstance(listen_type, int):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'listenType must be an integer bitmask',
+                    field='listenType',
+                )
+            bitmask_value = listen_type
+        elif isinstance(types, list):
             bitmask_value = strings_to_bitmask(types)
-        elif isinstance(types, int):
+        elif isinstance(types, int) and not isinstance(types, bool):
             bitmask_value = types
-        elif isinstance(types, str) and types.isdigit():
+        elif isinstance(types, str) and types.isascii() and types.isdigit():
             bitmask_value = int(types)
         else:
-            # Fallback to legacy listenType or no events
-            listen_type = args.get('listenType', 0)
-            bitmask_value = int(listen_type) if isinstance(listen_type, (int, float)) else 0
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                'types must be a list of EVENT_TYPE names or an integer bitmask',
+                field='types',
+            )
 
-        # Create EVENT_TYPE enum from the bitmask
+        if bitmask_value < 0 or (bitmask_value & ~all_valid_bits) != 0:
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'Invalid event type bitmask {bitmask_value}; valid names are: {valid_event_names}',
+                field=bitmask_field,
+            )
+
+        # Create EVENT_TYPE enum from the validated bitmask
         event_type = EVENT_TYPE(bitmask_value)
 
         # Update the subscription registry. A refusal for want of permission

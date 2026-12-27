@@ -91,10 +91,23 @@ export const AnchoredPopup: React.FC<AnchoredPopupProps> = ({ anchorRef, open, o
 			e.stopPropagation();
 			onCloseRef.current();
 		};
+		// a press inside an iframe reaches this window only as a loss of focus to it; read once the focus has settled,
+		// so an app that takes it by itself and has to give it back closes nothing
+		let settled: ReturnType<typeof setTimeout> | undefined;
+		const onBlur = () => {
+			clearTimeout(settled);
+			settled = setTimeout(() => {
+				const frame = document.activeElement;
+				if (frame?.tagName === 'IFRAME' && !popupRef.current?.contains(frame)) onCloseRef.current();
+			}, 0);
+		};
+		window.addEventListener('blur', onBlur);
 		document.addEventListener('mousedown', onMouseDown);
 		document.addEventListener('keydown', onKeyDown);
 		return () => {
 			releaseOverlayLayer(layer);
+			clearTimeout(settled);
+			window.removeEventListener('blur', onBlur);
 			document.removeEventListener('mousedown', onMouseDown);
 			document.removeEventListener('keydown', onKeyDown);
 		};

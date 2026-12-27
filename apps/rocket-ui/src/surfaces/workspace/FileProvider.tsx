@@ -82,12 +82,12 @@ const S = {
 		minWidth: 0,
 	} as CSSProperties,
 	dirtyMark: {
-		color: 'var(--rr-accent, #f7901f)',
+		color: 'var(--rr-accent)',
 		fontWeight: 700,
 		flexShrink: 0,
 	} as CSSProperties,
 	staleNotice: {
-		color: 'var(--rr-color-warning, #e2c08d)',
+		color: 'var(--rr-color-warning)',
 		flexShrink: 0,
 	} as CSSProperties,
 	editor: {

@@ -255,6 +255,26 @@ TEST_CASE("egress: no log line carries the token") {
         REQUIRE(text.find(EnvSentinel) == Text::npos);
     }
 
+    SECTION("a .json task file logged with Lvl::Job and Lvl::Json enabled") {
+        auto path = testPath() / "egress-task-json-trace.json";
+        write(path, _ts(R"({"paths": {"base": ")", (testPath() / "egress-run").gen(),
+                        R"("}, "nodeId": "egress-test", "jobs": [],
+                        "config": {"env": {"ROCKETRIDE_OPENAI_KEY": ")", EnvSentinel,
+                        R"("}, "pipeline": {"schema": 2, "source": "s", "components": [
+                            {"id": "s", "provider": "rocketride.filesys",
+                             "config": {"include": [")", ConfigSentinel, R"("]}}]}},
+                        "egress": )", spawnSection().stringify(false), "}"));
+        auto text = logged([&] {
+            auto jsonScope = log::enableLevelScope(Lvl::Json);
+            (void)task::executeTaskConfigFile(path);
+        });
+        REQUIRE(text.find("Job config") != Text::npos);
+        REQUIRE(text.find("***") != Text::npos);
+        REQUIRE(text.find(Sentinel) == Text::npos);
+        REQUIRE(text.find(EnvSentinel) == Text::npos);
+        REQUIRE(text.find(ConfigSentinel) == Text::npos);
+    }
+
     SECTION("a component's stored secret reaches no log line and no monitor") {
         // THIS SECTION EXISTS BECAUSE THE SEALING WENT. While the engine
         // sealed a declared secret, these paths carried an opaque token and

@@ -40,7 +40,7 @@ const styles = {
 		display: 'flex',
 		flexDirection: 'column',
 		borderLeft: '1px solid var(--rr-border)',
-		backgroundColor: 'var(--rr-bg-surface)',
+		backgroundColor: 'var(--rr-bg-paper)',
 		fontFamily: 'var(--rr-font-family-mono, monospace)',
 		fontSize: 11,
 		color: 'var(--rr-text-primary)',
@@ -92,12 +92,12 @@ const styles = {
 	} as CSSProperties,
 	entry: {
 		padding: '3px 10px',
-		borderBottom: '1px solid var(--rr-border-subtle, rgba(128,128,128,0.1))',
+		borderBottom: '1px solid var(--rr-border)',
 		lineHeight: 1.5,
 		wordBreak: 'break-all',
 	} as CSSProperties,
 	timestamp: {
-		color: 'var(--rr-text-tertiary, #888)',
+		color: 'var(--rr-text-caption)',
 		marginRight: 6,
 	} as CSSProperties,
 	eventName: {
@@ -111,7 +111,7 @@ const styles = {
 	empty: {
 		padding: 20,
 		textAlign: 'center',
-		color: 'var(--rr-text-tertiary, #888)',
+		color: 'var(--rr-text-caption)',
 		fontSize: 11,
 	} as CSSProperties,
 };

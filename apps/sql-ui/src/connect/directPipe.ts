@@ -24,7 +24,8 @@
 //
 // A direct record's temp pipeline is two nodes: a `tools` source hosting the
 // record's database node. The database node names the record's keyring
-// connection (`"connection": "<name>"`) and the database on it, and allows
+// connection (`"connection": "<name>"`) and the database on it (none for a
+// node whose connection names its database, as ClickHouse's does), and allows
 // raw statements, which is what the app runs. The server looks the name up
 // for the person when the run starts: their own connection of that type and
 // name, else their home team's, else the organization's. The run's project
@@ -142,7 +143,8 @@ function leavesOf(properties: unknown): Array<{ path: string; name: string }> {
  *
  * @param service - The node's full service definition.
  * @returns The setting's path, or null when the schema gives none: such a
- *   node is not opened directly.
+ *   node is opened directly only when its connection names the database
+ *   ({@link databaseOnConnection}).
  */
 export function databaseSettingOf(service: unknown): string | null {
 	if (!service || typeof service !== 'object') return null;
@@ -161,20 +163,42 @@ export function databaseSettingOf(service: unknown): string | null {
 }
 
 /**
+ * Whether a database node opens the database its connection names, and so is
+ * opened directly with no database of the record's (ClickHouse): it has no
+ * setting of its own for the database ({@link databaseSettingOf} null), its
+ * connection type has a field named `database`, and it runs raw statements
+ * (an `allow_execute` setting, which the temp pipeline turns on). A node
+ * that runs none, such as HydraDB, whose connection also names a database,
+ * is not opened directly.
+ *
+ * @param service - The node's full service definition.
+ * @param fields - Its connection type's resolved fields (`IConnectionType.fields`); null while unresolved.
+ * @returns True when the node opens its connection's database.
+ */
+export function databaseOnConnection(service: unknown, fields: unknown): boolean {
+	if (!service || typeof service !== 'object' || databaseSettingOf(service) !== null) return false;
+	const runsStatements = leavesOf((service as { properties?: unknown }).properties).some(({ name }) => name === 'allow_execute');
+	return runsStatements && leavesOf(fields).some(({ name }) => name === 'database');
+}
+
+/**
  * The database node's settings in a record's temp pipeline: the connection
  * it logs in with, by name, the database on it under the node's own setting
- * ({@link databaseSettingOf}), and raw statements allowed.
+ * ({@link databaseSettingOf}), and raw statements allowed. A node with no
+ * such setting is given no database: it opens the one its connection names.
  *
  * @param record - The direct record.
- * @param setting - The path of the setting that holds the database.
+ * @param setting - The path of the setting that holds the database, or null when the connection holds it.
  * @returns The node config.
  */
-export function directNodeConfig(record: DirectDatabase, setting: string): Record<string, unknown> {
+export function directNodeConfig(record: DirectDatabase, setting: string | null): Record<string, unknown> {
 	const config: Record<string, unknown> = { connection: record.connection.name };
-	const segments = setting.split('.');
-	let at = config;
-	for (const segment of segments.slice(0, -1)) at = (at[segment] = {}) as Record<string, unknown>;
-	at[segments[segments.length - 1]] = record.database;
+	if (setting) {
+		const segments = setting.split('.');
+		let at = config;
+		for (const segment of segments.slice(0, -1)) at = (at[segment] = {}) as Record<string, unknown>;
+		at[segments[segments.length - 1]] = record.database;
+	}
 	config.allow_execute = true;
 	return config;
 }
@@ -183,11 +207,11 @@ export function directNodeConfig(record: DirectDatabase, setting: string): Recor
  * A record's temp pipeline: the tools source and the database node it hosts.
  *
  * @param record - The direct record.
- * @param setting - The path of the setting that holds the database ({@link databaseSettingOf}).
+ * @param setting - The path of the setting that holds the database ({@link databaseSettingOf}), or null when the connection holds it.
  * @returns The pipeline, for `client.use()`.
  * @throws When the record's id cannot be a project id.
  */
-export function directPipeline(record: DirectDatabase, setting: string): PipelineConfig {
+export function directPipeline(record: DirectDatabase, setting: string | null): PipelineConfig {
 	return {
 		schema: PIPELINE_FORMAT_SCHEMA,
 		project_id: directProjectId(record.id),

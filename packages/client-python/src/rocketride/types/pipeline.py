@@ -86,7 +86,8 @@ Usage:
     token = await client.use(pipeline=config)
 """
 
-from typing import Any, Dict, List, Literal, TypedDict, Optional
+from typing import Any, Dict, List, Literal, Optional
+from typing_extensions import TypedDict
 
 from .credentials import NodeConnection
 

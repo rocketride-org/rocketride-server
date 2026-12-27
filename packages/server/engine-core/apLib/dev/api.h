@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include <atomic>
+
 // Forward declare Error in the ap space
 namespace ap {
 class Error;
@@ -49,5 +51,11 @@ ROCKETRIDE_CORE_API bool fatalityHandlerEverRegistered() noexcept;
 ROCKETRIDE_CORE_API void onFatality(Location location, const Error& ccode) noexcept;
 ROCKETRIDE_CORE_API bool& bugCheck() noexcept;
 ROCKETRIDE_CORE_API bool& fatalityExecuting() noexcept;
+ROCKETRIDE_CORE_API std::atomic<bool>& fatalityFinished() noexcept;
+
+using CrashOutputDrainCallback = void (*)() noexcept;
+ROCKETRIDE_CORE_API void setCrashOutputDrainCallback(
+    CrashOutputDrainCallback callback) noexcept;
+ROCKETRIDE_CORE_API void drainOutputForCrash() noexcept;
 
 }  // namespace ap::dev

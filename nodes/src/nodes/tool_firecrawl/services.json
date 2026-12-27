@@ -2,6 +2,7 @@
 	"title": "Firecrawl",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_firecrawl://",
+	"permission": "read",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

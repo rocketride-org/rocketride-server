@@ -51,6 +51,13 @@ Error IServiceEndpoint::taskWriteText(const Text &text) noexcept {
 Error IServiceEndpoint::taskWriteWarning(const Entry &entry,
                                          const Error &ccode) noexcept {
     if (m_task) return (m_task->writeWarning)(entry, ccode);
+    if (ccode) {
+        Text msg = ccode.message();
+        msg += _ts(" [", entry.url(), "]");
+        auto wrapped = Error(ccode.code(), ccode.location(), _mv(msg));
+        LOGT(wrapped);
+        if (auto &monitor = config::monitor()) monitor->warning(_mv(wrapped));
+    }
     return {};
 }
 

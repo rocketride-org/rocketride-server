@@ -809,6 +809,12 @@ Error IServiceEndpoint::putPipe(ServicePipe &pipe) noexcept {
         engine::python::LockPython lock;
 
         pipe->clearCaller();
+        // Release any Entry retained across a failed write/open where cb_close
+        // never ran, so pooled pipes neither hold stale Entries nor drop them
+        // without the GIL during teardown (R15-C11-01-b1, R08-C11-06-b1)
+        pipe->pyCurrentEntry = {};
+        for (auto &inst : instances)
+            if (inst) inst->pyCurrentEntry = {};
     }
 
     // And its binding: a call a node's handle still makes from

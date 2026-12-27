@@ -228,7 +228,7 @@ class LangChainDriver(AgentBase):
         # Bound SSE forwarder -- captures context so the LangChain callback handler
         # always routes events to the correct invoker, even if the framework
         # invokes the callback from a worker thread.
-        def _send_sse(type: str, **data: Any) -> None:
+        def _send_sse(type: str, /, **data: Any) -> None:
             self.sendSSE(context, type, **data)
 
         from langchain.agents import create_agent

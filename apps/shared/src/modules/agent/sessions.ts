@@ -47,6 +47,7 @@ import type { ChatMessage, RocketRideClient } from 'shell';
 import { emitFsChange } from '../../utils/fsNotify';
 import { provenAbsent } from '../vfs/staging';
 import type { ModelChoice } from './model';
+import { deleteSamples } from './toolkits/sample';
 import type { RunRecord, TurnRecord } from './turn';
 
 // =============================================================================
@@ -377,6 +378,8 @@ export async function deleteSession(sessionId: string): Promise<void> {
 		emitFsChange(path, 'agent');
 	});
 	await updateCatalog((rows) => rows.filter((r) => r.sessionId !== sessionId));
+	// step: the samples uploaded for this chat go with it; a failure leaves them in the user's own storage
+	await deleteSamples(requireClient(), sessionId).catch(() => undefined);
 }
 
 /**

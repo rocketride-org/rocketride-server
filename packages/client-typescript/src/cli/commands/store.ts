@@ -91,6 +91,84 @@ async function uploadFile(client: RocketRideClient, storePath: string, localFile
 }
 
 /**
+ * Write a decoded text chunk to stdout, awaiting `'drain'` on backpressure
+ * so a slow consumer never causes unbounded in-memory buffering.
+ *
+ * @param text - Decoded text chunk to write.
+ */
+async function writeStdout(text: string): Promise<void> {
+	if (text.length === 0) return;
+	if (process.stdout.destroyed || process.stdout.writableEnded) {
+		throw new Error('stdout closed');
+	}
+	if (process.stdout.write(text) === false) {
+		await new Promise<void>((resolve, reject) => {
+			const cleanup = () => {
+				process.stdout.off('drain', onDrain);
+				process.stdout.off('error', onError);
+				process.stdout.off('close', onClose);
+			};
+			const onDrain = () => {
+				cleanup();
+				resolve();
+			};
+			const onError = (err: Error) => {
+				cleanup();
+				reject(err);
+			};
+			const onClose = () => {
+				cleanup();
+				reject(new Error('stdout closed'));
+			};
+			process.stdout.once('drain', onDrain);
+			process.stdout.once('error', onError);
+			process.stdout.once('close', onClose);
+		});
+	}
+}
+
+/**
+ * Stream a store file's UTF-8 text to stdout without buffering the whole file.
+ *
+ * Uses a streaming `TextDecoder` so multi-byte UTF-8 sequences split across
+ * chunk boundaries decode cleanly and files larger than V8's max string length
+ * never fail.
+ *
+ * @param client - The connected client.
+ * @param storePath - The store path to read.
+ */
+async function streamFileToStdout(client: RocketRideClient, storePath: string): Promise<void> {
+	const { handle } = await client.fsOpen(storePath, 'r');
+	const decoder = new TextDecoder();
+	let offset = 0;
+	let failed = false;
+	try {
+		while (true) {
+			const chunk = await client.fsRead(handle, offset);
+			if (chunk.length === 0) break;
+			offset += chunk.length;
+			const text = decoder.decode(chunk, { stream: true });
+			if (text.length > 0) {
+				await writeStdout(text);
+			}
+		}
+		const tail = decoder.decode();
+		if (tail.length > 0) {
+			await writeStdout(tail);
+		}
+	} catch (err) {
+		failed = true;
+		throw err;
+	} finally {
+		try {
+			await client.fsClose(handle, 'r');
+		} catch (closeErr) {
+			if (!failed) throw closeErr;
+		}
+	}
+}
+
+/**
  * Register the `store` command group on the program.
  *
  * @param program - The root commander program.
@@ -159,11 +237,12 @@ export function registerStoreCommands(program: Command): void {
 		.action(async (filePath, options) => {
 			await runCliCommand(options, async (out) => {
 				const client = await connectClient(options);
-				const text = await client.fsReadString(filePath);
-				if (!out.jsonRequested) {
-					process.stdout.write(text);
+				if (out.jsonRequested) {
+					const text = await client.fsReadString(filePath);
+					out.result({ path: filePath, content: text });
+				} else {
+					await streamFileToStdout(client, filePath);
 				}
-				out.result({ path: filePath, content: text });
 				return 0;
 			});
 		});

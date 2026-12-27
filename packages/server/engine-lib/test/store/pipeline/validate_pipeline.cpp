@@ -416,6 +416,38 @@ TEST_CASE("store::validatePipeline::wrongTypedFieldIsRefused") {
         // no longer stamps it either
         REQUIRE((*answer)["pipeline"]["version"].asInt() == 0);
     }
+
+    SECTION("non-boolean avoidMocks returns validation diagnostics instead of aborting") {
+        for (const auto &raw : {
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": 4294967298,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": -4294967298,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": "yes",
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+             }) {
+            INFO(raw);
+            auto parsed = json::parseData(TextView{raw});
+            REQUIRE_NO_ERROR(parsed);
+            const auto said = reported(_mv(*parsed));
+            REQUIRE(said.size() == 1);
+            REQUIRE(said[0].contains("avoidMocks"));
+        }
+
+        for (const auto &raw : {
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": true,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": false,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+                 R"({"pipeline": {"schema": 2, "source": "a", "avoidMocks": null,
+                     "components": [{"id": "a", "provider": "rocketride.webhook", "config": {}}]}})",
+             }) {
+            INFO(raw);
+            auto parsed = json::parseData(TextView{raw});
+            REQUIRE_NO_ERROR(parsed);
+            REQUIRE(reported(_mv(*parsed)).empty());
+        }
+    }
 }
 
 //-----------------------------------------------------------------------------
@@ -676,5 +708,131 @@ TEST_CASE("store::validatePipeline::noStoredSecretIsHandedBack") {
         REQUIRE(returned.isMember("secureParameters"));
         REQUIRE(returned["secureParameters"]["token"].asString()
                 == "an-opaque-stored-token");
+    }
+}
+
+TEST_CASE("store::validatePipeline::invokesIValidator") {
+    SECTION("reports IValidator ConfigError attributed to component id") {
+        json::Value root = R"({
+            "pipeline": {
+                "schema": 2,
+                "source": "webhook_1",
+                "version": 1,
+                "components": [
+                    {"id": "webhook_1", "provider": "rocketride.webhook", "config": {}},
+                    {"id": "parse_1", "provider": "rocketride.parse", "config": {},
+                     "input": [{"lane": "tags", "from": "webhook_1"}]},
+                    {"id": "extract_data_1", "provider": "rocketride.extract_data",
+                     "config": {},
+                     "input": [{"lane": "text", "from": "parse_1"}]},
+                    {"id": "chunker_1", "provider": "rocketride.chunker",
+                     "config": {"strategy": "sentence",
+                                "sentence": {"chunk_size": 100, "chunk_overlap": 200}},
+                     "input": [{"lane": "documents", "from": "extract_data_1"}]},
+                    {"id": "response_1", "provider": "rocketride.response", "config": {},
+                     "input": [{"lane": "documents", "from": "chunker_1"}]}
+                ]
+            }
+        })"_json;
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE((*answer)["errors"].isArray());
+        REQUIRE((*answer)["errors"].size() == 1);
+        const auto &err = (*answer)["errors"][json::ArrayIndex(0)];
+        REQUIRE(err["id"].asString() == "chunker_1");
+        REQUIRE(Text{err["message"].asString()}.contains("chunk_overlap"));
+
+        // Input config is echoed unchanged
+        const auto &cfg = (*answer)["pipeline"]["components"]
+                                   [json::ArrayIndex(3)]["config"];
+        REQUIRE(cfg["sentence"]["chunk_size"].asInt() == 100);
+        REQUIRE(cfg["sentence"]["chunk_overlap"].asInt() == 200);
+    }
+
+    SECTION("collects IValidator warnings under warnings[] with component id") {
+        json::Value req = R"({
+            "pipeline": {
+                "schema": 2,
+                "source": "webhook_1",
+                "version": 1,
+                "components": [
+                    {"id": "webhook_1", "provider": "rocketride.webhook", "config": {}},
+                    {"id": "fs_1", "provider": "rocketride.db_firestore", "config": {},
+                     "control": [{"classType": "database", "from": "webhook_1"}]}
+                ]
+            }
+        })"_json;
+
+        auto answer = validatePipelineOrComponent(req);
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE((!(*answer).isMember("errors") || (*answer)["errors"].empty()));
+        REQUIRE((*answer)["warnings"].isArray());
+        bool foundWarning = false;
+        for (const auto &warn : (*answer)["warnings"]) {
+            if (warn["id"].asString() == "fs_1" &&
+                Text{warn["message"].asString()}.contains(
+                    "collection is recommended")) {
+                foundWarning = true;
+            }
+        }
+        REQUIRE(foundWarning);
+    }
+
+    SECTION("skips IValidator for components unreachable from source") {
+        json::Value root = R"({
+            "pipeline": {
+                "schema": 2,
+                "source": "webhook_1",
+                "version": 1,
+                "components": [
+                    {"id": "webhook_1", "provider": "rocketride.webhook", "config": {}},
+                    {"id": "response_1", "provider": "rocketride.response", "config": {},
+                     "input": [{"lane": "text", "from": "webhook_1"}]},
+                    {"id": "orphan_chunker", "provider": "rocketride.chunker",
+                     "config": {"strategy": "sentence",
+                                "sentence": {"chunk_size": 100, "chunk_overlap": 200}}}
+                ]
+            }
+        })"_json;
+
+        auto answer = validatePipelineOrComponent(root);
+        REQUIRE_NO_ERROR(answer);
+        REQUIRE((!(*answer).isMember("errors") || (*answer)["errors"].empty()));
+    }
+
+    SECTION("repeated validation is idempotent for sources without source.mode") {
+        json::Value root = R"({
+            "pipeline": {
+                "schema": 2,
+                "source": "discord_1",
+                "version": 1,
+                "components": [
+                    {"id": "discord_1", "provider": "rocketride.discord", "config": {}}
+                ]
+            }
+        })"_json;
+
+        auto first = validatePipelineOrComponent(root);
+        REQUIRE_NO_ERROR(first);
+        REQUIRE((!(*first).isMember("errors") || (*first)["errors"].empty()));
+        REQUIRE((*first)["pipeline"]["components"][json::ArrayIndex(0)]["config"]
+                       ["mode"]
+                           .asString() == "Source");
+
+        // Re-validating the returned pipeline carries synthesized "mode": "Source"
+        // and must still validate cleanly without an unknown-key error.
+        auto second = validatePipelineOrComponent(*first);
+        REQUIRE_NO_ERROR(second);
+        REQUIRE((!(*second).isMember("errors") || (*second)["errors"].empty()));
+
+        // A non-synthesized invalid "mode" value is still rejected.
+        json::Value bogus = root;
+        bogus["pipeline"]["components"][json::ArrayIndex(0)]["config"]["mode"] =
+            "bogus";
+        auto bad = validatePipelineOrComponent(bogus);
+        REQUIRE_NO_ERROR(bad);
+        REQUIRE((*bad)["errors"].isArray());
+        REQUIRE_FALSE((*bad)["errors"].empty());
     }
 }

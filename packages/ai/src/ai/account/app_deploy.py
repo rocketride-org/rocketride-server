@@ -65,14 +65,14 @@ org/user 'local') and SaaS alike — no marketplace dependency.
 
 import hashlib
 import time
-from typing import Any, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import quote
 
 from rocketlib import debug
 
 from ai.account.audience import AudienceError, audience_of_fields, compose_handle, parse_target
 from ai.account.base import InventoryUnavailableError
-from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir
+from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir, upload_lease
 from ai.account.app_rows import (
     RUNG_RANK,
     dist_dir_of,
@@ -91,9 +91,10 @@ from ai.account.models import (
     resolve_org_permissions,
     resolve_task_permissions,
     team_id_of_name,
+    team_order,
 )
 from ai.account.pipe_bundle import listing_text_problems
-from ai.account.pipe_deploy import pipe_serving_block_of
+from ai.account.pipe_deploy import build_incomplete, pipe_serving_block_of
 from ai.account.roots import KIND_ORG, format_root
 
 #: The artifact kinds that walk the store review ladder (plan S8): apps,
@@ -103,6 +104,30 @@ REVIEWED_KINDS = ('app', 'pipe', 'node')
 #: The artifact kinds whose publish rows the ``where`` verb and the version
 #: chips read: a pipe's rows read as an app's do (plan 10.1).
 PUBLISHED_KINDS = ('app', 'pipe')
+
+#: Registry versions ``(org_id, project_id, version)`` whose content bytes are being written by
+#: ``_add_version``: internal rung moves and review submits refuse them until the write finishes.
+_UPLOADING_VERSIONS: Set[Tuple[str, str, int]] = set()
+
+
+async def is_withdrawn_version(account: Any, org_id: str, project_id: str, version: int) -> bool:
+    """Whether deployment history records that ``version`` was withdrawn from review."""
+    history_fn = getattr(account, 'deployments_history', None)
+    if history_fn is None:
+        return False
+    page = 1
+    while True:
+        result = await history_fn(org_id, project_id, None, {'page': page, 'page_size': 100})
+        if not isinstance(result, dict):
+            return False
+        rows = result.get('rows') or ()
+        if any(row.get('action') == 'withdrawn' and int(row.get('version') or 0) == version for row in rows):
+            return True
+        total = int(result.get('total') or 0)
+        if not rows or page * 100 >= total:
+            return False
+        page += 1
+
 
 #: The appManifest fields that reach every caller's app entry (through the
 #: publish row's snapshot, ``manifest_snapshot``), held at deploy to the type
@@ -835,84 +860,100 @@ async def handle_app_add(conn: Any, request: Dict[str, Any]) -> Dict[str, Any]:
         # What the version's pipes use, read from them now and never again
         'uses': uses,
     }
-    entry = await account.deployments_publish(
-        org_id,
-        app_id,
-        artifact,
-        actor,
-        comment=comment,
-        metadata=metadata,
-        # No review ladder -> no reviewer: the deployment is born 'ready'
-        # (the docstring's OSS case) instead of the ladder's 'private'.
-        state=None if account.review_ladder else 'ready',
-    )
-    version = int(entry.get('version', 0))
-
-    # ── Content: retained transport zip + the unpacked SOURCE tree ───────
-    # source/ holds what the developer shipped; dist/ receives the server
-    # build's output so source and servable bytes never mix. The
-    # content home is the artifact's SIBLING directory — the registry JSON
-    # path minus '.json', co-located under .deployments (the same ONE
-    # convention the platform seeder uses for its bundle copies).
-    # EVERYTHING goes through the Store interface — authority is carried by
-    # the IDENTITY, not by which method was called: the internal identity
-    # passes resolve_scope's internal branch (id roots, system trees
-    # included), the same pattern as the run-log writer.
+    # Born 'private' first (matching cmd_deploy._add_version) so a killed or
+    # failed content write never leaves a 'ready' version; OSS promotes after
+    # the bytes land while holding an upload lease so a starting peer on a
+    # shared store does not fail this in-flight upload.
     from ai.account.models import RequestContext
     from ai.account.store import Store
 
-    fs = Store.file_store(RequestContext.internal('app-deploy'), client_id=info.userId)
-    written: List[str] = []
-    try:
-        # Derive the home INSIDE the compensation scope: a backend that
-        # returned no artifactPath must flip the row 'failed', not write to
-        # a garbage root.
-        content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
-        org_prefix = f'orgs/{org_id}/files/'
-        if not content_root.startswith(org_prefix):
-            raise ValueError(f'registry entry carries no usable artifactPath ({content_root!r})')
-        home = format_root(KIND_ORG, org_id, by_id=True, rest=content_root[len(org_prefix) :])
-        path = f'{home}/bundle/{app_id}-v{version:06d}.zip'
-        # Record BEFORE the write (same rule as the source loop below): a
-        # bundle write that fails partway still leaves bytes on disk, and
-        # the compensation loop only deletes recorded paths.
-        written.append(path)
-        await fs.write(path, bytes(data))
-        for item in archive.infolist():
-            if item.is_dir():
-                continue
-            path = f'{home}/source/{item.filename}'
-            # Record BEFORE the write: a write that fails PARTWAY (file created,
-            # call then raised) still leaves bytes on disk, so cleanup must know
-            # about a path that never returned success.
-            written.append(path)
-            await fs.write(path, archive.read(item))
-    except Exception as exc:
-        # Compensation: the registry row was allocated BEFORE the content
-        # writes (version allocation names these paths), so a write failure
-        # would otherwise strand an internally-publishable version with no
-        # bytes behind it. Best-effort partial cleanup, then flip the row
-        # to 'failed' — the rail already refuses to publish or serve that
-        # state — and surface the real cause.
-        for path in written:
-            try:
-                await fs.delete(path)
-            except Exception:
-                pass  # best-effort: the 'failed' state alone gates serving
-        try:
-            await account.set_artifact_state(org_id, app_id, version, 'failed', actor)
-            # Teammates' rails show the dead version without a manual refresh.
-            fail_server = getattr(conn, '_server', None)
-            if fail_server is not None:
-                from ai.modules.task.deploy_events import broadcast_review_state
-
-                await broadcast_review_state(fail_server, org_id, app_id, version, 'failed')
-        except Exception as flip_exc:
-            debug(f'[app_deploy] could not flip {app_id} v{version} to failed: {flip_exc}')
-        debug(f'[app_deploy] content write failed for {app_id} v{version}: {exc}')
-        return conn.build_error(
-            request, f'deploy failed while storing content (version {version} marked failed): {exc}'
+    async with upload_lease(org_id, account=account):
+        entry = await account.deployments_publish(
+            org_id,
+            app_id,
+            artifact,
+            actor,
+            comment=comment,
+            metadata=metadata,
         )
+        version = int(entry.get('version', 0))
+
+        # ── Content: retained transport zip + the unpacked SOURCE tree ───────
+        # source/ holds what the developer shipped; dist/ receives the server
+        # build's output so source and servable bytes never mix. The
+        # content home is the artifact's SIBLING directory — the registry JSON
+        # path minus '.json', co-located under .deployments (the same ONE
+        # convention the platform seeder uses for its bundle copies).
+        # EVERYTHING goes through the Store interface — authority is carried by
+        # the IDENTITY, not by which method was called: the internal identity
+        # passes resolve_scope's internal branch (id roots, system trees
+        # included), the same pattern as the run-log writer.
+        fs = Store.file_store(RequestContext.internal('app-deploy'), client_id=info.userId)
+        written: List[str] = []
+        try:
+            # Derive the home INSIDE the compensation scope: a backend that
+            # returned no artifactPath must flip the row 'failed', not write to
+            # a garbage root.
+            content_root = artifact_content_dir(str(entry.get('artifactPath') or ''))
+            org_prefix = f'orgs/{org_id}/files/'
+            if not content_root.startswith(org_prefix):
+                raise ValueError(f'registry entry carries no usable artifactPath ({content_root!r})')
+            home = format_root(KIND_ORG, org_id, by_id=True, rest=content_root[len(org_prefix) :])
+            path = f'{home}/bundle/{app_id}-v{version:06d}.zip'
+            # Record BEFORE the write (same rule as the source loop below): a
+            # bundle write that fails partway still leaves bytes on disk, and
+            # the compensation loop only deletes recorded paths.
+            written.append(path)
+            await fs.write(path, bytes(data))
+            for item in archive.infolist():
+                if item.is_dir():
+                    continue
+                path = f'{home}/source/{item.filename}'
+                # Record BEFORE the write: a write that fails PARTWAY (file created,
+                # call then raised) still leaves bytes on disk, so cleanup must know
+                # about a path that never returned success.
+                written.append(path)
+                await fs.write(path, archive.read(item))
+        except Exception as exc:
+            # Compensation: the registry row was allocated BEFORE the content
+            # writes (version allocation names these paths), so a write failure
+            # would otherwise strand an internally-publishable version with no
+            # bytes behind it. Best-effort partial cleanup, then flip the row
+            # to 'failed' — the rail already refuses to publish or serve that
+            # state — and surface the real cause.
+            for path in written:
+                try:
+                    await fs.delete(path)
+                except Exception:
+                    pass  # best-effort: the 'failed' state alone gates serving
+            try:
+                await account.deployments_set_build(
+                    org_id, app_id, version, {**metadata['build'], 'status': 'failed', 'endedAt': time.time()}
+                )
+            except Exception as build_exc:
+                debug(f'[app_deploy] could not fail build for {app_id} v{version}: {build_exc}')
+            try:
+                await account.set_artifact_state(org_id, app_id, version, 'failed', actor)
+                marked = 'marked failed'
+            except Exception as flip_exc:
+                debug(f'[app_deploy] could not flip {app_id} v{version} to failed: {flip_exc}')
+                marked = f'could not be marked failed: {flip_exc}'
+            if marked == 'marked failed':
+                # Teammates' rails show the dead version without a manual refresh.
+                fail_server = getattr(conn, '_server', None)
+                if fail_server is not None:
+                    try:
+                        from ai.modules.task.deploy_events import broadcast_review_state
+
+                        await broadcast_review_state(fail_server, org_id, app_id, version, 'failed')
+                    except Exception as bcast_exc:
+                        debug(f'[app_deploy] could not broadcast failed state for {app_id} v{version}: {bcast_exc}')
+            debug(f'[app_deploy] content write failed for {app_id} v{version}: {exc}')
+            return conn.build_error(request, f'deploy failed while storing content (version {version} {marked}): {exc}')
+
+        if not account.review_ladder:
+            # No reviewer exists: promote to 'ready' once all content bytes landed.
+            entry = await account.set_artifact_state(org_id, app_id, version, 'ready', actor)
 
     # ── Deploying supersedes pending reviews ─────────────────────────────
     # Every OTHER version still sitting in 'submit' is WITHDRAWN (submit →
@@ -1705,6 +1746,21 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
         submit_entry = await _registry_entry_of(account, home, app_id, version)
         if (artifact.get('kind') or 'pipe') == 'app' and not _is_built(submit_entry):
             return conn.build_error(request, _not_built_error(app_id, version, submit_entry))
+        if (home, app_id, version) in _UPLOADING_VERSIONS:
+            return conn.build_error(
+                request,
+                f'Version {version} of {app_id} is still uploading — wait for the upload to finish before submitting',
+            )
+        if (
+            not account.review_ladder
+            and (submit_entry or {}).get('state') == 'private'
+            and not await is_withdrawn_version(account, home, app_id, version)
+        ):
+            return conn.build_error(
+                request,
+                f"Version {version} of {app_id} is not ready to submit (state 'private'): "
+                'its deploy did not finish, so deploy it again',
+            )
         if conn.changed():
             return conn.refused(request)
         try:
@@ -2111,6 +2167,38 @@ def _audience_handle(conn: Any, audience: Dict[str, str]) -> str:
     )
 
 
+def _scope_winner_of(conn: Any, rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    The serving row the caller's own resolution picks, or None when no row serves.
+
+    An app's rows rank as ``resolve_app_pins`` ranks them (precedence_sorted). A
+    pipe's ``@team`` pin is instead the FIRST team in the caller's team order
+    holding a serving row (pipe_deploy.resolve_pins), not whichever team row was
+    published last, so a pipe's team rows are put in that order first: the
+    caller's first team lands last among them, where precedence_sorted's winner
+    lands. A team outside the order (never probed) ranks below every team in it.
+
+    Args:
+        conn: The request's connection (the caller's account).
+        rows: Serving publish rows of one name, all of one kind.
+
+    Returns:
+        The winning row, or None.
+    """
+    if not rows:
+        return None
+    if rows[0].get('kind') == 'pipe':
+        rank = {team_id: i for i, team_id in enumerate(team_order(conn._account_info))}
+        unprobed = len(rank)
+
+        def _probe_rank(row: Dict[str, Any]) -> int:
+            audience = row.get('audience') or {}
+            return rank.get(str(audience.get('id') or ''), unprobed) if audience.get('type') == 'team' else unprobed
+
+        rows = sorted(rows, key=_probe_rank, reverse=True)
+    return precedence_sorted(rows)[-1]
+
+
 async def _where_of(
     conn: Any, account: Any, org_id: str, home: str, developer: bool, app_id: str
 ) -> List[Dict[str, Any]]:
@@ -2129,7 +2217,8 @@ async def _where_of(
     when serving, else why not: see _row_block_of; a pipe's rows take the
     pipe gate), and ``servesYou`` —
     the one pin the caller's own published resolution picks: the scope-walk
-    WINNER among serving pins, dropped (no fallback to a less specific pin,
+    WINNER among serving pins (_scope_winner_of: a pipe's team pins in the
+    caller's team order), dropped (no fallback to a less specific pin,
     exactly as the catalog drops it) when serving enforces requiredPermissions
     (SaaS) and the caller lacks them. The App Builder dev-preview overlay is
     deliberately not part of it.
@@ -2142,7 +2231,7 @@ async def _where_of(
 
     blocks = [_row_block_of(row, account.review_ladder) for row in rows]
     serving_rows = [row for row, block in zip(rows, blocks) if not block]
-    winner = precedence_sorted(serving_rows)[-1] if serving_rows else None
+    winner = _scope_winner_of(conn, serving_rows)
     # Only SaaS enforces requiredPermissions (the catalog + the serve
     # route); OSS serving is open, so a gated app still reaches the caller.
     if winner is not None and 'saas' in getattr(account, 'capabilities', ()):
@@ -2259,17 +2348,27 @@ def _row_block_of(row: Dict[str, Any], review_ladder: bool) -> str:
 
     An app row takes the app gate (app_rows.serving_block_of); a pipe row the pipe
     gate (pipe_deploy.pipe_serving_block_of: no build step, and the store
-    needs 'ready' on every server). The row's ``kind`` is the one
-    _visible_rows_of read it as.
+    needs 'ready' on every server), and then, as the resolver does, does not
+    serve when it is a seeded version whose files were not all stored
+    (pipe_deploy.build_incomplete), with the app gate's reasons. The row's
+    ``kind`` is the one _visible_rows_of read it as.
     """
     if row.get('kind') == 'pipe':
         public = (row.get('audience') or {}).get('type') == 'public'
-        return pipe_serving_block_of(str(row.get('state') or ''), str(row.get('artifactState') or ''), public)
+        block = pipe_serving_block_of(str(row.get('state') or ''), str(row.get('artifactState') or ''), public)
+        build = str(row.get('artifactBuild') or '')
+        if not block and build_incomplete(build):
+            block = 'build-failed' if build == 'failed' else 'building'
+        return block
     return serving_block_of(row, review_ladder)
 
 
 async def resolve_app_pins(
-    org_id: str, user_id: Optional[str], team_ids: List[str], strict: bool = False
+    org_id: str,
+    user_id: Optional[str],
+    team_ids: List[str],
+    strict: bool = False,
+    rows: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Resolves the caller's published apps via the scope walk over the binding
@@ -2299,18 +2398,19 @@ async def resolve_app_pins(
     """
     from ai.account import account
 
-    audiences: List[Dict[str, str]] = [{'type': 'public', 'id': ''}]
-    audiences += [{'type': 'org', 'id': org_id}] if org_id else []
-    audiences += [{'type': 'team', 'id': tid} for tid in team_ids]
-    if user_id:
-        audiences.append({'type': 'user', 'id': user_id})
-    try:
-        rows = await account.publish_list(org_id, 'app', audiences)
-    except Exception as exc:
-        debug(f'[app_deploy] publish_list failed: {exc}')
-        if strict:
-            raise InventoryUnavailableError(f'publish registry unavailable: {exc}') from exc
-        return []
+    if rows is None:
+        audiences: List[Dict[str, str]] = [{'type': 'public', 'id': ''}]
+        audiences += [{'type': 'org', 'id': org_id}] if org_id else []
+        audiences += [{'type': 'team', 'id': tid} for tid in team_ids]
+        if user_id:
+            audiences.append({'type': 'user', 'id': user_id})
+        try:
+            rows = await account.publish_list(org_id, 'app', audiences)
+        except Exception as exc:
+            debug(f'[app_deploy] publish_list failed: {exc}')
+            if strict:
+                raise InventoryUnavailableError(f'publish registry unavailable: {exc}') from exc
+            return []
 
     # Precedence: sorted so each app id's winner lands LAST and the blind
     # dict-overwrite below keeps it (see precedence_sorted).
@@ -2332,7 +2432,13 @@ async def resolve_app_pins(
             continue
         try:
             artifact = await account.deployments_artifact(row_org, app_id, version)
-        except Exception:
+        except Exception as exc:
+            debug(f'[app_deploy] {app_id} v{version} left out, its artifact could not be read: {exc}')
+            if user_id is None:
+                # The anonymous list is held in memory: one missing an app must not be
+                from ai.modules.shell.data_sources import drop_public_apps
+
+                drop_public_apps()
             continue
         if not isinstance(artifact, dict) or artifact.get('kind') != 'app':
             continue
@@ -2441,11 +2547,12 @@ def serving_dir_of(kind: str, artifact_path: str) -> str:
 
 def _version_serves(kind: str, state: str, build: str) -> bool:
     """Whether one registry version of ``kind`` has servable bytes: an app once its build is
-    ok, a pipe unless its content write failed (pipes never build).
+    ok, a pipe unless its content write failed or it is a seeded version whose files were not
+    all stored (``pipe_deploy.build_incomplete``; an uploaded pipe records no build).
     """
     if kind == 'app':
         return build == 'ok'
-    return state != 'failed'
+    return state != 'failed' and not build_incomplete(build)
 
 
 class ServingGrant(NamedTuple):

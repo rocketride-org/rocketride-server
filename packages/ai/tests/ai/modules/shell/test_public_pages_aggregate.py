@@ -791,6 +791,7 @@ def _boot(monkeypatch, load):
             # after init_account, which is nothing to these tests
             if module == 'task':
                 self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
+                self.app.state.app_build = SimpleNamespace(start=lambda: None)
 
         def add_catch_all(self, route):
             self.app.router.routes.append(route)

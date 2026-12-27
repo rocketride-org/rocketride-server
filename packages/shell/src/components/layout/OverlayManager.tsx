@@ -30,7 +30,6 @@ import SettingsProvider from '../../providers/SettingsProvider';
 import { SettingsCloseContext } from '../settings/SettingsCloseContext';
 import { useShellLook } from '../workspace/WorkspaceContext';
 import { injectSettingsStyles } from '../settings/settingsStyles';
-import { injectLookStyles } from '../../themes/lookStyles';
 import { takeSettingsLink } from '../../util/settingsLink';
 import { WORKSPACES_SECTION_ID } from '../../modules/account/WorkspaceSettings';
 
@@ -163,12 +162,11 @@ export const OverlayManager: React.FC<OverlayManagerProps> = ({ children }) => {
 		return () => window.removeEventListener('keydown', handler);
 	}, [overlay, closeOverlay]);
 
-	// The active app picks how Settings is drawn (the Desktop asks for its own
-	// look). The look goes on the scrim as data-rr-look, so everything inside
-	// (Settings and the shared pieces it uses) switches from there.
+	// The active app picks how Settings is laid out (the Desktop asks for its
+	// own look: a nav column, a floating window). Colours come from the theme
+	// only; data-rr-look on the scrim is no longer read by any stylesheet.
 	const look = useShellLook();
 	injectSettingsStyles();
-	injectLookStyles();
 
 	return (
 		<OverlayContext.Provider value={setOverlay}>

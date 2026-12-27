@@ -98,12 +98,14 @@ class CProfileMixin(DAPClient):
             args['session'] = session
         return await self.call('rrext_cprofile_start', **args)
 
-    async def cprofile_stop(self, target: Optional[str] = None) -> Dict[str, Any]:
+    async def cprofile_stop(self, target: Optional[str] = None, session: Optional[str] = None) -> Dict[str, Any]:
         """
         Stop the active cProfile profiling session.
 
         Args:
             target: Task token if profiling a pipeline, or None for server.
+            session: Optional expected session name; when provided, the server
+                refuses to stop a different active session.
 
         Returns:
             Dict with status, session name, and runtime.  With no active
@@ -123,6 +125,8 @@ class CProfileMixin(DAPClient):
         args: Dict[str, Any] = {}
         if target:
             args['target'] = target
+        if session:
+            args['session'] = session
         return await self.call('rrext_cprofile_stop', **args)
 
     async def cprofile_status(self, target: Optional[str] = None) -> Dict[str, Any]:

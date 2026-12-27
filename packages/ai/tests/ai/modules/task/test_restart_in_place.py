@@ -1612,7 +1612,7 @@ def _held_stop(monkeypatch) -> SimpleNamespace:
         """The event set once ``engine``'s own stop has finished."""
         return torn_down.setdefault(id(engine), asyncio.Event())
 
-    async def stop(self, reason='user'):
+    async def stop(self, reason='user', graceful=False):
         """A stop held at the gate: the engine reads stopping until the test releases it."""
         held.stopped.append((self, reason))
         self.state = EngineState.STOPPING
@@ -2939,3 +2939,81 @@ async def test_a_version_whose_source_drives_itself_as_built_is_not_repointed_by
 
     assert reason == 'superseded'
     assert control.version == 1 and resolve_tests._instructions(control) == ['v1'] and control.restarting is None
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_restart_finishing_checks_late_does_not_overwrite_a_newer_one(catalog, engines):
+    """Two restarts overlap in _build_spec; the earlier one finishes second and leaves the newer spec in place."""
+    ts = _server()
+    control = await _start(ts, _pipeline(instructions=['S1']))
+    listener = _task_listener(ts)
+    entered, release = asyncio.Event(), asyncio.Event()
+    build = ts._build_spec
+
+    async def slow_first(candidate, *args, **kwargs):
+        shape = await build(candidate, *args, **kwargs)
+        if 'S2' in str(candidate.pipeline):
+            entered.set()
+            await release.wait()
+        return shape
+
+    ts._build_spec = slow_first
+    s2 = _rewired()
+    s2['components'][1]['config']['instructions'] = ['S2']
+    first = asyncio.ensure_future(_restart(ts, control, s2, ttl=120))
+    try:
+        await _reach_or_join(entered, first)
+        await _restart(ts, control, _pipeline(instructions=['S3']), ttl=60)
+    finally:
+        release.set()
+    await asyncio.wait_for(first, 5)
+
+    assert 'S3' in str(control.pipeline) and 'S2' not in str(control.pipeline)
+    assert control.ttl == 60 and not control.moved and control.restarting is None
+    assert [action for action, _, _ in _task_events(listener)] == ['restart']
+
+
+@pytest.mark.asyncio
+async def test_a_later_restart_failing_checks_does_not_supersede_an_earlier_one(catalog, engines):
+    """A later restart that fails _build_spec never prevents an earlier in-flight restart from applying."""
+    ts = _server()
+    control = await _start(ts, _pipeline(instructions=['S1']))
+    entered, release = asyncio.Event(), asyncio.Event()
+    build = ts._build_spec
+
+    async def gated_build(candidate, *args, **kwargs):
+        if 'S2' in str(candidate.pipeline):
+            entered.set()
+            await release.wait()
+        elif 'S3' in str(candidate.pipeline):
+            raise ValueError('bad later spec')
+        return await build(candidate, *args, **kwargs)
+
+    ts._build_spec = gated_build
+    first = asyncio.ensure_future(_restart(ts, control, _pipeline(instructions=['S2'])))
+    try:
+        await _reach_or_join(entered, first)
+        with pytest.raises(ValueError, match='bad later spec'):
+            await _restart(ts, control, _pipeline(instructions=['S3']))
+    finally:
+        release.set()
+    await asyncio.wait_for(first, 5)
+
+    assert 'S2' in str(control.pipeline)
+
+
+@pytest.mark.asyncio
+async def test_a_later_restart_failing_settle_drains_still_marks_applied(catalog, engines):
+    """A failure in settle_drains after put_spec commits still records restart_applied."""
+    ts = _server()
+    control = await _start(ts, _pipeline(instructions=['S1']))
+
+    async def fail_drain(_control):
+        raise RuntimeError('drain failed')
+
+    ts.settle_drains = fail_drain
+    s3 = _rewired()
+    s3['components'][1]['config']['instructions'] = ['S3']
+    with pytest.raises(RuntimeError, match='drain failed'):
+        await _restart(ts, control, s3)
+    assert 'S3' in str(control.pipeline) and control.restart_applied == 1

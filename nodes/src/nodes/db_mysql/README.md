@@ -151,7 +151,15 @@ carries none, whatever the SQL: check what is in the database before
 repeating the work. A tool call that names no pipe runs as
 one committed unit on a connection of its own; `begin`, `commit` and
 `rollback` without an open pipe are refused,
-because the transaction would end with the call. While a transaction is open
+because the transaction would end with the call, and so is a statement that
+starts or ends a transaction sent with `execute`. On an open pipe a plain
+`BEGIN` (or `START TRANSACTION`), `COMMIT` or `ROLLBACK` sent with `execute`
+does what the tool does, and answers with no rows; one with options
+(`START TRANSACTION READ ONLY`, `COMMIT AND CHAIN`) is refused before it is
+sent, and the transaction is as it was. For a start, send the plain form, then
+`SET TRANSACTION ...` as the transaction's first statement to set its
+isolation level or access mode; for an end with `AND CHAIN`, send the plain
+`COMMIT` or `ROLLBACK`, then `BEGIN`. While a transaction is open
 on a pipe, the insert lanes run inside it on that pipe and see its uncommitted
 writes: an insert batch runs in a savepoint released when the whole batch
 succeeds and rolled back to when it fails. A generated query is refused while a
@@ -228,8 +236,9 @@ or dialect-specific SQL; use `get_data` for ordinary read-only retrieval.
 The node has no host, user or password field. Its service declares a `mysql`
 credential (`db_mariadb` a `mariadb` one), so the password lives in an
 **Agent Connections** connection of that type, kept encrypted in the server's
-keyring: add one in Settings → Agent Connections with the server's host, port,
-user and password and the databases it may open, then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches the connection when
+keyring: add one in Settings → Agent Connections with the server's host, user
+and password and the databases it may open (the port, 3306 unless you change
+it, the read-only login and the TLS settings are under More options), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches the connection when
 the pipeline starts and logs in to the server with its user and password, and
 its TLS settings and certificates.
 
