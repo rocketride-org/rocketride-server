@@ -17,5 +17,9 @@
 
 export { default } from './MonitorView';
 export type { IMonitorViewProps, MonitorPageId } from './MonitorView';
-export { parseActivityEvent } from './utils';
+export { parseActivityEvent, mergeActivity } from './utils';
+export { useEngineMap } from './useEngineMap';
+export type { IEngineMapData } from './useEngineMap';
+export * from './engineMap/model';
+export type { MonitorPick, PickHandler } from './engineMap/visuals';
 export * from './types';

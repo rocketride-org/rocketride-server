@@ -1244,11 +1244,9 @@ class DataCommands(DAPConn):
         """
         size = len(arguments.get('data') or b'')
         if succeeded:
-            control.stats.completedCount += 1
-            control.stats.completedSize += size
+            control.stats.completed(size)
         else:
-            control.stats.failedCount += 1
-            control.stats.failedSize += size
+            control.stats.failed(size)
 
     def _claim(
         self,
@@ -1400,11 +1398,9 @@ class DataCommands(DAPConn):
 
         # Step 2: the control's own counts (plan 7.5): what its bindings did
         if succeeded:
-            control.stats.completedCount += 1
-            control.stats.completedSize += record.bytes
+            control.stats.completed(record.bytes)
         else:
-            control.stats.failedCount += 1
-            control.stats.failedSize += record.bytes
+            control.stats.failed(record.bytes)
         # Step 3: the tree is released; it lingers for the grace, then is
         # forgotten. The binding has ended: its nodes reach no state or files,
         # and no event of its stream is in flight any more
@@ -1432,7 +1428,7 @@ class DataCommands(DAPConn):
         if not trace_id:
             return
         control.stats.totalCount += 1
-        control.stats.completedCount += 1
+        control.stats.completed()
         self._claim(control, trace_id, publication, trace_level=frame.trace_level)
         self._server.trace_owners.release(trace_id)
         frame.engine.bind_tree(frame.correlation_id, trace_id)

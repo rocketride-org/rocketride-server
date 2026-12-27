@@ -249,3 +249,180 @@ DASHBOARD_EVENT = Union[
     DASHBOARD_EVENT_AUTH_FAILED,
     DASHBOARD_EVENT_MONITOR_CHANGED,
 ]
+
+
+# =============================================================================
+# ENGINE MAP: tasks, the engine each points to, and the IGlobal sets
+# =============================================================================
+#
+# A wildcard DASHBOARD subscription (it needs task.monitor) is answered with
+# one apaevt_dashboard event whose action is 'engine_map': every task the
+# caller sees. After it, at most once a second, 'engine_map_update' events
+# carry the rows that changed, whole, and the ids of the rows that left. A
+# client keeps the rows by id and replaces or removes them; a gap in ``seq``
+# means an update was lost, and removing and adding the subscription again
+# brings a new snapshot.
+
+
+class ENGINE_MAP_OPEN_PIPE(TypedDict):
+    """One pipe a task has open on an engine: a request in progress."""
+
+    engineId: str
+    slot: int
+    traceId: str
+    bytes: int
+    openerId: Optional[str]
+    openerName: Optional[str]
+
+
+class ENGINE_MAP_DRAIN(TypedDict):
+    """An engine a task moved off while requests it opened there are still finishing."""
+
+    engineId: str
+    globalKey: str
+    since: float
+
+
+class ENGINE_MAP_STATS(TypedDict):
+    """What a task's own requests did: counts and bytes, never its engine's totals."""
+
+    total: int
+    completed: int
+    failed: int
+    completedSize: int
+    failedSize: int
+    failedStreak: int
+
+
+class ENGINE_MAP_CONTROL(TypedDict):
+    """
+    One task: a caller's run of a pipeline (the server's TaskControl).
+
+    ``controlId`` is unique per task; two tasks can share one ``address``.
+    ``state`` is 'running', 'starting', 'dormant' (its engine stopped; the next
+    request starts it), 'awaiting' (a restart moved it; the next request starts
+    or joins the new engine) or 'stopped'. ``engineId`` is None when the task
+    points to no engine. ``failing`` says its requests are not working right
+    now, and ``failingReason`` why: 'requests' or 'engine'.
+    """
+
+    controlId: str
+    name: str
+    address: str
+    projectId: Optional[str]
+    source: Optional[str]
+    runKind: Literal['dev', 'deploy']
+    rung: str
+    trigger: str
+    userId: Optional[str]
+    userName: Optional[str]
+    callerId: Optional[str]
+    callerName: Optional[str]
+    teamId: Optional[str]
+    orgId: Optional[str]
+    orgName: Optional[str]
+    ownerKind: Literal['user', 'team', 'org']
+    ownerId: Optional[str]
+    envTeam: Optional[str]
+    state: Literal['running', 'starting', 'dormant', 'awaiting', 'stopped']
+    status: Optional[str]
+    failing: bool
+    failingReason: Optional[Literal['requests', 'engine']]
+    startTime: float
+    lastActivity: float
+    ttl: float
+    requestsInFlight: int
+    engineId: Optional[str]
+    globalKey: str
+    draining: List[ENGINE_MAP_DRAIN]
+    stats: ENGINE_MAP_STATS
+    openPipes: List[ENGINE_MAP_OPEN_PIPE]
+
+
+class _ENGINE_MAP_ENGINE_BASE(TypedDict):
+    id: str
+    kind: Literal['shared', 'private', 'self-driven']
+    shape: List[str]
+    state: Literal['starting', 'running', 'stopping', 'stopped', 'failed']
+    startTime: float
+
+
+class ENGINE_MAP_ENGINE(_ENGINE_MAP_ENGINE_BASE, total=False):
+    """
+    One engine process.
+
+    The process figures (``key``, ``pid``, ``threads``, ``cpuPercent``,
+    ``memoryMb``, ``holders``) are absent from a SHARED engine's row unless
+    the viewer is an operator (sys.admin): they are every holder's work.
+    """
+
+    key: str
+    pid: Optional[int]
+    threads: Optional[int]
+    cpuPercent: int
+    memoryMb: int
+    holders: int
+
+
+class ENGINE_MAP_NODE(TypedDict):
+    """One node a set holds an IGlobal for."""
+
+    id: str
+    provider: Optional[str]
+    releasing: bool
+
+
+class ENGINE_MAP_GLOBAL_SET(TypedDict):
+    """
+    The IGlobals one caller of one task has inside one engine.
+
+    ``state`` is 'releasing' once a release marked it: it ends when its last
+    request lets go. ``current`` is False for a set of an earlier configuration.
+    """
+
+    id: str
+    engineId: str
+    controlId: str
+    callerId: Optional[str]
+    callerName: Optional[str]
+    orgId: Optional[str]
+    orgName: Optional[str]
+    globalKey: str
+    state: Literal['ready', 'releasing']
+    releasingSince: Optional[float]
+    current: bool
+    nodes: List[ENGINE_MAP_NODE]
+    builtAt: float
+
+
+class ENGINE_MAP_REMOVED(TypedDict):
+    """The ids of the rows that left the map."""
+
+    controls: List[str]
+    engines: List[str]
+    globalSets: List[str]
+
+
+class DASHBOARD_EVENT_ENGINE_MAP(_DASHBOARD_EVENT_BASE):
+    """The whole engine map: sent once, when a wildcard DASHBOARD subscription is added (``seq`` 0)."""
+
+    action: Literal['engine_map']
+    seq: int
+    controls: List[ENGINE_MAP_CONTROL]
+    engines: List[ENGINE_MAP_ENGINE]
+    globalSets: List[ENGINE_MAP_GLOBAL_SET]
+
+
+class DASHBOARD_EVENT_ENGINE_MAP_UPDATE(_DASHBOARD_EVENT_BASE):
+    """What changed since the last event: whole rows to replace by id, and the ids of rows that left."""
+
+    action: Literal['engine_map_update']
+    seq: int
+    controls: List[ENGINE_MAP_CONTROL]
+    engines: List[ENGINE_MAP_ENGINE]
+    globalSets: List[ENGINE_MAP_GLOBAL_SET]
+    removed: ENGINE_MAP_REMOVED
+
+
+#: The engine map events an apaevt_dashboard body can be, beside the activity events of DASHBOARD_EVENT
+DASHBOARD_ENGINE_MAP_EVENT = Union[DASHBOARD_EVENT_ENGINE_MAP, DASHBOARD_EVENT_ENGINE_MAP_UPDATE]

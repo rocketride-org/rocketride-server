@@ -4208,6 +4208,7 @@ class TaskServer(DAPBase):
         event: Dict[str, Any],
         user_id: str = None,
         org_id: str = None,
+        operator: bool = False,
     ) -> None:
         """
         Broadcast a server-level event to all connections subscribed via the '*' wildcard.
@@ -4228,8 +4229,12 @@ class TaskServer(DAPBase):
                 whose authenticated userId matches this value (tenant scoping).
             org_id (str, optional): When provided, restricts delivery to connections
                 whose primary org matches this value (org scoping for billing events).
+            operator (bool): The event is about the platform, not one user's account
+                or runs: only an operator's connection receives it.
         """
         what = f'server event {event.get("event", "?")!r}'
+        # Passed on only when set, so a connection class with its own send_server_event needs no new argument
+        scope = {'operator': True} if operator else {}
         type_mask = getattr(type, 'value', type)
         prepared = PreparedBroadcastEvent.for_server(event)
         for conn_id, conn in list(self._connections.items()):
@@ -4246,9 +4251,11 @@ class TaskServer(DAPBase):
                 ):
                     if not prepared.matches_monitors(conn._monitors, type):
                         continue
-                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id, prepared=prepared)
+                    send = conn.send_server_event(
+                        type, event=event, user_id=user_id, org_id=org_id, prepared=prepared, **scope
+                    )
                 else:
-                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id)
+                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id, **scope)
                 await self._send_within(conn_id, send, what)
             except Exception as e:
                 self.debug_message(f'Failed to broadcast server event to connection: {e}')

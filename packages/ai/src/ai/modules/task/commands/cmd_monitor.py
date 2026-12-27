@@ -55,7 +55,7 @@ hub that respects access permissions and client preferences.
 import json
 import time
 import asyncio
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple
 from ai.common.dap import DAPConn, TransportBase
 from ai.account.audience import deploy_scope_of, parse_audience
 from ai.account.models import (
@@ -69,6 +69,7 @@ from rocketride import EVENT_TYPE, TASK_STATE, TASK_STATUS
 from rocketride.core.constants import STREAM_EVENT
 from .. import run_log_seal
 from ..address import in_endpoint_scope
+from ..engine_map import feed_of
 from ai.account.app_deploy import _developer_id_of
 from ai.account.roots import KIND_ME, KIND_ORG, KIND_TEAM, format_root
 from ai.modules.task.address import ENDPOINT_ANY_SOURCE, build_address, refuse_team_option
@@ -384,6 +385,7 @@ class MonitorCommands(DAPConn):
         org_id: str = None,
         *,
         prepared: Optional[PreparedBroadcastEvent] = None,
+        operator: bool = False,
     ) -> None:
         """
         Send a server-level event if this connection is subscribed via the '*' wildcard.
@@ -400,6 +402,8 @@ class MonitorCommands(DAPConn):
             event: DAP event payload with 'event' and 'body' keys.
             user_id: Optional user scope -- only deliver to this user.
             org_id: Optional org scope -- only deliver to connections in this org.
+            operator: The event is about the platform, not about one user's
+                account or runs (a failed sign-in): only an operator receives it.
         """
         # Step 1: must be subscribed to wildcard
         if '*' not in self._monitors:
@@ -415,10 +419,14 @@ class MonitorCommands(DAPConn):
         # Step 3: bitmask must match
         if not (event_type & self._monitors['*']):
             return
-        # Step 3b: the platform-wide streams (OPS, DASHBOARD) are masked at
-        # DELIVERY too (plan 7.5, B31): a permission that lapsed mid-session
+        # Step 3b: OPS is every shared engine's internals, an operator's
+        # alone; DASHBOARD needs task.monitor, and an event of it that is
+        # about the platform is an operator's too. Both are masked at
+        # DELIVERY (plan 7.5, B31): a permission that lapsed mid-session
         # stops them at once, whatever the retained subscription says
-        if event_type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
+        if (event_type & EVENT_TYPE.OPS or operator) and not self._is_platform_operator():
+            return
+        if event_type & EVENT_TYPE.DASHBOARD and not self._dashboard_admitted():
             return
         # Step 4: org scoping
         if org_id is not None and hasattr(self, '_account_info') and self._account_info:
@@ -439,13 +447,55 @@ class MonitorCommands(DAPConn):
 
     def _is_platform_operator(self) -> bool:
         """
-        Whether this connection may see platform-wide streams (``OPS``, ``DASHBOARD`` on ``*``).
+        Whether this connection may see what is platform-wide: ``OPS``, and the operator's part of ``DASHBOARD``.
 
         Returns:
             True for ``sys.admin`` or the server's own ``internal`` identity.
         """
         perms = getattr(getattr(self, '_account_info', None), 'sysPermissions', None) or []
         return 'sys.admin' in perms or 'internal' in perms
+
+    def _dashboard_admitted(self) -> bool:
+        """
+        Whether this connection may receive the ``DASHBOARD`` stream: an operator, or a credential with ``task.monitor``.
+
+        The stream then carries only what the connection may see: the events
+        of its own user (each broadcast names one), and in the engine map the
+        runs ``run_view`` shows it (``engine_map_scope``). A key scoped to
+        endpoints receives no server event at all (``send_server_event``).
+
+        Returns:
+            True when the stream is the connection's to receive.
+        """
+        if self._is_platform_operator():
+            return True
+        try:
+            self.verify_permission('task.monitor')
+            return True
+        except PermissionError:
+            return False
+
+    def engine_map_scope(self, controls: List['TaskControl']) -> Optional[Tuple[Optional[Set[str]], bool]]:
+        """
+        What this connection sees of the engine map right now (``engine_map.EngineMapFeed``).
+
+        Args:
+            controls: The server's controls.
+
+        Returns:
+            None when the connection may not receive the map. Otherwise
+            ``(visible, operator)``: for an operator every control (``visible``
+            is None) and the shared engines' process figures; for anyone else
+            the registry keys of the runs ``run_view`` shows them and their
+            credential admits, and no shared engine's figures.
+        """
+        if getattr(getattr(self, '_account_info', None), 'endpoints', None) is not None:
+            return None
+        if not self._dashboard_admitted():
+            return None
+        if self._is_platform_operator():
+            return None, True
+        return {control.key for control in controls if self._may_monitor(control)}, False
 
     async def send_task_event(
         self,
@@ -728,6 +778,7 @@ class MonitorCommands(DAPConn):
         project_id: str = None,
         source: str = None,
         epoch: Optional[int] = None,
+        wildcard: bool = False,
     ) -> None:
         """
         Send immediate catch-up events for newly enabled subscription bits.
@@ -743,6 +794,9 @@ class MonitorCommands(DAPConn):
           so the client can display a "not running" indicator.
         - TASK: Sends the list of all currently active tasks owned by this user,
           so the client knows which tasks are already in-progress.
+        - DASHBOARD, on the wildcard: sends the engine map (every task the
+          caller sees, the engine each points to, the IGlobal sets) and has
+          the feed send what changes from then on (``engine_map``).
 
         The running-task snapshot and the active task list are sent only to a
         connection that holds ``task.monitor``, the permission the live
@@ -767,6 +821,8 @@ class MonitorCommands(DAPConn):
                 lock's wait is behind; otherwise ``SessionChanged`` is raised
                 (never swallowed) and nothing more is sent. None checks
                 nothing.
+            wildcard (bool): The subscription is the wildcard's ('*'), the
+                only one the DASHBOARD stream is delivered through.
 
         Raises:
             SessionChanged: ``epoch`` moved before a catch-up was sent.
@@ -833,6 +889,20 @@ class MonitorCommands(DAPConn):
                 raise
             except Exception:
                 pass
+
+        # A dashboard subscription on the wildcard is answered with the whole
+        # engine map, so the monitor draws from this one event, and the feed
+        # then sends it what changes. EVERY such subscription is answered, not
+        # only the first: asking again is how a client gets a new snapshot (an
+        # update it lost, a second view sharing the connection's one
+        # subscription). A subscription to one run that names every type
+        # ('all') carries the bit too, and is sent no map
+        if wildcard and curr & EVENT_TYPE.DASHBOARD:
+            still_the_session()
+            try:
+                await feed_of(self._server).attach(self)
+            except Exception as e:
+                self.debug_message(f'Failed to send the engine map: {e}')
 
         # And done
         return
@@ -986,16 +1056,17 @@ class MonitorCommands(DAPConn):
             # Only token can be specified
             if project_id or source:
                 raise ValueError('You must specifiy either token or project_id/source, not both')
-            # Platform-wide bits on the wildcard are an operator's (plan 7.5):
-            # OPS is every shared engine's internals, DASHBOARD every connection
-            if type & (EVENT_TYPE.OPS | EVENT_TYPE.DASHBOARD) and not self._is_platform_operator():
-                if type & EVENT_TYPE.DASHBOARD:
-                    raise PermissionError(
-                        'OPS and DASHBOARD subscriptions require sys.admin '
-                        '(ALL includes DASHBOARD; name individual event types instead, '
-                        'e.g. TASK, SUMMARY, FLOW, OUTPUT, SSE)'
-                    )
-                raise PermissionError('OPS and DASHBOARD subscriptions require sys.admin')
+            # OPS on the wildcard is an operator's (plan 7.5): every shared
+            # engine's internals. DASHBOARD needs task.monitor: it carries the
+            # caller's own account events and the runs they see
+            if type & EVENT_TYPE.OPS and not self._is_platform_operator():
+                raise PermissionError('OPS subscriptions require sys.admin')
+            if type & EVENT_TYPE.DASHBOARD and not self._dashboard_admitted():
+                raise PermissionError(
+                    'DASHBOARD subscriptions require task.monitor '
+                    '(ALL includes DASHBOARD; name individual event types instead, '
+                    'e.g. TASK, SUMMARY, FLOW, OUTPUT, SSE)'
+                )
 
             event_key = '*'
             event_id = None
@@ -1174,7 +1245,9 @@ class MonitorCommands(DAPConn):
                 # broadcast's await had the subscription cleared with it, and
                 # is sent nothing of the previous session's run
                 require_session(self, epoch, session_changed)
-                await self._send_updates(control, prev, type, project_id=project_id, source=source, epoch=epoch)
+                await self._send_updates(
+                    control, prev, type, project_id=project_id, source=source, epoch=epoch, wildcard=event_key == '*'
+                )
 
             # The change is done (a removal stays removed), but its completion
             # (the event id, the success reply) goes only to the session that

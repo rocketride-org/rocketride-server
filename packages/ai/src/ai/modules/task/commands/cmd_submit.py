@@ -571,11 +571,9 @@ class SubmitCommands(DAPConn):
                 raise
             finally:
                 if succeeded:
-                    control.stats.completedCount += 1
-                    control.stats.completedSize += len(data)
+                    control.stats.completed(len(data))
                 else:
-                    control.stats.failedCount += 1
-                    control.stats.failedSize += len(data)
+                    control.stats.failed(len(data))
                 owners.release(trace_id)
 
         # Step 2: the request, unbounded: it ends when the pipeline answers
