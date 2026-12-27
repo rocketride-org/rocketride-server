@@ -45,6 +45,7 @@ from rocketride import TASK_STATE
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
 from ai.modules.task import credential_scrub
 from ai.modules.task.launcher import SubprocessLauncher
+from ai.modules.task.launcher.base import TOLD_NOT_CREATED, TOLD_NOT_STARTED, LauncherError
 from ai.modules.task.launcher.docker import DockerLauncher
 from ai.modules.task.launcher.k8s import K8sLauncher
 from ai.modules.task.launcher.subprocess import SubprocessLaunch
@@ -70,12 +71,20 @@ from ai.modules.task.task_engine import (
     saas_pipeline_violation,
 )
 from ai.modules.task.trace_owner import TraceOwners
-from ai.modules.task.types import EngineState
+from ai.modules.task.types import EngineState, TaskError
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+@contextlib.contextmanager
+def _reaches_the_launch(stand_in):
+    """The start goes as far as the launch, which raises ``stand_in``: a hosted engine wraps it (start_task)."""
+    with pytest.raises((stand_in, TaskError)) as ended:
+        yield
+    assert isinstance(ended.value, stand_in) or isinstance(ended.value.__cause__, stand_in)
 
 
 def _task(*, source='src-id', task_name=None, pipeline=None, status=None):
@@ -1353,7 +1362,7 @@ async def test_start_passes_only_the_operators_options(monkeypatch, saas, startu
 
     spawn = AsyncMock(side_effect=Launched)
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
-    with pytest.raises(Launched):
+    with _reaches_the_launch(Launched):
         await TaskEngine.start_task(t)
 
     # Lower-cased: the engine matches options without regard to case, so the test must too
@@ -1544,7 +1553,7 @@ async def _start_argv(monkeypatch, *, saas, user, modelserver='localhost:5590', 
 
     spawn = AsyncMock(side_effect=Launched)
     monkeypatch.setattr(engine.asyncio, 'create_subprocess_exec', spawn)
-    with pytest.raises(Launched):
+    with _reaches_the_launch(Launched):
         await TaskEngine.start_task(t)
     return list(spawn.call_args.args[1:])
 
@@ -1940,7 +1949,7 @@ async def test_an_isolated_task_of_a_hosted_engine_gets_shared_host(monkeypatch,
         pass
 
     t._launcher = MagicMock(isolated=True, task_data_path='/opt/data', start=AsyncMock(side_effect=Launched))
-    with pytest.raises(Launched):
+    with _reaches_the_launch(Launched):
         await TaskEngine.start_task(t)
 
     assert checked == [True]
@@ -6422,8 +6431,11 @@ async def test_an_engine_that_ends_while_the_run_log_opens_ends_the_start(monkey
     ],
     ids=['build', 'connect'],
 )
-async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdio, error):
+@pytest.mark.parametrize('hosted', [False, True], ids=['self-hosted', 'hosted'])
+async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdio, error, hosted):
     """A start that cannot read the engine's stdio fails, and its run ends through _terminated().
+
+    The error is the engine's own, so a hosted engine raises it as it is too: only the runtime's are withheld.
 
     The stdio reader's end is what ends a run. A start that went on without it would leave the process
     unread, and the process's exit would end nothing: the launch would keep its port, its task file and
@@ -6434,6 +6446,7 @@ async def test_a_start_whose_stdio_cannot_be_read_ends_its_run(monkeypatch, stdi
     # An engine whose runtime launches a stand-in process. Its run ends through the real
     # _terminated(), with the teardown stubbed
     t, _ = _startable_task(monkeypatch)
+    monkeypatch.setattr(task_engine, '_is_saas_engine', lambda: hosted)
     t._status.name = ''
     del t._terminated
     t._teardown = AsyncMock()
@@ -7207,3 +7220,116 @@ async def test_start_task_masks_holder_value_in_os_launch_error_warning(monkeypa
         assert secret_path in warnings_logged[0]
     finally:
         credential_scrub.release_control(control_key)
+
+
+#: What a cluster says of a pod it refuses: names only the installation's operator knows
+CLUSTER_REFUSAL = 'kubectl create failed (exit 1): Error from server (Forbidden): user "acme-ops" in "acme-internal"'
+
+
+def _refused_start(monkeypatch, error, *, saas):
+    """An engine whose runtime refuses the launch with ``error``, hosted or not, and the list of its warnings."""
+    t, _ = _startable_task(monkeypatch)
+    t._launcher.start = AsyncMock(side_effect=error)
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
+    logged = []
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', logged.append)
+    return t, logged
+
+
+@pytest.mark.parametrize(
+    ('error', 'reason'),
+    [
+        (LauncherError(CLUSTER_REFUSAL, TOLD_NOT_CREATED), TOLD_NOT_CREATED),
+        (LauncherError(CLUSTER_REFUSAL), TOLD_NOT_STARTED),
+        # A runtime error of no kind: the port pool used up, a settings file that does not parse
+        (RuntimeError(CLUSTER_REFUSAL), TOLD_NOT_STARTED),
+        (ValueError(CLUSTER_REFUSAL), TOLD_NOT_STARTED),
+    ],
+    ids=['kind', 'no-kind', 'runtime-error', 'value-error'],
+)
+async def test_a_hosted_engine_tells_a_refused_launch_in_fixed_words_and_logs_the_rest(monkeypatch, error, reason):
+    """The client of a hosted engine is not its operator: it reads the kind of failure, the log keeps the error."""
+    t, logged = _refused_start(monkeypatch, error, saas=True)
+
+    with pytest.raises(TaskError) as raised:
+        await TaskEngine.start_task(t)
+
+    assert raised.value.code == TaskError.ENGINE_START_FAILED
+    assert raised.value.engineKey == t.engine_key
+    assert str(raised.value) == f'The engine {t.engine_key!r} could not be launched ({reason})'
+    assert logged == [f'Engine "{t.engine_key}" failed to launch: {error!r}']
+    t._terminated.assert_awaited_once()
+
+
+async def test_a_self_hosted_engine_raises_a_refused_launch_as_it_is(monkeypatch):
+    """Its client is its operator: the error keeps its type and every word."""
+    error = LauncherError(CLUSTER_REFUSAL, TOLD_NOT_CREATED)
+    t, logged = _refused_start(monkeypatch, error, saas=False)
+
+    with pytest.raises(LauncherError) as raised:
+        await TaskEngine.start_task(t)
+
+    assert raised.value is error
+    assert str(raised.value) == CLUSTER_REFUSAL
+    assert logged == []
+
+
+async def test_a_hosted_engine_logs_a_refused_launch_masked_and_cut(monkeypatch):
+    """The warning is the masked text, taken before the teardown lets go of the values, on one line and bounded."""
+    held = 'placeholder-held-000001'
+    credential_scrub.register_values('ctl-held', [held])
+    try:
+        error = LauncherError(f'the pod said {held}\n{"x" * (CONST_STARTUP_FAILURE_KEPT * 2)}')
+        t, logged = _refused_start(monkeypatch, error, saas=True)
+        t._holds = {'ctl-held': False}
+        t._terminated = AsyncMock(side_effect=t._holds.clear)
+
+        with pytest.raises(TaskError):
+            await TaskEngine.start_task(t)
+
+        (line,) = logged
+        assert held not in line and f'the pod said {credential_scrub.MASK}' in line
+        assert '\n' not in line
+        assert 'more characters not shown' in line and len(line) < CONST_STARTUP_FAILURE_KEPT + 200
+    finally:
+        credential_scrub.release_control('ctl-held')
+
+
+async def test_a_hosted_engine_raises_an_error_of_its_own_as_it_is(monkeypatch):
+    """Only the runtime's refusals are withheld: what the engine itself finds wrong before the launch is the client's."""
+    t, logged = _refused_start(monkeypatch, LauncherError(CLUSTER_REFUSAL), saas=True)
+    t._check_pipeline = MagicMock(side_effect=ValueError('Source component "src" not found'))
+
+    with pytest.raises(ValueError, match='Source component "src" not found'):
+        await TaskEngine.start_task(t)
+
+    t._launcher.start.assert_not_called()
+    assert logged == []
+
+
+@pytest.mark.parametrize('saas', [True, False], ids=['hosted', 'self-hosted'])
+def test_a_runtime_whose_settings_are_wrong_is_told_as_a_refused_launch(monkeypatch, saas):
+    """The error names the operator's settings: a hosted engine's client reads the general reason, the log the rest."""
+    error = ValueError("k8s.reach is 'nodeport' (RR_K8S_REACH)")
+    monkeypatch.setattr('ai.modules.task.task_engine._is_saas_engine', lambda: saas)
+    logged = []
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', logged.append)
+
+    with pytest.raises(TaskError if saas else ValueError) as raised:
+        TaskEngine(
+            server=MagicMock(launcher=MagicMock(side_effect=error)),
+            id='t-1',
+            project_id='p-1',
+            source='s-1',
+            engine_key='enginehash:u-1',
+            address='acme.p-1.s-1',
+            pipeline={},
+        )
+
+    if saas:
+        assert raised.value.code == TaskError.ENGINE_START_FAILED
+        assert str(raised.value) == f"The engine 'enginehash:u-1' could not be launched ({TOLD_NOT_STARTED})"
+        assert logged == [f'Engine "enginehash:u-1" failed to launch: {error!r}']
+    else:
+        assert raised.value is error
+        assert logged == []

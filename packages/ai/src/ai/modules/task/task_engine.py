@@ -154,6 +154,7 @@ from .task_home import (
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
 from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, wait_through_cancels
+from .launcher.base import TOLD_NOT_STARTED, LauncherError
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -2658,7 +2659,14 @@ class TaskEngine(DAPBase):
 
         # Server reference, and the runtime it starts tasks with
         self._server = server
-        self._launcher: Launcher = server.launcher()
+        try:
+            self._launcher: Launcher = server.launcher()
+        except Exception as e:
+            # The error quotes the runtime's settings, which are the operator's: told as start_task tells a refused launch
+            if not _is_saas_engine():
+                raise
+            warning(f'Engine "{self.engine_key}" failed to launch: {e!r}')
+            raise self._launch_failure(TOLD_NOT_STARTED) from e
 
         # Store configuration
         self._kwargs = kwargs
@@ -7460,6 +7468,22 @@ class TaskEngine(DAPBase):
         """
         return not self.shared and self.self_driven
 
+    def _launch_failure(self, reason: str) -> TaskError:
+        """
+        What a client is told of a launch that failed: TASK_ENGINE_START_FAILED, the engine and the reason.
+
+        Args:
+            reason: Why, in words that quote no path, no setting and nothing a runtime's CLI said.
+
+        Returns:
+            The error to raise.
+        """
+        return TaskError(
+            TaskError.ENGINE_START_FAILED,
+            f'The engine {self.engine_key!r} could not be launched ({reason})',
+            engineKey=self.engine_key,
+        )
+
     async def start_task(self) -> None:
         """
         Launch subprocess and initialize communication interfaces.
@@ -7471,10 +7495,16 @@ class TaskEngine(DAPBase):
         a node's cloud database is authorized per handle at its open, from
         the binding's control (R7 §7.5).
 
+        A runtime that refuses the launch quotes its CLI, its daemon or the
+        cluster. The owner of a self-hosted engine gets that error as it is.
+        On a hosted engine the client is not the operator: it is told the kind
+        of failure in fixed words, and the server's log gets the error, masked.
+
         Raises:
+            TaskError: TASK_ENGINE_START_FAILED: the operating system refused the launch, or, on a hosted engine,
+                the runtime did
             RuntimeError: If already started or critical startup failure
             ValueError: If pipeline configuration invalid
-            OSError: If subprocess creation or resource allocation fails
             ConnectionError, TypeError: If the engine's stdio cannot be read; the run is ended first
         """
         # Validate not already started
@@ -7496,6 +7526,8 @@ class TaskEngine(DAPBase):
         # as they were resolved for the run's owner when its control was built
         node_store.use({**self.platform_nodes, **self.nodes})
 
+        # Whether the runtime refused the launch: the error is then its own
+        launch_refused = False
         try:
             # Make sure some of our start is initialized in case we are restarting
             self._status.completed = False
@@ -7727,6 +7759,9 @@ class TaskEngine(DAPBase):
                     self._process_killed = True
                     self._launch.kill()
                 raise
+            except Exception:
+                launch_refused = True
+                raise
             finally:
                 self._launching = None
             del task_file
@@ -7847,18 +7882,20 @@ class TaskEngine(DAPBase):
                 said = self.masked_log_line(said)
             failure = f'Task startup failed: {said}'
             os_error = isinstance(e, OSError) and not isinstance(e, TaskError)
-            # Masked before the teardown, as said is; str(e) keeps the path that repr(e) drops
-            launch_line = self.masked_log_line(f'Engine "{self.engine_key}" failed to launch: {e}') if os_error else ''
+            launch_line, reason = '', ''
+            if os_error:
+                # Masked before the teardown, as said is; str(e) keeps the path that repr(e) drops
+                launch_line = self.masked_log_line(f'Engine "{self.engine_key}" failed to launch: {e}')
+                reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
+            elif launch_refused and _is_saas_engine():
+                # A refusal that names no kind (a port pool used up) is told as the general one, never in its own words
+                launch_line = f'Engine "{self.engine_key}" failed to launch: {said}'
+                reason = e.told if isinstance(e, LauncherError) else TOLD_NOT_STARTED
             await self._terminated()
             self.debug_message(failure)
-            if os_error:
+            if launch_line:
                 warning(launch_line)
-                reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
-                raise TaskError(
-                    TaskError.ENGINE_START_FAILED,
-                    f'The engine {self.engine_key!r} could not be launched ({reason})',
-                    engineKey=self.engine_key,
-                ) from e
+                raise self._launch_failure(reason) from e
             raise
 
     def _cancel_launching(self) -> None:
