@@ -511,9 +511,18 @@ Get-CimInstance Win32_Process -Filter "Name='kubectl.exe'" | Select-Object Proce
 
 The engine removes a task's container or Job when the task ends, and at
 startup it removes what an earlier run of the **same instance** left
-(`RR_DOCKER_INSTANCE`, `RR_K8S_INSTANCE`). A server that is killed removes
-nothing, and a test run killed before its teardown leaves its tasks behind. To
-look, and to clear by hand:
+(`RR_DOCKER_INSTANCE`, `RR_K8S_INSTANCE`). While it runs, its cleanup loop
+tries again, about once a minute, what it could not remove, until the container
+or Job is gone: the daemon or the cluster refused it, or it did not end in time.
+That holds for a task's end, a start that failed and the sweep at startup. A
+warning names the object and the reason once (`... was not removed (<reason>);
+it may still run, ...`). A published docker port stays taken meanwhile, since
+the container may hold it, and goes back to the pool with the container. The
+list is in memory: what an engine still holds when it ends is left to the next
+start of the same instance.
+
+A server that is killed removes nothing, and a test run killed before its
+teardown leaves its tasks behind. To look, and to clear by hand:
 
 ```bash
 docker ps -a --filter label=rocketride.task

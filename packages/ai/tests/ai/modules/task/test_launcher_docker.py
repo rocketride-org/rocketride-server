@@ -50,6 +50,7 @@ from rocketride import TASK_STATE
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from ai.modules.task import credential_scrub, task_engine
 from ai.modules.task.launcher import LaunchSpec, create_launcher
+from ai.modules.task.launcher import base
 from ai.modules.task.launcher import docker as dk
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.base import CONST_LAUNCH_LINE_FLAG, LaunchLine
@@ -187,6 +188,13 @@ class FakeCli:
 def _hung(args):
     """A docker rm -f that timed out."""
     raise DockerError('docker rm timed out after 60 s')
+
+
+async def _cleanup_pass(launcher):
+    """One pass of TaskServer's cleanup loop, and what the pass started, to its end."""
+    launcher.cleanup_leftovers()
+    for _ in range(50):
+        await asyncio.sleep(0)
 
 
 def _server():
@@ -413,17 +421,56 @@ async def test_prepare_sweeps_this_instances_leftovers():
     assert launcher.published is False
 
 
-@pytest.mark.parametrize('rm', [_hung, CliResult(1, '', 'Error response from daemon: removal failed')])
-async def test_a_sweep_that_cannot_remove_the_leftovers_does_not_fail_prepare(rm, monkeypatch):
-    """The sweep's rm -f hangs or is refused: it is logged, and prepare() is done, so tasks start without it."""
-    logged = []
+@pytest.mark.parametrize(
+    'rm, kept, why',
+    [
+        (_hung, ['old1', 'old2'], 'timed out after 60 s'),
+        (CliResult(1, 'old1\n', 'Error response from daemon: removal failed'), ['old2'], 'removal failed'),
+    ],
+    ids=['hangs', 'refused'],
+)
+async def test_a_sweep_that_cannot_remove_the_leftovers_does_not_fail_prepare(rm, kept, why, monkeypatch):
+    """The sweep's rm -f hangs or is refused: it is logged, and prepare() is done, so tasks start without it. What it
+    did not remove may still run, and the server's cleanup passes try again (#4352).
+    """
+    logged, said = [], []
     monkeypatch.setattr(dk, 'debug', logged.append)
+    monkeypatch.setattr(base, 'warning', said.append)
     cli = FakeCli(ps=CliResult(0, 'old1\nold2\n', ''), rm=rm)
     launcher = _launcher(cli)
     await launcher.prepare()
     await launcher.prepare()
     assert cli.commands().count('info') == 1
     assert any('could not remove all of 2 container(s)' in line for line in logged)
+    assert len(said) == len(kept)
+    assert all(name in line and 'left by an earlier run' in line and why in line for name, line in zip(kept, said))
+
+    cli.calls.clear()
+    cli.responses['rm'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert [call.args for call in cli.calls if call.args[0] == 'rm'] == [['rm', '-f', name] for name in kept]
+
+
+async def test_the_sweep_holds_only_what_the_daemon_kept_and_says_why(monkeypatch):
+    """One rm -f names several containers. One gone meanwhile, or one --rm is removing after a kill of the engine, is
+    not held; one the daemon refused is, with its own reason; so is one the daemon said nothing of.
+    """
+    said = []
+    monkeypatch.setattr(base, 'warning', said.append)
+    answers = [
+        'Error response from daemon: No such container: aaa1',
+        'Error response from daemon: removal of container bbb2 is already in progress',
+        'Error response from daemon: cannot remove container "ccc3": device is busy',
+    ]
+    cli = FakeCli(ps=CliResult(0, 'aaa1\nbbb2\nccc3\nddd4\neee5\n', ''), rm=CliResult(1, 'eee5\n', '\n'.join(answers)))
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    assert [line.split(' was not removed')[0] for line in said] == [
+        '[docker] container ccc3',
+        '[docker] container ddd4',
+    ]
+    assert 'device is busy' in said[0] and 'aaa1' not in said[0]
 
 
 async def test_prepare_runs_once_however_many_tasks_start():
@@ -1639,6 +1686,127 @@ async def test_a_container_the_daemon_is_already_removing_counts_as_removed():
     assert cli.commands().count('rm') == 1
 
 
+def _cancelled(args):
+    """A docker rm -f whose caller was cancelled."""
+    raise asyncio.CancelledError
+
+
+def _no_docker(args):
+    """A docker CLI that could not be run."""
+    raise FileNotFoundError(2, 'No such file or directory', 'docker')
+
+
+@pytest.mark.parametrize(
+    'rm, raised, why',
+    [
+        (CliResult(1, '', 'Error response from daemon: could not kill'), DockerError, 'could not kill'),
+        (_hung, DockerError, 'timed out after 60 s'),
+        (_no_docker, OSError, 'No such file or directory'),
+        (_cancelled, asyncio.CancelledError, 'its removal was cut short'),
+    ],
+    ids=['refused', 'timed out', 'no CLI', 'cancelled'],
+)
+async def test_a_container_that_was_not_removed_is_removed_by_a_later_pass(rm, raised, why, monkeypatch):
+    """The run is over and its cleanup could not remove the container (#4352): the server's cleanup passes try again
+    until it is gone, and only then, and once, the port goes back.
+    """
+    said = []
+    monkeypatch.setattr(base, 'warning', said.append, raising=False)
+    server = _server()
+    cli = FakeCli(rm=rm)
+    launcher = _launcher(cli, server=server, publish='true')
+    launch = await launcher.start(_spec())
+    with pytest.raises(raised):
+        await launch.cleanup()
+    assert len(said) == 1 and 'c0ffee' in said[0] and why in said[0]
+
+    cli.responses['rm'] = CliResult(1, '', 'Error response from daemon: could not kill')
+    await _cleanup_pass(launcher)
+    assert cli.commands().count('rm') == 2
+    server.release_port.assert_not_called()
+
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await _cleanup_pass(launcher)
+    server.release_port.assert_called_once_with(20009)
+
+    # Gone: no pass looks for it again, a late cleanup() finds nothing to do, and the port, another task's by now, stays
+    await _cleanup_pass(launcher)
+    await launch.cleanup()
+    assert [call.args for call in cli.calls if call.args[0] == 'rm'] == [['rm', '-f', 'c0ffee']] * 3
+    server.release_port.assert_called_once_with(20009)
+    assert len(said) == 1
+
+
+async def test_a_removal_still_in_progress_keeps_the_port():
+    """After an rm -f that hung, "already in progress" is that same removal, still stuck: the container may hold its
+    port, which goes back only when the daemon knows the container no more.
+    """
+    server = _server()
+    cli = FakeCli(rm=_hung)
+    launcher = _launcher(cli, server=server, publish='true')
+    launch = await launcher.start(_spec())
+    with pytest.raises(DockerError):
+        await launch.cleanup()
+
+    cli.responses['rm'] = CliResult(
+        1, '', 'Error response from daemon: removal of container c0ffee is already in progress'
+    )
+    await _cleanup_pass(launcher)
+    with pytest.raises(DockerError, match='already in progress'):
+        await launch.cleanup()
+    server.release_port.assert_not_called()
+    cli.responses['rm'] = CliResult(1, '', 'Error response from daemon: No such container: c0ffee')
+    await _cleanup_pass(launcher)
+    server.release_port.assert_called_once_with(20009)
+
+
+async def test_a_cleanup_while_a_pass_removes_the_container_gives_the_port_back_once():
+    """A pass's rm -f is on its way when cleanup() is called again: both end with the container gone, one port back."""
+    server = _server()
+    cli = FakeCli(rm=_hung)
+    launcher = _launcher(cli, server=server, publish='true')
+    launch = await launcher.start(_spec())
+    with pytest.raises(DockerError):
+        await launch.cleanup()
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    original, asked, answer = cli.run, asyncio.Event(), asyncio.Event()
+
+    async def run(args, **kwargs):
+        """The fake CLI, whose first rm -f answers only once the test lets it."""
+        result = await original(args, **kwargs)
+        if args[0] == 'rm' and not asked.is_set():
+            asked.set()
+            await answer.wait()
+        return result
+
+    cli.run = run
+    await _cleanup_pass(launcher)
+    assert asked.is_set()
+    await launch.cleanup()
+    server.release_port.assert_called_once_with(20009)
+    answer.set()
+    await _cleanup_pass(launcher)
+    server.release_port.assert_called_once_with(20009)
+
+
+async def test_a_second_cleanup_that_removes_the_container_ends_the_passes_too():
+    """cleanup() is called again and removes the container: the port goes back there, and the next pass gives none."""
+    server = _server()
+    cli = FakeCli(rm=_hung)
+    launcher = _launcher(cli, server=server, publish='true')
+    launch = await launcher.start(_spec())
+    with pytest.raises(DockerError):
+        await launch.cleanup()
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await launch.cleanup()
+    server.release_port.assert_called_once_with(20009)
+    cli.responses['rm'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    server.release_port.assert_called_once_with(20009)
+    assert cli.commands().count('rm') == 3
+
+
 async def test_metrics_come_from_docker_stats():
     """A task's CPU and memory come from docker stats, at most once a second."""
     launch = await _launcher().start(_spec())
@@ -1707,11 +1875,12 @@ async def test_missing_image_says_how_to_get_it_and_never_pulls(monkeypatch, ima
 async def test_a_rollback_that_fails_gives_the_port_back_only_before_docker_start(rm, failing, monkeypatch):
     """The rollback's rm -f hangs or is refused: it is logged, and the start's own failure is raised.
 
-    Its port goes back only if docker start never ran: a container that started may hold it, as in cleanup().
+    Its port goes back only if docker start never ran: a container that started may hold it, as in cleanup(). The
+    server's cleanup passes remove the container later, and a port still held goes back with it, once (#4352).
     """
     monkeypatch.setattr(dk.asyncio, 'sleep', lambda _s, real=asyncio.sleep: real(0))
     logged = []
-    monkeypatch.setattr(dk, 'debug', logged.append)
+    monkeypatch.setattr(base, 'warning', logged.append, raising=False)
     server = _server()
     cli = FakeCli(rm=rm)
     if failing == 'cp':
@@ -1725,7 +1894,20 @@ async def test_a_rollback_that_fails_gives_the_port_back_only_before_docker_star
         server.release_port.assert_called_once_with(20009)
     else:
         server.release_port.assert_not_called()
-    assert any('could not remove c0ffee after a failed start' in line for line in logged)
+    assert len(logged) == 1 and 'c0ffee' in logged[0] and ('timed out' in logged[0] or 'removal failed' in logged[0])
+
+    # The rollback's own removal, still stuck: the container is not gone yet
+    given_back = server.release_port.call_count
+    cli.responses['rm'] = CliResult(
+        1, '', 'Error response from daemon: removal of container c0ffee is already in progress'
+    )
+    await _cleanup_pass(launcher)
+    assert server.release_port.call_count == given_back
+    cli.responses['rm'] = CliResult(0, 'c0ffee\n', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert [call.args for call in cli.calls if call.args[0] == 'rm'] == [['rm', '-f', 'c0ffee']] * 3
+    server.release_port.assert_called_once_with(20009)
 
 
 @pytest.mark.parametrize('failing', ['cp', 'start'])
@@ -1934,23 +2116,49 @@ async def test_a_create_the_daemon_refuses_leaves_nothing_to_remove():
 
 async def test_the_late_look_logs_its_failed_tries_once(monkeypatch):
     """A look that fails every time (the daemon gone) is tried until the window ends, each try given what is left of
-    it, and logged once at the end, not once a try.
+    it, and logged once at the end, not once a try. Nobody knows then whether the container is there: the leftovers go
+    on trying, each time as long as any command.
     """
     monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
     monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.1)
-    logged, given = [], []
+    logged, said, given = [], [], []
     monkeypatch.setattr(dk, 'debug', logged.append)
+    monkeypatch.setattr(base, 'warning', said.append)
+    leftovers = base.Leftovers()
 
     async def failing(timeout):
         given.append(timeout)
         raise DockerError('docker rm failed (exit 1): daemon gone')
 
-    assert not await dk.remove_made_late('[docker] container rr-x', failing)
+    assert not await dk.remove_made_late('[docker] container rr-x', failing, leftovers)
     assert len(given) > 1 and all(timeout <= 0.1 for timeout in given)
     assert logged == [
         f'[docker] container rr-x: {len(given)} looks for it after its create timed out failed, the last: '
         'docker rm failed (exit 1): daemon gone'
     ]
+    assert len(said) == 1 and 'container rr-x was not removed (docker rm failed (exit 1): daemon gone)' in said[0]
+    given.clear()
+    leftovers.look()
+    await leftovers._pass
+    assert given == [dk.CONST_CLI_TIMEOUT]
+
+
+async def test_a_late_look_that_ends_with_an_answer_holds_nothing(monkeypatch):
+    """The daemon failed at first and then said that there is no such container: nothing is left to try again."""
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.1)
+    said, tries = [], []
+    monkeypatch.setattr(base, 'warning', said.append)
+    leftovers = base.Leftovers()
+
+    async def look(timeout):
+        tries.append(timeout)
+        if len(tries) == 1:
+            raise DockerError('docker rm failed (exit 1): daemon gone')
+        return False
+
+    assert not await dk.remove_made_late('[docker] container rr-x', look, leftovers)
+    assert len(tries) > 1 and said == [] and leftovers._held == {}
 
 
 # Clock readings at which (t + 0.1) - t rounds above 0.1
@@ -1973,7 +2181,7 @@ async def test_a_look_is_given_no_more_than_the_window_when_the_clock_has_not_mo
     # The runtime module's own view of asyncio, then its loop: patched in this order, the real asyncio is never touched
     patch_module_sleep(monkeypatch, dk, instantly())
     monkeypatch.setattr(dk.asyncio, 'get_running_loop', lambda: clock)
-    assert not await dk.remove_made_late('[docker] container rr-x', look)
+    assert not await dk.remove_made_late('[docker] container rr-x', look, base.Leftovers())
     assert given == [0.1]
 
 

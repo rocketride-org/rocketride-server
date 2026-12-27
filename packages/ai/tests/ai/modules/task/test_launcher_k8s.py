@@ -82,7 +82,8 @@ from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
 
 from .test_launch_line import EGRESS, _secrets_in
-from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cut_through_the_secret, _masked, _running_engine
+from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cleanup_pass, _cut_through_the_secret, _masked
+from .test_launcher_docker import _running_engine
 from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
 from .test_task_engine import _stop_while_starting
 
@@ -768,13 +769,17 @@ def _keeps_older(args, stdin):
 
 @pytest.mark.parametrize('delete_all', [_refused, _delete_timed_out], ids=['refused', 'timed-out'])
 async def test_a_sweep_that_fails_deletes_job_by_job_and_the_start_goes_on(monkeypatch, delete_all):
-    """One leftover the cluster keeps would otherwise fail prepare(), and so every start after it."""
-    said = []
+    """One leftover the cluster keeps would otherwise fail prepare(), and so every start after it. The server's
+    cleanup passes try again to delete it (#4352).
+    """
+    said, warned = [], []
     monkeypatch.setattr(k8, 'debug', said.append)
+    monkeypatch.setattr(launcher_base, 'warning', warned.append)
     cli = FakeKubectl(delete=_keeps_older)
     cli.responses['delete jobs'] = delete_all
     cli.responses['get jobs'] = LEFTOVERS
-    await _launcher(cli).start(_spec())
+    launcher = _launcher(cli)
+    await launcher.start(_spec())
     assert [call.args for call in cli.calls[:4]] == [
         ['delete', 'jobs', '-l', SELECTOR, '--ignore-not-found', '--wait=false'],
         ['get', 'jobs', '-l', SELECTOR, '-o', 'name'],
@@ -785,6 +790,13 @@ async def test_a_sweep_that_fails_deletes_job_by_job_and_the_start_goes_on(monke
     (line,) = [line for line in said if 'job(s) left by an earlier run' in line]
     assert 'could not delete 1 of 2 job(s) left by an earlier run of host-a:5565' in line
     assert 'job.batch/rr-older-4d5e6f: Error from server (Forbidden): denied by policy' in line
+    (line,) = warned
+    assert 'job rr-older-4d5e6f was not removed (left by an earlier run: Error from server (Forbidden)' in line
+
+    cli.responses['delete'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert cli.deletes('job') == [['delete', 'job', 'rr-older-4d5e6f', '--ignore-not-found', '--wait=false']]
 
 
 async def test_a_sweep_that_fails_then_deletes_every_job_says_how_many(monkeypatch):
@@ -798,18 +810,24 @@ async def test_a_sweep_that_fails_then_deletes_every_job_says_how_many(monkeypat
 
 
 async def test_a_job_delete_with_no_answer_ends_the_sweep(monkeypatch):
-    """Each delete may wait a minute and every start waits for the sweep: after one with no answer, the rest wait."""
+    """Each delete may wait a minute and every start waits for the sweep: after one with no answer, the rest wait, for
+    the server's cleanup passes, as that one does.
+    """
     said = []
     monkeypatch.setattr(k8, 'debug', said.append)
     cli = FakeKubectl(delete=_delete_timed_out)
     cli.responses['get jobs'] = CliResult(0, 'job.batch/rr-a\njob.batch/rr-b\njob.batch/rr-c\n', '')
-    await _launcher(cli).start(_spec())
+    launcher = _launcher(cli)
+    await launcher.start(_spec())
     assert [call.args[1] for call in cli.calls if call.args[0] == 'delete'] == ['jobs', 'job.batch/rr-a']
     assert 'create' in cli.commands()
     (line,) = [line for line in said if 'job(s) left by an earlier run' in line]
     assert 'could not delete 3 of 3 job(s) left by an earlier run of host-a:5565' in line
     assert 'job.batch/rr-a: kubectl delete timed out after 60 s' in line
     assert 'job.batch/rr-b: not tried; job.batch/rr-c: not tried' in line
+    cli.responses['delete'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    assert [args[2] for args in cli.deletes('job')] == ['rr-a', 'rr-b', 'rr-c']
 
 
 async def test_a_missing_kubectl_is_named():
@@ -2415,17 +2433,62 @@ async def test_a_cleanup_cancelled_while_the_job_goes_still_gives_the_port_back(
     server.release_port.assert_called_once_with(20009)
 
 
-async def test_a_job_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
-    """A refused delete leaves the Job to its TTL and to the next start's sweep, so the log must say it."""
+def _delete_cancelled(args, stdin):
+    """A kubectl delete whose caller was cancelled."""
+    raise asyncio.CancelledError
+
+
+def _kubectl_missing(args, stdin):
+    """A kubectl that could not be run."""
+    raise FileNotFoundError(2, 'No such file or directory', 'kubectl')
+
+
+@pytest.mark.parametrize(
+    'delete, raised, why',
+    [
+        (CliResult(1, '', 'Error from server (Forbidden): jobs.batch is forbidden'), None, 'Forbidden'),
+        (_delete_timed_out, None, 'timed out after 60 s'),
+        (_kubectl_missing, None, 'No such file or directory'),
+        (_delete_cancelled, asyncio.CancelledError, 'its removal was cut short'),
+    ],
+    ids=['refused', 'timed out', 'no kubectl', 'cancelled'],
+)
+@pytest.mark.parametrize('ending', ['cleanup', 'rollback'])
+async def test_a_job_that_was_not_deleted_is_deleted_by_a_later_pass(ending, delete, raised, why, monkeypatch):
+    """A task's teardown or a failed start's rollback could not delete the Job (#4352): the log names it once, and the
+    server's cleanup passes try again until it is gone.
+    """
     said = []
-    monkeypatch.setattr(k8, 'debug', said.append)
-    server = _server()
+    monkeypatch.setattr(launcher_base, 'warning', said.append, raising=False)
     cli = FakeKubectl()
-    launch = await _launcher(cli, server=server).start(_spec())
-    cli.responses['delete'] = CliResult(1, '', 'Error from server (Forbidden): jobs.batch is forbidden')
-    await launch.cleanup()
-    server.release_port.assert_called_once_with(20009)
-    assert [line for line in said if f'could not delete job {cli.job}' in line and 'Forbidden' in line]
+    launcher = _launcher(cli)
+    if ending == 'cleanup':
+        launch = await launcher.start(_spec())
+        cli.responses['delete job'] = delete
+        if raised is None:
+            await launch.cleanup()
+        else:
+            with pytest.raises(raised):
+                await launch.cleanup()
+    else:
+        cli.attach_error = OSError('no attach')
+        cli.responses['delete job'] = delete
+        with pytest.raises(raised or OSError):
+            await launcher.start(_spec())
+    asked = ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    assert cli.deletes('job') == [asked]
+    assert len(said) == 1 and cli.job in said[0] and why in said[0]
+
+    cli.responses['delete job'] = _delete_timed_out
+    cli.responses['get pods'] = CliResult(0, '[]', '')
+    await _cleanup_pass(launcher)
+    assert cli.deletes('job') == [asked] * 2
+    # Gone by itself after its TTL, or deleted now: the same answer
+    cli.responses['delete job'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert cli.deletes('job') == [asked] * 3
+    assert len(said) == 1
 
 
 async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
@@ -2537,10 +2600,6 @@ async def test_a_create_timed_out_deletes_the_job_the_api_server_made(when, monk
         assert all(delete.timeout <= 0.1 for delete in deletes)
 
 
-def _kubectl_missing(args, stdin):
-    raise FileNotFoundError(2, 'No such file or directory', 'kubectl')
-
-
 @pytest.mark.parametrize(
     'create, error, match',
     [
@@ -2567,6 +2626,33 @@ async def test_a_create_that_made_no_job_of_this_run_deletes_nothing(create, err
     with pytest.raises(error, match=match):
         await _launcher(cli).start(_spec())
     assert [call.args for call in cli.calls if call.args[:2] == ['delete', 'job']] == []
+
+
+async def test_a_late_job_no_look_could_delete_is_deleted_by_a_later_pass(monkeypatch):
+    """The API server is gone: the create times out, and so does every look for the Job it may have made. Nobody knows
+    whether the Job is there, so the server's cleanup passes go on trying (#4352).
+    """
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_WINDOW', 0.05)
+    said = []
+    monkeypatch.setattr(launcher_base, 'warning', said.append)
+
+    def gone(args, stdin):
+        """No answer in time."""
+        raise K8sError(f'kubectl {args[0]} timed out after 60 s')
+
+    cli = FakeKubectl(create=gone)
+    cli.responses['delete job'] = gone
+    launcher = _launcher(cli)
+    with pytest.raises(K8sError, match='create timed out'):
+        await launcher.start(_spec())
+    assert len(said) == 1 and cli.job in said[0] and 'kubectl delete timed out' in said[0]
+    cli.calls[:] = [call for call in cli.calls if call.args[0] == 'create']
+    cli.responses['delete job'] = CliResult(0, '', '')
+    cli.responses['get pods'] = CliResult(0, '[]', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert [args[2] for args in cli.deletes('job')] == [cli.job]
 
 
 async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():

@@ -72,6 +72,7 @@ from .base import (
     Launch,
     Launcher,
     LaunchSpec,
+    Leftovers,
     OutputTooLong,
     check_launch_line,
     communicate_within,
@@ -1761,6 +1762,8 @@ class K8sLauncher(Launcher):
         self._environ = environ if environ is not None else os.environ
         self.config = dict(config) if config is not None else k8s_config(server._config, self._environ)
         self._cli = cli or KubectlCli(context=self.config['context'], namespace=self.config['namespace'])
+        # The Jobs a cleanup, a rollback or the startup sweep could not delete
+        self._leftovers = Leftovers()
         self._prepared: Optional[asyncio.Future] = None
         # Which pods and Jobs are this engine instance's
         self._selector = f'{LABEL_EAS}={label_value(self.config["instance"])}'
@@ -1791,12 +1794,16 @@ class K8sLauncher(Launcher):
             return reach == 'forward'
         return not self._environ.get('KUBERNETES_SERVICE_HOST')
 
+    def cleanup_leftovers(self) -> None:
+        """Delete, in the background, the Jobs an earlier delete could not."""
+        self._leftovers.look()
+
     async def prepare(self) -> None:
         """
         The startup sweep, the metrics check and the pod watch, once per process.
 
         ``TaskServer`` runs this at start and every ``start()`` waits for it,
-        so the sweep happens before the first task and never again. A failure
+        so this sweep happens before the first task and never again. A failure
         (no kubectl, no cluster, no pod metrics on a hosted engine) is raised
         to each caller and retried by the next one.
 
@@ -1874,7 +1881,11 @@ class K8sLauncher(Launcher):
         )
 
     async def _sweep(self) -> None:
-        """Delete the Jobs an earlier life of this engine instance left behind, and their pods with them."""
+        """
+        Delete the Jobs an earlier life of this engine instance left behind, and their pods with them.
+
+        A Job the cluster keeps must not keep tasks from starting: the leftovers try again until it is gone.
+        """
         # One delete clears them all; only when it fails does the sweep go Job by Job
         try:
             result = await self._cli.run(
@@ -1889,22 +1900,24 @@ class K8sLauncher(Launcher):
             return
         # A cluster the engine cannot reach fails here, as before
         names = (await self._cli.run(['get', 'jobs', '-l', self._selector, '-o', 'name'])).stdout.split()
-        kept = []
+        kept = {}
         for i, name in enumerate(names):
             try:
                 deleted = await self._cli.run(['delete', name, '--ignore-not-found', '--wait=false'], check=False)
             except (K8sError, OSError) as e:
                 # No answer in time: each next delete would wait as long, and every start waits for the sweep
-                kept += [f'{name}: {e}'] + [f'{rest}: not tried' for rest in names[i + 1 :]]
+                kept.update({name: str(e)}, **{rest: 'not tried' for rest in names[i + 1 :]})
                 break
             if deleted.returncode != 0:
-                kept.append(f'{name}: {deleted.stderr.strip()}')
+                kept[name] = deleted.stderr.strip()
         if kept:
-            # A Job the cluster keeps must not keep tasks from starting; the next start of the engine tries again
             debug(
                 f'[k8s] could not delete {len(kept)} of {len(names)} job(s) left by an earlier run of '
-                f'{self.config["instance"]}: {"; ".join(kept)}'
+                f'{self.config["instance"]}: {"; ".join(f"{name}: {why}" for name, why in kept.items())}'
             )
+            for name, why in kept.items():
+                # kubectl names each as job.batch/<name>
+                self._hold(name.rpartition('/')[2], K8sError(f'left by an earlier run: {why}'))
         elif names:
             debug(f'[k8s] removed {len(names)} job(s) left by an earlier run of {self.config["instance"]}')
 
@@ -1932,7 +1945,9 @@ class K8sLauncher(Launcher):
             else:
                 self._watcher.forget(job)
                 if create == 'unanswered':
-                    await remove_made_late(f'[k8s] job {job}', lambda timeout: self._delete_if_made(job, timeout))
+                    await remove_made_late(
+                        f'[k8s] job {job}', lambda timeout: self._delete_if_made(job, timeout), self._leftovers
+                    )
 
     async def _delete_if_made(self, job: str, timeout: float) -> bool:
         """
@@ -1960,17 +1975,34 @@ class K8sLauncher(Launcher):
         """
         Delete a Job, its pod with it, and stop watching for that pod.
 
-        It runs while a failure is on its way up or a task is torn down, so it
-        never raises.
+        It runs while a failure is on its way up or a task is torn down, so a
+        failed delete is not raised: the leftovers try again until the Job is
+        gone. Only a cancel is, after the same.
 
         Args:
             job: The Job's name.
         """
         self._watcher.forget(job)
         try:
-            await self._cli.run(['delete', 'job', job, '--ignore-not-found', '--wait=false'])
-        except (OSError, K8sError) as e:
-            debug(f'[k8s] could not delete job {job}: {e}')
+            await self._delete(job)
+        except BaseException as e:
+            self._hold(job, e)
+            if not isinstance(e, (OSError, K8sError)):
+                raise
+
+    async def _delete(self, job: str) -> None:
+        """Ask the cluster to delete a Job; one that is not there counts as deleted."""
+        await self._cli.run(['delete', 'job', job, '--ignore-not-found', '--wait=false'])
+
+    def _hold(self, job: str, why: BaseException) -> None:
+        """
+        Leave a Job that was not deleted to the leftovers.
+
+        Args:
+            job: The Job's name.
+            why: What its delete failed with.
+        """
+        self._leftovers.hold(f'[k8s] job {job}', lambda: self._delete(job), why)
 
     def host_address(self, address: str, setting: str) -> str:
         """

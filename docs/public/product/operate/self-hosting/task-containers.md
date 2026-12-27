@@ -257,6 +257,10 @@ Each container is removed when its task ends. When the engine starts, it
 removes containers labelled with its `RR_DOCKER_INSTANCE` that an earlier run
 left behind.
 
+A container Docker does not remove, or does not remove in time, is named in a
+warning, and the engine keeps trying, about once a minute, until it is gone. A
+port the container was published on stays taken until then.
+
 ## When a task ends without reporting it
 
 A task that a crash signal or `SIGKILL` ends before it can report its end (the
@@ -551,7 +555,9 @@ An engine that runs as a pod needs the same annotations on its own pod
 - **Cleanup.** The engine deletes each Job, and its pod with it, when the task
   ends, and at start it removes the Jobs labelled with its `RR_K8S_INSTANCE`
   that an earlier run left behind. A finished Job it never got to is removed
-  by the cluster after `RR_K8S_TTL`.
+  by the cluster after `RR_K8S_TTL`. A Job the cluster does not delete is named
+  in a warning, and the engine keeps trying, about once a minute, until it is
+  gone.
 
 The other [known limits](#known-limits) above hold here too: no GPU, no files
 of the engine host, no custom node the image lacks, a
