@@ -1878,7 +1878,7 @@ class TaskServer(DAPBase):
 
     async def _stop_start(self, engine: TaskEngine) -> None:
         """
-        Stop an engine that is starting, as the server stops, and wait until its run's end is stored.
+        Stop an engine that is starting, as the server stops, and wait until its teardown is through.
 
         Args:
             engine: The engine to stop.
@@ -9158,13 +9158,7 @@ class TaskServer(DAPBase):
             if started:
                 # No await from here to STARTING, so stop_starts sees every engine this lets through
                 if self.is_stopping():
-                    raise TaskError(
-                        TaskError.ENGINE_UNAVAILABLE,
-                        'The server is stopping and starts no more runs; call again once it is back',
-                        address=address,
-                        engineKey=key,
-                        reason=CONST_SHUTDOWN_REASON,
-                    )
+                    raise TaskError.server_stopping(address=address, engineKey=key)
                 engine = build()
             hold(engine)
 

@@ -70,7 +70,7 @@ from ai.modules.task.task_engine import (
     saas_pipeline_violation,
 )
 from ai.modules.task.trace_owner import TraceOwners
-from ai.modules.task.types import EngineState
+from ai.modules.task.types import EngineState, TaskError
 
 
 # ---------------------------------------------------------------------------
@@ -3505,6 +3505,33 @@ async def test_a_new_start_forgets_that_the_last_stop_waited_for_no_billing():
     with pytest.raises(TaskError, match='could not be launched'):
         await TaskEngine.start_task(t)
     assert t._signal_at_once is False
+
+
+@pytest.mark.asyncio
+async def test_a_start_the_servers_stop_cut_short_says_that_the_server_is_stopping():
+    """The caller, and the scheduler that records refusals, tell the server's stop from any other end (#4532)."""
+
+    async def start_while_stopping(spec):
+        t._stop_reason = 'shutdown'  # what stop_task records when it arrives now
+        return MagicMock()
+
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_while_stopping))
+    with pytest.raises(TaskError) as cut:
+        await TaskEngine.start_task(t)
+    assert (cut.value.code, cut.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'shutdown')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('ended_by, code', [('shutdown', TaskError.ENGINE_UNAVAILABLE), (None, TaskError.STOPPED)])
+async def test_a_wait_for_running_tells_the_servers_stop_from_an_end_before_it(ended_by, code):
+    """An engine that ended by itself just before the server's stop reads as stopped, whatever stop came after."""
+    t = _starting_task(MagicMock(task_data_path='/opt/data'))
+    t._status.state = TASK_STATE.CANCELLED.value
+    t._stop_reason = 'shutdown'
+    t._ended_stop = (ended_by,)
+    with pytest.raises(TaskError) as ended:
+        await TaskEngine.wait_for_running(t, start=True)
+    assert ended.value.code == code
 
 
 @pytest.mark.asyncio

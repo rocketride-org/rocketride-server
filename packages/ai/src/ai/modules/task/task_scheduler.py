@@ -60,7 +60,6 @@ from croniter import croniter
 from rocketlib import debug, error, warning
 
 from ai.account import account
-from ai.account.base import OutOfCreditsError
 from ai.account.deployment_backend import DeploymentMoved
 from ai.account.pipe_deploy import incomplete_build_of, incomplete_build_refusal, listing_of, version_deploy_failed
 from ai.constants import CONST_SHUTDOWN_REASON
@@ -560,12 +559,7 @@ class TaskScheduler:
             exc: What the start raised, for the server's log.
             text: What the record says.
         """
-        if isinstance(exc, TaskError):
-            by_the_stop = exc.code == TaskError.STOPPED or getattr(exc, 'reason', None) == CONST_SHUTDOWN_REASON
-        else:
-            # A pipeline that cannot run and a paying org out of credits are refused at any time
-            by_the_stop = not isinstance(exc, (OutOfCreditsError, ValueError))
-        if by_the_stop and self._server.is_stopping() is True:
+        if isinstance(exc, TaskError) and getattr(exc, 'reason', None) == CONST_SHUTDOWN_REASON:
             warning(f'[SCHEDULER] {key}: not run this time, the server is stopping: {exc}')
             return
         error(f'[SCHEDULER] {key}: dispatch failed: {exc}')

@@ -6954,7 +6954,9 @@ class TaskEngine(DAPBase):
             TimeoutError: If no subprocess events for 30 seconds
             TaskError: ``TASK_COMPLETED`` for a completion that is no start
                 (see above); ``TASK_STOPPED`` with the exit message for a run
-                stopped or failed before it confirmed running
+                stopped or failed before it confirmed running;
+                ``TASK_ENGINE_UNAVAILABLE``, reason ``shutdown``, for one
+                the server's own stop ended
         """
         while True:
             # Check current state
@@ -6975,6 +6977,8 @@ class TaskEngine(DAPBase):
 
             # If we were cancelled, throw an error
             if current_state == TASK_STATE.CANCELLED.value:
+                if self._ended_stop == (CONST_SHUTDOWN_REASON,):
+                    raise TaskError.server_stopping(engineKey=self.engine_key)
                 raise TaskError(TaskError.STOPPED, self.holder_exit_text('Task was stopped'))
 
             # Calculate timeouts
@@ -7696,7 +7700,7 @@ class TaskEngine(DAPBase):
             # environment) found no process to end: honour it here instead of
             # starting one
             if self._stop_reason is not None:
-                raise RuntimeError('the task was stopped before it started')
+                raise self._stopped_before_start()
 
             # This launch's own folder, as its task sees it: under the engine's folder on this host for a
             # child process, under the image's for a container or a pod (which makes it itself)
@@ -7734,7 +7738,7 @@ class TaskEngine(DAPBase):
                 self._launch = await asyncio.shield(self._launching)
             except asyncio.CancelledError:
                 if not asyncio.current_task().cancelling():
-                    raise RuntimeError('the task was stopped before it started') from None
+                    raise self._stopped_before_start() from None
                 # This start itself was cancelled (the server stopping): so is the runtime's; a launch it made is ended
                 self._cancel_launching()
                 # Waited for through further cancels (a server stop cancels a listener restart twice): the run ends,
@@ -7753,7 +7757,7 @@ class TaskEngine(DAPBase):
             # nothing to end: end the task here
             if self._stop_reason is not None:
                 self._launch.kill()
-                raise RuntimeError('the task was stopped before it started')
+                raise self._stopped_before_start()
 
             # The stdio reader carries the engine's events, and its end is what
             # ends the run (on_disconnected calls _terminated()). A run without
@@ -7878,6 +7882,12 @@ class TaskEngine(DAPBase):
                     engineKey=self.engine_key,
                 ) from e
             raise
+
+    def _stopped_before_start(self) -> RuntimeError:
+        """The error of a start that a stop cut short; when it was the server's own stop, it says so."""
+        if self._stop_reason == CONST_SHUTDOWN_REASON:
+            return TaskError.server_stopping(engineKey=self.engine_key)
+        return RuntimeError('the task was stopped before it started')
 
     def _cancel_launching(self) -> None:
         """Cancel the runtime's start once: a second would cut short the removal of a runtime not guarding its own."""

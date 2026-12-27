@@ -2747,7 +2747,7 @@ def pending(engines, monkeypatch):
         state.starting.append(self)
         state.reached.set()
         await self.stop_came.wait()
-        raise RuntimeError('the task was stopped before it started')
+        raise self._stopped_before_start()
 
     async def stop(self, reason='user', graceful=False):
         await record_stop(self, reason, graceful)
@@ -2786,7 +2786,7 @@ async def test_the_servers_stop_ends_every_start_in_flight_and_leaves_running_en
     ts.stop_starts()
     ended = await asyncio.wait_for(asyncio.gather(*starts, return_exceptions=True), timeout=5)
 
-    assert [str(error) for error in ended] == ['the task was stopped before it started'] * 2
+    assert [(error.code, error.reason) for error in ended] == [(TaskError.ENGINE_UNAVAILABLE, 'shutdown')] * 2
     assert sorted(pending.stopped, key=lambda stop: stop[0].engine_key) == sorted(
         ((engine, 'shutdown') for engine in pending.starting), key=lambda stop: stop[0].engine_key
     )
@@ -2794,7 +2794,7 @@ async def test_the_servers_stop_ends_every_start_in_flight_and_leaves_running_en
 
 
 @pytest.mark.asyncio
-async def test_the_servers_stop_of_a_start_lasts_until_the_runs_end_is_stored(catalog, pending, monkeypatch):
+async def test_the_servers_stop_of_a_start_lasts_until_its_teardown_is_through(catalog, pending, monkeypatch):
     """A second Ctrl+C exits once these stops are done: the run log is closed after the engine reads stopped."""
     ts = _server()
     closing, closed = asyncio.Event(), asyncio.Event()
@@ -2911,8 +2911,7 @@ async def test_a_start_behind_one_the_servers_stop_ended_starts_nothing(catalog,
     ts.stop_starts()
     ended, refused = await asyncio.wait_for(asyncio.gather(first, second, return_exceptions=True), timeout=5)
 
-    assert str(ended) == 'the task was stopped before it started'
-    assert (refused.code, refused.reason) == (TaskError.ENGINE_UNAVAILABLE, 'shutdown')
+    assert {(error.code, error.reason) for error in (ended, refused)} == {(TaskError.ENGINE_UNAVAILABLE, 'shutdown')}
     assert len(pending.starting) == 1 and dict(ts._engines) == {}
 
 

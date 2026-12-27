@@ -330,6 +330,8 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   Give it 30 s before a kill: Kubernetes does by default
   (`terminationGracePeriodSeconds`), Docker waits only 10 s unless told
   otherwise (`docker stop -t 30`, `stop_grace_period: 30s` in a compose file).
+  Give it more where Docker or the cluster is slow to answer: undoing a start
+  waits for that answer.
   An engine killed sooner can leave a container or a Job behind, and logs
   without their last lines.
 - Task containers can reach whatever the Docker network allows. Restrict

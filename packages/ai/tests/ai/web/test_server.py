@@ -384,6 +384,7 @@ class TestStopping:
         web = WebServer(config={'host': '127.0.0.1', 'port': 0}, load_env=False)
         assert web.server.config.timeout_graceful_shutdown == CONST_WEB_STOP_TIMEOUT_SECONDS
 
+    @pytest.mark.full
     async def test_a_callback_ends_the_call_the_stop_would_wait_for(self, no_base_url):
         held = _HeldCall()
         # No bound: only the callback can end the call
@@ -433,6 +434,7 @@ class TestStopping:
             let_end.set()
             await asyncio.gather(stopping, *work, return_exceptions=True)
 
+    @pytest.mark.full
     async def test_the_shutdown_hook_runs_when_an_open_call_outlasts_the_bound(self, monkeypatch, no_base_url):
         # The bound has passed as soon as the wait begins
         monkeypatch.setattr('ai.web.server.CONST_WEB_STOP_TIMEOUT_SECONDS', 0)

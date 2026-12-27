@@ -41,7 +41,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import ai.modules.task.task_scheduler as sched_mod
-from ai.account.base import OutOfCreditsError
 from ai.modules.task.task_scheduler import TaskScheduler
 from ai.modules.task.task_server import ControlRegistry
 from ai.modules.task.types import TaskError
@@ -933,19 +932,16 @@ async def test_a_refused_fire_is_recorded_for_the_team_that_publishes_it(
 @pytest.mark.parametrize(
     'raised, by_the_stop',
     [
-        (TaskError(TaskError.ENGINE_UNAVAILABLE, 'The server is stopping', reason='shutdown'), True),
-        (TaskError(TaskError.STOPPED, 'Task was stopped'), True),
-        (RuntimeError('the task was stopped before it started'), True),
+        (TaskError.server_stopping(), True),
+        (TaskError(TaskError.STOPPED, 'Engine exited with code 1'), False),
+        (RuntimeError('image not found'), False),
         (TaskError(TaskError.ENGINE_UNAVAILABLE, 'the limit of active runs', reason='concurrency_limit'), False),
         (TaskError(TaskError.ENGINE_START_FAILED, 'the engine did not start'), False),
-        (OutOfCreditsError('the organization is out of credits'), False),
-        (ValueError('the pipeline has no source'), False),
     ],
-    ids=['refused by the stop', 'stopped', 'cut short', 'over the limit', 'did not start', 'no credits', 'invalid'],
+    ids=['by the stop', 'ended by itself', 'launch failed', 'over the limit', 'did not start'],
 )
-@pytest.mark.parametrize('stopping', [True, False], ids=['stopping', 'running'])
 async def test_a_fire_the_servers_stop_ends_is_no_refusal(
-    scheduler, account_stub, dispatch, monkeypatch, raised, by_the_stop, stopping
+    scheduler, account_stub, dispatch, monkeypatch, raised, by_the_stop
 ):
     """The team that publishes the deployment reads no failure for a run the server's own stop ended (#4532).
 
@@ -954,11 +950,11 @@ async def test_a_fire_the_servers_stop_ends_is_no_refusal(
     recorded = AsyncMock(return_value=True)
     monkeypatch.setattr(sched_mod.deployment_failures, 'record', recorded)
     dispatch.side_effect = raised
-    scheduler._server.is_stopping = lambda: stopping
+    scheduler._server.is_stopping = lambda: True
 
     await scheduler._start_run(_entry(scheduler))
 
-    assert recorded.await_count == (0 if stopping and by_the_stop else 1)
+    assert recorded.await_count == (0 if by_the_stop else 1)
     account_stub.deployments_mark_run.assert_not_awaited()
     assert scheduler._active_tokens == {}
 

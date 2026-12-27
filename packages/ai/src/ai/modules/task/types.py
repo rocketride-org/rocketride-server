@@ -51,7 +51,7 @@ from enum import Enum
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlencode
 
-from ai.constants import CONST_TASK_CANCELLED_CODE
+from ai.constants import CONST_SHUTDOWN_REASON, CONST_TASK_CANCELLED_CODE
 
 #: The cloud app the link opens, with Settings at the Agent Connections
 #: group (a built-in group of the shell's Settings, listed in every app).
@@ -283,6 +283,21 @@ class TaskError(RuntimeError):
             url = connections_url()
             if url:
                 self.authUrl = url
+
+    @classmethod
+    def server_stopping(cls, **fields: Any) -> 'TaskError':
+        """
+        The refusal of a start while the server stops, and the end of a start that its stop cut short.
+
+        Args:
+            fields: The extra fields (``address``, ``engineKey``).
+        """
+        return cls(
+            cls.ENGINE_UNAVAILABLE,
+            'The server is stopping and starts no more runs; call again once it is back',
+            reason=CONST_SHUTDOWN_REASON,
+            **fields,
+        )
 
     def wire_fields(self) -> Dict[str, Any]:
         """
