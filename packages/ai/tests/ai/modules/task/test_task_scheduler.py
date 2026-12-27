@@ -933,12 +933,13 @@ async def test_a_refused_fire_is_recorded_for_the_team_that_publishes_it(
     'raised, by_the_stop',
     [
         (TaskError.server_stopping(), True),
+        (TaskError.server_stopping(may_have_run=True), True),
         (TaskError(TaskError.STOPPED, 'Engine exited with code 1'), False),
         (RuntimeError('image not found'), False),
         (TaskError(TaskError.ENGINE_UNAVAILABLE, 'the limit of active runs', reason='concurrency_limit'), False),
         (TaskError(TaskError.ENGINE_START_FAILED, 'the engine did not start'), False),
     ],
-    ids=['by the stop', 'ended by itself', 'launch failed', 'over the limit', 'did not start'],
+    ids=['by the stop', 'as it started', 'ended by itself', 'launch failed', 'over the limit', 'did not start'],
 )
 async def test_a_fire_the_servers_stop_ends_is_no_refusal(
     scheduler, account_stub, dispatch, monkeypatch, raised, by_the_stop

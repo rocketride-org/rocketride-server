@@ -6976,7 +6976,7 @@ class TaskEngine(DAPBase):
             # If we were cancelled, throw an error
             if current_state == TASK_STATE.CANCELLED.value:
                 if self._ended_stop == (CONST_SHUTDOWN_REASON,):
-                    raise TaskError.server_stopping(engineKey=self.engine_key)
+                    raise self._ended_by_the_servers_stop(start=start)
                 raise TaskError(TaskError.STOPPED, self.holder_exit_text('Task was stopped'))
 
             # Calculate timeouts
@@ -7885,8 +7885,21 @@ class TaskEngine(DAPBase):
     def _stopped_before_start(self) -> RuntimeError:
         """The error of a start that a stop cut short; when it was the server's own stop, it says so."""
         if self._stop_reason == CONST_SHUTDOWN_REASON:
-            return TaskError.server_stopping(engineKey=self.engine_key)
+            return self._ended_by_the_servers_stop()
         return RuntimeError('the task was stopped before it started')
+
+    def _ended_by_the_servers_stop(self, *, start: bool = True) -> TaskError:
+        """
+        The error of a start that the server's own stop ended, or of a request that waited for it.
+
+        A source that runs by itself works as soon as its task is launched, before the engine reads running: that
+        run may have done some of its work. Any other takes no request before that.
+
+        Args:
+            start: False for a request that waited to be served: nothing of it ran.
+        """
+        began = start and self.self_driven and self._launch is not None
+        return TaskError.server_stopping(may_have_run=began, engineKey=self.engine_key)
 
     def _cancel_launching(self) -> None:
         """Cancel the runtime's start once: a second would cut short the removal of a runtime not guarding its own."""

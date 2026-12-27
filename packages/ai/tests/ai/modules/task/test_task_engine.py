@@ -3522,6 +3522,27 @@ async def test_a_start_the_servers_stop_cut_short_says_that_the_server_is_stoppi
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'self_driven, launched, start, may_have_run',
+    [(True, True, True, True), (False, True, True, False), (True, False, True, False), (True, True, False, False)],
+    ids=['a scan launched', 'a request source', 'a scan not launched yet', 'a request that waited'],
+)
+async def test_a_start_the_servers_stop_ended_says_when_its_source_may_have_worked(
+    self_driven, launched, start, may_have_run
+):
+    """A source that runs by itself works before the engine reads running: a caller may not take it for never run."""
+    t = _starting_task(MagicMock(task_data_path='/opt/data'))
+    t._status.state, t._ended_stop, t._stop_reason = TASK_STATE.CANCELLED.value, ('shutdown',), 'shutdown'
+    t.self_driven, t._launch = self_driven, MagicMock() if launched else None
+    with pytest.raises(TaskError) as waited:
+        await TaskEngine.wait_for_running(t, start=start)
+    assert waited.value.wire_fields() == ({'mayHaveRun': True} if may_have_run else {})
+    assert ('may have run in part' in str(waited.value)) is may_have_run
+    if start:
+        assert t._stopped_before_start().wire_fields() == waited.value.wire_fields()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('ended_by, code', [('shutdown', TaskError.ENGINE_UNAVAILABLE), (None, TaskError.STOPPED)])
 async def test_a_wait_for_running_tells_the_servers_stop_from_an_end_before_it(ended_by, code):
     """An engine that ended by itself just before the server's stop reads as stopped, whatever stop came after."""

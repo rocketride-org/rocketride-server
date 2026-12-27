@@ -560,7 +560,7 @@ class TaskScheduler:
             text: What the record says.
         """
         if isinstance(exc, TaskError) and getattr(exc, 'reason', None) == CONST_SHUTDOWN_REASON:
-            warning(f'[SCHEDULER] {key}: not run this time, the server is stopping: {exc}')
+            warning(f'[SCHEDULER] {key}: the stop of the server met this fire: {exc}')
             return
         error(f'[SCHEDULER] {key}: dispatch failed: {exc}')
         await self._record_refusal(key, org_id, dep, text)
