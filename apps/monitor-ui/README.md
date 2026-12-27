@@ -166,7 +166,9 @@ an update is ever lost, the app notices the gap and asks for a fresh picture.
   users. A user or organization with no connection open is shown by id.
 - **History is collected in the app.** The Overview's short histories and
   the Activity stream start empty when the app opens and are gone on reload.
-  Activity holds the 200 most recent events of each kind.
+  Activity holds two lists of 200: the 200 most recent task and dashboard
+  events together, and the 200 most recent engine and IGlobal changes
+  together. A burst of one kind can push the other kind out of its list.
 - **Meters are orientation, not capacity.** The memory meter fills against a
   fixed 2 GB reference: read the number, not the fill level.
 - **Pipes of two sets cannot always be told apart.** While a task holds an

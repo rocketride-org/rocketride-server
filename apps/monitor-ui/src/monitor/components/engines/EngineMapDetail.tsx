@@ -34,7 +34,7 @@
 import React, { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, Chip, DetailPanel, Disclosure, EmptyState, InputField, LabelValue, Section, commonStyles, formatBytes, formatNumber } from 'shell';
-import { ENGINE_KIND_TITLE, TASK_CELL_HELP, callerLabel, orgLabel, plural, shapeLabel } from '../../engineMap/model';
+import { ENGINE_KIND_TITLE, TASK_CELL_HELP, callerLabel, orgLabel, pipesOnEngine, plural, setSharesPipes, shapeLabel, showsListFilter } from '../../engineMap/model';
 import type { IEngineMapView, IEngineView, ITaskView, NavigateHandler } from '../../engineMap/model';
 import { Meter, MEMORY_METER_FULL_MB, Mono, StateTag } from '../../engineMap/visuals';
 import type { MonitorPick, PickHandler } from '../../engineMap/visuals';
@@ -216,12 +216,12 @@ const TaskBody: React.FC<{ task: ITaskView; view: IEngineMapView; onPick: PickHa
 	);
 };
 
-/** One agent's tasks on an engine: a disclosure with its own caller filter. */
-const AgentGroup: React.FC<{ name: string; address: string; tasks: ITaskView[]; startOpen: boolean; onPick: PickHandler; onNavigate: NavigateHandler }> = ({ name, address, tasks, startOpen, onPick, onNavigate }) => {
+/** One agent's tasks on an engine: a disclosure with its own caller filter. Pipe counts are the engine's, as its "Open pipes" section counts them. */
+const AgentGroup: React.FC<{ name: string; address: string; engineId: string; tasks: ITaskView[]; startOpen: boolean; onPick: PickHandler; onNavigate: NavigateHandler }> = ({ name, address, engineId, tasks, startOpen, onPick, onNavigate }) => {
 	const [open, setOpen] = useState(startOpen);
 	const [query, setQuery] = useState('');
 	const attention = tasks.filter((task) => task.attention != null).length;
-	const pipes = tasks.reduce((count, task) => count + task.control.openPipes.length, 0);
+	const pipes = tasks.reduce((count, task) => count + pipesOnEngine(task.control, engineId), 0);
 	const wanted = query.trim().toLowerCase();
 	// Tasks arrive most pressing first; within that, the busiest callers lead
 	const shown = tasks.filter((task) => !wanted || callerLabel(task.control).toLowerCase().includes(wanted));
@@ -229,14 +229,17 @@ const AgentGroup: React.FC<{ name: string; address: string; tasks: ITaskView[]; 
 		<div style={styles.group}>
 			<Disclosure summary={`${name} (${plural(tasks.length, 'caller')})`} open={open} onToggle={setOpen}>
 				<div style={styles.groupBody}>
-					{tasks.length > CALLER_FILTER_FROM && <InputField type="search" placeholder="Filter callers" value={query} onChange={(event) => setQuery(event.target.value)} aria-label={`Filter callers of ${name}`} />}
+					{showsListFilter(tasks.length, CALLER_FILTER_FROM, query) && <InputField type="search" placeholder="Filter callers" value={query} onChange={(event) => setQuery(event.target.value)} aria-label={`Filter callers of ${name}`} />}
 					<Rows>
-						{shown.slice(0, CALLERS_SHOWN).map((task) => (
-							<RowButton key={task.control.controlId} right={<StateTag state={task.cell} />} onClick={() => onPick({ type: 'task', id: task.control.controlId })}>
-								{callerLabel(task.control)}
-								{task.control.openPipes.length > 0 ? ` · ${plural(task.control.openPipes.length, 'pipe')} open` : ''}
-							</RowButton>
-						))}
+						{shown.slice(0, CALLERS_SHOWN).map((task) => {
+							const here = pipesOnEngine(task.control, engineId);
+							return (
+								<RowButton key={task.control.controlId} right={<StateTag state={task.cell} />} onClick={() => onPick({ type: 'task', id: task.control.controlId })}>
+									{callerLabel(task.control)}
+									{here > 0 ? ` · ${plural(here, 'pipe')} open` : ''}
+								</RowButton>
+							);
+						})}
 					</Rows>
 					{shown.length > CALLERS_SHOWN && (
 						<Button variant="ghost" small onClick={() => onNavigate('tasks', { query: address })}>
@@ -317,7 +320,7 @@ const EngineBody: React.FC<{ found: IEngineView; view: IEngineMapView; onPick: P
 				<PipeList pipes={pipes} showTask view={view} onPick={onPick} />
 			</Section>
 
-			<Section label={`${plural(tasks.length, 'task')} in ${plural(groups.length, 'agent')}`}>{groups.length === 0 ? <span style={commonStyles.textMuted}>No task of yours is on this engine.</span> : groups.map(({ agent, tasks: list }) => <AgentGroup key={agent.address} name={agent.name} address={agent.address} tasks={list} startOpen={groups.length === 1 && list.length <= 6} onPick={onPick} onNavigate={onNavigate} />)}</Section>
+			<Section label={`${plural(tasks.length, 'task')} in ${plural(groups.length, 'agent')}`}>{groups.length === 0 ? <span style={commonStyles.textMuted}>No task of yours is on this engine.</span> : groups.map(({ agent, tasks: list }) => <AgentGroup key={agent.address} name={agent.name} address={agent.address} engineId={engine.id} tasks={list} startOpen={groups.length === 1 && list.length <= 6} onPick={onPick} onNavigate={onNavigate} />)}</Section>
 		</>
 	);
 };
@@ -342,7 +345,8 @@ const SetBody: React.FC<{ setId: string; view: IEngineMapView; onPick: PickHandl
 			</Section>
 
 			<Section label="Activity">
-				<LabelValue label="Pipes open" mono>
+				{/* A pipe does not say which configuration it runs on: beside another set of the same caller here, the count is the caller's on this engine */}
+				<LabelValue label={task && setSharesPipes(task, set) ? 'Pipes open (caller-wide)' : 'Pipes open'} mono>
 					{task ? pipesOfSet(task, set).length : 0}
 				</LabelValue>
 				<LabelValue label="Built" mono>

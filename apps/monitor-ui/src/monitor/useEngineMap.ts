@@ -30,7 +30,8 @@
 //
 // Module-level state, as useDashboardData keeps it: the first consumer
 // subscribes, the last one to unmount unsubscribes, and the map survives
-// page switches.
+// page switches. The engine and IGlobal changes survive them too, but not a
+// change of the signed-in account (watchAccount).
 //
 // A new snapshot is asked for by subscribing again (the server answers every
 // wildcard DASHBOARD subscription with one): when an update was lost (a gap
@@ -38,6 +39,7 @@
 // =============================================================================
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import type { RocketRideClient } from 'rocketride';
 import { ConnectionManager, useShellConnection } from 'shell';
 import { EMPTY_ENGINE_MAP, ENGINE_KIND_TITLE, applyEngineMapEvent, buildEngineMapView, isEngineMapEvent, shapeLabel } from './engineMap/model';
 import type { DashboardEngineMapEvent, EngineMapState, IEngineMapChange, IEngineMapView } from './engineMap/model';
@@ -50,8 +52,8 @@ import type { DashboardEngineMapEvent, EngineMapState, IEngineMapChange, IEngine
 const MAP_KEY = { token: '*' };
 const MAP_TYPES = ['dashboard'];
 
-/** The most engine and IGlobal changes kept for the Activity page. */
-const MAX_CHANGES = 200;
+/** The most engine and IGlobal changes kept for the Activity page (the Overview's hour chart knows a full list has lost its oldest). */
+export const MAX_CHANGES = 200;
 
 /** How often the view is rebuilt for the passing of time alone (ms): "draining too long" turns true by itself. */
 const CLOCK_TICK_MS = 30000;
@@ -70,6 +72,148 @@ interface IEngineMapSnapshot {
 	error: string | null;
 }
 
+/** The part of the client the map's subscription is taken and given back on. */
+export type MapSubscriber = Pick<RocketRideClient, 'addMonitor' | 'removeMonitor'>;
+
+/** What one subscription's answer is handed to. */
+export interface IMapSubscriptionAnswer {
+	/** The server took the subscription. */
+	landed(): void;
+	/** The server refused it. */
+	refused(err: unknown): void;
+}
+
+/** The account fields that say whom kept history answers for (the shell's account has them). */
+export interface IAccountIdentity {
+	/** The signed-in person. */
+	userId?: string;
+	/** Their workspace, null without one. */
+	organization?: { id: string } | null;
+}
+
+/** The part of the connection manager the account watch reads. */
+export interface IAccountEvents {
+	/** Subscribes to an event; returns its unsubscribe. */
+	on(event: 'shell:login' | 'shell:connected' | 'shell:accountUpdate' | 'shell:logout', handler: () => void): () => void;
+	/** The signed-in account, if any. */
+	getAccountInfo(): IAccountIdentity | undefined;
+}
+
+// =============================================================================
+// ACCOUNT
+// =============================================================================
+
+/**
+ * Whom kept history answers for: the signed-in person in their workspace.
+ *
+ * @param account - The account, if any.
+ * @returns `<user id>/<org id>`, or null when no one is signed in.
+ */
+export function accountKey(account: IAccountIdentity | undefined): string | null {
+	if (!account?.userId) return null;
+	return `${account.userId}/${account.organization?.id ?? ''}`;
+}
+
+/**
+ * Call `drop` whenever the signed-in account changes, so history kept for one
+ * account is never shown to the next: the shell signs out and signs in again
+ * (with another API key, or into another workspace) without reloading the
+ * page, and the monitor's module-level stores outlive every mount.
+ *
+ * A sign-out drops at once. A sign-in, a connect or an account update drops
+ * when it names someone other than the person the history was kept for. An
+ * account that reads as no one (between a dropped connection and the next
+ * sign-in) judges nothing; and after a sign-out, what is kept next belongs to
+ * whoever signs in.
+ *
+ * @param manager - The connection manager.
+ * @param drop - Empties the history.
+ * @returns Unsubscribes.
+ */
+export function watchAccount(manager: IAccountEvents, drop: () => void): () => void {
+	let owner = accountKey(manager.getAccountInfo());
+	const check = (): void => {
+		const current = accountKey(manager.getAccountInfo());
+		if (current === null) return;
+		if (owner !== null && owner !== current) drop();
+		owner = current;
+	};
+	const offs = [
+		manager.on('shell:logout', () => {
+			owner = null;
+			drop();
+		}),
+		manager.on('shell:login', check),
+		manager.on('shell:connected', check),
+		manager.on('shell:accountUpdate', check),
+	];
+	return () => offs.forEach((off) => off());
+}
+
+// =============================================================================
+// SUBSCRIPTION REFERENCES
+// =============================================================================
+
+/**
+ * The references this module holds on the client's DASHBOARD subscription,
+ * one per subscribe the server did not refuse.
+ *
+ * Each reference remembers the client that took it, and is given back to that
+ * client whether or not it is connected: the client keeps its monitor
+ * registry across a disconnect and replays it on the next login, so a
+ * reference skipped while offline would keep the server's feed on with no
+ * monitor mounted.
+ *
+ * Each release ends a generation. An answer that arrives after its generation
+ * ended is dropped: its reference went back with the rest, and it must not
+ * change the count or the error of the subscription that followed.
+ */
+export class MapSubscriptionRefs {
+	/** The client of each reference held, one entry per subscribe not refused. */
+	private held: MapSubscriber[] = [];
+
+	/** Bumped by every release: an answer from an earlier one is not this subscription's. */
+	private generation = 0;
+
+	/** How many references are held. */
+	get count(): number {
+		return this.held.length;
+	}
+
+	/**
+	 * Take one more reference on `client`.
+	 *
+	 * @param client - The client to subscribe on.
+	 * @param answer - Told whether the server took it, unless the subscription was given back first.
+	 */
+	add(client: MapSubscriber, answer: IMapSubscriptionAnswer): void {
+		const generation = this.generation;
+		this.held.push(client);
+		client.addMonitor(MAP_KEY, MAP_TYPES).then(
+			() => {
+				if (generation === this.generation) answer.landed();
+			},
+			(err: unknown) => {
+				if (generation !== this.generation) return;
+				// Refused: the reference was never taken
+				const at = this.held.indexOf(client);
+				if (at >= 0) this.held.splice(at, 1);
+				answer.refused(err);
+			}
+		);
+	}
+
+	/** Give every reference back to the client that took it, and end the generation. */
+	releaseAll(): void {
+		this.generation += 1;
+		for (const client of this.held.splice(0)) {
+			client.removeMonitor(MAP_KEY, MAP_TYPES).catch(() => {
+				/* the connection may be gone, and the server's side with it */
+			});
+		}
+	}
+}
+
 // =============================================================================
 // MODULE-LEVEL SINGLETON STATE
 // =============================================================================
@@ -85,10 +229,13 @@ let _refCount = 0;
 let _connected = false;
 let _started = false;
 
-/** How many times this module subscribed: each is given back when it stops. */
-let _subscriptions = 0;
+/** The references this module holds on the client's subscription: each is given back when it stops. */
+const _refs = new MapSubscriptionRefs();
 let _eventUnsub: (() => void) | null = null;
 let _changeId = 0;
+
+/** Whether the account watch is on: from the first start for the life of the page, since the changes outlive every consumer. */
+let _watchingAccount = false;
 
 /** Publish the module state to every consumer. */
 function _emit(): void {
@@ -106,23 +253,20 @@ function _subscribe(): void {
 	const cm = ConnectionManager.getInstance();
 	const client = cm.isConnected() ? cm.getClient() : null;
 	if (!client) return;
-	_subscriptions += 1;
-	client.addMonitor(MAP_KEY, MAP_TYPES).then(
-		() => {
+	_refs.add(client, {
+		landed: () => {
 			if (_error !== null) {
 				_error = null;
 				_emit();
 			}
 		},
-		(err: unknown) => {
-			// Refused: the reference was never taken
-			_subscriptions = Math.max(0, _subscriptions - 1);
+		refused: (err) => {
 			const message = err instanceof Error ? err.message : String(err);
 			console.log(`[monitor] engine map subscription refused: ${message}`);
 			_error = /permission|denied|task\.monitor/i.test(message) ? 'You do not have permission to view tasks and engines (task.monitor).' : message;
 			_emit();
-		}
-	);
+		},
+	});
 }
 
 /**
@@ -192,7 +336,16 @@ function _onEvent(raw: unknown): void {
 
 /** Listen and subscribe. */
 function _start(): void {
-	_eventUnsub = ConnectionManager.getInstance().on('shell:event', ({ event }) => _onEvent(event));
+	const cm = ConnectionManager.getInstance();
+	if (!_watchingAccount) {
+		_watchingAccount = true;
+		// The changes are kept across page switches, not across accounts: the next one is never shown the last one's
+		watchAccount(cm, () => {
+			_changes = [];
+			_emit();
+		});
+	}
+	_eventUnsub = cm.on('shell:event', ({ event }) => _onEvent(event));
 	_subscribe();
 }
 
@@ -200,13 +353,7 @@ function _start(): void {
 function _stop(): void {
 	_eventUnsub?.();
 	_eventUnsub = null;
-	const cm = ConnectionManager.getInstance();
-	const client = cm.isConnected() ? cm.getClient() : null;
-	for (; _subscriptions > 0; _subscriptions -= 1) {
-		client?.removeMonitor(MAP_KEY, MAP_TYPES).catch(() => {
-			/* the connection may be gone, and the server's side with it */
-		});
-	}
+	_refs.releaseAll();
 	// A map that is not being fed is not shown as current
 	_state = EMPTY_ENGINE_MAP;
 	_emit();

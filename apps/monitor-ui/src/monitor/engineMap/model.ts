@@ -438,6 +438,107 @@ export function buildEngineMapView(state: EngineMapState, now: number): IEngineM
 }
 
 // =============================================================================
+// COUNTS AND CELLS — what one engine, one set or one filtered page counts
+// =============================================================================
+
+/**
+ * Whether a pipe runs on an IGlobal set: it was opened on the set's engine,
+ * by the set's caller (a set built for the task itself takes every caller's).
+ *
+ * @param pipe - The pipe.
+ * @param set - The set.
+ * @returns True when the pipe is one of the set's.
+ */
+export function pipeRunsOnSet(pipe: EngineMapOpenPipe, set: EngineMapGlobalSet): boolean {
+	return pipe.engineId === set.engineId && (set.callerId == null || pipe.openerId === set.callerId);
+}
+
+/**
+ * Whether the pipes {@link pipeRunsOnSet} gives a set may belong to another
+ * set of the same task: another set on the same engine takes pipes from the
+ * same caller (an old configuration being released beside the new one, or a
+ * set built for the task itself beside a caller's). A pipe does not say which
+ * configuration it runs on, so such a set's pipes are the caller's on the
+ * engine, not the set's alone.
+ *
+ * @param task - The set's task.
+ * @param set - The set.
+ * @returns True when the set's pipe count is caller-wide rather than exact.
+ */
+export function setSharesPipes(task: ITaskView, set: EngineMapGlobalSet): boolean {
+	return task.sets.some((other) => other.id !== set.id && other.engineId === set.engineId && (set.callerId == null || other.callerId == null || other.callerId === set.callerId));
+}
+
+/**
+ * How many pipes a task has open on one engine. A draining task has pipes on
+ * its old engine and its new one; an engine's pane counts its own.
+ *
+ * @param control - The task.
+ * @param engineId - The engine.
+ * @returns The count.
+ */
+export function pipesOnEngine(control: EngineMapControl, engineId: string): number {
+	return control.openPipes.filter((pipe) => pipe.engineId === engineId).length;
+}
+
+/**
+ * How many distinct tasks across some lists pass a filter. One task can be in
+ * two engines' lists (it points to its new engine while it drains on its old
+ * one), and counts once.
+ *
+ * @param lists - The task lists (the shown tiles' tasks, the tray's).
+ * @param matches - The filter.
+ * @returns The count.
+ */
+export function countMatchingTasks(lists: readonly (readonly ITaskView[])[], matches: (task: ITaskView) => boolean): number {
+	const ids = new Set<string>();
+	for (const list of lists) {
+		for (const task of list) {
+			if (matches(task)) ids.add(task.control.controlId);
+		}
+	}
+	return ids.size;
+}
+
+/** The cells a capped list draws, and how many it leaves out. */
+export interface ICellsToDraw {
+	/** The tasks drawn, in drawing order. */
+	shown: ITaskView[];
+	/** How many tasks are not drawn. */
+	hidden: number;
+}
+
+/**
+ * The cells a list of tasks draws under a cap. While a filter is on, the
+ * matching tasks come first (each group keeps its order), so a match is
+ * drawn even when it sits past the cap.
+ *
+ * @param tasks - The tasks, in the order the view gives them.
+ * @param matches - The filter.
+ * @param filtering - Whether a filter is on.
+ * @param cap - The most cells drawn.
+ * @returns The drawn tasks and the count left out.
+ */
+export function cellsToDraw(tasks: readonly ITaskView[], matches: (task: ITaskView) => boolean, filtering: boolean, cap: number): ICellsToDraw {
+	const ordered = filtering ? [...tasks.filter(matches), ...tasks.filter((task) => !matches(task))] : tasks;
+	return { shown: ordered.slice(0, cap), hidden: Math.max(0, tasks.length - cap) };
+}
+
+/**
+ * Whether a list's filter box is shown: once the list is longer than `from`,
+ * and for as long as the box holds text, so a filter that is still applied
+ * can always be cleared.
+ *
+ * @param count - How many rows the list has.
+ * @param from - The length past which the box appears.
+ * @param query - The box's text.
+ * @returns True to show the box.
+ */
+export function showsListFilter(count: number, from: number, query: string): boolean {
+	return count > from || query !== '';
+}
+
+// =============================================================================
 // CHANGES AND NAVIGATION — shared by the hook, the pages and their host
 // =============================================================================
 
@@ -470,6 +571,10 @@ export interface IMonitorFilter {
 	state?: TaskCellState;
 	/** Only tasks that need attention. */
 	attentionOnly?: boolean;
+	/** Only tasks that need attention for this reason (a "Needs attention" group's link). */
+	attention?: AttentionReason;
+	/** Only tasks with at least one pipe open, whatever their state (the "Pipes open" card's link). */
+	openPipesOnly?: boolean;
 	/** Only engines of this kind (Engines page). */
 	engineKind?: EngineMapEngine['kind'];
 }

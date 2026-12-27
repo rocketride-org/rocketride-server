@@ -426,8 +426,9 @@ def build_set_rows(
             # 'releasing': a release marked it and it ends when its last binding lets go
             'state': 'releasing' if found.releasing else 'ready',
             'releasingSince': found.releasing_at,
-            # Whether new requests of the control run on it: False for a set of an earlier configuration
-            'current': found.global_key == current_key,
+            # Whether new requests of the control run on it: False for a set of an earlier configuration. The
+            # default set has no configuration key (its work runs without a caller) and is the engine's only one
+            'current': not found.control_id or found.global_key == current_key,
             'nodes': nodes,
             'builtAt': found.built_at,
         }
@@ -527,16 +528,30 @@ def build_engine_map(controls: Iterable[Any], connections: Iterable[Any], operat
 
 
 class _Viewer:
-    """One subscribed connection: the session that subscribed, the rows it was sent last and its sequence."""
+    """
+    One subscribed connection: the session that subscribed, the rows it was sent last and its sequence.
 
-    __slots__ = ('conn', 'epoch', 'sent', 'seq')
+    Attributes:
+        conn: The connection.
+        epoch: The ``_session_epoch`` of the session that subscribed.
+        lock: Held around each delivery to the connection, so its snapshot and its updates go out one at a time,
+            in order. A viewer that replaces another of the same connection takes over its lock.
+        sent: The rows the client holds, as far as the feed knows.
+        seq: The ``seq`` of the last event the client was sent.
+        pending: The client may not hold ``sent``: no snapshot was delivered yet, or the last delivery did not
+            complete. The next delivery is a whole snapshot, whatever changed.
+    """
 
-    def __init__(self, conn: Any, epoch: int) -> None:
-        """Start with nothing sent."""
+    __slots__ = ('conn', 'epoch', 'lock', 'pending', 'sent', 'seq')
+
+    def __init__(self, conn: Any, epoch: int, lock: asyncio.Lock) -> None:
+        """Start with nothing sent: the first delivery is the snapshot."""
         self.conn = conn
         self.epoch = epoch
+        self.lock = lock
         self.sent: Dict[str, Dict[str, Dict[str, Any]]] = {kind: {} for kind in _KINDS}
         self.seq = 0
+        self.pending = True
 
 
 class EngineMapFeed:
@@ -549,9 +564,20 @@ class EngineMapFeed:
     with the ids of the rows it no longer has: a control that ended, an
     engine nothing of theirs points to any more, a run they stopped seeing.
 
-    Every event a viewer is sent carries the next ``seq`` of that viewer. A
-    send that timed out is lost and the rows count as sent, so the client
-    sees the gap in ``seq`` and subscribes again for a new snapshot.
+    Every update a viewer is sent carries the next ``seq`` of that viewer.
+    Rows count as sent only once their event was delivered: a send that timed
+    out or failed leaves the viewer pending, and its next tick sends it a
+    whole snapshot, so a lost update is repaired without waiting for another
+    change (a client sees no gap in ``seq`` when nothing follows).
+
+    WHO IS SENT WHAT IS JUDGED AT THE SEND. Each delivery checks the viewer,
+    its session, its subscription and its scope (``engine_map_scope``: the
+    endpoint scope, the dashboard permission, the operator privilege, the
+    runs it sees) and projects its rows inside the bounded send, with no
+    await between that judgement and the send: an update is never built for
+    one session and sent to the next, nor to a viewer a new subscription
+    replaced. The viewers are sent to at once, so a stalled one holds back no
+    other; each viewer's own events go out one at a time (``_Viewer.lock``).
     """
 
     def __init__(self, server: Any) -> None:
@@ -569,30 +595,37 @@ class EngineMapFeed:
         """
         Send ``conn`` the whole map and keep it fed from now on.
 
-        A connection attached before is started again from a new snapshot.
+        A connection attached before is started again from a new snapshot:
+        the new viewer is registered at once, so an update still queued for
+        the one it replaces finds that viewer gone and is not sent, and the
+        snapshot waits for any delivery to the old one already under way.
 
         Args:
             conn: The subscribing connection (a ``MonitorCommands``).
         """
-        scope = conn.engine_map_scope(list(self._server._task_control.values()))
-        if scope is None:
-            return
-        viewer = _Viewer(conn, getattr(conn, '_session_epoch', 0))
-        visible, operator = scope
-        state = EngineMapState(
-            list(self._server._task_control.values()), list(self._server._connections.values()), time.monotonic()
-        )
-        rows = state.project(visible, operator)
-        viewer.sent = rows
-        self._viewers[conn.get_connection_id()] = viewer
-        body = {'action': 'engine_map', 'timestamp': time.time(), 'seq': viewer.seq}
-        body.update({kind: list(rows[kind].values()) for kind in _KINDS})
-        await conn.send_event('apaevt_dashboard', body=body)
-        self._ensure_timer()
+        conn_id = conn.get_connection_id()
+        previous = self._viewers.get(conn_id)
+        lock = previous.lock if previous is not None else asyncio.Lock()
+        viewer = _Viewer(conn, getattr(conn, '_session_epoch', 0), lock)
+        self._viewers[conn_id] = viewer
+        try:
+            async with viewer.lock:
+                controls = list(self._server._task_control.values())
+                state = EngineMapState(controls, list(self._server._connections.values()), time.monotonic())
+                await self._deliver(conn_id, viewer, state, controls, subscribing=True)
+        finally:
+            # A snapshot that was not delivered is sent again by the next tick
+            if self._viewers:
+                self._ensure_timer()
 
     def detach(self, conn: Any) -> None:
         """Stop feeding ``conn``."""
         self._viewers.pop(conn.get_connection_id(), None)
+
+    def _forget(self, conn_id: int, viewer: _Viewer) -> None:
+        """Stop feeding ``viewer``, unless another viewer of the connection replaced it."""
+        if self._viewers.get(conn_id) is viewer:
+            del self._viewers[conn_id]
 
     def stop(self) -> None:
         """Forget every viewer and end the timer (the server is shutting down, or a test is over)."""
@@ -636,38 +669,82 @@ class EngineMapFeed:
         if not self._viewers:
             return
 
-        # Step 2: one reading of the server for every viewer; nothing awaits until the sends
+        # Step 2: one reading of the server for every viewer
         controls = list(self._server._task_control.values())
         state = EngineMapState(controls, list(self._server._connections.values()), time.monotonic())
-        updates: List[Tuple[int, _Viewer, Dict[str, Any]]] = []
-        for conn_id, viewer in list(self._viewers.items()):
-            scope = viewer.conn.engine_map_scope(controls)
-            if scope is None:
-                # The permission lapsed: the connection is fed nothing more until it subscribes again
-                del self._viewers[conn_id]
-                continue
-            rows = state.project(*scope)
-            body: Dict[str, Any] = {'removed': {}}
-            changed = False
-            for kind in _KINDS:
-                before, after = viewer.sent[kind], rows[kind]
-                body[kind] = [row for row_id, row in after.items() if before.get(row_id) != row]
-                body['removed'][kind] = [row_id for row_id in before if row_id not in after]
-                changed = changed or bool(body[kind]) or bool(body['removed'][kind])
-            if not changed:
-                continue
-            viewer.sent = rows
-            viewer.seq += 1
-            body.update(action='engine_map_update', timestamp=time.time(), seq=viewer.seq)
-            updates.append((conn_id, viewer, body))
 
-        # Step 3: the sends, each bounded so a client that stopped reading holds back no other
-        for conn_id, viewer, body in updates:
-            try:
-                send = viewer.conn.send_event('apaevt_dashboard', body=body)
-                await self._server._send_within(conn_id, send, 'engine map update')
-            except Exception as e:
-                self._server.debug_message(f'Failed to send an engine map update to connection {conn_id}: {e}')
+        # Step 3: every viewer at once, each send bounded, so a client that stopped reading holds back no other
+        await asyncio.gather(
+            *(self._feed_one(conn_id, viewer, state, controls) for conn_id, viewer in list(self._viewers.items()))
+        )
+
+    async def _feed_one(self, conn_id: int, viewer: _Viewer, state: EngineMapState, controls: List[Any]) -> None:
+        """One viewer's part of a tick, after any delivery to its connection still under way. Never raises."""
+        try:
+            async with viewer.lock:
+                await self._deliver(conn_id, viewer, state, controls, subscribing=False)
+        except Exception as e:
+            self._server.debug_message(f'Failed to send an engine map update to connection {conn_id}: {e}')
+
+    async def _deliver(
+        self, conn_id: int, viewer: _Viewer, state: EngineMapState, controls: List[Any], subscribing: bool
+    ) -> None:
+        """
+        Judge, project and send one viewer its snapshot or its update, in one step. The caller holds ``viewer.lock``.
+
+        Args:
+            conn_id: The connection's id.
+            viewer: The viewer.
+            state: The reading of the server to project.
+            controls: The controls ``state`` was read from, for the viewer's scope.
+            subscribing: The snapshot a subscription asked for. Its handler checked the session and set the
+                subscription just before, so only the session is judged again (it can change while the snapshot
+                waits for an earlier delivery), and the send is the handler's own, unbounded. A tick's delivery
+                is judged in full and bounded (``_send_within``).
+        """
+
+        async def judge_and_send() -> None:
+            # Step 1: judged when the send runs, with no await before it: a viewer replaced, a session ended or
+            # changed, a subscription dropped or a permission lapsed is sent nothing
+            if self._viewers.get(conn_id) is not viewer:
+                return
+            if subscribing:
+                admitted = getattr(viewer.conn, '_session_epoch', 0) == viewer.epoch
+            else:
+                admitted = self._still_subscribed(conn_id, viewer)
+            scope = viewer.conn.engine_map_scope(controls) if admitted else None
+            if scope is None:
+                # The connection is fed nothing more until it subscribes again
+                self._forget(conn_id, viewer)
+                return
+
+            # Step 2: what the viewer sees now; a viewer whose client may not hold its rows is sent them whole
+            rows = state.project(*scope)
+            if viewer.pending:
+                body: Dict[str, Any] = {'action': 'engine_map', 'timestamp': time.time(), 'seq': viewer.seq}
+                body.update({kind: list(rows[kind].values()) for kind in _KINDS})
+            else:
+                body = {'removed': {}}
+                changed = False
+                for kind in _KINDS:
+                    before, after = viewer.sent[kind], rows[kind]
+                    body[kind] = [row for row_id, row in after.items() if before.get(row_id) != row]
+                    body['removed'][kind] = [row_id for row_id in before if row_id not in after]
+                    changed = changed or bool(body[kind]) or bool(body['removed'][kind])
+                if not changed:
+                    return
+                body.update(action='engine_map_update', timestamp=time.time(), seq=viewer.seq + 1)
+
+            # Step 3: the rows count as sent once the event is delivered; one that times out or fails leaves the
+            # viewer pending, and its next tick sends a snapshot
+            viewer.pending = True
+            await viewer.conn.send_event('apaevt_dashboard', body=body)
+            viewer.sent, viewer.seq, viewer.pending = rows, body['seq'], False
+
+        if subscribing:
+            await judge_and_send()
+        else:
+            await self._server._send_within(conn_id, judge_and_send(), 'engine map update')
 
 
 def feed_of(server: Any) -> EngineMapFeed:

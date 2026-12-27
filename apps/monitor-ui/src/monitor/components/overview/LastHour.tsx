@@ -16,6 +16,8 @@ import type { IEngineMapView, NavigateHandler } from '../../engineMap/model';
 import { EngineLink } from '../../engineMap/visuals';
 import type { PickHandler } from '../../engineMap/visuals';
 import type { ActivityEvent } from '../../types';
+import { MAX_EVENTS } from '../../useDashboardData';
+import { MAX_CHANGES } from '../../useEngineMap';
 import { getEventDisplay } from '../ActivityPanel';
 import type { EventTone, IEventDisplay } from '../ActivityPanel';
 
@@ -104,7 +106,7 @@ const styles = {
 // =============================================================================
 
 /** One event, displayed, with a key for React and what it names. */
-interface IEventRow {
+export interface IEventRow {
 	/** Unique among the rows. */
 	key: string;
 	/** Its display fields. */
@@ -122,7 +124,7 @@ interface IEventRow {
  * @param events - The events, newest first.
  * @returns The rows.
  */
-function eventRows(events: readonly ActivityEvent[]): IEventRow[] {
+export function eventRows(events: readonly ActivityEvent[]): IEventRow[] {
 	const seen = new Map<string, number>();
 	return events.map((event) => {
 		const display = getEventDisplay(event);
@@ -136,6 +138,82 @@ function eventRows(events: readonly ActivityEvent[]): IEventRow[] {
 			engineId: event.source === 'map' ? event.body.engineId : undefined,
 		};
 	});
+}
+
+/** One minute of the chart. */
+export interface IMinuteBin {
+	/** The minute (epoch ms / 60000). */
+	minute: number;
+	/** The rows that arrived in it. */
+	rows: IEventRow[];
+}
+
+/** The chart's minutes and what they add up to. */
+export interface ILastHourBins {
+	/** One bin per minute, oldest first; the last is the current minute. */
+	bins: IMinuteBin[];
+	/** The first minute counted (epoch ms / 60000), or null when every minute of the hour is. */
+	from: number | null;
+	/** Events counted. */
+	count: number;
+	/** Warnings among them. */
+	warnings: number;
+}
+
+/**
+ * The first minute every list the events came from still holds whole.
+ *
+ * The events come from two capped lists: task and dashboard events
+ * ({@link MAX_EVENTS}) and engine map changes ({@link MAX_CHANGES}). A list
+ * at its cap has dropped its oldest events, so the minute of its oldest kept
+ * event, and every minute before it, may hold fewer than arrived.
+ *
+ * @param events - The events.
+ * @returns The minute (epoch ms / 60000), or null when no list is full.
+ */
+export function wholeFrom(events: readonly ActivityEvent[]): number | null {
+	let from: number | null = null;
+	const judge = (kept: readonly ActivityEvent[], cap: number): void => {
+		if (kept.length < cap) return;
+		const oldest = kept.reduce((min, event) => Math.min(min, event.receivedAt), Infinity);
+		const minute = Math.floor(oldest / 60000) + 1;
+		from = from === null ? minute : Math.max(from, minute);
+	};
+	judge(
+		events.filter((event) => event.source === 'map'),
+		MAX_CHANGES
+	);
+	judge(
+		events.filter((event) => event.source !== 'map'),
+		MAX_EVENTS
+	);
+	return from;
+}
+
+/**
+ * Bin the rows per minute over the hour that ends with the current minute.
+ * A minute a capped list may have dropped events from is drawn empty and not
+ * counted ({@link wholeFrom}): a short bar would read as a quiet minute.
+ *
+ * @param rows - The rows, from {@link eventRows}.
+ * @param events - The events the rows were made from.
+ * @param now - Epoch ms.
+ * @returns The bins and their totals.
+ */
+export function binLastHour(rows: readonly IEventRow[], events: readonly ActivityEvent[], now: number): ILastHourBins {
+	const nowMinute = Math.floor(now / 60000);
+	const cut = wholeFrom(events);
+	const bins: IMinuteBin[] = Array.from({ length: MINUTES }, (_unused, i) => ({ minute: nowMinute - (MINUTES - 1 - i), rows: [] }));
+	for (const row of rows) {
+		const minute = Math.floor(row.display.timestamp / 60000);
+		const slot = MINUTES - 1 - (nowMinute - minute);
+		if (slot >= 0 && slot < MINUTES && (cut === null || minute >= cut)) bins[slot].rows.push(row);
+	}
+	const count = bins.reduce((sum, bin) => sum + bin.rows.length, 0);
+	const warnings = bins.reduce((sum, bin) => sum + bin.rows.filter((row) => row.display.tone === 'warning').length, 0);
+	// A cut before the hour's first minute leaves every minute of it whole
+	const from = cut !== null && cut > bins[0].minute ? cut : null;
+	return { bins, from, count, warnings };
 }
 
 /**
@@ -177,18 +255,15 @@ export const LastHour: React.FC<ILastHourProps> = ({ events, view, onPick, onNav
 	// One bin per minute, oldest first; bin 59 is the current minute
 	const now = Date.now();
 	const nowMinute = Math.floor(now / 60000);
-	const bins = Array.from({ length: MINUTES }, (_unused, i) => ({ minute: nowMinute - (MINUTES - 1 - i), rows: [] as IEventRow[] }));
-	for (const row of rows) {
-		const minute = Math.floor(row.display.timestamp / 60000);
-		const slot = MINUTES - 1 - (nowMinute - minute);
-		if (slot >= 0 && slot < MINUTES) bins[slot].rows.push(row);
-	}
-	const inHour = bins.reduce((sum, bin) => sum + bin.rows.length, 0);
-	const warnings = bins.reduce((sum, bin) => sum + bin.rows.filter((row) => row.display.tone === 'warning').length, 0);
+	const { bins, from, count: inHour, warnings } = binLastHour(rows, events, now);
 	const unit = (BASE_Y - 6) / Math.max(3, ...bins.map((bin) => bin.rows.length));
+
+	// Older events were dropped from a full list: the chart counts from the first minute it holds whole, and says so
+	const since = from === null ? null : minuteText(from * 60000);
 
 	const actions = (
 		<span style={styles.key}>
+			{since !== null && <span title="Older events are no longer kept, so the minutes before this are not counted">counted since {since}</span>}
 			<span style={styles.keyItem}>
 				<span style={styles.swatch(false)} aria-hidden />
 				events
@@ -206,7 +281,7 @@ export const LastHour: React.FC<ILastHourProps> = ({ events, view, onPick, onNav
 	return (
 		<Card header="Last hour" headerActions={actions}>
 			{/* Raw SVG: the shell has no bar chart */}
-			<svg style={styles.chart} viewBox={`0 0 ${CHART_W} ${CHART_H}`} preserveAspectRatio="none" role="img" aria-label={`Events per minute, last hour: ${plural(inHour, 'event')}, ${plural(warnings, 'warning')}`}>
+			<svg style={styles.chart} viewBox={`0 0 ${CHART_W} ${CHART_H}`} preserveAspectRatio="none" role="img" aria-label={`Events per minute, ${since === null ? 'last hour' : `since ${since}`}: ${plural(inHour, 'event')}, ${plural(warnings, 'warning')}`}>
 				<defs>
 					<pattern id={hatchId} width={5} height={5} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
 						<rect width={5} height={5} fill={WARN_COLOR} opacity={0.3} />
@@ -219,7 +294,7 @@ export const LastHour: React.FC<ILastHourProps> = ({ events, view, onPick, onNav
 					const rest = bin.rows.length - warn;
 					const x = i * BAR_W + 1.5;
 					const lines = bin.rows.slice(0, 5).map((row) => `${row.display.label}${row.display.tone === 'warning' ? ' (warning)' : ''}: ${row.display.message.length > 64 ? `${row.display.message.slice(0, 63)}…` : row.display.message}`);
-					const tip = [`${minuteText(bin.minute * 60000)}: ${plural(bin.rows.length, 'event')}`, ...lines, ...(bin.rows.length > 5 ? [`and ${bin.rows.length - 5} more`] : [])].join('\n');
+					const tip = from !== null && bin.minute < from ? `${minuteText(bin.minute * 60000)}: not counted (older events are no longer kept)` : [`${minuteText(bin.minute * 60000)}: ${plural(bin.rows.length, 'event')}`, ...lines, ...(bin.rows.length > 5 ? [`and ${bin.rows.length - 5} more`] : [])].join('\n');
 					return (
 						<g key={`m${bin.minute}`}>
 							{warn > 0 && <rect x={x} y={BASE_Y - warn * unit} width={BAR_W - 3} height={warn * unit} fill={`url(#${hatchId})`} />}

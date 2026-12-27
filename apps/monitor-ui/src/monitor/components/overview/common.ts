@@ -16,7 +16,7 @@ import { useEffect, useState } from 'react';
 import type { KeyboardEvent, RefObject } from 'react';
 import { TASK_CELL_COLOR, cellBoxStyle } from '../../engineMap/visuals';
 import { ENGINE_KIND_TITLE, plural, shapeLabel } from '../../engineMap/model';
-import type { EngineMapEngine, IEngineMapView, IEngineView, ITaskView, TaskCellState } from '../../engineMap/model';
+import type { AttentionReason, EngineMapEngine, IEngineMapView, IEngineView, IMonitorFilter, ITaskView, TaskCellState } from '../../engineMap/model';
 
 // =============================================================================
 // COLOURS
@@ -74,6 +74,42 @@ export function meanCpu(engines: readonly IEngineView[]): number | null {
 	if (known.length === 0) return null;
 	return Math.round(known.reduce((sum, cpu) => sum + cpu, 0) / known.length);
 }
+
+/**
+ * CPU percent summed over engines, as the share of the host it is.
+ *
+ * The server already divides each engine's CPU by the host's logical CPU
+ * count (task_metrics.py, `_apply_process_tree`), so an engine's figure is
+ * its share of the whole host and the sum is the engines' share together:
+ * four busy CPUs of eight arrive as 50, never as 400.
+ *
+ * @param percent - The summed CPU percent.
+ * @returns Whole percent, with its sign.
+ */
+export const hostCpuText = (percent: number): string => `${Math.round(percent)}%`;
+
+// =============================================================================
+// LINKS — the filter an Overview link hands the Engines page
+// =============================================================================
+
+/**
+ * The filter a "Needs attention" group's "Show on Engines" link hands over:
+ * the group's own reason, so the link shows the tasks the group counts. A
+ * task's one-word state cannot say it: a releasing task in a young drain
+ * shows 'draining'.
+ *
+ * @param reason - The group's reason.
+ * @param tasks - The group's tasks.
+ * @returns The filter.
+ */
+export function attentionGroupFilter(reason: AttentionReason, tasks: readonly ITaskView[]): IMonitorFilter {
+	const filter: IMonitorFilter = { attentionOnly: true, attention: reason };
+	// The state narrows too when every task in the group shows it, so the page's state selector agrees with the group
+	return tasks.every((task) => task.cell === reason) ? { ...filter, state: reason } : filter;
+}
+
+/** The filter the "Pipes open" card hands over: every task with a pipe open, whatever its one-word state. */
+export const OPEN_PIPES_FILTER: IMonitorFilter = { openPipesOnly: true };
 
 // =============================================================================
 // STATE PAINT — a task state as an SVG fill and stroke

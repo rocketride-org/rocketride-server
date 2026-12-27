@@ -29,7 +29,7 @@ import type { CSSProperties, ReactNode } from 'react';
 import { Button, Chip, LabelValue, commonStyles, formatBytes, formatTime, formatUptime } from 'shell';
 import { TASK_CELL_COLOR, cellBoxStyle, Mono } from '../../engineMap/visuals';
 import type { PickHandler } from '../../engineMap/visuals';
-import { ENGINE_KIND_TITLE, callerLabel, environmentLayers, orgLabel } from '../../engineMap/model';
+import { ENGINE_KIND_TITLE, callerLabel, environmentLayers, orgLabel, pipeRunsOnSet } from '../../engineMap/model';
 import type { EngineMapControl, EngineMapGlobalSet, IEngineMapView, IPipeView, ITaskView } from '../../engineMap/model';
 
 // =============================================================================
@@ -308,14 +308,15 @@ export const KeyedBy: React.FC<{ task: ITaskView; set: EngineMapGlobalSet }> = (
  * A pipe is opened by one caller of one task on one engine, and runs on that
  * caller's set there. Two sets of one caller on one engine (an old
  * configuration being released beside the new one) cannot be told apart from
- * the pipe, so both list the same pipes.
+ * the pipe, so both list the same pipes: a display labels such a list as the
+ * caller's on the engine when the model's `setSharesPipes` says so.
  *
  * @param task - The set's task.
  * @param set - The set.
  * @returns The pipes.
  */
 export function pipesOfSet(task: ITaskView, set: EngineMapGlobalSet): IPipeView[] {
-	return task.control.openPipes.filter((pipe) => pipe.engineId === set.engineId && (set.callerId == null || pipe.openerId === set.callerId)).map((pipe) => ({ task, pipe }));
+	return task.control.openPipes.filter((pipe) => pipeRunsOnSet(pipe, set)).map((pipe) => ({ task, pipe }));
 }
 
 /**

@@ -75,6 +75,10 @@ const styles = {
 		minWidth: 0,
 		minHeight: 0,
 	} as CSSProperties,
+	// The Engines page while an IGlobal context page takes its place
+	hidden: {
+		display: 'none',
+	} as CSSProperties,
 };
 
 // =============================================================================
@@ -242,7 +246,15 @@ const MonitorView: React.FC<IMonitorViewProps> = ({ documentTitle, data, events,
 					}
 				: loading,
 			engines: {
-				content: <div style={commonStyles.tabContent}>{contextSet != null ? <GlobalContextPage setId={contextSet} view={view} onBack={() => setContextSet(null)} onPick={setPick} /> : <EnginesPanel map={map} onPick={setPick} selected={pick} filter={enginesFilter} />}</div>,
+				content: (
+					<div style={commonStyles.tabContent}>
+						{contextSet != null && <GlobalContextPage setId={contextSet} view={view} onBack={() => setContextSet(null)} onPick={setPick} />}
+						{/* Hidden, not unmounted, while a context page is open (as TabPanel hides a page): its filters and sort are there on the way back */}
+						<div style={contextSet != null ? styles.hidden : undefined}>
+							<EnginesPanel map={map} onPick={setPick} selected={pick} filter={enginesFilter} />
+						</div>
+					</div>
+				),
 			},
 			connections: data
 				? {
@@ -259,7 +271,7 @@ const MonitorView: React.FC<IMonitorViewProps> = ({ documentTitle, data, events,
 			tasks: {
 				content: (
 					<div style={commonStyles.tabContent}>
-						<TasksPanel map={view} onPick={setPick} filter={tasksFilter} />
+						<TasksPanel map={view} onPick={setPick} filter={tasksFilter} mapError={map.error} />
 					</div>
 				),
 			},

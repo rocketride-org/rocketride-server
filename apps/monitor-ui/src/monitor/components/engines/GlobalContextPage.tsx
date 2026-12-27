@@ -34,7 +34,7 @@
 import React from 'react';
 import type { CSSProperties } from 'react';
 import { Button, Card, ContentHeader, EmptyState, LabelValue, commonStyles, formatBytes, formatNumber } from 'shell';
-import { ENGINE_KIND_TITLE, callerLabel, plural } from '../../engineMap/model';
+import { ENGINE_KIND_TITLE, callerLabel, plural, setSharesPipes } from '../../engineMap/model';
 import type { IEngineMapView } from '../../engineMap/model';
 import { Mono, StateTag } from '../../engineMap/visuals';
 import type { PickHandler } from '../../engineMap/visuals';
@@ -202,7 +202,8 @@ export const GlobalContextPage: React.FC<IGlobalContextPageProps> = ({ setId, vi
 				</div>
 
 				<div style={styles.wide}>
-					<Card header={`Open pipes (${plural(pipes.length, 'pipe')})`}>
+					{/* A pipe names its caller, not its set: when another set of this task takes the same caller's pipes, the count is the caller's */}
+					<Card header={`Open pipes${setSharesPipes(task, set) ? ' (caller-wide)' : ''} (${plural(pipes.length, 'pipe')})`}>
 						<PipeList pipes={pipes} showTask={false} view={view} onPick={onPick} limit={50} />
 					</Card>
 				</div>

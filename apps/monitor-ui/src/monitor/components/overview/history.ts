@@ -14,11 +14,14 @@
 //
 // Module-level, as useEngineMap keeps its map: the samples survive page
 // switches (the timer runs only while an Overview is mounted, so time away
-// shows as a gap, not as invented values).
+// shows as a gap, not as invented values), but not a change of the signed-in
+// account: the shell signs in again without reloading the page, and the
+// CPU and memory figures are the last account's to see.
 // =============================================================================
 
 import { useEffect, useSyncExternalStore } from 'react';
-import { useLatest } from 'shell';
+import { ConnectionManager, useLatest } from 'shell';
+import { watchAccount } from '../../useEngineMap';
 
 // =============================================================================
 // CONSTANTS
@@ -76,6 +79,9 @@ const _listeners = new Set<() => void>();
 const _readers: (() => IOverviewReading)[] = [];
 let _timer: ReturnType<typeof setInterval> | null = null;
 
+/** Whether the account watch is on: from the first reader for the life of the page, since the samples outlive every reader. */
+let _watchingAccount = false;
+
 /** Publish the samples to every consumer. */
 function _emit(): void {
 	_listeners.forEach((fn) => fn());
@@ -95,11 +101,20 @@ function _sample(): void {
 /**
  * Register a reader: the timer starts with the first one, and a first sample
  * is taken at once when the last one is older than {@link SAMPLE_MS}.
+ * {@link useOverviewHistory} registers the mounted page's; exported so the
+ * store can be driven without rendering.
  *
  * @param reader - Reads the page's current numbers.
  * @returns Unregisters it; the timer stops with the last one.
  */
-function _register(reader: () => IOverviewReading): () => void {
+export function registerOverviewReader(reader: () => IOverviewReading): () => void {
+	if (!_watchingAccount) {
+		_watchingAccount = true;
+		watchAccount(ConnectionManager.getInstance(), () => {
+			_samples = [];
+			_emit();
+		});
+	}
 	_readers.push(reader);
 	const last = _samples[_samples.length - 1];
 	if (!last || Date.now() - last.at >= SAMPLE_MS) _sample();
@@ -127,15 +142,21 @@ function _register(reader: () => IOverviewReading): () => void {
 export function useOverviewHistory(read: () => IOverviewReading): IOverviewSample[] {
 	const latest = useLatest(read);
 
-	useEffect(() => _register(() => latest.current()), [latest]);
+	useEffect(() => registerOverviewReader(() => latest.current()), [latest]);
 
-	return useSyncExternalStore(
-		(cb) => {
-			_listeners.add(cb);
-			return () => _listeners.delete(cb);
-		},
-		() => _samples
-	);
+	return useSyncExternalStore((cb) => {
+		_listeners.add(cb);
+		return () => _listeners.delete(cb);
+	}, overviewSamples);
+}
+
+/**
+ * The samples kept, as {@link useOverviewHistory} reads them.
+ *
+ * @returns The samples, oldest first.
+ */
+export function overviewSamples(): IOverviewSample[] {
+	return _samples;
 }
 
 // =============================================================================

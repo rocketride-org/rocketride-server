@@ -31,7 +31,9 @@ dormant task, a restarted task with a pipe draining on its old engine, and an
 old IGlobal set being released.
 """
 
+import asyncio
 import time
+from contextlib import suppress
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -198,6 +200,18 @@ def test_a_listener_engines_own_set_belongs_to_its_one_control():
 
     assert rows['engines'][0]['kind'] == 'self-driven'
     assert [row['controlId'] for row in rows['globalSets']] == [control.control_id]
+
+
+def test_a_listener_engines_own_set_is_its_current_set():
+    """The default set carries no configuration key, while its control has one: it is still the set the engine runs on."""
+    engine = _engine('shape-hash~control:org-1', self_driven=True)
+    control = _control(1, engine)
+    engine.holds = frozenset({control.key})
+    _built(engine, None)
+
+    (found,) = _map([control])['globalSets']
+
+    assert (found['globalKey'], found['state'], found['current']) == ('', 'ready', True)
 
 
 def test_a_dormant_control_points_to_no_engine_and_its_stopped_engine_is_not_listed():
@@ -370,18 +384,32 @@ def _viewer(conn_id, *, visible=None, operator=True):
     return conn
 
 
-def _server(controls, conns):
-    """A stand-in server holding ``controls`` and the connections."""
+def _server(controls, conns, send_within=None):
+    """A stand-in server holding ``controls`` and the connections; its bounded send awaits the send unless given another."""
 
-    async def send_within(conn_id, send, what):
+    async def deliver(conn_id, send, what):
         await send
 
     return SimpleNamespace(
         _task_control={c.key: c for c in controls},
         _connections={c.get_connection_id(): c for c in conns},
-        _send_within=send_within,
+        _send_within=send_within or deliver,
         debug_message=MagicMock(),
     )
+
+
+def _stalls_until(gate, delivered):
+    """A ``send_event`` that waits for ``gate`` while it is unset, and records each body it delivered."""
+
+    async def send_event(event, body):
+        await gate.wait()
+        delivered.append(body)
+
+    return send_event
+
+
+#: Turns of the event loop a test gives the feed's concurrent sends: a count of scheduling steps, not a time
+_LOOP_TURNS = 10
 
 
 def _bodies(conn):
@@ -545,6 +573,140 @@ async def test_an_idle_control_reads_the_same_last_activity_every_tick():
         feed.stop()
 
     assert len(_bodies(conn)) == 1
+
+
+# ---------------------------------------------------------------------------
+# The feed: who is sent what is judged at the send
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('change', ['reauthenticated', 'permission lapsed', 'run no longer visible'])
+async def test_an_update_is_judged_when_it_is_sent_not_when_it_was_built(change):
+    """A session or a sight that changes after an update was handed to its bounded send is the one that judges it."""
+    engine = _engine('shape-hash:user-1')
+    control = _control(1, engine)
+    conn = _viewer(1, visible={control.key}, operator=False)
+
+    async def send_within(conn_id, send, what):
+        # The change lands between the feed handing the update over and the send running
+        if change == 'reauthenticated':
+            conn._session_epoch += 1
+            conn._monitors.clear()
+        elif change == 'permission lapsed':
+            conn.scope = None
+        else:
+            conn.scope = (set(), False)
+        await send
+
+    feed = EngineMapFeed(_server([control], [conn], send_within))
+    try:
+        await feed.attach(conn)
+        control.stats.totalCount += 1
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    # The changed row of the run went to no one: the new session, or a viewer that no longer sees it
+    sent_rows = [row for body in _bodies(conn)[1:] for row in body['controls']]
+    assert sent_rows == []
+
+
+@pytest.mark.asyncio
+async def test_an_update_queued_for_a_viewer_a_new_subscription_replaced_is_not_sent():
+    """A connection that subscribes again while its update waits behind another viewer's send is sent no update of the old map."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    replaced, other = _viewer(1), _viewer(2)
+
+    async def send_within(conn_id, send, what):
+        if conn_id == other.get_connection_id() and control.key in server._task_control:
+            # While the other viewer's send is under way, the task ends and the first connection subscribes again
+            del server._task_control[control.key]
+            await feed.attach(replaced)
+        await send
+
+    server = _server([control], [replaced, other], send_within)
+    feed = EngineMapFeed(server)
+    try:
+        await feed.attach(other)
+        await feed.attach(replaced)
+        control.stats.totalCount += 1
+        await feed.tick()
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    # The new snapshot (no task) is the last word: the old update would have brought the ended task back
+    actions = [(body['action'], body['seq'], len(body['controls'])) for body in _bodies(replaced)]
+    assert actions == [('engine_map', 0, 1), ('engine_map', 0, 0)]
+
+
+@pytest.mark.asyncio
+async def test_an_update_that_was_not_delivered_is_repaired_by_a_snapshot_on_the_next_tick():
+    """The update removing the last task times out; nothing else changes, and the next tick still sends the map without it."""
+    engine = _engine('shape-hash:user-1')
+    control = _control(1, engine)
+    conn = _viewer(1)
+    gate, delivered = asyncio.Event(), []
+    gate.set()
+    conn.send_event = AsyncMock(side_effect=_stalls_until(gate, delivered))
+
+    async def send_within(conn_id, send, what):
+        # The bound runs out while the client is not reading: the send is cancelled and the event lost
+        sending = asyncio.ensure_future(send)
+        await asyncio.sleep(0)
+        if not sending.done():
+            sending.cancel()
+            with suppress(asyncio.CancelledError):
+                await sending
+
+    server = _server([control], [conn], send_within)
+    feed = EngineMapFeed(server)
+    try:
+        await feed.attach(conn)
+        del server._task_control[control.key]
+        gate.clear()
+        await feed.tick()
+        gate.set()
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    assert [(body['action'], body['controls']) for body in delivered] == [
+        ('engine_map', [_bodies(conn)[0]['controls'][0]]),
+        ('engine_map', []),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_that_stopped_reading_holds_back_no_other():
+    """The first viewer's send stalls; the second viewer's update goes out while it does."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    stalled, healthy = _viewer(1), _viewer(2)
+    gate, delivered = asyncio.Event(), []
+    gate.set()
+    stalled.send_event = AsyncMock(side_effect=_stalls_until(gate, delivered))
+    feed = EngineMapFeed(_server([control], [stalled, healthy]))
+    try:
+        await feed.attach(stalled)
+        await feed.attach(healthy)
+        gate.clear()
+        control.stats.totalCount += 1
+        ticking = asyncio.ensure_future(feed.tick())
+        for _ in range(_LOOP_TURNS):
+            await asyncio.sleep(0)
+        healthy_sent, stalled_sent = len(_bodies(healthy)), len(delivered)
+        gate.set()
+        await ticking
+    finally:
+        gate.set()
+        feed.stop()
+
+    # The healthy viewer had its update while the stalled one had still only its snapshot
+    assert (healthy_sent, stalled_sent) == (2, 1)
+    assert len(delivered) == 2
 
 
 def test_a_server_has_one_feed():

@@ -2023,6 +2023,11 @@ class TaskServer(DAPBase):
                 },
             },
             user_id=conn_user_id,
+            # A connection that never signed in belongs to no account, and an event with no
+            # user is filtered by none: it is an operator's, as a failed sign-in is. DASHBOARD
+            # on the wildcard needs task.monitor and no more, so without this every such
+            # subscriber would be told of connections that are not theirs
+            operator=conn_user_id is None,
         )
 
         # Close any open file store handles for this connection. The handle

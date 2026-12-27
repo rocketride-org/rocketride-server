@@ -18,7 +18,7 @@ import { Button, Card, StatusDot, commonStyles, formatNumber, formatTime, format
 import { plural } from '../../engineMap/model';
 import type { IEngineMapView, IVerdict, NavigateHandler } from '../../engineMap/model';
 import type { DashboardResponse } from '../../types';
-import { ENGINE_COLOR } from './common';
+import { ENGINE_COLOR, OPEN_PIPES_FILTER, hostCpuText } from './common';
 import { completionRate, seriesOf } from './history';
 import type { IOverviewSample, ISeriesPoint } from './history';
 import { Sparkline } from './Sparkline';
@@ -238,9 +238,6 @@ function changeText(points: readonly ISeriesPoint[], format: (value: number) => 
 	return `${flat ? 'flat' : `${delta > 0 ? '+' : '-'}${size}`} in ${minutes} min`;
 }
 
-/** CPU percent summed over engines, as cores. */
-const asCores = (percent: number): string => (percent / 100).toFixed(1);
-
 /** Memory in MB, as GB once it is at least a gigabyte. */
 const asMemory = (mb: number): { value: string; unit: string } => (mb >= 1024 ? { value: (mb / 1024).toFixed(1), unit: 'GB' } : { value: String(Math.round(mb)), unit: 'MB' });
 
@@ -294,7 +291,7 @@ export const PulseStrip: React.FC<IPulseStripProps> = ({ view, mapError, data, s
 			format: (value) => String(Math.round(value)),
 			color: 'var(--rr-color-success)',
 			sub: ready ? `for ${plural(view.busyTasks, 'task')} on ${plural(view.busyEngines, 'engine')}` : waiting,
-			onClick: () => onNavigate('engines', { state: 'inflight' }),
+			onClick: () => onNavigate('engines', OPEN_PIPES_FILTER),
 		},
 		{
 			id: 'rate',
@@ -310,10 +307,10 @@ export const PulseStrip: React.FC<IPulseStripProps> = ({ view, mapError, data, s
 		{
 			id: 'cpu',
 			label: 'CPU',
-			value: ready && measured.length > 0 ? asCores(cpuNow) : '-',
-			unit: 'cores',
+			value: ready && measured.length > 0 ? hostCpuText(cpuNow) : '-',
+			unit: 'of host',
 			points: seriesOf(samples, (sample) => sample.cpu),
-			format: asCores,
+			format: hostCpuText,
 			color: ENGINE_COLOR,
 			sub: !ready ? waiting : measured.length > 0 ? `across ${measured.length} of ${plural(view.engines.length, 'engine')}` : 'shared engine figures go to operators',
 			onClick: () => onNavigate('engines', {}),

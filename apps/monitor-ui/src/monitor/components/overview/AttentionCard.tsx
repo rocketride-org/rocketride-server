@@ -16,10 +16,10 @@ import React from 'react';
 import type { CSSProperties } from 'react';
 import { Button, Card, Chip, EmptyState, commonStyles } from 'shell';
 import { ATTENTION_HELP, ATTENTION_LABEL, plural } from '../../engineMap/model';
-import type { AttentionReason, IEngineMapView, IMonitorFilter, NavigateHandler, TaskCellState } from '../../engineMap/model';
+import type { AttentionReason, IEngineMapView, NavigateHandler, TaskCellState } from '../../engineMap/model';
 import { TaskCell, cellBoxStyle } from '../../engineMap/visuals';
 import type { PickHandler } from '../../engineMap/visuals';
-import { enginesOfTasks, groupByAgent } from './common';
+import { attentionGroupFilter, enginesOfTasks, groupByAgent } from './common';
 
 // =============================================================================
 // CONSTANTS AND STYLES
@@ -142,8 +142,7 @@ export const AttentionCard: React.FC<IAttentionCardProps> = ({ view, mapError, o
 				<EmptyState title="Nothing needs attention" description="No task is failing, and no drain or release has gone on too long." />
 			) : (
 				groups.map(({ reason, tasks }, index) => {
-					// Show on Engines narrows to the state too when every task in the group shows it
-					const filter: IMonitorFilter = tasks.every((task) => task.cell === REASON_CELL[reason]) ? { attentionOnly: true, state: REASON_CELL[reason] } : { attentionOnly: true };
+					const filter = attentionGroupFilter(reason, tasks);
 					const agents = groupByAgent(tasks);
 					const engines = enginesOfTasks(tasks, view).size;
 					return (

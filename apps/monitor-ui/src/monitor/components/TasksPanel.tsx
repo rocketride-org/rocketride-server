@@ -49,10 +49,34 @@ export interface ITasksPanelProps {
 	onPick: PickHandler;
 	/** A filter handed over by another page ("show these tasks"); applied when it changes. */
 	filter?: IMonitorFilter;
+	/** Why the engine map could not be subscribed (from useEngineMap().error), or null. */
+	mapError?: string | null;
 }
 
 /** The page's two views. */
 type TasksView = 'agents' | 'all';
+
+/** Why the page has no rows to show: the map was refused, no map yet, no tasks, or none that match. */
+export type TasksEmptyReason = 'unavailable' | 'waiting' | 'none' | 'nomatch';
+
+/**
+ * Why the page has no rows to show, or null when it has some.
+ *
+ * A refused subscription comes first, as on the Engines page: after a refusal
+ * no snapshot is on its way, so "waiting" would never end.
+ *
+ * @param map - The engine map view.
+ * @param mapError - Why the engine map could not be subscribed, or null.
+ * @param matching - How many tasks pass the filter.
+ * @returns The reason, or null.
+ */
+export function tasksEmptyReason(map: Pick<IEngineMapView, 'ready' | 'tasks'>, mapError: string | null | undefined, matching: number): TasksEmptyReason | null {
+	if (mapError) return 'unavailable';
+	if (!map.ready) return 'waiting';
+	if (map.tasks.length === 0) return 'none';
+	if (matching === 0) return 'nomatch';
+	return null;
+}
 
 // =============================================================================
 // CONSTANTS
@@ -124,7 +148,7 @@ const styles = {
  * @param props - {@link ITasksPanelProps}.
  * @returns The tools row and the task card.
  */
-export const TasksPanel: React.FC<ITasksPanelProps> = ({ map, onPick, filter }) => {
+export const TasksPanel: React.FC<ITasksPanelProps> = ({ map, onPick, filter, mapError }) => {
 	// ── Filter and view state ─────────────────────────────────────────────
 	const [viewMode, setViewMode] = useState<TasksView>('agents');
 	const [query, setQuery] = useState(filter?.query ?? '');
@@ -180,13 +204,16 @@ export const TasksPanel: React.FC<ITasksPanelProps> = ({ map, onPick, filter }) 
 
 	const summary = <span style={styles.headerCount}>{`${plural(matching.length, 'task')} in ${plural(agents.length, 'agent')}`}</span>;
 
-	// ── Empty: no snapshot yet, no tasks, or nothing matches ──────────────
+	// ── Empty: the map refused, no snapshot yet, no tasks, or nothing matches ──
+	const emptyReason = tasksEmptyReason(map, mapError, matching.length);
 	let empty: React.ReactNode = null;
-	if (!map.ready) {
+	if (emptyReason === 'unavailable') {
+		empty = <EmptyState title="The engine map is not available" description={mapError ?? undefined} />;
+	} else if (emptyReason === 'waiting') {
 		empty = <EmptyState title="Waiting for the engine map" description="The server sends every task once this monitor subscribes." />;
-	} else if (map.tasks.length === 0) {
+	} else if (emptyReason === 'none') {
 		empty = <EmptyState title="No tasks" description="No task is running on this server right now." />;
-	} else if (matching.length === 0) {
+	} else if (emptyReason === 'nomatch') {
 		empty = (
 			<EmptyState
 				title="No task matches the filter"

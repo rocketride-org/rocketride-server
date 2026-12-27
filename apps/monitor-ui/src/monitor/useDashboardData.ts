@@ -34,6 +34,7 @@ import { useShellConnection } from 'shell';
 import { ConnectionManager } from 'shell';
 import { parseActivityEvent } from './index';
 import type { DashboardResponse, ActivityEvent } from './index';
+import { watchAccount } from './useEngineMap';
 
 // =============================================================================
 // CONSTANTS
@@ -42,8 +43,8 @@ import type { DashboardResponse, ActivityEvent } from './index';
 /** Dashboard polling interval in milliseconds. */
 const POLL_INTERVAL = 3000;
 
-/** Maximum number of activity events to keep in memory. */
-const MAX_EVENTS = 200;
+/** Maximum number of activity events to keep in memory (the Overview's hour chart knows a full list has lost its oldest). */
+export const MAX_EVENTS = 200;
 
 // =============================================================================
 // MODULE-LEVEL SINGLETON STATE
@@ -175,9 +176,24 @@ function _fetchDashboard(): Promise<void> {
 	return _fetchPromise;
 }
 
+/** Whether the account watch is on: once, for the page's lifetime. */
+let _watchingAccount = false;
+
 /** Start polling and event subscription. */
 function _start(): void {
 	if (_intervalId) return;
+
+	// The dashboard and the activity are kept across page switches, not across accounts:
+	// the shell signs in again without a reload, and the next account is never shown the last one's
+	if (!_watchingAccount) {
+		_watchingAccount = true;
+		watchAccount(ConnectionManager.getInstance(), () => {
+			_data = null;
+			_events = [];
+			_error = null;
+			_emit();
+		});
+	}
 
 	// Initial fetch
 	_fetchDashboard();

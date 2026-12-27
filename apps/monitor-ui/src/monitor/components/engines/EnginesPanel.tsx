@@ -35,10 +35,10 @@
 // =============================================================================
 
 import React, { useEffect, useMemo, useState } from 'react';
-import type { CSSProperties } from 'react';
-import { Banner, Button, Card, Checkbox, EmptyState, InputField, SelectMenu, commonStyles } from 'shell';
-import { ENGINE_KIND_TITLE, TASK_CELL_LABEL, TASK_CELL_STATES, plural, shapeLabel, taskSearchText } from '../../engineMap/model';
-import type { EngineMapEngine, IEngineView, IMonitorFilter, ITaskView, TaskCellState } from '../../engineMap/model';
+import type { CSSProperties, ReactNode } from 'react';
+import { Banner, Button, Card, Checkbox, Chip, EmptyState, InputField, SelectMenu, commonStyles } from 'shell';
+import { ATTENTION_LABEL, ENGINE_KIND_TITLE, TASK_CELL_LABEL, TASK_CELL_STATES, cellsToDraw, countMatchingTasks, plural, shapeLabel, taskSearchText } from '../../engineMap/model';
+import type { AttentionReason, EngineMapEngine, IEngineView, IMonitorFilter, ITaskView, TaskCellState } from '../../engineMap/model';
 import { MEMORY_METER_FULL_MB, Meter, Mono, StateLegend, TaskCell } from '../../engineMap/visuals';
 import type { MonitorPick, PickHandler } from '../../engineMap/visuals';
 import type { IEngineMapData } from '../../useEngineMap';
@@ -186,15 +186,21 @@ export interface IEnginesPanelProps {
 // PARTS
 // =============================================================================
 
-/** The cells of a list of tasks, capped, most pressing first (the order the view gives them in). */
-const Cells: React.FC<{ tasks: ITaskView[]; matches: (task: ITaskView) => boolean; filtering: boolean; selectedTask: string | null; onPick: PickHandler }> = ({ tasks, matches, filtering, selectedTask, onPick }) => (
-	<div style={styles.cells}>
-		{tasks.slice(0, CELL_CAP).map((task) => (
-			<TaskCell key={task.control.controlId} task={task} onPick={onPick} dim={filtering && !matches(task)} selected={selectedTask === task.control.controlId} />
-		))}
-		{tasks.length > CELL_CAP && <span style={styles.more}>+{tasks.length - CELL_CAP} more: open the engine</span>}
-	</div>
-);
+/**
+ * The cells of a list of tasks, capped, most pressing first (the order the view gives them in); while
+ * filtering, the matches lead, so none is cut off by the cap. `more` says what to do about the cells left out.
+ */
+const Cells: React.FC<{ tasks: ITaskView[]; matches: (task: ITaskView) => boolean; filtering: boolean; selectedTask: string | null; onPick: PickHandler; cap?: number; more: (hidden: number) => ReactNode }> = ({ tasks, matches, filtering, selectedTask, onPick, cap = CELL_CAP, more }) => {
+	const { shown, hidden } = cellsToDraw(tasks, matches, filtering, cap);
+	return (
+		<div style={styles.cells}>
+			{shown.map((task) => (
+				<TaskCell key={task.control.controlId} task={task} onPick={onPick} dim={filtering && !matches(task)} selected={selectedTask === task.control.controlId} />
+			))}
+			{hidden > 0 && <span style={styles.more}>{more(hidden)}</span>}
+		</div>
+	);
+};
 
 /** One engine as a tile: its head (kind, shape, meters), its counts, and one cell per task on it. */
 const EngineTile: React.FC<{ found: IEngineView; hit: number; matches: (task: ITaskView) => boolean; filtering: boolean; selected: MonitorPick | null; selectedTask: string | null; onPick: PickHandler }> = ({ found, hit, matches, filtering, selected, selectedTask, onPick }) => {
@@ -237,7 +243,7 @@ const EngineTile: React.FC<{ found: IEngineView; hit: number; matches: (task: IT
 					</>
 				)}
 			</div>
-			<Cells tasks={tasks} matches={matches} filtering={filtering} selectedTask={selectedTask} onPick={onPick} />
+			<Cells tasks={tasks} matches={matches} filtering={filtering} selectedTask={selectedTask} onPick={onPick} more={(hidden) => `+${hidden} more: open the engine`} />
 		</div>
 	);
 };
@@ -261,6 +267,11 @@ export const EnginesPanel: React.FC<IEnginesPanelProps> = ({ map, onPick, select
 	const [kind, setKind] = useState<EngineMapEngine['kind'] | ''>('');
 	const [sort, setSort] = useState<SortId>('tasks');
 	const [attentionOnly, setAttentionOnly] = useState(false);
+	// The two narrowings only a link from another page sets: one attention reason, and tasks with a pipe open
+	const [reason, setReason] = useState<AttentionReason | ''>('');
+	const [openPipesOnly, setOpenPipesOnly] = useState(false);
+	// Whether the tray draws every task on no engine, past the cap
+	const [looseAll, setLooseAll] = useState(false);
 
 	// A filter another page handed over replaces this page's own
 	useEffect(() => {
@@ -269,21 +280,27 @@ export const EnginesPanel: React.FC<IEnginesPanelProps> = ({ map, onPick, select
 		setState(filter.state ?? '');
 		setKind(filter.engineKind ?? '');
 		setAttentionOnly(filter.attentionOnly ?? false);
+		setReason(filter.attention ?? '');
+		setOpenPipesOnly(filter.openPipesOnly ?? false);
 		if (filter.attentionOnly) setSort('attention');
 	}, [filter]);
 
 	const wanted = query.trim().toLowerCase();
-	const filtering = wanted !== '' || state !== '' || attentionOnly;
+	const filtering = wanted !== '' || state !== '' || attentionOnly || reason !== '' || openPipesOnly;
 
 	/** Whether a task passes the page's filter. */
 	const matches = useMemo(
 		() =>
 			(task: ITaskView): boolean => {
 				if (attentionOnly && task.attention == null) return false;
+				// A task's reason and its open pipes are not its one-word state: a releasing task in a
+				// young drain shows 'draining', and a draining task can still have a pipe open
+				if (reason !== '' && task.attention !== reason) return false;
+				if (openPipesOnly && task.control.openPipes.length === 0) return false;
 				if (state !== '' && task.cell !== state) return false;
 				return wanted === '' || taskSearchText(task.control).includes(wanted);
 			},
-		[attentionOnly, state, wanted]
+		[attentionOnly, openPipesOnly, reason, state, wanted]
 	);
 
 	// The tiles: engines of the chosen kind, those with a match when filtering, in the chosen order
@@ -306,7 +323,9 @@ export const EnginesPanel: React.FC<IEnginesPanelProps> = ({ map, onPick, select
 
 	// The summary at the right of the toolbar
 	const onEngines = view.tasks.length - view.loose.length;
-	const summary = filtering || kind !== '' ? `${plural(tiles.length, 'engine')} · ${tiles.reduce((sum, item) => sum + item.hit, 0) + (kind === '' ? looseHit.length : 0)} tasks match` : `${plural(view.engines.length, 'engine')} · ${plural(onEngines, 'task')} on an engine · ${view.loose.length} on none`;
+	// A task draining on its old engine is on two tiles, and counts once
+	const matched = countMatchingTasks([...tiles.map((item) => item.found.tasks), ...(kind === '' ? [view.loose] : [])], matches);
+	const summary = filtering || kind !== '' ? `${plural(tiles.length, 'engine')} · ${matched} tasks match` : `${plural(view.engines.length, 'engine')} · ${plural(onEngines, 'task')} on an engine · ${view.loose.length} on none`;
 
 	if (error) {
 		return <Banner variant="error">{error}</Banner>;
@@ -332,6 +351,9 @@ export const EnginesPanel: React.FC<IEnginesPanelProps> = ({ map, onPick, select
 					<SelectMenu aria-label="Sort" value={SORT_LABEL[sort]} options={(Object.keys(SORT_LABEL) as SortId[]).map((id) => ({ id, label: SORT_LABEL[id], selected: sort === id }))} onSelect={(id) => setSort(id as SortId)} />
 				</div>
 				<Checkbox checked={attentionOnly} onChange={setAttentionOnly} label="Needs attention only" />
+				{/* What a link from another page narrowed by, each with its way out */}
+				{reason !== '' && <Chip label={ATTENTION_LABEL[reason]} onRemove={() => setReason('')} />}
+				{openPipesOnly && <Chip label="Pipes open" onRemove={() => setOpenPipesOnly(false)} />}
 				<span style={styles.summary}>{summary}</span>
 			</div>
 
@@ -352,7 +374,20 @@ export const EnginesPanel: React.FC<IEnginesPanelProps> = ({ map, onPick, select
 					{showTray && (
 						<div style={styles.tray}>
 							<Card header="Tasks on no engine" headerActions={<span style={styles.trayNote}>{plural(view.loose.length, 'task')}: dormant, or restarted and awaiting the next request</span>}>
-								<Cells tasks={view.loose} matches={matches} filtering={filtering} selectedTask={selectedTask} onPick={onPick} />
+								{/* These tasks have no engine to open, so the cells left out are drawn here on request */}
+								<Cells
+									tasks={view.loose}
+									matches={matches}
+									filtering={filtering}
+									selectedTask={selectedTask}
+									onPick={onPick}
+									cap={looseAll ? view.loose.length : CELL_CAP}
+									more={(hidden) => (
+										<Button variant="ghost" small onClick={() => setLooseAll(true)}>
+											Show {hidden} more
+										</Button>
+									)}
+								/>
 							</Card>
 						</div>
 					)}
