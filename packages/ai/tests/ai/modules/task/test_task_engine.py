@@ -4070,6 +4070,18 @@ async def test_readiness_keeps_the_notes_the_nodes_published():
     assert t._status.notes == []
 
 
+@pytest.mark.parametrize('state', list(EngineState))
+def test_a_report_of_readiness_never_revives_a_run_that_is_ending(state):
+    """One still on its way as a stop begins: the caller of the start would read a start that succeeded (#4532)."""
+    t = _event_task()
+    t.state, t._status.state = state, TASK_STATE.INITIALIZING.value
+    TaskEngine._confirm_running(t)
+    if state in (EngineState.STOPPING, EngineState.STOPPED, EngineState.FAILED):
+        assert (t.state, t._status.state) == (state, TASK_STATE.INITIALIZING.value)
+    else:
+        assert (t.state, t._status.state) == (EngineState.RUNNING, TASK_STATE.RUNNING.value)
+
+
 @pytest.mark.asyncio
 async def test_readiness_opens_the_billing_gate_and_a_down_report_takes_one_last_reading_first():
     """Up opens the gate at once; down asks for the last reading, which closes the gate after it (the run's tail is billed)."""

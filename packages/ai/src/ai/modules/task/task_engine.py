@@ -6869,11 +6869,14 @@ class TaskEngine(DAPBase):
         Called when the pipeline reports its service up: the subprocess has
         loaded its pipeline and is ready for data. From here an abnormal exit
         is a crash that leaves the holders dormant (plan 7.2); before it, a
-        failed start is not retried.
+        failed start is not retried. A report that arrives once the run is
+        ending changes nothing: a start cut short must not read as one that
+        succeeded (wait_for_running).
         """
+        if self.state not in (EngineState.NEW, EngineState.STARTING, EngineState.RUNNING):
+            return
         self._status.state = TASK_STATE.RUNNING.value
-        if self.state in (EngineState.NEW, EngineState.STARTING):
-            self.state = EngineState.RUNNING
+        self.state = EngineState.RUNNING
 
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""

@@ -2819,6 +2819,32 @@ async def test_the_servers_stop_of_a_start_lasts_until_its_teardown_is_through(c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('meanwhile', [EngineState.RUNNING, EngineState.STOPPING])
+async def test_the_servers_stop_of_a_start_reads_the_engine_again_before_it_stops_it(
+    catalog, pending, monkeypatch, meanwhile
+):
+    """Between the sweep and its stop the engine confirms running, and is left, or another stop takes it."""
+    ts = _server()
+    ended = asyncio.Event()
+    monkeypatch.setattr(TaskEngine, 'wait_terminated', lambda self: ended.wait())
+    pending.slow = True
+    start = asyncio.ensure_future(_start(ts, _listener(), user='user-a'))
+    await _until_starting(pending, 1)
+    (engine,) = pending.starting
+
+    (stop,) = ts.stop_starts()
+    engine.state = meanwhile
+    for _ in range(3):
+        await asyncio.sleep(0)
+
+    # The one another stop took is waited for until its teardown is through
+    assert pending.stopped == [] and stop.done() is (meanwhile is EngineState.RUNNING)
+    ended.set()
+    engine.stop_came.set()
+    await asyncio.wait_for(asyncio.gather(stop, start, return_exceptions=True), timeout=5)
+
+
+@pytest.mark.asyncio
 async def test_a_start_another_stop_ended_is_waited_for_and_keeps_that_stops_reason(catalog, pending, monkeypatch):
     """A user stopped the start just before the server stops: the exit waits until it is undone and its log closed."""
     ts = _server()

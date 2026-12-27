@@ -1888,9 +1888,13 @@ class TaskServer(DAPBase):
         Stop an engine that is starting, as the server stops, and wait until its teardown is through.
 
         Args:
-            engine: The engine to stop.
+            engine: The engine to stop. One that confirmed running since the sweep is left to the shutdown hook, and
+                one that another stop took since then is only waited for.
         """
-        await self._stop_engine_now(engine, CONST_SHUTDOWN_REASON)
+        if engine.state is EngineState.RUNNING:
+            return
+        if engine.state is EngineState.STARTING:
+            await self._stop_engine_now(engine, CONST_SHUTDOWN_REASON)
         # The stop returns part-way through the teardown, before the run log is closed; a forced exit waits for this
         await engine.wait_terminated()
 
