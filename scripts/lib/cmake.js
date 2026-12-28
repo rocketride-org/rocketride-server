@@ -6,7 +6,9 @@
  */
 const os = require('os');
 const path = require('path');
+const { execCommand } = require('./exec');
 const { exists, readFile } = require('./fs');
+const { removeDirs, removeFiles } = require('./clean');
 const { isWindows } = require('./platform');
 const { getWindowsToolchain } = require('./toolchain');
 
@@ -15,6 +17,10 @@ const { getWindowsToolchain } = require('./toolchain');
 // refuses the value outright - a typo of a few extra digits then falls back to
 // one job per CPU and still builds, instead of failing the build
 const MAX_PARALLEL_JOBS = 512;
+
+// Stands for a configure that succeeded: configure() below removes it after a failed
+// one. CMakeCache.txt does not, a configure that fails leaves it too
+const CONFIGURED_FILE = 'cmake_install.cmake';
 
 /**
  * How many jobs a C++ build runs at: CMAKE_BUILD_PARALLEL_LEVEL when it names
@@ -92,6 +98,21 @@ async function getCachedGeneratorArgs(buildDir) {
 }
 
 /**
+ * Clears what an earlier configure left in buildDir, so CMake looks everything up
+ * again: a kept cache holds the libraries its Find modules found, those of another
+ * triplet included. A tree that keeps its generator (getCachedGeneratorArgs) is
+ * left as it is.
+ *
+ * @returns {Promise<boolean>} true when the next configure starts from an empty cache
+ */
+async function clearConfigure(buildDir) {
+	if (await getCachedGeneratorArgs(buildDir)) return false;
+	await removeFiles(buildDir, ['CMakeCache.txt', CONFIGURED_FILE]);
+	await removeDirs([path.join(buildDir, 'CMakeFiles')]);
+	return true;
+}
+
+/**
  * `cmake` arguments that configure buildDir from srcDir. An existing build tree
  * keeps the generator it was made with; a new one gets the one we detect.
  */
@@ -99,6 +120,19 @@ async function getConfigureArgs(srcDir, buildDir, cmakeConfig) {
 	const generator = (await getCachedGeneratorArgs(buildDir)) ?? (await detectGenerator());
 
 	return ['-B', buildDir, '-S', srcDir, ...generator, `-DCMAKE_BUILD_TYPE=${cmakeConfig}`];
+}
+
+/**
+ * Runs the configure of buildDir. CMake writes CONFIGURED_FILE also when only its
+ * last step fails, the one that writes the build files, so a failed run removes it.
+ */
+async function configure(buildDir, args, options) {
+	try {
+		await execCommand('cmake', args, options);
+	} catch (error) {
+		await removeFiles(buildDir, [CONFIGURED_FILE]);
+		throw error;
+	}
 }
 
 /**
@@ -128,10 +162,13 @@ function getCleanArgs(buildDir) {
 }
 
 module.exports = {
+	CONFIGURED_FILE,
 	getParallelJobs,
 	detectGenerator,
 	getCachedGeneratorArgs,
+	clearConfigure,
 	getConfigureArgs,
+	configure,
 	getBuildArgs,
 	getCleanArgs,
 };

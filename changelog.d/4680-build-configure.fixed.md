@@ -1,1 +1,2 @@
 - **builder**: on Linux with a system clang, vcpkg, the engine and the C++ nodes are built by the `clang` in `PATH`, whatever `CC` and `CXX` the shell has (#4680)
+- **builder**: a C++ node is configured from an empty CMake cache, as the engine is. After a switch to another vcpkg triplet it kept the paths of the old one, and could link its libraries. A node whose configure failed is configured again (#4680)

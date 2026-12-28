@@ -1065,13 +1065,8 @@ function makeConfigureServerAction(options = {}) {
 
 			await mkdir(BUILD_ROOT);
 
-			const cached = await cmake.getCachedGeneratorArgs(BUILD_ROOT);
-			taskDebug('configure generator source:', cached ? 'cached (CMakeCache.txt)' : 'state (compiler-windows)');
-			if (!cached) {
-				await removeFiles(BUILD_ROOT, ['CMakeCache.txt', 'cmake_install.cmake']);
-				await removeDirs([path.join(BUILD_ROOT, 'CMakeFiles')]);
-				taskDebug('cleared CMake state for fresh configure');
-			}
+			const cleared = await cmake.clearConfigure(BUILD_ROOT);
+			taskDebug('configure generator source:', cleared ? 'state (compiler-windows)' : 'cached (CMakeCache.txt)');
 
 			const cmakeArgs = [
 				'cmake',
