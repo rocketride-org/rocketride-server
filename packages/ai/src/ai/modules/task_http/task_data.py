@@ -12,7 +12,6 @@ from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.handshake_gate import handshake_gate
 from ai.common.schema import AudioItem, ImageItem, MediaValue, Question, VideoItem
 from ai.constants import CONST_HTTP_KEPT_MAX_BYTES, CONST_HTTP_UNPACK_WRITE_BYTES
-from ai.modules.data.data_conn import STREAM_VALUE_MAX_BYTES
 from ai.web import WebServer, response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
 from ai.modules.task import refusal_log
@@ -66,6 +65,11 @@ _MEDIA_ITEMS = {'image': ImageItem, 'audio': AudioItem, 'video': VideoItem}
 
 # The most bytes one file attached to a question may be: what the server keeps of a body it cannot stream
 ATTACHMENT_MAX_BYTES = CONST_HTTP_KEPT_MAX_BYTES
+
+# The most bytes the question part of a form with files may be, checked from its size before any of it is
+# read: its media goes as file parts of the form, so the question is text, and it is parsed before anything
+# runs. Provisional: the number is the product owner's to change
+QUESTION_PART_MAX_BYTES = 4 * 1024 * 1024
 
 
 def _error_envelope(e: Exception) -> Dict[str, Any]:
@@ -655,7 +659,10 @@ class RequestProcessing:
 
     async def _question_part_bytes(self, unique_key: str, value: Any) -> bytes:
         """
-        The question part's JSON: a field's bytes, or a file part read whole up to the most one question may be.
+        The question part's JSON: a field's bytes, or a file part read whole, at most ``QUESTION_PART_MAX_BYTES``.
+
+        The size is the one the form parser counted as the part arrived, so a part
+        over the limit is refused before a byte of it is read into memory.
 
         Args:
             unique_key: The part's key, for the refusal.
@@ -665,15 +672,22 @@ class RequestProcessing:
             Its bytes.
 
         Raises:
-            BodyTooLarge: A file part larger than ``STREAM_VALUE_MAX_BYTES``.
+            BodyTooLarge: A part larger than ``QUESTION_PART_MAX_BYTES``.
         """
+        too_large = BodyTooLarge(
+            f'The question part "{unique_key}" may be at most {QUESTION_PART_MAX_BYTES // (1024 * 1024)} MiB: '
+            'send its images, audio and video as file parts of the form, not inside the question'
+        )
         if isinstance(value, FormField):
+            if len(value.content) > QUESTION_PART_MAX_BYTES:
+                raise too_large
             return value.content
-        content = await value.read(STREAM_VALUE_MAX_BYTES + 1)
-        if len(content) > STREAM_VALUE_MAX_BYTES:
-            raise BodyTooLarge(
-                f'The question part "{unique_key}" is larger than the {STREAM_VALUE_MAX_BYTES} bytes a question may be'
-            )
+        if (value.size or 0) > QUESTION_PART_MAX_BYTES:
+            raise too_large
+        # Read to one byte past the limit, for a part whose size was not counted
+        content = await value.read(QUESTION_PART_MAX_BYTES + 1)
+        if len(content) > QUESTION_PART_MAX_BYTES:
+            raise too_large
         return content
 
     def _attachment_of(self, unique_key: str, value: Any) -> Optional[Tuple[str, str]]:
@@ -825,7 +839,9 @@ class RequestProcessing:
         # Step 1: the question, parsed before anything is stored
         content = await self._question_part_bytes(question_key, question_part)
         try:
-            question = Question.model_validate_json(content)
+            # In a worker thread: parsing a part near its limit takes about half a second, which on the
+            # event loop would hold up every other caller (the parser lets the lock go as it runs)
+            question = await asyncio.to_thread(Question.model_validate_json, content)
         except Exception as e:
             raise TaskError(
                 TaskError.INVALID_ARGUMENT,
@@ -880,7 +896,7 @@ class RequestProcessing:
 
                 # Step 6: the question, with its files, as one object on one pipe
                 filename = f'{question_key}-{str(uuid.uuid4())}'
-                body = question.model_dump_json().encode('utf-8')
+                body = (await asyncio.to_thread(question.model_dump_json)).encode('utf-8')
                 unique_key, result, obj = await self._send_bytes(body, mime_type, filename, question_key)
         except BaseException:
             await self._remove_attachments(stored)

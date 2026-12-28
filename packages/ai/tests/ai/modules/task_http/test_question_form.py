@@ -45,6 +45,7 @@ import asyncio
 import base64
 import io
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -503,6 +504,109 @@ async def test_a_later_file_too_large_removes_the_earlier_one_and_answers_413(mo
     assert answer.status_code == 413
     assert client.files == {} and client.fs_delete.await_count == 1
     client.pipe.assert_not_awaited()
+
+
+#: The question part's own limit, 4 MiB, as the CHANGELOG and the webhook page give it.
+QUESTION_PART_LIMIT = 4 * 1024 * 1024
+
+
+def _question_of_size(size):
+    """A question's JSON of exactly ``size`` bytes: one question whose text pads it."""
+    shell = b'{"questions":[{"text":""}]}'
+    return shell[:-4] + b'x' * (size - len(shell)) + shell[-4:]
+
+
+def _parses(monkeypatch):
+    """Record each parse of a question part (the thread it ran on), and parse it as the door does."""
+    parses = []
+    parse = task_data_mod.Question.model_validate_json
+
+    def recorded(cls, data):
+        parses.append(threading.get_ident())
+        return parse(data)
+
+    monkeypatch.setattr(task_data_mod.Question, 'model_validate_json', classmethod(recorded))
+    return parses
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('with_filename', [True, False], ids=['file part', 'field'])
+async def test_a_question_part_over_its_limit_answers_413_and_nothing_is_parsed_read_or_stored(
+    monkeypatch, with_filename
+):
+    """A question part one byte over 4 MiB: refused from its size, before a byte of it is read; nothing runs."""
+    parses = _parses(monkeypatch)
+    content = _question_of_size(QUESTION_PART_LIMIT + 1)
+    part = _upload(content, 'q.json', QUESTION_TYPE) if with_filename else FormField(content, QUESTION_TYPE)
+    client = _client()
+    proc = RequestProcessing(client, 'acme.vision.chat')
+    request = _Request(fields=[('q', part), ('photo', _upload(b'picture', 'photo.png', 'image/png'))])
+
+    answer = await asyncio.wait_for(proc.process(request), 5)
+
+    assert (answer.status_code, json.loads(answer.body)['error']['message']) == (
+        413,
+        'The question part "q" may be at most 4 MiB: send its images, audio and video as file parts of the form, '
+        'not inside the question',
+    )
+    assert parses == [] and client.files == {}
+    client.fs_open.assert_not_awaited()
+    client.pipe.assert_not_awaited()
+    if with_filename:
+        assert part.file.tell() == 0  # not a byte of the part was read
+
+
+@pytest.mark.asyncio
+async def test_a_question_part_at_its_limit_is_parsed_off_the_event_loop_and_runs():
+    """A question part of exactly 4 MiB is parsed, in a worker thread, and runs with its file."""
+    pipe = _Pipe()
+    client = _client([pipe])
+    proc = RequestProcessing(client, 'acme.vision.chat')
+    request = _Request(
+        fields=[
+            ('q', _upload(_question_of_size(QUESTION_PART_LIMIT), 'q.json', QUESTION_TYPE)),
+            ('photo', _upload(b'picture', 'photo.png', 'image/png')),
+        ]
+    )
+    loop_thread = threading.get_ident()
+    with pytest.MonkeyPatch.context() as patch:
+        parses = _parses(patch)
+        results = await asyncio.wait_for(proc._processMultipart(request), 30)
+
+    assert results.objects['q']['status'] == 'OK'
+    assert len(parses) == 1 and parses[0] != loop_thread
+    assert len(_sent_question(pipe)['items']) == 1
+
+
+@pytest.mark.asyncio
+async def test_other_callers_are_served_while_a_question_part_is_parsed(monkeypatch):
+    """While a parse is in flight, the loop runs another caller's work: counted, in order, not timed."""
+    started, release, served = threading.Event(), threading.Event(), []
+    parse = task_data_mod.Question.model_validate_json
+
+    def slow(cls, data):
+        started.set()
+        # Released by the other caller when the loop is free; on the loop itself it cannot be, and the wait runs out
+        release.wait(5)
+        served.append('parsed')
+        return parse(data)
+
+    monkeypatch.setattr(task_data_mod.Question, 'model_validate_json', classmethod(slow))
+    proc = RequestProcessing(_client([_Pipe()]), 'acme.vision.chat')
+    request = _Request(fields=[('q', _question_part()), ('photo', _upload(b'picture', 'photo.png', 'image/png'))])
+
+    async def other_caller():
+        """Run three steps on the loop while the parse holds its worker, then let the parse end."""
+        await asyncio.to_thread(started.wait, 10)
+        for step in range(3):
+            served.append(step)
+            await asyncio.sleep(0)
+        served.append('released')
+        release.set()
+
+    results, _ = await asyncio.wait_for(asyncio.gather(proc._processMultipart(request), other_caller()), 10)
+
+    assert served == [0, 1, 2, 'released', 'parsed'] and results.objects['q']['status'] == 'OK'
 
 
 @pytest.mark.asyncio

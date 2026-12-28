@@ -199,9 +199,12 @@ A call the server refuses answers `400` (other fields left out here):
 - A raw body sent without a length (in chunks or with gzip) that grows past
   250 MiB, as sent or once unpacked, answers `413`; nothing ran.
 - A form, with or without a question part, that comes to more than 250 MiB in
-  all, its files included (as sent, or once unpacked with gzip), answers `413`
-  as soon as it passes that; the rest is not read and nothing ran. Send a
+  all, its files included (as sent and, with gzip, once unpacked too), answers
+  `413` as soon as it passes that; the rest is not read and nothing ran. Send a
   larger file alone as the request's body.
+- In a form with files, the question part may be at most 4 MiB: a larger one
+  answers `413` before any of it is read, and nothing is stored or run. Send
+  the images, audio and video as file parts of the form, not inside the question.
 - When the endpoint answers before a body sent in chunks has all arrived, the
   answer carries `Connection: close` and the rest is not read. The rest of a
   body with a length is read, so its sender gets the answer.
