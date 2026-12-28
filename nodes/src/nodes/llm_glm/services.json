@@ -132,10 +132,50 @@
 			"description": "Zhipu AI GLM LLM model",
 			"default": "glm-5.4",
 			"enum": {
+				"glm-4.7-flash": {
+					"title": "GLM 4.7 Flash",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 131072 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 117964 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.3-flashx-legal": {
+					"title": "GLM 5.3 FlashX Legal",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-5.3-prime": {
+					"title": "GLM 5.3 Prime",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-flash-latest": {
+					"title": "GLM Flash Latest",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 943718 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"glm-latest": {
+					"title": "GLM Latest",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 943718 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"glm-5.4": {
 					"title": "GLM-5.4",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
@@ -143,7 +183,7 @@
 				"glm-5.3-flash": {
 					"title": "GLM-5.3-Flash",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
@@ -151,15 +191,15 @@
 				"glm-5.3-flashx": {
 					"title": "GLM-5.3-FlashX",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"glm-5.3": {
 					"title": "GLM-5.3",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
