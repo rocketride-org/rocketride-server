@@ -4369,6 +4369,11 @@ class TaskEngine(DAPBase):
                 self._end_output()
                 self._teardown_done.set()
 
+    def _mark_run_logs_ending(self) -> None:
+        """Let this run write its own outcome when the server's stop finds its log still open (``end_live_runs``)."""
+        for writer in [*self._run_logs.values(), *self._run_logs_left.values()]:
+            writer.mark_ending()
+
     async def _teardown(self) -> None:
         """
         The body of _terminated(): stop the run's resources, set the terminal
@@ -4383,10 +4388,8 @@ class TaskEngine(DAPBase):
         if zero is not None:
             zero.set()
 
-        # This run's end is on its way: a server stop that finds its writers
-        # now lets this teardown write its own outcome (end_live_runs)
-        for writer in [*self._run_logs.values(), *self._run_logs_left.values()]:
-            writer.mark_ending()
+        # This run's end is on its way
+        self._mark_run_logs_ending()
 
         # What the run was before it ended decides what it becomes: a crash
         # after RUNNING leaves holders dormant, an end before it is a start
@@ -7526,6 +7529,8 @@ class TaskEngine(DAPBase):
         # as they were resolved for the run's owner when its control was built
         node_store.use({**self.platform_nodes, **self.nodes})
 
+        # The failure this start ran into by itself, whatever stop or cancel came since (_failed_by_itself)
+        own_failure: Optional[BaseException] = None
         try:
             # Make sure some of our start is initialized in case we are restarting
             self._status.completed = False
@@ -7755,10 +7760,12 @@ class TaskEngine(DAPBase):
                 # Waited for through further cancels (a server stop cancels a listener restart twice): the run ends,
                 # and a launch it brings is killed, only once the runtime's start has ended
                 await wait_through_cancels(self._launching)
-                if not self._launching.cancelled() and self._launching.exception() is None:
-                    self._launch = self._launching.result()
-                    self._process_killed = True
-                    self._launch.kill()
+                if not self._launching.cancelled():
+                    own_failure = self._launching.exception()
+                    if own_failure is None:
+                        self._launch = self._launching.result()
+                        self._process_killed = True
+                        self._launch.kill()
                 raise
             finally:
                 self._launching = None
@@ -7865,15 +7872,18 @@ class TaskEngine(DAPBase):
             # is ended by the teardown, which records a failed start: a child
             # that exited 0 by itself meanwhile did not complete a run
             self._start_failed = True
-            self._failed_by_itself = (
-                self._launch is None
-                and not isinstance(e, asyncio.CancelledError)
-                # The error of a start that the server's stop cut short
-                and getattr(e, 'reason', None) != CONST_SHUTDOWN_REASON
-            )
+            # No failure of its own: this start was cancelled, or its error is the one the server's stop gives
+            cut_short = isinstance(e, asyncio.CancelledError) or getattr(e, 'reason', None) == CONST_SHUTDOWN_REASON
+            if self._launch is None and not cut_short:
+                own_failure = e
+            self._failed_by_itself = own_failure is not None
+            # stop_starts leaves an engine that runs already, also while its start still sends the begin event
+            unstopped = self._stop_reason is None and not self._terminated_called
+            if cut_short and unstopped and self._server.is_stopping() is True:
+                self._stop_reason = CONST_SHUTDOWN_REASON
             # Masked before the teardown, which stops masking the values of the controls that let go meanwhile: only
             # the error's first characters, so the mask's work on the loop stays small however large the error is
-            said = repr(e)
+            said = repr(e if own_failure is None else own_failure)
             if len(said) > CONST_STARTUP_FAILURE_KEPT:
                 kept = self.masked_cut_text(said[:CONST_STARTUP_FAILURE_KEPT])
                 more = len(said) - CONST_STARTUP_FAILURE_KEPT
@@ -7891,6 +7901,11 @@ class TaskEngine(DAPBase):
             # A cancel that comes meanwhile (a server stop cancels a listener restart) would leave the run log open
             await finish_through_cancels(self._terminated())
             self.debug_message(failure)
+            # The error says what the run's record says: a launched task fails its start in many ways once the stop
+            # signals it (a closed pipe)
+            ended_by = self._ended_stop[0] if self._ended_stop else self._stop_reason
+            if ended_by == CONST_SHUTDOWN_REASON and not cut_short:
+                raise self._ended_by_the_servers_stop() from e
             if os_error:
                 warning(launch_line)
                 reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
@@ -8059,6 +8074,9 @@ class TaskEngine(DAPBase):
                 self._is_terminating = True
 
                 self._cancel_launching()
+                if engine is None:
+                    # The start ends the run once its runtime has undone it, and it may have failed before this stop
+                    self._mark_run_logs_ending()
 
                 # Handle subprocess termination
                 if engine is not None and engine.returncode is None:
