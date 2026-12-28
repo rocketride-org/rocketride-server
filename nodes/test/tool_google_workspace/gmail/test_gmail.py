@@ -865,6 +865,16 @@ def test_attachment_get_refuses_an_attachment_over_the_cap():
         inst.attachment_get({'messageId': 'm1', 'attachmentId': 'a1'})
 
 
+def test_attachment_get_returns_an_attachment_of_exactly_10_mib_with_padding():
+    """The '=' padding of an attachment of exactly 10 MiB is not counted as bytes."""
+    import base64
+
+    data = base64.urlsafe_b64encode(b'a' * (10 * 1024 * 1024)).decode()
+    assert data.endswith('==')
+    inst = make_inst(results={'get': {'attachmentId': 'a1', 'data': data}})
+    assert inst.attachment_get({'messageId': 'm1', 'attachmentId': 'a1'})['data'] == data
+
+
 # ---------------------------------------------------------------------------
 # HTML send / attachments
 # ---------------------------------------------------------------------------

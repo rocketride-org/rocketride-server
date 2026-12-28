@@ -835,8 +835,8 @@ class IInstance(GoogleToolInstanceBase):
         aid = require_str(args, 'attachmentId', tool_name='attachment_get')
         data = execute(self._svc().users().messages().attachments().get(userId=USER_ID, messageId=mid, id=aid))
         out = clean_attachment(data)
-        # base64url carries 3 bytes in every 4 characters
-        size = len(out.get('data') or '') * 3 // 4
+        # base64url carries 3 bytes in every 4 characters; '=' padding carries none
+        size = len((out.get('data') or '').rstrip('=')) * 3 // 4
         if size > _MAX_ATTACHMENT:
             raise ValueError(
                 f'attachment_get: {aid!r} is {size} bytes, over the {_MAX_ATTACHMENT}-byte (10 MiB) cap. '
