@@ -582,6 +582,63 @@ function readTokens(value: unknown): Record<string, unknown> | undefined {
 	return value;
 }
 
+/** Read one content block of an assistant turn by the fields this version knows, or throw; undefined for a block type it does not know. */
+function readAssistantBlock(block: unknown): TextBlock | ToolCallBlock | ReasoningBlock | undefined {
+	if (!isPlainObject(block) || typeof block.type !== 'string') {
+		throw new Error('invalid message: each content block must be an object with a string type');
+	}
+	switch (block.type) {
+		case 'text':
+			if (typeof block.text !== 'string') {
+				throw new Error('invalid message: a text block needs its text');
+			}
+			return { type: 'text', text: block.text };
+		case 'tool_call': {
+			const { id, name, args } = block;
+			if (typeof id !== 'string' || id === '' || typeof name !== 'string' || name === '' || (typeof args !== 'string' && !isPlainObject(args))) {
+				throw new Error('invalid message: a tool_call block needs an id, a name and its args');
+			}
+			return { type: 'tool_call', id, name, args };
+		}
+		case 'reasoning': {
+			if (block.text !== undefined && typeof block.text !== 'string') {
+				throw new Error('invalid message: a reasoning block text must be a string');
+			}
+			const reasoning: ReasoningBlock = { type: 'reasoning' };
+			if (block.text !== undefined) reasoning.text = block.text;
+			if (block.state !== undefined) reasoning.state = block.state;
+			return reasoning;
+		}
+		default:
+			// A block type this version does not know is left out, as the Python SDK leaves it out; the rest of the turn reads
+			return undefined;
+	}
+}
+
+/**
+ * Read an answer's assistant `message` by what this version knows, or throw. A key it does not
+ * know is ignored (in the message and in each block), and a content block of a type it does not
+ * know is left out. A message with no `content` is refused: protocol 2 always writes it.
+ */
+function readMessage(value: unknown): AssistantMessage {
+	if (!isPlainObject(value) || value.role !== 'assistant') {
+		throw new Error('invalid message: it must be an assistant turn');
+	}
+	const { content } = value;
+	if (typeof content === 'string') {
+		return { role: 'assistant', content };
+	}
+	if (!Array.isArray(content)) {
+		throw new Error('invalid message: its content must be a string or a list of blocks');
+	}
+	const blocks: Array<TextBlock | ToolCallBlock | ReasoningBlock> = [];
+	for (const raw of content) {
+		const block = readAssistantBlock(raw);
+		if (block !== undefined) blocks.push(block);
+	}
+	return { role: 'assistant', content: blocks };
+}
+
 /**
  * An Answer on the wire: what `Answer.toDict()` returns and the server writes under `answers`.
  * The same keys as the Python Answer's `model_dump()`.
@@ -694,10 +751,13 @@ export class Answer {
 	 *
 	 * A JSON object is read as a JSON answer unless it is one of the object forms above. The items
 	 * form is told by its shape (`answer` a list of `{ type, ... }` objects beside `expectJson`) and
-	 * the turn form by an assistant `message`: a key this version does not know is ignored, and a
-	 * `stopReason`, `error.code` or `error.reason` it does not know is kept as it came, so an answer
-	 * from a newer server still reads as an Answer. The older forms, which no newer server writes,
-	 * are told by their exact keys.
+	 * the turn form by an assistant `message` (the items form is tried first); the turn form reads
+	 * `message`, `stopReason`, `error` and `tokens` alone. A key this version does not know is
+	 * ignored (inside `error` and a content block too), a content block of a type it does not know
+	 * is left out of `message`, and a `stopReason`, `error.code` or `error.reason` it does not know
+	 * is kept as it came, so an answer from a newer server still reads as an Answer. A value of the
+	 * wrong kind (a `stopReason` that is no string) and a `message` with no content are refused.
+	 * The older forms, which no newer server writes, are told by their exact keys.
 	 * Throws if the entry is not a string, an object or a list, or an item is malformed.
 	 */
 	static fromEntry(entry: unknown): Answer {
@@ -708,22 +768,16 @@ export class Answer {
 		}
 		if (isPlainObject(entry)) {
 			if (isItemsEntry(entry)) {
-				const answer = Answer.fromDump(entry);
+				const answer = Answer.fromDump(entry, entry.expectJson === true);
 				answer.answer = entry.answer.map(parseItem);
 				return answer;
 			}
 			if (isTurnEntry(entry)) {
-				// Read exactly as the turn path always has
-				const answer = new Answer();
-				const turn = entry as Pick<Answer, 'message' | 'stopReason' | 'error' | 'tokens'>;
-				answer.message = turn.message;
-				answer.stopReason = turn.stopReason;
-				answer.error = turn.error;
-				answer.tokens = turn.tokens;
-				return answer;
+				// The turn form reads its four keys alone: an `answer` or `expectJson` beside them is ignored
+				return Answer.fromDump(entry, false);
 			}
 			if (isOldDump(entry)) {
-				const answer = Answer.fromDump(entry);
+				const answer = Answer.fromDump(entry, entry.expectJson === true);
 				const old = entry.answer;
 				if (typeof old === 'string' || (typeof old === 'object' && old !== null)) {
 					answer.setAnswer(old);
@@ -743,12 +797,11 @@ export class Answer {
 		throw new Error(`an answer entry must be a string, a JSON object or list, or an Answer, not ${kind}`);
 	}
 
-	/** An Answer with the fields of a dump other than its items. */
-	private static fromDump(entry: Record<string, unknown>): Answer {
-		const answer = new Answer(entry.expectJson === true);
+	/** An Answer with an entry's `message`, `stopReason`, `error` and `tokens`, each read by what this version knows. */
+	private static fromDump(entry: Record<string, unknown>, expectJson: boolean): Answer {
+		const answer = new Answer(expectJson);
 		if (entry.message !== undefined && entry.message !== null) {
-			// Parsed JSON, taken as the turn form's `message` always has been (unchecked, as there)
-			answer.message = entry.message as AssistantMessage;
+			answer.message = readMessage(entry.message);
 		}
 		answer.stopReason = readStopReason(entry.stopReason);
 		answer.error = readError(entry.error);

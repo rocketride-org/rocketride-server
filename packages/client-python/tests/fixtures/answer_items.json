@@ -216,7 +216,51 @@
 			"items": [{ "type": "text", "value": "Hi." }],
 			"stopReason": null,
 			"error": null
+		},
+		{
+			"name": "a turn answer beside an answer key that is no list of items",
+			"entry": { "message": { "role": "assistant", "content": "Hi" }, "answer": "x" },
+			"items": [{ "type": "text", "value": "Hi" }],
+			"text": "Hi",
+			"stopReason": null,
+			"error": null,
+			"message": { "role": "assistant", "content": "Hi" }
+		},
+		{
+			"name": "a turn error with a key this version does not know inside error",
+			"entry": { "error": { "code": "provider_error", "message": "rate limit", "retryAfter": 30 }, "tokens": null },
+			"items": [],
+			"stopReason": null,
+			"error": { "code": "provider_error", "message": "rate limit" }
+		},
+		{
+			"name": "a turn message with a block type this version does not know",
+			"entry": {
+				"message": { "role": "assistant", "content": [{ "type": "text", "text": "Look: " }, { "type": "image", "url": "https://files.example.com/y.png" }, { "type": "text", "text": "done." }] },
+				"stopReason": "end_turn"
+			},
+			"items": [
+				{ "type": "text", "value": "Look: " },
+				{ "type": "text", "value": "done." }
+			],
+			"text": "Look: done.",
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": [{ "type": "text", "text": "Look: " }, { "type": "text", "text": "done." }] }
+		},
+		{
+			"name": "a turn message whose block holds a key this version does not know",
+			"entry": { "message": { "role": "assistant", "content": [{ "type": "text", "text": "Hi", "cite": 1 }] }, "stopReason": "end_turn" },
+			"items": [{ "type": "text", "value": "Hi" }],
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": [{ "type": "text", "text": "Hi" }] }
 		}
+	],
+	"forwardRefused": [
+		{ "name": "a turn stop reason that is no string", "entry": { "message": { "role": "assistant", "content": "Hi" }, "stopReason": 5 }, "rule": "stopReason" },
+		{ "name": "a turn message with no content", "entry": { "message": { "role": "assistant" }, "abc": 1 }, "rule": "content" },
+		{ "name": "a turn error code that is no string", "entry": { "message": { "role": "assistant", "content": "Hi" }, "error": { "code": 7, "message": "m" } }, "rule": "code" }
 	],
 	"invalid": [
 		{ "item": { "value": "no type" }, "rule": "type" },

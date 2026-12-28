@@ -127,6 +127,15 @@ def test_the_reader_ignores_what_a_newer_server_adds(case):
     assert (answer.error.model_dump(exclude_none=True) if answer.error else None) == case['error']
     if 'text' in case:
         assert answer.getText() == case['text']
+    if 'message' in case:
+        assert answer.message is not None and answer.message.model_dump() == case['message']
+
+
+@pytest.mark.parametrize('case', FIXTURE['forwardRefused'], ids=lambda case: case['name'])
+def test_the_reader_refuses_a_turn_entry_that_is_malformed_not_merely_newer(case):
+    # A value of the wrong kind, or a message with no content, is not an addition: it is refused, as in TypeScript
+    with pytest.raises(ValueError, match=case['rule']):
+        Answer.fromEntry(case['entry'])
 
 
 def test_the_turn_form_is_read_as_before():

@@ -10056,10 +10056,13 @@ export declare class Answer {
      *
      * A JSON object is read as a JSON answer unless it is one of the object forms above. The items
      * form is told by its shape (`answer` a list of `{ type, ... }` objects beside `expectJson`) and
-     * the turn form by an assistant `message`: a key this version does not know is ignored, and a
-     * `stopReason`, `error.code` or `error.reason` it does not know is kept as it came, so an answer
-     * from a newer server still reads as an Answer. The older forms, which no newer server writes,
-     * are told by their exact keys.
+     * the turn form by an assistant `message` (the items form is tried first); the turn form reads
+     * `message`, `stopReason`, `error` and `tokens` alone. A key this version does not know is
+     * ignored (inside `error` and a content block too), a content block of a type it does not know
+     * is left out of `message`, and a `stopReason`, `error.code` or `error.reason` it does not know
+     * is kept as it came, so an answer from a newer server still reads as an Answer. A value of the
+     * wrong kind (a `stopReason` that is no string) and a `message` with no content are refused.
+     * The older forms, which no newer server writes, are told by their exact keys.
      * Throws if the entry is not a string, an object or a list, or an item is malformed.
      */
     static fromEntry(entry: unknown): Answer;

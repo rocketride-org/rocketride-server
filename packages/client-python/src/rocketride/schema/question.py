@@ -583,6 +583,44 @@ def _is_old_dump(entry: Dict[str, Any]) -> bool:
     return 'answer' in entry and 'expectJson' in entry and set(entry) <= _ANSWER_KEYS
 
 
+# The content block types of an assistant turn this version knows: the block models' own tags
+_ASSISTANT_BLOCK_TYPES = frozenset(
+    get_args(model.model_fields['type'].annotation)[0] for model in (TextBlock, ToolCallBlock, ReasoningBlock)
+)
+
+
+def _entry_fields(entry: Dict[str, Any], keys: frozenset) -> Dict[str, Any]:
+    """
+    Return the fields of an answer entry that its Answer is built from: the keys named, every other key ignored.
+
+    A turn's `message` keeps only the content blocks of a type this version knows: a block of
+    another type is left out, and the rest of the turn reads (the TypeScript SDK reads it alike).
+    A block that is no object with a string `type` stays, so the model refuses it, as it refuses
+    a message with no content.
+
+    Args:
+        entry: The answer entry.
+        keys: The keys its form is read from.
+
+    Returns:
+        The fields, ready for `Answer.model_validate`.
+    """
+    fields = {key: entry[key] for key in keys if key in entry}
+    message = fields.get('message')
+    if isinstance(message, dict) and isinstance(message.get('content'), list):
+        known = [
+            block
+            for block in message['content']
+            if not (
+                isinstance(block, dict)
+                and isinstance(block.get('type'), str)
+                and block['type'] not in _ASSISTANT_BLOCK_TYPES
+            )
+        ]
+        fields['message'] = {**message, 'content': known}
+    return fields
+
+
 def answer_items(entry: Any) -> List[Item]:
     """
     Return the items of one answer entry, in any form a server writes it.
@@ -776,10 +814,13 @@ class Answer(BaseModel):
 
         A JSON object is read as a JSON answer unless it is one of the dict forms above. The items
         form is told by its shape (`answer` a list of `{type, ...}` objects beside `expectJson`) and
-        the turn form by an assistant `message`: a key this version does not know is ignored, and a
-        `stopReason`, `error.code` or `error.reason` it does not know is kept as it came, so an
-        answer from a newer server still reads as an Answer. The older forms, which no newer server
-        writes, are told by their exact keys.
+        the turn form by an assistant `message` (the items form is tried first); the turn form reads
+        `message`, `stopReason`, `error` and `tokens` alone. A key this version does not know is
+        ignored (inside `error` and a content block too), a content block of a type it does not know
+        is left out of `message`, and a `stopReason`, `error.code` or `error.reason` it does not know
+        is kept as it came, so an answer from a newer server still reads as an Answer. A value of the
+        wrong kind (a `stopReason` that is no string) and a `message` with no content are refused.
+        The older forms, which no newer server writes, are told by their exact keys.
 
         Args:
             entry: One entry under a result's `answers` key.
@@ -795,10 +836,13 @@ class Answer(BaseModel):
             answer.setAnswer(entry)
             return answer
         if isinstance(entry, dict):
-            if _is_items_entry(entry) or _is_turn_entry(entry):
-                return cls.model_validate(entry)
+            if _is_items_entry(entry):
+                return cls.model_validate(_entry_fields(entry, _ANSWER_KEYS))
+            if _is_turn_entry(entry):
+                # The turn form reads its four keys alone: an `answer` or `expectJson` beside them is ignored
+                return cls.model_validate(_entry_fields(entry, _TURN_KEYS))
             if _is_old_dump(entry):
-                answer = cls.model_validate({key: value for key, value in entry.items() if key != 'answer'})
+                answer = cls.model_validate(_entry_fields(entry, _ANSWER_KEYS - {'answer'}))
                 if entry['answer'] is not None:
                     answer.setAnswer(entry['answer'])
                 return answer

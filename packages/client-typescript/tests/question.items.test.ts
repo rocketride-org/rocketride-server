@@ -48,6 +48,8 @@ interface LegacyCase {
 /** An entry as a newer server may write it (a key, a stop reason or a code this version does not know), or a shape at the edge of the rule. */
 interface ForwardCase extends LegacyCase {
 	error: Record<string, unknown> | null;
+	/** The turn's message as read, when the case checks it. */
+	message?: Record<string, unknown>;
 }
 
 /** The shared fixture, as `answer_items.json` holds it. */
@@ -57,6 +59,7 @@ interface AnswerItemsFixture {
 	errorAnswer: Record<string, unknown>;
 	legacy: LegacyCase[];
 	forward: ForwardCase[];
+	forwardRefused: Array<{ name: string; entry: unknown; rule: string }>;
 	invalid: Array<{ item: unknown; rule: string }>;
 	question: { items: Item[]; history: unknown[] } & Record<string, unknown>;
 	structured: Array<{ item: Item; structured: boolean }>;
@@ -139,6 +142,14 @@ describe('Answer.fromEntry', () => {
 		if (forward.text !== undefined) {
 			expect(answer.getText()).toBe(forward.text);
 		}
+		if (forward.message !== undefined) {
+			expect(answer.message).toEqual(forward.message);
+		}
+	});
+
+	it.each(FIXTURE.forwardRefused)('refuses a turn entry that is malformed, not merely newer: $name', ({ entry, rule }) => {
+		// A value of the wrong kind, or a message with no content, is not an addition: it is refused, as in Python
+		expect(() => Answer.fromEntry(entry)).toThrow(new RegExp(rule));
 	});
 
 	it('reads the turn form as before', () => {

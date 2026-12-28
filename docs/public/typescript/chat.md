@@ -94,16 +94,22 @@ newer server writes:
 
 - An entry is told by its shape: the items form by an `answer` list of
   `{ type, ... }` objects beside `expectJson`, the turn form by an assistant
-  `message`. A key the client does not know is ignored, inside `error` too.
+  `message` (the items form is tried first). The turn form reads `message`,
+  `stopReason`, `error` and `tokens` alone. A key the client does not know is
+  ignored, inside `error` and inside a message's content block too.
 - A `stopReason`, `error.code` or `error.reason` the client does not know is kept
   as it came. `StopReason` and `AnswerError['code']` take any string beside the
   values they name, so compare with the values you handle and never treat the
-  named ones as all there are; an unknown code is still a failure.
+  named ones as all there are; an unknown code is still a failure. A value of the
+  wrong kind (a `stopReason` that is no string) is refused.
 - An item type the client does not know is kept (`isKnownItem(item)` is false)
-  and skipped by `getText()`, `getJson()`, `media()` and `toolCalls`.
-- Adding a key, an item type, a stop reason, an error code or a reason stays
-  within protocol 2. Renaming or removing one, or giving one a new meaning,
-  raises the [protocol version](/connect/websocket#protocol-version).
+  and skipped by `getText()`, `getJson()`, `media()` and `toolCalls`. A content
+  block of a type the client does not know is left out of a turn's `message`, and
+  the rest of the turn reads; sent back with `addMessage`, the message lacks it.
+- Adding a key, an item type, a block type, a stop reason, an error code or a
+  reason stays within protocol 2. Renaming or removing one, or giving one a new
+  meaning, raises the [protocol version](/connect/websocket#protocol-version); a
+  turn `message` with no `content` is such a removal, and is refused.
 
 The one cost: an older server's plain JSON answer that holds `expectJson` and an
 `answer` list of `{ type }` objects, or an assistant `message` object, beside
