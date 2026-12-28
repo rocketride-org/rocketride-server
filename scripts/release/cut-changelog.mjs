@@ -51,12 +51,18 @@
  *   node scripts/release/cut-changelog.mjs 3.2.0      # cut as [3.2.0] - <today>
  *   node scripts/release/cut-changelog.mjs 3.2.0 2026-06-05
  *
- * Exit codes: 0 ok, 1 nothing to cut / already cut / bad version, 2 bad usage.
+ * Refuses while changelog.d/ still holds entries: collect-changelog.mjs moves
+ * them into [Unreleased] first, or this release's notes would lack them.
+ *
+ * Exit codes: 0 ok, 1 nothing to cut / already cut / bad version / entries
+ * left in changelog.d/, 2 bad usage.
  */
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+
+import { FRAGMENT_DIR, readFragments } from './collect-changelog.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const changelogPath = resolve(repoRoot, 'CHANGELOG.md');
@@ -95,6 +101,15 @@ if (
 	parsedDate.toISOString().slice(0, 10) !== date
 ) {
 	fail(2, `Invalid date "${date}" — expected a real ISO date (YYYY-MM-DD).`);
+}
+
+const waiting = readFragments(resolve(repoRoot, FRAGMENT_DIR)).length;
+if (waiting) {
+	fail(
+		1,
+		`Refusing to cut: ${waiting} file(s) wait in ${FRAGMENT_DIR}/. ` +
+			'Run node scripts/release/collect-changelog.mjs first, so this release has their entries.'
+	);
 }
 
 const original = readFileSync(changelogPath, 'utf8');
