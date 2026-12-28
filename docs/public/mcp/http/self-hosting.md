@@ -59,6 +59,7 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   --restart unless-stopped \
+  --stop-timeout 30 \
   -e RR_APIKEY=rr_local \
   ghcr.io/rocketride-org/rocketride-engine:latest
 ```

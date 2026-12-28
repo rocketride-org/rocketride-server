@@ -143,6 +143,7 @@ Run the engine in Docker. The engine reads its key from `RR_APIKEY`; clients sen
 docker run -d --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
+  --stop-timeout 30 \
   -e RR_APIKEY=rr_local \
   ghcr.io/rocketride-org/rocketride-engine:latest
 ```

@@ -28,12 +28,15 @@ docker run -d --name rocketride-engine --platform linux/amd64 \
   -v rocketride-data:/opt/data \
   -v rocketride-home:/home/rocketride \
   --restart unless-stopped \
+  --stop-timeout 30 \
   -e RR_APIKEY=rr_local \
   ghcr.io/rocketride-org/rocketride-engine:latest
 ```
 
 The two volumes keep the task data, the account file store and the saved
 connections when the container is replaced (see [Persistence](#persistence)).
+`--stop-timeout 30` gives a stopping engine time to end its calls and store the
+run logs; Docker's default is 10 seconds.
 
 This command serves the CLI, the SDK and the built-in MCP server (see
 [MCP on this engine](#mcp-on-this-engine)). It carries `--platform linux/amd64`,
@@ -174,7 +177,8 @@ first, then run the whole block at once: it runs in a subshell with
   # container is removed only after the copy succeeded, or when it has no .env
   docker exec rocketride-engine sh -c 'test ! -e /opt/rocketride/.env' ||
     docker cp rocketride-engine:/opt/rocketride/.env rocketride-backup/.env
-  docker rm -f rocketride-engine
+  docker stop -t 30 rocketride-engine
+  docker rm rocketride-engine
 
   # The docker run command you started it with, with both volumes: replace this one with yours
   docker run -d --name rocketride-engine --platform linux/amd64 \
@@ -182,6 +186,7 @@ first, then run the whole block at once: it runs in a subshell with
     -v rocketride-data:/opt/data \
     -v rocketride-home:/home/rocketride \
     --restart unless-stopped \
+    --stop-timeout 30 \
     -e RR_APIKEY=rr_local \
     ghcr.io/rocketride-org/rocketride-engine:latest
 
@@ -202,8 +207,10 @@ When the block stops, what to do depends on the step that failed:
 - **`docker pull`, or `mkdir`** (an earlier run left `rocketride-backup`):
   nothing was changed, and the old container still runs. Fix what the error
   names (delete or move that folder), then run the block again.
-- **The copy out, or `docker rm`**: the old container is kept. Fix what the
-  error names, delete `rocketride-backup`, and run the block again.
+- **The copy out, `docker stop` or `docker rm`**: the old container is kept.
+  Fix what the error names, start the container if it is stopped
+  (`docker start rocketride-engine`), delete `rocketride-backup`, and run the
+  block again.
 - **`docker run`**: the old container is gone, and `rocketride-backup/.env`
   holds the only copy of the server variables: keep it. Fix what the error
   names, start the container, then run the `if` block and the `rm` line by
