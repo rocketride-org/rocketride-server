@@ -177,11 +177,23 @@ const MISMATCH_SYMBOLIZED = mismatchReport(
 	`SUMMARY: AddressSanitizer: alloc-dealloc-mismatch (${ENGINE}+0xc62f6)${ID} in free`
 );
 
+/** A known-third-party entry for the text the runtime prints; the production list is empty. */
+const KNOWN_FREE = [
+	{
+		id: 'libcxxabi-exception-free',
+		sanitizer: 'AddressSanitizer',
+		header: 'alloc-dealloc-mismatch (operator new vs free)',
+		freedBy: /^in std::(?:__1::)?\w+::~\w+\(\) \((?:[^()]*\/)?libc\+\+abi\.so[\d.]*\)$/,
+		allocatedBy:
+			/^in std::(?:__1::)?(?:(?:runtime|logic)_error::(?:runtime|logic)_error\(|__libcpp_refstring::).* \((?:[^()]*\/)?libc\+\+\.so[\d.]*\)$/,
+	},
+];
+
 describe('report symbolization', () => {
 	it('gives a report the text the runtime prints, so the known entry matches as on its own output', () => {
 		const symbolized = symbolizeText(MISMATCH_RAW, MISMATCH_LOOKUP);
 		assert.equal(symbolized, MISMATCH_SYMBOLIZED);
-		const [report] = parseLog(symbolized, 'report.18427', ROOT);
+		const [report] = parseLog(symbolized, 'report.18427', ROOT, KNOWN_FREE);
 		assert.equal(report.known, 'libcxxabi-exception-free');
 	});
 

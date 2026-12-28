@@ -26,6 +26,46 @@ const RUNTIME = '/build/llvm-toolchain-18-x/compiler-rt/lib/asan';
 const FACTORY = `${ROOT}/packages/server/engine-core/apLib/../apLib/factory/Factory.hpp:84:16`;
 const SEPARATOR = '='.repeat(65);
 
+/**
+ * Entries for the matcher's tests. The production list is empty, so each test of a known
+ * report hands these to the script.
+ */
+const KNOWN_ISSUE = 'https://github.com/rocketride-org/rocketride-server/issues/3338';
+const KNOWN = [
+	{
+		id: 'libcxxabi-exception-free',
+		sanitizer: 'AddressSanitizer',
+		header: 'alloc-dealloc-mismatch (operator new vs free)',
+		// A std exception destructor; they share one address, so the symbolizer may name any of them
+		freedBy: /^in std::(?:__1::)?\w+::~\w+\(\) \((?:[^()]*\/)?libc\+\+abi\.so[\d.]*\)$/,
+		// The constructor that allocates the message of a std::runtime_error or std::logic_error
+		allocatedBy:
+			/^in std::(?:__1::)?(?:(?:runtime|logic)_error::(?:runtime|logic)_error\(|__libcpp_refstring::).* \((?:[^()]*\/)?libc\+\+\.so[\d.]*\)$/,
+		reason:
+			'libc++abi frees the message of a caught exception with its own free, ' +
+			'but the message came from the ASan operator new; ASan of clang 18 cannot suppress it by stack.',
+		link: KNOWN_ISSUE,
+	},
+	{
+		id: 'aws-sdk-checksum-names-vector',
+		sanitizer: 'AddressSanitizer',
+		header: 'container-overflow',
+		// The frames of libc++'s own vector code are skipped: the first frame outside it names the vector's owner
+		outsideLibcxx: true,
+		// Both stacks end in the same SDK function, which builds a vector of strings with push_back
+		freedBy:
+			/^in Aws::S3::Model::GetObjectRequest::GetResponseChecksumAlgorithmNames\(\) const \((?:[^()]*\/)?libobjstore\.so\)$/,
+		allocatedBy:
+			/^in Aws::S3::Model::GetObjectRequest::GetResponseChecksumAlgorithmNames\(\) const \((?:[^()]*\/)?libobjstore\.so\)$/,
+		reason:
+			'the AWS SDK in the objstore node comes from the shared vcpkg cache, built without ASan, while the ' +
+			'vector code it calls runs from an instrumented copy, so the container annotations disagree; both ' +
+			'stacks lie in that SDK function and libc++ headers, with no frame of ours above the SDK call.',
+		link: KNOWN_ISSUE,
+	},
+];
+
+
 const text = (...lines) => `${lines.join('\n')}\n`;
 const binary = (name) => `${ROOT}/dist/server/${name}`;
 
@@ -202,11 +242,17 @@ const awsVector = ({
 };
 
 /** Run main() on a directory and capture its exit code, summary and output. */
-async function run(dir, summaryPath, env = { GITHUB_STEP_SUMMARY: summaryPath, GITHUB_WORKSPACE: ROOT }) {
+async function run(
+	dir,
+	summaryPath,
+	env = { GITHUB_STEP_SUMMARY: summaryPath, GITHUB_WORKSPACE: ROOT },
+	known = KNOWN
+) {
 	const out = [];
 	const err = [];
 	const code = await main(dir === undefined ? [] : [dir], {
 		env,
+		known,
 		stdout: { write: (chunk) => out.push(chunk) },
 		stderr: { write: (chunk) => err.push(chunk) },
 	});
@@ -608,7 +654,17 @@ describe('sanitizer report summary', () => {
 	});
 
 	describe('known third-party errors', () => {
+		const parseKnown = (log, file, root) => parseLog(log, file, root, KNOWN);
 		const write = (name, content) => fs.writeFile(path.join(dir, name), content);
+
+		it('has no entry today, so a report of a former known shape fails', async () => {
+			assert.deepEqual(KNOWN_THIRD_PARTY, []);
+			await write('report.1', knownFree());
+			const result = await run(dir, summaryPath, undefined, KNOWN_THIRD_PARTY);
+			assert.equal(result.code, 1);
+			assert.match(result.summary, /1 report\(s\) in 1 group\(s\)/);
+			assert.doesNotMatch(result.summary, /Known third-party/);
+		});
 
 		it('passes on known reports of both variants, as one group with its reason', async () => {
 			await write('report.1', knownFree());
@@ -627,12 +683,12 @@ describe('sanitizer report summary', () => {
 
 		it('reads the allocating stack under a heading with the thread name', () => {
 			const log = knownFree({ allocatedBy: 'allocated by thread T143 (worker) here:' });
-			assert.equal(parseLog(log, 'report.1', ROOT)[0].known, KNOWN_THIRD_PARTY[0].id);
+			assert.equal(parseKnown(log, 'report.1', ROOT)[0].known, KNOWN[0].id);
 		});
 
 		it('matches a release path other than __cxa_end_catch', () => {
 			const log = knownFree().replace('__cxa_end_catch', 'std::exception_ptr::~exception_ptr()');
-			assert.equal(parseLog(log, 'report.1', ROOT)[0].known, KNOWN_THIRD_PARTY[0].id);
+			assert.equal(parseKnown(log, 'report.1', ROOT)[0].known, KNOWN[0].id);
 		});
 
 		it('fails when exactly one condition of the entry does not hold', () => {
@@ -644,7 +700,7 @@ describe('sanitizer report summary', () => {
 				'no summary': knownFree({ summary: false }),
 			};
 			for (const [name, log] of Object.entries(variants)) {
-				const [report] = parseLog(log, 'report.1', ROOT);
+				const [report] = parseKnown(log, 'report.1', ROOT);
 				assert.equal(report.known, null, name);
 			}
 		});
@@ -665,7 +721,7 @@ describe('sanitizer report summary', () => {
 				'',
 				`SUMMARY: AddressSanitizer: alloc-dealloc-mismatch (${binary('e')}+0xc62f6) in realloc`
 			);
-			assert.equal(parseLog(log, 'report.1', ROOT)[0].known, null);
+			assert.equal(parseKnown(log, 'report.1', ROOT)[0].known, null);
 			await fs.writeFile(path.join(dir, 'report.1'), log);
 			const result = await run(dir, summaryPath);
 			assert.equal(result.code, 1);
@@ -676,7 +732,7 @@ describe('sanitizer report summary', () => {
 				'std::range_error::~range_error()',
 				'std::__1::basic_string<char>::~basic_string()'
 			);
-			assert.equal(parseLog(log, 'report.1', ROOT)[0].known, null);
+			assert.equal(parseKnown(log, 'report.1', ROOT)[0].known, null);
 		});
 
 		it('matches the destructor and constructor names with libc++ inline namespace', () => {
@@ -686,7 +742,7 @@ describe('sanitizer report summary', () => {
 					'std::runtime_error::runtime_error(char const*)',
 					'std::__1::logic_error::logic_error(std::__1::__libcpp_refstring const&)'
 				);
-			assert.equal(parseLog(log, 'report.1', ROOT)[0].known, KNOWN_THIRD_PARTY[0].id);
+			assert.equal(parseKnown(log, 'report.1', ROOT)[0].known, KNOWN[0].id);
 		});
 
 		it('fails on a group of ours next to a known one, and counts only the failing ones', async () => {
@@ -715,7 +771,7 @@ describe('sanitizer report summary', () => {
 
 		it('fails on an orphan DEADLYSIGNAL line next to a known report', async () => {
 			const log = `AddressSanitizer:DEADLYSIGNAL\n${knownFree()}`;
-			const reports = parseLog(log, 'report.1', ROOT);
+			const reports = parseKnown(log, 'report.1', ROOT);
 			assert.equal(reports.length, 2);
 			assert.ok(reports.some((report) => report.known));
 			assert.ok(reports.some((report) => !report.known));
@@ -726,16 +782,16 @@ describe('sanitizer report summary', () => {
 		});
 
 		it('folds the DEADLYSIGNAL lead-in into the failing report that follows it', () => {
-			const reports = parseLog(`AddressSanitizer:DEADLYSIGNAL\n${ASAN_MISMATCH}`, 'report.1', ROOT);
+			const reports = parseKnown(`AddressSanitizer:DEADLYSIGNAL\n${ASAN_MISMATCH}`, 'report.1', ROOT);
 			assert.equal(reports.length, 1);
 			assert.equal(reports[0].kind, 'alloc-dealloc-mismatch');
-			const next = parseLog(`${knownFree()}AddressSanitizer:DEADLYSIGNAL\n${ASAN_MISMATCH}`, 'report.1', ROOT);
+			const next = parseKnown(`${knownFree()}AddressSanitizer:DEADLYSIGNAL\n${ASAN_MISMATCH}`, 'report.1', ROOT);
 			assert.equal(next.length, 2);
 		});
 
 		it('passes the AWS SDK checksum names container-overflow, with libc++ frames above the SDK', async () => {
 			await write('report.1', awsVector());
-			const [report] = parseLog(awsVector(), 'report.1', ROOT);
+			const [report] = parseKnown(awsVector(), 'report.1', ROOT);
 			assert.equal(report.known, 'aws-sdk-checksum-names-vector');
 			const result = await run(dir, summaryPath);
 			assert.equal(result.code, 0);
@@ -754,7 +810,7 @@ describe('sanitizer report summary', () => {
 				'another kind': awsVector({ header: 'heap-buffer-overflow on address 0x50800129e868' }),
 			};
 			for (const [name, log] of Object.entries(variants)) {
-				assert.equal(parseLog(log, 'report.1', ROOT)[0].known, null, name);
+				assert.equal(parseKnown(log, 'report.1', ROOT)[0].known, null, name);
 			}
 		});
 
@@ -763,7 +819,7 @@ describe('sanitizer report summary', () => {
 				`    #2 0x7fdb16e46f63 in __cxa_end_catch (${binary('libc++abi.so.1')}+0x29f63)`,
 				`    #2 0x7fdb16e46f63 in std::__1::vector<int>::push_back(int&&) ${LIBCXX}/vector:1455:3`
 			);
-			assert.equal(parseLog(log, 'report.1', ROOT)[0].known, KNOWN_THIRD_PARTY[0].id);
+			assert.equal(parseKnown(log, 'report.1', ROOT)[0].known, KNOWN[0].id);
 		});
 
 		it('names a known entry that matched nothing, and still passes', async () => {

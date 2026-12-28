@@ -62,50 +62,18 @@ const RUNTIME_FUNCTIONS = (
 	'strchr strrchr strstr strspn strcspn strpbrk strdup strndup'
 ).split(' ');
 
-const KNOWN_ISSUE = 'https://github.com/rocketride-org/rocketride-server/issues/3338';
 /**
- * Third-party errors that do not fail the job. A report matches an entry when
- * it is a complete AddressSanitizer report whose header contains `header`, the
- * first frame outside the sanitizer runtime in the freeing stack matches
- * `freedBy`, and the same frame of the `allocated by` stack matches `allocatedBy`.
- * A frame is matched as one normalized line, `in <function> (<module path>)`,
- * without offsets or build ids, so a pattern tests the function and the library.
- * An entry with `outsideLibcxx` tests, in both stacks, the first frame that is
- * outside the sanitizer runtime and outside libc++'s headers.
+ * Third-party errors that do not fail the job; empty today, so every report fails.
+ * A report matches an entry when it is a complete AddressSanitizer report whose
+ * header contains `header`, the first frame outside the sanitizer runtime in the
+ * freeing stack matches `freedBy`, and the same frame of the `allocated by`
+ * stack matches `allocatedBy`. A frame is matched as one normalized line,
+ * `in <function> (<module path>)`, without offsets or build ids, so a pattern
+ * tests the function and the library. An entry with `outsideLibcxx` tests, in
+ * both stacks, the first frame that is outside the sanitizer runtime and outside
+ * libc++'s headers. An entry has an `id`, a `reason` and a `link`.
  */
-export const KNOWN_THIRD_PARTY = [
-	{
-		id: 'libcxxabi-exception-free',
-		sanitizer: 'AddressSanitizer',
-		header: 'alloc-dealloc-mismatch (operator new vs free)',
-		// A std exception destructor; they share one address, so the symbolizer may name any of them
-		freedBy: /^in std::(?:__1::)?\w+::~\w+\(\) \((?:[^()]*\/)?libc\+\+abi\.so[\d.]*\)$/,
-		// The constructor that allocates the message of a std::runtime_error or std::logic_error
-		allocatedBy:
-			/^in std::(?:__1::)?(?:(?:runtime|logic)_error::(?:runtime|logic)_error\(|__libcpp_refstring::).* \((?:[^()]*\/)?libc\+\+\.so[\d.]*\)$/,
-		reason:
-			'libc++abi frees the message of a caught exception with its own free, ' +
-			'but the message came from the ASan operator new; ASan of clang 18 cannot suppress it by stack.',
-		link: KNOWN_ISSUE,
-	},
-	{
-		id: 'aws-sdk-checksum-names-vector',
-		sanitizer: 'AddressSanitizer',
-		header: 'container-overflow',
-		// The frames of libc++'s own vector code are skipped: the first frame outside it names the vector's owner
-		outsideLibcxx: true,
-		// Both stacks end in the same SDK function, which builds a vector of strings with push_back
-		freedBy:
-			/^in Aws::S3::Model::GetObjectRequest::GetResponseChecksumAlgorithmNames\(\) const \((?:[^()]*\/)?libobjstore\.so\)$/,
-		allocatedBy:
-			/^in Aws::S3::Model::GetObjectRequest::GetResponseChecksumAlgorithmNames\(\) const \((?:[^()]*\/)?libobjstore\.so\)$/,
-		reason:
-			'the AWS SDK in the objstore node comes from the shared vcpkg cache, built without ASan, while the ' +
-			'vector code it calls runs from an instrumented copy, so the container annotations disagree; both ' +
-			'stacks lie in that SDK function and libc++ headers, with no frame of ours above the SDK call.',
-		link: KNOWN_ISSUE,
-	},
-];
+export const KNOWN_THIRD_PARTY = [];
 
 const ERROR_RE = /^==\d+==ERROR: (\w*Sanitizer)(?::| )\s*(.*)$/;
 const WARNING_RE = /^==\d+==WARNING: (.*)$/;
@@ -190,9 +158,9 @@ function leadFrame(stack, skipLibcxx = false) {
 }
 
 /** The KNOWN_THIRD_PARTY entry a complete report matches, or null. */
-function matchKnown(sanitizer, header, stacks) {
+function matchKnown(sanitizer, header, stacks, known) {
 	return (
-		KNOWN_THIRD_PARTY.find((entry) => {
+		known.find((entry) => {
 			const { freed, allocated } = entry.outsideLibcxx ? stacks.outsideLibcxx : stacks.plain;
 			return (
 				entry.sanitizer === sanitizer &&
@@ -244,7 +212,7 @@ function excerpt(lines) {
 }
 
 /** Turn the lines of one report into its sanitizer, kind, known entry and location. */
-function toReport({ error, lines }, file, root) {
+function toReport({ error, lines }, file, root, known) {
 	const summary = lines.map((line) => line.match(SUMMARY_RE)).find(Boolean);
 	const stack = framesFrom(lines, 0);
 	const finish = (sanitizer, kind, named, header) => {
@@ -254,14 +222,14 @@ function toReport({ error, lines }, file, root) {
 			outsideLibcxx: { freed: leadFrame(stack, true), allocated: leadFrame(allocatedStack, true) },
 		};
 		// Only a block that reached its SUMMARY line is complete enough to match
-		const known = summary ? matchKnown(sanitizer, header, stacks) : null;
+		const entry = summary ? matchKnown(sanitizer, header, stacks, known) : null;
 		return {
 			file,
 			lines: excerpt(lines),
 			sanitizer,
 			kind,
-			known,
-			location: known ?? locate(named, stack, root),
+			known: entry,
+			location: entry ?? locate(named, stack, root),
 		};
 	};
 	if (!error) {
@@ -306,7 +274,7 @@ function warningReports(lines, file, root) {
  * next report when it has none. Other output outside a report, apart from what
  * a sanitizer prints around one, is one more report.
  */
-export function parseLog(text, file, root = '') {
+export function parseLog(text, file, root = '', known = KNOWN_THIRD_PARTY) {
 	const blocks = [];
 	const loose = [];
 	let open = null;
@@ -328,7 +296,7 @@ export function parseLog(text, file, root = '') {
 			loose.push(line);
 		}
 	}
-	const reports = blocks.map((block) => toReport(block, file, root));
+	const reports = blocks.map((block) => toReport(block, file, root, known));
 	// The lead-in of a fatal signal belongs to the failing report that follows it; next to only known
 	// reports, or alone, it is a crash whose report never came, so it stays and fails
 	const failing = reports.some((report) => !report.known);
@@ -363,9 +331,9 @@ export function groupReports(reports) {
 	);
 }
 
-/** The KNOWN_THIRD_PARTY entries that no group matched. */
-export function unmatchedKnown(groups) {
-	return KNOWN_THIRD_PARTY.filter((entry) => !groups.some((group) => group.known === entry.id));
+/** The entries of `known` that no group matched. */
+export function unmatchedKnown(groups, known = KNOWN_THIRD_PARTY) {
+	return known.filter((entry) => !groups.some((group) => group.known === entry.id));
 }
 
 function byteLength(text) {
@@ -395,11 +363,11 @@ function exampleBlock(number, group) {
 }
 
 /** The text after the table: each known entry that matched, with its reason and link. */
-function knownSection(groups) {
+function knownSection(groups, known) {
 	const lines = groups
 		.filter((group) => group.known)
 		.map((group) => {
-			const entry = KNOWN_THIRD_PARTY.find(({ id }) => id === group.known);
+			const entry = known.find(({ id }) => id === group.known);
 			return `- ${cell(entry.id)}: ${group.count} report(s). ${entry.reason} ${entry.link}\n`;
 		});
 	return lines.length ? `\n### Known third-party\n\n${lines.join('')}` : '';
@@ -410,8 +378,8 @@ function knownSection(groups) {
  * group that fits, the known third-party entries, then an example
  * report per group while there is room.
  */
-export function renderSummary(groups, { limit = SUMMARY_LIMIT } = {}) {
-	const tail = knownSection(groups);
+export function renderSummary(groups, { limit = SUMMARY_LIMIT, known: entries = KNOWN_THIRD_PARTY } = {}) {
+	const tail = knownSection(groups, entries);
 	if (!groups.length) return `## Sanitizer reports\n\nNo sanitizer reports.\n${tail}`;
 	const total = groups.reduce((sum, group) => sum + group.count, 0);
 	const warnings = groups.filter((group) => group.kind === 'warning').reduce((sum, group) => sum + group.count, 0);
@@ -465,7 +433,7 @@ export function renderSummary(groups, { limit = SUMMARY_LIMIT } = {}) {
 }
 
 /** Read every file in `dir` (sorted by name) and return their reports. */
-async function collectReports(dir, root = '') {
+async function collectReports(dir, root, known) {
 	const entries = await fs.readdir(dir, { withFileTypes: true });
 	const names = entries
 		.filter((entry) => entry.isFile())
@@ -473,7 +441,7 @@ async function collectReports(dir, root = '') {
 		.sort();
 	const reports = [];
 	for (const name of names) {
-		reports.push(...parseLog(await fs.readFile(path.join(dir, name), 'utf8'), name, root));
+		reports.push(...parseLog(await fs.readFile(path.join(dir, name), 'utf8'), name, root, known));
 	}
 	return reports;
 }
@@ -483,7 +451,10 @@ async function collectReports(dir, root = '') {
  *
  * Paths under $GITHUB_WORKSPACE are shown relative to it.
  */
-export async function main(args, { env = process.env, stdout = process.stdout, stderr = process.stderr } = {}) {
+export async function main(
+	args,
+	{ env = process.env, stdout = process.stdout, stderr = process.stderr, known: entries = KNOWN_THIRD_PARTY } = {}
+) {
 	const [dir] = args;
 	if (!dir) {
 		stderr.write('Usage: node scripts/ci/sanitizer-report.mjs <log dir>\n');
@@ -495,9 +466,9 @@ export async function main(args, { env = process.env, stdout = process.stdout, s
 		return 2;
 	}
 
-	const reports = await collectReports(dir, env.GITHUB_WORKSPACE ?? '');
+	const reports = await collectReports(dir, env.GITHUB_WORKSPACE ?? '', entries);
 	const groups = groupReports(reports);
-	const markdown = renderSummary(groups);
+	const markdown = renderSummary(groups, { known: entries });
 	if (env.GITHUB_STEP_SUMMARY) {
 		await fs.appendFile(env.GITHUB_STEP_SUMMARY, markdown);
 		if (!reports.length) stdout.write(`No sanitizer reports in ${dir}.\n`);
@@ -508,7 +479,7 @@ export async function main(args, { env = process.env, stdout = process.stdout, s
 	} else {
 		stdout.write(markdown);
 	}
-	for (const entry of unmatchedKnown(groups)) {
+	for (const entry of unmatchedKnown(groups, entries)) {
 		const note =
 			`known third-party entry ${entry.id} matched no report (the tests may not have run); ` +
 			'remove it from KNOWN_THIRD_PARTY if the toolchain was fixed.';

@@ -332,8 +332,9 @@ node scripts/ci/sanitizer-report.mjs "$PWD/sanitizer-reports"
   `node scripts/ci/sanitizer-report.mjs <dir>` counts and groups the reports in
   the directory and exits `1` when any group counts (next point).
 - Only exact entries of the known list `KNOWN_THIRD_PARTY` in the script do not
-  count for the exit code; they are shown in a "Known third-party" section. Any
-  other report counts, also one that stops inside a toolchain library.
+  count for the exit code; they are shown in a "Known third-party" section. The
+  list is empty today, so every report counts, also one that stops inside a
+  toolchain library.
 
 The C++ runtime follows the compiler. The apt `libc++abi` makes ASan report
 `alloc-dealloc-mismatch (operator new vs free)` each time an exception such as
