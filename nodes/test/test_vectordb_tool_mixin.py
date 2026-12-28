@@ -756,13 +756,13 @@ def test_delete_calls_store_remove() -> None:
     assert store.removed_ids == [['a', 'b', 'c']]
 
 
-def test_delete_strips_whitespace_and_drops_empty() -> None:
+def test_delete_preserves_surrounding_spaces_and_skips_blank_ids() -> None:
     store = FakeStore()
     instance = FakeIInstance(FakeIGlobal(store=store, server_name='vdb'))
 
     result = instance.delete({'object_ids': ['  id-1 ', '', '   ', 'id-2']})
-    assert result == {'success': True, 'deleted_count': 2, 'object_ids': ['id-1', 'id-2']}
-    assert store.removed_ids == [['id-1', 'id-2']]
+    assert result == {'success': True, 'deleted_count': 2, 'object_ids': ['  id-1 ', 'id-2']}
+    assert store.removed_ids == [['  id-1 ', 'id-2']]
 
 
 def test_delete_requires_object_ids() -> None:
