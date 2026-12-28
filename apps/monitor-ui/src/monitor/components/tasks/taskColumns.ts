@@ -229,7 +229,7 @@ function meterCellEl(row: ITaskRow, which: 'cpu' | 'mem'): HTMLElement {
 	if (row.meterMode === 'shared' && row.meterEngineId) {
 		// The grid's cell button, holding the muted words: a link that says the figures are not this task's
 		const button = buttonEl('ghost', '', `engine:${row.meterEngineId}`);
-		button.append(mutedEl("engine's"));
+		button.append(mutedEl('see engine'));
 		button.title = 'A shared engine: its CPU and memory are every holder’s work. Open the engine.';
 		return button;
 	}
@@ -306,6 +306,8 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Task',
 			field: 'name',
+			minWidth: 200,
+			widthGrow: 3,
 			rrType: 'string',
 			rrDefault: true,
 			rrDescription: inAgent ? 'The caller the task runs for, over its control id.' : 'The pipeline the task runs (its name, else its address), over its address developerId.pipelineId.source.',
@@ -315,6 +317,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Source',
 			field: 'source',
+			minWidth: 118,
 			rrType: 'string',
 			rrDefault: true,
 			rrDescription: 'The entry source component id the task runs from.',
@@ -323,6 +326,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Caller',
 			field: 'caller',
+			minWidth: 140,
 			rrType: 'string',
 			rrDefault: true,
 			rrDescription: 'Who the task runs for: the caller, else the user; "no caller" for a schedule or a listener.',
@@ -331,6 +335,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Rung',
 			field: 'rung',
+			width: 102,
 			rrType: 'enum',
 			rrDefault: true,
 			rrDescription: 'The rung that answered the request: @me, @team, @org or @public.',
@@ -340,6 +345,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Engine',
 			field: 'engine',
+			width: 150,
 			rrType: 'string',
 			rrDefault: true,
 			rrDescription: 'The engine process the task points to, then any it is still draining on (kind and short id); none when it is on no engine. Click one to open it.',
@@ -350,6 +356,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Elapsed',
 			field: 'elapsed',
+			width: 126,
 			rrType: 'number',
 			rrDefault: true,
 			rrDescription: 'Seconds since the task’s engine started, as a compact duration; a dash when it has not started.',
@@ -365,6 +372,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'CPU',
 			field: 'cpu',
+			width: 104,
 			rrType: 'number',
 			rrDefault: true,
 			rrDescription: 'CPU percent of the task’s own engine (private or listener). A shared engine’s CPU is every holder’s work, so the cell links to the engine instead.',
@@ -378,6 +386,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Memory',
 			field: 'mem',
+			width: 118,
 			rrType: 'number',
 			rrDefault: true,
 			rrDescription: `Memory in MB of the task’s own engine (private or listener); the gauge fills at ${MEMORY_METER_FULL_MB} MB. A shared engine’s memory is every holder’s, so the cell links to the engine instead.`,
@@ -391,6 +400,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Completions',
 			field: 'completions',
+			width: 158,
 			rrType: 'number',
 			rrDefault: true,
 			rrDescription: 'Requests of this task that finished without failure (its own, never its engine’s total).',
@@ -406,6 +416,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'TTL / Idle',
 			field: 'idle',
+			width: 150,
 			rrType: 'number',
 			rrDefault: true,
 			rrDescription: 'Seconds since the task’s last activity, over its idle time-to-live (none when it has no limit); warning-tinted past 80% of the limit.',
@@ -418,6 +429,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Status',
 			field: 'status',
+			width: 150,
 			rrType: 'enum',
 			rrDefault: true,
 			rrOptions: TASK_CELL_STATES.map((state) => TASK_CELL_LABEL[state]),
@@ -430,6 +442,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Org',
 			field: 'org',
+			minWidth: 140,
 			rrType: 'string',
 			rrDescription: 'The org the task belongs to (its name, else its id).',
 			headerSort: true,
@@ -437,6 +450,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Control ID',
 			field: 'id',
+			minWidth: 280,
 			rrType: 'string',
 			rrDescription: 'The task’s control id: the id every command names, unique per task.',
 			headerSort: true,

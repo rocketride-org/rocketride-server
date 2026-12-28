@@ -1554,7 +1554,17 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 						// sort Tabulator then restored. Ignore Tabulator's id and
 						// key EVERYTHING by the raw tableId.
 						persistenceReaderFunc: (_id: string, type: string) => persistenceRef.current?.read(tableId!, type) ?? false,
-						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => persistenceRef.current?.write(tableId!, type, blob),
+						// Tabulator saves the column widths after EVERY layout, not
+						// only after a user's resize. A grid laid out inside a
+						// display:none panel measures 0 wide and crushes every
+						// column to its minimum; saved, that became the user's
+						// layout, and the reveal redraw could not heal it (a saved
+						// width is a fixed width). Widths measured with no width
+						// to measure are never saved; the reveal's layout is.
+						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => {
+							if (type === 'columns' && (containerRef.current?.clientWidth ?? 0) === 0) return;
+							persistenceRef.current?.write(tableId!, type, blob);
+						},
 					}
 				: {}),
 			...options,

@@ -136,9 +136,9 @@ const styles = {
 		color: 'var(--rr-text-secondary)',
 		whiteSpace: 'nowrap',
 	} as CSSProperties,
+	// The sub-line wraps: cut to one line it lost its last words at every usual window width
 	kpiSub: {
 		...commonStyles.textMuted,
-		...commonStyles.textEllipsis,
 		display: 'block',
 	} as CSSProperties,
 	kpiNoLine: {
