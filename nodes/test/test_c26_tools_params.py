@@ -220,6 +220,7 @@ SCHEMAS = {
         ['systemPrompt'],
         {},
     ),
+    'rocketride.search_desearch': (['start'], [], {}),
     'rocketride.search_exa': (['type', 'numResults', 'includeHighlights', 'highlightChars'], [], {}),
     'rocketride.llamaparse': (
         ['configMode', 'advanced.advanced_config', 'simple.parse_mode', 'simple.spreadsheet_extract_sub_tables']

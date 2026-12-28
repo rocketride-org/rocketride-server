@@ -213,6 +213,7 @@ Use RocketRide when:
 - [RocketRide Vector](/nodes/rocketride_vector.md)
 - [Scan Cropper](/nodes/scan_cropper.md)
 - [Schema Validate](/nodes/schema_validate.md)
+- [Desearch Search](/nodes/search_desearch.md)
 - [Exa Search](/nodes/search_exa.md)
 - [Hybrid Rerank](/nodes/search_hybrid.md)
 - [Astra DB](/nodes/store_astra.md)

@@ -559,6 +559,16 @@ with every node whose tests use one of them (`scripts/ci/select-tests.mjs`;
 pipeline, opens it by protocol, imports it) is found that way, so put such a test where it belongs: with
 the node it tests.
 
+### Mocked web search tests
+
+Desearch Search tests exercise the HTTP request, result mapping, failure handling,
+and RocketRide question and answer lanes with a mocked provider. Run them with
+the RocketRide runtime to cover the lane handlers. No Desearch connection is needed.
+
+```bash
+./builder nodes:test --nodes=search_desearch
+```
+
 ### Test dependencies
 
 A node installs its `requirements.txt` only when a pipeline first loads it. A test
