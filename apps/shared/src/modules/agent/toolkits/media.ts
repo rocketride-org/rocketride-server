@@ -269,10 +269,10 @@ export function sentPipeline(pipeline: unknown): unknown {
 
 /**
  * The media nodes a pipeline holds, by title, in its order: each component whose node may make media that costs,
- * as its entry in the engine's services list declares (modelEngine.ts makesMedia), or that the list has no entry
- * for (an uploaded node it does not name). A tool_pipe's inline sub-pipeline is wired on the same canvas, so its
- * nodes are among the components; nothing outside the document is read. A pipeline with no component holds none,
- * and the list is not read for it.
+ * as its entry in the engine's services list declares (modelEngine.ts makesMedia), that the list has no entry for,
+ * or that a developer uploaded outside RocketRide's own namespace, whatever it declares. A tool_pipe's inline
+ * sub-pipeline is wired on the same canvas, so its nodes are among the components; nothing outside the document is
+ * read. A pipeline with no component holds none, and the list is not read for it.
  *
  * @param pipeline - The pipeline as a run call carries it; read as the client sends it (sentPipeline).
  * @throws When the services list cannot be read.
@@ -285,7 +285,7 @@ export async function readPipelineMedia(client: Pick<RocketRideClient, 'getServi
 	return components.flatMap((component) => {
 		if (typeof component.provider !== 'string') return [];
 		const summary = Object.hasOwn(services, component.provider) ? services[component.provider] : undefined;
-		return makesMedia(summary) ? [summary?.title || component.provider] : [];
+		return makesMedia(component.provider, summary) ? [summary?.title || component.provider] : [];
 	});
 }
 

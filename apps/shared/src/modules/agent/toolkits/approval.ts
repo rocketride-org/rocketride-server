@@ -942,8 +942,9 @@ function requestRun(name: string, params: readonly unknown[]): RunTarget | undef
 /**
  * Which of this conversation's runs a start may put its pipeline on. A restart: the run its token names, else its
  * project and source. A use or submit with a pipeline: a live run of the pipeline's project and source, as the server
- * lands one (Approvals.foreignRun), read as the client sends it (sentPipeline). One whose pipeline does not say (an
- * app's pipe by reference) may land on any of them.
+ * lands one (Approvals.foreignRun), read as the client sends it (sentPipeline). An app's pipe by reference sends no
+ * pipeline to say, so it may land on any of them. A submit by name sends none and puts none on a run, and a
+ * pipeline with no `project_id` is refused by the server, so neither lands on one.
  */
 function landsOn(act: ToolAct): (record: RunRecord) => boolean {
 	const [o] = act.params;
@@ -951,8 +952,10 @@ function landsOn(act: ToolAct): (record: RunRecord) => boolean {
 		const target = restartTarget(o);
 		return (record) => (target.token ? record.token === target.token : record.projectId === target.projectId && (target.source === undefined || record.source === target.source));
 	}
-	const pipeline = isJsonObject(o) ? sentPipeline(o.pipeline) : undefined;
-	if (!isJsonObject(o) || !isJsonObject(pipeline) || typeof pipeline.project_id !== 'string') return () => true;
+	if (!isJsonObject(o) || isJsonObject(o.app)) return () => true;
+	const pipeline = sentPipeline(o.pipeline);
+	if (!isJsonObject(pipeline) || pipeline.project_id === undefined) return () => false;
+	if (typeof pipeline.project_id !== 'string') return () => true;
 	const project = pipeline.project_id;
 	const source = o.source ?? pipeline.source;
 	return (record) => record.projectId === project && (source === undefined || record.source === source);
@@ -1108,10 +1111,11 @@ function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal, l
  * The connections a pipeline will use, one line per node whose config names one and whose service takes one:
  * the name, the type's label, and whose the connection the name finds is for the person
  * (`Sales DB · MySQL (the organization's)`), or that no connection of the name is available to them. Reads
- * nothing for a pipeline whose nodes name none.
+ * nothing for a pipeline whose nodes name none. The pipeline is read as the client sends it (sentPipeline).
  */
 async function connectionLines(client: RocketRideClient, pipeline: unknown): Promise<string[]> {
-	const components = isJsonObject(pipeline) && Array.isArray(pipeline.components) ? pipeline.components.filter(isJsonObject) : [];
+	const sent = sentPipeline(pipeline);
+	const components = isJsonObject(sent) && Array.isArray(sent.components) ? sent.components.filter(isJsonObject) : [];
 	const naming = components.flatMap((component) => {
 		const name = cleanName(isJsonObject(component.config) ? component.config.connection : undefined);
 		return name && typeof component.provider === 'string' ? [{ provider: component.provider, name }] : [];
@@ -1692,16 +1696,18 @@ export class Approvals {
 	 * configuration counts too. A use with `useExisting` attaches to the run as it runs, so it is not one.
 	 * Only the caller's own runs count: the server lands the call only on a run whose caller is the caller, so
 	 * another person's run the task list shows (an admin sees them) is passed over. A run a team or an org owns
-	 * still counts, since its row doesn't say whose call it serves.
+	 * still counts, since its row doesn't say whose call it serves. The pipeline's project and source are read as
+	 * the client sends it (sentPipeline), so a file wrapped twice is matched as the run it lands on.
 	 *
 	 * @returns The act it is rated as, and the run's token; undefined for any other call, and for a call that starts a run or lands on this conversation's.
 	 * @throws When the live runs can't be read in time.
 	 */
 	private async foreignRun(act: ToolAct): Promise<{ act: ToolAct; token: string } | undefined> {
 		const [o] = act.params;
-		if ((act.name !== 'submit' && act.name !== 'use') || !isJsonObject(o) || !isJsonObject(o.pipeline) || o.pipeline.project_id === undefined) return undefined;
+		// step: read as the client sends it, every wrapper off (sentPipeline), as the mark and landsOn read it
+		const pipeline = isJsonObject(o) ? sentPipeline(o.pipeline) : undefined;
+		if ((act.name !== 'submit' && act.name !== 'use') || !isJsonObject(o) || !isJsonObject(pipeline) || pipeline.project_id === undefined) return undefined;
 		if (act.name === 'use' && o.useExisting === true) return undefined;
-		const { pipeline } = o;
 		const source = o.source ?? pipeline.source;
 		const tasks = await capped(() => requireClient(this.o.client).getTasks(), null, this.o.signal);
 		if (!tasks) throw new Error(`Not done: the live pipeline runs couldn't be read, so it is unknown whether ${act.name} would reach a run this conversation did not start. Try again.`);
@@ -1754,7 +1760,9 @@ export class Approvals {
 	 * Wraps a let-through request into a run this conversation started (send, chat, tool, a submit by token). While a
 	 * start of this turn that may land on that run is running, the request waits for it, then is decided again,
 	 * from inside the call, against the record the start left, when that record now says the run makes media and the
-	 * first decision did not count it. A request sent before any start began reaches the pipeline the run had.
+	 * first decision did not count it. The loop approves a request only once every start of its wave began
+	 * (wave/loop.ts runWave), so the order the model planned them in does not matter. A Stop during the wait ends it,
+	 * and the request is not sent.
 	 *
 	 * @param counted - Whether the first decision took the media rule (the run's record was marked then).
 	 */
@@ -1763,7 +1771,9 @@ export class Approvals {
 			const now = this.o.runs?.owned(target);
 			const landing = now ? [...this.starting].filter((start) => start.lands(now)).map((start) => start.settled) : [];
 			if (landing.length === 0) return go();
-			await Promise.all(landing);
+			// step: a Stop while it waits ends the wait, and the request is not sent
+			const waited = await untilStopped(Promise.all(landing), this.o.signal);
+			if (waited === 'stopped' || this.o.signal.aborted) throw new RefusedError(afterStop(act.name));
 			if (counted || !this.o.runs?.owned(target)?.media) return go();
 			return (await this.decide(act, run, undefined, true)).go();
 		};
@@ -1881,8 +1891,8 @@ function passKey(name: string, params: readonly unknown[]): unknown {
 	return `${name}(${JSON.stringify(params)})`;
 }
 
-/** Settles as the card does, or with 'stopped' once the run is stopped, whichever is first. */
-function untilStopped(answer: Promise<ChatAskAnswer>, signal: AbortSignal): Promise<ChatAskAnswer> {
+/** Settles as `answer` does (a card's answer, or a wait), or with 'stopped' once the run is stopped, whichever is first. */
+function untilStopped<T>(answer: Promise<T>, signal: AbortSignal): Promise<T | 'stopped'> {
 	if (signal.aborted) return Promise.resolve('stopped');
 	return new Promise((resolve) => {
 		const stop = (): void => resolve('stopped');

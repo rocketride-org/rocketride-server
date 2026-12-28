@@ -72,6 +72,27 @@ export const PIPELINE_METHODS = new Set(['use', 'submit', 'restart', 'validate',
 /** The methods that start a run. They take a pipeline only by `filepath`, so what runs is a file the user can see and undo, validated on save. */
 export const RUN_METHODS = new Set(['use', 'submit', 'restart']);
 
+/** The methods that send a request into a running pipeline by its token (a submit by token too: runRole). */
+const REQUEST_METHODS = new Set(['chat', 'send', 'tool']);
+
+/**
+ * What a rocketride_client call, as the model planned it, does to a run, for the order of a wave (wave/loop.ts): a
+ * `start` may put a pipeline on a run of this conversation's (use, restart, a submit that sends one), a `request` sends
+ * into a run (chat, send, tool, a submit by token). A submit by name puts no pipeline on any run, so it is neither.
+ *
+ * @param method - The planned `method`, `client.` prefix allowed.
+ * @param params - The planned `params`.
+ * @returns The role, or undefined for any other call.
+ */
+export function runRole(method: unknown, params: unknown): 'start' | 'request' | undefined {
+	const text = String(method);
+	const name = text.startsWith('client.') ? text.slice('client.'.length) : text;
+	const first: unknown = Array.isArray(params) ? params[0] : undefined;
+	if (REQUEST_METHODS.has(name) || (name === 'submit' && isJsonObject(first) && first.token !== undefined)) return 'request';
+	if (name === 'submit' && !sentPipeline(first)) return undefined;
+	return RUN_METHODS.has(name) ? 'start' : undefined;
+}
+
 /** The methods whose top-level `token` is the run token, kept readable. */
 const RUN_TOKEN_METHODS = new Set(['use', 'submit', 'deploy.run']);
 
@@ -498,7 +519,9 @@ function callFailure(method: string, err: unknown): Error {
  *   ttl ends.
  * - A record says whether the run's pipeline holds a media node (`media`, read from the pipeline the call
  *   sent, or from the run's control when it sent none): every request into such a run counts as a
- *   generate_media call (approval.ts, MEDIA_CAP), so a run cannot carry generations past the cap.
+ *   generate_media call (approval.ts, MEDIA_CAP), so a run cannot carry generations past the cap. Only this
+ *   conversation's calls set it: a restart by anyone else (the user's Play, an app's code) is not seen, and the
+ *   mark stays what the conversation's last call left.
  * Records live in the session file, so a reloaded conversation still owns its runs.
  */
 
@@ -659,7 +682,9 @@ export class RunLedger implements RunOwnership {
 	 * runs: the reply does not say which, and either way the record is read again), or one adopted for the
 	 * call. A record of the same token is replaced; every other record stays as it is. The wires are kept only
 	 * for a run known to record a trace: a run the call attached to keeps the level it was started with. A run
-	 * that ignored the pipeline sent goes on running another one, so it is no run of the file.
+	 * that ignored the pipeline sent goes on running another one, so it is no run of the file. When the status
+	 * cannot be read, no record is written, and a record of the same token keeps its fields but takes the media mark
+	 * of what the run now runs, so a failed read never leaves a run that now makes media unmarked.
 	 *
 	 * @param options - The call's first argument, as its act names it: with the `filepath` it read.
 	 * @param unsaved - Whether that file is still as the call read it. Asked again once the status is read: a save
@@ -675,14 +700,18 @@ export class RunLedger implements RunOwnership {
 		const wires = ignored ? earlier?.wires : result.converged === 'started' || earlier?.wires ? tracedWires(options) : undefined;
 		// step: a run that ignored the pipeline sent goes on running its own, so that one says whether it makes media
 		const sent = !ignored && isJsonObject(options) && isJsonObject(options.pipeline) ? options.pipeline : undefined;
-		let record: RunRecord;
-		try {
-			const [status, media] = await Promise.all([this.status(token), this.makesMedia(token, sent)]);
-			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId, path: unsaved() ? path : undefined, wires, logSeq: earlier?.logSeq, ...(media ? { media } : {}) };
-		} catch (err) {
-			console.log(`[agent] run ${token} answered, but its status could not be read, so no new record of it is written: ${messageOf(err)}`);
+		// step: makesMedia never throws (a read it cannot make says media), so the mark is known whether or not the status is
+		const [status, media] = await Promise.all([this.status(token).catch((err: unknown) => new Error(messageOf(err))), this.makesMedia(token, sent)]);
+		if (status instanceof Error) {
+			// step: the call reached the recorded run, which may now run another pipeline: its mark is what it runs now, so a failed read never lifts the cap
+			if (earlier) {
+				if (media) earlier.media = true;
+				else delete earlier.media;
+			}
+			console.log(`[agent] run ${token} answered, but its status could not be read, so no new record of it is written${earlier ? '; its record takes the media mark of what it runs now' : ''}: ${status.message}`);
 			return;
 		}
+		const record: RunRecord = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId, path: unsaved() ? path : undefined, wires, logSeq: earlier?.logSeq, ...(media ? { media } : {}) };
 		// step: the token's earlier record, from this turn or an earlier one, gives way to the new one
 		const replace = (records: RunRecord[]): void => {
 			const at = records.findIndex((r) => r.token === token);
@@ -714,10 +743,11 @@ export class RunLedger implements RunOwnership {
 	}
 
 	/**
-	 * Whether a run's pipeline holds a media node (mediaNodesIn): the pipeline the call sent, else the one the run's
-	 * control holds (an app's pipe by reference sends none, and a run that ignored the pipeline sent runs its own). A
-	 * pipeline with no component holds none, and the services list is not read for it. A pipeline or a services list
-	 * that cannot be read counts as holding one, so a failed read never lifts the cap.
+	 * Whether a run's pipeline holds a node that may make media (media.ts readPipelineMedia): the pipeline the call
+	 * sent, else the one the run's control holds (an app's pipe by reference sends none, and a run that ignored the
+	 * pipeline sent runs its own). A pipeline with no component holds none, and the services list is not read for it.
+	 * A pipeline or a services list that cannot be read counts as holding one, so a failed read never lifts the cap;
+	 * this never throws.
 	 *
 	 * @param sent - The pipeline the call sent and the run took; undefined when there is none.
 	 */
@@ -732,10 +762,10 @@ export class RunLedger implements RunOwnership {
 		}
 	}
 
-	/** The run's status, from the real client. */
-	private status(token: string): ReturnType<RocketRideClient['getTaskStatus']> {
+	/** The run's status, from the real client; a client that throws as it is called rejects too, so a caller catches every failure alike. */
+	private async status(token: string): Promise<Awaited<ReturnType<RocketRideClient['getTaskStatus']>>> {
 		const client = this.o.client();
-		if (!client) return Promise.reject(new Error('not connected'));
+		if (!client) throw new Error('not connected');
 		return client.getTaskStatus(token);
 	}
 }

@@ -51,8 +51,10 @@ import { CheckRecord, runAgent, type CarriedWork } from '../run';
 import { UserTime, type AgentTool } from '../tools';
 import type { ModelRequest } from '../model';
 import type { RunRecord } from '../turn';
+import { runLoop } from '../wave/loop';
 import { peek } from '../wave/memory';
 import { done, plan, resultsIn, scriptedModel, type Reply, type ScriptedModel, notesIn, type Step } from '../wave/scripted';
+import { openSession } from '../wave/session';
 import { SUMMARY_BUDGET } from '../wave/summary';
 import { AppCheckToolkit, reportPassed, reportVerdict, typesNote, type AppCheckOptions, type CheckReport, type MarkerInfo, type MarkerSource } from './appCheck';
 import { Approvals } from './approval';
@@ -2219,9 +2221,9 @@ const CAP_SENTENCE = new RegExp(`This turn already generated ${GENERATIONS_UNASK
  * pipeline of project p1 (pipelines/chat.pipe: no media node) starts or lands on MINE, and of any other
  * project (pipelines/gen.pipe: MEDIA_PIPE) starts MEDIA_RUN. `generate()` lets one generate_media act
  * through these approvals, as the media tool's call is. `script` adds or replaces client methods; `runs` is
- * what getTaskStatus reads.
+ * what getTaskStatus reads; `signal` is the turn's Stop.
  */
-function mediaRunFixture(mode: ApprovalPrefs['mode'], grants: Grant[], answers: ChatAskAnswer[] = [], vfs = new MemoryWorkspace({ ...CHAT_PIPE, 'pipelines/gen.pipe': MEDIA_PIPE }), script: Record<string, unknown> = {}) {
+function mediaRunFixture(mode: ApprovalPrefs['mode'], grants: Grant[], answers: ChatAskAnswer[] = [], vfs = new MemoryWorkspace({ ...CHAT_PIPE, 'pipelines/gen.pipe': MEDIA_PIPE }), script: Record<string, unknown> = {}, signal = new AbortController().signal) {
 	const runs = new Map<string, RunStatus>();
 	const { client, calls } = scriptedClient({
 		getServices: { services: MEDIA_CATALOG },
@@ -2244,7 +2246,7 @@ function mediaRunFixture(mode: ApprovalPrefs['mode'], grants: Grant[], answers: 
 	Object.assign(client, { getAccountInfo: () => ({ userId: ME_USER }) });
 	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
 	const asked = fakeAsk(answers);
-	const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode, grants), signal: new AbortController().signal, runs: ledger });
+	const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode, grants), signal, runs: ledger });
 	const tool = toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
 	let generated = 0;
 	const generate = async (): Promise<void> => {
@@ -2395,6 +2397,21 @@ test("a run is a media run when a node of its pipeline makes an image, audio or 
 	}
 });
 
+test("a node outside RocketRide's own namespace is one a developer uploaded, so it counts as making media whatever lanes its catalog entry declares; under the media grant and in Auto", async () => {
+	for (const [label, mode, grants] of UNASKED_MEDIA) {
+		// step: the node says it only answers questions; its code may still call a paid image API
+		const { tool, asked, generate, reached, ledger } = mediaRunFixture(mode, grants, [], new MemoryWorkspace({ ...CHAT_PIPE, 'pipelines/gen.pipe': pipeOf('p-gen', 'acme.answerer') }), {
+			getServices: { services: { ...MEDIA_CATALOG, 'acme.answerer': { title: 'Acme answerer', classType: ['llm'], lanes: { questions: ['answers'] } } } },
+		});
+		for (let i = 0; i < GENERATIONS_UNASKED_PER_TURN; i++) await generate();
+		await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/gen.pipe' }] });
+		assert.equal(ledger.records.find((r) => r.token === MEDIA_RUN)?.media, true, `${label}: the run is marked`);
+		await assert.rejects(tool.execute({ method: 'chat', params: [{ token: MEDIA_RUN, question: 'Hello.' }] }), /declined/, `${label}: the chat past the cap asks`);
+		assert.match(asked.cards[0]?.detail ?? '', CAP_SENTENCE, `${label}: with the capped card`);
+		assert.equal(reached('chat'), 0);
+	}
+});
+
 test('a pipe file wrapped twice is read as the client sends it: its media node marks the run; under the media grant and in Auto', async () => {
 	for (const [label, mode, grants] of UNASKED_MEDIA) {
 		const twice = JSON.stringify({ pipeline: { pipeline: JSON.parse(pipeOf('p1', 'rocketride.image_generate_openai')) } });
@@ -2444,6 +2461,66 @@ test("in one wave, a request into the conversation's own run is decided by what 
 	}
 });
 
+test("in one wave of the loop, chats into the conversation's own run planned before a use that restarts it in place with a pipeline that now makes media wait for that use, and are decided by the mark it leaves: past the cap each asks; under the media grant and in Auto", { timeout: 120_000 }, async () => {
+	for (const [label, mode, grants] of UNASKED_MEDIA) {
+		const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': pipeOf('p1', 'rocketride.response_answers') });
+		const { tool, asked, generate, reached, ledger, approvals } = mediaRunFixture(mode, grants, [], vfs);
+		await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+		for (let i = 0; i < GENERATIONS_UNASKED_PER_TURN; i++) await generate();
+		await vfs.write('pipelines/chat.pipe', pipeOf('p1', 'rocketride.image_generate_openai'));
+		// step: the model plans two chats, then the use, in one wave: the loop starts each as soon as nothing holds it
+		const chat = (question: string): readonly [string, Record<string, unknown>] => ['rocketride_client', { method: 'chat', params: [{ token: MINE, question }] }];
+		const model = scriptedModel([plan(chat('A fox.'), chat('An owl.'), ['rocketride_client', { method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] }]), done('sent')], { native: true });
+		const signal = new AbortController().signal;
+		const session = openSession({ model, prefix: { role: 'You are Wave.', instructions: [], tools: [] }, history: [], request: 'Make it draw, and ask it twice.', signal });
+		const result = await runLoop({ session, tools: [tool.tool], finish: new CheckRecord(async (ref) => ref), emit: () => undefined, signal, takeQueued: () => [], approve: (act, run) => approvals.approve(act, run) });
+		assert.equal(result.answer, 'sent');
+		assert.equal(ledger.records.find((r) => r.token === MINE)?.media, true, `${label}: the use left the run marked`);
+		assert.equal(reached('chat', MINE), 0, `${label}: no chat reached the run that now makes media past the cap`);
+		assert.equal(asked.cards.length, 2, `${label}: each chat asked`);
+		for (const card of asked.cards) assert.match(card.detail ?? '', CAP_SENTENCE, `${label}: with the capped card`);
+	}
+});
+
+test('a request held behind a start of its turn honours Stop: once the turn is stopped it is not sent, whatever the start leaves on the run', async () => {
+	const stop = new AbortController();
+	let gate: Promise<void> = Promise.resolve();
+	let release = (): void => undefined;
+	const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': pipeOf('p1', 'rocketride.response_answers') });
+	// step: the services list is read once the start's call is back (RunLedger.makesMedia); holding it holds the start
+	const { tool, reached, approvals } = mediaRunFixture('auto', [], [], vfs, { getServices: () => gate.then(() => ({ services: MEDIA_CATALOG })) }, stop.signal);
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	await vfs.write('pipelines/chat.pipe', JSON.stringify({ ...JSON.parse(pipeOf('p1', 'rocketride.response_answers')), version: 2 }));
+	gate = new Promise((resolve) => (release = resolve));
+	const useStep = await tool.tool.prepare({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	const chatStep = await tool.tool.prepare({ method: 'chat', params: [{ token: MINE, question: 'Hello.' }] });
+	assert.ok(useStep.act && chatStep.act, 'both calls name their act');
+	const started = (await approvals.approve(useStep.act, () => useStep.run()))();
+	const held = (await approvals.approve(chatStep.act, () => chatStep.run()))();
+	stop.abort();
+	release();
+	await started;
+	await assert.rejects(held, /stopped/, 'the held chat ends as stopped');
+	assert.equal(reached('chat', MINE), 0, 'and never reached the run');
+});
+
+test("a request into the conversation's own run does not wait behind a submit by name, which puts no pipeline on any of its runs", async () => {
+	let release = (): void => undefined;
+	const gate = new Promise<void>((resolve) => (release = resolve));
+	const { tool, reached, approvals } = mediaRunFixture('ask', [], ['approve'], undefined, { submit: () => gate.then(() => ({ answers: ['ok'] })) });
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	const submitStep = await tool.tool.prepare({ method: 'submit', params: [{ name: 'acme.digest', data: 'hello' }] });
+	const chatStep = await tool.tool.prepare({ method: 'chat', params: [{ token: MINE, question: 'Hello.' }] });
+	assert.ok(submitStep.act && chatStep.act, 'both calls name their act');
+	const submitted = (await approvals.approve(submitStep.act, () => submitStep.run()))();
+	const chatted = (await approvals.approve(chatStep.act, () => chatStep.run()))();
+	// step: one turn of the event loop lets every queued promise job run; the scripted client answers in such jobs alone
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(reached('chat', MINE), 1, 'the chat reached its run while the submit by name was still out');
+	release();
+	await Promise.all([submitted, chatted]);
+});
+
 test("the ledger marks a run from the pipeline the call sent, or the run's own when it sent none, and fails closed: a services list or pipeline it cannot read marks it; a restart with another pipeline marks it again or clears the mark", async () => {
 	const media = JSON.parse(MEDIA_PIPE);
 	const plain = { schema: 2, project_id: 'p1', source: 'chat_1', components: [{ id: 'response_1', provider: 'rocketride.response_answers', config: {} }] };
@@ -2482,6 +2559,28 @@ test("the ledger marks a run from the pipeline the call sent, or the run's own w
 	const ignored = ledgerOver({ getServices: { services: MEDIA_CATALOG }, getTaskPipeline: () => media });
 	await ignored.afterCall('use', [{ filepath: 'pipelines/chat.pipe', pipeline: plain }], { ...started, ignored: ['pipeline'] });
 	assert.equal(markOf(ignored), true, 'a run that ignored the pipeline sent is marked from the one it runs');
+});
+
+test("a use that lands in place on the conversation's run whose status then cannot be read still marks the run from the pipeline it sent, and a catalog it cannot read marks it too: the mark never stays open", async () => {
+	const plain = { schema: 2, project_id: 'p1', source: 'chat_1', components: [{ id: 'response_1', provider: 'rocketride.response_answers', config: {} }] };
+	for (const [label, services] of [
+		['the catalog read', { services: MEDIA_CATALOG }],
+		['the catalog unreadable too', () => Promise.reject(new Error('services unavailable'))],
+	] as const) {
+		let statusFails = false;
+		let catalogFails = false;
+		const { client } = scriptedClient({
+			getServices: () => (catalogFails && typeof services === 'function' ? services() : { services: MEDIA_CATALOG }),
+			getTaskStatus: () => (statusFails ? Promise.reject(new Error('status unavailable')) : { ...MINE_RUN, completed: false, state: 2 }),
+		});
+		const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+		await ledger.afterCall('use', [{ filepath: 'pipelines/chat.pipe', pipeline: plain }], { token: MINE, converged: 'started' });
+		assert.equal(ledger.records.find((r) => r.token === MINE)?.media, undefined, `${label}: the run makes no media yet`);
+		statusFails = true;
+		catalogFails = true;
+		await ledger.afterCall('use', [{ filepath: 'pipelines/gen.pipe', pipeline: JSON.parse(MEDIA_PIPE) }], { token: MINE, reused: true, converged: 'none' });
+		assert.equal(ledger.records.find((r) => r.token === MINE)?.media, true, `${label}: the run now holds a media pipeline, so it is marked though its status could not be read`);
+	}
 });
 
 test('submit runs a workspace file like use and refuses an inline pipeline; a submit by name, or a tool address beside its own token, gets a card in Ask and is refused in Auto', async () => {
@@ -2712,6 +2811,26 @@ test("a use of a workspace file that lands on a live run the conversation didn't
 	await toolIn('auto').execute({ method: 'terminate', params: [USERS] });
 	assert.ok(!live.has(USERS), 'Auto stopped it');
 	assert.equal(asked.cards.length, 2, 'with no card');
+});
+
+test("a use of a pipe file wrapped twice is read as the client sends it: on a live run of its project the conversation didn't start, it asks to restart that run and Auto refuses", async () => {
+	const USERS = controlId('05e70007');
+	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
+	const twice = JSON.stringify({ pipeline: { pipeline: { schema: 2, project_id: 'p1', source: 'chat_1', components: [] } } });
+	const { calls, asked, toolIn } = ownRunFixture({
+		grants: ['runRestarts'],
+		runs: live,
+		vfs: new MemoryWorkspace({ 'pipelines/chat.pipe': twice }),
+		script: {
+			use: () => ({ token: USERS, resolved: '@me', reused: true, converged: 'none' }),
+			getTasks: tasksOf(live),
+		},
+	});
+	const use = { method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] };
+	await assert.rejects(toolIn('auto').execute(use), /did not start the pipeline run Support bot .*whether to restart it/, 'Auto refuses it');
+	await assert.rejects(toolIn('ask').execute(use), /The user declined: Restart the pipeline run Support bot/, 'Ask shows the restart card');
+	assert.equal(asked.cards.length, 1);
+	assert.equal(calls.filter(([method]) => method === 'use').length, 0, 'nothing reached the run it did not start');
 });
 
 test("a use with useExisting attaches to a live run the conversation didn't start as it runs: no card, and the run stays unrecorded; so does a reply that reuses a run no approval let the call reach", async () => {
