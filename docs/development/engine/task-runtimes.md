@@ -500,8 +500,10 @@ The task's pod is the first one whose `controller-uid` label holds the uid that
 on a Job's pods, but whoever may create pods can write them too. A pod with the
 Job's name and another uid is ignored. Whoever sees the Job or its pod can copy
 the uid, so when a second pod shows it before the task is handed over, the start
-fails and neither pod gets the task. After that the engine ignores a second pod,
-and the cluster deletes it as one too many for the Job (measured on k3s 1.33).
+fails and neither pod gets the task. After that the engine ignores a second pod
+and leaves it alone. The cluster deletes it as one too many only when it also
+carries the label the Job selects its pods by,
+`batch.kubernetes.io/controller-uid` (both measured on k3s 1.33).
 
 ```bash
 kubectl -n rocketride-tasks get jobs,pods -l rocketride.task -L rocketride.task,rocketride.eas
