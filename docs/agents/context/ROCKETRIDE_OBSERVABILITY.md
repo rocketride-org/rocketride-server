@@ -629,6 +629,7 @@ snapshot (every wildcard `DASHBOARD` subscription is answered with one).
   state: "starting" | "running" | "stopping" | "stopped" | "failed",
   startTime: number,
   // Process figures: absent from a SHARED engine's row unless you are sys.admin
+  // (on a standalone server its one user is sent them)
   key?: string, pid?: number | null, threads?: number | null,
   cpuPercent?: number, memoryMb?: number, holders?: number
 }
@@ -649,7 +650,8 @@ What you see follows what you may see elsewhere: your own tasks, a team's
 with the team view, the org's as its admin (`sys.admin` sees every task). On a
 shared engine you are sent the engine's kind, shape and state and your own
 tasks on it; its CPU, memory, pid and holder count are other people's work
-too, and go to `sys.admin` only. A task is `failing` when its last three
+too, and go to `sys.admin` only (on a standalone server, where every task is
+its one user's, that user is sent them). A task is `failing` when its last three
 requests all failed (one that completes clears it) or when its engine crashed
 and has not come back.
 

@@ -354,6 +354,7 @@ class ENGINE_MAP_ENGINE(_ENGINE_MAP_ENGINE_BASE, total=False):
     The process figures (``key``, ``pid``, ``threads``, ``cpuPercent``,
     ``memoryMb``, ``holders``) are absent from a SHARED engine's row unless
     the viewer is an operator (sys.admin): they are every holder's work.
+    A standalone server has one person, who is sent them.
     """
 
     key: str

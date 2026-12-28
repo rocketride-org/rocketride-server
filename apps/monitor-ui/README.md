@@ -161,7 +161,8 @@ an update is ever lost, the app notices the gap and asks for a fresh picture.
 - **A shared engine's process figures are for operators.** CPU, memory, pid
   and the total number of tasks on a shared engine describe other people's
   work too, so only `sys.admin` is sent them. Everyone else sees the engine,
-  its kind and their own tasks on it.
+  its kind and their own tasks on it. On a standalone server (the one you run
+  yourself, with one user) every task is yours, so you see these figures too.
 - **Names come from open connections.** The server keeps no directory of
   users. A user or organization with no connection open is shown by id.
 - **History is collected in the app.** The Overview's short histories and

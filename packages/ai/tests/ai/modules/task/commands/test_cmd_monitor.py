@@ -1770,6 +1770,27 @@ async def test_task_monitor_is_sent_the_map_of_the_runs_it_sees_and_no_other():
     assert OTHER_KEY not in str(body)
 
 
+def test_the_one_person_of_a_standalone_server_is_sent_shared_engine_figures_and_a_cloud_viewer_is_not():
+    """The figures flag follows the session's edition tag; what each viewer sees (their own runs) is the same."""
+    server = _map_server()
+    controls = list(server._task_control.values())
+
+    cloud_account = _account_info()
+    cloud_account.capabilities = ['saas']
+    cloud = _make_conn(account_info=cloud_account, server=server)
+
+    standalone_account = _account_info()
+    standalone_account.capabilities = ['oss']
+    standalone = _make_conn(account_info=standalone_account, server=server)
+
+    untagged = _make_conn(account_info=_account_info(), server=server)
+
+    assert MonitorCommands.engine_map_scope(cloud, controls) == ({KEY}, False)
+    assert MonitorCommands.engine_map_scope(standalone, controls) == ({KEY}, True)
+    # A session with no edition tag is never taken for a standalone one
+    assert MonitorCommands.engine_map_scope(untagged, controls) == ({KEY}, False)
+
+
 @pytest.mark.asyncio
 async def test_the_engine_map_is_not_sent_without_task_monitor_nor_to_an_endpoints_key():
     """No task.monitor: an empty map that says so. A key scoped to endpoints (which receives no server event): nothing."""

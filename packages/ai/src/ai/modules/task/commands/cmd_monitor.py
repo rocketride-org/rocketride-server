@@ -508,6 +508,20 @@ class MonitorCommands(DAPConn):
         perms = getattr(getattr(self, '_account_info', None), 'sysPermissions', None) or []
         return 'sys.admin' in perms or 'internal' in perms
 
+    def _on_standalone_server(self) -> bool:
+        """
+        Whether this session is the one person of a standalone (single-tenant) server.
+
+        Read from the session's own ``capabilities``, which the account
+        edition sets when it builds the session: the standalone edition tags
+        every session ``'oss'``, a multi-tenant edition never does. Nothing
+        of the environment and nothing the client sends is read.
+
+        Returns:
+            True when ``'oss'`` is among the session's capabilities.
+        """
+        return 'oss' in (getattr(getattr(self, '_account_info', None), 'capabilities', None) or ())
+
     def _dashboard_admitted(self) -> bool:
         """
         Whether this connection may receive the ``DASHBOARD`` stream: an operator, or a credential with ``task.monitor``.
@@ -537,10 +551,13 @@ class MonitorCommands(DAPConn):
 
         Returns:
             None when the connection may not receive the map. Otherwise
-            ``(visible, operator)``: for an operator every control (``visible``
+            ``(visible, figures)``: for an operator every control (``visible``
             is None) and the shared engines' process figures; for anyone else
             the registry keys of the runs ``run_view`` shows them and their
-            credential admits, and no shared engine's figures.
+            credential admits, and no shared engine's figures. The one
+            exception is a standalone server: it has one person, every task
+            on a shared engine there is theirs and the machine is their own,
+            so they are sent the figures too. What they see is unchanged.
         """
         if getattr(getattr(self, '_account_info', None), 'endpoints', None) is not None:
             return None
@@ -548,7 +565,7 @@ class MonitorCommands(DAPConn):
             return None
         if self._is_platform_operator():
             return None, True
-        return {control.key for control in controls if self._may_monitor(control)}, False
+        return {control.key for control in controls if self._may_monitor(control)}, self._on_standalone_server()
 
     async def send_task_event(
         self,

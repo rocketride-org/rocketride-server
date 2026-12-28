@@ -386,7 +386,7 @@ export function taskColumns(inAgent: boolean, onPick: PickHandler): GridColumnDe
 		{
 			title: 'Memory',
 			field: 'mem',
-			width: 118,
+			width: 124,
 			rrType: 'number',
 			rrDefault: true,
 			rrDescription: `Memory in MB of the task’s own engine (private or listener); the gauge fills at ${MEMORY_METER_FULL_MB} MB. A shared engine’s memory is every holder’s, so the cell links to the engine instead.`,

@@ -411,6 +411,7 @@ export interface EngineMapEngine {
 	startTime: number;
 	// The process figures below are absent from a SHARED engine's row unless
 	// the viewer is an operator (sys.admin): they are every holder's work.
+	// A standalone server has one person, who is sent them.
 	/** The engine key. */
 	key?: string;
 	/** Process id. */

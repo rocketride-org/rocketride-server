@@ -49,7 +49,8 @@ pipe open on it, and a set when its control is one of them. A control row is
 built from the control's own fields and counts, never from its engine's
 totals, so a holder of a shared engine reads nothing of another holder. A
 shared engine's process figures (key, pid, threads, CPU, memory, holder count)
-are every holder's work: only an operator is sent them. A private or
+are every holder's work: only an operator is sent them, or the one person of
+a standalone server, whose own work all of it is. A private or
 self-driven engine serves the controls of one owner, so whoever sees its
 control is sent its figures.
 """
