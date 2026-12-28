@@ -118,7 +118,7 @@ class SlidingWindow:
         while events and events[0] <= cutoff:
             events.popleft()
         if len(events) >= self.limit:
-            return max(1, math.ceil(events[0] + self.window_seconds - now))
+            return max(1, math.ceil(self.window_seconds - (now - events[0])))
         events.append(now)
         return None
 
