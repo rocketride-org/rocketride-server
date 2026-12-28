@@ -1656,27 +1656,55 @@ async def test_a_close_that_failed_still_closes_the_writer_before_it_is_deregist
 @pytest.mark.asyncio
 @pytest.mark.full
 async def test_one_deadline_bounds_the_whole_stop(istore, spool_root, monkeypatch):
-    """A deadline shared by the stop's seals: a later seal spends what is left of it, never a fresh bound."""
+    """A deadline shared by the stop's seals: a later seal spends what is left of it, never a fresh bound.
+
+    What each seal may spend is read from the waits it asks for, not from a clock. The store write hangs
+    for ever, so a seal's own wait can only run out: once the write is reached that wait is cut to nothing,
+    which changes no outcome and waits no seconds.
+    """
     monkeypatch.setattr(run_log, 'WRITERS', {})
     stuck = await open_writer(istore, spool_root)
+    reached = asyncio.Event()
 
     async def hangs(path, data):
+        reached.set()
         await asyncio.Event().wait()
 
+    waits, sealing = [], [False]
+    real_wait = asyncio.wait
+
+    async def recorded_wait(tasks, *, timeout=None, return_when=asyncio.ALL_COMPLETED):
+        """Record a bounded wait; the seal's own, over a write that hangs, ends as run out once the write is reached."""
+        if timeout is None:
+            return await real_wait(tasks, return_when=return_when)
+        waits.append(timeout)
+        if sealing[0]:
+            sealing[0] = False
+            await reached.wait()
+            timeout = 0
+        return await real_wait(tasks, timeout=timeout, return_when=return_when)
+
+    async def seal(deadline):
+        """One seal of the stop; answers what it stored and the waits it asked for."""
+        del waits[:]
+        reached.clear()
+        sealing[0] = True
+        return await run_log.end_live_runs(deadline=deadline), list(waits)
+
     monkeypatch.setattr(stuck._store, 'put_bytes', hangs)
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + 0.3
-    started = time.monotonic()
-    assert await run_log.end_live_runs(deadline=deadline) == 0
-    assert time.monotonic() - started < 2.0
+    monkeypatch.setattr(asyncio, 'wait', recorded_wait)
+    floor = run_log._STOP_SEAL_FLOOR_SECONDS
+    grace = min(run_log._STOP_CANCEL_GRACE_SECONDS, floor / 10)
+    # Less than the floor is left of the deadline: the seal gets the floor, and its cancel grace out of it
+    deadline = asyncio.get_running_loop().time() + 0.3
+    assert await seal(deadline) == (0, [floor - grace, grace])
 
     # A run started between the seals, stuck too: the second seal of the same
-    # stop finds the deadline passed and spends only the floor, never a fresh bound
+    # stop spends the floor again, never a fresh bound
     late = await open_writer(istore, spool_root)
     monkeypatch.setattr(late._store, 'put_bytes', hangs)
-    second = time.monotonic()
-    assert await run_log.end_live_runs(deadline=deadline) == 0
-    assert time.monotonic() - second < run_log._STOP_SEAL_FLOOR_SECONDS + 1.5
+    assert floor < run_log.CONST_LOG_STOP_SEAL_SECONDS
+    assert await seal(deadline) == (0, [floor - grace, grace])
 
 
 @pytest.mark.asyncio
@@ -1696,19 +1724,30 @@ async def test_an_ending_run_whose_engine_never_ends_it_is_sealed_after_half_the
     """The engine marked its teardown and then hung: the stop waits half its bound, then closes the run as interrupted.
 
     The bound guards the stop's total time: half of it waits for the hung
-    engine's own end, and the seal and upload of the run's tail must fit in
-    the rest (less the cancel grace). At 1 s that left 0.4 s for the seal,
-    which a busy machine (two test workers) missed; at 5 s the seal has 2 s.
-    The floor stays half the bound, less a margin: the stop must not seal
-    before it has waited for the engine.
+    engine's own end, and the seal and upload of the run's tail have the
+    rest (less the cancel grace). The half is read from the wait the stop
+    asks for, which runs out here at once: the engine never ends the run,
+    so no seconds need to pass. The bound is a hang guard, so the seal's
+    own work is never short of time (at 1 s a busy machine missed it).
     """
-    bound = 5.0
+    bound = 600.0
     monkeypatch.setattr(run_log, 'WRITERS', {})
     writer = await open_writer(istore, spool_root)
     writer.mark_ending()
-    started = time.monotonic()
+    waited = []
+    real_wait_for = asyncio.wait_for
+
+    async def recorded_wait_for(awaitable, timeout):
+        """The stop's wait for the engine's own end runs out at once; every other wait is the real one."""
+        if timeout != bound / 2:
+            return await real_wait_for(awaitable, timeout)
+        waited.append(timeout)
+        awaitable.cancel()
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(asyncio, 'wait_for', recorded_wait_for)
     assert await run_log.end_live_runs(bound_seconds=bound) == 1
-    assert time.monotonic() - started >= 0.45 * bound
+    assert waited == [bound / 2]
     assert writer._control['chapters'][-1]['outcome'] == 'interrupted'
     assert writer.is_live is False
 
