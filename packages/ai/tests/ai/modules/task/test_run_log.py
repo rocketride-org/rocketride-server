@@ -1205,6 +1205,32 @@ async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(isto
     await reopened.end_run('ok', '')
 
 
+def _entered(monkeypatch, writer, name: str) -> asyncio.Event:
+    """
+    An event set when ``writer.<name>`` is next called: the stop has reached the call it waits in.
+
+    The call itself is the writer's own. A test that then finds the stop not done has seen it waiting
+    there, with no sleep to let it get that far.
+    """
+    entered = asyncio.Event()
+    real = getattr(writer, name)
+
+    async def seen(*args, **kwargs):
+        entered.set()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(writer, name, seen)
+    return entered
+
+
+async def _reached(entered: asyncio.Event, what: str) -> None:
+    """Wait for ``entered`` under a hang guard that says what never happened."""
+    try:
+        await asyncio.wait_for(entered.wait(), 60)
+    except asyncio.TimeoutError:
+        pytest.fail(f'the stop never {what}')
+
+
 @pytest.mark.asyncio
 @pytest.mark.full
 async def test_a_run_whose_own_end_is_in_flight_when_the_stop_begins_is_waited_for(istore, spool_root, monkeypatch):
@@ -1239,9 +1265,10 @@ async def test_a_run_whose_own_end_is_in_flight_when_the_stop_begins_is_waited_f
     assert not engines_end.done()
     assert writer.is_live is False
 
-    # The stop begins while that upload is out: it waits for it
+    # The stop begins while that upload is out: it asks for the run's end, which waits behind the engine's
+    asked = _entered(monkeypatch, writer, 'end_run')
     stopping = asyncio.ensure_future(run_log.end_live_runs(bound_seconds=30))
-    await asyncio.sleep(0.05)
+    await _reached(asked, "asked for the run's end")
     assert not stopping.done()
     release.set()
     assert await stopping == 1
@@ -1277,8 +1304,11 @@ async def test_a_run_still_opening_when_the_stop_begins_is_opened_then_ended(ist
     await asyncio.sleep(0)
     assert writer.is_opening is True
 
+    # The stop finds the writer opening and waits for the open, which is still held
+    waiting = _entered(monkeypatch, writer, 'wait_opened')
     stopping = asyncio.ensure_future(run_log.end_live_runs(bound_seconds=30))
-    await asyncio.sleep(0.05)
+    await _reached(waiting, 'waited for the open')
+    assert not stopping.done()
     release.set()
     await opening
     assert await stopping == 1
@@ -1311,8 +1341,9 @@ async def test_a_run_whose_engine_is_tearing_down_writes_its_own_outcome(istore,
     writer = await open_writer(istore, spool_root, stamp, raise_floor)
     # The engine has begun its teardown: its final status and end are on their way
     writer.mark_ending()
+    waiting = _entered(monkeypatch, writer, 'wait_ended')
     stopping = asyncio.ensure_future(run_log.end_live_runs(bound_seconds=30))
-    await asyncio.sleep(0.05)
+    await _reached(waiting, "waited for the engine's own end")
     assert not stopping.done()
     writer.append(stamp(output_event('the final line')))
     await writer.end_run('ok', '')
