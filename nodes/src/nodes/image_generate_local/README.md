@@ -60,7 +60,7 @@ The random seed, 0 to 4294967295. The same seed, description, model and settings
 
 - **GPU.** Locally the node runs on CUDA when there is one (fp16 weights), else on Apple Silicon (MPS) or the CPU (fp32 weights, twice the memory, and minutes per image). On CUDA, plan for the weights plus about 4 GB of working memory at one megapixel: about 10.5 GB for SDXL Base and 8.2 GB for SSD-1B. These working-memory figures are estimates, not measurements.
 - **Downloads.** The first call for a model downloads its files from Hugging Face into the Hugging Face cache (about 7.1 GB for SDXL Base and 4.5 GB for SSD-1B on CUDA, twice that for the fp32 weights elsewhere), and the first local use installs `diffusers` and its dependencies. Both happen once; the node's status events say that the model is downloading for its first use and how many bytes are in, then that it loads.
-- **Model server.** When the engine is started with `--modelserver`, the model runs there instead: nothing is downloaded or loaded in the engine, and the node imports no GPU library itself. The server sends one reply per image, so there are no step-by-step progress events, only elapsed-time ones, and a cancel stops the wait (the server finishes that image and drops it). The model server limits one request to 300 seconds.
+- **Model server.** When the engine is started with `--modelserver`, the model runs there instead: nothing is downloaded or loaded in the engine, and the node imports no GPU library itself. The server sends one reply per image, so there are no step-by-step progress events, only elapsed-time ones, and a cancel stops the wait: the server still finishes that image and drops it, and the cancelled request pays for it (see [Status and cancel](#status-and-cancel)). The model server limits one request to 300 seconds.
 
 ## Notes
 
@@ -78,6 +78,10 @@ Status events have the type `media_status` and carry `kind`, `model`, `status`, 
 With the model's files already in the cache there is no download, and once a model is loaded a call starts at `generating`. Under a model server the load is said once, "Loading the image model on the model server.", with no progress: the server's protocol reports none. The byte count moves file by file (`huggingface_hub` below 1.0 reports no progress inside one file), and the events come at the node's status interval, never one per file.
 
 A cancel during the download ends the request at once, as cancelled: the file being fetched finishes in the background (`huggingface_hub` cannot stop it) and no further file is fetched; what was fetched stays in the cache and the next call downloads only the rest. A cancel while another call loads the same model ends that wait at once. A cancel while the weights load onto the device takes effect when the load ends; a cancel during generation stops it at the next step, and no file is left behind.
+
+What a cancel during generation costs. Locally the run stops at the next step, and the request is charged the GPU time it used up to there. Under a model server the image cannot be stopped: the server draws it to the end and the reply is dropped, but its GPU time and memory, as the server reports them, are charged to the cancelled request as if it had finished. The request's figures wait for that reply for up to 330 seconds (the server's 300-second limit, and the way back); past that they are sent without it, and the engine logs a warning.
+
+One cancelled image per caller. Under a model server each caller (an organization's user) may have one cancelled image that the server is still drawing. The caller's next image waits, unsent, until that one is done, or its 330 seconds have passed, and says so with the status `queued`: "Waiting for a cancelled image of yours to finish." A cancel during that wait ends the request with nothing sent. Other callers' images are not held back.
 
 ### Errors
 

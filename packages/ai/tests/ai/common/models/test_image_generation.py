@@ -25,6 +25,7 @@
 
 import base64
 import contextlib
+import contextvars
 import io
 import json
 import re
@@ -441,6 +442,298 @@ def test_facade_proxy_returns_the_image_when_not_cancelled(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# A cancelled image on the model server: its charge and its limit
+# ---------------------------------------------------------------------------
+
+#: The GPU time and memory the model server reports for one image, in ``perf`` (ms, GB x s)
+GPU_MS = 41_000.0
+GPU_MEMORY = 265.0
+
+
+class _HeldServer:
+    """
+    A model server whose replies the test lets go: requests are recorded in the order they are sent.
+
+    A prompt the test holds waits, on the facade's worker, until the test releases it. Every reply then
+    books the image's GPU figures as ``ModelClient.send_command`` does: ``_add_engine_time(perf)`` on the
+    thread that sent the request, after the reply came.
+    """
+
+    def __init__(self, metrics):
+        """Hold nothing yet; book into ``metrics``."""
+        self.metrics = metrics
+        self.sent = []
+        self.threads = {}
+        self.in_flight = {}
+        self.release = {}
+        self.on_send = None
+
+    def hold(self, prompt):
+        """Hold the reply to ``prompt`` until ``release[prompt]`` is set."""
+        self.in_flight[prompt] = threading.Event()
+        self.release[prompt] = threading.Event()
+
+    def client(self):
+        """The ``ModelClient`` class the facade connects with."""
+        server = self
+
+        class HeldClient:
+            def __init__(self, addr):
+                self.metadata = {}
+
+            def load_model(self, model_name=None, model_type=None, loader_options=None):
+                pass
+
+            def send_command(self, command, args):
+                [prompt] = args['inputs']
+                server.sent.append(prompt)
+                server.threads[prompt] = threading.current_thread()
+                if server.on_send is not None:
+                    server.on_send(prompt)
+                if prompt in server.release:
+                    server.in_flight[prompt].set()
+                    assert server.release[prompt].wait(10), 'the test never released the reply'
+                server.metrics._add_engine_time({'gpu_compute': GPU_MS, 'gpu_memory': GPU_MEMORY})
+                return {
+                    'result': [{'image_base64': base64.b64encode(_png()).decode('ascii'), 'mime_type': 'image/png'}]
+                }
+
+            def disconnect(self):
+                pass
+
+        return HeldClient
+
+
+class _Timers:
+    """
+    Stands in for ``_start_timer``: each bound is a real ``threading.Timer`` that is never started.
+
+    No clock runs: the test reaches a bound by calling its ``function``, and ``finished`` is set when it
+    was cancelled.
+    """
+
+    def __init__(self):
+        """No bound started yet."""
+        self.started = []
+
+    def __call__(self, seconds, expire):
+        """Record the bound, unstarted."""
+        timer = threading.Timer(seconds, expire)
+        self.started.append(timer)
+        return timer
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """A proxy-mode facade on a held model server, with metrics of its own and bounds the test ends by hand."""
+    from ai.web.metrics.metrics import MetricsManager
+
+    metrics = MetricsManager()
+    server = _HeldServer(metrics)
+    timers = _Timers()
+    monkeypatch.setattr(imgmod, '_metrics', metrics)
+    monkeypatch.setattr(imgmod, '_start_timer', timers)
+    monkeypatch.setattr(imgmod, 'CANCEL_POLL_S', 0.01)
+    monkeypatch.setattr(imgmod, 'get_model_server_address', lambda: 'localhost:5590')
+    monkeypatch.setattr(imgmod, 'ModelClient', server.client())
+    held = types.SimpleNamespace(metrics=metrics, server=server, timers=timers, generator=ImageGenerator())
+    yield held
+    # Nothing a test held stays blocked
+    for release in server.release.values():
+        release.set()
+    for thread in server.threads.values():
+        if thread is not threading.current_thread():
+            thread.join(10)
+
+
+def _in_request(metrics, trace_id, call):
+    """Run ``call`` as a step of request ``trace_id``, as data_conn runs a node's write (``_begin_step``)."""
+    token = metrics._begin_step(trace_id)
+    try:
+        return call()
+    finally:
+        metrics._end_step(token)
+
+
+def _written(metrics):
+    """Build one snapshot and mark it written, as the engine sends one (``>MET``)."""
+    snapshot = metrics._build_snapshot()
+    metrics._snapshot_written(snapshot)
+    return snapshot
+
+
+def _cancel_on_the_server(held, trace_id, prompt, caller):
+    """A request whose image the model server is drawing is cancelled: ``generate`` raises, the reply is held."""
+    held.server.hold(prompt)
+    with pytest.raises(ImageGenerationCancelled):
+        _in_request(
+            held.metrics,
+            trace_id,
+            lambda: held.generator.generate(prompt, caller=caller, is_cancelled=held.server.in_flight[prompt].is_set),
+        )
+
+
+def test_a_cancelled_images_gpu_time_is_on_its_own_request_and_its_figures_are_sent_once(held):
+    """The request ends before the late reply: its figures wait for it, carry its GPU time, and go out closed once."""
+    metrics, server = held.metrics, held.server
+    _cancel_on_the_server(held, 7, 'a fox', ('org-1', 'user-billed'))
+
+    metrics._close_trace(7)  # the request ended: its pipe is back (data_conn._record_hold)
+    snapshots = [_written(metrics)]
+    server.release['a fox'].set()
+    server.threads['a fox'].join(10)
+    snapshots += [_written(metrics), _written(metrics)]
+
+    closed = [snapshot['traces']['7'] for snapshot in snapshots if snapshot['traces'].get('7', {}).get('closed')]
+    assert len(closed) == 1, 'the request is sent closed exactly once'
+    assert closed[0]['timers'].get('gpu_compute') == GPU_MS
+    assert closed[0]['timers'].get('gpu_memory') == GPU_MEMORY
+    # Booked once: the engine's total holds the image's GPU time once, the request's copy is the same figure
+    assert metrics._timers['gpu_compute'] == GPU_MS
+    # The reply ended the bound, which was started at the cancel and never reached
+    [bound] = held.timers.started
+    assert bound.interval == imgmod.ABANDONED_IMAGE_HOLD_S and bound.finished.is_set()
+
+
+def test_a_cancelled_image_never_answered_holds_its_request_until_the_bound_then_goes_without_it(held, caplog):
+    """No reply: the request's figures wait until the bound is reached, then go out closed without the GPU, logged."""
+    metrics, server = held.metrics, held.server
+    caplog.set_level('WARNING', logger='rocketlib.models.image_generation')
+    _cancel_on_the_server(held, 8, 'a heron', ('org-1', 'user-unanswered'))
+
+    metrics._close_trace(8)
+    first = _written(metrics)
+    assert first['traces']['8']['closed'] is False, 'the request waits for the reply of the image it cancelled'
+    [bound] = held.timers.started
+    assert bound.interval == imgmod.ABANDONED_IMAGE_HOLD_S
+
+    bound.function()  # the bound is reached
+    second = _written(metrics)
+    assert second['traces']['8']['closed'] is True
+    assert 'gpu_compute' not in second['traces']['8']['timers']
+    assert any('330 seconds' in record.getMessage() for record in caplog.records)
+
+    # The reply comes after all: the engine's total takes it, the request is not sent again
+    server.release['a heron'].set()
+    server.threads['a heron'].join(10)
+    third = _written(metrics)
+    assert '8' not in third['traces']
+    assert metrics._timers['gpu_compute'] == GPU_MS
+
+
+class _Waiting:
+    """Stands in for the node's ``waiting``: records the sentence and when its context is entered and left."""
+
+    def __init__(self, server):
+        """Record nothing; ``progressed`` is set when the wait is said or any request is sent."""
+        self.said = []
+        self.left = []
+        self.progressed = threading.Event()
+        server.on_send = lambda prompt: self.progressed.set()
+
+    @contextlib.contextmanager
+    def __call__(self, message):
+        """Say the wait, then run it."""
+        self.said.append(message)
+        self.progressed.set()
+        try:
+            yield
+        finally:
+            self.left.append(message)
+
+
+def test_a_callers_next_image_waits_for_its_cancelled_one_while_another_callers_is_sent_at_once(held):
+    """Caller A's second image is sent only after A's cancelled one is done; caller B's goes at once."""
+    server = held.server
+    caller_a, caller_b = ('org-1', 'user-a'), ('org-1', 'user-b')
+    _cancel_on_the_server(held, 1, 'a fox', caller_a)
+    waiting = _Waiting(server)
+    waiting.progressed.clear()
+    second = {}
+
+    def second_image():
+        """Caller A's next image, on a thread of its own: it must wait."""
+        second['png'] = held.generator.generate('a hare', caller=caller_a, waiting=waiting)
+
+    thread = threading.Thread(target=second_image, daemon=True)
+    thread.start()
+    assert waiting.progressed.wait(10)
+    assert waiting.said == [imgmod.WAITING_FOR_ABANDONED]
+    assert server.sent == ['a fox']
+
+    # Another caller is not held back by A's cancelled image
+    assert held.generator.generate('a crow', caller=caller_b)[:4] == _PNG_MAGIC
+    assert server.sent == ['a fox', 'a crow']
+
+    server.release['a fox'].set()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert server.sent == ['a fox', 'a crow', 'a hare']
+    assert second['png'][:4] == _PNG_MAGIC
+    assert waiting.left == [imgmod.WAITING_FOR_ABANDONED]
+
+
+def test_a_cancel_while_waiting_for_the_callers_cancelled_image_sends_nothing(held):
+    """The waiting request is cancelled: it ends cancelled, and nothing more reaches the model server."""
+    server = held.server
+    caller = ('org-1', 'user-impatient')
+    _cancel_on_the_server(held, 2, 'a fox', caller)
+    waiting = _Waiting(server)
+    waiting.progressed.clear()
+    flag = {'cancelled': False}
+    raised = []
+
+    def second_image():
+        """The caller's next image, cancelled while it waits."""
+        try:
+            held.generator.generate('a hare', caller=caller, waiting=waiting, is_cancelled=lambda: flag['cancelled'])
+        except BaseException as e:
+            raised.append(e)
+
+    thread = threading.Thread(target=second_image, daemon=True)
+    thread.start()
+    assert waiting.progressed.wait(10)
+    assert waiting.said == [imgmod.WAITING_FOR_ABANDONED]
+    flag['cancelled'] = True
+    thread.join(10)
+
+    assert not thread.is_alive()
+    assert len(raised) == 1 and isinstance(raised[0], ImageGenerationCancelled)
+    assert 'cancelled image of yours' in str(raised[0])
+    assert server.sent == ['a fox']
+
+
+def test_the_bound_runs_on_a_daemon_thread_in_the_callers_context():
+    """The real timer: ``expire`` runs on its own daemon thread and sees the context it was started in."""
+    seen = contextvars.ContextVar('seen', default='none')
+    seen.set('the request')
+    heard = []
+    ran = threading.Event()
+
+    def expire():
+        heard.append((seen.get(), threading.current_thread().daemon))
+        ran.set()
+
+    timer = imgmod._start_timer(0, expire)
+    assert ran.wait(10)
+    timer.join(10)
+    assert heard == [('the request', True)]
+
+
+def test_an_image_not_cancelled_starts_no_bound_and_holds_nothing(held):
+    """A reply that comes before any cancel: no bound starts, and the request closes as soon as it ends."""
+    metrics = held.metrics
+    _in_request(
+        metrics, 3, lambda: held.generator.generate('a wren', caller=('org-1', 'user-calm'), is_cancelled=lambda: False)
+    )
+    metrics._close_trace(3)
+
+    [copy] = [_written(metrics)['traces']['3']]
+    assert copy['closed'] is True and copy['timers']['gpu_compute'] == GPU_MS
+    assert held.timers.started == []
+
+
+# ---------------------------------------------------------------------------
 # The facade in this process (a stand-in pipeline: no torch)
 # ---------------------------------------------------------------------------
 
@@ -487,6 +780,39 @@ def test_facade_local_cancel_stops_between_steps(monkeypatch):
     assert progress == [1, 2]
     assert pipe._interrupt is True
     assert pipe.callbacks == 1  # the second callback raised instead of returning
+    gen.disconnect()
+
+
+def test_a_local_cancel_leaves_nothing_running_and_its_gpu_time_until_the_stop_is_on_its_request(monkeypatch):
+    """In this process the run stops on the request's own thread: its GPU figures are booked before it ends."""
+    from ai.web.metrics.metrics import MetricsManager
+
+    metrics = MetricsManager()
+    monkeypatch.setattr(imgmod, '_metrics', metrics)
+    pipe = _FakePipeline()
+    gen = _local(monkeypatch, pipe)
+    progress = []
+
+    with pytest.raises(ImageGenerationCancelled):
+        _in_request(
+            metrics,
+            5,
+            lambda: gen.generate(
+                'a fox',
+                width=512,
+                height=512,
+                steps=10,
+                on_step=lambda s, t: progress.append(s),
+                is_cancelled=lambda: len(progress) >= 2,
+            ),
+        )
+    metrics._close_trace(5)
+
+    copy = _written(metrics)['traces']['5']
+    assert copy['closed'] is True, 'nothing runs on for the request after its cancel'
+    assert {'gpu_compute', 'gpu_memory'} <= set(copy['timers'])
+    assert gen.lock.acquire(blocking=False), 'the model is free again'
+    gen.lock.release()
     gen.disconnect()
 
 
