@@ -31,6 +31,11 @@ const styles = {
 	wrap: {
 		padding: '10px 16px 4px',
 	} as CSSProperties,
+	// Every agent is drawn, so the chart can be taller than the page: it scrolls whole, inside this frame
+	scroll: {
+		maxHeight: 560,
+		overflowY: 'auto',
+	} as CSSProperties,
 	svg: {
 		display: 'block',
 		width: '100%',
@@ -79,17 +84,12 @@ const styles = {
  * A node's name, as its aria label and its band tooltips say it.
  *
  * @param item - The node.
- * @param layout - The chart (whether any agent is drawn by name).
  * @returns The name.
  */
-function nodeName(item: IFlowNode, layout: IFlowLayout): string {
+function nodeName(item: IFlowNode): string {
 	switch (item.kind) {
 		case 'agent':
 			return item.agent?.name ?? 'Agent';
-		case 'agents': {
-			const anyNamed = layout.columns[0].some((other) => other.kind === 'agent');
-			return `${item.mergedAgents ?? 0} ${anyNamed ? 'more ' : ''}agents`;
-		}
 		case 'engine': {
 			const engine = item.engines?.[0]?.engine;
 			return engine ? `${ENGINE_KIND_TITLE[engine.kind]} ${engine.id.slice(0, 8)}` : 'Engine';
@@ -147,8 +147,6 @@ function nodeLabel(item: IFlowNode, layout: IFlowLayout): INodeLabel {
 			const room = layout.room.agents;
 			return { first: line(clip(item.agent?.name ?? '', room - 40), String(item.count)), second: two ? quiet(clip(item.agent?.address ?? '', room), true) : null };
 		}
-		case 'agents':
-			return { first: line(nodeName(item, layout), String(item.count)), second: two ? quiet(item.allUnderCut ? `each under ${layout.cut} tasks` : 'the smaller ones') : null };
 		case 'state': {
 			const state = item.state ?? 'idle';
 			return { first: line(TASK_CELL_LABEL[state], String(item.count)), second: two ? quiet(clip(TASK_CELL_HELP[state], layout.room.states)) : null };
@@ -159,7 +157,7 @@ function nodeLabel(item: IFlowNode, layout: IFlowLayout): INodeLabel {
 		}
 		case 'group': {
 			const engines = item.engines ?? [];
-			const name = nodeName(item, layout);
+			const name = nodeName(item);
 			const cpu = meanCpu(engines);
 			const pipes = engines.reduce((sum, engine) => sum + engine.pipes.length, 0);
 			const parts = [plural(item.count, 'task'), plural(pipes, 'pipe'), ...(cpu != null ? [`${cpu}% CPU avg`] : [])];
@@ -167,7 +165,7 @@ function nodeLabel(item: IFlowNode, layout: IFlowLayout): INodeLabel {
 		}
 		case 'engine': {
 			const view = item.engines?.[0];
-			if (!view) return { first: nodeName(item, layout), second: null };
+			if (!view) return { first: nodeName(item), second: null };
 			const engine = view.engine;
 			const word = ENGINE_KIND_WORD[engine.kind];
 			const name = layout.narrow ? word.charAt(0).toUpperCase() + word.slice(1) : ENGINE_KIND_TITLE[engine.kind];
@@ -181,16 +179,13 @@ function nodeLabel(item: IFlowNode, layout: IFlowLayout): INodeLabel {
  * A node's tooltip: what it is, its counts, and what a click does.
  *
  * @param item - The node.
- * @param layout - The chart.
  * @returns The lines, joined by newlines.
  */
-function nodeTip(item: IFlowNode, layout: IFlowLayout): string {
-	const name = nodeName(item, layout);
+function nodeTip(item: IFlowNode): string {
+	const name = nodeName(item);
 	switch (item.kind) {
 		case 'agent':
 			return [name, plural(item.count, 'task'), item.agent?.address ?? '', 'Click: show in Tasks'].join('\n');
-		case 'agents':
-			return [name, plural(item.count, 'task'), item.allUnderCut ? `Each has fewer than ${layout.cut} tasks` : 'The agents with the fewest tasks', 'Click: show in Tasks'].join('\n');
 		case 'engine': {
 			const view = item.engines?.[0];
 			if (!view) return name;
@@ -217,7 +212,6 @@ function nodeTip(item: IFlowNode, layout: IFlowLayout): string {
 function nodePaint(item: IFlowNode): { fill: string; fillOpacity: number; stroke: string; strokeDasharray?: string } {
 	switch (item.kind) {
 		case 'agent':
-		case 'agents':
 			return { fill: AGENT_COLOR, fillOpacity: 1, stroke: AGENT_COLOR };
 		case 'engine':
 		case 'group': {
@@ -309,9 +303,6 @@ export const LoadFlow: React.FC<ILoadFlowProps> = ({ view, onPick, onNavigate })
 			case 'agent':
 				onNavigate('tasks', { query: item.agent?.address });
 				return;
-			case 'agents':
-				onNavigate('tasks', {});
-				return;
 			case 'engine': {
 				const id = item.engines?.[0]?.engine.id;
 				if (id) onPick({ type: 'engine', id });
@@ -334,61 +325,63 @@ export const LoadFlow: React.FC<ILoadFlowProps> = ({ view, onPick, onNavigate })
 
 	return (
 		<div ref={wrapRef} style={styles.wrap}>
-			{/* Raw SVG: the shell has no flow (Sankey) chart */}
-			<svg style={styles.svg} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={`Where the load is: ${plural(layout.total, 'task')} from ${plural(layout.agentCount, 'agent')} onto ${plural(layout.engineCount, 'engine')}, by state`}>
-				<text style={styles.caption(false)} x={x.agents + NODE_W} y={14} textAnchor="end">
-					AGENTS {'·'} {layout.agentCount}
-				</text>
-				<text style={styles.caption(false)} x={x.engines} y={14}>
-					ENGINES {'·'} {layout.engineCount}
-				</text>
-				<text style={styles.caption(false)} x={x.states} y={14}>
-					TASK STATE {'·'} {layout.total} {layout.total === 1 ? 'TASK' : 'TASKS'}
-				</text>
-
-				{/* Bands first, so nodes and labels sit on top */}
-				{layout.links.map((row) => {
-					const tone = ribTone(row);
-					const opacity = active == null ? tone.opacity : lit(row) ? 0.78 : 0.08;
-					return (
-						<path key={row.id} d={ribPath(row)} style={styles.rib(tone.color, opacity, !reduced)} onMouseEnter={() => setActive(row.id)} onMouseLeave={() => setActive(null)}>
-							<title>{`${nodeName(row.source, layout)} to ${nodeName(row.target, layout)}: ${plural(row.count, 'task')}`}</title>
-						</path>
-					);
-				})}
-
-				{layout.unsettled && (
-					<text style={styles.caption(true)} x={x.states + NODE_W + 8} y={(layout.unsettled.top - 9).toFixed(1)}>
-						FAILING OR CHANGING {'·'} {layout.unsettled.count}
+			{/* Raw scroll frame and SVG: the shell has no flow (Sankey) chart, nor a scroll area control */}
+			<div style={styles.scroll}>
+				<svg style={styles.svg} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={`Where the load is: ${plural(layout.total, 'task')} from ${plural(layout.agentCount, 'agent')} onto ${plural(layout.engineCount, 'engine')}, by state`}>
+					<text style={styles.caption(false)} x={x.agents + NODE_W} y={14} textAnchor="end">
+						AGENTS {'·'} {layout.agentCount}
 					</text>
-				)}
+					<text style={styles.caption(false)} x={x.engines} y={14}>
+						ENGINES {'·'} {layout.engineCount}
+					</text>
+					<text style={styles.caption(false)} x={x.states} y={14}>
+						TASK STATE {'·'} {layout.total} {layout.total === 1 ? 'TASK' : 'TASKS'}
+					</text>
 
-				{layout.columns.map((column) =>
-					column.map((item) => {
-						const paint = nodePaint(item);
-						const on = active === item.id;
-						const label = nodeLabel(item, layout);
-						const labelX = item.column === 0 ? item.x - 8 : item.x + NODE_W + 8;
-						const anchor = item.column === 0 ? 'end' : undefined;
-						const firstY = item.labelY - (label.second ? LINE_H / 2 : 0) + 4;
-						const name = nodeName(item, layout);
+					{/* Bands first, so nodes and labels sit on top */}
+					{layout.links.map((row) => {
+						const tone = ribTone(row);
+						const opacity = active == null ? tone.opacity : lit(row) ? 0.78 : 0.08;
 						return (
-							<g key={item.id} style={styles.node} tabIndex={0} role="button" aria-label={`${name}: ${plural(item.count, 'task')}`} onClick={() => open(item)} onKeyDown={activateOnKey(() => open(item))} onMouseEnter={() => setActive(item.id)} onMouseLeave={() => setActive(null)} onFocus={() => setActive(item.id)} onBlur={() => setActive(null)}>
-								<title>{nodeTip(item, layout)}</title>
-								<rect x={item.x} y={item.y.toFixed(1)} width={NODE_W} height={item.h.toFixed(1)} rx={2} fill={paint.fill} fillOpacity={paint.fillOpacity} stroke={on ? 'var(--rr-border-focus)' : paint.stroke} strokeWidth={on ? 2.5 : 1.5} strokeDasharray={on ? undefined : paint.strokeDasharray} />
-								<text style={{ ...styles.text, textDecoration: on ? 'underline' : undefined }} x={labelX} y={firstY.toFixed(1)} textAnchor={anchor}>
-									{label.first}
-								</text>
-								{label.second && (
-									<text style={styles.text} x={labelX} y={(firstY + LINE_H).toFixed(1)} textAnchor={anchor}>
-										{label.second}
-									</text>
-								)}
-							</g>
+							<path key={row.id} d={ribPath(row)} style={styles.rib(tone.color, opacity, !reduced)} onMouseEnter={() => setActive(row.id)} onMouseLeave={() => setActive(null)}>
+								<title>{`${nodeName(row.source)} to ${nodeName(row.target)}: ${plural(row.count, 'task')}`}</title>
+							</path>
 						);
-					})
-				)}
-			</svg>
+					})}
+
+					{layout.unsettled && (
+						<text style={styles.caption(true)} x={x.states + NODE_W + 8} y={(layout.unsettled.top - 9).toFixed(1)}>
+							FAILING OR CHANGING {'·'} {layout.unsettled.count}
+						</text>
+					)}
+
+					{layout.columns.map((column) =>
+						column.map((item) => {
+							const paint = nodePaint(item);
+							const on = active === item.id;
+							const label = nodeLabel(item, layout);
+							const labelX = item.column === 0 ? item.x - 8 : item.x + NODE_W + 8;
+							const anchor = item.column === 0 ? 'end' : undefined;
+							const firstY = item.labelY - (label.second ? LINE_H / 2 : 0) + 4;
+							const name = nodeName(item);
+							return (
+								<g key={item.id} style={styles.node} tabIndex={0} role="button" aria-label={`${name}: ${plural(item.count, 'task')}`} onClick={() => open(item)} onKeyDown={activateOnKey(() => open(item))} onMouseEnter={() => setActive(item.id)} onMouseLeave={() => setActive(null)} onFocus={() => setActive(item.id)} onBlur={() => setActive(null)}>
+									<title>{nodeTip(item)}</title>
+									<rect x={item.x} y={item.y.toFixed(1)} width={NODE_W} height={item.h.toFixed(1)} rx={2} fill={paint.fill} fillOpacity={paint.fillOpacity} stroke={on ? 'var(--rr-border-focus)' : paint.stroke} strokeWidth={on ? 2.5 : 1.5} strokeDasharray={on ? undefined : paint.strokeDasharray} />
+									<text style={{ ...styles.text, textDecoration: on ? 'underline' : undefined }} x={labelX} y={firstY.toFixed(1)} textAnchor={anchor}>
+										{label.first}
+									</text>
+									{label.second && (
+										<text style={styles.text} x={labelX} y={(firstY + LINE_H).toFixed(1)} textAnchor={anchor}>
+											{label.second}
+										</text>
+									)}
+								</g>
+							);
+						})
+					)}
+				</svg>
+			</div>
 		</div>
 	);
 };

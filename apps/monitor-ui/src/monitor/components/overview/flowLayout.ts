@@ -22,14 +22,10 @@ import { ENGINE_KINDS, primaryEngineId } from './common';
 // CONSTANTS
 // =============================================================================
 
-/** Agents drawn by name at most; the rest are one node. */
-const MAX_NAMED_AGENTS = 9;
-
 /** Engines drawn one by one at most; the rest are one node per kind. */
 const MAX_SOLO_ENGINES = 8;
 
-/** Up to this many agents (or engines plus one), every one is drawn by itself. */
-const DRAW_ALL_AGENTS = MAX_NAMED_AGENTS + 1;
+/** Up to this many engines, every one is drawn by itself. */
 const DRAW_ALL_ENGINES = MAX_SOLO_ENGINES + 1;
 
 /** A node's width, the space above the columns for their captions, and a label line's height. */
@@ -65,7 +61,7 @@ export function isUnsettled(state: TaskCellState): boolean {
 // =============================================================================
 
 /** What a node stands for. */
-export type FlowNodeKind = 'agent' | 'agents' | 'engine' | 'group' | 'none' | 'state';
+export type FlowNodeKind = 'agent' | 'engine' | 'group' | 'none' | 'state';
 
 /** One node: a bar in one of the three columns. */
 export interface IFlowNode {
@@ -81,10 +77,6 @@ export interface IFlowNode {
 	tasks: ITaskView[];
 	/** The agent ('agent'). */
 	agent?: IAgentView;
-	/** How many agents were merged into it ('agents'). */
-	mergedAgents?: number;
-	/** True when every merged agent has fewer tasks than the cut ('agents'). */
-	allUnderCut?: boolean;
 	/** The engines it stands for: one ('engine') or several of one kind ('group'). */
 	engines?: IEngineView[];
 	/** The kind of a group ('group'). */
@@ -128,8 +120,6 @@ export interface IFlowLayout {
 	height: number;
 	/** True below 1000 px: shorter words, tighter margins. */
 	narrow: boolean;
-	/** Agents and engines with fewer tasks than this are merged once there are too many to draw. */
-	cut: number;
 	/** The left edge of each column. */
 	x: { agents: number; engines: number; states: number };
 	/** How wide each column's labels may run (px). */
@@ -211,15 +201,10 @@ export function layoutFlow(view: IEngineMapView, measuredWidth: number): IFlowLa
 		if (id) drawnOn.set(id, (drawnOn.get(id) ?? 0) + 1);
 	}
 
-	// Step 2: agents; all of them when few, else the busy ones by name and the rest as one
+	// Step 2: agents, every one by name however many there are (most tasks first, as the view lists them): the
+	// chart grows a label line for each, and the page scrolls it when it is taller than its frame
 	const agents = view.agents;
-	const named = agents.length <= DRAW_ALL_AGENTS ? agents : agents.filter((agent) => agent.tasks.length >= cut).slice(0, MAX_NAMED_AGENTS);
-	const namedSet = new Set(named.map((agent) => agent.address));
-	const rest = agents.filter((agent) => !namedSet.has(agent.address));
-	const agentColumn: IFlowNode[] = named.map((agent) => node({ id: `a:${agent.address}`, kind: 'agent', column: 0, agent }));
-	if (rest.length > 0) {
-		agentColumn.push(node({ id: 'a:*', kind: 'agents', column: 0, mergedAgents: rest.length, allUnderCut: rest.every((agent) => agent.tasks.length < cut) }));
-	}
+	const agentColumn: IFlowNode[] = agents.map((agent) => node({ id: `a:${agent.address}`, kind: 'agent', column: 0, agent }));
 
 	// Step 3: engines with tasks drawn on them; all when few, else the busy ones alone and the rest per kind
 	const drawn = view.engines.filter((engine) => (drawnOn.get(engine.engine.id) ?? 0) > 0).sort((a, b) => (drawnOn.get(b.engine.id) ?? 0) - (drawnOn.get(a.engine.id) ?? 0));
@@ -254,7 +239,7 @@ export function layoutFlow(view: IEngineMapView, measuredWidth: number): IFlowLa
 		row.count += 1;
 	};
 	for (const task of view.tasks) {
-		const agentNode = byId.get(namedSet.has(task.control.address) ? `a:${task.control.address}` : 'a:*');
+		const agentNode = byId.get(`a:${task.control.address}`);
 		const engineId = engineOf.get(task) ?? null;
 		const engineNode = engineId ? engineNodeOf.get(engineId) : byId.get('none');
 		const stateNode = stateNodes.get(task.cell);
@@ -340,7 +325,6 @@ export function layoutFlow(view: IEngineMapView, measuredWidth: number): IFlowLa
 		width,
 		height: Math.ceil(labelBottom + 12),
 		narrow,
-		cut,
 		x: { agents: xA, engines: xE, states: xS },
 		room: { agents: xA - 14, engines: xS - xE - NODE_W - 22, states: width - xS - NODE_W - 12 },
 		columns,
