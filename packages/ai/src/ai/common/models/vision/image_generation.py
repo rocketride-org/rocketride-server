@@ -452,14 +452,18 @@ def _billed_caller(owner: Any) -> Optional[Tuple[str, str]]:
 
     The engine binds a caller to a node instance once, before the node runs
     (``IInstanceBase.caller``). The abandoned-image count is the platform's,
-    kept by that caller, so it is read here from the binding and not handed
-    in by node code as an identity of its choosing.
+    kept by that caller, so it is read here, from the object the node hands
+    over: the platform's own node hands over itself and reads no identity.
+    Nothing here proves the object is an engine-bound instance: code running
+    in the engine's process could hand over one of its own making, as it
+    could bind an instance itself.
 
     Args:
         owner: The node instance the image is drawn for, or None.
 
     Returns:
         ``(orgId, userId)``, or None for a call with no instance: every such call is one caller.
+        A binding with no caller reads as the engine's NO_CALLER, so those share one count too.
     """
     caller = getattr(owner, 'caller', None)
     if caller is None:
