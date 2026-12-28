@@ -180,6 +180,25 @@ export const PROBLEM_FAILING_SHARE = 0.1;
 export const PROBLEM_FAILING_MINIMUM = 3;
 
 /**
+ * How many requests a task has in progress: its open pipes, or its requests
+ * in flight when there are more of those.
+ *
+ * The two are not the same thing. A pipe is recorded while a caller holds
+ * one open, between its writes too; a request made in one frame (`send`)
+ * opens no pipe, and is in flight from the moment the server passes it to
+ * the engine until the answer comes back. A task that is only ever sent
+ * one-frame requests has no open pipe however busy it is, so the larger of
+ * the two is what it has in progress. The server samples both once a second:
+ * a request shorter than that may come and go between two events.
+ *
+ * @param control - The task.
+ * @returns The count.
+ */
+export function inFlightOf(control: EngineMapControl): number {
+	return Math.max(control.openPipes.length, control.requestsInFlight ?? 0);
+}
+
+/**
  * One word for a task.
  *
  * @param control - The task.
@@ -193,7 +212,7 @@ export function taskCellState(control: EngineMapControl, sets: readonly EngineMa
 	if (control.state === 'awaiting') return 'awaiting';
 	if (control.state === 'starting') return 'starting';
 	if (control.state === 'dormant' || control.state === 'stopped') return 'dormant';
-	return control.openPipes.length > 0 ? 'inflight' : 'idle';
+	return inFlightOf(control) > 0 ? 'inflight' : 'idle';
 }
 
 /** Why a task needs attention. */
@@ -266,6 +285,8 @@ export interface IEngineView {
 	tasks: ITaskView[];
 	/** The pipes open on it. */
 	pipes: IPipeView[];
+	/** The requests in progress on it: its tasks' open pipes and requests in flight ({@link pipesOnEngine}). */
+	inFlight: number;
 	/** How many of its tasks need attention. */
 	attention: number;
 }
@@ -310,9 +331,11 @@ export interface IEngineMapView {
 	attention: ITaskView[];
 	/** Every open pipe. */
 	pipes: IPipeView[];
-	/** Tasks with at least one pipe open. */
+	/** The requests in progress on the server: every task's ({@link inFlightOf}). */
+	inFlight: number;
+	/** Tasks with at least one request in progress. */
 	busyTasks: number;
-	/** Engines with at least one pipe open. */
+	/** Engines with at least one request in progress. */
 	busyEngines: number;
 	/** The server's verdict. */
 	verdict: IVerdict;
@@ -393,7 +416,7 @@ export function buildEngineMapView(state: EngineMapState, now: number): IEngineM
 	// Step 2: each engine with the tasks on it and the pipes open on it
 	const engineById: Record<string, IEngineView> = {};
 	for (const engine of Object.values(state.engines)) {
-		engineById[engine.id] = { engine, tasks: [], pipes: [], attention: 0 };
+		engineById[engine.id] = { engine, tasks: [], pipes: [], inFlight: 0, attention: 0 };
 	}
 	const loose: ITaskView[] = [];
 	const pipes: IPipeView[] = [];
@@ -402,6 +425,7 @@ export function buildEngineMapView(state: EngineMapState, now: number): IEngineM
 		if (on.length === 0) loose.push(task);
 		for (const id of on) {
 			engineById[id].tasks.push(task);
+			engineById[id].inFlight += pipesOnEngine(task.control, id);
 			if (task.attention) engineById[id].attention += 1;
 		}
 		for (const pipe of task.control.openPipes) {
@@ -431,8 +455,9 @@ export function buildEngineMapView(state: EngineMapState, now: number): IEngineM
 		agents,
 		attention: tasks.filter((task) => task.attention != null),
 		pipes,
-		busyTasks: tasks.filter((task) => task.control.openPipes.length > 0).length,
-		busyEngines: engines.filter((engine) => engine.pipes.length > 0).length,
+		inFlight: tasks.reduce((sum, task) => sum + inFlightOf(task.control), 0),
+		busyTasks: tasks.filter((task) => inFlightOf(task.control) > 0).length,
+		busyEngines: engines.filter((engine) => engine.inFlight > 0).length,
 		verdict: serverVerdict(tasks),
 	};
 }
@@ -470,15 +495,19 @@ export function setSharesPipes(task: ITaskView, set: EngineMapGlobalSet): boolea
 }
 
 /**
- * How many pipes a task has open on one engine. A draining task has pipes on
- * its old engine and its new one; an engine's pane counts its own.
+ * How many requests a task has in progress on one engine. A draining task
+ * has pipes on its old engine and its new one; an engine's pane counts its
+ * own. The requests in flight that hold no pipe ({@link inFlightOf}) are on
+ * the engine the task points to: the server names no engine for them.
  *
  * @param control - The task.
  * @param engineId - The engine.
  * @returns The count.
  */
 export function pipesOnEngine(control: EngineMapControl, engineId: string): number {
-	return control.openPipes.filter((pipe) => pipe.engineId === engineId).length;
+	const recorded = control.openPipes.filter((pipe) => pipe.engineId === engineId).length;
+	const unrecorded = control.engineId === engineId ? inFlightOf(control) - control.openPipes.length : 0;
+	return recorded + unrecorded;
 }
 
 /**

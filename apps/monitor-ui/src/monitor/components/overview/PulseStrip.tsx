@@ -286,7 +286,7 @@ export const PulseStrip: React.FC<IPulseStripProps> = ({ view, mapError, data, s
 		{
 			id: 'pipes',
 			label: 'Pipes open',
-			value: ready ? String(view.pipes.length) : '-',
+			value: ready ? String(view.inFlight) : '-',
 			points: seriesOf(samples, (sample) => sample.pipes),
 			format: (value) => String(Math.round(value)),
 			color: 'var(--rr-color-success)',
@@ -437,7 +437,7 @@ const Verdict: React.FC<{ view: IEngineMapView; mapError: string | null; onNavig
 				<div style={styles.verdictLine}>{reason}</div>
 				<div style={styles.verdictMuted}>
 					<span>
-						{plural(view.pipes.length, 'pipe')} open for {plural(view.busyTasks, 'task')} on {view.busyEngines} of {plural(view.engines.length, 'engine')}
+						{plural(view.inFlight, 'pipe')} open for {plural(view.busyTasks, 'task')} on {view.busyEngines} of {plural(view.engines.length, 'engine')}
 					</span>
 					{attention > 0 && (
 						<Button variant="ghost" small onClick={() => onNavigate('engines', { attentionOnly: true })}>

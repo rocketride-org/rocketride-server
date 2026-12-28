@@ -10,7 +10,7 @@
 import React from 'react';
 import type { CSSProperties } from 'react';
 import { Chip, commonStyles } from 'shell';
-import { orgLabel, plural } from '../../engineMap/model';
+import { inFlightOf, orgLabel, plural } from '../../engineMap/model';
 import type { IEngineMapView, ITaskView, NavigateHandler } from '../../engineMap/model';
 
 // =============================================================================
@@ -115,7 +115,7 @@ export const OrgBars: React.FC<IOrgBarsProps> = ({ view, onNavigate }) => {
 			) : (
 				<div style={styles.rows}>
 					{rows.slice(0, MAX_ORGS).map(([org, tasks]) => {
-						const busy = tasks.filter((task) => task.control.openPipes.length > 0).length;
+						const busy = tasks.filter((task) => inFlightOf(task.control) > 0).length;
 						const name = org.length > MAX_NAME ? `${org.slice(0, MAX_NAME - 1)}…` : org;
 						return (
 							<React.Fragment key={org}>

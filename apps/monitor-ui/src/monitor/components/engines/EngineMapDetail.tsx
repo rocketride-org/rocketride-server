@@ -34,7 +34,7 @@
 import React, { useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Button, Chip, DetailPanel, Disclosure, EmptyState, InputField, LabelValue, Section, commonStyles, formatBytes, formatNumber } from 'shell';
-import { ENGINE_KIND_TITLE, TASK_CELL_HELP, callerLabel, orgLabel, pipesOnEngine, plural, setSharesPipes, shapeLabel, showsListFilter } from '../../engineMap/model';
+import { ENGINE_KIND_TITLE, TASK_CELL_HELP, callerLabel, inFlightOf, orgLabel, pipesOnEngine, plural, setSharesPipes, shapeLabel, showsListFilter } from '../../engineMap/model';
 import type { IEngineMapView, IEngineView, ITaskView, NavigateHandler } from '../../engineMap/model';
 import { Meter, MEMORY_METER_FULL_MB, Mono, StateTag } from '../../engineMap/visuals';
 import type { MonitorPick, PickHandler } from '../../engineMap/visuals';
@@ -209,7 +209,7 @@ const TaskBody: React.FC<{ task: ITaskView; view: IEngineMapView; onPick: PickHa
 					{control.stats.failedStreak > 0 ? `, the last ${control.stats.failedStreak} in a row` : ''}
 				</LabelValue>
 				<LabelValue label="Pipes open" mono>
-					{control.openPipes.length}
+					{inFlightOf(control)}
 				</LabelValue>
 			</Section>
 		</>
@@ -425,7 +425,7 @@ export const EngineMapDetail: React.FC<IEngineMapDetailProps> = ({ pick, view, o
 		const found = view.engineById[pick.id];
 		if (found) {
 			title = ENGINE_KIND_TITLE[found.engine.kind];
-			subtitle = `Engine · ${plural(found.tasks.length, 'task')}, ${plural(found.pipes.length, 'pipe')} open`;
+			subtitle = `Engine · ${plural(found.tasks.length, 'task')}, ${plural(found.inFlight, 'pipe')} open`;
 			body = <EngineBody found={found} view={view} onPick={onPick} onNavigate={onNavigate} now={now} />;
 		}
 	} else {

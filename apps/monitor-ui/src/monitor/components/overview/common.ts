@@ -195,7 +195,7 @@ export function enginesOfTasks(tasks: readonly ITaskView[], view: IEngineMapView
  */
 export function engineSummary(view: IEngineView): string[] {
 	const engine = view.engine;
-	const lines = [`${ENGINE_KIND_TITLE[engine.kind]} ${engine.id.slice(0, 8)}`, `${plural(view.tasks.length, 'task')} on it · ${plural(view.pipes.length, 'pipe')} open`];
+	const lines = [`${ENGINE_KIND_TITLE[engine.kind]} ${engine.id.slice(0, 8)}`, `${plural(view.tasks.length, 'task')} on it · ${plural(view.inFlight, 'pipe')} open`];
 	if (engine.cpuPercent != null && engine.memoryMb != null) lines.push(`CPU ${engine.cpuPercent}% · ${engine.memoryMb} MB`);
 	lines.push(shapeLabel(engine));
 	if (view.attention > 0) lines.push(`${view.attention} ${view.attention === 1 ? 'needs' : 'need'} attention`);

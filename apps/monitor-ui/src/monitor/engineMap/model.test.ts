@@ -23,7 +23,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { buildEngineMapView, cellsToDraw, countMatchingTasks, pipesOnEngine, setSharesPipes, showsListFilter } from './model';
+import { buildEngineMapView, cellsToDraw, countMatchingTasks, inFlightOf, pipesOnEngine, setSharesPipes, showsListFilter } from './model';
 import type { EngineMapControl, EngineMapEngine, EngineMapGlobalSet, EngineMapOpenPipe, EngineMapState, ITaskView } from './model';
 
 // =============================================================================
@@ -122,6 +122,38 @@ test('pipesOnEngine: a draining task counts only the pipes on the engine asked a
 // =============================================================================
 // A SET'S PIPES (5067570671)
 // =============================================================================
+
+test('a task sent one-frame requests is busy: its requests in flight count where it holds no pipe', () => {
+	// Three requests in flight and no pipe: what send() looks like to the server
+	const sending = control({ controlId: 'sending', engineId: 'e1', requestsInFlight: 3 });
+	// A pipe held open with nothing in flight, and one with a frame in flight: each is one
+	const holding = control({ controlId: 'holding', engineId: 'e1', openPipes: [pipe('e1', 0, null)] });
+	const writing = control({ controlId: 'writing', engineId: 'e2', requestsInFlight: 1, openPipes: [pipe('e2', 0, null)] });
+	const quiet = control({ controlId: 'quiet', engineId: 'e2' });
+	assert.deepEqual([sending, holding, writing, quiet].map(inFlightOf), [3, 1, 1, 0]);
+
+	const state: EngineMapState = {
+		ready: true,
+		seq: 0,
+		controls: { sending, holding, writing, quiet },
+		engines: { e1: engine('e1'), e2: engine('e2') },
+		globalSets: {},
+	};
+	const view = buildEngineMapView(state, 0);
+	assert.deepEqual(view.tasks.map((task) => [task.control.controlId, task.cell]).sort(), [
+		['holding', 'inflight'],
+		['quiet', 'idle'],
+		['sending', 'inflight'],
+		['writing', 'inflight'],
+	]);
+	// "5 pipes open for 3 tasks on 2 engines"
+	assert.deepEqual([view.inFlight, view.busyTasks, view.busyEngines], [5, 3, 2]);
+	assert.deepEqual([view.engineById.e1.inFlight, view.engineById.e2.inFlight], [4, 1]);
+	// The pipes that are recorded are still listed as they were
+	assert.equal(view.pipes.length, 2);
+	// The requests that hold no pipe are counted on the engine the task points to
+	assert.deepEqual([pipesOnEngine(sending, 'e1'), pipesOnEngine(sending, 'e2')], [3, 0]);
+});
 
 test('setSharesPipes: an old releasing set and the new one of one caller on one engine share their pipes', () => {
 	const old = set({ id: 's-old', engineId: 'e', controlId: 'c1', callerId: 'u1', state: 'releasing', releasingSince: 1, current: false, globalKey: 'k0' });

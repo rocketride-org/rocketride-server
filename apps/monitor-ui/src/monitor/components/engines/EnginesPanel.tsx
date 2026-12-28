@@ -37,7 +37,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Banner, Button, Card, Checkbox, Chip, EmptyState, InputField, SelectMenu, commonStyles } from 'shell';
-import { ATTENTION_LABEL, ENGINE_KIND_TITLE, TASK_CELL_LABEL, TASK_CELL_STATES, cellsToDraw, countMatchingTasks, plural, shapeLabel, taskSearchText } from '../../engineMap/model';
+import { ATTENTION_LABEL, ENGINE_KIND_TITLE, TASK_CELL_LABEL, TASK_CELL_STATES, cellsToDraw, countMatchingTasks, inFlightOf, plural, shapeLabel, taskSearchText } from '../../engineMap/model';
 import type { AttentionReason, EngineMapEngine, IEngineView, IMonitorFilter, ITaskView, TaskCellState } from '../../engineMap/model';
 import { MEMORY_METER_FULL_MB, Meter, Mono, StateLegend, TaskCell } from '../../engineMap/visuals';
 import type { MonitorPick, PickHandler } from '../../engineMap/visuals';
@@ -204,7 +204,7 @@ const Cells: React.FC<{ tasks: ITaskView[]; matches: (task: ITaskView) => boolea
 
 /** One engine as a tile: its head (kind, shape, meters), its counts, and one cell per task on it. */
 const EngineTile: React.FC<{ found: IEngineView; hit: number; matches: (task: ITaskView) => boolean; filtering: boolean; selected: MonitorPick | null; selectedTask: string | null; onPick: PickHandler }> = ({ found, hit, matches, filtering, selected, selectedTask, onPick }) => {
-	const { engine, tasks, pipes, attention } = found;
+	const { engine, tasks, inFlight, attention } = found;
 	const isSelected = selected?.type === 'engine' && selected.id === engine.id;
 	const hasFigures = engine.cpuPercent != null && engine.memoryMb != null;
 	return (
@@ -229,7 +229,7 @@ const EngineTile: React.FC<{ found: IEngineView; hit: number; matches: (task: IT
 				<div style={styles.noFigures}>CPU and memory: operators only</div>
 			)}
 			<div style={styles.count}>
-				<b>{plural(tasks.length, 'task')}</b> · {plural(pipes.length, 'pipe')} open
+				<b>{plural(tasks.length, 'task')}</b> · {plural(inFlight, 'pipe')} open
 				{attention > 0 && (
 					<>
 						{' '}
@@ -296,7 +296,7 @@ export const EnginesPanel: React.FC<IEnginesPanelProps> = ({ map, onPick, select
 				// A task's reason and its open pipes are not its one-word state: a releasing task in a
 				// young drain shows 'draining', and a draining task can still have a pipe open
 				if (reason !== '' && task.attention !== reason) return false;
-				if (openPipesOnly && task.control.openPipes.length === 0) return false;
+				if (openPipesOnly && inFlightOf(task.control) === 0) return false;
 				if (state !== '' && task.cell !== state) return false;
 				return wanted === '' || taskSearchText(task.control).includes(wanted);
 			},

@@ -12,7 +12,7 @@
 // summary per agent. Nothing here touches React or the clock.
 // =============================================================================
 
-import { TASK_CELL_LABEL, TASK_CELL_STATES, callerLabel, orgLabel, taskSearchText } from '../../engineMap/model';
+import { TASK_CELL_LABEL, TASK_CELL_STATES, callerLabel, inFlightOf, orgLabel, taskSearchText } from '../../engineMap/model';
 import type { EngineMapEngine, IEngineMapView, ITaskView, TaskCellState } from '../../engineMap/model';
 import { engineMeters } from '../../engineMap/visuals';
 
@@ -243,7 +243,7 @@ export function agentRows(tasks: readonly ITaskView[], view: IEngineMapView): IA
 		let attention = 0;
 		let completions = 0;
 		for (const task of list) {
-			pipes += task.control.openPipes.length;
+			pipes += inFlightOf(task.control);
 			if (task.attention != null) attention += 1;
 			completions += task.control.stats.completed;
 			rungs.add(`@${task.control.rung}`);

@@ -154,7 +154,7 @@ function nodeLabel(item: IFlowNode, layout: IFlowLayout): INodeLabel {
 			const engines = item.engines ?? [];
 			const name = nodeName(item);
 			const cpu = meanCpu(engines);
-			const pipes = engines.reduce((sum, engine) => sum + engine.pipes.length, 0);
+			const pipes = engines.reduce((sum, engine) => sum + engine.inFlight, 0);
 			const parts = [plural(item.count, 'task'), plural(pipes, 'pipe'), ...(cpu != null ? [`${cpu}% CPU avg`] : [])];
 			return { first: line(name, fitDetails(name, parts, layout.room.engines)), second: null };
 		}
@@ -164,7 +164,7 @@ function nodeLabel(item: IFlowNode, layout: IFlowLayout): INodeLabel {
 			const engine = view.engine;
 			const word = ENGINE_KIND_WORD[engine.kind];
 			const name = layout.narrow ? word.charAt(0).toUpperCase() + word.slice(1) : ENGINE_KIND_TITLE[engine.kind];
-			const parts = [plural(item.count, 'task'), plural(view.pipes.length, 'pipe'), ...(engine.cpuPercent != null ? [`${engine.cpuPercent}% CPU`] : [])];
+			const parts = [plural(item.count, 'task'), plural(view.inFlight, 'pipe'), ...(engine.cpuPercent != null ? [`${engine.cpuPercent}% CPU`] : [])];
 			return { first: line(name, fitDetails(name, parts, layout.room.engines)), second: two ? quiet(clip(`${engine.id.slice(0, 8)} · ${shapeLabel(engine)}`, layout.room.engines), true) : null };
 		}
 	}
