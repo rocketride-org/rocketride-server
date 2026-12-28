@@ -1360,3 +1360,34 @@ async def test_a_failure_of_the_store_is_logged_once_as_a_warning_with_its_cause
     # The store's own words: the server's log may name the store key and the disk
     assert 'fs_put_json' in text and 'owner.png/x' in text and 'Failed to ' in text, text
     await node_doors.release_engine(engine)
+
+
+def test_a_logged_store_error_keeps_its_url_and_drops_the_query_that_may_hold_a_signature(caplog):
+    # Failing first: an Azure store set up with a SAS names the request's URL, signature included, in a transport
+    # failure's text, and that text went whole into the warning
+    url = f'https://{ACCOUNT}.blob.core.windows.net/{CONTAINER}/p/users/alice/files/.tmp/a.png'
+    lost = _azure_lost(url + '?sv=2024-11-04&sig=SECRET%2Fsig&se=2027')
+    with caplog.at_level(logging.WARNING, logger='ai.doors.channel'):
+        try:
+            raise StorageError(f'Failed to write: {lost}') from lost
+        except StorageError as error:
+            refusal = node_doors._store_refusal('fs_put_json', error, 'a.png')
+    (warned,) = [record for record in caplog.records if record.name == 'ai.doors.channel']
+    logged = warned.getMessage()
+    assert 'SECRET' not in logged and 'sig=' not in logged
+    assert f'{url}?...' in logged and 'HTTPSConnectionPool(host=' in logged
+    assert str(refusal) == 'fs_put_json: a.png: ServiceResponseError'
+
+
+def test_an_azure_code_the_sdk_gives_as_an_enum_reaches_a_node_as_the_services_own_word():
+    # Failing first: azure-storage-blob sets a code it knows as a StorageErrorCode member, which is a str whose
+    # text on Python 3.12 is 'StorageErrorCode.AUTHORIZATION_FAILURE'
+    from azure.storage.blob import StorageErrorCode
+
+    failure = HttpResponseError(message='This request is not authorized.')
+    failure.error_code = StorageErrorCode.AUTHORIZATION_FAILURE
+    try:
+        raise StorageError('Failed to write users/alice/files/.tmp/a.png') from failure
+    except StorageError as error:
+        # As the refusal writes it into its sentence
+        assert f'{node_doors._backend_failure(error)}' == 'AuthorizationFailure'

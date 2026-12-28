@@ -93,6 +93,7 @@ import asyncio
 import functools
 import json
 import logging
+import re
 import secrets
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
@@ -305,9 +306,32 @@ def _backend_failure(error: BaseException) -> Optional[str]:
             response = getattr(failure, 'response', None)
             code = (response.get('Error') or {}).get('Code') if isinstance(response, dict) else None
             code = code or getattr(failure, 'error_code', None)
+            # azure-storage-blob gives a code it knows as an enum member; its value is the service's own word
+            code = getattr(code, 'value', code)
             return code if isinstance(code, str) and code else type(failure).__name__
         failure = failure.__cause__
     return None
+
+
+#: A URL's query in a store error's text: an Azure store set up with a SAS carries its signature there
+_URL_QUERY = re.compile(r"""(https?://[^\s?'"<>]+)\?[^\s'"<>)]*""")
+
+
+def _for_log(error: BaseException) -> str:
+    """
+    A store error's text for the server's log: whole, but for the query of any URL in it.
+
+    A transport failure's text names the request's URL, and on an Azure store
+    configured with a shared access signature that URL carries the signature
+    in its query: a credential, which a log must not hold.
+
+    Args:
+        error: What the store raised.
+
+    Returns:
+        Its text, each URL's query replaced by ``?...``.
+    """
+    return _URL_QUERY.sub(r'\1?...', str(error))
 
 
 def _store_refusal(command: str, error: Exception, *paths: Any) -> ChannelRefused:
@@ -343,7 +367,7 @@ def _store_refusal(command: str, error: Exception, *paths: Any) -> ChannelRefuse
     reason = _backend_failure(error)
     if reason is not None:
         where = ' to '.join(named) if named else "this handle's file"
-        _log.warning('files door: %s %s failed: %s', command, where, error)
+        _log.warning('files door: %s %s failed: %s', command, where, _for_log(error))
         return ChannelRefused(f'{command}: {where}: {reason}')
     return ChannelRefused(f'{command}: {error}')
 
@@ -645,7 +669,9 @@ def _create_refusal(command: str, error: Exception, path: Any) -> ChannelRefused
     if isinstance(error, (VersionMismatchError, PathInUseError)):
         return ChannelRefused(SAME_REQUEST_REFUSAL.format(command=command))
     if _backend_failure(error) is not None:
-        _log.warning('files door: %s %s failed (a keyed create, answered as refused): %s', command, path, error)
+        _log.warning(
+            'files door: %s %s failed (a keyed create, answered as refused): %s', command, path, _for_log(error)
+        )
         return ChannelRefused(SAME_REQUEST_REFUSAL.format(command=command))
     return _store_refusal(command, error, path)
 
@@ -746,7 +772,7 @@ async def _remove_claim(store: 'FileStore', path: str, when: str) -> bool:
     except StorageNotFoundError:
         return True
     except _cleanup_errors() as error:
-        _log.warning('files door: %s left the claimed name %s in .tmp in place: %s', when, path, error)
+        _log.warning('files door: %s left the claimed name %s in .tmp in place: %s', when, path, _for_log(error))
         return False
     return True
 
