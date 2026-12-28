@@ -51,11 +51,27 @@ here from validated ids, never from caller-supplied path strings.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 import hashlib
 import json
 import time
 import unicodedata
-from typing import Any, AsyncGenerator, Dict, List, Optional, Sequence, Tuple
+import uuid
+from contextlib import contextmanager
+from typing import (
+    Any,
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
 from rocketlib import error
 
@@ -70,9 +86,123 @@ class DeploymentMoved(StorageError):
     """A state write named the version it judged, and the deployment points at another one now."""
 
 
+class _CorruptMetaError(StorageError):
+    """A project's meta.json could not be parsed or normalized into a valid object."""
+
+
+class _SkipRecovery(Exception):
+    """Internal control-flow sentinel when a candidate row no longer qualifies for recovery."""
+
+
+class _SkipPublish(Exception):
+    """Internal control-flow sentinel when a guarded ``publish_set`` leaves the binding as it is."""
+
+
 # How many CAS retries a meta.json read-modify-write attempts before failing.
 # Mirrors the store's own retry posture for read-modify-write records.
 _CAS_ATTEMPTS = 5
+# Conditional appends to history.jsonl on a store without ``append_file``: each lost race re-reads the log, so
+# this bounds how many replicas may flush one project's history at the same moment before a flush is deferred
+# (its rows stay in ``pendingHistory`` and the next mutation flushes them)
+_HISTORY_APPEND_ATTEMPTS = 16
+
+# Upload lease lifetime for in-flight OSS deploys on shared stores (S3/Azure):
+# a starting peer skips any 'private' row whose lease file is still unexpired.
+_UPLOAD_LEASE_TTL = 60.0
+
+# Age threshold before a 'private' row without an uploadLeaseId (written by a peer
+# replica from an earlier release during a rolling upgrade) is treated as abandoned.
+_LEASELESS_RECOVERY_AGE = 3600.0
+
+# The longest wait before a recovery pass retries a failed version's cleanup: each
+# failure doubles the wait from _UPLOAD_LEASE_TTL up to this, so a cleanup that
+# cannot succeed is not retried and logged every minute
+_CLEANUP_RETRY_MAX = 3600.0
+
+
+def _is_leaseless_row_recent(entry: Dict[str, Any]) -> bool:
+    """Whether a 'private' row lacking uploadLeaseId is still younger than _LEASELESS_RECOVERY_AGE."""
+    published_at = entry.get('publishedAt')
+    if not isinstance(published_at, (int, float)):
+        return False
+    return time.time() - float(published_at) < _LEASELESS_RECOVERY_AGE
+
+
+# Current async task's active (org_id, lease_id) pair, stamped onto newly
+# published 'private' entries by FileDeploymentBackend.publish.
+_ACTIVE_UPLOAD_LEASE: ContextVar[Optional[Tuple[str, str]]] = ContextVar('_ACTIVE_UPLOAD_LEASE', default=None)
+
+
+def _upload_lease_path(org_id: str, lease_id: str) -> str:
+    """Flat lease file under the org's .deployments tree (invisible to _project_ids directory scans)."""
+    _safe_id(org_id, 'org_id')
+    _safe_id(lease_id, 'lease_id')
+    return f'orgs/{org_id}/files/.deployments/.upload-{lease_id}.lease'
+
+
+@asynccontextmanager
+async def upload_lease(
+    org_id: str,
+    *,
+    account: Any = None,
+    store: Optional[IStore] = None,
+    ttl: float = _UPLOAD_LEASE_TTL,
+) -> AsyncIterator[Optional[str]]:
+    """Hold a renewable upload lease in the shared store across an OSS deploy's publish -> upload -> ready flow.
+
+    Written before ``publish()`` allocates the version and deleted only after the version leaves ``'private'``,
+    so a peer starting up during a rolling update never mistakes an active upload for an abandoned one.
+    """
+    target_store = store
+    if target_store is None and account is not None:
+        if getattr(account, 'review_ladder', False):
+            yield None
+            return
+        backend_getter = getattr(account, '_deployment_backend', None)
+        backend = backend_getter() if callable(backend_getter) else None
+        if isinstance(backend, FileDeploymentBackend):
+            target_store = backend._store
+        else:
+            yield None
+            return
+    if target_store is None:
+        from .store import Store
+
+        target_store = Store.instance().raw_store()
+
+    lease_id = uuid.uuid4().hex
+    lease_path = _upload_lease_path(org_id, lease_id)
+
+    async def _write_lease() -> None:
+        await target_store.write_file(lease_path, json.dumps({'expiresAt': time.time() + ttl}))
+
+    await _write_lease()
+    renew_interval = max(ttl / 3.0, 0.05)
+
+    async def _renew_loop() -> None:
+        while True:
+            await asyncio.sleep(renew_interval)
+            try:
+                await _write_lease()
+            except Exception as exc:
+                error(f'deployments: upload lease renewal failed for {org_id}/{lease_id}: {exc}')
+
+    renew_task = asyncio.create_task(_renew_loop())
+    ctx_token = _ACTIVE_UPLOAD_LEASE.set((org_id, lease_id))
+    try:
+        yield lease_id
+    finally:
+        _ACTIVE_UPLOAD_LEASE.reset(ctx_token)
+        renew_task.cancel()
+        try:
+            await renew_task
+        except asyncio.CancelledError:
+            pass
+        try:
+            await target_store.delete_file(lease_path)
+        except Exception as exc:
+            error(f'deployments: could not remove upload lease {lease_path}: {exc}')
+
 
 # The restart-recovery scan's retries of an org whose tree could not be read:
 # the seconds to wait before each further pass over the failed orgs. The
@@ -406,7 +536,8 @@ def delete_block_of(entry: Dict[str, Any], pins: List[Dict[str, Any]]) -> str:
     - no publish row pins it (``pins`` — the rows bound to this version
       that are not soft-removed; the message names each rung's handle),
     - it is not in the review queue (``state == 'submit'``),
-    - its build is not queued or running (``metadata.build.status``).
+    - its build is not queued or running (``metadata.build.status``,
+      ignored once ``state == 'failed'``).
 
     Args:
         entry: The registry version row.
@@ -417,16 +548,29 @@ def delete_block_of(entry: Dict[str, Any], pins: List[Dict[str, Any]]) -> str:
         The refusal sentence, or '' when the version may be deleted.
     """
     version = int(entry.get('version', 0))
+    from ai.account.seed_apps import SEED_COMMENT
+
+    if str(entry.get('comment') or '') == SEED_COMMENT:
+        return f'v{version} is a platform-seeded version and cannot be deleted'
     if pins:
         handles = sorted({audience_handle(dict(pin.get('audience') or {})) for pin in pins})
         return f'v{version} is published to {", ".join(handles)}; unpublish it first'
-    if str(entry.get('state') or DEFAULT_REVIEW_STATE) == 'submit':
+    state = str(entry.get('state') or DEFAULT_REVIEW_STATE)
+    if state == 'submit':
         return f'v{version} is in review; withdraw it first'
-    metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
-    build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
-    if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
-        return f'v{version} is still building; wait for the build to finish'
+    if state != 'failed':
+        metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
+        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+        if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
+            return f'v{version} is still building; wait for the build to finish'
     return ''
+
+
+# Per-request read snapshot for FileDeploymentBackend (keyed by backend
+# instance -> [active, project_ids_by_org, meta_by_org_project]). Always None
+# outside ``read_snapshot()``; cleared and marked inactive on exit so detached
+# child tasks that inherited the ContextVar cannot read stale metas.
+_READ_SNAPSHOT: ContextVar[Optional[Dict[Any, List[Any]]]] = ContextVar('_deployment_read_snapshot', default=None)
 
 
 class FileDeploymentBackend:
@@ -440,6 +584,10 @@ class FileDeploymentBackend:
     def __init__(self, store: IStore) -> None:
         """Bind the backend to a raw IStore (the account-module trust level)."""
         self._store = store
+        #: When the last ``fail_incomplete_deploys`` pass left a row for a later one, or None
+        self.recovery_recheck_at: Optional[float] = None
+        #: A failed version whose cleanup failed: (org, project, version) -> (failures so far, next try at)
+        self._cleanup_retry: Dict[Tuple[str, str, int], Tuple[int, float]] = {}
 
     # =========================================================================
     # PUBLISH — immutable artifact into the org registry
@@ -454,8 +602,15 @@ class FileDeploymentBackend:
         comment: str = '',
         metadata: Optional[Dict[str, Any]] = None,
         state: Optional[str] = None,
+        *,
+        guard: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
         """Snapshot ``pipeline`` as the next immutable registry version.
+
+        ``guard`` (the seeder's fence), when given, is awaited with the
+        catalog inside its compare-and-swap write, before the version is
+        allocated; it raises to refuse the write. A concurrent write makes the
+        swap retry, and the guard runs again on that write's catalog.
 
         DEPLOY in the settled vocabulary: copy code to the server. The
         entry's ``kind`` comes from the artifact dict (app artifacts carry
@@ -479,13 +634,17 @@ class FileDeploymentBackend:
 
         Returns:
             The new registry entry (version, sha256, publishedBy, ...). A pipe
-            is refused for what can never start (``component_checks.publish_problem``):
-            no format marker (the root ``schema: 2``), a ``$ENV[...]``, a NaN or
-            an infinity, a shape the engine refuses at every start (a duplicate
-            component id, a connection naming no component), no source any
-            address can start, lanes deeper than the engine calls. A wiring
-            fault only validate names (a lane a node does not take) is not
-            refused. A ``${...}`` is text, published as written.
+            is refused for any of these faults
+            (``component_checks.publish_problem``): no format marker (the root
+            ``schema: 2``), a ``$ENV[...]``, a NaN or an infinity, a shape the
+            engine refuses at every start (a duplicate component id, a
+            connection naming no component), a ``source`` that is a number,
+            ``true``, a non-empty list or object, or whose node is no source
+            (even when an address naming another source starts the pipe),
+            ``roots`` no run could declare, no source any address can start,
+            lanes deeper than the engine calls. A wiring fault only validate
+            names (a lane a node does not take) is not refused. A ``${...}``
+            is text, published as written.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
@@ -527,6 +686,8 @@ class FileDeploymentBackend:
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
             """Fix the name's kind, allocate the next version and append the registry entry."""
+            if guard is not None:
+                await guard(meta)
             # The NAME row (plan 2.3): the meta IS the project row. Its kind
             # is fixed at the first deploy (B37) and its nextVersion hands
             # out numbers that are never reused (a legacy meta without one
@@ -540,12 +701,13 @@ class FileDeploymentBackend:
             meta['kind'] = kind
             version = int(meta.get('nextVersion') or (1 + max((v['version'] for v in meta['versions']), default=0)))
             meta['nextVersion'] = version + 1
+            born_state = state or 'private'
             entry = {
                 'version': version,
                 'sha256': sha,
                 'bytes': len(data.encode('utf-8')),
                 'kind': kind,
-                'state': state or 'private',
+                'state': born_state,
                 'metadata': artifact_metadata(pipeline, metadata),
                 'pipelineName': str(pipeline.get('name') or ''),
                 'publishedBy': who,
@@ -553,6 +715,9 @@ class FileDeploymentBackend:
                 'comment': str(comment or ''),
                 'artifactPath': artifact_path(org_id, project_id, version, sha),
             }
+            active_lease = _ACTIVE_UPLOAD_LEASE.get()
+            if born_state == 'private' and active_lease is not None and active_lease[0] == org_id:
+                entry['uploadLeaseId'] = active_lease[1]
             # Write the artifact BEFORE committing the meta: an orphaned
             # artifact file is harmless; a registry entry without its
             # artifact would be a broken deploy target. The content hash in
@@ -645,11 +810,37 @@ class FileDeploymentBackend:
                 deleted = next(
                     (
                         row
-                        for row in reversed(meta['history'])
+                        for row in reversed(meta.get('history') or [])
                         if row.get('action') == 'delete' and int(row.get('version') or 0) == version
                     ),
                     None,
                 )
+                if deleted is None:
+                    for batch in reversed(meta.get('pendingHistory') or []):
+                        if not isinstance(batch, dict):
+                            continue
+                        deleted = next(
+                            (
+                                row
+                                for row in reversed(batch.get('rows') or [])
+                                if isinstance(row, dict)
+                                and row.get('action') == 'delete'
+                                and int(row.get('version') or 0) == version
+                            ),
+                            None,
+                        )
+                        if deleted is not None:
+                            break
+                if deleted is None:
+                    logged = await self._read_history_log(org_id, project_id)
+                    deleted = next(
+                        (
+                            row
+                            for row in reversed(logged)
+                            if row.get('action') == 'delete' and int(row.get('version') or 0) == version
+                        ),
+                        None,
+                    )
                 if deleted is None:
                     raise StorageError(f'{project_id} v{version}: not in the registry')
                 data = deleted.get('data') if isinstance(deleted.get('data'), dict) else {}
@@ -1046,7 +1237,10 @@ class FileDeploymentBackend:
             team_id = normalize_audience(team_id)
         out: List[Dict[str, Any]] = []
         for project_id in await self._project_ids(org_id):
-            meta = await self._read_meta(org_id, project_id)
+            try:
+                meta = await self._read_meta(org_id, project_id)
+            except _CorruptMetaError:
+                continue
             if meta is None:
                 continue
             # Pipe pointer rows only: a team, personal or store slot (the
@@ -1085,10 +1279,18 @@ class FileDeploymentBackend:
         # verb's own refusal check (plan 2.3), evaluated on the same pins
         # and build state the verb would see — the card draws its mark from
         # this flag alone.
+        pins_by_version: Dict[int, List[Dict[str, Any]]] = {}
+        meta_org = str(meta.get('orgId') or '')
+        meta_proj = str(meta.get('projectId') or '')
+        for key, pub in self._publishes_of(meta).items():
+            if not isinstance(pub, dict) or pub.get('state') == 'removed':
+                continue
+            ver_num = int(pub.get('version') or 0)
+            pins_by_version.setdefault(ver_num, []).append(self._publish_row(key, pub, meta_org, meta_proj))
         rows = []
         for entry in sorted(meta['versions'], key=lambda v: v['version'], reverse=True):
             row = dict(entry)
-            row['deletable'] = not delete_block_of(entry, self._pins_of(meta, int(entry.get('version', 0))))
+            row['deletable'] = not delete_block_of(entry, pins_by_version.get(int(entry.get('version', 0)), []))
             rows.append(row)
         return rows
 
@@ -1243,7 +1445,7 @@ class FileDeploymentBackend:
     @staticmethod
     def _artifact_entry_of(meta: Dict[str, Any], version: int) -> Dict[str, Any]:
         """The registry version row a binding points at (from meta['versions'])."""
-        for v in meta.get('versions', []):
+        for v in reversed(meta.get('versions', [])):
             if int(v.get('version', 0)) == int(version):
                 return v
         return {}
@@ -1307,7 +1509,9 @@ class FileDeploymentBackend:
         snapshot: Dict[str, Any],
         actor: Dict[str, Any],
         state: str = 'enabled',
-    ) -> Dict[str, Any]:
+        *,
+        guard: Optional[Callable[[Optional[Dict[str, Any]]], Awaitable[Optional[str]]]] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Create or repoint one audience's binding (upsert-in-place).
 
         The binding is a pure pointer — the REVIEW state lives on the
@@ -1316,6 +1520,12 @@ class FileDeploymentBackend:
         + manifest snapshot and lands the binding in `state`: 'enabled' by
         default (a repoint re-enables), or 'disabled' when the caller carries a
         prior disabled state through the bump in the same write (the reseed).
+
+        ``guard`` (the seeder's fence) is called inside the catalog's
+        compare-and-swap write with the audience's current binding (None when
+        unbound or removed). It returns the state to write, or None to leave
+        the binding as it is, in which case this returns None. A concurrent
+        write makes the swap retry, and the guard sees that write.
         """
         _safe_id(org_id, 'org_id')
         _safe_id(app_id, 'app_id')
@@ -1335,13 +1545,26 @@ class FileDeploymentBackend:
                 raise ValueError(f'{app_id} v{version} is a {entry.get("kind") or "pipe"}, not a {kind}')
             publishes = self._publishes_of(meta)
             existing = publishes.get(key) or {}
+            row_state = state
+            if guard is not None:
+                current = (
+                    dict(existing)
+                    if existing and existing.get('state') != 'removed' and self._row_kind(meta, existing) == kind
+                    else None
+                )
+                guarded = await guard(current)
+                if guarded is None:
+                    raise _SkipPublish()
+                if guarded not in ('enabled', 'disabled'):
+                    raise ValueError(f'publish_set: unsupported state {guarded!r}')
+                row_state = guarded
             now = time.time()
             # A pipe pointer repointed here keeps what the pointer verbs
             # stamped: its schedules and its billing team.
             row = {
                 'kind': kind,
                 'version': version,
-                'state': state,
+                'state': row_state,
                 'snapshot': dict(snapshot or {}),
                 'billingTeamId': existing.get('billingTeamId', ''),
                 'schedules': existing.get('schedules', {}),
@@ -1384,7 +1607,10 @@ class FileDeploymentBackend:
                 **self._node_field(kind, ver),
             }
 
-        return await self._mutate_meta(org_id, app_id, mutate)
+        try:
+            return await self._mutate_meta(org_id, app_id, mutate)
+        except _SkipPublish:
+            return None
 
     async def publish_get(
         self, org_id: str, kind: str, app_id: str, audience: Dict[str, str]
@@ -1458,7 +1684,10 @@ class FileDeploymentBackend:
         keys = {self._audience_key(a) for a in audiences}
         out: List[Dict[str, Any]] = []
         for project_id in await self._project_ids(org_id):
-            meta = await self._read_meta(org_id, project_id)
+            try:
+                meta = await self._read_meta(org_id, project_id)
+            except _CorruptMetaError:
+                continue
             if meta is None:
                 continue
             for key, row in self._publishes_of(meta).items():
@@ -1555,6 +1784,8 @@ class FileDeploymentBackend:
             old_state = str(entry.get('state') or DEFAULT_REVIEW_STATE)
             _assert_review_transition(old_state, new_state)
             entry['state'] = new_state
+            if new_state != 'private':
+                entry.pop('uploadLeaseId', None)
             meta['history'].append(
                 {
                     'at': time.time(),
@@ -1577,8 +1808,13 @@ class FileDeploymentBackend:
         project_id: str,
         version: int,
         build: Dict[str, Any],
+        *,
+        guard: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None,
     ) -> Dict[str, Any]:
         """Replace ONE registry version's ``metadata.build`` blob.
+
+        ``guard``, when given, is awaited with the catalog inside the
+        compare-and-swap write and raises to refuse it (as for ``publish``).
 
         The build worker's job record: the rail row IS the job, and this is
         its single mutation point (``metadata`` is explicitly mutable — the
@@ -1598,6 +1834,8 @@ class FileDeploymentBackend:
 
         async def mutate(meta: Dict[str, Any]) -> Dict[str, Any]:
             """Swap the build blob on the version's metadata."""
+            if guard is not None:
+                await guard(meta)
             entry = next((v for v in meta['versions'] if int(v.get('version', 0)) == version), None)
             if entry is None:
                 raise StorageError(f'{project_id} v{version}: not in the registry')
@@ -1664,17 +1902,220 @@ class FileDeploymentBackend:
         """One org's app versions whose build status matches (raises on a storage failure)."""
         out: List[Dict[str, Any]] = []
         for project_id in await self._project_ids(org_id):
-            meta = await self._read_meta(org_id, project_id)
+            try:
+                meta = await self._read_meta(org_id, project_id)
+            except _CorruptMetaError:
+                continue
             if meta is None:
                 continue
             for entry in meta['versions']:
                 if str(entry.get('kind') or 'pipe') != 'app':
+                    continue
+                if entry.get('state') == 'failed':
                     continue
                 metadata = entry.get('metadata') if isinstance(entry.get('metadata'), dict) else {}
                 build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
                 if str(build.get('status') or '') in statuses:
                     out.append({'orgId': org_id, 'projectId': project_id, 'version': int(entry.get('version', 0))})
         return out
+
+    async def _is_upload_lease_active(self, org_id: str, lease_id: str) -> bool:
+        """Return True if the upload lease file is unexpired or cannot be checked safely."""
+        try:
+            raw = await self._store.read_file(_upload_lease_path(org_id, lease_id))
+        except StorageNotFoundError:
+            return False
+        except StorageError as exc:
+            error(f'deployments: could not read upload lease {lease_id} for {org_id}; keeping row: {exc}')
+            return True
+        try:
+            expires_at = float(json.loads(raw).get('expiresAt', 0))
+        except (ValueError, TypeError, AttributeError):
+            return False
+        return time.time() < expires_at
+
+    async def _clean_failed_content(self, org_id: str, project_id: str, entry: Dict[str, Any]) -> bool:
+        """Remove a failed version's partial content, then clear its ``cleanupPending`` mark; False when it stays."""
+        version = int(entry.get('version', 0))
+        artifact_file = str(entry.get('artifactPath') or '')
+        if artifact_file:
+            try:
+                await self._store.delete_tree(artifact_content_dir(artifact_file))
+            except StorageError as exc:
+                error(f'deployments: could not remove partial content for {project_id} v{version}: {exc}')
+                return False
+
+        async def _clear(meta: Dict[str, Any]) -> None:
+            for row in meta['versions']:
+                if int(row.get('version', 0)) == version and row.get('state') == 'failed':
+                    row.pop('cleanupPending', None)
+
+        try:
+            await self._mutate_meta(org_id, project_id, _clear)
+        except Exception as exc:
+            error(f'deployments: could not clear the cleanup mark of {project_id} v{version}: {exc}')
+            return False
+        return True
+
+    def _cleanup_failed(self, org_id: str, project_id: str, version: int) -> float:
+        """Count one more failed cleanup of a version; return when it is next worth a try (``_CLEANUP_RETRY_MAX``)."""
+        key = (org_id, project_id, version)
+        failures = self._cleanup_retry.get(key, (0, 0.0))[0] + 1
+        wait = min(_UPLOAD_LEASE_TTL * 2 ** min(failures - 1, 16), _CLEANUP_RETRY_MAX)
+        at = time.time() + wait
+        self._cleanup_retry[key] = (failures, at)
+        return at
+
+    async def fail_incomplete_deploys(self, org_id: str, actor: Dict[str, Any]) -> int:
+        """Mark pipe/node/app versions left explicitly ``'private'`` as ``'failed'`` and drop their partial content.
+
+        On a server without a review ladder (OSS), deploy doors publish a
+        version ``'private'``, write its content, and promote it to ``'ready'``
+        in the same request while holding a renewable upload lease; a process
+        killed in between leaves it ``'private'`` with an expired (or absent)
+        lease. Active leases owned by live peers on a shared S3/Azure store are
+        left untouched, and both the review state and any in-flight app build
+        status are transitioned in one CAS write so recovery can never corrupt
+        a concurrently promoted version's build record.
+
+        Afterwards ``recovery_recheck_at`` is the time a later pass is next
+        worth running (a skipped live lease may have lapsed, a recent leaseless
+        row aged out, a failed cleanup be retried), or None when nothing was
+        left for later.
+        """
+        who = _actor_record(actor)
+        recovered = 0
+        # When a skipped row is next worth a look: a live lease may have lapsed, a recent leaseless row aged
+        # out, or a failed cleanup be retried
+        recheck: List[float] = []
+        for project_id in await self._project_ids(org_id):
+            try:
+                meta = await self._read_meta(org_id, project_id)
+            except Exception as exc:
+                error(f'deployments: incomplete-deploy recovery could not read {project_id}: {exc}')
+                continue
+            if meta is None:
+                continue
+            # Read only when a 'private' row is met: most projects have none
+            withdrawn: Optional[Set[int]] = None
+            for entry in list(meta['versions']):
+                kind = str(entry.get('kind') or 'pipe')
+                if kind not in ('pipe', 'node', 'app'):
+                    continue
+                if entry.get('state') == 'failed' and entry.get('cleanupPending'):
+                    # A failed version whose partial content an earlier pass could not remove: removed now, unless
+                    # its back-off after the last failure has not run out
+                    failed_version = int(entry.get('version', 0))
+                    retry = self._cleanup_retry.get((org_id, project_id, failed_version))
+                    if retry is not None and time.time() < retry[1]:
+                        recheck.append(retry[1])
+                    elif await self._clean_failed_content(org_id, project_id, entry):
+                        self._cleanup_retry.pop((org_id, project_id, failed_version), None)
+                    else:
+                        recheck.append(self._cleanup_failed(org_id, project_id, failed_version))
+                    continue
+                if entry.get('state') != 'private':
+                    continue
+                version = int(entry.get('version', 0))
+                if version < 1:
+                    continue
+                if withdrawn is None:
+                    try:
+                        withdrawn = await self._withdrawn_versions(org_id, project_id, meta)
+                    except Exception as exc:
+                        error(f'deployments: incomplete-deploy recovery could not read {project_id} history: {exc}')
+                        break
+                if version in withdrawn:
+                    continue
+                candidate_lease = entry.get('uploadLeaseId')
+                if isinstance(candidate_lease, str) and candidate_lease:
+                    if await self._is_upload_lease_active(org_id, candidate_lease):
+                        recheck.append(time.time() + _UPLOAD_LEASE_TTL)
+                        continue
+                elif _is_leaseless_row_recent(entry):
+                    # Published by a replica without upload leases: recovered only once clearly abandoned
+                    recheck.append(float(entry['publishedAt']) + _LEASELESS_RECOVERY_AGE)
+                    continue
+
+                async def _fail_entry(
+                    fresh_meta: Dict[str, Any],
+                    *,
+                    _version: int = version,
+                ) -> Tuple[str, Optional[str]]:
+                    fresh_entry = next(
+                        (v for v in fresh_meta['versions'] if int(v.get('version', 0)) == _version), None
+                    )
+                    if fresh_entry is None or fresh_entry.get('state') != 'private':
+                        raise _SkipRecovery()
+                    fresh_withdrawn = await self._withdrawn_versions(org_id, project_id, fresh_meta)
+                    if _version in fresh_withdrawn:
+                        raise _SkipRecovery()
+                    fresh_lease = fresh_entry.get('uploadLeaseId')
+                    lease_to_clean: Optional[str] = None
+                    if isinstance(fresh_lease, str) and fresh_lease:
+                        if await self._is_upload_lease_active(org_id, fresh_lease):
+                            recheck.append(time.time() + _UPLOAD_LEASE_TTL)
+                            raise _SkipRecovery()
+                        lease_to_clean = fresh_lease
+                    elif _is_leaseless_row_recent(fresh_entry):
+                        recheck.append(float(fresh_entry['publishedAt']) + _LEASELESS_RECOVERY_AGE)
+                        raise _SkipRecovery()
+                    now = time.time()
+                    if str(fresh_entry.get('kind') or 'pipe') == 'app':
+                        metadata = fresh_entry.get('metadata') if isinstance(fresh_entry.get('metadata'), dict) else {}
+                        build = metadata.get('build') if isinstance(metadata.get('build'), dict) else {}
+                        if str(build.get('status') or '') in _BUILD_IN_FLIGHT:
+                            metadata['build'] = {**build, 'status': 'failed', 'endedAt': now}
+                            fresh_entry['metadata'] = metadata
+                    fresh_entry['state'] = 'failed'
+                    fresh_entry.pop('uploadLeaseId', None)
+                    # Cleared once the partial content is removed; a pass that cannot remove it leaves it for the next
+                    fresh_entry['cleanupPending'] = True
+                    fresh_meta['history'].append(
+                        {
+                            'at': now,
+                            'action': _REVIEW_ACTION.get('failed', 'failed'),
+                            'teamId': '',
+                            'version': _version,
+                            'actor': who,
+                            'data': {'from': 'private', 'to': 'failed'},
+                        }
+                    )
+                    return str(fresh_entry.get('artifactPath') or ''), lease_to_clean
+
+                try:
+                    artifact_file, stale_lease = await self._mutate_meta(org_id, project_id, _fail_entry)
+                except _SkipRecovery:
+                    continue
+                except Exception as exc:
+                    error(f'deployments: could not fail interrupted {project_id} v{version}: {exc}')
+                    continue
+                if not await self._clean_failed_content(
+                    org_id, project_id, {'version': version, 'artifactPath': artifact_file}
+                ):
+                    recheck.append(self._cleanup_failed(org_id, project_id, version))
+                if stale_lease:
+                    try:
+                        await self._store.delete_file(_upload_lease_path(org_id, stale_lease))
+                    except Exception:
+                        pass
+                recovered += 1
+        self.recovery_recheck_at = min(recheck) if recheck else None
+        return recovered
+
+    async def _withdrawn_versions(self, org_id: str, project_id: str, meta: Dict[str, Any]) -> Set[int]:
+        """The versions the project's whole trail records as withdrawn from review.
+
+        The trail is split three ways since history moved out of meta.json: rows from before the upgrade stay
+        inline in ``meta['history']``, later rows are in ``history.jsonl``, and rows committed to meta.json but
+        not yet flushed wait in ``pendingHistory``. A withdrawal in any of them counts.
+        """
+        logged, seen_ids = await self._read_history_log_with_ids(org_id, project_id)
+        inline = meta.get('history') if isinstance(meta.get('history'), list) else []
+        rows = [*inline, *logged, *self._unlogged_pending_rows(meta, seen_ids)]
+        return {
+            int(row.get('version') or 0) for row in rows if isinstance(row, dict) and row.get('action') == 'withdrawn'
+        }
 
     async def history_append(
         self,
@@ -1726,18 +2167,22 @@ class FileDeploymentBackend:
         """
         _safe_id(org_id, 'org_id')
         _safe_id(project_id, 'project_id')
-        meta = await self._read_meta(org_id, project_id)
         rows: List[Dict[str, Any]] = []
-        if meta is not None:
-            # 'seq' = append position in the FULL trail: the stable identity
-            # and order key of an append-only log. Timestamps can tie inside
-            # the clock's resolution; seq cannot — so newest-first is simply
-            # seq descending, and pages never shuffle rows across requests.
-            # The DB backend exposes its row id under the same key.
-            rows = [{'seq': i, **r} for i, r in enumerate(meta['history'])]
-            if team_id is not None:
-                team_id = normalize_audience(team_id)
-                rows = [r for r in rows if r['teamId'] in ('', team_id)]
+        async with self._project_lock(org_id, project_id):
+            meta = await self._read_meta(org_id, project_id)
+            if meta is not None:
+                # 'seq' = append position in the FULL trail: the stable identity
+                # and order key of an append-only log. Timestamps can tie inside
+                # the clock's resolution; seq cannot — so newest-first is simply
+                # seq descending, and pages never shuffle rows across requests.
+                # The DB backend exposes its row id under the same key.
+                legacy = meta.get('history') if isinstance(meta.get('history'), list) else []
+                logged, seen_ids = await self._read_history_log_with_ids(org_id, project_id)
+                pending = self._unlogged_pending_rows(meta, seen_ids)
+                rows = [{'seq': i, **r} for i, r in enumerate([*legacy, *logged, *pending])]
+                if team_id is not None:
+                    team_id = normalize_audience(team_id)
+                    rows = [r for r in rows if r['teamId'] in ('', team_id)]
         return paginate_rows(
             rows,
             list_args or {},
@@ -1788,7 +2233,10 @@ class FileDeploymentBackend:
         for org_prefix in orgs:
             org_id = org_prefix.rstrip('/').rsplit('/', 1)[-1]
             for project_id in await self._project_ids(org_id):
-                meta = await self._read_meta(org_id, project_id)
+                try:
+                    meta = await self._read_meta(org_id, project_id)
+                except _CorruptMetaError:
+                    continue
                 if meta is None:
                     continue
                 for key, dep in self._publishes_of(meta).items():
@@ -1807,9 +2255,240 @@ class FileDeploymentBackend:
     # INTERNAL
     # =========================================================================
 
+    @contextmanager
+    def read_snapshot(self):
+        """Cache ``_project_ids`` and ``_read_meta`` for the duration of one request.
+
+        Eliminates repeated full-org meta scans when a single handler (such as
+        ``rrext_public_catalog``) runs multiple read queries over the same
+        deployment tree. Mutations inside the block invalidate their entries.
+        """
+        current = _READ_SNAPSHOT.get()
+        existing = current.get(self) if current is not None else None
+        if existing is not None and existing[0]:
+            yield
+            return
+        entry: List[Any] = [True, {}, {}]
+        updated = dict(current) if current is not None else {}
+        updated[self] = entry
+        token = _READ_SNAPSHOT.set(updated)
+        try:
+            yield
+        finally:
+            entry[0] = False
+            entry[1].clear()
+            entry[2].clear()
+            _READ_SNAPSHOT.reset(token)
+
+    def _snapshot_caches(
+        self,
+    ) -> Optional[Tuple[Dict[str, List[str]], Dict[Tuple[str, str], Optional[Dict[str, Any]]]]]:
+        current = _READ_SNAPSHOT.get()
+        entry = current.get(self) if current is not None else None
+        if entry is None or not entry[0]:
+            return None
+        return entry[1], entry[2]
+
     def _meta_path(self, org_id: str, project_id: str) -> str:
         """Physical path of a project's meta record."""
         return f'orgs/{org_id}/files/.deployments/{project_id}/meta.json'
+
+    def _history_path(self, org_id: str, project_id: str) -> str:
+        """Physical path of a project's append-only JSONL history log."""
+        return f'orgs/{org_id}/files/.deployments/{project_id}/history.jsonl'
+
+    async def _append_history(
+        self, org_id: str, project_id: str, rows: List[Dict[str, Any]], *, leading_newline: bool = False
+    ) -> None:
+        """Append audit history rows to the project's sibling JSONL log."""
+        if not rows:
+            return
+        body = ''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in rows)
+        await self._append_history_text(org_id, project_id, body, leading_newline=leading_newline)
+
+    async def _append_history_text(
+        self, org_id: str, project_id: str, body: str, *, leading_newline: bool = False
+    ) -> None:
+        """
+        Append ``body`` to the project's history.jsonl, never replacing rows another writer appended.
+
+        A store with ``append_file`` (filesystem, memory) appends in place. A store without one (S3, Azure) is
+        read and then written back under a version precondition: ``write_bytes_if_absent`` when the log does not
+        exist yet, ``write_object_if_version`` when it does. A writer that loses the race reads the log again and
+        retries, so two replicas that flush at the same time both keep their rows. An empty ``body`` with
+        ``leading_newline`` only terminates an unterminated last line.
+        """
+        path = self._history_path(org_id, project_id)
+        if hasattr(self._store, 'append_file'):
+            payload = ('\n' + body) if leading_newline else body
+            if payload:
+                await self._store.append_file(path, payload)
+            return
+        last: Optional[BaseException] = None
+        for _ in range(_HISTORY_APPEND_ATTEMPTS):
+            try:
+                existing, version = await self._store.read_file_with_metadata(path)
+            except StorageNotFoundError:
+                existing, version = '', None
+            if existing and not existing.endswith('\n'):
+                existing += '\n'
+            elif not body:
+                # Nothing to append and the tail is already terminated
+                return
+            updated = existing + body
+            if version is None:
+                if await self._store.write_bytes_if_absent(path, updated.encode('utf-8')):
+                    return
+                last = VersionMismatchError(path)
+                continue
+            try:
+                await self._store.write_object_if_version(path, updated.encode('utf-8'), version)
+                return
+            except VersionMismatchError as e:
+                last = e
+                continue
+        raise StorageError(f'deployments: history append contention for {org_id}/{project_id}: {last}')
+
+    async def _read_history_log_state(
+        self, org_id: str, project_id: str
+    ) -> Tuple[List[Dict[str, Any]], Set[str], bool]:
+        """Read sibling history.jsonl, returning ``(rows, seen_row_ids, has_incomplete_tail)``."""
+        try:
+            data = await self._store.read_file(self._history_path(org_id, project_id))
+        except StorageNotFoundError:
+            return [], set(), False
+        incomplete_tail = bool(data) and not data.endswith('\n')
+        rows: List[Dict[str, Any]] = []
+        seen_ids: Set[str] = set()
+        for line in data.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except Exception as e:
+                error(f'deployments: corrupt history line for {org_id}/{project_id}: {e}')
+                continue
+            if not isinstance(event, dict):
+                continue
+            row_id = event.pop('_batch', None)
+            if isinstance(row_id, str) and row_id:
+                if row_id in seen_ids:
+                    continue
+                seen_ids.add(row_id)
+            if event.get('teamId') and not is_audience(event['teamId']):
+                event['teamId'] = translate_legacy_audience(event['teamId'])
+            rows.append(event)
+        return rows, seen_ids, incomplete_tail
+
+    async def _read_history_log_with_ids(self, org_id: str, project_id: str) -> Tuple[List[Dict[str, Any]], Set[str]]:
+        """Read and deduplicate rows from the sibling history.jsonl log, returning ``(rows, seen_row_ids)``."""
+        rows, seen_ids, _ = await self._read_history_log_state(org_id, project_id)
+        return rows, seen_ids
+
+    async def _read_history_log(self, org_id: str, project_id: str) -> List[Dict[str, Any]]:
+        """Read and normalize rows from the project's sibling history.jsonl log."""
+        rows, _ = await self._read_history_log_with_ids(org_id, project_id)
+        return rows
+
+    @staticmethod
+    def _unlogged_pending_rows(meta: Dict[str, Any], seen_ids: Set[str]) -> List[Dict[str, Any]]:
+        """Pending history rows committed in meta.json that have not yet reached history.jsonl."""
+        out: List[Dict[str, Any]] = []
+        for batch in meta.get('pendingHistory') or ():
+            if not isinstance(batch, dict):
+                continue
+            batch_id = batch.get('id')
+            for idx, row in enumerate(batch.get('rows') or ()):
+                if not isinstance(row, dict):
+                    continue
+                row_id = f'{batch_id}:{idx}' if isinstance(batch_id, str) and batch_id else ''
+                if row_id and row_id in seen_ids:
+                    continue
+                clean = {k: v for k, v in row.items() if k != '_batch'}
+                if clean.get('teamId') and not is_audience(clean['teamId']):
+                    clean['teamId'] = translate_legacy_audience(clean['teamId'])
+                out.append(clean)
+        return out
+
+    async def _flush_pending_history(
+        self,
+        org_id: str,
+        project_id: str,
+        pending_batches: List[Dict[str, Any]],
+        *,
+        had_prior: bool,
+    ) -> None:
+        """Idempotently append pending meta.json history batches to history.jsonl, then clear them from meta.json."""
+        seen_ids: Set[str] = set()
+        incomplete_tail = False
+        if had_prior:
+            _, seen_ids, incomplete_tail = await self._read_history_log_state(org_id, project_id)
+        to_append: List[Dict[str, Any]] = []
+        batch_row_ids: Dict[str, Set[str]] = {}
+        for batch in pending_batches:
+            if not isinstance(batch, dict):
+                continue
+            batch_id = batch.get('id')
+            expected_ids: Set[str] = set()
+            if isinstance(batch_id, str) and batch_id:
+                batch_row_ids[batch_id] = expected_ids
+            for idx, row in enumerate(batch.get('rows') or ()):
+                if not isinstance(row, dict):
+                    continue
+                row_id = f'{batch_id}:{idx}' if isinstance(batch_id, str) and batch_id else ''
+                if row_id:
+                    expected_ids.add(row_id)
+                if row_id and row_id in seen_ids:
+                    continue
+                stamped = {**row, '_batch': row_id} if row_id else dict(row)
+                to_append.append(stamped)
+                if row_id:
+                    seen_ids.add(row_id)
+        if to_append:
+            await self._append_history(org_id, project_id, to_append, leading_newline=incomplete_tail)
+        elif incomplete_tail:
+            # Every pending row is already in the log, but its last line has no newline: terminate it before
+            # clearing pendingHistory, or the next batch (appended with no read) fuses onto that line
+            await self._append_history_text(org_id, project_id, '', leading_newline=True)
+        if batch_row_ids:
+            if had_prior and to_append:
+                _, verified_ids, _ = await self._read_history_log_state(org_id, project_id)
+                flushed_ids = {bid for bid, rids in batch_row_ids.items() if rids.issubset(verified_ids)}
+            else:
+                flushed_ids = set(batch_row_ids)
+            if flushed_ids:
+                await self._clear_pending_history(org_id, project_id, flushed_ids)
+
+    async def _clear_pending_history(self, org_id: str, project_id: str, flushed_ids: Set[str]) -> None:
+        """Remove already-appended pending history batches from meta.json via CAS so meta.json stays O(1)."""
+        path = self._meta_path(org_id, project_id)
+        for _ in range(_CAS_ATTEMPTS):
+            try:
+                data, cas_version = await self._store.read_file_with_metadata(path)
+                meta = json.loads(data)
+            except StorageNotFoundError:
+                return
+            current = meta.get('pendingHistory')
+            if not isinstance(current, list) or not current:
+                return
+            remaining = [b for b in current if not (isinstance(b, dict) and b.get('id') in flushed_ids)]
+            if len(remaining) == len(current):
+                return
+            if remaining:
+                meta['pendingHistory'] = remaining
+            else:
+                meta.pop('pendingHistory', None)
+            encoded = json.dumps(meta, separators=(',', ':'))
+            try:
+                await self._store.write_file_atomic(path, encoded, expected_version=cas_version)
+            except VersionMismatchError:
+                continue
+            snap = self._snapshot_caches()
+            if snap is not None:
+                snap[0].pop(org_id, None)
+                snap[1].pop((org_id, project_id), None)
+            return
 
     def _deployments_prefix(self, org_id: str) -> str:
         """Physical prefix of an org's deployments tree."""
@@ -1823,13 +2502,20 @@ class FileDeploymentBackend:
         listing is never reported empty because the store was down, the same
         rule ``_read_meta`` keeps for one project.
         """
+        snap = self._snapshot_caches()
+        if snap is not None and org_id in snap[0]:
+            return list(snap[0][org_id])
         try:
             dirs = await self._store.list_entries(
                 self._deployments_prefix(org_id), recursive=False, include_files=False
             )
         except StorageNotFoundError:
-            return []
-        return [d.rstrip('/').rsplit('/', 1)[-1] for d in dirs]
+            ids: List[str] = []
+        else:
+            ids = [d.rstrip('/').rsplit('/', 1)[-1] for d in dirs]
+        if snap is not None:
+            snap[0][org_id] = ids
+        return list(ids)
 
     @staticmethod
     def _other_name_of(meta: Any, project_id: str) -> str:
@@ -1853,23 +2539,36 @@ class FileDeploymentBackend:
 
     async def _read_meta(self, org_id: str, project_id: str) -> Optional[Dict[str, Any]]:
         """Load and shape-check a project's meta.json; None when absent, or when the file is another name's."""
+        snap = self._snapshot_caches()
+        key = (org_id, project_id)
+        if snap is not None and key in snap[1]:
+            return snap[1][key]
         # Only a MISSING file is 'no project'; any other storage failure
         # propagates, so a name is never reported unpublished because the
         # store was down (the resolver's row source reads through here)
         try:
             data = await self._store.read_file(self._meta_path(org_id, project_id))
         except StorageNotFoundError:
+            if snap is not None:
+                snap[1][key] = None
             return None
         try:
             meta = json.loads(data)
+            if not isinstance(meta, dict):
+                raise ValueError(f'expected JSON object, got {type(meta).__name__}')
             # The file at this name's path belongs to a name the volume folds onto it: this name has no
             # registry, exactly as on a volume that keeps the two apart
             if self._other_name_of(meta, project_id):
-                return None
-            return self._normalize_meta(meta, org_id, project_id)
+                result = None
+            else:
+                result = self._normalize_meta(meta, org_id, project_id)
         except Exception as e:
-            error(f'deployments: corrupt meta for {org_id}/{project_id}: {e}')
-            return None
+            msg = f'deployments: corrupt meta for {org_id}/{project_id}: {e}'
+            error(msg)
+            raise _CorruptMetaError(msg) from e
+        if snap is not None:
+            snap[1][key] = result
+        return result
 
     def _normalize_meta(self, meta: Dict[str, Any], org_id: str, project_id: str) -> Dict[str, Any]:
         """Shape a meta for this backend, folding a pre-C.17 file's team pointers into the publish map.
@@ -1891,16 +2590,22 @@ class FileDeploymentBackend:
         meta.setdefault('projectId', project_id)
         meta.setdefault('orgId', org_id)
         meta.setdefault('versions', [])
-        meta.setdefault('history', [])
         publishes = self._publishes_of(meta)
         # Retired audience spellings: re-key the publish map (a row already
-        # under the new key wins) and restamp the history rows
+        # under the new key wins) and restamp legacy inline history rows when present
         for key in [k for k in publishes if not is_audience(k)]:
             row = publishes.pop(key)
             publishes.setdefault(translate_legacy_audience(key), row)
-        for event in meta['history']:
-            if isinstance(event, dict) and event.get('teamId') and not is_audience(event['teamId']):
-                event['teamId'] = translate_legacy_audience(event['teamId'])
+        if isinstance(meta.get('history'), list):
+            for event in meta['history']:
+                if isinstance(event, dict) and event.get('teamId') and not is_audience(event['teamId']):
+                    event['teamId'] = translate_legacy_audience(event['teamId'])
+        if isinstance(meta.get('pendingHistory'), list):
+            for batch in meta['pendingHistory']:
+                if isinstance(batch, dict) and isinstance(batch.get('rows'), list):
+                    for event in batch['rows']:
+                        if isinstance(event, dict) and event.get('teamId') and not is_audience(event['teamId']):
+                            event['teamId'] = translate_legacy_audience(event['teamId'])
         # A pre-C.17 publish row carries no kind: stamp the kind of the version
         # it points at, so every reader and every row returned agree
         for row in publishes.values():
@@ -1927,6 +2632,15 @@ class FileDeploymentBackend:
                 }
         return meta
 
+    def _project_lock(self, org_id: str, project_id: str) -> asyncio.Lock:
+        """Per-project in-process lock folded like FilesystemStore so meta/history operations serialize."""
+        locks = self.__dict__.setdefault('_meta_locks', {})
+        key = unicodedata.normalize('NFC', f'{org_id}/{project_id}').casefold()
+        lock = locks.get(key)
+        if lock is None:
+            lock = locks[key] = asyncio.Lock()
+        return lock
+
     async def _mutate_meta(self, org_id: str, project_id: str, mutate) -> Any:
         """Read-modify-write of meta.json, one mutate at a time per project.
 
@@ -1941,15 +2655,7 @@ class FileDeploymentBackend:
         Raises:
             ValueError: The meta at this name's path is another name's (``name_collision_message``).
         """
-        locks = self.__dict__.setdefault('_meta_locks', {})
-        # The key is folded as the filesystem store folds its own lock key (NFC, then case-folded): two names a
-        # volume holds as one meta file share one lock, so their first deploys cannot both create it. Where the
-        # volume keeps them apart they only wait for each other
-        key = unicodedata.normalize('NFC', f'{org_id}/{project_id}').casefold()
-        lock = locks.get(key)
-        if lock is None:
-            lock = locks[key] = asyncio.Lock()
-        async with lock:
+        async with self._project_lock(org_id, project_id):
             return await self._mutate_meta_unlocked(org_id, project_id, mutate)
 
     async def _mutate_meta_unlocked(self, org_id: str, project_id: str, mutate) -> Any:
@@ -1981,23 +2687,61 @@ class FileDeploymentBackend:
                 if other:
                     raise ValueError(name_collision_message(project_id, other))
                 meta = self._normalize_meta(meta, org_id, project_id)
+                meta.setdefault('history', [])
+
+            existing_inline = list(meta.get('history') or []) if isinstance(meta.get('history'), list) else []
+            inline_count = len(existing_inline)
+            meta['history'] = list(existing_inline)
 
             result = await mutate(meta)
+            # Leave any pre-upgrade inline meta['history'] rows in place so a binary
+            # rollback still reads the pre-upgrade trail (including delete-retry rows),
+            # and stage only the rows added by this mutation in pendingHistory before
+            # appending them to history.jsonl.
+            prior_pending = list(meta.get('pendingHistory') or [])
+            after_history = meta.get('history') if isinstance(meta.get('history'), list) else []
+            new_rows = list(after_history[inline_count:])
+            if existing_inline:
+                meta['history'] = existing_inline
+            else:
+                meta.pop('history', None)
+            pending_batches = list(prior_pending)
+            if new_rows:
+                pending_batches.append({'id': uuid.uuid4().hex, 'rows': new_rows})
+            if pending_batches:
+                meta['pendingHistory'] = pending_batches
+            else:
+                meta.pop('pendingHistory', None)
 
             try:
+                encoded = json.dumps(meta, separators=(',', ':'))
                 if cas_version is None:
                     # CREATE path: the store contract has no create-if-absent
                     # precondition, so this write is unguarded — two racing
                     # first creators would last-write-win. Acceptable for the
                     # single-process OSS backend (SaaS overrides with DB CAS);
                     # serializing creates here is a parked follow-up.
-                    await self._store.write_file(path, json.dumps(meta, indent=1))
+                    await self._store.write_file(path, encoded)
                 else:
-                    await self._store.write_file_atomic(path, json.dumps(meta, indent=1), expected_version=cas_version)
-                return result
+                    await self._store.write_file_atomic(path, encoded, expected_version=cas_version)
             except VersionMismatchError as e:
                 last = e
                 continue
+            snap = self._snapshot_caches()
+            if snap is not None:
+                snap[0].pop(org_id, None)
+                snap[1].pop((org_id, project_id), None)
+            if pending_batches:
+                try:
+                    await self._flush_pending_history(
+                        org_id, project_id, pending_batches, had_prior=bool(prior_pending)
+                    )
+                except Exception as e:
+                    # The mutation and its pendingHistory rows are already committed durably in meta.json;
+                    # callers must still receive the committed result so post-commit steps (content writes,
+                    # compensation, artifact deletion) run while pendingHistory flushes on the next mutation.
+                    error(f'deployments: pending history flush failed for {org_id}/{project_id}: {e}')
+            return result
         raise StorageError(f'deployments: meta update contention for {org_id}/{project_id}: {last}')
 
     def _joined(self, meta: Dict[str, Any], project_id: str, team_id: str, dep: Dict[str, Any]) -> Dict[str, Any]:
@@ -2039,4 +2783,5 @@ __all__ = [
     'audience_display',
     'audience_handle',
     'delete_block_of',
+    'upload_lease',
 ]

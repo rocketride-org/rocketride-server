@@ -150,12 +150,12 @@ public class EmbeddedContentExtractor {
                 sender.send(nativeHandle, AVI_ACTION_BEGIN, mimeType,
                         wrapInDescriptor(mimeType, nextStreamIndex(mimeType), beginPayload));
 
-                // Define the chunk size as 1MB.
-                final int CHUNK_SIZE = 1024 * 1024;
+                // Define the chunk size as 256 KiB (below G1GC humongous threshold).
+                final int CHUNK_SIZE = 256 * 1024;
                 byte[] buffer = new byte[CHUNK_SIZE];
                 int bytesRead;
 
-                // Read and send the stream data in 1MB chunks.
+                // Read and send the stream data in 256 KiB chunks.
                 while ((bytesRead = stream.read(buffer)) != -1) {
                     byte[] chunk = (bytesRead == CHUNK_SIZE) ? buffer : Arrays.copyOf(buffer, bytesRead);
                     logger.log(Level.INFO, "Sending AVI_ACTION_WRITE for mimeType: " + mimeType);

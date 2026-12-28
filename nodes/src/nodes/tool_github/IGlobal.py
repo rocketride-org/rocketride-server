@@ -27,9 +27,11 @@
 GitHub tool node - global (shared) state.
 
 The node always reaches GitHub on its GitHub connection: beginGlobal fetches it
-(``self.server.credentials('github')``) and holds what it holds for the run, a
-personal access token or a GitHub App with the installation-token caches it
-carries. The read-only gate, the tool allowlist, the GraphQL mutation gate and
+(``self.server.credentials('github')``) and holds what it holds for the run: the
+GitHub it reaches (its API URL, GitHub.com or a GitHub Enterprise Server, which
+every request goes to) and, by the connection's credential mode, a personal
+access token or a GitHub App with the installation-token caches it carries. The
+read-only gate, the tool allowlist, the GraphQL mutation gate and
 the rate-limit retry policy are the node's configuration, read here once
 (``node_config.read_control_options``): each widens what a call may do with
 the credential, so no call can change them. The default repository and the
@@ -54,6 +56,9 @@ class IGlobal(IGlobalBase):
     # The connection's credential: a PatCredential or an AppCredential, held from start to end.
     _credential = None
 
+    #: The connection's GitHub (its REST base and GraphQL endpoint), which every request goes to; None outside a run
+    api: github_client.Api | None = None
+
     # This control's compiled redaction patterns, built in beginGlobal and dropped in endGlobal.
     redactor: github_client.Redactor | None = None
 
@@ -74,8 +79,9 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ValueError: An allowlist naming a tool this node does not implement, a retry
-                setting out of its range, or a connection that does not hold exactly one
-                well-formed credential (``node_config``).
+                setting out of its range, or a connection whose API URL is not an https
+                base URL or whose credential mode does not hold one well-formed
+                credential (``node_config``).
         """
         # The resolved config: the node's options, every scalar typed and ranged by the schema
         cfg = self.config
@@ -93,6 +99,7 @@ class IGlobal(IGlobalBase):
         )
 
         self._credential = None
+        self.api = None
         # This control's own redaction patterns, built from its own secrets as they appear and
         # dropped in endGlobal: nothing of one caller's is held where another caller can reach it
         self.redactor = github_client.Redactor()
@@ -105,14 +112,17 @@ class IGlobal(IGlobalBase):
         # endGlobal, so the session opened above would be left for the interpreter to collect,
         # holding its connections until it did.
         try:
-            # The connection's fields, as stored: a personal access token, or a GitHub App
+            # The connection's fields: its API URL, and its credential mode's fields (a personal
+            # access token, or a GitHub App), as the mode it states says
             auth = node_config.read_connection(self.server.credentials('github').fields)
+            api = auth['api']
             if auth['kind'] == 'app':
                 self._credential = credentials.AppCredential(
-                    auth['appId'], auth['privateKeyPem'], auth['installationId'], auth['rawKey'], self.session
+                    auth['appId'], auth['privateKeyPem'], auth['installationId'], auth['rawKey'], self.session, api
                 )
             else:
                 self._credential = credentials.PatCredential(auth['token'])
+            self.api = api
         except BaseException:
             session, self.session = self.session, None
             session.close()
@@ -125,6 +135,7 @@ class IGlobal(IGlobalBase):
         self.graphql_allow_mutations = False
         self.retry_policy = None
         self._credential = None
+        self.api = None
         # The compiled patterns are keyed by the secret sets they were built from, so they go with
         # the control they belong to: this one's, and no other caller's
         redactor, self.redactor = self.redactor, None

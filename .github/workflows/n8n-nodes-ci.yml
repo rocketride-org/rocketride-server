@@ -7,9 +7,16 @@
 name: n8n-nodes CI
 
 on:
-  # Not on pull requests: it runs on each merge that touches the package, and
-  # a failure names that merge. Run it on a branch with Run workflow.
-  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'packages/n8n-nodes/**'
+      - '.github/workflows/n8n-nodes-ci.yml'
+      - '.github/workflows/n8n-nodes-release.yml'
+      - '.gitignore'
+      - '.prettierignore'
+      - 'eslint.config.mjs'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
   push:
     branches: [develop, main]
     paths:

@@ -24,13 +24,16 @@
 /**
  * Tests for the C++ runtime check's pure parts: reading nm's output, the
  * host's multiarch lib dir, and finding the real compiler behind a ccache link.
- * Also for the embedded Python check's: reading readelf's output and the
- * staged _sysconfigdata.
+ * Also for the embedded Python check's and the stack check's: reading readelf's
+ * output, the staged _sysconfigdata, and which files the stack check reads.
  * Run with: node --test packages/server/scripts/runtime-libs.test.js
  */
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const {
 	parseNmSymbols,
@@ -40,6 +43,9 @@ const {
 	embeddedPythonProblems,
 	embeddedPythonBuildProblems,
 	takenOverSystemSymbols,
+	executableStackProblem,
+	distinctElfFiles,
+	missingEngineFiles,
 } = require('./runtime-libs');
 
 test('an import nm marks weak (w, v) is never one the runtime must define', () => {
@@ -283,4 +289,103 @@ test('a _sysconfigdata without core flags is not read as a Python built with LTO
 	const problems = embeddedPythonBuildProblems("build_time_vars = {'CC': 'clang'}\n");
 	assert.strictEqual(problems.length, 1);
 	assert.match(problems[0], /No PY_CORE_CFLAGS/);
+});
+
+// readelf -l -W of libengine.so built at de07f8785 (GNU ld 2.38, Crashpad's
+// capture_context_linux.S linked in); binutils and llvm readelf print the same lines
+const ENGINE_HEADERS = [
+	'Program Headers:',
+	'  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align',
+	'  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x48a2f8 0x48a2f8 R   0x1000',
+	'  LOAD           0x48b000 0x000000000048b000 0x000000000048b000 0x1297d0d 0x1297d0d R E 0x1000',
+	'  LOAD           0x1723000 0x0000000001723000 0x0000000001723000 0x2436e80 0x2436e80 R   0x1000',
+	'  LOAD           0x3b5a320 0x0000000003b5b320 0x0000000003b5b320 0x27aba0 0x284da0 RW  0x1000',
+	'  DYNAMIC        0x3c6f058 0x0000000003c70058 0x0000000003c70058 0x000260 0x000260 RW  0x8',
+	'  NOTE           0x000270 0x0000000000000270 0x0000000000000270 0x000024 0x000024 R   0x4',
+	'  TLS            0x3b5a320 0x0000000003b5b320 0x0000000003b5b320 0x000008 0x001351 R   0x10',
+	'  GNU_EH_FRAME   0x38efa08 0x00000000038efa08 0x00000000038efa08 0x04d57c 0x04d57c R   0x4',
+	'  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RWE 0x10',
+	'  GNU_RELRO      0x3b5a320 0x0000000003b5b320 0x0000000003b5b320 0x117ce0 0x117ce0 R   0x1',
+	'',
+];
+
+test('a library GNU ld linked from an input without .note.GNU-stack asks for an executable stack', () => {
+	assert.strictEqual(executableStackProblem(ENGINE_HEADERS.join('\n')), 'GNU_STACK is RWE');
+});
+
+test('a GNU_STACK of RW, as GNU ld or lld writes it and binutils or llvm readelf prints it, is no problem', () => {
+	// Real GNU_STACK lines, each put in place of the one above: the staged engine
+	// (GNU ld), crashpad_handler and libc++.so.1 (lld) under binutils readelf, and
+	// a library lld linked under llvm-readelf 14
+	const lines = [
+		'  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10',
+		'  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0',
+		'  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x0',
+	];
+	for (const line of lines) {
+		const headers = ENGINE_HEADERS.map((text) => (text.trim().startsWith('GNU_STACK') ? line : text));
+		assert.strictEqual(executableStackProblem(headers.join('\n')), '');
+	}
+});
+
+test('a library with no GNU_STACK header asks for an executable stack too', () => {
+	// readelf -l -W of a library GNU ld 2.38 linked from one object without
+	// .note.GNU-stack and no -z flag: no GNU_STACK header, and glibc 2.35 then
+	// made the stack of the process that loaded it executable
+	const headers = [
+		'Program Headers:',
+		'  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align',
+		'  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x000203 0x000203 R   0x1000',
+		'  LOAD           0x001000 0x0000000000001000 0x0000000000001000 0x000001 0x000001 R E 0x1000',
+		'  LOAD           0x002000 0x0000000000002000 0x0000000000002000 0x000000 0x000000 R   0x1000',
+		'  LOAD           0x002f40 0x0000000000002f40 0x0000000000002f40 0x0000c0 0x0000c0 RW  0x1000',
+		'  DYNAMIC        0x002f40 0x0000000000002f40 0x0000000000002f40 0x0000c0 0x0000c0 RW  0x8',
+		'  GNU_RELRO      0x002f40 0x0000000000002f40 0x0000000000002f40 0x0000c0 0x0000c0 R   0x1',
+		'',
+	].join('\n');
+	assert.match(executableStackProblem(headers), /^no GNU_STACK header/);
+});
+
+test('the stack check reads each ELF file once, and no linker script, short file or dangling link', (t) => {
+	// Made-up files: only their first bytes are read
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'exec-stack-'));
+	t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+	const write = (name, text) => {
+		const file = path.join(dir, name);
+		fs.writeFileSync(file, text, 'latin1');
+		return file;
+	};
+	const elf = write('libengine.so', '\x7fELF\x02\x01\x01');
+	const files = [elf, write('libc.so', '/* GNU ld script */\nGROUP ( libc.so.6 )\n'), write('libshort.so', '\x7fE')];
+	let loop = '';
+	try {
+		fs.symlinkSync('libengine.so', path.join(dir, 'libengine.so.1'));
+		fs.symlinkSync('libgone.so.1', path.join(dir, 'libgone.so'));
+		files.push(path.join(dir, 'libengine.so.1'), path.join(dir, 'libgone.so'));
+		fs.symlinkSync('libloop.so.2', path.join(dir, 'libloop.so.1'));
+		fs.symlinkSync('libloop.so.1', path.join(dir, 'libloop.so.2'));
+		loop = path.join(dir, 'libloop.so.1');
+	} catch {
+		t.diagnostic('No symlinks here (Windows without the right to make them): links not checked');
+	}
+	assert.deepStrictEqual(distinctElfFiles(files), [elf]);
+	// A link loop is no dangling link: it fails the check. Asserted after the try, whose catch would hide a failure
+	if (loop) assert.throws(() => distinctElfFiles([elf, loop]), { code: 'ELOOP' });
+});
+
+test('a stack check that read no engine or no libengine.so beside it checked nothing', () => {
+	// The files as the check's glob gives them on Linux: absolute POSIX paths
+	const dist = '/home/build/rocketride-server/dist/server';
+	const engine = `${dist}/engine`;
+	const engineLib = `${dist}/libengine.so`;
+	assert.deepStrictEqual(missingEngineFiles([engine, engineLib, `${dist}/nodes/parse/libparse.so`], dist), []);
+	// An empty dist, or another folder: nothing read
+	assert.deepStrictEqual(missingEngineFiles([], dist), ['engine', 'libengine.so']);
+	// A dist with only the JRE staged, one whose engine library is in lib/, and one with no engine
+	assert.deepStrictEqual(missingEngineFiles([`${dist}/java/jre/lib/server/libjvm.so`], dist), [
+		'engine',
+		'libengine.so',
+	]);
+	assert.deepStrictEqual(missingEngineFiles([engine, `${dist}/lib/libengine.so`], dist), ['libengine.so']);
+	assert.deepStrictEqual(missingEngineFiles([engineLib], dist), ['engine']);
 });

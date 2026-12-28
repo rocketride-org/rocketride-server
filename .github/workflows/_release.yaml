@@ -186,7 +186,7 @@ jobs:
         if: inputs.prerelease == false && steps.tag_check.outputs.exists == 'false' && matrix.type == 'client-typescript'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 24
           registry-url: https://registry.npmjs.org
 
       - name: Publish to npm
@@ -195,8 +195,8 @@ jobs:
           VERSION: ${{ matrix.version }}
         run: |
           # OIDC trusted publishing — no NPM_TOKEN. Auth uses this job's
-          # id-token (already granted for --provenance). Requires npm >= 11.5.1;
-          # Node 20 ships npm 10.x, so upgrade in place. The trusted publisher
+          # id-token (already granted for --provenance). Requires npm >= 11.5.1.
+          # npm is pinned, so a Node update cannot change it. The trusted publisher
           # must be configured on npmjs.com against the CALLER workflow
           # (release.yaml) + environment "release" — not this reusable child.
           npm install -g npm@11.5.1
@@ -269,7 +269,7 @@ jobs:
         if: inputs.prerelease == false && steps.tag_check.outputs.exists == 'false' && matrix.type == 'vscode'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Publish to VS Code Marketplace
         if: inputs.prerelease == false && steps.tag_check.outputs.exists == 'false' && matrix.type == 'vscode'

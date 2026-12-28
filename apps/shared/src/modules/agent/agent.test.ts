@@ -41,7 +41,8 @@ import { openChatModel, providersOf, readModelOffers, turnModel } from './modelE
 import type { AgentSessionFile } from './sessions';
 import { FilesystemTools } from './toolkits/filesystem';
 import type { UndoRecord } from './toolkits/undo';
-import { CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
+import { UserTime } from './tools';
+import { briefAnswer, CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, ownName, thinkMs, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -101,8 +102,19 @@ function connectionType(type: string, label: string, standardName: string | null
 	return { type, label, standardName, description: '', fields: [] };
 }
 
+/** Google's credential modes: a person's sign-in, and a Gemini API key. */
+const GOOGLE_MODES = { user: { title: 'Sign in as a user', properties: [{ name: 'grant', path: 'user.grant', type: 'oauth2' }] }, apiKey: { title: 'API key', properties: [{ name: 'apikey', path: 'apiKey.apikey', type: 'string', secret: true }] } };
+
+/** The Google connection type, whose connections each sign in one of its credential modes. */
+const GOOGLE = { ...connectionType('google', 'Google'), fields: [{ name: 'credentialMode', path: 'credentialMode', type: 'string', default: 'user', enum: GOOGLE_MODES }] };
+
 /** The connection types of the engine's nodes in these tests. */
-const TYPES = [connectionType('anthropic', 'Anthropic'), connectionType('openai', 'OpenAI'), connectionType('openai_compatible', 'OpenAI-compatible server'), connectionType('gemini', 'Google Gemini'), connectionType('mistral', 'Mistral AI'), connectionType('xai', 'xAI'), connectionType('kimi', 'Moonshot AI'), connectionType('exa', 'Exa')];
+const TYPES = [connectionType('anthropic', 'Anthropic'), connectionType('openai', 'OpenAI'), connectionType('openai_compatible', 'OpenAI-compatible server'), GOOGLE, connectionType('mistral', 'Mistral AI'), connectionType('xai', 'xAI'), connectionType('kimi', 'Moonshot AI'), connectionType('exa', 'Exa')];
+
+/** A Gemini node: it runs on a Google connection in its API key mode alone. */
+function geminiNode(): Record<string, unknown> {
+	return { ...node({ title: 'Gemini', credentials: 'google', default: 'models/gemini-3.1-pro-preview', models: { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' } }), credentials: { type: 'google', scopes: [], credentialModes: ['apiKey'] } };
+}
 
 /** The person's home team. */
 const HOME_TEAM = { id: 'team-home', name: 'Home' };
@@ -176,6 +188,13 @@ function store(engine: Record<string, unknown> = {}, extra: AgentSessionFile[] =
 			throw new Error('File not found');
 		},
 		fsWriteJson: async (path: string, value: unknown) => {
+			written.set(path, value);
+			files.set(path, JSON.stringify(value));
+		},
+		fsReadJsonVersioned: async () => {
+			throw new Error('File not found');
+		},
+		fsWriteJsonVersioned: async (path: string, value: unknown) => {
 			written.set(path, value);
 			files.set(path, JSON.stringify(value));
 		},
@@ -809,18 +828,18 @@ test('a model that refuses tools is asked in text, and its next turn skips the n
 	assert.match(usageMeta(first), /1 request not counted/);
 });
 
-test("the model menu lists each provider with the connection its pipeline's name (the type's standard name) finds for the person: their own, their home team's, or none; a turn keeps the provider selected, and starts on one whose connection can serve it", async () => {
+test("the model menu lists each provider with the connection its pipeline's name (the type's standard name, with the mode's title for a node that takes one credential mode) finds for the person: their own, their home team's, or none; a turn keeps the provider selected, and starts on one whose connection can serve it", async () => {
 	const services = {
 		...SERVICES,
-		'rocketride.llm_gemini': node({ title: 'Gemini', credentials: 'gemini', default: 'models/gemini-3.1-pro-preview', models: { 'models/gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview' } }),
+		'rocketride.llm_gemini': geminiNode(),
 		'rocketride.llm_mistral': node({ title: 'Mistral AI', credentials: 'mistral', default: 'mistral-large-2512', models: { 'mistral-large-2512': 'Mistral Large' } }),
 		'rocketride.llm_xai': node({ title: 'xAI', credentials: 'xai', default: 'grok-3', models: { 'grok-3': 'Grok 3' } }),
 	};
 	let rows = [
 		// their own, by the standard name in another case: names compare without regard to case
 		connection('user', 'anthropic', { name: 'anthropic' }),
-		// their home team's
-		connection('team', 'gemini'),
+		// their home team's: a Google API key, under the name Gemini's pipeline gives it
+		{ ...connection('team', 'google', { name: 'Google API key' }), fields: { credentialMode: 'apiKey' } },
 		// the organization's, disabled: found, and it cannot serve, so nothing falls through to another
 		connection('org', 'mistral', { status: 'disabled' }),
 		// their own OpenAI connection under another name: not the one the pipeline names
@@ -838,7 +857,7 @@ test("the model menu lists each provider with the connection its pipeline's name
 		offers?.map((offer) => [offer.id, offer.connectionText]),
 		[
 			['anthropic', 'anthropic · yours'],
-			['gemini', "Google Gemini · your team's"],
+			['gemini', "Google API key · your team's"],
 			['mistral', "Mistral AI · the organization's (disabled)"],
 			['openai', 'No OpenAI connection'],
 			['openai_api', 'OpenAI-compatible server · yours (saved with an address of its own)'],
@@ -849,7 +868,7 @@ test("the model menu lists each provider with the connection its pipeline's name
 		offers?.map((offer) => [offer.id, offer.connectionName, offer.connection?.id ?? null]),
 		[
 			['anthropic', 'Anthropic', 'user-anthropic-anthropic'],
-			['gemini', 'Google Gemini', 'team-gemini-Google Gemini'],
+			['gemini', 'Google API key', 'team-google-Google API key'],
 			['mistral', 'Mistral AI', 'org-mistral-Mistral AI'],
 			['openai', 'OpenAI', null],
 			['openai_api', 'OpenAI-compatible server', 'user-openai_compatible-OpenAI-compatible server'],
@@ -870,7 +889,7 @@ test("the model menu lists each provider with the connection its pipeline's name
 	rows = [];
 	assert.deepEqual(
 		(await readModelOffers(() => client as never))?.map((offer) => offer.connectionText),
-		['No Anthropic connection', 'No Google Gemini connection', 'No Mistral AI connection', 'No OpenAI connection', 'No OpenAI-compatible server connection', 'No xAI connection'],
+		['No Anthropic connection', 'No Google connection', 'No Mistral AI connection', 'No OpenAI connection', 'No OpenAI-compatible server connection', 'No xAI connection'],
 		'with no connection every provider still shows, saying so'
 	);
 	const offline = {
@@ -883,6 +902,23 @@ test("the model menu lists each provider with the connection its pipeline's name
 		},
 	};
 	assert.equal(await readModelOffers(() => offline as never), null);
+});
+
+test("a provider whose node takes one credential mode of a type with modes names its connection by the type's standard name and that mode's title, and takes no connection of another mode as its own", async () => {
+	// Gemini runs on a Google connection in its API key mode alone; the person signs in to Google Workspace as "Google"
+	const inMode = (mode: string, name: string): Record<string, unknown> => ({ ...connection('user', 'google', { name }), fields: { credentialMode: mode } });
+	let rows: unknown[] = [inMode('user', 'Google')];
+	const client = { ...nodeReads({ 'rocketride.llm_gemini': geminiNode() }), credentials: { types: async () => TYPES, list: async () => rows } };
+	const offer = async () => (await readModelOffers(() => client as never))?.find(({ id }) => id === 'gemini');
+	// The sign-in is not Gemini's connection: none, under the name its key is added with
+	assert.deepEqual([(await offer())?.connectionName, (await offer())?.connection], ['Google API key', null]);
+	assert.deepEqual((await offer())?.credentialModes, ['apiKey'], 'the provider carries the modes its node takes');
+	// A connection of that name in another mode is not its connection either
+	rows = [inMode('user', 'Google API key')];
+	assert.equal((await offer())?.connection, null);
+	// Its key, in its mode, under that name: its connection
+	rows = [inMode('user', 'Google'), inMode('apiKey', 'Google API key')];
+	assert.deepEqual([(await offer())?.connection?.name, (await offer())?.connectionText], ['Google API key', 'Google API key · yours']);
 });
 
 test('a provider whose node cannot be read is left out of that read alone, and the next read asks for it again; a failed services list is read again too', async (t) => {
@@ -922,6 +958,32 @@ test("a send whose control the server ended (its connection deleted, disabled or
 			.send({ kind: 'text', spec: { instructions: [], history: [], goals: [], context: [], question: 'Hi.' } as never })
 			.catch((error: unknown) => error);
 		assert.deepEqual([code, (failure as ModelFailure).retryable, (failure as ModelFailure).billed], [code, true, false]);
+	}
+});
+
+test('a model call the engine cut while it ran is billed and asked once more; a refusal, or an answer of an older server without the field, is as before', async () => {
+	const [{ id: provider }] = providersOf(summariesOf(SERVICES) as never, SERVICES as never);
+	const cases: [Record<string, unknown>, { retryable: boolean; billed: boolean }][] = [
+		// step: the request may have run, so the provider may have charged for it
+		[{ code: 'TASK_STOPPED', mayHaveRun: true }, { retryable: true, billed: true }],
+		[{ code: 'TASK_ENGINE_UNAVAILABLE', reason: 'unpublished', mayHaveRun: true }, { retryable: true, billed: true }],
+		// step: refused before the model was asked, so the reserved money goes back
+		[{ code: 'TASK_ENGINE_UNAVAILABLE' }, { retryable: true, billed: false }],
+		[{ code: 'OUT_OF_CREDITS' }, { retryable: false, billed: false }],
+		// step: only the field's own true counts
+		[{ code: 'TASK_STOPPED', mayHaveRun: false }, { retryable: true, billed: false }],
+		[{ code: 'TASK_STOPPED', mayHaveRun: 'yes' }, { retryable: true, billed: false }],
+		// step: an older server sends no field, and no code for a cut request
+		[{ code: 'TASK_STOPPED' }, { retryable: true, billed: false }],
+		[{}, { retryable: true, billed: true }],
+	];
+	for (const [sent, told] of cases) {
+		const client = { ...MODEL_READS, submit: async () => Promise.reject(new PipeException({ message: 'The engine stopped', ...sent })) };
+		const failure = await openChatModel({ provider, model: 'any' } as never, () => client as never)
+			.send({ kind: 'text', spec: { instructions: [], history: [], goals: [], context: [], question: 'Hi.' } as never })
+			.catch((error: unknown) => error);
+		assert.ok(failure instanceof ModelFailure);
+		assert.deepEqual({ retryable: failure.retryable, billed: failure.billed }, told, JSON.stringify(sent));
 	}
 });
 
@@ -1117,7 +1179,8 @@ test('a turn reports its end, each model request and each tool call, with real t
 	const end = events[events.length - 1][1];
 	const requests = events.filter(([event]) => event === 'agent_model:request').reduce((sum, [, props]) => sum + (typeof props.input_tokens === 'number' ? props.input_tokens + Number(props.output_tokens) : 0), 0);
 	assert.deepEqual({ requests, end: Number(end.input_tokens) + Number(end.output_tokens), uncounted: end.uncounted }, { requests: 2200, end: 2200, uncounted: 0 }, 'the turn end and the requests read one meter');
-	assert.equal(usageMeta(ended), 'claude-sonnet-5-5 · 2,200 tokens', 'the card shows the tokens, with no price');
+	assert.match(usageMeta(ended), /^claude-sonnet-5-5 · 2,200 tokens · \d+s$/, 'the card shows the model, the tokens and the time, with no price');
+	assert.equal(typeof ended.durationMs, 'number', 'the turn keeps its wall time');
 	assert.ok(
 		events.every(([, props]) => props.turn_id === ended.turnId && props.conversation_id === session.sessionId && props.model === 'claude-sonnet-5-5'),
 		'every event carries the turn, the conversation and the model'
@@ -1197,4 +1260,105 @@ test('a conversation remembers the error row it was loaded ending on, and only t
 	]);
 	assert.equal((await AgentSession.getSession(failed)).restoredError, 2);
 	assert.equal((await AgentSession.getSession(answered)).restoredError, undefined, 'an error the thread went on from is not its last row');
+});
+
+// =============================================================================
+// QUIET CARDS — the time a turn took, its steps, its stored answer, and the row's turn
+// =============================================================================
+
+test('usageMeta shows the model, what it used and the time, each only when known', () => {
+	const base = { turnId: 't', outcome: 'done', reason: 'done', finalText: '', files: [], checks: [] } as const;
+	assert.equal(usageMeta({ ...base, model: 'gpt-5.5', usage: { waves: 1, modelRequests: 2, toolCalls: 0, uncounted: 2 }, durationMs: 172_000, waitMs: 12_000 }), 'gpt-5.5 · 2 requests not counted · 2m 40s', 'the time leaves out the wait on the user');
+	assert.equal(usageMeta({ ...base, model: 'gpt-5.5', usage: { waves: 1, modelRequests: 0, toolCalls: 0 }, durationMs: 4_000 }), 'gpt-5.5 · 4s');
+	assert.equal(usageMeta({ ...base, usage: { waves: 0, modelRequests: 0, toolCalls: 0 } }), '', 'an older turn leaves the time off');
+});
+
+test('UserTime counts the time at least one question was open, overlaps once, and only `during` holds the clocks', async () => {
+	let now = 0;
+	const time = new UserTime(() => now);
+	let endA: () => void = () => undefined;
+	let endB: () => void = () => undefined;
+	const a = time.measure(new Promise<void>((resolve) => (endA = resolve)));
+	assert.equal(time.asking, false, 'a measured card does not hold the tool clocks');
+	now = 1_000;
+	const b = time.during(new Promise<void>((resolve) => (endB = resolve)));
+	assert.equal(time.asking, true);
+	now = 3_000;
+	endA();
+	await a;
+	now = 4_000;
+	assert.equal(time.waitedMs, 4_000, 'an open question counts up to now');
+	endB();
+	await b;
+	now = 10_000;
+	assert.equal(time.waitedMs, 4_000, 'overlapping waits count once, and the time after them not at all');
+});
+
+test("a turn keeps its wall time and its wait, and its closing row carries the thinking time", async () => {
+	store(scripted([planReply(['read_file', { path: 'a.txt' }]), doneReply('Read it.')]));
+	setAgentHost(hostOver(workspace({ 'a.txt': 'hello' }).vfs));
+	const session = AgentSession.newSession();
+	const chat = new TurnController({ initialMessages: session.messages, request: () => async (text, sink, t) => (await session.execute(text, sink, t)).results, stopGraceMs: 0 });
+	chat.send('Read a.txt.');
+	await until(() => chat.snapshot().phase === 'idle' && closingRows(session, chat).length === 1);
+	const [row] = closingRows(session, chat);
+	const record = session.turnFor(row.id);
+	assert.ok(record, 'the row has its turn');
+	assert.equal(typeof record.durationMs, 'number');
+	assert.equal(record.waitMs, 0, 'nothing waited on the user');
+	assert.equal(row.elapsedMs, thinkMs(record));
+});
+
+test('each wave that calls tools sends one step label before its calls, live only: no onStatus drops it', async () => {
+	store(scripted([planReply(['read_file', { path: 'pipelines/x.pipe' }]), doneReply('Read it.')]));
+	setAgentHost(hostOver(workspace({ 'pipelines/x.pipe': '{}' }).vfs));
+	const session = AgentSession.newSession();
+	const status: Array<[string, string]> = [];
+	const { results } = await session.execute('Read it.', (type, text) => void status.push([type, text]), turn());
+	assert.deepEqual(
+		status.map(([type]) => type),
+		['step', 'thinking'],
+		'the step shows before the wave thinking that names its result'
+	);
+	assert.equal(status[0][1], 'Reading pipelines/x.pipe');
+	assert.ok(!results.some((r) => r.key === 'step'));
+
+	store(scripted([planReply(['read_file', { path: 'pipelines/x.pipe' }]), doneReply('Read it.')]));
+	const headless = AgentSession.newSession();
+	const { results: all } = await headless.execute('Read it.', undefined, turn());
+	assert.ok(!all.some((r) => r.key === 'step' || r.text === 'Reading pipelines/x.pipe'), 'with no status sink a step never becomes a row');
+});
+
+test("a reply to a model's request is kept as its answer, one line and cut; a pasted or model key never keeps one", async () => {
+	const usage = { waves: 1, modelRequests: 1, toolCalls: 1 };
+	const asked = 'abababab-abab-4bab-8bab-abababababab';
+	store(scripted([doneReply('Thanks.')]), [
+		{
+			version: 2,
+			sessionId: asked,
+			title: 'Asked',
+			date: 1,
+			contextRefs: [],
+			scopeKey: 'team-a',
+			messages: [
+				{ id: 1, text: 'Build it.', sender: 'user', timestamp: '09:00' },
+				{ id: 2, text: 'Which desk?', sender: 'bot', timestamp: '09:00' },
+				{ id: 3, text: 'Paste.', sender: 'user', timestamp: '09:00' },
+				{ id: 4, text: 'Save it?', sender: 'bot', timestamp: '09:00' },
+			],
+			turns: [
+				{ turnId: 't1', messageId: 2, outcome: 'needs_input', reason: 'needs_input', finalText: 'Which desk?', files: [], checks: [], usage, request: { id: 'r1', kind: 'question', question: 'Which desk?', choices: ['Zendesk', 'Freshdesk'] } },
+				{ turnId: 't2', messageId: 4, outcome: 'needs_input', reason: 'needs_input', finalText: 'Save it?', files: [], checks: [], usage, request: { id: 'r2', kind: 'pasted_key', question: 'Save it?', type: 'anthropic' } },
+			],
+		},
+	]);
+	setAgentHost(hostOver(workspace({}).vfs));
+	const session = await AgentSession.getSession(asked);
+	const reply = `Zendesk, the ${'very '.repeat(20)}one\nand a second line`;
+	await session.execute(reply, undefined, turn());
+	const [question, pasted] = [session.turnFor(2)?.request, session.turnFor(4)?.request];
+	assert.ok(question?.answeredBy && pasted?.answeredBy, 'both are answered');
+	assert.equal(question.answer, briefAnswer(reply));
+	assert.ok(question.answer!.length < reply.length && !question.answer!.includes('\n'));
+	assert.equal(pasted.answer, undefined, 'a pasted key keeps no answer');
 });

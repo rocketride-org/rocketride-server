@@ -850,3 +850,16 @@ def test_the_stream_numbering_starts_again_at_every_open_even_for_the_same_objec
     # And the lanes still count apart after the reset
     assert next_stream_index(node, 'audio') == 0
     assert next_stream_index(node, 'image') == 1
+
+
+def test_deeply_nested_begin_payload_returns_none_and_passes_through(warnings):
+    """Deeply nested JSON in BEGIN triggers RecursionError in json.loads and must not crash."""
+    from rocketlib.filters import _avi_declared_size
+
+    payload = b'[' * 50000
+    assert _avi_declared_size(payload) is None
+
+    node = _Node()
+    node.writeImage(AVI_ACTION.BEGIN, IMAGE, payload)
+    assert node.actions() == [AVI_ACTION.BEGIN]
+    assert warnings == []

@@ -490,8 +490,30 @@ class TASK_STATUS(BaseModel):
         default=0.0, description='Epoch when the longest unused stretch began (0 while none is recorded)'
     )
 
+    # Control and engine projection fields stamped by rrext_get_task_status
+    # and status_view() (omitted when None so server-side defaults stay lean)
+    address: Optional[str] = Field(
+        default=None,
+        description='Run address (developerId.pipelineId[.source])',
+    )
+
+    controlId: Optional[str] = Field(
+        default=None,
+        description='Opaque control id (=control/<32 hex>) of the control this status describes',
+    )
+
+    engine: Optional[Dict[str, str]] = Field(
+        default=None,
+        description="Engine availability projection (e.g. {'availability': 'running' | 'starting' | 'stopped'})",
+    )
+
+    engineState: Optional[str] = Field(
+        default=None,
+        description="Engine availability ('starting', 'running', or 'stopped')",
+    )
+
     # Restart signal: true only on the status of a control a restart moved off
-    # its engine; left out of every other status (``_omit_unset_restart_signal``)
+    # its engine; left out of every other status (``_omit_unset_optional_fields``)
     awaitingRequestAfterRestart: Optional[bool] = Field(
         default=None,
         description=(
@@ -503,12 +525,12 @@ class TASK_STATUS(BaseModel):
     )
 
     @model_serializer(mode='wrap')
-    def _omit_unset_restart_signal(self, handler):
-        """Leave the restart signal out of a status that does not carry it, so the wire stays as it was."""
-        # The fields as pydantic dumps them; the signal only rides a status that has it
+    def _omit_unset_optional_fields(self, handler):
+        """Leave unset optional wire-stamped fields out of dumps, so server defaults stay lean."""
         data = handler(self)
-        if data.get('awaitingRequestAfterRestart') is None:
-            data.pop('awaitingRequestAfterRestart', None)
+        for key in ('awaitingRequestAfterRestart', 'address', 'controlId', 'engine', 'engineState'):
+            if data.get(key) is None:
+                data.pop(key, None)
         return data
 
 

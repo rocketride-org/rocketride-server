@@ -96,7 +96,7 @@ from ...otelbridge.config import (
 )
 
 # Safe without the 'otel' extra: setup.py keeps all opentelemetry imports lazy.
-from ...otelbridge.setup import OtelNotInstalledError
+from ...otelbridge.setup import OtelNotInstalledError, scrub_urls
 
 # Exact install hint for the missing-extra error path (contract: exit code 2)
 OTEL_INSTALL_HINT = "pip install 'rocketride[otel]'"
@@ -278,7 +278,7 @@ async def run_otel(args, client=None) -> int:
         return 0
 
     except Exception as e:
-        print(f'Error: OpenTelemetry bridge failed: {e}', file=sys.stderr)
+        print(f'Error: OpenTelemetry bridge failed: {scrub_urls(str(e))}', file=sys.stderr)
         return 1
 
     finally:

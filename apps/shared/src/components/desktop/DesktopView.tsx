@@ -1646,7 +1646,7 @@ export const DesktopView: React.FC<DesktopViewProps> = ({
 	return (
 		<div ref={rootRef} className={editIn ? EDIT_IN : undefined} onKeyDown={onRootKey} onClick={onRootClick} style={rootStyle}>
 			{/* The wallpaper: behind everything, under a see-through top bar */}
-			{showHeader && wallpaper !== PLAIN && <DesktopWallpaper id={wallpaper} rootRef={rootRef} onInline={setWallInline} />}
+			{showHeader && wallpaper !== PLAIN && <DesktopWallpaper id={wallpaper} onInline={setWallInline} />}
 
 			{/* The org's plan and tokens (subscribe, manage, top up), the same on every host's desktop. Only where
 			    the server sells plans (the sign-in reply carries one) and the greeting row is shown. Hung at the

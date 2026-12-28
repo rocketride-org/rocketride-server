@@ -279,6 +279,7 @@ inline void relocateAndNotify(const std::filesystem::path &src) noexcept {
         std::filesystem::remove(src, ec);
     }
 
+    dev::drainOutputForCrash();
     LOG(Error, "Minidump recovered:", target);
     if (dev::crashDumpCreatedCallback()) dev::crashDumpCreatedCallback()(target);
 }

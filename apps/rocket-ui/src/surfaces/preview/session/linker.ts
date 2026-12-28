@@ -30,10 +30,11 @@
  * topological), reserved bare names (react, react-dom, the jsx runtimes,
  * shell, rocketride) become SHIM modules reading the preview realm's dev
  * share scope, and css imports become style-injection modules. The result
- * is one entry blob URL whose import() yields the app's AppDescriptor.
+ * is one entry blob URL whose import (importInPreview) yields the app's
+ * AppDescriptor.
  *
  * Scope hand-off: blob modules cannot close over variables, so each link
- * publishes its share scope + css target on `window.__rrAppDevScopes` and
+ * publishes its share scope on the preview's `window.__rrAppDevScopes` and
  * the generated shims read it back by app id. The scope OBJECTS come from
  * the preview iframe's `__rrShellDev.getShareScope()` — the components the
  * user's code creates always bind the preview realm's React.
@@ -85,8 +86,8 @@ export interface LinkOptions {
 	entryPath: string;
 	/** The preview realm's dev share scope (getShareScope()). */
 	scope: Record<string, unknown>;
-	/** Document that receives css <style> injections (the preview iframe's). */
-	cssDocument: Document | null;
+	/** The preview's window: the linked code runs there (importInPreview) and reads its scope from there. */
+	previewWindow: Window;
 	/**
 	 * Phase-4 hook: resolves a NON-RESERVED bare specifier to an already
 	 * linked dependency blob URL, or null when the dependency is unknown
@@ -182,13 +183,10 @@ function shimSource(appId: string, name: string, moduleObject: Record<string, un
  */
 function cssInjectorSource(appId: string, path: string, css: string): string {
 	return [
-		`const doc = window.${SCOPE_REGISTRY}[${JSON.stringify(appId)}].cssDocument;`,
-		`if (doc) {`,
-		`\tconst id = ${JSON.stringify(`rr-appdev-css:${appId}:${path}`)};`,
-		`\tlet el = doc.getElementById(id);`,
-		`\tif (!el) { el = doc.createElement('style'); el.id = id; doc.head.appendChild(el); }`,
-		`\tel.textContent = ${JSON.stringify(css)};`,
-		`}`,
+		`const id = ${JSON.stringify(`rr-appdev-css:${appId}:${path}`)};`,
+		`let el = document.getElementById(id);`,
+		`if (!el) { el = document.createElement('style'); el.id = id; document.head.appendChild(el); }`,
+		`el.textContent = ${JSON.stringify(css)};`,
 		`export default undefined;`,
 	].join('\n');
 }
@@ -227,6 +225,29 @@ export function mintShareShim(appId: string, name: string, moduleObject: Record<
 }
 
 // =============================================================================
+// RUN
+// =============================================================================
+
+/**
+ * Imports a linked module in the preview's own window. An import() written here would run the app in the
+ * builder's page: a key handler a game adds to `window` would then catch every key typed in RocketRide.
+ *
+ * @param previewWindow - The same-origin preview window the module was linked for.
+ * @param url - The module's blob URL.
+ * @returns The module.
+ */
+export function importInPreview(previewWindow: Window, url: string): Promise<{ default?: unknown }> {
+	const win = previewWindow as unknown as { __rrImport?: (url: string) => Promise<{ default?: unknown }> };
+	if (!win.__rrImport) {
+		// step: import() runs a module in the window of the script that calls it, so the call is a script of the preview's
+		const script = previewWindow.document.createElement('script');
+		script.textContent = 'window.__rrImport = (url) => import(url);';
+		previewWindow.document.head.appendChild(script).remove();
+	}
+	return win.__rrImport!(url);
+}
+
+// =============================================================================
 // LINK
 // =============================================================================
 
@@ -238,19 +259,19 @@ export function mintShareShim(appId: string, name: string, moduleObject: Record<
  */
 export async function linkModules(options: LinkOptions): Promise<LinkResult> {
 	await ensureLexer();
-	const { appId, modules, entryPath, scope, cssDocument, resolveDependency } = options;
+	const { appId, modules, entryPath, scope, previewWindow, resolveDependency } = options;
 	const errors: LinkError[] = [];
 	const blobUrls: string[] = [];
 	const moduleUrls = new Map<string, string>(options.preLinked ?? []);
 	/** Reserved-share shim URLs, one per name per link. */
 	const shimUrls = new Map<string, string>();
 
-	// step: publish this link's scope + css target for the generated shims.
+	// step: publish this link's scope for the generated shims.
 	// MERGE over the existing entry — the dev session parks its refresh
 	// runtime on the same registry row, and a relink must not clobber it.
-	const registry = (window as unknown as Record<string, Record<string, Record<string, unknown>>>)[SCOPE_REGISTRY] ?? {};
-	(window as unknown as Record<string, unknown>)[SCOPE_REGISTRY] = registry;
-	registry[appId] = { ...(registry[appId] ?? {}), scope, cssDocument };
+	const registry = (previewWindow as unknown as Record<string, Record<string, Record<string, unknown>>>)[SCOPE_REGISTRY] ?? {};
+	(previewWindow as unknown as Record<string, unknown>)[SCOPE_REGISTRY] = registry;
+	registry[appId] = { ...(registry[appId] ?? {}), scope };
 
 	/** Lazily mints one reserved share's shim. */
 	const shimFor = (name: string): string | null => {

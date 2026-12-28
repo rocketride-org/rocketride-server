@@ -35,43 +35,61 @@ rule:
                        proxy-era block, which names a type it does not carry.
   block-member         a member of the block that is not one of the form's
                        (BLOCK_MEMBERS), so a typo is not read as nothing.
+                       ``oneOf`` is one: the engine refuses it as an unknown
+                       member, and the ways in are credential modes.
   proxy-member         a member the egress proxy read (PROXY_MEMBERS). The
                        proxy is gone; what it decided is not the form's.
   label, description   both are required, non-empty, and a description says
                        nothing about a proxy: the Add connection form shows
                        them, and nothing else names the type for a person.
-  undefined-property   a name the block lists that neither the file nor a shared
+  undefined-property   a name the block lists, or a credential mode of the
+                       form lists, that neither the file nor a shared
                        definitions file (core/services.common.*.json) defines.
-  nested-field         a form's fields are top-level fields: a name defined
-                       only inside a group, or a field that is a group or a
-                       selector once its base is followed, is refused, as the
-                       engine refuses it.
-  base-cycle           a listed field whose ``base`` leads back to itself.
-  duplicate-field      two listed names that resolve to the same field.
-  one-of               a ``oneOf`` the server would refuse
-                       (credential_types.read_one_of): not a list of two or
-                       more non-empty groups of the form's short field names,
-                       a name in two groups (or twice in one), a name the form
-                       has no field for, or a field the form requires.
+  group                a form holds no group, once its base is followed: the
+                       node and the server read a connection's fields at the
+                       top level and in its credential mode only.
+  credential-mode      a selector whose branches hold fields is the one named
+                       ``credentialMode`` (MODE_FIELD), so a form has at most
+                       one; a field of that name is such a selector, with at
+                       least one mode, each an object.
+  mode-field           a credential mode holds plain fields only: none of them
+                       a group or a selector whose branches hold fields.
+  mode-shadow          a credential mode's own field does not have the short
+                       name of a field every mode shares, nor a mode the name
+                       of one: the node reads them all by short name.
+  credential-modes     the block's ``credentialModes``, the modes the node
+                       takes, is a non-empty list of distinct names, each a
+                       mode of its form's ``credentialMode`` selector.
+  base-cycle           a listed field, or a mode's field, whose ``base`` leads
+                       back to itself, or that leads back to a field it sits
+                       in (a mode listing its own selector): neither resolves.
+  duplicate-field      two listed names that resolve to the same field; two of
+                       one mode's fields that do; a field every mode lists
+                       that is also listed beside the selector.
   type-agrees          two files of one credential type must offer the same
                        form: the same label and description, the same fields
                        in the same order (the engine refuses two forms of
                        one type that differ in any way, and which file is
                        first differs between installs), and each field the same once resolved, compared whole,
                        its description included, as the engine compares two
-                       forms of one type.
+                       forms of one type. The ``credentialMode`` selector is
+                       compared with each mode's fields resolved, its modes
+                       taken in the engine's order (by key) rather than as
+                       written; each mode's fields keep their own order.
   secret               a field the committed list (lint-node-forms-secrets.json)
                        holds secret for its type is ``"secret": true`` in the
-                       form, with or without the central file.
+                       form, at the top level or in any credential mode, with
+                       or without the central file.
   ca-role              a field holding the connection's own CA carries
                        ``"role": "ca"``, the marker the server finds its CA
                        fields by (its 64 KB and PEM check, at save and at
                        use). ``caCertificate`` and ``sslrootcert`` must carry
                        it; it sits only on a plain text field; and "ca" is the
-                       only role.
+                       only role. A mode's fields are checked as the others.
   missing-field        while the central file is still there, a field of the
                        type a person enters (its region too, where the type
-                       has regions) that the form does not offer.
+                       has regions) that the form does not offer, at the top
+                       level or in a mode.
   extra-field          ...and a field the form offers that the type has not,
                        a region on a type with no regions among them.
   shared-field         ...and a field that differs from the type's, both
@@ -98,8 +116,11 @@ alone: the engine defines it from that file's protocol before expanding its
 properties, which is why nothing defines it anywhere.
 
 A form's fields are resolved as the engine resolves them (services.cpp,
-expandProperty): every ``base`` followed, the name shortened, a description
-written as lines joined. The rules judge the form as it stands once the central
+expandProperty and resolveCredentialType): every ``base`` followed, the name
+shortened, a description written as lines joined, and a selector's branches
+resolved in turn, a field listed the same in every branch once beside the
+selector (its path is its name), any other under its branch
+(``<mode>.<name>``). The rules judge the form as it stands once the central
 file is gone, so a flag a central definition of the same name lends it today is
 not counted as its own.
 
@@ -138,9 +159,13 @@ CENTRAL = 'core/services.credentials.json'
 #: Every member a node's own ``credentials`` block may carry. ``type`` names the credential type,
 #: ``label`` and ``description`` name it for a person, ``properties`` are the form's fields, and
 #: ``scopes``, ``when``, ``needs`` and ``matches`` are read by the engine and by the server when it
-#: decides which connection a control is served and what it may reach. ``oneOf`` names the field
-#: groups of which a connection holds exactly one (a password or a token, a host or a URL).
-BLOCK_MEMBERS = ('type', 'label', 'description', 'properties', 'scopes', 'when', 'needs', 'matches', 'oneOf')
+#: decides which connection a control is served and what it may reach. ``credentialModes`` names
+#: the credential modes of the type the node takes a connection in (services.cpp, checkCredentialsBlock).
+BLOCK_MEMBERS = ('type', 'label', 'description', 'properties', 'scopes', 'when', 'needs', 'matches', 'credentialModes')
+
+#: The one selector a connection's form may hold: its value is the credential mode the connection states and
+#: stores, and each of its branches holds the fields of that mode alone (services.cpp, ModeField)
+MODE_FIELD = 'credentialMode'
 
 #: Members the egress proxy read: where a request went, what it was signed with, what it was allowed
 #: to reach and how it was metered. The proxy is gone, and a node's form carries none of them.
@@ -374,7 +399,23 @@ def merged(under, over):
 
 
 class SelfReference(LookupError):
-    """A ``base`` that leads back to a name already followed: the field never resolves."""
+    """
+    A ``base`` that leads back to a name already followed, or a field that lists one it sits in: it never resolves.
+
+    Attributes:
+        held: True when the name is a field this one sits in (a selector a mode of it lists, an array its item
+            names), not a ``base`` of its own.
+    """
+
+    def __init__(self, name: str, held: bool = False) -> None:
+        super().__init__(name)
+        self.held = held
+
+    def said(self) -> str:
+        """What the report says of the field: where its resolution leads back to."""
+        if self.held:
+            return f'which leads back to {self}, a field it sits in'
+        return f'whose base {self} leads back to itself'
 
 
 def _lookup(name: str, local: dict, shared: dict):
@@ -393,37 +434,108 @@ def _lookup(name: str, local: dict, shared: dict):
     raise LookupError(name)
 
 
-def resolve_field(spec, local: dict, shared: dict, prefix: str = '') -> dict:
+def _spec_name(spec) -> str:
+    """A property specifier as a report names it: its name, its base, or the object written out."""
+    if isinstance(spec, str):
+        return spec
+    if isinstance(spec, dict):
+        for member in ('base', 'name'):
+            if isinstance(spec.get(member), str):
+                return spec[member]
+    return repr(spec)
+
+
+def _resolve_branches(
+    selector: str, branches: dict, local: dict, shared: dict, prefix: str, problems, chain: tuple = ()
+) -> dict:
+    """
+    A selector's branches resolved as the engine expands them (services.cpp, expandBranches).
+
+    A specifier listed, the same, in every branch is resolved once at the selector's own level, so its
+    path is its name, as a field's beside the selector; every other is resolved under its branch
+    (``<mode>.<name>``). A branch with no ``properties`` lists nothing, so nothing is hoisted past it.
+    A branch that is not an object is kept as written (the credential-mode rule reports it).
+
+    Args:
+        selector: The selector's short name, for ``problems``.
+        branches: The selector's ``enum`` object, as written.
+        local: The file's own property definitions.
+        shared: The global ones.
+        prefix: The path the selector sits under.
+        problems: Collects ``(selector, branch, specifier, error)`` for a branch's specifier that does not
+            resolve, or None to leave it out unsaid.
+        chain: The names being resolved around the branches, the selector's own among them, so a
+            branch that lists one of them is a cycle (:func:`resolve_field`).
+
+    Returns:
+        The branches, each one's ``properties`` resolved; a specifier that does not resolve is left out.
+    """
+    listed = [
+        branch['properties'] if isinstance(branch, dict) and isinstance(branch.get('properties'), list) else []
+        for branch in branches.values()
+    ]
+    hoisted = [spec for spec in (listed[0] if listed else []) if all(spec in other for other in listed[1:])]
+    out: dict = {}
+    for mode, branch in branches.items():
+        if not isinstance(branch, dict) or not isinstance(branch.get('properties'), list):
+            out[mode] = copy.deepcopy(branch)
+            continue
+        children = []
+        for spec in branch['properties']:
+            under = prefix if spec in hoisted else (f'{prefix}.{mode}' if prefix else str(mode))
+            try:
+                children.append(resolve_field(spec, local, shared, under, problems, chain))
+            except LookupError as error:
+                if problems is not None:
+                    problems.append((selector, mode, spec, error))
+        out[mode] = dict(branch, properties=children)
+    return out
+
+
+def resolve_field(
+    spec, local: dict, shared: dict, prefix: str = '', problems: list | None = None, chain: tuple = ()
+) -> dict:
     """
     One property specifier resolved as the engine resolves a form's field (services.cpp, expandProperty).
 
     A bare name, ``{"base": name, ...overrides}`` or an inline definition; every ``base`` is followed
     with the overrides of each layer winning, the name is shortened to its last dotted part, a
     description written as a list of lines is joined, the field gets its ``path``, ``param`` and
-    ``tool`` are dropped, and an array's ``item`` is resolved in turn. The result is what the engine
-    compares between two forms of one type.
+    ``tool`` are dropped, an array's ``item`` is resolved in turn, and so is each branch of a selector
+    (an ``enum`` object): the fields of a credential mode. The result is what the engine compares
+    between two forms of one type.
 
     Args:
         spec: The specifier.
         local: The file's own property definitions.
         shared: The global ones.
-        prefix: The path the field sits under (an array item's).
+        prefix: The path the field sits under (an array item's, a selector branch's).
+        problems: Collects what in a selector's branches does not resolve (:func:`_resolve_branches`),
+            or None to leave it out unsaid.
+        chain: The names of the fields being resolved around this one (a selector one of whose modes lists
+            it, an array whose item it is), each with the names its base led through. One of them met
+            again is a field that holds itself, which never resolves.
 
     Returns:
         The resolved field.
 
     Raises:
         LookupError: A name, or a base, that nothing defines.
-        SelfReference: A base that leads back to itself.
+        SelfReference: A base that leads back to itself, or a name that leads back to a field it sits in.
     """
     original = None
     if isinstance(spec, str):
         original = spec
+    elif isinstance(spec, dict) and isinstance(spec.get('base'), str):
+        original = spec['base']
+    if original in chain:
+        raise SelfReference(original, held=True)
+
+    if isinstance(spec, str):
         field = _lookup(spec, local, shared)
     elif not isinstance(spec, dict):
         raise LookupError(repr(spec))
-    elif isinstance(spec.get('base'), str):
-        original = spec['base']
+    elif original is not None:
         field = merged(_lookup(original, local, shared), {k: v for k, v in spec.items() if k != 'base'})
     else:
         field = copy.deepcopy(spec)
@@ -435,6 +547,8 @@ def resolve_field(spec, local: dict, shared: dict, prefix: str = '') -> dict:
         alias = field['base']
         if alias in followed:
             raise SelfReference(alias)
+        if alias in chain:
+            raise SelfReference(alias, held=True)
         followed.append(alias)
         field = merged(_lookup(alias, local, shared), {k: v for k, v in field.items() if k != 'base'})
 
@@ -449,9 +563,103 @@ def resolve_field(spec, local: dict, shared: dict, prefix: str = '') -> dict:
         field['path'] = f'{prefix}.{field["name"]}' if prefix else field['name']
     field.pop('param', None)
     field.pop('tool', None)
+    around = chain + tuple(followed)
     if 'item' in field:
-        field['item'] = resolve_field(field['item'], local, shared, f'{field.get("path", "")}[]')
+        field['item'] = resolve_field(
+            field['item'], local, shared, f'{field.get("path", "")}[]', problems=problems, chain=around
+        )
+    if isinstance(field.get('enum'), dict):
+        field['enum'] = _resolve_branches(
+            str(field.get('name', '')), field['enum'], local, shared, prefix, problems, around
+        )
     return field
+
+
+def holds_fields(field: dict) -> bool:
+    """Whether a resolved field is a selector whose branches hold fields (services.cpp, holdsFields)."""
+    branches = field.get('enum')
+    return isinstance(branches, dict) and any(
+        isinstance(branch, dict) and 'properties' in branch for branch in branches.values()
+    )
+
+
+def _engine_order(mode) -> str:
+    """
+    A credential mode's name as the engine orders a selector's modes.
+
+    The engine holds an object's members in a map ordered by key, compared with A-Z lowered and nothing
+    else (jsonCpp.cpp, CZString::operator<; apLib NoCase), and expands the branches in that order
+    (services.cpp, expandBranches), whatever order the file writes them in.
+    """
+    return ''.join(chr(ord(char) + 32) if 'A' <= char <= 'Z' else char for char in str(mode))
+
+
+def every_field(fields, engine_order: bool = False) -> list[tuple[dict, str | None]]:
+    """
+    Every field of a resolved form with the credential mode it is the own field of.
+
+    The top-level fields, and under the ``credentialMode`` selector each mode's fields, as the server
+    reads a form (credential_types.form_fields): a field every mode lists is resolved once beside the
+    selector (its path is its name) and belongs to no mode; it is listed once.
+
+    Args:
+        fields: The form's top-level fields, resolved.
+        engine_order: Take the modes in the order the engine holds them (:func:`_engine_order`) rather
+            than as written, so two forms that differ only in the order their modes are written in are
+            one; each mode's fields keep their own order, which the engine keeps.
+
+    Returns:
+        ``(field, mode)`` pairs in the form's order, ``mode`` None for a field every mode shares.
+    """
+    found: list[tuple[dict, str | None]] = []
+    seen: set = set()
+
+    def add(field, mode) -> None:
+        key = _key(field)
+        if key not in seen:
+            seen.add(key)
+            found.append((field, mode))
+
+    for field in fields:
+        add(field, None)
+        if field.get('name') != MODE_FIELD or not isinstance(field.get('enum'), dict):
+            continue
+        branches = field['enum'].items()
+        for mode, branch in sorted(branches, key=lambda one: _engine_order(one[0])) if engine_order else branches:
+            children = branch.get('properties') if isinstance(branch, dict) else None
+            for child in children if isinstance(children, list) else []:
+                if isinstance(child, dict):
+                    own = str(child.get('path', '')).startswith(f'{mode}.')
+                    add(child, str(mode) if own else None)
+    return found
+
+
+def _flat(fields: dict) -> dict:
+    """
+    A resolved form as two forms of one type are compared: every field by its key, in the form's order.
+
+    The ``credentialMode`` selector keeps its modes, each listing its fields' keys, so a mode's field
+    is compared once, on its own, rather than again inside the selector. The modes are taken in the
+    engine's order, not as written: the engine does not tell two orders apart.
+
+    Args:
+        fields: The form's top-level fields, resolved, by key.
+
+    Returns:
+        ``{key: field}``, the shared fields and every mode's own.
+    """
+    out: dict = {}
+    for field, _mode in every_field(fields.values(), engine_order=True):
+        if field.get('name') == MODE_FIELD and isinstance(field.get('enum'), dict):
+            field = dict(field)
+            field['enum'] = {
+                mode: dict(branch, properties=[_key(child) for child in branch['properties']])
+                if isinstance(branch, dict) and isinstance(branch.get('properties'), list)
+                else branch
+                for mode, branch in field['enum'].items()
+            }
+        out[_key(field)] = field
+    return out
 
 
 def _key(field: dict) -> str:
@@ -631,37 +839,146 @@ def _differs(one: dict, other: dict) -> list[str]:
     return sorted(key for key in set(one) | set(other) if one.get(key) != other.get(key))
 
 
-def one_of_problem(raw, fields: dict) -> str | None:
+def mode_findings(name: str, kind: str, after: dict) -> list[Finding]:
     """
-    What the server would refuse in a block's ``oneOf``, as ``credential_types.read_one_of`` reads it, or None.
+    What the engine refuses in a form's credential modes (services.cpp, resolveCredentialType).
+
+    The ``credentialMode`` selector has at least one mode, each an object; each mode holds plain fields
+    only; a mode's own field does not have the short name of a field every mode shares, and a mode is not
+    named as one (the engine keeps the modes in the fields' own name space); a field every mode lists
+    is one beside the selector, so it is no other top-level field's name either; and a mode names each
+    of its fields once.
 
     Args:
-        raw: The block's ``oneOf`` as written.
-        fields: The form's resolved fields by short name.
+        name: The file, as the report names it.
+        kind: The credential type.
+        after: The form's top-level fields, resolved.
 
     Returns:
-        The sentence a person reads, or None when the groups are ones the server takes.
+        What is wrong with them.
     """
-    if not isinstance(raw, list) or len(raw) < 2:
-        return '"oneOf" is not a list of two or more groups of field names'
-    seen: set = set()
-    for group in raw:
-        if not isinstance(group, list) or not group:
-            return '"oneOf" holds a group that is not a non-empty list of field names'
-        for one in group:
-            if not isinstance(one, str) or not one:
-                return '"oneOf" holds a group that is not a non-empty list of field names'
-            if one in seen:
-                return f'"oneOf" names {one} twice'
-            seen.add(one)
-    # Short names, as the server matches them: a dotted definition name is no field of the type
-    unknown = [one for group in raw for one in group if one not in fields]
+    out: list[Finding] = []
+    top = [field.get('name') for field in after.values()]
+    beside: set = set()
+    for field in after.values():
+        if field.get('name') != MODE_FIELD or not isinstance(field.get('enum'), dict):
+            continue
+        if not field['enum']:
+            out.append(Finding('credential-mode', name, f'its {kind} {MODE_FIELD} selector has no credential mode'))
+        for mode, branch in field['enum'].items():
+            if not isinstance(branch, dict):
+                out.append(Finding('credential-mode', name, f'its {kind} credential mode {mode} is not an object'))
+                continue
+            if mode in top:
+                out.append(
+                    Finding(
+                        'mode-shadow',
+                        name,
+                        f'its {kind} credential mode {mode} has the name of a field every mode shares: '
+                        'the modes and the fields share one name space',
+                    )
+                )
+            seen: set = set()
+            children = branch.get('properties')
+            for child in children if isinstance(children, list) else []:
+                short = child.get('name')
+                if short in seen:
+                    out.append(
+                        Finding('duplicate-field', name, f'its {kind} credential mode {mode} lists {short} twice')
+                    )
+                seen.add(short)
+                if 'properties' in child or holds_fields(child):
+                    out.append(
+                        Finding(
+                            'mode-field',
+                            name,
+                            f'its {kind} credential mode {mode} holds {short}, which is a group or a selector '
+                            'holding fields: a mode holds plain fields only',
+                        )
+                    )
+                if short not in top:
+                    continue
+                if child.get('path') == short:
+                    # Listed in every mode, so said once rather than once a mode
+                    if short in beside:
+                        continue
+                    beside.add(short)
+                    out.append(
+                        Finding(
+                            'duplicate-field',
+                            name,
+                            f'its {kind} form lists {short} in every credential mode and beside the {MODE_FIELD} '
+                            f'selector, which are both the field {short}',
+                        )
+                    )
+                else:
+                    out.append(
+                        Finding(
+                            'mode-shadow',
+                            name,
+                            f'its {kind} credential mode {mode} holds {short}, which is also a field every mode '
+                            'shares: a node reads each by its short name',
+                        )
+                    )
+    return out
+
+
+def credential_modes_findings(name: str, kind: str, block: dict, after: dict) -> list[Finding]:
+    """
+    What is wrong with a block's ``credentialModes``: the modes of its type the node takes a connection in.
+
+    The engine checks the shape (services.cpp, checkCredentialModes), and the server that each is a mode
+    of the type (task_credentials._read_modes); the lint sees the form, so it checks both.
+
+    Args:
+        name: The file, as the report names it.
+        kind: The credential type.
+        block: The node's ``credentials`` block.
+        after: The form's top-level fields, resolved.
+
+    Returns:
+        What is wrong with it.
+    """
+    if 'credentialModes' not in block:
+        return []
+    raw = block['credentialModes']
+    if (
+        not isinstance(raw, list)
+        or not raw
+        or not all(isinstance(mode, str) and mode for mode in raw)
+        or len(set(raw)) != len(raw)
+    ):
+        return [
+            Finding(
+                'credential-modes',
+                name,
+                f'its {kind} block has "credentialModes" that are not a list of credential mode names, each once',
+            )
+        ]
+    selector = next(
+        (field for field in after.values() if field.get('name') == MODE_FIELD and isinstance(field.get('enum'), dict)),
+        None,
+    )
+    known = [str(mode) for mode in selector['enum']] if selector else []
+    if not known:
+        return [
+            Finding(
+                'credential-modes',
+                name,
+                f'its {kind} block lists "credentialModes", but the form has no {MODE_FIELD} selector to take them from',
+            )
+        ]
+    unknown = [mode for mode in raw if mode not in known]
     if unknown:
-        return f'"oneOf" names {", ".join(unknown)}, which the form has no field for'
-    required = [one for group in raw for one in group if fields[one].get('required') is True]
-    if required:
-        return f'"oneOf" names {", ".join(required)}, which the form requires: a connection holds one group or another'
-    return None
+        return [
+            Finding(
+                'credential-modes',
+                name,
+                f'its {kind} block lists "credentialModes" {", ".join(unknown)}, which are no credential mode of '
+                f'the form: {", ".join(known)}',
+            )
+        ]
+    return []
 
 
 def check_form(name: str, service: dict, context: Context, forms: dict) -> list[Finding]:
@@ -696,6 +1013,8 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
     for member in sorted(set(block) - set(BLOCK_MEMBERS)):
         rule = 'proxy-member' if member in PROXY_MEMBERS else 'block-member'
         said = "is the proxy's, which is gone" if rule == 'proxy-member' else 'is not a member of a form'
+        if member == 'oneOf':
+            said = f'is not a member of a form: the ways a connection signs in are the modes of a {MODE_FIELD} selector'
         out.append(Finding(rule, name, f'its block carries "{member}", which {said}'))
 
     for member, rule in (('label', 'label'), ('description', 'description')):
@@ -706,95 +1025,96 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
             out.append(Finding(rule, name, f'its {kind} description still describes a proxy'))
 
     own = _definitions(service)
-    # A form's fields are top-level: a name the file defines only inside a group or a selector's
-    # branch is not a field of the form, and the engine refuses it at load
-    inside: set = set()
-
-    def defined_inside(node) -> None:
-        """Every name a definition defines or names below its top level: inline fields, bare names, bases."""
-        if isinstance(node, dict):
-            if isinstance(node.get('name'), str):
-                inside.add(node['name'])
-            if isinstance(node.get('base'), str):
-                inside.add(node['base'])
-            for value in node.values():
-                defined_inside(value)
-        elif isinstance(node, list):
-            for value in node:
-                if isinstance(value, str):
-                    inside.add(value)
-                else:
-                    defined_inside(value)
-
-    for value in own.values():
-        defined_inside(value.get('properties') if isinstance(value, dict) else None)
-        defined_inside(value.get('enum') if isinstance(value, dict) else None)
     # A name a shared definitions file defines (core/services.common.*.json) is defined for every form that lists
     # it: the nodes of one kind of key list the same shared fields, so their forms are one
     missing = [one for one in listed if one not in own and one not in context.survives]
-    deep = [one for one in missing if one in inside]
-    if deep:
-        out.append(
-            Finding('nested-field', name, f'lists {", ".join(deep)}, which the file defines only inside a group')
-        )
-    missing = [one for one in missing if one not in inside]
     if missing:
         out.append(Finding('undefined-property', name, f'lists {", ".join(missing)}, which the file does not define'))
-    # ...and each is a field, once every base is followed: a definition that is itself a group (its
-    # own properties) or a selector (an enum whose choices carry properties) is not one value a
-    # person enters. A base that leads back to itself never resolves; two names that resolve to one
-    # field would have one hide the other, and the engine refuses them.
+    # ...and each is a field, once every base is followed. A form's fields are its top-level fields
+    # and the fields of each credential mode, under the one selector named credentialMode: the node
+    # and the server read those two places only, so a group, or a selector of another name whose
+    # branches hold fields, is one neither would see. A base that leads back to itself never
+    # resolves; two names that resolve to one field would have one hide the other, and the engine
+    # refuses them.
     keys: dict = {}
+    unresolved: list = []
     for one in listed:
         try:
-            definition = resolve_field(one, own, context.survives)
+            definition = resolve_field(one, own, context.survives, problems=unresolved)
         except SelfReference as error:
-            out.append(Finding('base-cycle', name, f'lists {one}, whose base {error} leads back to itself'))
+            out.append(Finding('base-cycle', name, f'lists {one}, {error.said()}'))
             continue
         except LookupError:
-            continue  # a name nothing defines: the rules above and unresolved-property report it
+            continue  # a name nothing defines: the rule above and unresolved-property report it
         key = _key(definition)
         if key in keys:
             out.append(Finding('duplicate-field', name, f'lists {keys[key]} and {one}, which are both the field {key}'))
         keys.setdefault(key, one)
-        choices = definition.get('enum')
-        selector = isinstance(choices, dict) or (
-            isinstance(choices, list) and any(isinstance(choice, dict) and 'properties' in choice for choice in choices)
-        )
-        if 'properties' in definition or selector:
-            kind_of = 'a selector' if selector else 'a group'
-            out.append(Finding('nested-field', name, f'lists {one}, which is {kind_of}, not a field'))
+        short = definition.get('name')
+        if 'properties' in definition:
+            out.append(Finding('group', name, f'lists {one}, which is a group: a form holds none'))
+        elif short == MODE_FIELD and not isinstance(definition.get('enum'), dict):
+            out.append(
+                Finding(
+                    'credential-mode',
+                    name,
+                    f'lists {one}, a {MODE_FIELD} field that is not a selector: its values are the '
+                    "type's credential modes, each with its fields",
+                )
+            )
+        elif short != MODE_FIELD and holds_fields(definition):
+            out.append(
+                Finding(
+                    'credential-mode',
+                    name,
+                    f'lists {one}, a selector whose branches hold fields: only the selector named {MODE_FIELD} '
+                    'holds fields',
+                )
+            )
+    # A mode's own field that does not resolve: the engine stops at it as at a listed one
+    for selector, mode, spec, error in unresolved:
+        if selector != MODE_FIELD:
+            continue  # another selector holding fields is refused whole, above
+        said = _spec_name(spec)
+        if isinstance(error, SelfReference):
+            out.append(Finding('base-cycle', name, f'its credential mode {mode} lists {said}, {error.said()}'))
+        else:
+            out.append(
+                Finding(
+                    'undefined-property',
+                    name,
+                    f'its credential mode {mode} lists {said}, which the file does not define',
+                )
+            )
 
     # The form's fields as they stand once the central file is gone: what every rule below judges,
     # so a flag a central definition of the same name lends today is not counted as the form's own
     after = resolve_form(listed, own, context.survives)
-    by_name = {field.get('name'): field for field in after.values()}
+    out.extend(mode_findings(name, kind, after))
+    out.extend(credential_modes_findings(name, kind, block, after))
 
-    # The server refuses a oneOf it cannot read when the node loads: reported here, so a form is not taken unread
-    if 'oneOf' in block:
-        problem = one_of_problem(block['oneOf'], by_name)
-        if problem:
-            out.append(Finding('one-of', name, f'its {kind} block {problem}'))
+    # Every field a connection may hold, the shared ones and each mode's own: the rules below judge a
+    # mode's field as a top-level one, since the node is handed it by the same short name
+    fields_all = [field for field, _mode in every_field(after.values())]
+    by_name = {field.get('name'): field for field in fields_all}
 
-    # A field the committed list holds secret must say so, with or without the central file
+    # A field the committed list holds secret must say so, with or without the central file, in every mode
     for one in context.secrets.get(kind, []):
-        field = by_name.get(one)
-        if field is not None and field.get('secret') is not True:
-            out.append(Finding('secret', name, f'its {kind} field {one} is not "secret": true'))
+        for field in fields_all:
+            if field.get('name') == one and field.get('secret') is not True:
+                out.append(Finding('secret', name, f'its {kind} field {_key(field)} is not "secret": true'))
 
     # A CA field carries the marker the server's check finds it by, and the marker sits only on plain text
-    for field in after.values():
-        short, role = field.get('name'), field.get('role')
+    for field in fields_all:
+        short, role, said = field.get('name'), field.get('role'), _key(field)
         if role is not None and role != CA_ROLE:
-            out.append(
-                Finding('ca-role', name, f'its {kind} field {short} has the role {role!r}: "ca" is the only one')
-            )
+            out.append(Finding('ca-role', name, f'its {kind} field {said} has the role {role!r}: "ca" is the only one'))
         elif role == CA_ROLE and (field.get('secret') is True or field.get('type') != 'string'):
             out.append(
-                Finding('ca-role', name, f'its {kind} field {short} is marked "role": "ca" but is not plain text')
+                Finding('ca-role', name, f'its {kind} field {said} is marked "role": "ca" but is not plain text')
             )
         elif role is None and short in CA_FIELD_NAMES:
-            out.append(Finding('ca-role', name, f'its {kind} field {short} holds a CA and is not marked "role": "ca"'))
+            out.append(Finding('ca-role', name, f'its {kind} field {said} holds a CA and is not marked "role": "ca"'))
 
     fields = context.central.get(kind)
     if context.types and kind not in context.types:
@@ -828,27 +1148,25 @@ def check_form(name: str, service: dict, context: Context, forms: dict) -> list[
 
     # Two files of one type must offer the same form. The engine refuses two forms of one type that
     # differ in any way (the fields, each compared whole once resolved, its description included,
-    # their order, the label, the description, the oneOf groups), and a pair on disk stops its
-    # start; this rule says so before a build does, file by file. Each field is
+    # their order, the credential modes and each mode's fields, the label, the description), and a
+    # pair on disk stops its start; this rule says so before a build does, file by file. Each field is
     # compared as it resolves today (the central file's definitions laid under the file's own) and
-    # as it will once that file is gone. What a node asks of its own connection is not the form:
-    # "scopes" is what that node reaches, "needs" what its database must hold, "when" and "matches"
-    # when it is served one, and two nodes on one type differ in those by design (store_postgres
-    # needs pgvector where db_postgres does not); the engine does not compare them either.
+    # as it will once that file is gone; a mode's field is compared on its own, by its path. What a
+    # node asks of its own connection is not the form: "scopes" is what that node reaches, "needs"
+    # what its database must hold, "when" and "matches" when it is served one, "credentialModes"
+    # which of the type's modes it takes, and two nodes on one type differ in those by design
+    # (store_postgres needs pgvector where db_postgres does not); the engine does not compare them either.
     form = {
         'label': block.get('label'),
         'description': block.get('description'),
-        'oneOf': block.get('oneOf'),
-        'fields': (after, resolve_form(listed, own, context.whole)),
+        'fields': (_flat(after), _flat(resolve_form(listed, own, context.whole))),
     }
     first, earlier = forms.setdefault(kind, (name, form))
     if earlier is not form:
         differs = [member for member in ('label', 'description') if earlier[member] != form[member]]
-        if earlier['oneOf'] != form['oneOf']:
-            differs.append('its oneOf groups')
-        if set(earlier['fields'][0]) != set(after):
+        if set(earlier['fields'][0]) != set(form['fields'][0]):
             differs.append('the fields it offers')
-        elif list(earlier['fields'][0]) != list(after):
+        elif list(earlier['fields'][0]) != list(form['fields'][0]):
             # The engine refuses another order, as it refuses any other difference
             differs.append('the order of its fields')
         for theirs, mine in zip(earlier['fields'], form['fields']):

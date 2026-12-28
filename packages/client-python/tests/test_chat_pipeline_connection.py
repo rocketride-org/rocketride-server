@@ -22,10 +22,11 @@
 
 """The live chat tests' LLM node runs on a keyring connection, never a config key — no server required.
 
-The converted LLM schemas refuse a config ``apikey``: the chat pipeline
-carries none. ``connect_chat_llm`` makes a connection of the caller's own from
-the env key, under a name of its own, and the pipeline's LLM node names it
-(``"connection": "<name>"``). The TypeScript side is
+The converted LLM schemas refuse a config ``apikey`` and Ollama's refuses a
+config ``serverbase``: the chat pipeline carries neither. ``connect_chat_llm``
+makes a connection of the caller's own from the env key (Ollama's from the env
+host, as its server address), under a name of its own, and the pipeline's LLM
+node names it (``"connection": "<name>"``). The TypeScript side is
 ``tests/chat-pipeline-connection.test.ts``.
 """
 
@@ -87,7 +88,6 @@ def only(monkeypatch):
     [
         ('ROCKETRIDE_OPENAI_KEY', 'openai', 'llm_openai_1'),
         ('ROCKETRIDE_ANTHROPIC_KEY', 'anthropic', 'llm_anthropic_1'),
-        ('ROCKETRIDE_GEMINI_KEY', 'gemini', 'llm_gemini_1'),
     ],
 )
 def test_the_key_becomes_a_connection_the_node_names(only, variable, credential_type, node):
@@ -105,6 +105,7 @@ def test_the_key_becomes_a_connection_the_node_names(only, variable, credential_
         connection['name'],
         {'apikey': DUMMY},
     )
+    assert 'fields' not in create[1]
 
     # The node names the connection; nothing else of the pipeline changes
     [llm] = [component for component in get_chat_pipeline(connection)['components'] if component['id'] == node]
@@ -114,17 +115,62 @@ def test_the_key_becomes_a_connection_the_node_names(only, variable, credential_
     assert client.credentials.calls[-1] == ('delete', 'cred-1')
 
 
-def test_ollama_needs_no_connection(only):
-    only('ROCKETRIDE_OLLAMA_HOST', 'http://localhost:11434')
+def test_the_gemini_key_becomes_a_google_connection_in_its_api_key_mode(only):
+    """Gemini's key is a Google connection in its ``apiKey`` mode: the mode stated, the key stored under it."""
+    only('ROCKETRIDE_GEMINI_KEY')
+    [plain] = [component for component in get_chat_pipeline()['components'] if component['id'] == 'llm_gemini_1']
+    assert 'apikey' not in plain['config']
+
     client = _Client()
     connection = asyncio.run(connect_chat_llm(client))
-    assert connection is None
+    [create] = client.credentials.calls
+    assert create == (
+        'create',
+        {
+            'type': 'google',
+            'scope': 'user',
+            'name': connection['name'],
+            'secret_fields': {'apiKey.apikey': DUMMY},
+            'fields': {'credentialMode': 'apiKey'},
+        },
+    )
+
+    [llm] = [
+        component for component in get_chat_pipeline(connection)['components'] if component['id'] == 'llm_gemini_1'
+    ]
+    assert llm['config'] == {**plain['config'], 'connection': connection['name']}
+
     asyncio.run(disconnect_chat_llm(client, connection))
-    assert client.credentials.calls == []
+    assert client.credentials.calls[-1] == ('delete', 'cred-1')
+
+
+def test_the_ollama_host_becomes_a_connection_the_node_names(only):
+    """Ollama's server address is its connection's plain field; the connection holds no key."""
+    only('ROCKETRIDE_OLLAMA_HOST', 'http://localhost:11434')
+    [plain] = [component for component in get_chat_pipeline()['components'] if component['id'] == 'llm_ollama_1']
+    assert 'serverbase' not in plain['config']
+
+    client = _Client()
+    connection = asyncio.run(connect_chat_llm(client))
+    [create] = client.credentials.calls
+    assert create == (
+        'create',
+        {
+            'type': 'ollama',
+            'scope': 'user',
+            'name': connection['name'],
+            'secret_fields': {},
+            'fields': {'serverbase': 'http://localhost:11434'},
+        },
+    )
+
     [llm] = [
         component for component in get_chat_pipeline(connection)['components'] if component['id'] == 'llm_ollama_1'
     ]
-    assert 'connection' not in llm['config']
+    assert llm['config'] == {**plain['config'], 'connection': connection['name']}
+
+    asyncio.run(disconnect_chat_llm(client, connection))
+    assert client.credentials.calls[-1] == ('delete', 'cred-1')
 
 
 def test_a_failed_removal_in_teardown_is_raised(only):

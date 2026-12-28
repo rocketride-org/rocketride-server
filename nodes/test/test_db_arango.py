@@ -621,7 +621,8 @@ class TestBeginGlobalResolution:
     #: The ArangoDB connection a start is served when a test names none: an endpoint and a password
     CONNECTION = {'endpoint': 'http://127.0.0.1:8529', 'password': 'arango-test-password'}
 
-    def _begin_with(self, conn_config, monkeypatch, connection=None):
+    def _begin_with(self, conn_config, monkeypatch, connection=None, allowed=('_system',)):
+        """Start the node on ``conn_config``, its connection allowing ``allowed`` for the database."""
         opened = {}
 
         def _open(client, config, *, verify=False):
@@ -629,7 +630,9 @@ class TestBeginGlobalResolution:
             return SimpleNamespace(aql=SimpleNamespace(execute=lambda *a, **k: iter([])))
 
         monkeypatch.setattr(_IG, 'open_database', _open)
-        served = StandInServer({'arangodb': connection or self.CONNECTION})
+        served = StandInServer(
+            {'arangodb': connection or self.CONNECTION}, scopes={'arangodb': {'database': list(allowed)}}
+        )
         node_class = type('_Node', (IGlobal,), {'server': served})
         ig = node_class.__new__(node_class)
         ig.glb = SimpleNamespace(logicalType='rocketride.db_arango', connConfig=conn_config)
@@ -639,7 +642,7 @@ class TestBeginGlobalResolution:
 
     def test_defaults_apply_when_nothing_is_stored(self, monkeypatch):
         ig, config = self._begin_with({}, monkeypatch)
-        # The endpoint is the connection's; the database is the node's own, at its default
+        # The endpoint is the connection's; the database, which the node leaves empty, the connection's one
         assert ig.endpoint == 'http://127.0.0.1:8529'
         assert ig.database == '_system'
         # The per-call params are not read into the global
@@ -710,7 +713,7 @@ class TestBeginGlobalResolution:
 
     def test_a_connections_token_is_the_login(self, monkeypatch):
         connection = {'endpoint': 'http://127.0.0.1:8529', 'user': 'ignored', 'token': 'jwt'}
-        _ig, config = self._begin_with({'database': 'app'}, monkeypatch, connection)
+        _ig, config = self._begin_with({'database': 'app'}, monkeypatch, connection, allowed=('app',))
         assert config == {'database': 'app', 'auth_method': 'token', 'token': 'jwt'}
 
     @pytest.mark.parametrize(

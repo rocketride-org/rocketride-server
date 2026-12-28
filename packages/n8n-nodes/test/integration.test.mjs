@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { createServer } from 'node:http';
+import { NodeApiError } from 'n8n-workflow';
 import { RocketRide } from '../nodes/RocketRide/RocketRide.node.ts';
 
 // A zero-dependency stub of the RocketRide HTTP gateway. Records each request so
@@ -7,6 +8,9 @@ import { RocketRide } from '../nodes/RocketRide/RocketRide.node.ts';
 let server;
 let baseUrl;
 let received = [];
+
+// What the server says when it refuses a call before the pipeline runs (HTTP 400)
+const REFUSAL = "Your pipeline is not running ('acme.gone.webhook_1')";
 
 beforeAll(async () => {
 	server = createServer((req, res) => {
@@ -23,6 +27,11 @@ beforeAll(async () => {
 			if (req.method === 'GET' && req.url === '/status') {
 				res.writeHead(200, { 'Content-Type': 'application/json' });
 				res.end(JSON.stringify({ version: 'test' }));
+				return;
+			}
+			if (req.method === 'POST' && req.url === '/webhook/acme.gone.webhook_1') {
+				res.writeHead(400, { 'Content-Type': 'application/json' });
+				res.end(JSON.stringify({ status: 'Error', error: { message: REFUSAL, code: 'TASK_NOT_REGISTERED' } }));
 				return;
 			}
 			if (req.method === 'POST' && req.url.startsWith('/webhook')) {
@@ -52,14 +61,14 @@ afterAll(() => new Promise((resolve) => server.close(resolve)));
 
 // Faithful-enough IExecuteFunctions: httpRequestWithAuthentication applies the
 // credential's Bearer header (as n8n does) and performs a REAL fetch.
-function makeRealCtx({ params, apiKey = 'rr_test', binaries = {} }) {
+function makeRealCtx({ params, apiKey = 'rr_test', binaries = {}, continueOnFail = false }) {
 	const credentials = { baseUrl, apiKey, ignoreSslIssues: false };
 	return {
 		getInputData: () => [{ json: {}, binary: {} }],
 		getCredentials: async () => credentials,
 		getNodeParameter: (name, _i, fallback) => (name in params ? params[name] : fallback),
 		getNode: () => ({ name: 'RocketRide' }),
-		continueOnFail: () => false,
+		continueOnFail: () => continueOnFail,
 		helpers: {
 			assertBinaryData: (_i, name) => binaries[name].meta,
 			getBinaryDataBuffer: async (_i, name) => binaries[name].buffer,
@@ -71,7 +80,12 @@ function makeRealCtx({ params, apiKey = 'rr_test', binaries = {} }) {
 						headers,
 						body: opts.method === 'GET' ? undefined : opts.body,
 					});
-					return await res.text();
+					const text = await res.text();
+					if (res.ok) return text;
+					// n8n throws its own error class for an HTTP error, built from the parsed response
+					const failure = new Error(`Request failed with status code ${res.status}`);
+					failure.response = { status: res.status, data: JSON.parse(text) };
+					throw new NodeApiError({ name: 'RocketRide', type: 'rocketRide' }, failure);
 				},
 			},
 		},
@@ -123,5 +137,25 @@ describe('integration — RocketRide node against a real HTTP stub', () => {
 		expect(req.headers['content-type']).toContain('multipart/form-data');
 		expect(req.bodyText).toContain('filebytes');
 		expect(req.bodyText).toContain('f.txt');
+	});
+
+	it('a refused call fails the item', async () => {
+		const ctx = makeRealCtx({
+			params: { operation: 'run', payloadMode: 'text', text: 'hello', address: 'acme.gone.webhook_1' },
+		});
+		await expect(RocketRide.prototype.execute.call(ctx)).rejects.toMatchObject({
+			name: 'NodeApiError',
+			description: expect.stringContaining(REFUSAL),
+		});
+	});
+
+	it('a refused call tells what the server said when the node continues on fail', async () => {
+		const ctx = makeRealCtx({
+			params: { operation: 'run', payloadMode: 'text', text: 'hello', address: 'acme.gone.webhook_1' },
+			continueOnFail: true,
+		});
+		const out = await RocketRide.prototype.execute.call(ctx);
+		expect(out[0][0].json.error).toMatch(/^Bad request - please check your parameters: /);
+		expect(out[0][0].json.error).toContain(REFUSAL);
 	});
 });

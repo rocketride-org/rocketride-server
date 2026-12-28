@@ -36,8 +36,11 @@ work can never leak across tests. Scheduler dispatch itself is covered
 server-side (test_task_scheduler.py), not here.
 """
 
+import io
+import json
 import os
 import re
+import zipfile
 
 import pytest
 
@@ -113,6 +116,15 @@ def make_scan_pipeline(project_id: str) -> dict:
 def fresh_project() -> str:
     """A unique project id per test — registry versions accumulate forever."""
     return f'sdk-deploy-{os.urandom(6).hex()}'
+
+
+def with_readme(pipeline: dict) -> dict:
+    """``deploy.add`` arguments for the pipeline bundled with its README: a version goes live only with one."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as zf:
+        zf.writestr(f'{pipeline["project_id"]}.pipe', json.dumps({**pipeline, 'store': {'readme': 'README.md'}}))
+        zf.writestr('README.md', f'# {pipeline["name"]}\n\nA throwaway pipeline the SDK deploy tests publish.\n')
+    return {'data': buffer.getvalue()}
 
 
 class TestDeploy:
@@ -194,7 +206,7 @@ class TestDeploy:
     async def test_publish_with_deploy_to_is_one_step(self):
         project = fresh_project()
         try:
-            result = await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
+            result = await self.client.deploy.add(**with_readme(make_pipeline(project)), deploy_to=TEAM)
             dep = result['deployment']
             assert dep['teamId'] == TEAM
             assert dep['projectId'] == self.registry_id(project)
@@ -209,8 +221,8 @@ class TestDeploy:
     async def test_deploy_and_rollback_move_the_pointer(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project))
-            await self.client.deploy.add(make_pipeline(project))
+            await self.client.deploy.add(**with_readme(make_pipeline(project)))
+            await self.client.deploy.add(**with_readme(make_pipeline(project)))
 
             dep = await self.client.deploy.deploy(project, 2, TEAM)
             assert dep['version'] == 2
@@ -240,7 +252,7 @@ class TestDeploy:
     async def test_run_now_dispatches_and_is_stoppable(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(make_scan_pipeline(project)), deploy_to=TEAM)
             result = await self.client.deploy.run(project, SCAN_SOURCE, TEAM)
             # The control id in the token slot, the address beside it: both required.
             assert re.fullmatch(r'=control/[0-9a-f]{32}', result['token'])
@@ -259,7 +271,7 @@ class TestDeploy:
         project = fresh_project()
         try:
             # A source that takes a run-now, so the refusal is the disabled state's
-            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(make_scan_pipeline(project)), deploy_to=TEAM)
             await self.client.deploy.disable(project, TEAM)
             with pytest.raises(RuntimeError, match='disabled'):
                 await self.client.deploy.run(project, SCAN_SOURCE, TEAM)
@@ -270,7 +282,7 @@ class TestDeploy:
     async def test_a_request_source_takes_no_schedule_or_run_now(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(make_pipeline(project)), deploy_to=TEAM)
             refusal = '"Test webhook" is a request source: its callers start it, so it takes no schedule or run-now'
 
             # Its callers start a webhook: the server refuses a schedule and a run-now of it, naming it
@@ -293,7 +305,7 @@ class TestDeploy:
     async def test_list_returns_the_standard_envelope(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(make_pipeline(project)), deploy_to=TEAM)
 
             body = await self.client.deploy.list()
             assert set(body) == {'rows', 'total', 'page', 'pageSize'}
@@ -309,7 +321,7 @@ class TestDeploy:
     async def test_get_returns_joined_record(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(make_pipeline(project)), deploy_to=TEAM)
             dep = await self.client.deploy.get(project, TEAM)
             assert dep['projectId'] == self.registry_id(project)
             assert dep['sha256']
@@ -328,7 +340,7 @@ class TestDeploy:
     async def test_disable_enable(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(make_pipeline(project)), deploy_to=TEAM)
             dep = await self.client.deploy.disable(project, TEAM)
             assert dep['state'] == 'disabled'
             dep = await self.client.deploy.enable(project, TEAM)
@@ -339,7 +351,7 @@ class TestDeploy:
     @pytest.mark.asyncio
     async def test_remove_is_soft_and_history_survives(self):
         project = fresh_project()
-        await self.client.deploy.add(make_pipeline(project), deploy_to=TEAM)
+        await self.client.deploy.add(**with_readme(make_pipeline(project)), deploy_to=TEAM)
         dep = await self.client.deploy.remove(project, TEAM)
         assert dep['state'] == 'removed'
 
@@ -356,7 +368,7 @@ class TestDeploy:
     async def test_set_schedule_and_clear(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(make_scan_pipeline(project)), deploy_to=TEAM)
 
             dep = await self.client.deploy.set_schedule(project, SCAN_SOURCE, '0 * * * *', TEAM)
             assert dep['schedules'][SCAN_SOURCE]['cron'] == '0 * * * *'
@@ -372,7 +384,7 @@ class TestDeploy:
     async def test_pause_and_resume_one_schedule(self):
         project = fresh_project()
         try:
-            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(make_scan_pipeline(project)), deploy_to=TEAM)
             await self.client.deploy.set_schedule(project, SCAN_SOURCE, '0 * * * *', TEAM, ttl=600)
 
             # Pause keeps cron/ttl; a cron edit must not unpause it.
@@ -397,7 +409,7 @@ class TestDeploy:
         project = fresh_project()
         try:
             # A source that takes a schedule, so the refusal is the cron's
-            await self.client.deploy.add(make_scan_pipeline(project), deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(make_scan_pipeline(project)), deploy_to=TEAM)
             with pytest.raises(RuntimeError) as err:
                 await self.client.deploy.set_schedule(project, SCAN_SOURCE, 'not-a-cron', TEAM)
             assert 'request source' not in str(err.value)

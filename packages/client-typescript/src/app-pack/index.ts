@@ -59,6 +59,7 @@
  */
 
 import * as fs from 'fs';
+import { readIncludeEntry } from '../client/app-source.js';
 import { appSlugOf } from '../client/deploy-helpers.js';
 import * as path from 'path';
 import AdmZip from 'adm-zip';
@@ -70,7 +71,7 @@ import type { TemplateName } from '../app-scaffold/index.js';
 import { ensureAppTrigger, ensureProjectId, markerPathOf, readAppListing, readProjectId, saveAppListing } from './marker.js';
 import { appAssetFile, appIconDataUri, findApp, findAppMarkers, MAX_ICON_BYTES, MAX_README_IMAGE_BYTES, probeAppFolder, scanAppMarkers } from './scan.js';
 import { defaultStoreBlock, normalizeBillingPlan, normalizePosixPath, PIPE_ICON_SVG, pipeReadmeStub, pipeStoreFiles, scanReadmeReferences, STORE_KEYS, STORE_MODES, validateStoreBlock } from '../client/pipe-store.js';
-import { MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
+import { MAX_PIPE_BUNDLE_BYTES, MAX_PIPE_BUNDLE_FILES, MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
 import { PIPELINE_FORMAT_SCHEMA } from '../client/types/pipeline.js';
 import { ensureDependencyWiring, ensureWorkspaceFile, ensureWorkspaceGitignore, extractInstallCause, isTransientLockError, missingPlatformTarballs, runRootInstall, vendorPlatformPackages } from './vendor.js';
 import { envFileRefusal, isEnvFile, isNpmrcFile, npmrcHoldsToken, npmrcTokenRefusal } from './env-files.js';
@@ -86,7 +87,7 @@ export type { PlatformVendorResult, VendorLog, VendorPlatformOptions } from './v
 // the main entry too; re-exported here so a packer host imports one path.
 export { defaultStoreBlock, normalizeBillingPlan, normalizePosixPath, PIPE_ICON_SVG, pipeReadmeStub, pipeStoreFiles, scanReadmeReferences, STORE_KEYS, STORE_MODES, validateStoreBlock } from '../client/pipe-store.js';
 export type { BillingPlan, PipeStoreBlock, StoreKey, StoreMode } from '../client/pipe-store.js';
-export { MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
+export { MAX_PIPE_BUNDLE_BYTES, MAX_PIPE_BUNDLE_FILES, MAX_PIPE_README_BYTES, packPipe, scaffoldPipe } from './pipe-bundle.js';
 export type { CreatedPipe, PackedPipe } from './pipe-bundle.js';
 
 /** Receives one human-readable line per pack/verify step. */
@@ -517,39 +518,6 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[], l
 // =============================================================================
 
 /**
- * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
- *
- * Normalization and validation travel together on purpose. They were split once -- preflight
- * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
- * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
- * checks then asked about the workspace root itself and passed. A preflight that approves what the
- * deploy will reject is worse than one that is merely strict.
- *
- * @param item - The entry exactly as the manifest spells it.
- * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
- */
-function readIncludeEntry(item: string): { entry: string; problem: string | null } {
-	const entry = item.replace(/[\\]/g, '/').replace(/[/]+$/, '');
-	if (!entry) {
-		return { entry, problem: 'appManifest.include contains an empty entry.' };
-	}
-	// workspace-relative means RELATIVE — no absolute paths, no drive letters, and no `..` escapes
-	const parts = entry.split('/');
-	if (entry.startsWith('/') || entry.includes(':') || parts.includes('..') || parts.includes('.')) {
-		return {
-			entry,
-			problem: `appManifest.include entry "${item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").`,
-		};
-	}
-	// An interior `//` is not a segment: the filesystem reads `apps//clock` as `apps/clock`, and
-	// so does the deploy, but the pack used the entry's own TEXT as the zip name, so the zip
-	// carried `apps//clock/...` and verify -- comparing the clean path -- reported the asset
-	// missing from an app that deploys correctly. Dropped here, AFTER the checks above, so a
-	// leading slash is still refused as the absolute path it is rather than filtered away.
-	return { entry: parts.filter(Boolean).join('/'), problem: null };
-}
-
-/**
  * Reads and validates the app's `appManifest.include` list.
  *
  * Entries are WORKSPACE-RELATIVE POSIX paths (files or directories),
@@ -905,7 +873,7 @@ function unmarkedPipe(files: PackedFile[]): string | undefined {
 		// step: a runnable pipe is a JSON pipeline naming its project id
 		let parsed: unknown;
 		try {
-			const text = fs.readFileSync(file.absPath, 'utf8');
+			const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file.absPath));
 			// A byte-order mark is no JSON; the server's reader skips one
 			parsed = JSON.parse(asServerJson(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
 		} catch {
@@ -1470,6 +1438,8 @@ registerAppPack({
 	extractInstallCause,
 	isTransientLockError,
 	vendorPlatformPackages,
+	MAX_PIPE_BUNDLE_BYTES,
+	MAX_PIPE_BUNDLE_FILES,
 	MAX_PIPE_README_BYTES,
 	packPipe,
 	scaffoldPipe,

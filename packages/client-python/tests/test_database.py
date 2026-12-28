@@ -31,6 +31,7 @@ live server.
 """
 
 import asyncio
+import contextlib
 
 import pytest
 
@@ -414,6 +415,52 @@ class TestTransaction:
         assert fake.pipes[0].closes == 1
         assert await tx.rollback() == {'ok': True}
         assert fake.pipes[0].tools == ['begin', 'commit']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('call', ['execute', 'commit', 'rollback'])
+    async def test_a_transaction_whose_idle_pipe_was_reaped_ended_rolled_back(self, call):
+        """The first call after a reap finds PIPE_RECLAIMED: the transaction is over, and a rollback answers ok True."""
+        reaped = PipeException({'message': 'Tool pipe with id 1 not found', 'code': 'PIPE_RECLAIMED'})
+        api, fake = make_api(fail={call: reaped})
+        tx = await api.transaction(token=TOKEN)
+        if call != 'rollback':
+            with pytest.raises(PipeException, match='not found'):
+                await (tx.query(sql='select 1') if call == 'execute' else tx.commit())
+            assert tx.is_open is False
+        assert await tx.rollback() == {'ok': True}
+        assert tx.is_open is False
+        assert fake.pipes[0].tools == ['begin', call]
+        assert fake.pipes[0].closes == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('call', ['execute', 'commit'])
+    async def test_a_block_that_swallows_the_reclaim_raises_it_at_its_end(self, call):
+        """The block's earlier statements were rolled back, so a clean exit must not read as a commit."""
+        reaped = PipeException({'message': 'Tool pipe with id 1 not found', 'code': 'PIPE_RECLAIMED'})
+        api, fake = make_api(fail={call: reaped})
+        after = []
+        with pytest.raises(PipeException) as raised:
+            async with await api.transaction(token=TOKEN) as tx:
+                with contextlib.suppress(PipeException):
+                    await (tx.query(sql='select 1') if call == 'execute' else tx.commit())
+                after.append('went on')
+        assert raised.value.code == 'PIPE_RECLAIMED'
+        assert after == ['went on']
+        assert fake.pipes[0].tools == ['begin', call]
+        assert fake.pipes[0].closes == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('end', ['rollback', 'close'])
+    async def test_a_block_that_gives_a_reclaimed_transaction_up_ends_quietly(self, end):
+        """The block rolled back or closed after the reclaim: it knows its work is gone, and nothing is raised."""
+        reaped = PipeException({'message': 'Tool pipe with id 1 not found', 'code': 'PIPE_RECLAIMED'})
+        api, fake = make_api(fail={'execute': reaped})
+        async with await api.transaction(token=TOKEN) as tx:
+            with pytest.raises(PipeException):
+                await tx.query(sql='select 1')
+            await getattr(tx, end)()
+        assert fake.pipes[0].tools == ['begin', 'execute']
+        assert fake.pipes[0].closes == 1
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize('code', [None, 'TASK_ENGINE_UNAVAILABLE'])
