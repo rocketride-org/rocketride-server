@@ -977,14 +977,14 @@ class VectorStoreToolMixin:
 
     @staticmethod
     def _vectordb_clean_object_ids(tool: str, object_ids: Any) -> Tuple[Optional[List[str]], Optional[str]]:
-        """Return the stripped, de-duplicated object IDs of a write tool, or an error message.
+        """Return distinct nonblank object IDs in order, or an error message.
 
-        Order is kept. The store's control row is refused here, before any
-        write tool reaches the driver.
+        Spaces are part of the ID. Trimming one can target a different
+        document. Refuse the store's control row before calling the driver.
         """
         if not isinstance(object_ids, list) or not object_ids:
             return None, f'{tool} requires a non-empty "object_ids" array'
-        clean_ids = list(dict.fromkeys(str(oid).strip() for oid in object_ids if str(oid).strip()))
+        clean_ids = list(dict.fromkeys(oid for oid in map(str, object_ids) if oid.strip()))
         if not clean_ids:
             return None, f'{tool}: no valid object IDs provided'
         if CONTROL_OBJECT_ID in clean_ids:
@@ -1289,8 +1289,8 @@ class VectorStoreToolMixin:
                 skipped += 1
                 continue
             content = str(raw.get('content', '')).strip()
-            object_id = str(raw.get('object_id', '')).strip()
-            if not content or not object_id:
+            object_id = str(raw.get('object_id', ''))
+            if not content or not object_id.strip():
                 skipped += 1
                 continue
             if object_id == CONTROL_OBJECT_ID:
@@ -1711,8 +1711,8 @@ class VectorStoreToolMixin:
             return self._vectordb_tools_refused('get')
         store = self._vectordb_store()
 
-        object_id = (args.get('object_id') or '').strip()
-        if not object_id:
+        object_id = args.get('object_id') or ''
+        if not object_id.strip():
             return {'success': False, 'error': 'object_id is required'}
         if object_id == CONTROL_OBJECT_ID:
             return {
