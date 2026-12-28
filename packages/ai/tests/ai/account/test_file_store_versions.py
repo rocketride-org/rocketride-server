@@ -845,40 +845,60 @@ async def test_lock_directory_stays_bounded_across_many_unique_file_deletes():
         shutil.rmtree(root, ignore_errors=True)
 
 
-#: How long one batch of store operations may run before the test calls it hung. A catcher for a real deadlock,
-#: never a measure of speed: a loaded machine takes many seconds over 200 writes that each take a lock file, and
-#: the store bounds every lock wait itself (``_LOCK_WAIT_SECONDS``), so a starved operation raises long before this
-_HANG_GUARD_SECONDS = 600.0
+#: pytest's own limit for the test whose batches the guard below watches: the same number as the default in
+#: pyproject.toml, named here because the guard must speak before it, and set on that test with the ``thread``
+#: method, which is what ends a run whose worker is really stuck (it prints every thread's stack and exits the
+#: process; the default method on Linux and macOS fails the test and then waits for the stuck worker for ever)
+_STUCK_RUN_SECONDS = 600
+
+#: How long one batch of store operations may run before the test says it hung. A catcher for a real deadlock,
+#: never a measure of speed: a loaded machine took over a minute for 200 writes that each take a lock file. Half
+#: of ``_STUCK_RUN_SECONDS``, so the guard says "deadlock" while pytest's limit has yet to end the run
+_HANG_GUARD_SECONDS = 300.0
+
+
+def _say_hung(message: str) -> None:
+    """Say at once that a batch hung: on stderr, which pytest's timeout prints with the threads' stacks when it ends the run."""
+    print(message, file=sys.stderr, flush=True)
 
 
 async def _to_the_end(operations, what: str) -> list:
-    """Run store operations at once and answer their results; a batch that never ends fails as a deadlock.
+    """Run store operations at once and answer their results; a batch that does not end is named a deadlock.
 
-    The wait never cancels and then waits for what it cancelled, as ``asyncio.wait_for`` does: a store
-    operation takes a cancel only once its worker has ended (``run_to_end``), so a worker that is stuck
-    would hold such a wait for ever and the deadlock would never be reported. An operation that fails
-    ends the wait at once with its own error.
+    An operation that fails ends the wait at once with its own error; the others are asked to stop and
+    are not waited for.
 
-    Reporting the deadlock does not end a worker thread that is stuck: Python joins its worker threads
-    as it exits, so the test run fails here by name and may still not end by itself.
+    A batch still out at ``_HANG_GUARD_SECONDS`` is said to be hung at once (``_say_hung``), and then
+    waited for to its end, never cancelled: a store operation takes a cancel only once its worker has
+    ended (``run_to_end``), so cancelling would not end it, and a test that returned while a worker is
+    stuck would leave a run that cannot end (Python joins its worker threads as it exits). Operations
+    that do end fail the test as the deadlock it was called. Operations that never end are ended by
+    pytest's limit on the test (``_STUCK_RUN_SECONDS``, the ``thread`` method), whose report carries the
+    "deadlock" line and the stack of every stuck worker.
     """
     tasks = [asyncio.ensure_future(operation) for operation in operations]
     done, pending = await asyncio.wait(tasks, timeout=_HANG_GUARD_SECONDS, return_when=asyncio.FIRST_EXCEPTION)
-    # Asked to stop and not waited for: the test's result does not depend on when, or whether, they end
-    for task in pending:
-        task.cancel()
-    for task in tasks:
-        if task in done and task.exception() is not None:
-            raise task.exception()
+    failed = next((task for task in tasks if task in done and task.exception() is not None), None)
+    if failed is not None:
+        for task in pending:
+            task.cancel()
+        raise failed.exception()
     if pending:
-        raise AssertionError(f'deadlock: {what} did not end in {_HANG_GUARD_SECONDS:g} seconds')
+        message = f'deadlock: {what} did not end in {_HANG_GUARD_SECONDS:g} seconds'
+        _say_hung(message)
+        await asyncio.wait(pending)
+        # Whatever they ended with is read, so none is reported as never retrieved; the batch failed as a whole
+        for task in pending:
+            if not task.cancelled():
+                task.exception()
+        raise AssertionError(message)
     return [task.result() for task in tasks]
 
 
 def _every_stripe_is_free(root: str) -> int:
     """Take and release exclusively each lock stripe of the store rooted there; answers how many there are.
 
-    A stripe an operation still holds is refused by the store's own bounded wait, naming the holder.
+    A stripe an operation still holds is refused by the store's own bounded wait.
     """
     from pathlib import Path
 
@@ -899,19 +919,32 @@ async def _stuck_as_a_store_operation(release: threading.Event) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_batch_whose_worker_is_stuck_fails_as_a_deadlock(monkeypatch):
-    """Red while the guard cancelled and then waited: a store operation defers its cancel, so the guard never fired."""
-    monkeypatch.setattr(sys.modules[__name__], '_HANG_GUARD_SECONDS', 0.05)
+async def test_a_batch_whose_worker_is_stuck_is_said_to_be_a_deadlock_while_it_is_still_stuck(monkeypatch):
+    """The guard speaks while the worker is stuck, not once it has ended: a store operation defers its cancel.
+
+    The worker is released by the guard's own words, so the order is the test's and no clock's: it is
+    stuck until the guard has spoken, and the batch then ends and fails as the deadlock it was called.
+    """
     release = threading.Event()
-    stuck = asyncio.ensure_future(_stuck_as_a_store_operation(release))
+    said = []
+
+    def say(message: str) -> None:
+        said.append((message, release.is_set()))
+        release.set()
+
+    monkeypatch.setattr(sys.modules[__name__], '_HANG_GUARD_SECONDS', 0.05)
+    monkeypatch.setattr(sys.modules[__name__], '_say_hung', say)
     try:
         with pytest.raises(AssertionError, match='deadlock: the writes did not end in 0.05 seconds'):
-            await _to_the_end([stuck], 'the writes')
-        assert not stuck.done(), 'the guard reported the deadlock without waiting for the stuck worker'
+            await _to_the_end([_stuck_as_a_store_operation(release)], 'the writes')
+        assert said == [('deadlock: the writes did not end in 0.05 seconds', False)]
     finally:
         release.set()
-        with pytest.raises(asyncio.CancelledError):
-            await stuck
+
+
+def test_the_guard_speaks_before_pytests_limit_ends_the_run():
+    """The guard is a hang catcher that must be heard: pytest's limit on the test is the later of the two."""
+    assert _HANG_GUARD_SECONDS < _STUCK_RUN_SECONDS
 
 
 @pytest.mark.asyncio
@@ -934,12 +967,17 @@ async def test_an_operation_that_fails_ends_the_batch_at_once_with_its_own_error
 
 
 @pytest.mark.asyncio
-async def test_concurrent_striped_locked_operations_do_not_deadlock():
+@pytest.mark.timeout(_STUCK_RUN_SECONDS, method='thread')
+async def test_concurrent_striped_locked_operations_do_not_deadlock(monkeypatch):
     """Operations at once on more paths than there are stripes all end, leave no stripe held, and keep each file's own bytes.
 
     What is counted is the work, not the time it took: every write answers a version, every read answers
     its own file's content, every file is gone after its delete, and every stripe can be taken afterwards.
     """
+    # The store fails a write that waited 10 seconds for its stripe (_LOCK_WAIT_SECONDS). On a stalled machine
+    # one slow write then fails its neighbour on the stripe with nothing wrong with the lock, so those 10
+    # seconds would measure the machine. A minute keeps the wait bounded: a leaked lock is still refused, later
+    monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 60.0)
     root = tempfile.mkdtemp()
     try:
         istore = FilesystemStore(f'filesystem://{root}')
