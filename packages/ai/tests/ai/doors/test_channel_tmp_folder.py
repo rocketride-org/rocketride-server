@@ -43,7 +43,7 @@ import pytest
 
 import ai.account
 from ai.account.models import AccountInfo, RequestContext
-from ai.account.store import Store
+from ai.account.store import StorageError, Store
 from ai.account.store_providers.filesystem import FilesystemStore
 from ai.common.chat import ChatBase
 from ai.common.llm_base import LLMBase
@@ -800,13 +800,202 @@ async def test_a_discarded_write_grants_no_read_and_leaves_nothing(files):
     await node_doors.release_engine(engine)
 
 
-async def test_a_write_left_open_at_the_requests_end_leaves_nothing(files):
-    # The binding ends with the write still open: it is discarded and its name was never the request's
+@pytest.mark.parametrize('end', ['binding', 'engine'])
+async def test_a_write_left_open_at_the_requests_end_leaves_nothing(files, end):
+    # The binding (or the engine) ends with the write still open: it is discarded and its name was never the
+    # request's, so the claim's placeholder goes too
     engine = _Engine({'c1': (TEAM_PUB, KEYED)})
     handle = (await _ask(engine, 'fs_open', correlationId='c1', path='new.png', mode='w', **TMP))[0]['handle']
     await _ask(engine, 'fs_write', b'half', correlationId='c1', handle=handle, **TMP)
+    if end == 'binding':
+        await node_doors.release_binding(engine, 'c1')
+    else:
+        await node_doors.release_engine(engine)
+    assert _stored(files) == []
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize('end', ['binding', 'engine'])
+async def test_a_claim_that_cannot_be_removed_leaves_the_others_removed(files, monkeypatch, end):
+    # Failing first: the first claim whose removal failed stopped the end, and every later claim stayed
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    for name in ('stuck.png', 'second.png', 'third.png'):
+        await _ask(engine, 'fs_open', correlationId='c1', path=name, mode='w', **TMP)
+    backend = files._store
+    real = backend.delete_file
+
+    async def refusing(filename, expected_version=None):
+        if filename.endswith('/stuck.png'):
+            raise StorageError('the disk refused')
+        return await real(filename, expected_version=expected_version)
+
+    monkeypatch.setattr(backend, 'delete_file', refusing)
+    if end == 'binding':
+        await node_doors.release_binding(engine, 'c1')
+    else:
+        await node_doors.release_engine(engine)
+    # The one that failed stays (nothing in the server holds it any more); every other goes, and the binding's
+    # handle owner is forgotten as at any end
+    assert _stored(files) == ['users/alice/files/.tmp/stuck.png']
+    assert engine.engine_id not in node_doors._engine_conns
+    await node_doors.release_engine(engine)
+
+
+async def test_a_claim_a_discard_could_not_remove_goes_at_the_requests_end(files, monkeypatch):
+    # Failing first: the discard answered the store's error and dropped the claim, so nothing removed it later
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    handle = (await _ask(engine, 'fs_open', correlationId='c1', path='new.png', mode='w', **TMP))[0]['handle']
+    backend = files._store
+    real = backend.delete_file
+    refused = []
+
+    async def refusing_once(filename, expected_version=None):
+        if not refused:
+            refused.append(filename)
+            raise StorageError('the disk refused')
+        return await real(filename, expected_version=expected_version)
+
+    monkeypatch.setattr(backend, 'delete_file', refusing_once)
+    # The discard itself is done: the placeholder is the door's to remove, at the binding's end
+    await _ask(engine, 'fs_discard', correlationId='c1', handle=handle, **TMP)
+    assert _stored(files) == ['users/alice/files/.tmp/new.png']
     await node_doors.release_binding(engine, 'c1')
     assert _stored(files) == []
+    await node_doors.release_engine(engine)
+
+
+async def test_a_claimed_write_whose_commit_fails_leaves_nothing_and_is_not_the_requests(files, monkeypatch):
+    # Failing first: the failed close left the claim's placeholder in the owner's .tmp for good
+    backend = files._store
+
+    async def failing(filename, context):
+        await backend.discard_write(filename, context)
+        raise StorageError('the commit failed')
+
+    monkeypatch.setattr(backend, 'close_write', failing)
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    handle = (await _ask(engine, 'fs_open', correlationId='c1', path='new.png', mode='w', **TMP))[0]['handle']
+    await _ask(engine, 'fs_write', b'half', correlationId='c1', handle=handle, **TMP)
+    said = await _refused(engine, 'fs_close', handle=handle, mode='w')
+    assert said == 'fs_close: Close failed after 4 bytes; file state indeterminate: the commit failed'
+    assert _stored(files) == []
+    assert await _refused(engine, 'fs_stat', path='new.png') == f'fs_stat: {SAME_REQUEST_ONLY}'
+    await node_doors.release_engine(engine)
+
+
+async def test_a_claim_is_removed_when_the_binding_ends_during_the_open(files, monkeypatch):
+    # The binding ends while the backend opens the write: the open is refused, and the claimed name goes
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    backend = files._store
+    real = backend.open_write
+
+    async def ending(filename):
+        await node_doors.release_binding(engine, 'c1')
+        return await real(filename)
+
+    monkeypatch.setattr(backend, 'open_write', ending)
+    said = await _refused(engine, 'fs_open', path='new.png', mode='w')
+    assert said == 'fs_open: the call this open belongs to has ended, and its file is not kept open'
+    assert _stored(files) == []
+    await node_doors.release_engine(engine)
+
+
+async def test_an_open_cancelled_while_its_claim_lands_leaves_nothing(files, monkeypatch):
+    # Failing first: the create landed and the cancel (the channel's deadline) left its placeholder in the owner's
+    # .tmp, a name no one could read or claim again. The backend's create here has landed and not yet answered when
+    # the cancel comes, as the filesystem store's worker thread does
+    backend = files._store
+    real = backend.write_bytes_if_absent
+    landed, answer = asyncio.Event(), asyncio.Event()
+
+    async def slow(filename, data):
+        created = await real(filename, data)
+        landed.set()
+        await answer.wait()
+        return created
+
+    monkeypatch.setattr(backend, 'write_bytes_if_absent', slow)
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c1', path='new.png', mode='w', **TMP))
+    await landed.wait()
+    assert _stored(files) == ['users/alice/files/.tmp/new.png']
+    opening.cancel()
+    answer.set()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
+    assert _stored(files) == []
+    await node_doors.release_engine(engine)
+
+
+async def test_two_requests_claiming_one_name_at_once_get_one_write_and_the_sentence(files, monkeypatch):
+    # Both creates reach the backend before either answers: the backend's exclusive create decides, one request
+    # writes the file, and the other is told the one sentence and reads nothing of it
+    backend = files._store
+    real = backend.write_bytes_if_absent
+    entered, both = [], asyncio.Event()
+
+    async def together(filename, data):
+        entered.append(filename)
+        if len(entered) == 2:
+            both.set()
+        await both.wait()
+        return await real(filename, data)
+
+    monkeypatch.setattr(backend, 'write_bytes_if_absent', together)
+    engine = _Engine({'c1': (TEAM_PUB, KEYED), 'c2': (TEAM_PUB, KEYED)})
+    answers = await asyncio.gather(
+        *(_ask(engine, 'fs_open', correlationId=cid, path='same.png', mode='w', **TMP) for cid in ('c1', 'c2')),
+        return_exceptions=True,
+    )
+    won = [cid for cid, answer in zip(('c1', 'c2'), answers) if not isinstance(answer, BaseException)]
+    lost = [str(answer) for answer in answers if isinstance(answer, BaseException)]
+    assert len(entered) == 2 and len(won) == 1 and lost == [f'fs_open: {SAME_REQUEST_ONLY}']
+    (winner,) = won
+    loser = 'c2' if winner == 'c1' else 'c1'
+    handle = answers[('c1', 'c2').index(winner)][0]['handle']
+    await _ask(engine, 'fs_write', b'won', correlationId=winner, handle=handle, **TMP)
+    await _ask(engine, 'fs_close', correlationId=winner, handle=handle, mode='w', **TMP)
+    assert await _read(engine, winner, 'same.png', **TMP) == b'won'
+    with pytest.raises(RuntimeError) as denied:
+        await _ask(engine, 'fs_open', correlationId=loser, path='same.png', mode='r', **TMP)
+    assert str(denied.value) == f'fs_open: {SAME_REQUEST_ONLY}'
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize('command', ['fs_open', 'fs_put_json', 'fs_create_json'])
+@pytest.mark.parametrize('name', ['owner.png/x', 'busy.png'], ids=['child-of-a-file', 'being-written'])
+async def test_a_keyed_write_at_a_name_it_cannot_take_answers_the_one_sentence(files, owner_file, command, name):
+    # Failing first: a name inside the owner's file answered the store's own error, naming the server's disk; a name
+    # someone was writing answered "File already open for writing": each told what the owner holds
+    await owner_file()
+    writing = _client()
+    open_handle = await writing.open_write('.tmp/busy.png')
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    arguments = {'mode': 'w'} if command == 'fs_open' else {'value': 1}
+    try:
+        assert await _refused(engine, command, path=name, **arguments) == f'{command}: {SAME_REQUEST_ONLY}'
+    finally:
+        await writing.discard_write(open_handle)
+    assert _stored(files) == ['users/alice/files/.tmp/owner.png']
+    await _owners_file_is_unread_and_unchanged(engine, files)
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize('away', ['fs_delete', 'fs_rename'])
+async def test_a_name_the_request_deleted_or_renamed_away_is_not_its_own_any_more(files, away):
+    # Failing first: the request read what the owner later wrote at a name it had deleted, or renamed away
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    await _write(engine, 'c1', 'a.png', b'mine', **TMP)
+    if away == 'fs_delete':
+        await _ask(engine, 'fs_delete', correlationId='c1', path='a.png', **TMP)
+    else:
+        await _write(engine, 'c1', 'b.png', b'old', **TMP)
+        await _ask(engine, 'fs_rename', correlationId='c1', old_path='a.png', new_path='b.png', overwrite=True, **TMP)
+        assert await _read(engine, 'c1', 'b.png', **TMP) == b'mine'
+    await _client().write('.tmp/a.png', b'private')
+    for command, arguments in (('fs_stat', {'path': 'a.png'}), ('fs_open', {'path': 'a.png', 'mode': 'r'})):
+        assert await _refused(engine, command, **arguments) == f'{command}: {SAME_REQUEST_ONLY}'
+    assert await _client().read('.tmp/a.png') == b'private'
     await node_doors.release_engine(engine)
 
 
@@ -927,4 +1116,44 @@ async def test_a_keyed_callers_question_naming_the_owners_tmp_is_answered_with_t
     assert answer.error.code == 'invalid_request'
     assert f"the image item '{path}' cannot be read" in answer.error.message
     assert SAME_REQUEST_ONLY in answer.error.message
+    await node_doors.release_engine(engine)
+
+
+# ==== A store's failure names the node's path, never the server's ================
+
+#: Requests the store refuses or fails on, each with the words its refusal begins with: the node's own path, then
+#: (for a failure of the server's file system) the system's reason, or the missing file
+_FAILING = (
+    ('fs_open', {'path': 'file.png/x', 'mode': 'w'}, 'fs_open: file.png/x: '),
+    ('fs_put_json', {'path': 'file.png/x', 'value': 1}, 'fs_put_json: file.png/x: '),
+    ('fs_create_json', {'path': 'file.png/x', 'value': 1}, 'fs_create_json: file.png/x: '),
+    ('fs_mkdir', {'path': 'file.png/sub'}, 'fs_mkdir: file.png/sub: '),
+    ('fs_rename', {'old_path': 'mine.png', 'new_path': 'file.png/x'}, 'fs_rename: mine.png to file.png/x: '),
+    ('fs_delete', {'path': 'dir'}, 'fs_delete: dir: '),
+    ('fs_delete', {'path': 'absent.png'}, 'fs_delete: File not found: absent.png'),
+    ('fs_open', {'path': 'absent.png', 'mode': 'r'}, 'fs_open: File not found: absent.png'),
+    ('fs_get_json', {'path': 'absent.json'}, 'fs_get_json: File not found: absent.json'),
+    ('fs_rename', {'old_path': 'absent.png', 'new_path': 'b.png'}, 'fs_rename: File not found: absent.png'),
+)
+
+
+@pytest.mark.parametrize('folder', ['.node-storage', '.tmp'])
+async def test_a_store_failure_names_the_nodes_path_and_never_the_servers(files, folder):
+    # Failing first: the store's own error came back whole, naming the file's key in the store (users/alice/...)
+    # and, for a failure of the file system, its path on the server's disk
+    extra = TMP if folder == '.tmp' else {}
+    engine = _Engine({'c1': (TEAM_PUB, ALICE)})
+    for path in ('file.png', 'mine.png', 'dir/inner.png'):
+        await _write(engine, 'c1', path, b'x', **extra)
+    for command, arguments, begins in _FAILING:
+        with pytest.raises(RuntimeError) as failed:
+            await _ask(engine, command, correlationId='c1', **arguments, **extra)
+        said = str(failed.value)
+        assert said.startswith(begins), said
+        assert 'users/' not in said and 'users\\' not in said and files.disk.name not in said, said
+        if 'File not found' in begins:
+            assert said == begins
+        else:
+            # The system's reason follows, in its own words and with no path
+            assert len(said) > len(begins), said
     await node_doors.release_engine(engine)

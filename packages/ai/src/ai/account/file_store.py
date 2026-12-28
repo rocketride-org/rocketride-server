@@ -71,7 +71,15 @@ from .roots import (
     parse_root,
     team_name_key,
 )
-from .store import IStore, StorageError, StorageNotFoundError, VersionMismatchError, fold_path, run_to_end
+from .store import (
+    IStore,
+    PathInUseError,
+    StorageError,
+    StorageNotFoundError,
+    VersionMismatchError,
+    fold_path,
+    run_to_end,
+)
 
 # Sentinel file used to represent empty directories on object stores
 DIR_MARKER = '.dirmarker'
@@ -1552,12 +1560,12 @@ class FileStore:
             Handle ID string.
 
         Raises:
-            StorageError: If the path is already open for writing.
+            PathInUseError: If the path is already open for writing.
         """
         connection_id = self._ctx.conn_id
         full_path = self._full_path(path)
         if self._has_exclusive_conflict(full_path):
-            raise StorageError(f'File already open for writing: {path}')
+            raise PathInUseError(f'File already open for writing: {path}')
         if connection_id and self._count_handles_for(connection_id) >= MAX_HANDLES_PER_CONNECTION:
             raise StorageError(f'Too many open handles for connection {connection_id}')
 
@@ -1852,11 +1860,12 @@ class FileStore:
             Number of bytes written.
 
         Raises:
-            StorageError: If the file is already open for writing, or the write fails.
+            PathInUseError: If the file is already open for writing.
+            StorageError: If the write fails.
         """
         full_path = self._full_path(path)
         if self._has_exclusive_conflict(full_path):
-            raise StorageError(f'File already open for writing: {path}')
+            raise PathInUseError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
             # The bytes as given, so what read() returns through the handle
@@ -1937,9 +1946,10 @@ class FileStore:
                 version. It holds even when the file already holds exactly
                 these bytes: a create is a create-once claim, and a version
                 is the caller's view, not the content's.
+            PathInUseError: The path is open for writing here (a handle, or
+                an unconditional write in flight); nothing was written.
             StorageError: If the value is not serialisable, exceeds
-                MAX_CHUNK_SIZE, the path is open for writing here, or the
-                write fails.
+                MAX_CHUNK_SIZE, or the write fails.
         """
         # 1. The document's bytes, refused before any write when the value cannot be stored whole
         payload = self._json_payload(path, value)
@@ -1959,7 +1969,7 @@ class FileStore:
         full_path = self._full_path(path)
         if if_version is UNCONDITIONAL:
             if self._has_exclusive_conflict(full_path):
-                raise StorageError(f'File already open for writing: {path}')
+                raise PathInUseError(f'File already open for writing: {path}')
             self._write_locks.add(full_path)
             try:
                 # 3. One backend write. write_object stores the payload's bytes as given, which
@@ -1973,7 +1983,7 @@ class FileStore:
         if if_version is not None and (not isinstance(if_version, str) or not if_version):
             raise StorageError(f'A JSON write condition is a version string or None, not {if_version!r}: {path}')
         if full_path in self._write_locks:
-            raise StorageError(f'File already open for writing: {path}')
+            raise PathInUseError(f'File already open for writing: {path}')
         self._conditional_writes[full_path] = self._conditional_writes.get(full_path, 0) + 1
         try:
             if if_version is None:
@@ -2037,9 +2047,9 @@ class FileStore:
             True when this call created the document; False when a file was already there.
 
         Raises:
+            PathInUseError: The path is open for writing here; nothing was written.
             StorageError: If the value is not serialisable, exceeds
-                MAX_CHUNK_SIZE, the path is open for writing here, or the
-                write fails.
+                MAX_CHUNK_SIZE, or the write fails.
         """
         # 1. The document, bounded as put_json's is
         payload = self._json_payload(path, value)
@@ -2047,7 +2057,7 @@ class FileStore:
         # 2. The single-process write lock, as put_json holds it, then the backend's atomic create
         full_path = self._full_path(path)
         if self._has_exclusive_conflict(full_path):
-            raise StorageError(f'File already open for writing: {path}')
+            raise PathInUseError(f'File already open for writing: {path}')
         self._write_locks.add(full_path)
         try:
             return await self._store.write_bytes_if_absent(full_path, payload)
