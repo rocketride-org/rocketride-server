@@ -28,6 +28,81 @@
 			"description": "Select the Gemini vision model for accessibility descriptions",
 			"default": "gemini-3.5-flash-lite",
 			"enum": {
+				"gemini-3-flash-preview": {
+					"title": "Gemini 3 Flash Preview",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.1-flash-lite-preview": {
+					"title": "Gemini 3.1 Flash Lite Preview",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.1-pro-preview": {
+					"title": "Gemini 3.1 Pro Preview",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.1-pro-preview-customtools": {
+					"title": "Gemini 3.1 Pro Preview Custom Tools",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.5-flash": {
+					"title": "Gemini 3.5 Flash",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-3.7-flash": {
+					"title": "Gemini 3.7 Flash",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-4-argon": {
+					"title": "Gemini 4 Argon",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 943718 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-4-helium": {
+					"title": "Gemini 4 Helium",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 1048576 }
+					]
+				},
+				"gemini-flash-latest": {
+					"title": "Gemini Flash Latest",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"gemini-flash-lite-latest": {
+					"title": "Gemini Flash Lite Latest",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 }
+					]
+				},
+				"gemini-pro-latest": {
+					"title": "Gemini Pro Latest",
+					"properties": [
+						{ "name": "modelOutputTokens", "type": "constant", "default": 943718 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"gemini-helium": {
 					"title": "Gemini Helium",
 					"properties": [
