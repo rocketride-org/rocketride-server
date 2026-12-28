@@ -364,7 +364,7 @@ describe('the script', () => {
 		writeFileSync(path.join(root, 'changelog.d', '7-new.added.md'), files['7-new.added.md']);
 		assert.match(
 			run('collect-changelog.mjs').stdout,
-			/Collected 0 file[\s\S]*7-new\.added\.md: already in CHANGELOG\.md, not added again: - \*\*new\*\*: added/
+			/7-new\.added\.md: already in CHANGELOG\.md, not added again: - \*\*new\*\*: added\nCollected 0 file/
 		);
 		assert.equal(changelogNow(), cut);
 		assert.equal(existsSync(path.join(root, 'changelog.d', '7-new.added.md')), false);

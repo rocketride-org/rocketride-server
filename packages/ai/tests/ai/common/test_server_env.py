@@ -412,7 +412,7 @@ def test_every_renamed_setting_is_documented_in_changelog():
     An entry waits in changelog.d/ until a version bump moves it into CHANGELOG.md.
     """
     root = Path(__file__).resolve().parents[5]
-    waiting = [file for file in (root / 'changelog.d').glob('*.md') if file.name != 'README.md']
+    waiting = [file for file in (root / 'changelog.d').glob('[!.]*.md') if file.name != 'README.md']
     files = [root / 'CHANGELOG.md', *waiting]
     changelog = '\n'.join(file.read_text(encoding='utf-8') for file in files)
     for old, new in RENAMED_SETTINGS.items():

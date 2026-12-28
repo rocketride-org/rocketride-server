@@ -246,10 +246,11 @@ function main(argv) {
 		return 1;
 	}
 	writeFileSync(changelogPath, result.text);
-	for (const { name } of fragments) rmSync(join(dir, name));
-	console.log(`Collected ${result.added.length} file(s) of ${FRAGMENT_DIR}/ into [Unreleased].`);
+	// Said before the files go: after a stop in between, the next run says it again
 	for (const { name, entry } of result.present)
 		console.log(`${name}: already in CHANGELOG.md, not added again: ${entry.split('\n')[0].slice(0, 80)}`);
+	for (const { name } of fragments) rmSync(join(dir, name));
+	console.log(`Collected ${result.added.length} file(s) of ${FRAGMENT_DIR}/ into [Unreleased].`);
 	return 0;
 }
 
