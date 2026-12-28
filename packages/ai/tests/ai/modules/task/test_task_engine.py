@@ -45,6 +45,7 @@ from rocketride import TASK_STATE
 from ai.constants import CONST_STATUS_HISTORY_LIMIT
 from ai.modules.task import credential_scrub
 from ai.modules.task.launcher import SubprocessLauncher
+from ai.modules.task.launcher.base import finish_through_cancels
 from ai.modules.task.launcher.docker import DockerLauncher
 from ai.modules.task.launcher.k8s import K8sLauncher
 from ai.modules.task.launcher.subprocess import SubprocessLaunch
@@ -3731,6 +3732,78 @@ async def test_a_start_cancelled_while_its_failed_run_tears_down_lets_the_teardo
         with pytest.raises(RuntimeError, match='no image'):
             await asyncio.wait_for(start, timeout=5)
     assert teardown == ['done']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'fails, cancelled, reason, outcome, recorded',
+    [
+        (True, False, 'shutdown', 'error', None),
+        (False, False, 'shutdown', 'interrupted', 'shutdown'),
+        (False, True, 'shutdown', 'interrupted', 'shutdown'),
+        (True, False, 'user', 'cancelled', 'user'),
+    ],
+    ids=['it had failed', 'the stop cut it short', 'the stop cancels its caller too', 'it had failed, a user stops it'],
+)
+async def test_a_start_that_had_failed_as_the_servers_stop_came_is_recorded_as_a_failure(
+    fails, cancelled, reason, outcome, recorded, monkeypatch
+):
+    """The stop comes while the runtime undoes its start: the run's record gives the reason the start's error gives (#4532)."""
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    undoing, let_end, run_log = asyncio.Event(), asyncio.Event(), MagicMock(end_run=AsyncMock())
+
+    async def start_that_is_undone(spec):
+        try:
+            if fails:
+                raise RuntimeError('no image')
+            undoing.set()
+            await asyncio.Event().wait()
+        finally:
+            undoing.set()
+            await finish_through_cancels(let_end.wait())
+
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=start_that_is_undone))
+    # Its end is the real one
+    ending = vars(_ending_task(1, was_running=False))
+    vars(t).update({name: value for name, value in ending.items() if name not in vars(t)}, _status=ending['_status'])
+    t._terminated = lambda: TaskEngine._terminated(t)
+    t._server.broadcast_server_event = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+    async with _running_start(t, let_end) as start:
+        await _reach_or_join(undoing, start)
+        stop = asyncio.ensure_future(TaskEngine.stop_task(t, reason=reason))
+        while t._stop_reason is None and not stop.done():
+            await asyncio.sleep(0)
+        if cancelled:
+            start.cancel()
+        let_end.set()
+        (error, _) = await asyncio.wait_for(asyncio.gather(start, stop, return_exceptions=True), timeout=5)
+    if cancelled:
+        assert isinstance(error, asyncio.CancelledError)
+    else:
+        assert ('no image' if fails else 'server is stopping') in str(error)
+    run_log.end_run.assert_awaited_once()
+    assert run_log.end_run.await_args.args[0] == outcome
+    assert run_log.end_run.await_args.kwargs['reason'] == recorded == t._stop_reason
+    assert t._status.status == ('Stopped' if recorded else 'Failed to start')
+
+
+@pytest.mark.asyncio
+async def test_a_start_that_fails_after_its_launch_leaves_the_servers_stop_as_the_reason(monkeypatch):
+    """The stop ends what was launched, so a failure after it may be the stop's own work (#4532)."""
+    before = []
+
+    async def cut_off():
+        before.append(t._failed_by_itself)
+        t._stop_reason = 'shutdown'  # what stop_task records when it arrives now
+        raise RuntimeError('the pipe is closed')
+
+    monkeypatch.setattr(TaskEngine, 'TaskDbgStdio', lambda **kwargs: SimpleNamespace(connect=cut_off))
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=AsyncMock(return_value=MagicMock())))
+    t._failed_by_itself = True  # the last run's
+    with pytest.raises(RuntimeError, match='the pipe is closed'):
+        await TaskEngine.start_task(t)
+    assert before == [False] and t._failed_by_itself is False
 
 
 @pytest.mark.asyncio

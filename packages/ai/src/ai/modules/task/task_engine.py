@@ -2245,6 +2245,10 @@ class TaskEngine(DAPBase):
     # holder reads the end (holder_exit_text) goes by it, not by a stop asked for after the end; None before an end
     _ended_stop: Optional[Tuple[Optional[str]]] = None
 
+    # This run's start failed before its runtime returned a launch, and not because the server stops: that stop, come
+    # while the failure was undone or since, is not why the run ended (_teardown)
+    _failed_by_itself = False
+
     # The runtime's start while it runs (start_task): a stop cancels it, and the runtime removes what it made
     _launching: Optional[asyncio.Task] = None
 
@@ -4399,6 +4403,9 @@ class TaskEngine(DAPBase):
         # ended, so the reason is read again after that wait
         stop_reason = self._stop_reason
         end_observed = self._crash is not None or self._launch is None or self._launch.returncode is not None
+        if self._failed_by_itself and stop_reason == CONST_SHUTDOWN_REASON:
+            # The run's record says what the start's error says, and what the scheduler records
+            self._stop_reason = stop_reason = None
 
         # Refused output lines still waiting for their window's summary: a run
         # that ended reports nothing more, and leaves no task behind. Only
@@ -7537,6 +7544,7 @@ class TaskEngine(DAPBase):
             self._crash = None
             self._process_killed = False
             self._start_failed = False
+            self._failed_by_itself = False
             components = (self._pipeline or {}).get('components')
             self._not_a_source = not_a_source_sentence(self.source, components)
             self._node_no_source = not_a_source_sentence(self.source, components, shown="The pipeline's source")
@@ -7857,6 +7865,12 @@ class TaskEngine(DAPBase):
             # is ended by the teardown, which records a failed start: a child
             # that exited 0 by itself meanwhile did not complete a run
             self._start_failed = True
+            self._failed_by_itself = (
+                self._launch is None
+                and not isinstance(e, asyncio.CancelledError)
+                # The error of a start that the server's stop cut short
+                and getattr(e, 'reason', None) != CONST_SHUTDOWN_REASON
+            )
             # Masked before the teardown, which stops masking the values of the controls that let go meanwhile: only
             # the error's first characters, so the mask's work on the loop stays small however large the error is
             said = repr(e)
