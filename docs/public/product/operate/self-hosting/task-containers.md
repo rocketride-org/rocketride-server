@@ -340,7 +340,8 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   Give it more where Docker or the cluster is slow to answer: undoing a start
   waits for that answer.
   An engine killed sooner can leave a container or a Job behind, and logs
-  without their last lines.
+  without their last lines. So can Docker, the cluster or the log store when
+  it refuses a request during the stop.
 - Task containers can reach whatever the Docker network allows. Restrict
   egress on the host if tasks must not reach your internal network. On Docker
   Desktop they can also reach services on the host's loopback, the engine's
