@@ -83,16 +83,21 @@ function mediaKindOf(name: string, summary: ServiceSummary): MediaKind | undefin
 	return MEDIA_KINDS.find((kind) => out.includes(kind) && summary.classType?.includes(kind));
 }
 
+/** The lanes that carry media in: a node that gives media out of these only passes on or transforms what it was given (a source, a resizer, the parser of an object's raw data). */
+const MEDIA_IN_LANES: ReadonlySet<string> = new Set<string>([...MEDIA_KINDS, 'tags', '_source']);
+
 /**
- * The engine's media nodes by service, each with its title: every node of the services list that mediaKindOf
- * classes as one, the same test that picks the nodes generate_media chooses among, whether or not its full
- * definition can be read. The approvals read it to tell a pipeline that makes media (approval.ts, MEDIA_CAP).
+ * Whether a node may make media that costs, for the generation cap (approval.ts MEDIA_CAP), from what its catalog
+ * entry declares: it gives an image, audio or video lane out of a lane that carries no media (text, documents,
+ * questions, answers). That holds for generate_media's nodes and the speech nodes alike, whatever the node is
+ * named, and not for one that turns media it is given into other media. A node with no catalog entry counts. It
+ * is not generate_media's node choice, which stays mediaKindOf.
  *
- * @throws When the services list cannot be read.
+ * @param summary - The node's entry in the services list, as getServices serves it; undefined when the list has none.
  */
-export async function readMediaServices(c: Pick<RocketRideClient, 'getServices'>): Promise<ReadonlyMap<string, string>> {
-	const { services } = await c.getServices();
-	return new Map(Object.entries(services).flatMap(([name, summary]): Array<[string, string]> => (mediaKindOf(name, summary) ? [[name, summary.title || name]] : [])));
+export function makesMedia(summary: Pick<ServiceSummary, 'lanes'> | undefined): boolean {
+	if (!summary) return true;
+	return Object.entries(summary.lanes ?? {}).some(([from, out]) => !MEDIA_IN_LANES.has(from) && out.some((lane) => MEDIA_KINDS.some((kind) => kind === lane)));
 }
 
 /** The names of the nodes among the engine's service summaries whose full definitions are read: the providers' and the media nodes'. */

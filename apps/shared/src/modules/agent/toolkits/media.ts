@@ -55,7 +55,7 @@
 import type { Answer, MediaItem, RocketRideClient } from 'rocketride';
 
 import { MEDIA_KINDS, MEDIA_MODEL_NOUNS, MEDIA_NOUNS, MEDIA_TITLES, mediaReady, type MediaKind, type MediaOffer, type MediaSettings } from '../model';
-import { mediaFor, readMediaServices, sendMedia, type MediaTarget } from '../modelEngine';
+import { makesMedia, mediaFor, sendMedia, type MediaTarget } from '../modelEngine';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { NeedsInputRequest } from '../turn';
 import { brief, findSecrets, isJsonObject, textArg, type ClientGetter } from './common';
@@ -255,30 +255,38 @@ export class MediaToolkit extends AgentToolkit {
 // =============================================================================
 
 /**
- * The media nodes a pipeline holds, by title, in its order: each of its components whose provider is one of the
- * engine's media nodes (readMediaServices). A tool_pipe's inline sub-pipeline is wired on the same canvas, so its
- * nodes are among the components; nothing outside the document is read.
+ * A pipeline as the client sends it: every `{ "pipeline": { ... } }` wrapper taken off. The agent's read of a
+ * file takes one off (common.ts unwrap) and the client's send another, so a file wrapped twice still runs; this
+ * takes off all of them, so what is read here is never less than what runs.
  *
- * @param pipeline - The pipeline document, as a run call sends it.
- * @param media - The engine's media nodes, by service, with their titles.
+ * @param pipeline - The pipeline as a run call carries it.
  */
-function mediaNodesIn(pipeline: unknown, media: ReadonlyMap<string, string>): string[] {
-	const components = isJsonObject(pipeline) && Array.isArray(pipeline.components) ? pipeline.components.filter(isJsonObject) : [];
-	return components.flatMap((component) => {
-		const title = typeof component.provider === 'string' ? media.get(component.provider) : undefined;
-		return title === undefined ? [] : [title];
-	});
+export function sentPipeline(pipeline: unknown): unknown {
+	let at = pipeline;
+	while (isJsonObject(at) && isJsonObject(at.pipeline)) at = at.pipeline;
+	return at;
 }
 
 /**
- * The media nodes a pipeline holds, by title (mediaNodesIn), against the engine's services list. A pipeline with no
- * component holds none, and the list is not read for it.
+ * The media nodes a pipeline holds, by title, in its order: each component whose node may make media that costs,
+ * as its entry in the engine's services list declares (modelEngine.ts makesMedia), or that the list has no entry
+ * for (an uploaded node it does not name). A tool_pipe's inline sub-pipeline is wired on the same canvas, so its
+ * nodes are among the components; nothing outside the document is read. A pipeline with no component holds none,
+ * and the list is not read for it.
  *
+ * @param pipeline - The pipeline as a run call carries it; read as the client sends it (sentPipeline).
  * @throws When the services list cannot be read.
  */
 export async function readPipelineMedia(client: Pick<RocketRideClient, 'getServices'>, pipeline: unknown): Promise<string[]> {
-	if (!isJsonObject(pipeline) || !Array.isArray(pipeline.components) || pipeline.components.length === 0) return [];
-	return mediaNodesIn(pipeline, await readMediaServices(client));
+	const sent = sentPipeline(pipeline);
+	const components = isJsonObject(sent) && Array.isArray(sent.components) ? sent.components.filter(isJsonObject) : [];
+	if (components.length === 0) return [];
+	const { services } = await client.getServices();
+	return components.flatMap((component) => {
+		if (typeof component.provider !== 'string') return [];
+		const summary = Object.hasOwn(services, component.provider) ? services[component.provider] : undefined;
+		return makesMedia(summary) ? [summary?.title || component.provider] : [];
+	});
 }
 
 /**
