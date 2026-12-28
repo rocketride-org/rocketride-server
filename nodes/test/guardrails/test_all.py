@@ -987,6 +987,9 @@ class TestIInstanceLifecycle:
             [{'type': 'text', 'value': 'The holder.'}, {'type': 'json', 'value': {'id': 123456789}}],
             # Private data split over two string values: strings are read joined
             [{'type': 'text', 'value': 'The parts.'}, {'type': 'json', 'value': ['123-45', '6789']}],
+            # By the same rule, cells that are digit strings read as the data their neighbours spell: the
+            # check cannot tell a table of string cells from data split to slip past it, and stops both
+            [{'type': 'text', 'value': 'The chart.'}, {'type': 'json', 'value': ['120', '45', '2024']}],
             # Failing first: private data split between the text and a JSON item, each checked apart
             [{'type': 'text', 'value': 'The SSN is 123-45'}, {'type': 'json', 'value': ['6789']}],
             # Failing first: the reasoning's text leaves with the answer (the Return node writes it out)
@@ -1003,6 +1006,7 @@ class TestIInstanceLifecycle:
             'escaped-break-in-the-first-json',
             'a-number-that-is-an-ssn',
             'split-over-two-strings',
+            'digit-strings-that-spell-an-ssn',
             'split-between-text-and-json',
             'reasoning',
         ],
