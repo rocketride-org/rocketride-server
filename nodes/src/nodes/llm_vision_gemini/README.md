@@ -105,11 +105,14 @@ to perform on each image. The **Prompt** field defaults to
 
 ## Authentication
 
-The node has no `apikey` field and holds no key. Its service declares a `gemini`
-credential, so the key is the one held by an **Agent Connections** connection of the
-Google Gemini type: add one in Settings → Agent Connections with your Google AI API key
-(get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its
-key when the pipeline starts. A pipeline
+The node has no `apikey` field and holds no key. Its service declares a `google`
+credential in its **API key** credential mode, so the key is the Gemini API key held by
+an **Agent Connections** connection of the **Google** type in that mode: add one in
+Settings → Agent Connections, choose **API key** as its credential and enter your Gemini
+API key from Google AI Studio (get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes its default name, `Google API key` (the type's standard name then the title of the one mode this node takes), when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its
+key when the pipeline starts. The node takes only the API key mode: a Google connection
+in another mode (signed in as a user, or a service account) is refused when the pipeline
+starts. A pipeline
 started while the node names no connection is refused with `TASK_AUTH_REQUIRED`
 naming the node ("has no connection yet: pick one in its settings, or add one").
 

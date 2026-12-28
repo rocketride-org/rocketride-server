@@ -16,22 +16,50 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The first four are the fields of the
-	//		node's GitHub connection (see "credentials"): a personal access
-	//		token, or a GitHub App (its App ID, private key and an optional
-	//		installation ID). The rest are the node's own settings.
+	//		Local property definitions. The first six are the fields of the
+	//		node's GitHub connection (see "credentials"): the API URL every
+	//		mode shares, the credential mode selector, and each mode's own
+	//		fields: a personal access token, or a GitHub App (its App ID,
+	//		private key and an optional installation ID). The rest are the
+	//		node's own settings.
 	//
 	"propertyDefinitions": {
+		"github.apiUrl": {
+			"type": "string",
+			"title": "API URL",
+			"format": "url",
+			"default": "https://api.github.com",
+			"required": true,
+			"description": "The GitHub REST API the connection reaches: https://api.github.com for GitHub.com, or https://<host>/api/v3 for GitHub Enterprise Server. Its GraphQL API is found from it (https://api.github.com/graphql, or https://<host>/api/graphql). An https URL with no login, query or fragment; the node sends the token or the App's key only to this server."
+		},
+		"github.credentialMode": {
+			"name": "credentialMode",
+			"type": "string",
+			"title": "Sign in with",
+			"default": "pat",
+			"enum": {
+				"pat": {
+					"title": "Personal access token",
+					"properties": ["github.pat"]
+				},
+				"app": {
+					"title": "GitHub App",
+					"properties": ["github.appId", "github.privateKey", "github.installationId"]
+				}
+			}
+		},
 		"github.pat": {
 			"type": "string",
 			"title": "Personal access token",
-			"description": "A GitHub personal access token: fine-grained and scoped to only the repositories the agent needs, or classic. Fine-grained tokens need Contents, Issues, Pull requests, Actions and Metadata access for the tools that use them. Leave empty for a GitHub App.",
-			"secret": true
+			"description": "A GitHub personal access token: fine-grained and scoped to only the repositories the agent needs, or classic. Fine-grained tokens need Contents, Issues, Pull requests, Actions and Metadata access for the tools that use them.",
+			"secret": true,
+			"required": true
 		},
 		"github.appId": {
 			"type": "string",
 			"title": "App ID",
-			"description": "For a GitHub App: the numeric App ID from your GitHub App's settings page. Leave empty for a personal access token.",
+			"description": "For a GitHub App: the numeric App ID from your GitHub App's settings page.",
+			"required": true,
 			"patternDescription": "must be greater than 0 when it is a number (a client ID such as Iv1.abc123 is also taken)",
 			"pattern": "^(?![\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*([+-]?0+|-[0-9]+)[\\t\\n\\v\\f\\r \\x1c-\\x1f\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]*$)(\\n|[^\\n])*$"
 		},
@@ -40,6 +68,7 @@
 			"title": "App Private Key (.pem)",
 			"description": "For a GitHub App: the PEM private key generated for it. Used to sign short-lived JWTs; never sent to GitHub directly.",
 			"secret": true,
+			"required": true,
 			"options": {
 				"accept": ".pem"
 			}
@@ -190,15 +219,16 @@
 	// Optional:
 	//		The fields of this node's GitHub connection, defined above; the
 	//		node always takes it and beginGlobal reads them with
-	//		self.server.credentials('github'). "oneOf": a connection holds a
-	//		personal access token or a GitHub App (its App ID and private
-	//		key), never both; the installation ID goes with the App.
+	//		self.server.credentials('github'). Every connection holds its
+	//		API URL (GitHub.com or a GitHub Enterprise Server) and states its
+	//		credential mode, which the node reads to choose: "pat", a
+	//		personal access token, or "app", a GitHub App (its App ID and
+	//		private key, and an optional installation ID).
 	//
 	"credentials": {
 		"type": "github",
 		"label": "GitHub",
-		"description": "The GitHub REST and GraphQL API (api.github.com), with a personal access token or a GitHub App. The connection reaches every repository and organization the token or the App's installations can: give it only the repositories and permissions the node needs.",
-		"properties": ["github.pat", "github.appId", "github.privateKey", "github.installationId"],
-		"oneOf": [["pat"], ["appId", "privateKey"]]
+		"description": "The GitHub REST and GraphQL API of GitHub.com or a GitHub Enterprise Server, with a personal access token or a GitHub App. The connection reaches every repository and organization the token or the App's installations can: give it only the repositories and permissions the node needs.",
+		"properties": ["github.apiUrl", "github.credentialMode"]
 	}
 }

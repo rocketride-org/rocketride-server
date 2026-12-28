@@ -50,6 +50,7 @@ from ai.constants import CONST_TASK_DATA_PATH
 from ai.modules.task.launcher import RUNTIMES
 from ai.proc_privacy import make_process_private, should_make_private
 from ai.web import WebServer
+from ai.web.server import is_engine_cancelled
 
 
 def _bind_listen_sockets(server: Any) -> List[socket.socket]:
@@ -374,6 +375,160 @@ Examples:
     return parser
 
 
+async def _watch_cancel(target: asyncio.Task[Any], interval: float = 0.05) -> None:
+    """Cancel ``target`` as soon as the engine's global cancel flag is set."""
+    while not is_engine_cancelled():
+        await asyncio.sleep(interval)
+    target.cancel()
+
+
+async def _shutdown_prepared_server(server: Any) -> None:
+    """Run registered module shutdown hooks when startup aborts before ``server.serve()``."""
+    on_shutdown = getattr(server, '_on_shutdown', None)
+    if not callable(on_shutdown):
+        return
+    try:
+        await on_shutdown()
+    except Exception as exc:  # noqa: BLE001 - best-effort startup rollback
+        warning(f'Cleanup of partially initialized server failed: {exc}')
+
+
+async def _prepare_server(
+    config: Dict[str, Any],
+    prepared: Dict[str, Any],
+) -> WebServer | None:
+    """Run startup checks and register modules, recording the server for ``run()`` rollback on abort."""
+    if is_engine_cancelled():
+        return None
+
+    _require_writable_task_data()
+    if is_engine_cancelled():
+        return None
+
+    # Create the server
+    server = WebServer(config=config, standardEndpoints=False)
+    if is_engine_cancelled():
+        return None
+
+    # After WebServer, which loads the engine's .env: a retired ROCKETRIDE_*
+    # spelling of a server setting refuses the start before anything reads one
+    _require_current_settings()
+
+    # After the .env is loaded (RR_SWITCH_INTERVAL_MS may live there), before anything runs: one value for the
+    # whole server process
+    _set_switch_interval()
+
+    # After WebServer, which loads the engine's .env (RR_PROC_PRIVATE may live
+    # there), and before serving, so before any task exists.
+    _make_engine_private()
+    if is_engine_cancelled():
+        return None
+
+    # After the .env is loaded (RR_STORE_URL may live there), before any module reads the store: a missing or
+    # unreachable store stops the start here, naming it, instead of failing every file operation later
+    await _require_store()
+    if is_engine_cancelled():
+        return None
+
+    # Add our modules
+    server.use('clients')
+    # The task module checks the operator's outbound setting as it starts: one it cannot use
+    # stops the boot here, naming the variable, as the checks above do
+    from ai.modules.task.task_server import OutboundStartError
+
+    # An engine starts with no node, and the server scans no installed node: it loads the shared core alone,
+    # which holds the field definitions a node's settings form is resolved with, and each request resolves
+    # the nodes it needs from the rail. A server started --nodes=<folder> (a developer's, a test suite's)
+    # also reads that folder of node sources, so a node that exists only there, a test node or one being
+    # written, can be run: such a node is the engine's own
+    from ai import ensure_nodes_namespace
+    from rocketlib import loadInstalledNodes
+
+    ensure_nodes_namespace()
+    loadInstalledNodes([])
+    if is_engine_cancelled():
+        return None
+
+    from ai.modules.task.run_log import recover_spool_root
+
+    await recover_spool_root()
+    if is_engine_cancelled():
+        return None
+
+    try:
+        server.use('task')
+    except OutboundStartError as e:
+        raise SystemExit(str(e)) from None
+
+    prepared['server'] = server
+
+    server.use('task_http')
+    server.use('shell')
+    server.use('mcp')
+    if is_engine_cancelled():
+        return None
+
+    # Uniform entry point — OSS is a no-op; SaaS registers all HTTP routes
+    # (Zitadel callback, Stripe webhook, Stripe Connect, Marketplace) and
+    # initialises the database schema before the server starts accepting connections.
+    from ai.account import account
+
+    # Claim the listening port before seeding/init touches the store so a second
+    # server that loses a port clash exits without writing anything
+    prepared['sockets'] = _bind_listen_sockets(server)
+
+    await account.init_account(server)
+    if is_engine_cancelled():
+        return None
+
+    # Start the build worker after init_account so incomplete-deploy recovery
+    # finishes before the startup build sweep inspects queued rows
+    server.app.state.app_build.start()
+
+    # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
+    # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
+    from ai.modules.task import node_store
+
+    await node_store.refresh_declarations()
+    if is_engine_cancelled():
+        return None
+    # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
+    # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
+    # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
+    unreadable = node_store.unavailable()
+    if unreadable:
+        raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')
+
+    # The hold releases of the other server processes, on the bus
+    # init_account just installed (SaaS's Redis one; OSS keeps the in-process
+    # bus), before any command is served
+    server.app.state.task.subscribe_server_bus()
+
+    # The public-page catch-all registers LAST, after every module and account
+    # route, so every real route wins (FastAPI matches in registration order).
+    # It then builds the first page aggregate from the published app manifests.
+    # Bounded: a slow store starts the engine on the legacy page list while the
+    # build finishes in the background; a failed build keeps the legacy list
+    # until the next platform app deploy event or the refresh backstop.
+    from ai.modules.shell import register_public_pages
+
+    await register_public_pages(server)
+    if is_engine_cancelled():
+        return None
+
+    # Launch the filesystem store's stale-temporary sweep only after Uvicorn
+    # has bound its listening sockets so a large store never contends for the
+    # GIL during server boot.
+    from ai.account.store import Store
+
+    start_sweep = getattr(Store.instance().raw_store(), 'start_sweep', None)
+    on_bound = getattr(server, 'on_bound', None)
+    if callable(start_sweep) and callable(on_bound):
+        on_bound(start_sweep)
+
+    return server
+
+
 async def run(config: Dict[str, Any] = None) -> None:
     """
     Entrypoint to run the EAAS WebSocket proxy server.
@@ -384,6 +539,9 @@ async def run(config: Dict[str, Any] = None) -> None:
     Args:
         config: Configuration dict (from argparse or programmatic use)
     """
+    if is_engine_cancelled():
+        return
+
     if config is None:
         config = {}
 
@@ -410,114 +568,63 @@ async def run(config: Dict[str, Any] = None) -> None:
     if config.get('verbose'):
         print('  Verbose logging: enabled')
 
-    _require_writable_task_data()
-
-    # Create the server
-    server = WebServer(config=config, standardEndpoints=False)
-
-    # After WebServer, which loads the engine's .env: a retired ROCKETRIDE_*
-    # spelling of a server setting refuses the start before anything reads one
-    _require_current_settings()
-
-    # After the .env is loaded (RR_SWITCH_INTERVAL_MS may live there), before anything runs: one value for the
-    # whole server process
-    _set_switch_interval()
-
-    # After WebServer, which loads the engine's .env (RR_PROC_PRIVATE may live
-    # there), and before serving, so before any task exists.
-    _make_engine_private()
-
-    # After the .env is loaded (RR_STORE_URL may live there), before any module reads the store: a missing or
-    # unreachable store stops the start here, naming it, instead of failing every file operation later
-    await _require_store()
-
-    # Add our modules
-    server.use('clients')
-    # The task module checks the operator's outbound setting as it starts: one it cannot use
-    # stops the boot here, naming the variable, as the checks above do
-    from ai.modules.task.task_server import OutboundStartError
-
-    # An engine starts with no node, and the server scans no installed node: it loads the shared core alone,
-    # which holds the field definitions a node's settings form is resolved with, and each request resolves
-    # the nodes it needs from the rail. A server started --nodes=<folder> (a developer's, a test suite's)
-    # also reads that folder of node sources, so a node that exists only there, a test node or one being
-    # written, can be run: such a node is the engine's own
-    from ai import ensure_nodes_namespace
-    from rocketlib import loadInstalledNodes
-
-    ensure_nodes_namespace()
-    loadInstalledNodes([])
-
-    from ai.modules.task.run_log import recover_spool_root
-
-    await recover_spool_root()
+    current = asyncio.current_task()
+    watcher = asyncio.create_task(_watch_cancel(current)) if current is not None else None
+    prepared: Dict[str, Any] = {'server': None, 'sockets': []}
+    server: WebServer | None = None
+    pending_exc: BaseException | None = None
     try:
-        server.use('task')
-    except OutboundStartError as e:
-        raise SystemExit(str(e)) from None
-    server.use('task_http')
-    server.use('shell')
-    server.use('mcp')
+        server = await _prepare_server(config, prepared)
+    except asyncio.CancelledError as exc:
+        if is_engine_cancelled():
+            if current is not None:
+                current.uncancel()
+        else:
+            pending_exc = exc
+    except BaseException as exc:
+        pending_exc = exc
+    finally:
+        if watcher is not None:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                if current is not None and current.cancelling() > 0:
+                    if is_engine_cancelled():
+                        current.uncancel()
+                    elif pending_exc is None:
+                        pending_exc = asyncio.CancelledError()
+                    if not watcher.done():
+                        try:
+                            await watcher
+                        except asyncio.CancelledError:
+                            pass
 
-    # Uniform entry point — OSS is a no-op; SaaS registers all HTTP routes
-    # (Zitadel callback, Stripe webhook, Stripe Connect, Marketplace) and
-    # initialises the database schema before the server starts accepting connections.
-    from ai.account import account
+    rollback_target = server or prepared['server']
+    sockets: List[socket.socket] = prepared['sockets']
+    if pending_exc is not None:
+        for sock in sockets:
+            sock.close()
+        if rollback_target is not None:
+            await _shutdown_prepared_server(rollback_target)
+        raise pending_exc
 
-    # Claim the listening port before seeding/init touches the store so a second
-    # server that loses a port clash exits without writing anything.
-    bound_sockets = _bind_listen_sockets(server)
+    if server is None or is_engine_cancelled():
+        for sock in sockets:
+            sock.close()
+        if rollback_target is not None:
+            await _shutdown_prepared_server(rollback_target)
+        return
+
+    # Start the FastAPI server loop on the port claimed before init_account (WebServer.serve owns shutdown on
+    # early exit or lifespan completion)
     try:
-        await account.init_account(server)
-
-        # Start the build worker after init_account so incomplete-deploy recovery
-        # finishes before the startup build sweep inspects queued rows.
-        server.app.state.app_build.start()
-
-        # The credential declarations of the platform's public nodes, from the rail's rows: the credential types
-        # are settled from them. After init_account, which makes the rail readable and, on OSS, seeds it
-        from ai.modules.task import node_store
-
-        await node_store.refresh_declarations()
-        # A rail that cannot be read at the start stops the start, as a store that cannot be reached does: the
-        # reason is in the log line above. A rail that is read and holds no node yet (a seed still running)
-        # does not: a request that names a node whose type is not held reads them again (node_store._learn_types)
-        unreadable = node_store.unavailable()
-        if unreadable:
-            raise SystemExit(f'{unreadable}. Start the server again once the rail can be read.')
-
-        # The hold releases of the other server processes, on the bus
-        # init_account just installed (SaaS's Redis one; OSS keeps the in-process
-        # bus), before any command is served
-        server.app.state.task.subscribe_server_bus()
-
-        # The public-page catch-all registers LAST, after every module and account
-        # route, so every real route wins (FastAPI matches in registration order).
-        # It then builds the first page aggregate from the published app manifests.
-        # Bounded: a slow store starts the engine on the legacy page list while the
-        # build finishes in the background; a failed build keeps the legacy list
-        # until the next platform app deploy event or the refresh backstop.
-        from ai.modules.shell import register_public_pages
-
-        await register_public_pages(server)
-
-        # Launch the filesystem store's stale-temporary sweep only after Uvicorn
-        # has bound its listening sockets so a large store never contends for the
-        # GIL during server boot.
-        from ai.account.store import Store
-
-        start_sweep = getattr(Store.instance().raw_store(), 'start_sweep', None)
-        on_bound = getattr(server, 'on_bound', None)
-        if callable(start_sweep) and callable(on_bound):
-            on_bound(start_sweep)
-
-        # Start the FastAPI server loop
-        if bound_sockets:
-            await server.serve(sockets=bound_sockets)
+        if sockets:
+            await server.serve(sockets=sockets)
         else:
             await server.serve()
     finally:
-        for sock in bound_sockets:
+        for sock in sockets:
             sock.close()
 
 

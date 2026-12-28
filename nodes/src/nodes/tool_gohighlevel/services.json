@@ -12,14 +12,14 @@
 	"icon": "gohighlevel.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_gohighlevel",
 	"description": ["Exposes the GoHighLevel (LeadConnector) v2 REST API as agent tools.", "Covers contacts, notes, tasks, opportunities, pipelines, conversations, messages,", "calendars, appointments, custom fields, custom values, tags, businesses and users."],
-	"tile": ["GoHighLevel${parameters.gohighlevel.locationId ? ': ' + parameters.gohighlevel.locationId : ''}"],
+	"tile": ["GoHighLevel"],
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The Private Integration Token is the
-	//		node's connection's (see "credentials"), never its config's; the
-	//		location id it is scoped to stays a field of the node's, since
-	//		every tool places it in its own request (query, body or path).
+	//		Local property definitions. The Private Integration Token and the
+	//		location id it is scoped to are the node's connection's (see
+	//		"credentials"), never its config's: one published pipeline serves
+	//		every caller on that caller's own sub-account.
 	//
 	"propertyDefinitions": {
 		"gohighlevel.apikey": {
@@ -88,32 +88,31 @@
 			]
 		}
 	},
-	"properties": ["type", "gohighlevel.locationId", "gohighlevel.readOnly", "gohighlevel.toolGroups", "gohighlevel.allowRawRequest"],
+	"properties": ["type", "gohighlevel.readOnly", "gohighlevel.toolGroups", "gohighlevel.allowRawRequest"],
 	//
 	// Optional:
-	//		The fields of this node's GoHighLevel connection: its Private
-	//		Integration Token. They are this node's own fields, defined above;
-	//		beginGlobal reads them with
+	//		The fields of this node's GoHighLevel connection: the sub-account's
+	//		location id and its Private Integration Token. They are this node's
+	//		own fields, defined above; beginGlobal reads them with
 	//		self.server.credentials('gohighlevel').
 	//
 	"credentials": {
 		"type": "gohighlevel",
 		"label": "GoHighLevel",
-		"description": "The GoHighLevel (LeadConnector) v2 API of one sub-account, with its Private Integration Token.",
-		"properties": ["gohighlevel.apikey"]
+		"description": "The GoHighLevel (LeadConnector) v2 API of one sub-account: its location id and its Private Integration Token.",
+		"properties": ["gohighlevel.locationId", "gohighlevel.apikey"]
 	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the
 	//		connection the test adds to the keyring and chooses for the node:
-	//		its secret fields, as rrext_credentials create takes them (${NAME}
-	//		reads the environment). The location id is the node's own field.
+	//		its fields and secret fields, as rrext_credentials create takes them
+	//		(${NAME} reads the environment).
 	//
 	"test": {
 		"profiles": ["default"],
-		"config": { "locationId": "mock-location-for-tests" },
-		// A dummy token: the case only starts the node, it sends no request
-		"connection": { "secretFields": { "apikey": "pit-mock-gohighlevel-placeholder-for-tests" } }, // gitleaks:allow
+		// A dummy location and token: the case only starts the node, it sends no request
+		"connection": { "fields": { "locationId": "mock-location-for-tests" }, "secretFields": { "apikey": "pit-mock-gohighlevel-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{

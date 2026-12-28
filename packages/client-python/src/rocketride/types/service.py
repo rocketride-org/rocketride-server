@@ -103,6 +103,9 @@ class SERVICE_CREDENTIALS(TypedDict, total=False):
     # When the block applies: each root setting named maps to the values that make it apply (None is the
     # setting absent or empty), and every setting named must hold one; with no when, the node always takes one
     when: Dict[str, List[Optional[str]]]
+    # The credential modes of the type the node takes a connection in (the branches of the type's credentialMode
+    # selector, e.g. ["apiKey"]); a connection in any other mode refuses the run. Absent: every mode
+    credentialModes: List[str]
 
 
 class SERVICE_SECRET_FIELD(TypedDict):

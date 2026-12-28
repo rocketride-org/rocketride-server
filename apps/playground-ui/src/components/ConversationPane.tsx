@@ -22,7 +22,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, useAuthUser, useConnections, useShellConnection, useShellEvent } from 'shell';
+import { Banner, Button, ConnectionPane, ConsentDialog, EmptyState, MessageList, useAuthUser, useConnections, useShellConnection, useShellEvent } from 'shell';
 import type { ConnectionPaneRequest } from 'shell';
 import type { ConsentQuestion } from 'rocketride';
 import { AgentHeader } from './AgentHeader';
@@ -60,6 +60,9 @@ const styles = {
 		alignItems: 'center',
 		justifyContent: 'center',
 		padding: 24,
+	} as CSSProperties,
+	notSaved: {
+		padding: '0 16px 8px',
 	} as CSSProperties,
 	empty: {
 		display: 'flex',
@@ -189,7 +192,7 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 		const plan = authUser?.platformPlan;
 		return { admin: authUser?.organization?.permissions?.includes('org.admin') ?? false, held: planHeld(plan) };
 	}, [authUser]);
-	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent', editable, (request, answerId) => setPane({ request, answerId }), (question, answerId) => setConsent({ question, answerId }), who), [simple, agent, editable, who]);
+	const renderBody = useMemo(() => playgroundBodies(simple, agent?.listing.name ?? 'The agent', editable, (request, answerId) => setPane({ request, answerId }), (question, answerId) => setConsent({ question, answerId }), who, conversation.sendAgain), [simple, agent, editable, who, conversation.sendAgain]);
 
 	/**
 	 * Starts the agent's run, and asks what its start refused for, in the server's order: the connection
@@ -323,6 +326,11 @@ export const ConversationPane: React.FC<IConversationPaneProps> = ({ agentId, se
 				</div>
 			) : (
 				<MessageList messages={conversation.messages} isTyping={false} emptySlot={conversation.loading ? <EmptyState title="Opening the conversation…" /> : empty} renderBody={renderBody} />
+			)}
+			{conversation.saveError && (
+				<div style={styles.notSaved}>
+					<Banner variant="error">{`This conversation could not be saved: ${conversation.saveError}`}</Banner>
+				</div>
 			)}
 			{/* The bar shows once the conversation is open: nothing typed or dropped while it loads, or after it failed to load, has a conversation to land in. */}
 			{!conversation.loading && !conversation.loadError && <BottomBar source={source!} agentName={agent.listing.name} connected={isConnected} onText={conversation.sendText} onFiles={conversation.sendFiles} />}

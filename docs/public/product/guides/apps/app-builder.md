@@ -157,6 +157,17 @@ organization publishes or disables a version.
 
 A deploy packs the app folder plus any folders listed under
 `appManifest.include`, and nothing else. Every `include` entry must exist.
+The App Builder in the browser packs the app folder only: it warns that the
+listed folders are left out, so deploy an app that needs them from VS Code or
+with `rocketride app deploy`.
+
+A declared icon or README must be a file inside the app folder that the deploy
+carries: not a folder, an absolute path, a path with `..`, or a file under
+`node_modules/` or `dist/`. **Requirements** on the Package tab names each of
+these faults, and Deploy refuses the app for the same ones. That is the App
+Builder in the browser. VS Code does not notice a declared file under
+`node_modules/` or `dist/`: the app deploys without it. `rocketride app verify`
+names it.
 
 A deploy never carries a `.env` file or a credentials file. If the app or an
 `include` folder holds one (`.env`, `.env.local`, `env.local`, `prod.env`,
@@ -218,12 +229,15 @@ import summarizer from './summarizer.pipe';
 import { useShellConnection } from 'shell';
 
 const { client } = useShellConnection();
-const { token } = await client.use({ pipeline: summarizer, useExisting: true });
+const { token } = await client.use({ pipeline: summarizer });
 ```
 
 Every signed-in user gets their own instance. Start it once per session and
-keep the token; `useExisting: true` re-attaches after a reload instead of
-failing because the pipeline is already running. To run two instances for the
+keep the token. Calling `use()` again with the same pipeline returns the same
+instance (`reused: true`), so a reload re-attaches by itself. Leave
+`useExisting` off: it attaches to the user's live instance even when the
+pipeline differs (ignoring the new pipeline), so after you ship an updated
+`.pipe` a reloading user would keep running the old one. To run two instances for the
 same user at once, give each `use()` its own `token`: it replaces the
 pipeline-id segment of the run's address (`developerId.<token>.source`), one
 segment of letters, digits, `_` and `-`, and is not a credential. The

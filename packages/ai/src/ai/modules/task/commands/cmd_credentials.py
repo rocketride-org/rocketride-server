@@ -94,7 +94,9 @@ them), and is refused when the connection will send it elsewhere, checked
 again inside the keyring's write: a member who moved the connection after the
 form loaded never receives its owner's next key (plant and wait). An update
 carrying a key answers where it goes (``sendingTo``), and one moving a sending
-field is recorded by field name.
+field is recorded by field name. A sending field of a credential mode other
+than the connection's, its default included, is no place its key goes: a
+change of mode compares the row in its old mode with the new fields in theirs.
 
 A saved connection whose fields ask for something its node will not do
 answers ``warnings`` beside it, one sentence each; the save stands and
@@ -145,6 +147,7 @@ import inspect
 import json
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -168,13 +171,22 @@ from ai.account import account
 from ai.account.models import home_team, resolve_run_permissions, team_order
 from ai.common.dap import DAPConn, TransportBase
 from ai.common.utils.outbound import ca_problem, carries_userinfo
-from ai.connections.catalogue import ca_field_paths, catalogue_types, field_paths, listing_entry, type_fields
+from ai.connections.catalogue import (
+    ca_field_paths,
+    catalogue_types,
+    field_paths,
+    leaf_fields,
+    listing_entry,
+    url_field_paths,
+)
 from ai.credentials import signin
 from ai.credentials.credential_types import (
+    MODE_FIELD,
     CredentialType,
     credential_types,
     held_fields,
-    one_of_problem,
+    in_mode,
+    mode_problem,
     sending_fields,
     trimmed_fields,
 )
@@ -780,13 +792,18 @@ def _cleared_names(value: Any) -> Tuple[str, ...]:
     return tuple(sorted(set(value)))
 
 
-def _check_cleared(kind: str, cleared: Iterable[str]) -> None:
+def _check_cleared(kind: str, cleared: Iterable[str], mode: Any = None) -> None:
     """
     Refuse removing a secret field a connection of a type does not declare, or one it requires.
+
+    A field of a credential mode is required only of a connection in that
+    mode: a connection that moves to another mode removes the old mode's
+    key.
 
     Args:
         kind: The credential type.
         cleared: The names an update removes.
+        mode: The credential mode the connection will be in.
 
     Raises:
         TaskError: ``TASK_INVALID_ARGUMENT`` (``clearSecretFields``), naming
@@ -801,7 +818,8 @@ def _check_cleared(kind: str, cleared: Iterable[str]) -> None:
             f'clearSecretFields names {", ".join(unknown)}: no secret field of a {kind} connection, which takes '
             f'{", ".join(sealed) or "none"}',
         )
-    required = sorted(name for name in cleared if sealed[name])
+    ctype = credential_types().get(kind)
+    required = sorted(name for name in cleared if sealed[name] and (ctype is None or in_mode(ctype, name, mode)))
     if required:
         raise _refuse(
             'clearSecretFields',
@@ -867,7 +885,8 @@ def _row_check(
     row it would keep and the secret it would hold, and nothing is written
     when it refuses:
 
-    - exactly one of the type's ``oneOf`` groups is held (a plain field not
+    - the connection holds what its credential mode says: the mode's
+      required fields and no field of another mode (a plain field not
       blank once trimmed, a secret field kept or given);
     - a client certificate and its key load together (``sslcert``,
       ``sslkey``, ``sslpassword``), when either is set.
@@ -901,6 +920,98 @@ def _row_check(
     return check
 
 
+#: Allowed schemes for ``format: "url"`` fields whose protocol is not HTTP(S), keyed by ``(type, path)``.
+_HTTP_SCHEMES: Tuple[str, ...] = ('http', 'https')
+_URL_FIELD_SCHEMES: Dict[Tuple[str, str], Tuple[str, ...]] = {
+    ('atlas', 'host'): ('mongodb', 'mongodb+srv'),
+    ('falkordb', 'url.url'): ('redis', 'rediss', 'falkor', 'falkors'),
+    ('neo4j', 'uri'): ('neo4j', 'neo4j+s', 'neo4j+ssc', 'bolt', 'bolt+s', 'bolt+ssc'),
+    ('tenki', 'gateway_url'): ('ws', 'wss'),
+}
+#: ``format: "url"`` fields that accept comma-separated cluster endpoints.
+_MULTI_URL_FIELDS: FrozenSet[Tuple[str, str]] = frozenset({('arangodb', 'endpoint')})
+#: ``format: "url"`` fields that accept schemeless hosts (normalized to their default scheme by the node).
+_SCHEMELESS_URL_DEFAULTS: Dict[Tuple[str, str], str] = {('opensearch', 'url'): 'https'}
+
+
+def _mongodb_seed_list_valid(host_section: str) -> bool:
+    """Validate comma-separated ``host[:port]`` seeds in a ``mongodb://`` authority."""
+    seeds = host_section.split(',')
+    if any(not seed for seed in seeds):
+        return False
+    for seed in seeds:
+        try:
+            seed_parsed = urlsplit(f'mongodb://{seed}')
+            seed_port = seed_parsed.port
+        except ValueError:
+            return False
+        if (
+            seed_parsed.username is not None
+            or seed_parsed.password is not None
+            or seed_parsed.path
+            or seed_parsed.query
+            or seed_parsed.fragment
+        ):
+            return False
+        seed_host = seed_parsed.hostname
+        if not seed_host or any(ch in '${}' for ch in seed_host):
+            return False
+        if seed_port is not None and not (1 <= seed_port <= 65535):
+            return False
+    return True
+
+
+def _url_problem(
+    value: Any,
+    field: str,
+    *,
+    schemes: Tuple[str, ...] = _HTTP_SCHEMES,
+    multi: bool = False,
+    default_scheme: Optional[str] = None,
+) -> Optional[str]:
+    """
+    What is wrong with a ``format: "url"`` connection field, or None when valid.
+
+    Refuses non-URLs, unsupported schemes, missing hosts, invalid ports, whitespace/control
+    characters, and template placeholders such as ``${VAR}``. Names the field, never the value.
+    """
+    scheme_list = ' or '.join(f'{s}://' for s in schemes)
+    hint = f'{field} must be a valid URL starting with {scheme_list}'
+    if not isinstance(value, str):
+        return hint
+    parts = [part.strip() for part in value.split(',')] if multi else [value]
+    if not parts or any(not part for part in parts):
+        return hint
+    for part in parts:
+        if any(ch.isspace() or ord(ch) < 32 for ch in part):
+            return hint
+        candidate = f'{default_scheme}://{part}' if default_scheme and '://' not in part else part
+        try:
+            parsed = urlsplit(candidate)
+        except ValueError:
+            return hint
+        scheme = parsed.scheme.lower()
+        if scheme not in schemes:
+            return hint
+        # Standard MongoDB connection strings accept comma-separated seed lists in the authority
+        # (e.g. mongodb://user:pass@db1:27017,db2:27017/db?replicaSet=rs0).
+        host_section = parsed.netloc.split('@', 1)[-1]
+        if scheme == 'mongodb' and ',' in host_section:
+            if not _mongodb_seed_list_valid(host_section):
+                return hint
+            continue
+        try:
+            port = parsed.port
+        except ValueError:
+            return hint
+        host = parsed.hostname
+        if not host or any(ch in '${}' for ch in host):
+            return hint
+        if port is not None and not (1 <= port <= 65535):
+            return hint
+    return None
+
+
 def _check_declared(
     kind: str,
     fields: Optional[Mapping[str, Any]],
@@ -920,8 +1031,11 @@ def _check_declared(
     whole (a create, or an update that moves where the key goes). Given as
     an edit (``secrets_whole`` False), each secret field replaces its own
     and the held ones are kept, so only its names are checked. One not given
-    is kept (an update that sends only a rotation keeps the fields). The
-    caller trims the values first (``credential_types.trimmed_fields``), so
+    is kept (an update that sends only a rotation keeps the fields). A
+    field of a credential mode is required only of a connection in that
+    mode, which is checked on the connection as it will be
+    (:func:`_check_auth_fields`); here only the fields every mode shares
+    are required. The caller trims the values first (``credential_types.trimmed_fields``), so
     a value of spaces alone is an empty one.
 
     Args:
@@ -952,6 +1066,7 @@ def _check_declared(
 
     # The type's fields by path, as ``types`` answers them: secret or not, required or not
     plain, sealed = field_paths(resolved)
+    ctype = credential_types().get(kind)
 
     for argument, given, declared, what in (
         ('fields', fields, plain, 'field'),
@@ -969,7 +1084,11 @@ def _check_declared(
         if argument == 'secretFields' and not secrets_whole:
             # An edit: each given field replaces its own and the held ones are kept, so a required one is held
             continue
-        missing = [name for name, required in declared.items() if required and given.get(name) in (None, '', [], {})]
+        missing = [
+            name
+            for name, required in declared.items()
+            if required and (ctype is None or name not in ctype.mode_of) and given.get(name) in (None, '', [], {})
+        ]
         if missing:
             raise _refuse(argument, f'A {kind} connection needs {", ".join(missing)} in {argument}')
 
@@ -980,7 +1099,7 @@ def _check_declared(
     if fields:
         url_fields = (
             prop['path']
-            for prop in type_fields(resolved)
+            for prop in leaf_fields(resolved)
             if prop.get('format') == 'url' and prop.get('secret') is not True and isinstance(prop.get('path'), str)
         )
         _check_no_url_userinfo(fields, url_fields)
@@ -994,6 +1113,24 @@ def _check_declared(
             problem = ca_problem(value, path)
             if problem is not None:
                 raise _refuse('fields', problem)
+    # Each field the type marks ``format: "url"``: valid URL with an allowed
+    # scheme and host, refused here so placeholders or typos fail at save
+    plain_urls, secret_urls = url_field_paths(resolved)
+    for argument, given, paths in (('fields', fields, plain_urls), ('secretFields', secrets, secret_urls)):
+        if not given:
+            continue
+        for path in paths:
+            value = given.get(path)
+            if value not in (None, ''):
+                problem = _url_problem(
+                    value,
+                    path,
+                    schemes=_URL_FIELD_SCHEMES.get((kind, path), _HTTP_SCHEMES),
+                    multi=(kind, path) in _MULTI_URL_FIELDS,
+                    default_scheme=_SCHEMELESS_URL_DEFAULTS.get((kind, path)),
+                )
+                if problem is not None:
+                    raise _refuse(argument, problem)
     # A postgres login's options (libpq's PGOPTIONS): the lane's own check, at
     # save, so the form says so, not the first login
     options = (fields or {}).get('options')
@@ -1020,12 +1157,14 @@ def _key_guard(
     ``key_guard``), on the row it holds then. Its sending fields are its
     type's ``credential_types.sending_fields`` (every non-secret field but
     one declaring ``"sending": false``), with their declared defaults, so a form that sends a
-    default the row never stored moves nothing.
+    default the row never stored moves nothing. A field's value or default counts only in the
+    connection's own credential mode (``KeyGuard``): the row's in the mode it states, the update's
+    in the mode its fields state.
 
     Args:
         kind: The credential type.
-        stored: The fields the update writes, trimmed as it keeps them
-            (``{}`` for none, to read where a row's key goes).
+        stored: The fields the update writes, trimmed as it keeps them, the credential mode they
+            state among them (``{}`` for none, to read where a row's key goes).
         writes_fields: Whether the update writes fields.
 
     Returns:
@@ -1040,16 +1179,13 @@ def _key_guard(
     names = tuple(name for name in ctype.fields if name in sending)
     if not names:
         return None
-    defaults = {
-        prop['path']: prop.get('default')
-        for prop in resolved.get('properties') or []
-        if isinstance(prop, Mapping) and prop.get('path') in sending
-    }
+    defaults = {prop['path']: prop.get('default') for prop in leaf_fields(resolved) if prop.get('path') in sending}
     return KeyGuard(
         ctype=ctype,
         sending=names,
         defaults=tuple((name, defaults.get(name)) for name in names),
         stored=tuple((name, stored.get(name)) for name in names),
+        mode=stored.get(MODE_FIELD),
         writes_fields=writes_fields,
     )
 
@@ -1155,8 +1291,8 @@ def _shown_defaults(ctype: Optional[CredentialType], fields: Mapping[str, Any], 
     The plain fields a save stores: those given, and each one the form shows at its default that is left out.
 
     The form sends each field at its default, so one left out is stored as the form shows it: a database
-    connection reaches its engine's port (3306, 5432) when none is given. A field of a ``oneOf`` group is the
-    chosen group's to give, and a secret field is never a plain one. A switch (a boolean field) is filled
+    connection reaches its engine's port (3306, 5432) when none is given. A field of another credential mode
+    than the connection's is never filled, and a secret field is never a plain one. A switch (a boolean field) is filled
     only when ``switches`` is true: a create, where a new database connection may write until its owner says
     otherwise. A replacement update leaves a switch it omits off, as it reads, so leaving one out never turns
     on what the connection had off ("May write").
@@ -1171,36 +1307,38 @@ def _shown_defaults(ctype: Optional[CredentialType], fields: Mapping[str, Any], 
     """
     if ctype is None:
         return dict(fields)
-    grouped = {name for group in ctype.one_of for name in group}
+    # The mode the connection will state: the one given, else the selector's own default
+    mode = fields.get(MODE_FIELD, ctype.defaults.get(MODE_FIELD))
     shown = {
         name: value
         for name, value in ctype.defaults.items()
-        if name not in ctype.secret and (switches if isinstance(value, bool) else name not in grouped)
+        if name not in ctype.secret and in_mode(ctype, name, mode) and (switches or not isinstance(value, bool))
     }
     return {**shown, **fields}
 
 
 def _check_auth_fields(kind: str, fields: Mapping[str, Any], secrets: Mapping[str, Any], held: Iterable[str]) -> None:
     """
-    Refuse a connection that holds not exactly one of its type's ``oneOf`` groups.
+    Refuse a connection that does not hold what its credential mode says (``credential_types.mode_problem``).
 
     The form says so as it saves.
 
     Args:
         kind: The credential type.
-        fields: The non-secret fields this save gives, by path.
+        fields: The non-secret fields the connection will hold, by path: where its credential mode is.
         secrets: The secret fields this save gives, by path.
         held: The names of every field the connection will hold, kept ones
             included: a secret kept is held (the keyring keeps no empty one).
 
     Raises:
-        TaskError: ``TASK_INVALID_ARGUMENT``, as ``fields`` for a connection holding
-            none or two of the type's ``oneOf`` groups; naming the fields, never a value.
+        TaskError: ``TASK_INVALID_ARGUMENT``, as ``fields``, for a connection of a type with credential
+            modes that states none of them, lacks a field its mode requires, or holds a field of another
+            mode; naming the fields, never a value.
     """
     ctype = credential_types().get(kind)
     if ctype is None:
         return
-    problem = one_of_problem(ctype, held)
+    problem = mode_problem(ctype, fields, held)
     if problem is not None:
         raise _refuse('fields', problem)
 
@@ -1823,8 +1961,8 @@ class CredentialsCommands(DAPConn):
                 that is both secret and not, a type the
                 server does not know, a field the type does not declare under
                 that path and kind, a required field left out, a Basic user
-                holding ":" or none or two of the type's ``oneOf`` groups
-                (:func:`_check_auth_fields`), or an argument the keyring
+                holding ":" or a connection that does not hold what its credential
+                mode says (:func:`_check_auth_fields`), or an argument the keyring
                 refuses (a name taken among them).
             PermissionError: The caller has no home team (``team`` with no
                 ``teamId``), may not add a connection at that level (the
@@ -1872,10 +2010,10 @@ class CredentialsCommands(DAPConn):
         fields = _check_declared(kind, fields, secrets)
         # A plain field the form shows with its default, left out, is stored as the form shows it (the form sends
         # each at its default): a new database connection may write until its owner says otherwise, and reaches its
-        # engine's port (3306, 5432) when none is given. A field of a oneOf group is the chosen group's to give, but
-        # a switch, which holds nothing while off
+        # engine's port (3306, 5432) when none is given. A field of another credential mode than the connection's
+        # is never filled
         fields = _shown_defaults(ctype, fields or {}, switches=True)
-        # Exactly one of its type's oneOf groups
+        # What its credential mode says: the mode's required fields, none of another mode
         held = _held_plain(ctype, fields or {}) | held_fields(secrets)
         _check_auth_fields(kind, fields or {}, secrets, held)
 
@@ -2195,7 +2333,8 @@ class CredentialsCommands(DAPConn):
             The credential as it is now, as ``list`` shows it; for an
             update carrying a new key, also ``sendingTo``: where that key
             goes, each plain sending field's value as a node reads it
-            (``{"url": "https://..."}``), never a secret.
+            (``{"url": "https://..."}``), those of its own credential mode
+            alone, never a secret.
 
         Raises:
             TaskError: ``TASK_INVALID_ARGUMENT`` for an argument that is not
@@ -2211,8 +2350,8 @@ class CredentialsCommands(DAPConn):
                 given, else those it keeps, against the secret fields given
                 with those it keeps (whose names alone are read, so
                 ``fields`` without ``secretFields`` is refused for a
-                credential not active), a Basic user holding ":" or none or
-                two of the type's ``oneOf`` groups as the credential would be
+                credential not active), a Basic user holding ":" or a
+                credential that would not hold what its credential mode says
                 (:func:`_check_auth_fields`), ``fields`` that change where a
                 connection holding a secret sends it, or how safely (a
                 field of ``credential_types.sending_fields``: any
@@ -2286,20 +2425,26 @@ class CredentialsCommands(DAPConn):
             raise SessionChanged(NOT_YOURS_TO_CHANGE)
 
         # A sign-in connection that is signed out is made active by a new grant alone (Step 4e), never by status
-        granted = isinstance(secrets, dict) and bool(secrets.get(signin.GRANT_FIELD))
+        # A sign-in connection is one whose credential mode holds a grant: read from the fields it will hold,
+        # the mode its selector defaults to filled in as the save fills it (fields that state no mode and fields
+        # that state the default one are the same connection)
+        grant_path = signin.grant_path(
+            row.provider,
+            _shown_defaults(credential_types().get(row.provider), changes['fields'], switches=False)
+            if 'fields' in changes
+            else row.fields,
+        )
+        granted = grant_path is not None and isinstance(secrets, dict) and bool(secrets.get(grant_path))
         if (
             changes.get('status') == 'active'
             and row.status == signin.AUTH_REQUIRED
-            and signin.is_sign_in_type(row.provider)
+            and grant_path is not None
             and not granted
         ):
             raise _refuse('status', _SIGN_IN_AGAIN)
         # One an admin enables again is read once active: its grant says whether it still needs signing in (Step 5)
         enabled_sign_in = (
-            changes.get('status') == 'active'
-            and row.status == 'disabled'
-            and signin.is_sign_in_type(row.provider)
-            and not granted
+            changes.get('status') == 'active' and row.status == 'disabled' and grant_path is not None and not granted
         )
 
         # Only fields its type declares, under their paths: new fields replace
@@ -2329,7 +2474,13 @@ class CredentialsCommands(DAPConn):
         whole = False
         if secrets is not None:
             resolved = catalogue_types().get(row.provider)
-            declared_secrets = set(field_paths(resolved)[1]) if resolved is not None else set()
+            # Every secret field a connection in its credential mode holds: another mode's is never given
+            mode = (normalized if normalized is not None else row.fields).get(MODE_FIELD)
+            declared_secrets = {
+                name
+                for name in (field_paths(resolved)[1] if resolved is not None else ())
+                if ctype is None or in_mode(ctype, name, mode)
+            }
             whole = bool(declared_secrets) and declared_secrets <= set(secrets)
         if secrets is not None and normalized is not None and not whole:
             moving = _key_guard(row.provider, normalized, writes_fields=True)
@@ -2339,7 +2490,9 @@ class CredentialsCommands(DAPConn):
             _check_declared(row.provider, None, secrets, field='credentialId')
         if cleared is not None:
             # Only an optional secret field the type declares is removed; a required one is only ever replaced
-            _check_cleared(row.provider, cleared)
+            _check_cleared(
+                row.provider, cleared, (normalized if normalized is not None else row.fields).get(MODE_FIELD)
+            )
         removed = set(cleared or ())
         # What the catalog no longer knows and the row holds is dropped from the map, each drop said
         dropped: List[str] = []
@@ -2372,12 +2525,12 @@ class CredentialsCommands(DAPConn):
             else:
                 secret_names, secrets_held = await _secret_names(backend, row, ctype)
             _apart(plain, secret_names, 'fields' if 'fields' in changes else 'secretFields')
-            # Exactly one of its type's oneOf groups as the connection will be: a kept secret,
+            # What its credential mode says, as the connection will be: a kept secret,
             # or a plain field, held when not blank once trimmed
             held = _held_plain(ctype, plain) | secrets_held
             if names_known:
                 # An edit of a credential not active is checked on the row its write would keep (row_check)
-                _check_auth_fields(row.provider, changes.get('fields') or {}, secrets or {}, held)
+                _check_auth_fields(row.provider, plain, secrets or {}, held)
             # A database login's client certificate and key as the connection will hold them, loaded
             # together on a worker: when this save gives secret fields or changes the certificate, the
             # side it does not give read from the row there (a kept key never returned or logged)
@@ -2450,10 +2603,10 @@ class CredentialsCommands(DAPConn):
                 raise RuntimeError(_NO_KEY_GUARD if not secrets else _NO_DESTINATION_GUARD)
             changes['key_guard'] = guard
 
-        # Step 4c: the oneOf groups and the client certificate's pair, checked above on the row as read,
-        # are checked again inside the keyring's write on the row it would keep: a save in between (another
-        # form's field edit, a rotation of the key) cannot leave the connection holding no group or a pair
-        # that does not load. A keyring of an earlier release, which cannot take the check, keeps the one
+        # Step 4c: the credential mode's fields and the client certificate's pair, checked above on the row as
+        # read, are checked again inside the keyring's write on the row it would keep: a save in between (another
+        # form's field edit, a rotation of the key) cannot leave the connection without its mode's fields or
+        # with a pair that does not load. A keyring of an earlier release, which cannot take the check, keeps the one
         # above alone
         if ('fields' in changes or secrets is not None or cleared is not None) and _takes_key_guard(
             backend, 'row_check'
@@ -2472,13 +2625,10 @@ class CredentialsCommands(DAPConn):
 
         # Step 4e: a new grant on a sign-in connection that needs signing in again signs it in: it becomes active in
         # the same write, unless the update sets a status of its own
-        if (
-            'status' not in changes
-            and row.status == signin.AUTH_REQUIRED
-            and isinstance(secrets, dict)
-            and secrets.get(signin.GRANT_FIELD)
-            and signin.is_sign_in_type(row.provider)
-        ):
+        # So does a move to a credential mode that signs in to nothing (a service account's key): it has no
+        # sign-in left to wait for
+        left_sign_in = 'fields' in changes and grant_path is None
+        if 'status' not in changes and row.status == signin.AUTH_REQUIRED and (granted or left_sign_in):
             changes['status'] = 'active'
 
         # Step 5: change it in the caller's org; one deleted meanwhile is the protocol's KeyError
@@ -2507,7 +2657,9 @@ class CredentialsCommands(DAPConn):
         if enabled_sign_in:
             try:
                 updated = (
-                    await asyncio.to_thread(signin.mark_if_signed_out, backend, row.id, caller.org_id, updated.revision)
+                    await asyncio.to_thread(
+                        signin.mark_if_signed_out, backend, row.id, caller.org_id, updated.revision, grant_path
+                    )
                     or updated
                 )
             except Exception as error:  # noqa: BLE001 - the enable stands; the unread grant is reported in the log

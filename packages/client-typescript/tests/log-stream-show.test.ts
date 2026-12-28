@@ -285,6 +285,223 @@ describe('LogEventStream disk first', () => {
 		session.closeEventStream();
 	});
 
+	it('getStatus folds status deltas (counts, message, error, warning, object) between snapshots', async () => {
+		const client = new HarnessClient();
+		client.timeline = {
+			chapters: [{ beginTime: BASE, beginSeq: 1, endTime: BASE + 15, outcome: 'ok' } as LogChaptersResult['chapters'][number]],
+			segments: [{ id: 0, startTime: BASE, endTime: BASE + 15, seq: 1, chapterStart: true }],
+			horizonSeq: 1,
+			completed: true,
+		};
+		const lines = [
+			JSON.stringify({ type: 'keyframe', ver: 2, status: {}, openFrames: [], closedRecent: [], console: { lines: [] } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_message', body: { eventTime: BASE + 0.5, logSeq: 1, message: 'Too early' } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_update', body: { eventTime: BASE + 1, logSeq: 2, state: 3, status: 'Starting', completedCount: 0, failedCount: 0, errors: [], warnings: [] } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_message', body: { eventTime: BASE + 2, logSeq: 3, message: 'Webhook ready' } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_counts', body: { eventTime: BASE + 3, logSeq: 4, completedCount: 4, failedCount: 1, totalCount: 5 } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_error', body: { eventTime: BASE + 4, logSeq: 5, message: 'bad json' } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_warning', body: { eventTime: BASE + 5, logSeq: 6, message: 'slow' } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_object', body: { eventTime: BASE + 6, logSeq: 7, object: 'q3.txt', size: 42 } }),
+			JSON.stringify({ type: 'event', event: 'apaevt_status_update', body: { eventTime: BASE + 10, logSeq: 8, state: 3, status: 'Webhook ready', completedCount: 5, failedCount: 1, errors: ['bad json'], warnings: ['slow'] } }),
+		];
+		client.segments.set(0, lines.join('\n') + '\n');
+		const { session } = open(client);
+
+		// Delta before the first status_update snapshot still yields null
+		await session.seek(BASE + 0.5);
+		expect(await session.getStatus()).toBeNull();
+
+		await session.seek(BASE + 3);
+		expect(await session.getStatus()).toMatchObject({ status: 'Webhook ready', completedCount: 4, failedCount: 1, totalCount: 5 });
+
+		await session.seek(BASE + 6);
+		expect(await session.getStatus()).toMatchObject({ errors: ['bad json'], warnings: ['slow'], currentObject: 'q3.txt', currentSize: 42 });
+
+		// Subsequent full snapshot replaces folded state without duplicating errors/warnings
+		await session.seek(BASE + 10);
+		expect(await session.getStatus()).toMatchObject({ completedCount: 5, errors: ['bad json'], warnings: ['slow'] });
+
+		// Seeking back proves the cached initial snapshot was not mutated
+		await session.seek(BASE + 1);
+		expect(await session.getStatus()).toMatchObject({ status: 'Starting', completedCount: 0, errors: [] });
+		session.closeEventStream();
+	});
+
+	it('getStatus preserves folded status carried across segment rollover and keeps status delta decoding consistent', async () => {
+		const client = new HarnessClient();
+		client.timeline = {
+			chapters: [{ beginTime: BASE, beginSeq: 1, endTime: BASE + 25, outcome: 'ok' } as LogChaptersResult['chapters'][number]],
+			segments: [
+				{ id: 0, startTime: BASE, endTime: BASE + 5, seq: 1, chapterStart: true },
+				{ id: 1, startTime: BASE + 6, endTime: BASE + 25, seq: 4, chapterStart: false },
+			],
+			horizonSeq: 1,
+			completed: true,
+		};
+		client.segments.set(
+			0,
+			[
+				JSON.stringify({ type: 'keyframe', ver: 2, status: {}, openFrames: [], closedRecent: [], console: { lines: [] } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_status_update', body: { eventTime: BASE + 1, logSeq: 1, state: 3, status: 'Running', completedCount: 0, failedCount: 0 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_status_counts', body: { eventTime: BASE + 2, logSeq: 2, completedCount: 4, failedCount: 0, totalCount: 4 } }),
+				JSON.stringify({ type: 'event', event: 'output', body: { eventTime: BASE + 3, logSeq: 3, output: 'done seg 0' } }),
+			].join('\n') + '\n',
+		);
+		// Segment 1's keyframe carries the folded status (completedCount: 4), and its next status_update delta encodes against that base.
+		client.segments.set(
+			1,
+			[
+				JSON.stringify({ type: 'keyframe', ver: 2, status: { eventTime: BASE + 1, logSeq: 1, state: 3, status: 'Running', completedCount: 4, failedCount: 0, totalCount: 4 }, openFrames: [], closedRecent: [], console: { lines: ['done seg 0'] } }),
+				JSON.stringify({ type: 'event', event: 'output', body: { eventTime: BASE + 6, logSeq: 4, output: 'in seg 1' } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_status_update', body: { __delta__: { eventTime: BASE + 16, logSeq: 5, status: 'Still running' } } }),
+			].join('\n') + '\n',
+		);
+		const { session } = open(client);
+
+		await session.seek(BASE + 6);
+		expect(await session.getStatus()).toMatchObject({ completedCount: 4, status: 'Running' });
+
+		await session.seek(BASE + 16);
+		expect(await session.getStatus()).toMatchObject({ completedCount: 4, status: 'Still running' });
+		session.closeEventStream();
+	});
+
+	it('getTraces and getTrace close unended traces at run boundaries and never stitch the next run', async () => {
+		const client = new HarnessClient();
+		client.timeline = {
+			chapters: [
+				{ beginTime: BASE, beginSeq: 1, endTime: BASE + 3, outcome: 'error' } as LogChaptersResult['chapters'][number],
+				{ beginTime: BASE + 10, beginSeq: 6, endTime: BASE + 13, outcome: 'ok' } as LogChaptersResult['chapters'][number],
+			],
+			segments: [
+				{ id: 0, startTime: BASE, endTime: BASE + 3, seq: 1, chapterStart: true },
+				{ id: 1, startTime: BASE + 10, endTime: BASE + 13, seq: 6, chapterStart: true },
+			],
+			horizonSeq: 1,
+			completed: true,
+		};
+		const kf = JSON.stringify({ type: 'keyframe', ver: 2, status: {}, openFrames: [], closedRecent: [], console: { lines: [] } });
+		client.segments.set(
+			0,
+			[
+				kf,
+				JSON.stringify({ type: 'event', event: 'apaevt_log_lifecycle', body: { action: 'run-begin', logSeq: 1, eventTime: BASE } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_flow', body: { id: 0, op: 'begin', component: 'a.txt', pipes: ['a.txt'], controlId: '=control/1', logSeq: 2, eventTime: BASE + 1 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_flow', body: { id: 0, op: 'enter', component: 'n1', pipes: ['a.txt', 'n1'], controlId: '=control/1', logSeq: 3, eventTime: BASE + 2 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_flow', body: { id: 0, op: 'end', component: 'other.txt', pipes: ['other.txt'], controlId: '=control/other', logSeq: 4, eventTime: BASE + 2.5 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_log_lifecycle', body: { action: 'run-end', outcome: 'error', logSeq: 5, eventTime: BASE + 3 } }),
+			].join('\n') + '\n',
+		);
+		client.segments.set(
+			1,
+			[
+				kf,
+				JSON.stringify({ type: 'event', event: 'apaevt_log_lifecycle', body: { action: 'run-begin', logSeq: 6, eventTime: BASE + 10 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_flow', body: { id: 0, op: 'begin', component: 'b.txt', pipes: ['b.txt'], controlId: '=control/2', logSeq: 7, eventTime: BASE + 11 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_flow', body: { id: 0, op: 'end', component: 'b.txt', pipes: ['b.txt'], controlId: '=control/2', logSeq: 8, eventTime: BASE + 12 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_log_lifecycle', body: { action: 'run-end', outcome: 'ok', logSeq: 9, eventTime: BASE + 13 } }),
+			].join('\n') + '\n',
+		);
+		const { session } = open(client);
+
+		await session.seek(BASE + 2);
+		const mid = await session.getTraces(50);
+		expect(mid.open).toHaveLength(1);
+		expect(mid.open[0].beginSeq).toBe(2);
+
+		await session.seek(BASE + 3);
+		const after = await session.getTraces(50);
+		expect(after.open).toEqual([]);
+		expect(after.closed).toHaveLength(1);
+		expect(after.closed[0]).toMatchObject({ beginSeq: 2, open: false, elapsed: 2 });
+
+		const detail = await session.getTrace(2);
+		expect(detail.summary).toMatchObject({ id: 2, open: false, elapsed: 2, calls: 1 });
+		expect(detail.events.map((e) => e.body.logSeq)).toEqual([2, 3]);
+		session.closeEventStream();
+	});
+
+	it('reconciles a bare-slot keyframe entry when a control-scoped begin reuses the slot', async () => {
+		const client = new HarnessClient();
+		client.timeline = {
+			chapters: [{ beginTime: BASE, beginSeq: 1 } as LogChaptersResult['chapters'][number]],
+			segments: [{ id: 0, startTime: BASE, endTime: BASE + 2, seq: 1, chapterStart: true }],
+			horizonSeq: 1,
+			completed: false,
+		};
+		const kf = JSON.stringify({
+			type: 'keyframe',
+			ver: 2,
+			status: {},
+			openFrames: [{ id: 0, enterSeq: 1, doc: 'stale.txt', enterTime: BASE }],
+			closedRecent: [],
+			console: { lines: [] },
+		});
+		client.segments.set(
+			0,
+			[
+				kf,
+				JSON.stringify({ type: 'event', event: 'apaevt_flow', body: { id: 0, op: 'begin', component: 'fresh.txt', pipes: ['fresh.txt'], controlId: '=control/1', logSeq: 2, eventTime: BASE + 1 } }),
+				JSON.stringify({ type: 'event', event: 'apaevt_flow', body: { id: 0, op: 'end', component: 'fresh.txt', pipes: ['fresh.txt'], controlId: '=control/1', logSeq: 3, eventTime: BASE + 2 } }),
+			].join('\n') + '\n',
+		);
+		const { session } = open(client);
+
+		await session.seek(BASE + 2);
+		const traces = await session.getTraces(50);
+		expect(traces.open).toEqual([]);
+		expect(traces.closed).toHaveLength(1);
+		expect(traces.closed[0]).toMatchObject({ beginSeq: 2, open: false, elapsed: 1 });
+		session.closeEventStream();
+	});
+
+	it('keyframe-seeded traces close with elapsed from the trace begin, and none when only the enter is known', async () => {
+		// Trace 1 begins at BASE and entered its component at BASE + 10; trace 2 is from an old keyframe (enter only)
+		const kf = JSON.stringify({
+			type: 'keyframe',
+			ver: 2,
+			status: {},
+			openFrames: [
+				{ id: 1, beginSeq: 1, beginTime: BASE, enterSeq: 2, enterTime: BASE + 10, doc: 'a' },
+				{ id: 2, enterSeq: 3, enterTime: BASE + 10, doc: 'b' },
+			],
+			closedRecent: [],
+			console: { lines: [] },
+		});
+		const runEnd = JSON.stringify({ type: 'event', event: 'apaevt_log_lifecycle', body: { action: 'run-end', logSeq: 4, eventTime: BASE + 20 } });
+		const harness = (data: string, chapterEnd: number | null): HarnessClient => {
+			const client = new HarnessClient();
+			client.timeline = {
+				chapters: [{ beginSeq: 1, beginTime: BASE, endTime: chapterEnd, outcome: 'ok' } as LogChaptersResult['chapters'][number]],
+				segments: [{ id: 0, startTime: BASE, endTime: BASE + 20, seq: 1, chapterStart: true }],
+				horizonSeq: 1,
+				completed: true,
+			};
+			client.segments.set(0, data);
+			return client;
+		};
+
+		// Closed by the chapter's end (getTraces)
+		const atChapterEnd = open(harness(kf + '\n', BASE + 20)).session;
+		await atChapterEnd.seek(BASE + 20);
+		const first = await atChapterEnd.getTraces(50);
+		expect(first.open).toEqual([]);
+		const firstById = new Map(first.closed.map((entry) => [entry.id, entry]));
+		expect(firstById.get(1)).toMatchObject({ beginSeq: 1, beginTime: BASE, elapsed: 20 });
+		expect(firstById.get(2)?.elapsed).toBeUndefined();
+		atChapterEnd.closeEventStream();
+
+		// Closed by the run-end lifecycle event (foldTraces)
+		const atRunEnd = open(harness(kf + '\n' + runEnd + '\n', null)).session;
+		await atRunEnd.seek(BASE + 20);
+		const second = await atRunEnd.getTraces(50);
+		expect(second.open).toEqual([]);
+		const secondById = new Map(second.closed.map((entry) => [entry.id, entry]));
+		expect(secondById.get(1)).toMatchObject({ beginSeq: 1, beginTime: BASE, elapsed: 20 });
+		expect(secondById.get(2)?.elapsed).toBeUndefined();
+		atRunEnd.closeEventStream();
+	});
+
 	it('getChapters() rejects after closeEventStream() without sending RPCs', async () => {
 		// Cold closed session: no chapters RPC sent
 		const coldClient = recordedRun();

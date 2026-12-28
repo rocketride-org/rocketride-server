@@ -616,13 +616,18 @@ class MonitorCommands(DAPConn):
         # so each subscriber receives the event at most once.
         merged_preference = EVENT_TYPE(0)
 
-        # Pipe-scoped check (most specific) — SSE events carry the slot as pipeId
-        pipe_id = (event or {}).get('body', {}).get('pipeId')
-        # (under the run's own key, or under the control's for a subscription by token)
-        if pipe_id is not None:
-            for pipe_key in (f'{project_key}.{pipe_id}', f'{control_key(control)}.{pipe_id}'):
-                if pipe_key in self._monitors:
-                    merged_preference |= self._monitors[pipe_key]
+        # Pipe-scoped check (most specific) — SSE carries the slot as `pipeId`,
+        # FLOW (`apaevt_flow`) carries it as `id` (under the run's own key, or
+        # under the control's for a subscription by token)
+        body = event.get('body') if isinstance(event, dict) else None
+        if isinstance(body, dict):
+            pipe_id = body.get('pipeId')
+            if pipe_id is None and event_type == EVENT_TYPE.FLOW:
+                pipe_id = body.get('id')
+            if pipe_id is not None:
+                for pipe_key in (f'{project_key}.{pipe_id}', f'{control_key(control)}.{pipe_id}'):
+                    if pipe_key in self._monitors:
+                        merged_preference |= self._monitors[pipe_key]
 
         # The run's own key, its owner's project wildcard, for a pinned run
         # the all-sources key of its version, and the control's own key
@@ -1219,31 +1224,44 @@ class MonitorCommands(DAPConn):
                 retired ``team`` option
             Exception: If subscription setup or status update fails
         """
+        valid_event_names = ', '.join(sorted(EVENT_TYPE.__members__.keys()))
+        all_valid_bits = 0
+        for member in EVENT_TYPE.__members__.values():
+            all_valid_bits |= member.value
 
-        def strings_to_bitmask(event_strings: List[str]) -> int:
+        def strings_to_bitmask(event_strings: List[Any]) -> int:
             """
             Convert an array of event type name strings into a combined integer bitmask.
 
-            Each string is matched case-insensitively against the EVENT_TYPE enum.
-            Unrecognised strings are silently ignored (with a console warning) so that
-            clients sending unknown type names do not cause a hard failure.
+            Each entry must be a string matching an EVENT_TYPE member name
+            (case-insensitive). Unknown names or non-string entries raise
+            ``TaskError(TASK_INVALID_ARGUMENT)`` instead of being dropped so a
+            typo can never silently narrow or remove a subscription.
 
             Args:
-                event_strings (List[str]): List of EVENT_TYPE member names, e.g.
+                event_strings (List[Any]): List of EVENT_TYPE member names, e.g.
                     ['SUMMARY', 'TASK', 'SSE'].
 
             Returns:
                 int: OR-combination of the matching EVENT_TYPE values.
-                    Returns 0 if the list is empty or all names are unrecognised.
+                    Returns 0 for an empty list (explicit unsubscribe).
             """
             bitmask = 0
             for event_str in event_strings:
-                try:
-                    # Convert string to enum and OR it into the bitmask
-                    event_type = EVENT_TYPE[event_str.upper()]
-                    bitmask |= event_type.value
-                except KeyError:
-                    print(f"Warning: Unknown event type '{event_str}' ignored")
+                if not isinstance(event_str, str):
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        f'types entries must be EVENT_TYPE names (got {type(event_str).__name__})',
+                        field='types',
+                    )
+                event_type = EVENT_TYPE.__members__.get(event_str.upper())
+                if event_type is None:
+                    raise TaskError(
+                        TaskError.INVALID_ARGUMENT,
+                        f"Unknown event type '{event_str}'; valid names are: {valid_event_names}",
+                        field='types',
+                    )
+                bitmask |= event_type.value
             return bitmask
 
         # Parse monitoring configuration from request arguments
@@ -1303,18 +1321,39 @@ class MonitorCommands(DAPConn):
         types = args.get('types', None)
 
         # Handle string array, integer bitmask, and legacy listenType formats
-        if isinstance(types, list):
+        bitmask_field = 'types'
+        if types is None:
+            # Fallback to legacy listenType or no events
+            bitmask_field = 'listenType'
+            listen_type = args.get('listenType', 0)
+            if isinstance(listen_type, bool) or not isinstance(listen_type, int):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    'listenType must be an integer bitmask',
+                    field='listenType',
+                )
+            bitmask_value = listen_type
+        elif isinstance(types, list):
             bitmask_value = strings_to_bitmask(types)
-        elif isinstance(types, int):
+        elif isinstance(types, int) and not isinstance(types, bool):
             bitmask_value = types
-        elif isinstance(types, str) and types.isdigit():
+        elif isinstance(types, str) and types.isascii() and types.isdigit():
             bitmask_value = int(types)
         else:
-            # Fallback to legacy listenType or no events
-            listen_type = args.get('listenType', 0)
-            bitmask_value = int(listen_type) if isinstance(listen_type, (int, float)) else 0
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                'types must be a list of EVENT_TYPE names or an integer bitmask',
+                field='types',
+            )
 
-        # Create EVENT_TYPE enum from the bitmask
+        if bitmask_value < 0 or (bitmask_value & ~all_valid_bits) != 0:
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'Invalid event type bitmask {bitmask_value}; valid names are: {valid_event_names}',
+                field=bitmask_field,
+            )
+
+        # Create EVENT_TYPE enum from the validated bitmask
         event_type = EVENT_TYPE(bitmask_value)
 
         # Update the subscription registry. A refusal for want of permission

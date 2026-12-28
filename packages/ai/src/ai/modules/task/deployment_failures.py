@@ -310,6 +310,8 @@ async def record_engine_end(
     sentence: str,
     text: str = '',
     starter: Any = None,
+    *,
+    signal: str = '',
 ) -> int:
     """
     Record a shared engine's failure on the deployment of each control that held it, once per deployment and version.
@@ -317,7 +319,8 @@ async def record_engine_end(
     The real text goes only with a failed start, and only when the control that started the engine was the publisher
     side's own (``publisher_side``), or ``TEXT_WHEN_AN_OUTSIDE_CALLER_STARTED`` is on. The text the engine sent has
     already had every handed-out credential masked on its way into the server (``credential_scrub``); here it is
-    only cut to ``TEXT_LIMIT``. A control with no deployment (a development run) records nothing.
+    only cut to ``TEXT_LIMIT``. For a crash (``KIND_STOPPED_UNEXPECTEDLY``), the OS signal / crash reason is kept in
+    ``signal`` when known (cut to ``TEXT_LIMIT``). A control with no deployment (a development run) records nothing.
 
     Args:
         account: The account module.
@@ -326,6 +329,7 @@ async def record_engine_end(
         sentence: The engine's fixed sentence for that kind.
         text: The engine's own exit text.
         starter: The control that started the engine, or None when it is gone.
+        signal: The OS crash signal / crash reason on ``KIND_STOPPED_UNEXPECTEDLY``.
 
     Returns:
         How many rows were written.
@@ -337,6 +341,8 @@ async def record_engine_end(
             fields['text'] = clip_text(text)
         else:
             fields['startedBy'] = STARTED_BY_OUTSIDE
+    elif kind == KIND_STOPPED_UNEXPECTEDLY and signal:
+        fields['signal'] = clip_text(signal)
 
     # Step 2: one row per deployment and version the engine served
     written = 0

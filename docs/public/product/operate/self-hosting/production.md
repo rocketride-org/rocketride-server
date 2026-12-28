@@ -21,6 +21,19 @@ For high-throughput workloads, run the vector store and embedding service on the
 same network as the engine to minimise round-trip latency on the embedding and
 upsert steps.
 
+## Signed fetch URLs
+
+The engine signs `/task/fetch` capability JWTs and local-filesystem `FileStore`
+download/directory URLs with an HMAC secret and builds those URLs from its base
+origin. Cloud storage backends (S3 and Azure Blob) return native presigned/SAS
+download URLs directly from the storage provider, so `RR_SIGNING_KEY` and
+`RR_BASE_URL` do not control the signer or origin of cloud download URLs.
+
+| Variable         | Effect                                                                                                                                                                                                                                                                                    |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RR_SIGNING_KEY` | HMAC secret (HS256) used to sign and verify `/task/fetch` capability JWTs and local-filesystem `FileStore` URLs. Unset or empty, the engine generates a random ephemeral per-process key at startup and logs a warning — signed links will not survive restarts or validate across replicas. Set a persistent random secret in production and multi-replica deployments (for example `python3 -c 'import secrets; print(secrets.token_urlsafe(48))'`). |
+| `RR_BASE_URL`    | Public base URL (`scheme://host[:port]`, no trailing slash) used when minting signed `/task/fetch` and local-filesystem `FileStore` URLs. Unset, the engine derives it from its bind host and port (for example `http://localhost:5565`). Set it to the externally reachable URL whenever the engine runs behind a reverse proxy, TLS terminator, or public hostname. |
+
 ## Public pages
 
 An engine that serves a public site builds its page map from the

@@ -39,7 +39,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ConnectionManager, useShellConnection, useShellEvent } from 'shell';
 import type { CaptureSnapshot, CapturedEvent, EventRow, MonitorConfig } from '../types';
 import { EVENT_TYPE_NAMES, FLUSH_INTERVAL_MS, MAX_EVENTS } from '../types';
-import { summarize } from '../format';
+import { extractEventToken, formatMonitorError, summarize } from '../format';
 
 // =============================================================================
 // CONSTANTS
@@ -63,6 +63,8 @@ export interface IUseEventCaptureResult {
 	snapshot: CaptureSnapshot;
 	/** Whether the shell WebSocket is authenticated and connected. */
 	connected: boolean;
+	/** Last subscription refusal message from the server, or null when clear. */
+	error: string | null;
 	/** Toggle monitoring on/off (subscribe / unsubscribe). */
 	toggleActive: () => void;
 	/** Drop every captured event and reset the metrics. */
@@ -132,6 +134,7 @@ export function useEventCapture(): IUseEventCaptureResult {
 		active: false,
 	});
 	const [snapshot, setSnapshot] = useState<CaptureSnapshot>(EMPTY_SNAPSHOT);
+	const [error, setError] = useState<string | null>(null);
 
 	// Ref to the latest scheduleFlush so flush's decay tail avoids a cycle.
 	const scheduleFlushRef = useRef<() => void>(() => {});
@@ -184,12 +187,17 @@ export function useEventCapture(): IUseEventCaptureResult {
 		// Only DAP events carry a capturable body.
 		if (event.type !== 'event') return;
 		// Record the event into the ring buffer and the metric accumulators.
+		const body = (event.body ?? {}) as Record<string, unknown>;
 		const captured: CapturedEvent = {
 			id: nextIdRef.current++,
 			time: Date.now(),
 			eventName: event.event ?? 'unknown',
-			body: (event.body ?? {}) as Record<string, unknown>,
-			token: (event.token ?? '') as string,
+			body,
+			token: extractEventToken({
+				token: event.token,
+				id: (event as { id?: unknown }).id,
+				body,
+			}),
 			seq: event.seq ?? 0,
 		};
 		eventsRef.current.push(captured);
@@ -218,15 +226,34 @@ export function useEventCapture(): IUseEventCaptureResult {
 		if (!client) return;
 		// The monitor is keyed on the token; the types select the categories.
 		const key = { token: config.token };
-		client.addMonitor(key, config.types).catch((err) => {
-			console.error('[events-ui] addMonitor failed', err);
-			setConfig((c) => ({ ...c, active: false }));
-		});
+		let cancelled = false;
+		let subscribed = false;
+
+		client
+			.addMonitor(key, config.types)
+			.then(() => {
+				if (cancelled) {
+					client.removeMonitor(key, config.types).catch((err) => {
+						console.error('[events-ui] removeMonitor failed', err);
+					});
+					return;
+				}
+				subscribed = true;
+			})
+			.catch((err) => {
+				console.error('[events-ui] addMonitor failed', err);
+				if (cancelled) return;
+				setError(formatMonitorError(err));
+				setConfig((c) => ({ ...c, active: false }));
+			});
 
 		return () => {
-			client.removeMonitor(key, config.types).catch((err) => {
-				console.error('[events-ui] removeMonitor failed', err);
-			});
+			cancelled = true;
+			if (subscribed) {
+				client.removeMonitor(key, config.types).catch((err) => {
+					console.error('[events-ui] removeMonitor failed', err);
+				});
+			}
 		};
 	}, [isConnected, config.active, config.token, config.types]);
 
@@ -244,6 +271,7 @@ export function useEventCapture(): IUseEventCaptureResult {
 
 	/** Toggle monitoring on/off. */
 	const toggleActive = useCallback(() => {
+		setError(null);
 		setConfig((c) => ({ ...c, active: !c.active }));
 	}, []);
 
@@ -254,16 +282,19 @@ export function useEventCapture(): IUseEventCaptureResult {
 		rateWindowRef.current = [];
 		nextIdRef.current = 1;
 		dirtyRef.current = false;
+		setError(null);
 		setSnapshot(EMPTY_SNAPSHOT);
 	}, []);
 
 	/** Set the monitored token. */
 	const setToken = useCallback((token: string) => {
+		setError(null);
 		setConfig((c) => ({ ...c, token }));
 	}, []);
 
 	/** Flip one subscription category's membership. */
 	const toggleType = useCallback((type: string) => {
+		setError(null);
 		setConfig((c) => {
 			const types = c.types.includes(type) ? c.types.filter((t) => t !== type) : [...c.types, type];
 			return { ...c, types };
@@ -272,6 +303,7 @@ export function useEventCapture(): IUseEventCaptureResult {
 
 	/** Select every subscription category. */
 	const selectAllTypes = useCallback(() => {
+		setError(null);
 		// Every task-scoped category, keeping whatever platform-wide stream
 		// (DASHBOARD, OPS) the operator already picked. Those two are an
 		// explicit toggle: the server refuses them on a task address, and on
@@ -287,6 +319,7 @@ export function useEventCapture(): IUseEventCaptureResult {
 
 	/** Clear the subscription category selection. */
 	const clearTypes = useCallback(() => {
+		setError(null);
 		setConfig((c) => ({ ...c, types: [] }));
 	}, []);
 
@@ -294,6 +327,7 @@ export function useEventCapture(): IUseEventCaptureResult {
 		config,
 		snapshot,
 		connected: isConnected,
+		error,
 		toggleActive,
 		clear,
 		setToken,

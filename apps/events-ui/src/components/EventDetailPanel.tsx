@@ -24,7 +24,7 @@
 // EVENTS-UI — EVENT DETAIL PANEL (record slide-over)
 // =============================================================================
 
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { DetailPanel, LabelValue, Section } from 'shell';
 // The platform's standard JSON presentation layer — the shared JsonTree, now a
@@ -46,12 +46,17 @@ const BODY_EXPAND_DEPTH = 2;
 // TYPES
 // =============================================================================
 
+/** Body display mode in the detail panel. */
+export type BodyViewMode = 'tree' | 'raw';
+
 /** Props for the {@link EventDetailPanel} component. */
 export interface IEventDetailPanelProps {
 	/** The event to inspect, or null when the panel is closed. */
 	event: EventRow | null;
 	/** Fired when the drawer is dismissed. */
 	onClose: () => void;
+	/** Initial body view mode (default `'tree'`). */
+	initialViewMode?: BodyViewMode;
 }
 
 // =============================================================================
@@ -66,7 +71,55 @@ const styles = {
 		borderRadius: '50%',
 		background: color,
 	}),
+	modeBar: {
+		display: 'inline-flex',
+		gap: 2,
+		marginBottom: 8,
+		padding: 2,
+		borderRadius: 6,
+		background: 'var(--rr-bg-surface-alt, var(--rr-bg-elevated))',
+		border: '1px solid var(--rr-border)',
+	} as CSSProperties,
+	modeBtn: (active: boolean): CSSProperties => ({
+		padding: '2px 10px',
+		borderRadius: 4,
+		border: 'none',
+		fontSize: 11,
+		fontWeight: active ? 600 : 400,
+		cursor: 'pointer',
+		background: active ? 'var(--rr-bg-surface, var(--rr-bg-primary))' : 'transparent',
+		color: active ? 'var(--rr-text-primary)' : 'var(--rr-text-secondary)',
+	}),
+	rawPre: {
+		margin: 0,
+		padding: 10,
+		borderRadius: 6,
+		background: 'var(--rr-bg-surface-alt, var(--rr-bg-elevated))',
+		border: '1px solid var(--rr-border)',
+		fontFamily: 'monospace',
+		fontSize: 11,
+		lineHeight: '17px',
+		color: 'var(--rr-text-primary)',
+		whiteSpace: 'pre-wrap',
+		wordBreak: 'break-word',
+		overflowX: 'auto',
+		userSelect: 'text',
+	} as CSSProperties,
 };
+
+/**
+ * Format an event body as pretty-printed raw JSON for the Raw view.
+ *
+ * @param body - The event payload object.
+ * @returns Indented JSON text without truncation.
+ */
+export function formatEventBodyRaw(body: unknown): string {
+	try {
+		return JSON.stringify(body ?? {}, null, 2);
+	} catch {
+		return String(body);
+	}
+}
 
 // =============================================================================
 // COMPONENT
@@ -81,7 +134,16 @@ const styles = {
  * @param props - {@link IEventDetailPanelProps}.
  * @returns The detail drawer (renders nothing while closed).
  */
-export const EventDetailPanel: React.FC<IEventDetailPanelProps> = ({ event, onClose }) => {
+export const EventDetailPanel: React.FC<IEventDetailPanelProps> = ({ event, onClose, initialViewMode = 'tree' }) => {
+	// Bind mode overrides to the selected event object and derive synchronously during render so
+	// switching to another event (or a recycled capture ID after clear()) never inherits Raw mode.
+	const [modeOverride, setModeOverride] = useState<{ event: EventRow; mode: BodyViewMode } | null>(null);
+	useEffect(() => {
+		if (!event) setModeOverride(null);
+	}, [event]);
+	const viewMode: BodyViewMode = event && modeOverride?.event === event ? modeOverride.mode : initialViewMode;
+	const rawBodyText = useMemo(() => (event && viewMode === 'raw' ? formatEventBodyRaw(event.body) : null), [event, viewMode]);
+
 	// No selection → render nothing. This mirrors the shell's own record panels
 	// (ApiKeysPanel, MembersPanel, …), which mount DetailPanel only while a
 	// record is in view and always pass `open`.
@@ -112,9 +174,31 @@ export const EventDetailPanel: React.FC<IEventDetailPanelProps> = ({ event, onCl
 				</LabelValue>
 			</Section>
 
-			{/* Full DAP payload via the shared JSON tree. */}
+			{/* Full DAP payload via the shared JSON tree or untruncated Raw JSON view. */}
 			<Section label="Body">
-				<JsonTree data={event.body} defaultExpanded={BODY_EXPAND_DEPTH} />
+				<div style={styles.modeBar} role="group" aria-label="Body view mode">
+					<button
+						type="button"
+						style={styles.modeBtn(viewMode === 'tree')}
+						aria-pressed={viewMode === 'tree'}
+						onClick={() => setModeOverride({ event, mode: 'tree' })}
+					>
+						Tree
+					</button>
+					<button
+						type="button"
+						style={styles.modeBtn(viewMode === 'raw')}
+						aria-pressed={viewMode === 'raw'}
+						onClick={() => setModeOverride({ event, mode: 'raw' })}
+					>
+						Raw
+					</button>
+				</div>
+				{viewMode === 'raw' ? (
+					<pre style={styles.rawPre}>{rawBodyText}</pre>
+				) : (
+					<JsonTree key={event.id} data={event.body} defaultExpanded={BODY_EXPAND_DEPTH} />
+				)}
 			</Section>
 		</DetailPanel>
 	);

@@ -60,7 +60,9 @@ def _sent(monkeypatch, model):
     options['client_args'] = {**options['client_args'], 'transport': httpx.MockTransport(answer)}
     monkeypatch.setattr(module, 'HTTP_OPTIONS', options)
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
-    cls.server = StandInServer({'gemini': {'apikey': KEY}}, scopes={'gemini': {'model': '*'}})
+    cls.server = StandInServer(
+        {'google': {'credentialMode': 'apiKey', 'apikey': KEY}}, scopes={'google': {'model': '*'}}
+    )
     glb = cls()
     glb.glb = SimpleNamespace(
         controlId='c1', id='describe_1', name='describe_1', logicalType='rocketride.accessibility_describe', physicalType='python',

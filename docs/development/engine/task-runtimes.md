@@ -493,7 +493,9 @@ The pod's spec holds no environment values. The server itself keeps
 `kubectl` processes: one `get pods --watch` for all its tasks, and per task an
 `attach` that carries its input and output. With `RR_K8S_REACH` at its
 default, `auto`, a server outside the cluster adds a `port-forward` per task;
-`forward` adds one wherever the server runs, and `pod` never does:
+`forward` adds one wherever the server runs, and `pod` never does. Each CPU
+reading, and the last one before a task's end, also starts a short-lived
+`exec` of `cat` in the task's container:
 
 ```bash
 # Linux / macOS

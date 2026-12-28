@@ -73,6 +73,12 @@ const TRANSACTION_PIPE_MIME = 'text/plain';
  */
 const TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED';
 
+/**
+ * The code of a call on a pipe the server took back after it sat idle: the
+ * call did not run, and the transaction the pipe held was rolled back.
+ */
+const PIPE_RECLAIMED = 'PIPE_RECLAIMED';
+
 // =============================================================================
 // TRANSACTION
 // =============================================================================
@@ -97,8 +103,9 @@ const TRANSACTION_NOT_COMMITTED = 'TRANSACTION_NOT_COMMITTED';
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next call on the transaction fails with the server's
- * error, and nothing of it is committed but what no rollback undoes (above).
+ * After a reap the next statement or commit fails with the code
+ * `PIPE_RECLAIMED` and the transaction has ended: nothing of it is committed
+ * but what no rollback undoes (above), and `rollback()` answers `ok: true`.
  */
 export interface DatabaseTransaction {
 	/** Whether the transaction still takes statements (no commit, rollback or close yet). */
@@ -117,7 +124,10 @@ export interface DatabaseTransaction {
 	 * transaction has ended. A refusal carries the PipeException `code`
 	 * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
 	 * statement or insert batch ran in it, savepoint statements aside), so
-	 * nothing of it can be in the database. Every other failure (any other
+	 * nothing of it can be in the database. The code `PIPE_RECLAIMED` says the
+	 * pipe was reaped idle before the commit, which never ran (on MySQL a
+	 * DDL statement in the transaction had already committed the work before
+	 * it). Every other failure (any other
 	 * refusal, the database failing the COMMIT, an answer that never came)
 	 * leaves the outcome unknown: some or all of it may have been committed.
 	 */
@@ -126,7 +136,7 @@ export interface DatabaseTransaction {
 	 * Roll back and close the pipe. Once the transaction has ended it never
 	 * rejects, so a rollback in a `catch` never replaces the error it handles:
 	 * `ok: true` only when it certainly ended without a commit (rolled back,
-	 * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+	 * closed, reaped idle, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
 	 * once the pipe has closed when another rollback or close is still under
 	 * way; `ok: false` when it committed or when a commit's outcome is unknown
 	 * (any other commit failure, or an answer that never came or has not come
@@ -166,12 +176,19 @@ class PipeTransaction implements DatabaseTransaction {
 	/**
 	 * 'open' until commit, rollback or close; 'committed' only after a commit the
 	 * server confirmed; 'ended' once it ended without a commit (rolled back,
-	 * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`: nothing of
+	 * closed, reaped idle, or a commit refused with `TRANSACTION_NOT_COMMITTED`: nothing of
 	 * it can have been committed); 'unknown' while a commit is unanswered, and
 	 * after any other commit failure: the server may have committed some or all
 	 * of it.
 	 */
 	private _state: 'open' | 'committed' | 'ended' | 'unknown' = 'open';
+
+	/**
+	 * The `PIPE_RECLAIMED` error that ended the transaction, until the caller
+	 * rolls back or closes it: a callback that caught it and went on must not
+	 * resolve as if its work had been committed.
+	 */
+	private _reclaimed: PipeException | undefined;
 
 	/** Settles `_closed`; called by the one release that closes the pipe. */
 	private _markClosed: () => void = () => undefined;
@@ -210,7 +227,7 @@ class PipeTransaction implements DatabaseTransaction {
 	 * @param options.params - Positional values bound to it (`[7]` for `$1`), an array only: only SQL nodes hold transactions, and they take no named values.
 	 * @param options.rowMode - `'array'` for positional rows.
 	 * @returns `rows` and `affected_rows`.
-	 * @throws Error if `sql` is empty, `params` is not an array, or the transaction has ended; PipeException if the server fails the statement (the transaction stays open for a rollback).
+	 * @throws Error if `sql` is empty, `params` is not an array, or the transaction has ended; PipeException if the server fails the statement (the transaction stays open for a rollback, unless the `code` is `PIPE_RECLAIMED`: the pipe was reaped idle and the transaction has ended, rolled back).
 	 */
 	async query(options: { sql: string; params?: unknown[]; rowMode: 'array' }): Promise<{ rows: unknown[][]; affected_rows: number; truncated?: boolean }>;
 	async query(options: { sql: string; params?: unknown[]; rowMode?: 'object' }): Promise<{ rows: Record<string, unknown>[]; affected_rows: number; truncated?: boolean }>;
@@ -233,14 +250,23 @@ class PipeTransaction implements DatabaseTransaction {
 		if (options.rowMode === 'array') input.row_mode = 'array';
 
 		// Step 3: the statement runs on the transaction's pipe, so the node runs it inside the transaction
-		return pipe.tool('execute', this.nodeId, input);
+		try {
+			return await pipe.tool('execute', this.nodeId, input);
+		} catch (err) {
+			// Step 4: the server had taken the pipe back and rolled the transaction back: it has ended
+			if (err instanceof PipeException && err.code === PIPE_RECLAIMED) {
+				await this.close();
+				this._reclaimed = err;
+			}
+			throw err;
+		}
 	}
 
 	/**
 	 * Commit the transaction and close its pipe, whatever the commit answers.
 	 *
 	 * @returns `{ ok: true }` on success.
-	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit (nothing was committed only when its `code` is `TRANSACTION_NOT_COMMITTED`, which a refusal carries only when the transaction wrote nothing; otherwise the outcome is unknown); any other error (the connection lost, a timeout) leaves the outcome unknown.
+	 * @throws Error if the transaction has ended; PipeException if the server refuses or fails the commit (the commit surely did not happen only when its `code` is `TRANSACTION_NOT_COMMITTED`, which a refusal carries only when the transaction wrote nothing, or `PIPE_RECLAIMED`; otherwise the outcome is unknown); any other error (the connection lost, a timeout) leaves the outcome unknown.
 	 */
 	async commit(): Promise<{ ok: boolean }> {
 		// Step 1: only an open transaction commits
@@ -253,10 +279,13 @@ class PipeTransaction implements DatabaseTransaction {
 			this._state = 'committed';
 			return result;
 		} catch (err) {
-			// Step 3: only a refusal the server marks as committing nothing of the transaction ended it without a
-			// commit; any other failure keeps the outcome unknown
-			if (err instanceof PipeException && err.code === TRANSACTION_NOT_COMMITTED) {
+			// Step 3: only a refusal the server marks as committing nothing of the transaction, or a pipe reaped before
+			// the commit reached it, ended it without a commit; any other failure keeps the outcome unknown
+			if (err instanceof PipeException && (err.code === TRANSACTION_NOT_COMMITTED || err.code === PIPE_RECLAIMED)) {
 				this._state = 'ended';
+			}
+			if (err instanceof PipeException && err.code === PIPE_RECLAIMED) {
+				this._reclaimed = err;
 			}
 			throw err;
 		} finally {
@@ -269,9 +298,12 @@ class PipeTransaction implements DatabaseTransaction {
 	 * Roll the transaction back and close its pipe; never rejects once the transaction has ended.
 	 *
 	 * @returns `{ ok }`: on an ended transaction, true only when it certainly ended without a commit (once its pipe has closed, when a rollback or close is still under way), false at once when it committed or a commit's outcome is unknown.
-	 * @throws PipeException if the server refuses or fails the rollback of an open transaction (the pipe is closed, which rolls it back).
+	 * @throws PipeException if the server refuses or fails the rollback of an open transaction (the pipe is closed, which rolls it back); not for a pipe reaped idle, which is `ok: true`.
 	 */
 	async rollback(): Promise<{ ok: boolean }> {
+		// Step 0: the caller gives the work up, so the end of the callback has nothing left to report
+		this._reclaimed = undefined;
+
 		// Step 1: an ended transaction has nothing to roll back: say how it ended instead of rejecting; only an end
 		// known to be without a commit is ok, and only once the pipe has closed, so a rollback or close another
 		// caller still has under way is never reported done while the server may hold the transaction
@@ -285,6 +317,10 @@ class PipeTransaction implements DatabaseTransaction {
 		this._state = 'ended';
 		try {
 			return await pipe.tool<{ ok: boolean }>('rollback', this.nodeId, {});
+		} catch (err) {
+			// The server reaped the idle pipe and rolled the transaction back already
+			if (err instanceof PipeException && err.code === PIPE_RECLAIMED) return { ok: true };
+			throw err;
 		} finally {
 			await this.release();
 		}
@@ -292,13 +328,28 @@ class PipeTransaction implements DatabaseTransaction {
 
 	/** Close the pipe; a transaction not committed is rolled back by the server. Never rejects; idempotent. */
 	async close(): Promise<void> {
-		// Step 1: closing without a commit ends the transaction: the node rolls it back with the pipe
+		// Step 1: closing without a commit ends the transaction: the node rolls it back with the pipe. The caller
+		// gives the work up, so the end of the callback has nothing left to report
+		this._reclaimed = undefined;
 		if (this._state === 'open') {
 			this._state = 'ended';
 		}
 
 		// Step 2: let the pipe go
 		await this.release();
+	}
+
+	/**
+	 * End the callback's form once the callback resolved: commit, unless the callback already ended the transaction.
+	 *
+	 * @throws PipeException if the commit fails, or if the callback caught a `PIPE_RECLAIMED` and neither rolled back nor closed: its statements were rolled back, so that error is thrown again.
+	 */
+	async finish(): Promise<void> {
+		if (this._state === 'open') {
+			await this.commit();
+		} else if (this._reclaimed) {
+			throw this._reclaimed;
+		}
 	}
 
 	/**
@@ -563,10 +614,9 @@ export class DatabaseApi {
 			throw err;
 		}
 
-		// Step 6: commit when it resolved, unless the callback already ended the transaction; the commit closes the pipe
-		if (tx.isOpen) {
-			await tx.commit();
-		}
+		// Step 6: commit when it resolved, unless the callback already ended the transaction; the commit closes the
+		// pipe. A callback that swallowed the error of a reaped pipe rejects: its work was rolled back
+		await tx.finish();
 		return result;
 	}
 

@@ -91,6 +91,7 @@ from ai.constants import (
     CONST_STOP_WAIT_TIMEOUT,
     CONST_STATUS_UPDATE_FREQ,
     CONST_MAX_READY_TIME,
+    CONST_METRICS_SIGNAL_WAIT,
     CONST_READY_POLL_INTERVAL,
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
     CONST_FAILURE_RECORD_TIMEOUT,
@@ -1048,14 +1049,11 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
 
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
-# so the engine enforces the same rule itself. Any service built on the MCP
-# client node is refused in stdio mode while the task gets --shared-host
-# (TaskEngine._shares_host): that transport launches a command. Its HTTP transports
-# are fine. Matching is on the node module, not the provider name: several
-# services share the node (tool_butterbase is one) and provider lookup is
-# case-insensitive.
+# so the engine enforces the same rule itself. The MCP client's stdio transport
+# is its MCP server connection's, not its config's: the node itself refuses it
+# while the task gets --shared-host (TaskEngine._shares_host, read by the node
+# through the hosting module).
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
-CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 
 # Nodes that read or write files on the engine's host (filesys, local-text-output): refused in a container or a pod
 CONST_HOST_FILES_CAPABILITY = 'filesystem'
@@ -1634,22 +1632,15 @@ def _service_capabilities(service: Any) -> List[str]:
     return [str(c).lower() for c in (caps or [])]
 
 
-def saas_pipeline_violation(
-    pipeline: Dict[str, Any],
-    get_service: Callable[[str], Any],
-    resolve_node_config: Callable[[str, Dict[str, Any]], Mapping],
-    shared_host: bool = True,
-) -> Optional[str]:
+def saas_pipeline_violation(pipeline: Dict[str, Any], get_service: Callable[[str], Any]) -> Optional[str]:
     """Return why a hosted engine must refuse ``pipeline``, or None if it may run.
 
-    ``get_service`` and ``resolve_node_config`` are ``rocketlib.getServiceDefinition``
-    and ``resolve_node_config`` (the resolver on the engine-resolved schema) in
-    production. The MCP transport is resolved the way the node resolves it (schema
-    defaults under the component config), because the schema default is itself
-    stdio. Anything that cannot be resolved is refused, a node with no service
-    definition included: whether it is nosaas cannot be read, so the gate fails
-    closed rather than leaning on an earlier check. ``shared_host`` says the
-    task gets ``--shared-host``; only then is stdio MCP refused.
+    ``get_service`` is ``rocketlib.getServiceDefinition`` (or the node store's
+    definition of a node the rail serves) in production. A node with no service
+    definition is refused: whether it is nosaas cannot be read, so the gate
+    fails closed rather than leaning on an earlier check. The MCP client's stdio
+    transport is not asked here: it is the node's connection's, which the node
+    refuses itself on a shared host.
     """
     for component in pipeline.get('components', []) or []:
         provider = str(component.get('provider') or '')
@@ -1664,19 +1655,6 @@ def saas_pipeline_violation(
 
         if CONST_SAAS_BLOCKED_CAPABILITY in _service_capabilities(service):
             return f'Node "{label}" ({provider}) is not available on RocketRide Cloud.'
-
-        if shared_host and str((service or {}).get('path') or '').lower() == CONST_MCP_CLIENT_NODE_PATH:
-            try:
-                transport = str(
-                    resolve_node_config(provider, component.get('config') or {}).get('transport') or 'stdio'
-                )
-            except Exception:
-                transport = 'unresolved'
-            if transport.strip().lower() not in ('streamable-http', 'sse'):
-                return (
-                    f'Node "{label}": the stdio MCP transport is not available on RocketRide Cloud. '
-                    'Use streamable-http or sse.'
-                )
     return None
 
 
@@ -1910,15 +1888,16 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     string that holds the engine's ``$ENV[...]`` macro
     (``pipeline.engine_env_macro_errors``): a pipeline reads no environment, a
     self-hosted engine's included. On a hosted engine only: the
-    hosted policy (nosaas nodes, the stdio MCP transport;
-    ``saas_pipeline_violation``). The name is the hosted policy's, which came
-    first; the server calls it on every control either way.
+    hosted policy (nosaas nodes; ``saas_pipeline_violation``). The name is the
+    hosted policy's, which came first; the server calls it on every control
+    either way.
 
     The server asks on EVERY control before it holds an engine, warm or cold
-    (``TaskServer.start_task``): the stdio MCP transport is a per-config
-    question, and the table a per-node one, so an engine's own start cannot
-    answer them for the controls that attach later. A hosted engine's task always
-    shares its host (``TaskEngine._shares_host``).
+    (``TaskServer.start_task``): the table is a per-config question (an
+    endpoint a node's environment names), so an engine's own start cannot
+    answer it for the controls that attach later. A hosted engine's task always
+    shares its host (``TaskEngine._shares_host``); the MCP client refuses its
+    connection's stdio transport there itself.
 
     Args:
         pipeline: The control's spec.
@@ -1943,7 +1922,7 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
         return refusal
 
     # Step 3: on a hosted engine, the hosted policy
-    return saas_pipeline_violation(pipeline, get_service, resolve_node_config, shared_host=True)
+    return saas_pipeline_violation(pipeline, get_service)
 
 
 def _is_saas_engine() -> bool:
@@ -2618,6 +2597,9 @@ class TaskEngine(DAPBase):
         self._in_flight: int = 0
         self._in_flight_zero: Optional[asyncio.Event] = None
         self._drain_aborted: bool = False
+        # A stop that waits for no billing was asked for (stop_task), and what ends such a wait under way
+        self._signal_at_once: bool = False
+        self._signal_wait_over: Optional[asyncio.Future] = None
 
         # Why the engine is unavailable to its holders (an ops stop), or None
         self.unavailable_reason: Optional[str] = None
@@ -2731,6 +2713,10 @@ class TaskEngine(DAPBase):
         # was handed, and its stop is signalled again (TaskServer.connection_changed). Not cleared on a restart in
         # place: a row of an earlier launch at most signals again the stop of an engine already stopping
         self.handed_rows: Set[str] = set()
+        # The last automatic-restart notice of this crashed listener engine ({'message', 'capped'}), None before
+        # one: it names only the engine's restart delay or count, so each holder of a shared engine reads it in its
+        # status as well (TaskControl.project_status). A restart starts a new engine, which has none
+        self.listener_restart_notice: Optional[Dict[str, Any]] = None
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
@@ -2972,8 +2958,9 @@ class TaskEngine(DAPBase):
 
         A hosted engine's task does, whatever the runtime, a container or a pod
         included; #3524 tracks dropping it for the runtimes that isolate the
-        task. The pre-launch check and the task's command line both ask here,
-        so they agree.
+        task. The environment and argument policies and the task's command
+        line all ask here, so they agree; the MCP client node reads the flag
+        (``hosting.is_shared_host``) to refuse its connection's stdio transport.
 
         Returns:
             True for a task of a hosted engine.
@@ -3659,10 +3646,26 @@ class TaskEngine(DAPBase):
         if forms:
             try:
                 response['body'] = await asyncio.to_thread(credential_scrub.mask_answer, response['body'], forms)
-            except credential_scrub.MaskingFailed:
-                raise TaskError(
-                    credential_scrub.MASKING_FAILED, 'The answer could not be masked and was not sent'
-                ) from None
+            except credential_scrub.MaskingFailed as err:
+                msg = (
+                    'The answer could not be masked and was not sent (masking_failed): '
+                    'a node holding a connection returned output that could not be safely scrubbed'
+                )
+                try:
+                    warning(f'Engine "{self.engine_key}" refused an answer ({credential_scrub.MASKING_FAILED}: {err})')
+                    if not self.shared:
+                        err_event = self.build_event('apaevt_status_error', id=self.id, body={'message': msg})
+                        self._update_status(err_event)
+                        self._status_updated = True
+                        await self._forward_task_event(EVENT_TYPE.DETAIL, err_event)
+                    else:
+                        await self._emit_ops(
+                            credential_scrub.MASKING_FAILED,
+                            {'level': 'warning', 'controlId': frame_control, 'message': msg},
+                        )
+                except Exception:
+                    pass
+                raise TaskError(credential_scrub.MASKING_FAILED, msg) from None
 
         # Those two failure members say the node's own words to the caller, never where its code raised them
         answer = response.get('body')
@@ -4562,6 +4565,7 @@ class TaskEngine(DAPBase):
         # completed goes with the final state, so a status sent during the
         # cleanup above reads Stopping, not completed
         self._status.completed = True
+        listener_restart: Optional[Dict[str, Any]] = None
         if stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
@@ -4606,9 +4610,12 @@ class TaskEngine(DAPBase):
             if was_running:
                 self.dormant_reason = 'crash'
                 try:
-                    self._server.engine_crashed(self)
+                    listener_restart = self._server.engine_crashed(self)
                 except Exception as e:
                     self.debug_message(f'Error reporting the engine crash: {e}')
+
+        if isinstance(listener_restart, dict):
+            await self._emit_listener_restart_notice(listener_restart)
 
         # Send final status update — the stream's LAST status. For a real
         # termination the utilization gauges are explicitly zeroed: the
@@ -4729,6 +4736,7 @@ class TaskEngine(DAPBase):
                     'outcome': outcome,
                     'exitMessage': self._engine_said or self._status.exitMessage or '',
                     'reason': stop_reason,
+                    **({'signal': self._crash} if self._crash else {}),
                 },
             )
             # The publishing team reads why its shared engine failed in its deployment's history. The write is
@@ -5226,6 +5234,7 @@ class TaskEngine(DAPBase):
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
         numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
+        to_holders: bool = False,
         target_keys: Optional[Set[str]] = None,
         already_masked: FrozenSet[str] = frozenset(),
     ):
@@ -5246,6 +5255,12 @@ class TaskEngine(DAPBase):
                 (it may be numbered again here, Step 4) and before anything
                 is broadcast: a caller's state that names the seq (the trace
                 analytics) is then current before any send can suspend.
+            to_holders: Deliver it to every holder whose spec runs here, on a
+                shared engine too: for an engine-level line that names no
+                holder's data (a listener's restart notice).
+            target_keys: Deliver it only to these controls of its recipients;
+                none of them a recipient drops it.
+            already_masked: Control keys whose output body was already scrubbed.
         """
         # Step 1: the identity every task-scoped body carries (project_id +
         # source, the run classification) so clients filter uniformly by body
@@ -5271,7 +5286,10 @@ class TaskEngine(DAPBase):
         # Step 2: who receives it (a lifecycle event's action decides which of them take it, _takes_lifecycle)
         event_name = message.get('event', '') if isinstance(message, dict) else ''
         action = body.get('action') if isinstance(body, dict) else None
-        targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+        if to_holders:
+            targets = [(key, None, False) for key in self._holds if self._runs_here(key)]
+        else:
+            targets = self._route(type, event_name, body if isinstance(body, dict) else {})
         if target_keys is not None:
             targets = [t for t in targets if t[0] in target_keys]
             if not targets:
@@ -5504,7 +5522,10 @@ class TaskEngine(DAPBase):
             return client, stored
         except Exception as e:
             # Nothing that could not be masked goes out or is stored as it was
-            self.debug_message(f'An event of {key} could not be masked: {type(e).__name__}')
+            warning(
+                f'Engine "{self.engine_key}" withheld an event of {key} '
+                f'({credential_scrub.MASKING_FAILED}: {type(e).__name__})'
+            )
             withheld = {**event, 'body': credential_scrub.WITHHELD}
             return withheld, withheld
 
@@ -5662,6 +5683,64 @@ class TaskEngine(DAPBase):
             # A key the server no longer knows is a plain holder until it goes
             return False
 
+    async def report_to_owner(
+        self,
+        control_key: Optional[str],
+        message: str,
+        trace_id: str = '',
+        *,
+        server: Any = None,
+    ) -> None:
+        """
+        Record an owner-scoped error on a private engine's status and forward console output to the owning control.
+
+        Best-effort: never raises, never mutates a shared engine's engine-level status, and never routes to
+        another holder or to the ops stream.
+        """
+        if (
+            not message
+            or not control_key
+            or getattr(self, '_is_terminating', False)
+            or not callable(getattr(self, '_forward_task_event', None))
+            or not callable(getattr(self, 'build_event', None))
+        ):
+            return
+        try:
+            shared = bool(getattr(self, 'shared', False))
+            holds = getattr(self, '_holds', ())
+            srv = server if server is not None else getattr(self, '_server', None)
+            owners = getattr(srv, 'trace_owners', None)
+            owner = owners.owner(trace_id) if (trace_id and owners is not None) else None
+            owns_trace = bool(
+                owner is not None
+                and owner.control_key == control_key
+                and owner.control_key in holds
+                and not getattr(owner, 'late', False)
+            )
+
+            if not shared:
+                if control_key not in holds:
+                    return
+                runs_here = self._runs_here(control_key)
+                if runs_here:
+                    status = getattr(self, '_status', None)
+                    if status is not None and isinstance(getattr(status, 'errors', None), list):
+                        status.errors.append(cap_status_message(message))
+                        if len(status.errors) > CONST_STATUS_HISTORY_LIMIT:
+                            status.errors = status.errors[-CONST_STATUS_HISTORY_LIMIT:]
+                        self._status_updated = True
+                can_route = owns_trace or runs_here
+            else:
+                can_route = owns_trace
+
+            if can_route:
+                body: Dict[str, Any] = {'category': 'console', 'output': f'{message}\n'}
+                if owns_trace:
+                    body['traceId'] = trace_id
+                await self._forward_task_event(EVENT_TYPE.OUTPUT, self.build_event('output', body=body))
+        except Exception as exc:
+            debug(f'Task {getattr(self, "id", "?")}: owner error report failed: {type(exc).__name__}')
+
     def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any]) -> List[tuple]:
         """
         The controls an event is delivered to, as ``(control_key, opener_conn_id, late)``.
@@ -5747,6 +5826,41 @@ class TaskEngine(DAPBase):
             await self._server.broadcast_server_event(EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': ops_body})
         except Exception as e:
             self.debug_message(f'Ops event delivery failed: {e}')
+
+    async def _emit_listener_restart_notice(self, notice: Dict[str, Any]) -> None:
+        """
+        Route a listener restart notice to each holder's output/run log and, at the cap, to OPS; status as below.
+
+        The notice names only the engine's restart delay or count, no holder's data, so on a shared engine each
+        holder gets it too: the output line on its own control, and the text in its status (``status``, and at the
+        cap ``exitMessage``), which a shared engine's projection otherwise blanks (``TaskControl.project_status``).
+        A private engine's owner gets the output line; its status keeps the engine's own text while the restart is
+        only scheduled and carries the notice once the cap is reached.
+
+        Args:
+            notice: Notice dict returned by ``TaskServer._schedule_listener_restart``.
+        """
+        owner_message = notice.get('owner_message')
+        if owner_message:
+            self.listener_restart_notice = {'message': owner_message, 'capped': bool(notice.get('capped'))}
+        if owner_message and any(self._runs_here(k) for k in self._holds):
+            try:
+                await self._forward_task_event(
+                    EVENT_TYPE.OUTPUT,
+                    self.build_event('output', body={'category': 'console', 'output': f'{owner_message}\n'}),
+                    to_holders=True,
+                )
+            except Exception as e:
+                self.debug_message(f'Listener restart output event failed: {e}')
+        if notice.get('capped'):
+            await self._emit_ops(
+                'listener_restart_stopped',
+                {
+                    'level': 'warning',
+                    'message': notice.get('ops_message') or owner_message or '',
+                    'restarts': notice.get('restarts'),
+                },
+            )
 
     async def _refuse_frame(self, frame: str, detail: str) -> None:
         """
@@ -5898,8 +6012,15 @@ class TaskEngine(DAPBase):
                     starter = None
             from ai.account import account
 
+            crash_signal = credential_scrub.mask_strings(self._crash, self.masking_keys()) if self._crash else ''
             await deployment_failures.record_engine_end(
-                account, controls, kind, sentence, self._status.exitMessage or '', starter
+                account,
+                controls,
+                kind,
+                sentence,
+                self._status.exitMessage or '',
+                starter,
+                **({'signal': crash_signal} if crash_signal else {}),
             )
         except Exception as e:
             self.debug_message(f'Failure record not written: {e}')
@@ -6554,7 +6675,12 @@ class TaskEngine(DAPBase):
             # Gate billing accumulation on pipeline readiness so users
             # are not charged for startup time (model loading, deps, etc.)
             if self._task_metrics:
-                self._task_metrics.set_service_up(service_up)
+                if service_up:
+                    self._task_metrics.set_service_up(True)
+                else:
+                    # One last reading of what the task used, then the gate closes: the CPU
+                    # since the last sample is the run's tail and is billed
+                    self._task_metrics.close_billing()
 
             # Readiness never touches the notes: they are what the nodes
             # published (merge_status_notes), and a database node announces
@@ -7411,6 +7537,7 @@ class TaskEngine(DAPBase):
             self.engine_id = self._server.next_engine_id()
             self._is_terminating = False
             self._drain_aborted = False
+            self._signal_at_once = False
             self._reset_channel_state()
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
@@ -7438,9 +7565,9 @@ class TaskEngine(DAPBase):
             # The pre-launch refusals (the engine's own environment on every
             # engine, the hosted policy on a hosted one), asked again at every
             # start. A shared engine's spec is its SHAPE (every config emptied),
-            # which cannot answer a per-config question such as the MCP
-            # transport or the HydraDB endpoint; the server checks every
-            # control's own config before it holds it
+            # which cannot answer a per-config question such as the HydraDB
+            # endpoint; the server checks every control's own config before it
+            # holds it
             if not self.shared and not prechecked_hosted:
                 refusal = hosted_refusal(checked)
                 if refusal:
@@ -7729,14 +7856,69 @@ class TaskEngine(DAPBase):
             else:
                 said = self.masked_log_line(said)
             failure = f'Task startup failed: {said}'
+            os_error = isinstance(e, OSError) and not isinstance(e, TaskError)
+            # Masked before the teardown, as said is; str(e) keeps the path that repr(e) drops
+            launch_line = self.masked_log_line(f'Engine "{self.engine_key}" failed to launch: {e}') if os_error else ''
             await self._terminated()
             self.debug_message(failure)
+            if os_error:
+                warning(launch_line)
+                reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
+                raise TaskError(
+                    TaskError.ENGINE_START_FAILED,
+                    f'The engine {self.engine_key!r} could not be launched ({reason})',
+                    engineKey=self.engine_key,
+                ) from e
             raise
 
     def _cancel_launching(self) -> None:
         """Cancel the runtime's start once: a second would cut short the removal of a runtime not guarding its own."""
         if self._launching is not None and not self._launching.cancelling():
             self._launching.cancel()
+
+    async def _sample_before_signal(self, reason: str) -> Optional[asyncio.CancelledError]:
+        """
+        Bill what the task used up to now, before a stop signal may end it.
+
+        The sample is taken while the billing gate is open; one that fails is
+        logged, and the signal goes on. The signal waits
+        ``CONST_METRICS_SIGNAL_WAIT`` for it at most when the user or the TTL
+        stops the task. For any other reason (a consent, a connection or a
+        deployment withdrawn) it does not wait, and such a stop ends the wait
+        of one under way (``stop_task``). A sample not through by then goes on
+        beside the signal, and the engine's down report is read as at any end.
+
+        Args:
+            reason: Why the task is stopped (``stop_task``).
+
+        Returns:
+            The cancel that cut the wait short, which the caller raises once its signal is sent: a
+            stop that was cancelled (the server's shutdown does) still signals the task.
+        """
+        metrics = self._task_metrics
+        if metrics is None:
+            return None
+
+        async def sample() -> None:
+            """The sample; what it fails of is logged."""
+            try:
+                await metrics.sample_now()
+            except Exception as e:  # noqa: BLE001 - a stop never waits on its billing
+                self.debug_message(f'The last reading before the stop signal failed: {e}')
+
+        # Kept: the loop holds no strong reference to a task
+        self._signal_sample = asyncio.ensure_future(sample())
+        self._signal_wait_over = asyncio.get_running_loop().create_future()
+        waits = reason in ('user', 'ttl') and not getattr(self, '_signal_at_once', False)
+        try:
+            await asyncio.wait(
+                {self._signal_sample, self._signal_wait_over},
+                timeout=CONST_METRICS_SIGNAL_WAIT if waits else 0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        except asyncio.CancelledError as e:
+            return e
+        return None
 
     async def stop_task(self, reason: str = 'user', *, graceful: bool = False) -> None:
         """
@@ -7760,6 +7942,12 @@ class TaskEngine(DAPBase):
             zero = getattr(self, '_in_flight_zero', None)
             if zero is not None:
                 zero.set()
+        if reason not in ('user', 'ttl'):
+            # The stop under way holds the lock: its wait for billing ends now (_sample_before_signal)
+            self._signal_at_once = True
+            over = getattr(self, '_signal_wait_over', None)
+            if over is not None and not over.done():
+                over.set_result(None)
 
         try:
             # Prevent race conditions
@@ -7807,6 +7995,8 @@ class TaskEngine(DAPBase):
                     except asyncio.CancelledError:
                         self._is_terminating = True
                         if engine is not None and engine.returncode is None:
+                            # As below: read first, and a second cancel cuts the wait, never the signal
+                            await self._sample_before_signal(reason)
                             with contextlib.suppress(ProcessLookupError):
                                 engine.terminate()
                         raise
@@ -7823,7 +8013,14 @@ class TaskEngine(DAPBase):
                     try:
                         # Phase 1: Graceful termination
                         self.debug_message('Sending termination signal to subprocess')
-                        engine.terminate()
+                        # What the task used up to now is read first: once the signal is taken the
+                        # process, container or pod may be gone before the next sample
+                        cut = await self._sample_before_signal(reason)
+                        try:
+                            engine.terminate()
+                        finally:
+                            if cut is not None:
+                                raise cut
 
                         try:
                             await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
@@ -7831,7 +8028,12 @@ class TaskEngine(DAPBase):
                         except asyncio.TimeoutError:
                             # Phase 2: Force termination
                             self.debug_message('Graceful termination timed out, force-killing subprocess')
-                            engine.kill()
+                            cut = await self._sample_before_signal(reason)
+                            try:
+                                engine.kill()
+                            finally:
+                                if cut is not None:
+                                    raise cut
 
                             try:
                                 await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)

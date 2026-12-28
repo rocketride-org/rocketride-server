@@ -81,13 +81,11 @@
 	// Optional:
 	//		Local property definitions. The model is the selector (one branch per
 	//		model, the branch value is the model id); each branch pins its context
-	//		window and capabilities as constants, and the leaves every model shares
-	//		(the region, generation settings) sit at the root and are stored flat.
-	//		The "custom" branch takes a model id the catalog does not list. The
-	//		AWS keys are the node's AWS connection's (see "credentials").
+	//		window and capabilities as constants. The "custom" branch takes a model
+	//		id the catalog does not list. The AWS keys and the Region are the
+	//		node's AWS connection's (see "credentials").
 	//
 	"propertyDefinitions": {
-		"llm_bedrock.region": { "base": "aws.region", "default": "us-east-1", "required": true },
 		"llm_bedrock.customModel": {
 			"param": true,
 			"tool": false,
@@ -358,22 +356,22 @@
 					"properties": ["llm_bedrock.customModel", "llm_bedrock.custom.modelProvider", "llm_bedrock.custom.modelTotalTokens", "llm_bedrock.custom.modelOutputTokens"]
 				}
 			}
-		},
-		"llm_bedrock.region"
+		}
 	],
 	//
 	// Optional:
 	//		The node's AWS connection, which it always takes: an AWS access key
-	//		(core/services.common.aws.json), declared as every node of the type
-	//		declares it. The node fetches it when it starts, with
-	//		self.server.credentials('aws'), and signs every Bedrock request with
-	//		it; the region and the model stay the node's.
+	//		and the Region its requests go to (core/services.common.aws.json),
+	//		declared as every node of the type declares it. The node fetches it
+	//		when it starts, with self.server.credentials('aws'), and signs every
+	//		Bedrock request with the key, in the connection's Region; the model
+	//		stays the node's.
 	//
 	"credentials": {
 		"type": "aws",
 		"label": "AWS",
-		"description": "Amazon Web Services with an access key: its ID and secret, and for temporary credentials from AWS STS their session token. Each request is signed with the key (AWS Signature Version 4); the secret itself is never sent. The connection reaches everything the key's IAM user or role may: give it only the permissions its nodes need.",
-		"properties": ["aws.accessKeyId", "aws.secretAccessKey", "aws.sessionToken"],
+		"description": "Amazon Web Services with an access key: its ID and secret, for temporary credentials from AWS STS their session token, and the Region the requests go to. Each request is signed with the key (AWS Signature Version 4); the secret itself is never sent. The connection reaches everything the key's IAM user or role may: give it only the permissions its nodes need.",
+		"properties": ["aws.accessKeyId", "aws.secretAccessKey", "aws.sessionToken", "aws.region"],
 		"scopes": [{ "field": "model" }]
 	},
 	//
@@ -387,7 +385,7 @@
 	"test": {
 		"profiles": ["amazon.nova-2-lite-v1:0"],
 		// Dummy keys: the mocked SDK sends nothing
-		"connection": { "fields": { "accessKeyId": "AKIDMOCKPLACEHOLDER" }, "secretFields": { "secretAccessKey": "mock-secret-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
+		"connection": { "fields": { "accessKeyId": "AKIDMOCKPLACEHOLDER", "region": "us-east-1" }, "secretFields": { "secretAccessKey": "mock-secret-placeholder-for-tests" }, "scopes": { "model": "*" } }, // gitleaks:allow
 		"outputs": ["answers"],
 		"cases": [
 			{

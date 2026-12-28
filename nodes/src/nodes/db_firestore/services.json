@@ -16,8 +16,9 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions. The node holds no key: it reaches
-	//		Firestore through a Google Cloud connection (see "credentials").
+	//		Local property definitions. The node holds no key and no project:
+	//		it reaches Firestore through a Google connection's service account,
+	//		in the project its key names (see "credentials").
 	//
 	"propertyDefinitions": {
 		"firestore.database": {
@@ -39,25 +40,21 @@
 	// Required:
 	//		Defines the properties shown in the pipeline builder side panel, in order
 	//
-	"properties": [
-		{
-			"base": "gcp.projectId",
-			"description": "The Google Cloud project whose Firestore database the node reads and writes. The node does not start without it: it holds no key file to read it from. The node's Google Cloud connection must hold the key of a service account with access to it."
-		},
-		"firestore.database",
-		"firestore.collection"
-	],
+	"properties": ["firestore.database", "firestore.collection"],
 	//
 	// Optional:
-	//     The node's Google Cloud connection: a service account's key, and
-	//     Cloud Storage's endpoint, which this node does not use. Every node
-	//     of the type declares this same form (core/services.common.gcp.json).
-	//     beginGlobal reads the key with self.server.credentials('google_cloud')
+	//     The node's Google connection, as a Google Cloud service account
+	//     (credentialModes): its JSON key, whose project is the one the node
+	//     reads and writes. The mode's acting user and Cloud Storage endpoint
+	//     are not used here. Every node of the type declares this same form
+	//     (core/services.common.google.json). beginGlobal reads it with
+	//     self.server.credentials('google')
 	//
 	"credentials": {
-		"type": "google_cloud",
-		"label": "Google Cloud",
-		"description": "Google Cloud as a service account, with its JSON key: Firestore, Cloud Storage, Vertex AI Vector Search, and the Google Workspace (app) nodes, which act for a user of your Google Workspace through the account's domain-wide delegation. Each node signs in with the key for short-lived tokens. The connection reaches everything the service account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
-		"properties": ["gcp.serviceAccountKey", "gcp.storageEndpoint", "gcp.storageCaCertificate"]
+		"type": "google",
+		"label": "Google",
+		"description": "Google, in one of three ways: signed in as a person's Google account, for Google Workspace (Gmail, Drive, Sheets, Docs, Calendar) with the accesses the connection lists, the server keeping the sign-in fresh and handing a node a short-lived token alone; as a Google Cloud service account with its JSON key, for Firestore, Cloud Storage, Vertex AI Vector Search and Google Workspace, acting for the Workspace user the connection names through the account's domain-wide delegation, or as the account itself; or with a Gemini API key, for the Gemini models. A service account connection reaches everything the account can, and with domain-wide delegation every user of your Google Workspace: grant the account only what it needs, and provide the connection only to people who may use all of it.",
+		"properties": ["google.credentialMode"],
+		"credentialModes": ["serviceAccount"]
 	}
 }
