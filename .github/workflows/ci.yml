@@ -1,5 +1,8 @@
 name: CI
-run-name: ${{ github.event.pull_request.title || github.event.head_commit.message }} ${{ (github.event_name == 'workflow_dispatch' && github.ref_name) || '' }} ${{ github.event_name == 'merge_group' && 'merge queue' || '' }}
+# A push adds nothing here, so its run-name is blank and GitHub falls back to
+# the commit's subject line. Naming `head_commit.message` instead put the whole
+# squash message, every bullet of it, in the run list.
+run-name: ${{ github.event.pull_request.title }} ${{ (github.event_name == 'workflow_dispatch' && github.ref_name) || '' }} ${{ github.event_name == 'merge_group' && 'merge queue' || '' }}
 
 # One run at a time per pull request: a pull request's runs share its head
 # branch's name, so a new push to it cancels the run of the push before. Every
