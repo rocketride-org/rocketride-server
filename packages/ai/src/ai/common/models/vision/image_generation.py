@@ -497,8 +497,8 @@ class ImageGeneratorLoader(BaseLoader):
         os.path.join(os.path.dirname(__file__), 'requirements_image_generation.txt'),
     ]
     _DEFAULTS: dict = {}
-    # One image takes several GB beyond the weights; inference runs a call's prompts one after another
-    MAX_BATCH_SIZE = 2
+    # One image takes several GB beyond the weights, and prompts are drawn one after another: a shared call saves nothing
+    MAX_BATCH_SIZE = 1
 
     @staticmethod
     def prepare(
@@ -594,9 +594,9 @@ class ImageGeneratorLoader(BaseLoader):
         from ai.common.utils.cuda_utils import pick_torch_device, pick_torch_dtype
 
         # Step 2: the device, with the whole footprint: the weights and one image at the largest size
-        # allowed. That is also the peak of a batch of MAX_BATCH_SIZE, and of several batches sent to
-        # one copy at once: inference draws a call's prompts one after another, under the bundle's
-        # lock, so a copy never holds two images' working memory
+        # allowed. That is also the peak of several calls sent to one copy at once: inference draws
+        # its prompts one after another, under the bundle's lock, so a copy never holds two images'
+        # working memory
         weights_gb = _WEIGHTS_GB[model_name]
         memory_gb = round(weights_gb + ImageGeneratorLoader.inference_cost_mb({'pixels': MAX_PIXELS}) / 1024.0, 2)
         if allocate_gpu:

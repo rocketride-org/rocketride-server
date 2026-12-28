@@ -200,7 +200,7 @@ def test_names_are_exported_and_fixed():
     assert ExportedGenerator is ImageGenerator
     assert ExportedCancelled is ImageGenerationCancelled
     assert ImageGeneratorLoader.LOADER_TYPE == 'image_generation'
-    assert ImageGeneratorLoader.MAX_BATCH_SIZE == 2
+    assert ImageGeneratorLoader.MAX_BATCH_SIZE == 1
     assert BaseLoader.MAX_BATCH_SIZE is None
 
 
