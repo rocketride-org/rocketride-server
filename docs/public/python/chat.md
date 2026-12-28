@@ -87,21 +87,28 @@ writes one of two forms:
 - **The items form:** `{"answer": [items], "expectJson", "tokens", "stopReason"?, "error"?}`,
   each item `{"type", "value"}`. A failed call has `"answer": []` and
   `"error": {"code", "message", "reason"?}`.
-- **The turn form**, for an answer in turn mode: `{"message", "stopReason"?, "tokens"?}`,
+- **The turn form**, for an answer in turn mode: `{"message", "stopReason"?, "error"?, "tokens"?}`,
   where `message` is the assistant turn (`"role": "assistant"`).
 
-`fromEntry` also reads what older servers wrote: a string (a text answer), a JSON
-object or list (a JSON answer), an Answer dump from before items, and a turn
-error `{"error", "tokens"}`.
+`fromEntry` reads these two forms and nothing else. Anything else, such as the
+string, JSON value, turn error `{"error", "tokens"}` or Answer dump from before
+items that an earlier version wrote, is refused with a `ValueError` that begins
+`not an answer of this release` and names what it found (a string, a list, an
+object with neither `answer` and `expectJson` nor a `message` object). An entry
+holding `answer` and `expectJson` is always read as the items form, never as a
+plain JSON answer. Conversations and traces saved by an earlier version do not
+open as answers: the Playground and the trace view show each such answer as one
+line saying an earlier version saved it.
 
 The answer may grow within protocol 2, and a client of this release reads what a
 newer server writes:
 
-- An entry is told by its shape: the items form by an `answer` list of
-  `{"type", ...}` objects beside `expectJson`, the turn form by an assistant
-  `message` (the items form is tried first). The turn form reads `message`,
-  `stopReason`, `error` and `tokens` alone. A key the client does not know is
-  ignored, inside `error` and inside a message's content block too.
+- An entry is told by its shape: the items form by `answer` (a list of
+  `{"type", ...}` objects) beside `expectJson`, else the turn form by a
+  `message` object. The turn form reads `message`, `stopReason`, `error` and
+  `tokens` alone. A key the client does not know is ignored, inside `error` and
+  inside a message's known content block too. A `message` with no `role` is the
+  assistant's.
 - A `stopReason`, `error.code` or `error.reason` the client does not know is kept
   as it came. They are plain `str` (`StopReason` is `str`; the values named on
   `AnswerError` and `StopReason` are today's), so compare with the values you
@@ -110,16 +117,15 @@ newer server writes:
   is refused.
 - An item type the client does not know is kept as an `UnknownItem` and skipped
   by `getText()`, `getJson()`, `media()` and `toolCalls()`. A content block of a
-  type the client does not know is left out of a turn's `message`, and the rest of
-  the turn reads; sent back with `addMessage`, the message lacks it.
+  type the client does not know is kept in a turn's `message` as an
+  `UnknownBlock`, every field as it came, so `addMessage` sends it back unchanged;
+  `items()` gives it as an `UnknownItem` of type `block` whose value is the block.
+  A block that is no object with a string `type`, or a `tool_result` block in an
+  assistant turn, is refused.
 - Adding a key, an item type, a block type, a stop reason, an error code or a
   reason stays within protocol 2. Renaming or removing one, or giving one a new
   meaning, raises the [protocol version](/connect/websocket#protocol-version); a
   turn `message` with no `content` is such a removal, and is refused.
-
-The one cost: an older server's plain JSON answer that holds `expectJson` and an
-`answer` list of `{"type"}` objects, or an assistant `message` object, beside
-other keys reads as an Answer, not as JSON.
 
 ## Native tool calling
 

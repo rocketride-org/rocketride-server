@@ -68,8 +68,9 @@ export interface PIPELINE_RESULT {
 	 * - Fields with type "answers": one entry per AI answer. Never read an entry as a string:
 	 *   read each with `Answer.fromEntry(entry)` (or `answerItems(entry)` for its items). This
 	 *   server writes an Answer's dump, its content a list of items
-	 *   (`{ answer: [{ type: 'text', value: '...' }], stopReason: 'end_turn', ... }`); an older
-	 *   one writes a string, a JSON value or a turn object, which the reader also reads.
+	 *   (`{ answer: [{ type: 'text', value: '...' }], expectJson: false, stopReason: 'end_turn', ... }`),
+	 *   or for a turn-mode Question the turn entry `{ message, stopReason, ... }`; the reader
+	 *   refuses anything else, such as the string or JSON value an earlier version wrote.
 	 * - Other types: depends on pipeline configuration
 	 * 
 	 * Common field names: "text", "output", "content", "data", "result", "answers"

@@ -78,10 +78,41 @@ export interface UserMessage {
 	content: string | Array<TextBlock | ToolResultBlock>;
 }
 
-/** A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. */
+/**
+ * A content block of an assistant turn of a type this version does not know. Kept as it came, every
+ * field, so the message sent back with `addMessage` does not lose it (the Python SDK keeps it alike);
+ * `items()` gives it as an UnknownItem of type `block` holding the block, and `getText()` and
+ * `toolCalls` skip it.
+ */
+export interface UnknownBlock {
+	type: string;
+	[key: string]: unknown;
+}
+
+/**
+ * A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. A block of a
+ * type this version does not know is kept as an UnknownBlock, so the turn goes back as it came.
+ * Because of that open member TypeScript cannot narrow a block on `type` alone: use the checks
+ * (`isTextBlock(block)`, `isToolCallBlock(block)`, `isReasoningBlock(block)`).
+ */
 export interface AssistantMessage {
 	role: 'assistant';
-	content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock>;
+	content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock | UnknownBlock>;
+}
+
+/** True for a text block. */
+export function isTextBlock(block: { type: string }): block is TextBlock {
+	return block.type === 'text';
+}
+
+/** True for a tool call block. */
+export function isToolCallBlock(block: { type: string }): block is ToolCallBlock {
+	return block.type === 'tool_call';
+}
+
+/** True for a reasoning block. */
+export function isReasoningBlock(block: { type: string }): block is ReasoningBlock {
+	return block.type === 'reasoning';
 }
 
 /** One turn of a turn-mode conversation. */
@@ -467,7 +498,16 @@ function textOf(items: Item[]): string {
 	return json === undefined ? '' : JSON.stringify(json.value);
 }
 
-/** A turn-mode message's content as items, in its order. */
+/**
+ * The item type a content block of a type this version does not know becomes in `items()`. Not the
+ * block's own type: that may name an item type (an `image` block is no image item).
+ */
+const UNKNOWN_BLOCK_ITEM = 'block';
+
+/**
+ * A turn-mode message's content as items, in its order. A block of a type this version does not
+ * know is an UnknownItem of type `block` whose value is the block as it came.
+ */
 function messageItems(message: AssistantMessage): Item[] {
 	const content = message.content;
 	if (content === undefined) {
@@ -478,15 +518,17 @@ function messageItems(message: AssistantMessage): Item[] {
 	}
 	const items: Item[] = [];
 	for (const block of content) {
-		if (block.type === 'text') {
+		if (isTextBlock(block)) {
 			items.push({ type: 'text', value: block.text });
-		} else if (block.type === 'tool_call') {
+		} else if (isToolCallBlock(block)) {
 			items.push({ type: 'toolCall', value: { id: block.id, name: block.name, args: block.args } });
-		} else if (block.type === 'reasoning') {
+		} else if (isReasoningBlock(block)) {
 			const value: ReasoningValue = {};
 			if (block.text) value.text = block.text;
 			if (block.state !== undefined && block.state !== null) value.state = block.state;
 			items.push({ type: 'reasoning', value });
+		} else {
+			items.push({ type: UNKNOWN_BLOCK_ITEM, value: { ...block } });
 		}
 	}
 	return items;
@@ -494,48 +536,29 @@ function messageItems(message: AssistantMessage): Item[] {
 
 /** The item types the prompt text cannot carry (see `Question.hasStructuredContent`). */
 const STRUCTURED_ITEM_TYPES: readonly string[] = ['image', 'audio', 'video', 'toolCall', 'toolResult', 'reasoning'];
-/** The error codes an older server's turn error entry (`{ error, tokens }`, no message) carries. */
-const TURN_ERROR_CODES: readonly string[] = ['tools_unsupported', 'invalid_request', 'provider_error'];
-/**
- * The keys of an Answer's dump as this version writes it, and of an older server's turn error entry.
- * Only the forms no newer server writes (an Answer's dump from before items, the turn error entry)
- * are told by these exact keys; the items form and the turn form are told by their shape (`fromEntry`).
- */
-const ANSWER_KEYS: readonly string[] = ['answer', 'expectJson', 'stopReason', 'error', 'tokens', 'message'];
-const TURN_KEYS: readonly string[] = ['message', 'stopReason', 'error', 'tokens'];
-
-/** True when every key of `entry` is one of `keys`. */
-function keysWithin(entry: Record<string, unknown>, keys: readonly string[]): boolean {
-	return Object.keys(entry).every((key) => keys.includes(key));
+/** True for a list of `{ type, ... }` objects: the items of an Answer's dump, before each is read. */
+function isItemList(value: unknown): value is Array<Record<string, unknown>> {
+	return Array.isArray(value) && value.every((item) => isPlainObject(item) && typeof item.type === 'string');
 }
 
-/**
- * True for an Answer in the items form, told by its shape: other keys are ignored. `answer` is a
- * list of `{ type, ... }` objects, and `expectJson` is there (every writer of the form writes it).
- * Without `expectJson`, only an entry of the keys this version knows, as before.
- */
-function isItemsEntry(entry: Record<string, unknown>): entry is Record<string, unknown> & { answer: unknown[] } {
-	const items = entry.answer;
-	return Array.isArray(items) && ('expectJson' in entry || keysWithin(entry, ANSWER_KEYS)) && items.every((item) => isPlainObject(item) && typeof item.type === 'string');
-}
-
-/**
- * True for the entry a turn-mode answer is written as. The turn form, told by its shape: `message`
- * is an assistant turn; other keys are ignored. Or an older server's turn error, `{ error, tokens }`
- * with a code it wrote, told by its exact keys: no newer server writes that form (a failure is
- * written in the items form).
- */
-function isTurnEntry(entry: Record<string, unknown>): boolean {
-	const { message, error } = entry;
-	if (isPlainObject(message) && message.role === 'assistant') {
-		return true;
+/** What an answers entry that is neither form of this release is, for the refusal: the same words as the Python SDK. */
+function foundOf(entry: unknown): string {
+	if (typeof entry === 'string') return 'a string';
+	if (Array.isArray(entry)) return 'a list';
+	if (entry === null) return 'null';
+	if (typeof entry === 'number') return 'a number';
+	if (typeof entry === 'boolean') return 'a boolean';
+	if (isPlainObject(entry)) {
+		return 'answer' in entry && 'expectJson' in entry ? 'an object whose answer is not a list of items' : 'an object with neither answer and expectJson nor a message object';
 	}
-	return keysWithin(entry, TURN_KEYS) && isPlainObject(error) && TURN_ERROR_CODES.some((code) => code === error.code);
+	return `a ${typeof entry}`;
 }
 
-/** True for the whole dump of an Answer from before items (a trace holds one), told by its exact keys. */
-function isOldDump(entry: Record<string, unknown>): boolean {
-	return 'answer' in entry && 'expectJson' in entry && keysWithin(entry, ANSWER_KEYS);
+/** The refusal of an answers entry that is neither form this release writes (`Answer.fromEntry`). */
+function notAnAnswer(entry: unknown): Error {
+	return new Error(
+		`not an answer of this release: an answers entry is an Answer (answer, a list of items, and expectJson) or a turn (a message object), and this one is ${foundOf(entry)}; an earlier version of RocketRide may have saved it`
+	);
 }
 
 /** Read an Answer dump's stop reason, kept as it came when this version does not know it; throw if it is no string. */
@@ -558,15 +581,22 @@ function readError(value: unknown): AnswerError | undefined {
 	if (value === undefined || value === null) {
 		return undefined;
 	}
-	if (!isPlainObject(value) || typeof value.code !== 'string' || typeof value.message !== 'string') {
-		throw new Error('invalid error: it needs a code and a message');
+	if (!isPlainObject(value)) {
+		throw new Error(`invalid error: ${JSON.stringify(value)} (it must be an object with a code and a message)`);
 	}
-	const error: AnswerError = { code: value.code, message: value.message };
-	if (value.reason !== undefined && value.reason !== null) {
-		if (typeof value.reason !== 'string') {
-			throw new Error(`invalid error reason: ${JSON.stringify(value.reason)} (it must be a string)`);
+	const { code, message, reason } = value;
+	if (typeof code !== 'string') {
+		throw new Error(`invalid error.code: ${JSON.stringify(code)} (it must be a string)`);
+	}
+	if (typeof message !== 'string') {
+		throw new Error(`invalid error.message: ${JSON.stringify(message)} (it must be a string)`);
+	}
+	const error: AnswerError = { code, message };
+	if (reason !== undefined && reason !== null) {
+		if (typeof reason !== 'string') {
+			throw new Error(`invalid error.reason: ${JSON.stringify(reason)} (it must be a string)`);
 		}
-		error.reason = value.reason;
+		error.reason = reason;
 	}
 	return error;
 }
@@ -577,32 +607,56 @@ function readTokens(value: unknown): Record<string, unknown> | undefined {
 		return undefined;
 	}
 	if (!isPlainObject(value)) {
-		throw new Error('invalid tokens: it must be an object');
+		throw new Error(`invalid tokens: ${JSON.stringify(value)} (it must be an object)`);
 	}
 	return value;
 }
 
-/** Read one content block of an assistant turn by the fields this version knows, or throw; undefined for a block type it does not know. */
-function readAssistantBlock(block: unknown): TextBlock | ToolCallBlock | ReasoningBlock | undefined {
-	if (!isPlainObject(block) || typeof block.type !== 'string') {
-		throw new Error('invalid message: each content block must be an object with a string type');
+/** The content block types this version knows: an assistant turn holds the first three, a user turn text and tool_result. */
+const ASSISTANT_BLOCK_TYPES: readonly string[] = ['text', 'tool_call', 'reasoning'];
+const BLOCK_TYPES: readonly string[] = [...ASSISTANT_BLOCK_TYPES, 'tool_result'];
+
+/** A content block's fields, or throw when it is no object with a string `type`. */
+function blockFields(block: unknown): Record<string, unknown> & { type: string } {
+	if (!isPlainObject(block)) {
+		throw new Error('invalid message.content: each content block must be an object with a string type');
 	}
+	const { type } = block;
+	if (typeof type !== 'string') {
+		throw new Error('invalid message.content: each content block must be an object with a string type');
+	}
+	return { ...block, type };
+}
+
+/**
+ * Read one content block of an assistant turn, or throw. A known block keeps only the fields this
+ * version knows; a block of a type it does not know is kept as it came (an UnknownBlock), as the
+ * Python SDK keeps it; a block only a user turn holds (`tool_result`) is refused.
+ */
+function readAssistantBlock(raw: unknown): TextBlock | ToolCallBlock | ReasoningBlock | UnknownBlock {
+	const block = blockFields(raw);
 	switch (block.type) {
 		case 'text':
 			if (typeof block.text !== 'string') {
-				throw new Error('invalid message: a text block needs its text');
+				throw new Error('invalid message.content: a text block needs its text');
 			}
 			return { type: 'text', text: block.text };
 		case 'tool_call': {
 			const { id, name, args } = block;
-			if (typeof id !== 'string' || id === '' || typeof name !== 'string' || name === '' || (typeof args !== 'string' && !isPlainObject(args))) {
-				throw new Error('invalid message: a tool_call block needs an id, a name and its args');
+			if (typeof id !== 'string' || id === '') {
+				throw new Error('invalid message.content: a tool_call block needs a non-empty id');
+			}
+			if (typeof name !== 'string' || name === '') {
+				throw new Error('invalid message.content: a tool_call block needs a non-empty name');
+			}
+			if (typeof args !== 'string' && !isPlainObject(args)) {
+				throw new Error('invalid message.content: a tool_call block needs its args as an object or a string');
 			}
 			return { type: 'tool_call', id, name, args };
 		}
 		case 'reasoning': {
 			if (block.text !== undefined && typeof block.text !== 'string') {
-				throw new Error('invalid message: a reasoning block text must be a string');
+				throw new Error("invalid message.content: a reasoning block's text must be a string");
 			}
 			const reasoning: ReasoningBlock = { type: 'reasoning' };
 			if (block.text !== undefined) reasoning.text = block.text;
@@ -610,33 +664,89 @@ function readAssistantBlock(block: unknown): TextBlock | ToolCallBlock | Reasoni
 			return reasoning;
 		}
 		default:
-			// A block type this version does not know is left out, as the Python SDK leaves it out; the rest of the turn reads
-			return undefined;
+			if (BLOCK_TYPES.includes(block.type)) {
+				throw new Error(`invalid message.content: a ${block.type} block does not belong in an assistant turn`);
+			}
+			return block;
 	}
+}
+
+/** Read one content block of a user turn, or throw: a user turn holds text and tool_result blocks only, as in the Python SDK. */
+function readUserBlock(raw: unknown): TextBlock | ToolResultBlock {
+	const block = blockFields(raw);
+	if (block.type === 'text') {
+		if (typeof block.text !== 'string') {
+			throw new Error('invalid message.content: a text block needs its text');
+		}
+		return { type: 'text', text: block.text };
+	}
+	if (block.type !== 'tool_result') {
+		throw new Error(`invalid message.content: a user turn holds text and tool_result blocks, not ${JSON.stringify(block.type)}`);
+	}
+	const { callId, content, isError } = block;
+	if (typeof callId !== 'string') {
+		throw new Error('invalid message.content: a tool_result block needs its callId');
+	}
+	if (typeof content !== 'string') {
+		throw new Error('invalid message.content: a tool_result block needs its content');
+	}
+	if (isError !== undefined && typeof isError !== 'boolean') {
+		throw new Error('invalid message.content: a tool_result block isError must be a boolean');
+	}
+	return { type: 'tool_result', callId, content, isError: isError ?? false };
 }
 
 /**
  * Read an answer's assistant `message` by what this version knows, or throw. A key it does not
- * know is ignored (in the message and in each block), and a content block of a type it does not
- * know is left out. A message with no `content` is refused: protocol 2 always writes it.
+ * know is ignored (in the message and in each known block), and a content block of a type it does
+ * not know is kept as it came. A `role` left out is `assistant`, as the Python model reads it; any
+ * other role is refused. A message with no `content` is refused: protocol 2 always writes it.
  */
 function readMessage(value: unknown): AssistantMessage {
-	if (!isPlainObject(value) || value.role !== 'assistant') {
-		throw new Error('invalid message: it must be an assistant turn');
+	if (!isPlainObject(value)) {
+		throw new Error(`invalid message: ${JSON.stringify(value)} (it must be an object)`);
 	}
-	const { content } = value;
+	const { role, content } = value;
+	if (role !== undefined && role !== 'assistant') {
+		throw new Error(`invalid message.role: ${JSON.stringify(role)} (an answer's message is the assistant's turn)`);
+	}
 	if (typeof content === 'string') {
 		return { role: 'assistant', content };
 	}
 	if (!Array.isArray(content)) {
-		throw new Error('invalid message: its content must be a string or a list of blocks');
+		throw new Error(`invalid message.content: ${JSON.stringify(content)} (it must be a string or a list of blocks)`);
 	}
-	const blocks: Array<TextBlock | ToolCallBlock | ReasoningBlock> = [];
-	for (const raw of content) {
-		const block = readAssistantBlock(raw);
-		if (block !== undefined) blocks.push(block);
+	return { role: 'assistant', content: content.map(readAssistantBlock) };
+}
+
+/**
+ * Read a Question's `messages` from the wire, or throw, as the Python SDK's `Message` union reads
+ * them: each needs its `role`; an assistant turn is read as an answer's `message` is, a user turn
+ * holds text and tool_result blocks.
+ */
+function readMessages(value: unknown): Message[] {
+	if (value === undefined || value === null) {
+		return [];
 	}
-	return { role: 'assistant', content: blocks };
+	if (!Array.isArray(value)) {
+		throw new Error(`invalid messages: ${JSON.stringify(value)} (it must be a list)`);
+	}
+	return value.map((message): Message => {
+		if (!isPlainObject(message) || (message.role !== 'user' && message.role !== 'assistant')) {
+			throw new Error('invalid message: its role must be user or assistant');
+		}
+		if (message.role === 'assistant') {
+			return readMessage(message);
+		}
+		const { content } = message;
+		if (typeof content === 'string') {
+			return { role: 'user', content };
+		}
+		if (!Array.isArray(content)) {
+			throw new Error(`invalid message.content: ${JSON.stringify(content)} (it must be a string or a list of blocks)`);
+		}
+		return { role: 'user', content: content.map(readUserBlock) };
+	});
 }
 
 /**
@@ -718,7 +828,7 @@ export interface QuestionText {
  * images, audio, video, tool calls and reasoning. A text answer is one text item; a JSON answer
  * is one JSON item. `stopReason` says why the model stopped; `error` is set when the call failed,
  * and the Answer then has no content. Read one from a result with `Answer.fromResult` or
- * `Answer.fromEntry`, which read every form a server writes.
+ * `Answer.fromEntry`, which read the two forms this release writes and refuse anything else.
  */
 export class Answer {
 	private answer: Item[] = [];
@@ -740,61 +850,42 @@ export class Answer {
 	}
 
 	/**
-	 * Read one entry under a result's `answers` key, in any form a server writes it:
+	 * Read one entry under a result's `answers` key, in one of the two forms this release writes:
 	 *
-	 * - the items form, an Answer's dump: `{ answer: [items], stopReason, error, tokens }`;
-	 * - a string (a text answer from an older server): one text item;
-	 * - a JSON object or list (a JSON answer from an older server): one JSON item;
-	 * - the turn form, `{ message, stopReason, error, tokens }`: `message` is set as before, and
-	 *   `items()` gives its content as items;
-	 * - an older Answer's whole dump, where `answer` is a string, a JSON value or null.
+	 * - the items form, an Answer's dump: `{ answer: [items], expectJson, tokens, stopReason?, error? }`;
+	 * - the turn form, for a turn-mode Question: `{ message, stopReason?, error?, tokens? }`;
+	 *   `message` is set, and `items()` gives its content as items.
 	 *
-	 * A JSON object is read as a JSON answer unless it is one of the object forms above. The items
-	 * form is told by its shape (`answer` a list of `{ type, ... }` objects beside `expectJson`) and
-	 * the turn form by an assistant `message` (the items form is tried first); the turn form reads
-	 * `message`, `stopReason`, `error` and `tokens` alone. A key this version does not know is
-	 * ignored (inside `error` and a content block too), a content block of a type it does not know
-	 * is left out of `message`, and a `stopReason`, `error.code` or `error.reason` it does not know
-	 * is kept as it came, so an answer from a newer server still reads as an Answer. A value of the
-	 * wrong kind (a `stopReason` that is no string) and a `message` with no content are refused.
-	 * The older forms, which no newer server writes, are told by their exact keys.
-	 * Throws if the entry is not a string, an object or a list, or an item is malformed.
+	 * An entry holding `answer` and `expectJson` is the items form, and its `answer` must be a list
+	 * of `{ type, ... }` items (a `message` beside them is read too); otherwise an entry holding a
+	 * `message` object is the turn form, which reads `message`, `stopReason`, `error` and `tokens`
+	 * alone. Anything else is refused, naming what it is: a string, a list, any other object (the
+	 * answers an earlier version wrote or saved). A key this version does not know is ignored
+	 * (inside `error` and a known content block too), and a value it does not know is kept as it
+	 * came: an item or a content block of an unknown type (an UnknownItem, an UnknownBlock sent back
+	 * with the message), and a `stopReason`, `error.code` or `error.reason`. A value of the wrong kind
+	 * (a `stopReason` that is no string, a block that is no object with a string `type`, a block an
+	 * assistant turn does not hold) and a `message` with no content are refused; a `message` with
+	 * no `role` is the assistant's.
+	 * Throws if the entry is neither form, or an item or the message is malformed.
 	 */
 	static fromEntry(entry: unknown): Answer {
-		if (typeof entry === 'string') {
-			const answer = new Answer();
-			answer.setAnswer(entry);
-			return answer;
-		}
 		if (isPlainObject(entry)) {
-			if (isItemsEntry(entry)) {
+			if ('answer' in entry && 'expectJson' in entry) {
+				const items = entry.answer;
+				if (!isItemList(items)) {
+					throw notAnAnswer(entry);
+				}
 				const answer = Answer.fromDump(entry, entry.expectJson === true);
-				answer.answer = entry.answer.map(parseItem);
+				answer.answer = items.map(parseItem);
 				return answer;
 			}
-			if (isTurnEntry(entry)) {
-				// The turn form reads its four keys alone: an `answer` or `expectJson` beside them is ignored
+			if (isPlainObject(entry.message)) {
+				// The turn form reads its four keys alone: an `answer` beside them is ignored
 				return Answer.fromDump(entry, false);
 			}
-			if (isOldDump(entry)) {
-				const answer = Answer.fromDump(entry, entry.expectJson === true);
-				const old = entry.answer;
-				if (typeof old === 'string' || (typeof old === 'object' && old !== null)) {
-					answer.setAnswer(old);
-				} else if (old !== null && old !== undefined) {
-					// A number or a boolean: an older Answer never held one
-					throw new Error(`invalid answer: ${JSON.stringify(old)} (an older Answer holds text, a JSON object or list, or null)`);
-				}
-				return answer;
-			}
 		}
-		if (isPlainObject(entry) || Array.isArray(entry)) {
-			const answer = new Answer(true);
-			answer.setAnswer(entry);
-			return answer;
-		}
-		const kind = entry === null ? 'null' : typeof entry;
-		throw new Error(`an answer entry must be a string, a JSON object or list, or an Answer, not ${kind}`);
+		throw notAnAnswer(entry);
 	}
 
 	/** An Answer with an entry's `message`, `stopReason`, `error` and `tokens`, each read by what this version knows. */
@@ -811,7 +902,7 @@ export class Answer {
 
 	/**
 	 * Read the answer a `client.chat()` call returned: the last entry under `key`, read with
-	 * `fromEntry`, so every form a server writes is read. Throws if there is no entry.
+	 * `fromEntry`. Throws if there is no entry, or as `fromEntry` does.
 	 */
 	static fromResult(result: PIPELINE_RESULT, key = 'answers'): Answer {
 		const entries = (result[key] ?? []) as unknown[];
@@ -832,15 +923,16 @@ export class Answer {
 			if (content === undefined || typeof content === 'string') {
 				return [];
 			}
-			return content.filter((block): block is ToolCallBlock => block.type === 'tool_call');
+			return content.filter(isToolCallBlock);
 		}
 		return this.answer.filter(isToolCallItem).map((item) => ({ type: 'tool_call', id: item.value.id, name: item.value.name, args: item.value.args }));
 	}
 
 	/**
 	 * The answer's items, in the order the model issued them. For a turn-mode answer (`message`
-	 * set), the message's content as items: text, toolCall and reasoning. Items of a type this
-	 * version does not know are kept; skip them. The list is a copy.
+	 * set), the message's content as items: text, toolCall and reasoning, and a block of a type
+	 * this version does not know as an UnknownItem of type `block` holding the block as it came.
+	 * Items of a type this version does not know are kept; skip them. The list is a copy.
 	 */
 	items(): Item[] {
 		if (this.message !== undefined) {
@@ -963,7 +1055,7 @@ export class Answer {
 				return content;
 			}
 			return content
-				.filter((block): block is TextBlock => block.type === 'text')
+				.filter(isTextBlock)
 				.map((block) => block.text)
 				.join('');
 		}
@@ -999,7 +1091,7 @@ export class Answer {
 }
 
 /**
- * The items of one answer entry, in any form a server writes it: the same as
+ * The items of one answer entry, in either form this release writes: the same as
  * `Answer.fromEntry(entry).items()`; see there for the forms read. Throws as `fromEntry` does.
  */
 export function answerItems(entry: unknown): Item[] {
@@ -1255,7 +1347,7 @@ export class Question {
 			return 'tool names must be unique';
 		}
 		const calls = this.messages.flatMap((message) => (message.role === 'assistant' && typeof message.content !== 'string' ? message.content : []));
-		if (calls.some((block) => block.type === 'tool_call' && (!block.id || !block.name))) {
+		if (calls.some((block) => isToolCallBlock(block) && (!block.id || !block.name))) {
 			return 'a tool call needs a non-empty id and name';
 		}
 		for (let i = 0; i < this.messages.length; i++) {
@@ -1264,11 +1356,7 @@ export class Question {
 			const results = msg.content.filter((block): block is ToolResultBlock => block.type === 'tool_result');
 			if (results.length === 0) continue;
 			const prev = i > 0 ? this.messages[i - 1] : undefined;
-			const callIds = new Set(
-				prev?.role === 'assistant' && typeof prev.content !== 'string'
-					? prev.content.filter((block) => block.type === 'tool_call').map((block) => block.id)
-					: []
-			);
+			const callIds = new Set(prev?.role === 'assistant' && typeof prev.content !== 'string' ? prev.content.filter(isToolCallBlock).map((block) => block.id) : []);
 			const seen = new Set<string>();
 			for (const block of results) {
 				if (!callIds.has(block.callId)) {
@@ -1291,7 +1379,7 @@ export class Question {
 		const tail = this.messages[this.messages.length - 1];
 		const asked = tail?.role === 'user' ? this.messages[this.messages.length - 2] : tail;
 		const calls = asked?.role === 'assistant' && typeof asked.content !== 'string' ? asked.content : [];
-		if (!calls.some((block) => block.type === 'tool_call' && block.id === callId)) {
+		if (!calls.some((block) => isToolCallBlock(block) && block.id === callId)) {
 			throw new Error(`no tool call '${callId}' in the last assistant message`);
 		}
 		if (tail !== asked && tail?.role === 'user' && typeof tail.content !== 'string' && tail.content.some((block) => block.type === 'tool_result' && block.callId === callId)) {
@@ -1631,7 +1719,8 @@ export class Question {
 		question.documents = (data.documents || []) as Doc[];
 		question.questions = (data.questions || []) as QuestionText[];
 		question.items = ((data.items || []) as unknown[]).map(parseItem);
-		question.messages = (data.messages || []) as Message[];
+		// Each message is read and checked, as the Python SDK's Message union reads it
+		question.messages = readMessages(data.messages);
 		question.tools = (data.tools || []) as Tool[];
 		question.checkTurn();
 

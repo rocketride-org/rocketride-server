@@ -489,6 +489,8 @@ import type { ReasoningBlock as Frozen_ReasoningBlock } from '../contract/versio
 import type { ReasoningBlock as Current_ReasoningBlock } from './api';
 import type { UserMessage as Frozen_UserMessage } from '../contract/versions/v0';
 import type { UserMessage as Current_UserMessage } from './api';
+import type { UnknownBlock as Frozen_UnknownBlock } from '../contract/versions/v0';
+import type { UnknownBlock as Current_UnknownBlock } from './api';
 import type { AssistantMessage as Frozen_AssistantMessage } from '../contract/versions/v0';
 import type { AssistantMessage as Current_AssistantMessage } from './api';
 import type { Message as Frozen_Message } from '../contract/versions/v0';
@@ -1667,6 +1669,8 @@ const _t_ReasoningBlock: Frozen_ReasoningBlock = {} as Current_ReasoningBlock;
 void _t_ReasoningBlock;
 const _t_UserMessage: Frozen_UserMessage = {} as Current_UserMessage;
 void _t_UserMessage;
+const _t_UnknownBlock: Frozen_UnknownBlock = {} as Current_UnknownBlock;
+void _t_UnknownBlock;
 const _t_AssistantMessage: Frozen_AssistantMessage = {} as Current_AssistantMessage;
 void _t_AssistantMessage;
 const _t_Message: Frozen_Message = {} as Current_Message;

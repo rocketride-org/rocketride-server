@@ -37,7 +37,8 @@ import { Readable } from 'stream';
 import { describe, it, expect } from '@jest/globals';
 import { Answer, Question, answerItems, isKnownItem, isMediaItem, joinTextItems, parseItem, type Item } from '../src/client/schema/Question';
 
-interface LegacyCase {
+/** An entry in one of the two forms this release writes, and what it reads as. */
+interface WrittenCase {
 	name: string;
 	entry: unknown;
 	items: Item[];
@@ -46,7 +47,7 @@ interface LegacyCase {
 }
 
 /** An entry as a newer server may write it (a key, a stop reason or a code this version does not know), or a shape at the edge of the rule. */
-interface ForwardCase extends LegacyCase {
+interface ForwardCase extends WrittenCase {
 	error: Record<string, unknown> | null;
 	/** The turn's message as read, when the case checks it. */
 	message?: Record<string, unknown>;
@@ -57,9 +58,13 @@ interface AnswerItemsFixture {
 	items: Item[];
 	answer: { answer: Item[]; tokens: Record<string, unknown> } & Record<string, unknown>;
 	errorAnswer: Record<string, unknown>;
-	legacy: LegacyCase[];
+	written: WrittenCase[];
+	/** Every entry that is neither form, refused with one sentence naming what was found. */
+	notAnswers: { rule: string; cases: Array<{ name: string; entry: unknown; found: string }> };
 	forward: ForwardCase[];
 	forwardRefused: Array<{ name: string; entry: unknown; rule: string }>;
+	/** A Question carrying a turn back, with an assistant block this version does not know, and the messages both SDKs refuse. */
+	sentBack: { question: { messages: unknown[] }; refused: Array<{ name: string; messages: unknown[]; rule: string }> };
 	invalid: Array<{ item: unknown; rule: string }>;
 	question: { items: Item[]; history: unknown[] } & Record<string, unknown>;
 	structured: Array<{ item: Item; structured: boolean }>;
@@ -114,20 +119,22 @@ describe('Answer.fromEntry', () => {
 		expect(answer.toDict()).toEqual(FIXTURE.errorAnswer);
 	});
 
-	it.each(FIXTURE.legacy)('reads $name', (legacy) => {
-		const answer = Answer.fromEntry(legacy.entry);
+	it.each(FIXTURE.written)('reads a form this release writes: $name', (written) => {
+		const answer = Answer.fromEntry(written.entry);
 
-		expect(answer.items()).toEqual(legacy.items);
-		expect(answerItems(legacy.entry)).toEqual(legacy.items);
-		expect(answer.stopReason ?? null).toBe(legacy.stopReason);
-		if (legacy.text !== undefined) {
-			expect(answer.getText()).toBe(legacy.text);
+		expect(answer.items()).toEqual(written.items);
+		expect(answerItems(written.entry)).toEqual(written.items);
+		expect(answer.stopReason ?? null).toBe(written.stopReason);
+		if (written.text !== undefined) {
+			expect(answer.getText()).toBe(written.text);
 		}
-		const first = legacy.items[0];
-		if (first !== undefined && first.type === 'json') {
-			expect(answer.isJson()).toBe(true);
-			expect(answer.getJson()).toEqual(first.value);
-		}
+	});
+
+	it.each(FIXTURE.notAnswers.cases)('refuses every other entry, naming what it found: $name', ({ entry, found }) => {
+		// Failing first: each was read as an answer of some older form (text, JSON, an older error or dump)
+		expect(() => Answer.fromEntry(entry)).toThrow(new RegExp(FIXTURE.notAnswers.rule));
+		expect(() => Answer.fromEntry(entry)).toThrow(found);
+		expect(() => answerItems(entry)).toThrow(new RegExp(FIXTURE.notAnswers.rule));
 	});
 
 	it.each(FIXTURE.forward)('ignores what a newer server adds: $name', (forward) => {
@@ -152,22 +159,44 @@ describe('Answer.fromEntry', () => {
 		expect(() => Answer.fromEntry(entry)).toThrow(new RegExp(rule));
 	});
 
-	it('reads the turn form as before', () => {
-		const legacy = FIXTURE.legacy.find((entry) => entry.name === 'the turn form');
-		if (legacy === undefined) throw new Error("the fixture has no 'the turn form' case");
-		const answer = Answer.fromResult({ name: 'result', path: '', objectId: 'object-1', answers: [legacy.entry] });
+	it('sends a block this version does not know back as it came', () => {
+		// Failing first: the block was left out of `message`, so the turn sent back lacked it
+		const forward = FIXTURE.forward.find((entry) => entry.name === 'a turn message with a block type this version does not know');
+		if (forward === undefined || forward.message === undefined) throw new Error('the fixture has no turn with an unknown block');
+		const answer = Answer.fromEntry(forward.entry);
+		if (answer.message === undefined) throw new Error('the turn was read with no message');
+		const question = new Question();
+		question.addMessage({ role: 'user', content: 'Look.' });
+		question.addMessage(answer.message);
 
-		expect(legacy.entry).toMatchObject({ message: answer.message });
+		expect(question.toDict()).toMatchObject({ messages: [{ role: 'user', content: 'Look.' }, forward.message] });
+
+		// Its items, then the one added: the block stays among them
+		answer.addItem({ type: 'text', value: 'more' });
+		expect(answer.items()).toEqual([...forward.items, { type: 'text', value: 'more' }]);
+	});
+
+	it('reads a Question whose assistant turn holds a block this version does not know, as Python does', () => {
+		// Passing first too: `fromDict` copied `messages` unchecked, which kept every block and checked none (the refusals below fail first)
+		expect(Question.fromDict(FIXTURE.sentBack.question).toDict()).toMatchObject(FIXTURE.sentBack.question);
+	});
+
+	it.each(FIXTURE.sentBack.refused)('refuses a Question message that is malformed: $name', ({ messages, rule }) => {
+		expect(() => Question.fromDict({ messages })).toThrow(new RegExp(rule));
+	});
+
+	it('reads the turn form as before', () => {
+		const turn = FIXTURE.written.find((entry) => entry.name === 'the turn form');
+		if (turn === undefined) throw new Error("the fixture has no 'the turn form' case");
+		const answer = Answer.fromResult({ name: 'result', path: '', objectId: 'object-1', answers: [turn.entry] });
+
+		expect(turn.entry).toMatchObject({ message: answer.message });
 		expect(answer.toolCalls.map((call) => [call.id, call.name])).toEqual([['toolu_03', 'tool_github_1.create_issue']]);
 		expect(answer.getJson()).toBeNull();
 	});
 
-	it.each([null, 5, true])('refuses an entry that is no answer: %p', (entry) => {
-		expect(() => Answer.fromEntry(entry)).toThrow('an answer entry must be');
-	});
-
 	it('refuses a malformed item in an answer entry', () => {
-		const entry = { answer: [{ type: 'image', value: { mimeType: 'image/png' } }], stopReason: 'end_turn' };
+		const entry = { answer: [{ type: 'image', value: { mimeType: 'image/png' } }], expectJson: false, stopReason: 'end_turn' };
 
 		expect(() => Answer.fromEntry(entry)).toThrow('a media item needs a path, a url, data or a file');
 	});
@@ -342,7 +371,7 @@ describe('a local file, not uploaded yet', () => {
 
 		const wire = { items: [{ type: 'video', value: { mimeType: 'video/mp4', url: 'https://x/v.mp4', file: 'C:/v.mp4' } }] };
 		expect(Question.fromDict(wire).items[0]).toEqual({ type: 'video', value: { mimeType: 'video/mp4', url: 'https://x/v.mp4' } });
-		const entry = { answer: [{ type: 'audio', value: { mimeType: 'audio/wav', data: 'UklGRg==', file: 'a.wav' } }] };
+		const entry = { answer: [{ type: 'audio', value: { mimeType: 'audio/wav', data: 'UklGRg==', file: 'a.wav' } }], expectJson: false };
 		expect(Answer.fromEntry(entry).media()[0].value.file).toBeUndefined();
 		expect(() => Question.fromDict({ items: [{ type: 'image', value: { mimeType: 'image/png', file: 'x.png' } }] })).toThrow('a media item needs a path, a url, data or a file');
 	});

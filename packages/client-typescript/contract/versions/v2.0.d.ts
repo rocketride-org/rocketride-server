@@ -1546,8 +1546,9 @@ export interface PIPELINE_RESULT {
      * - Fields with type "answers": one entry per AI answer. Never read an entry as a string:
      *   read each with `Answer.fromEntry(entry)` (or `answerItems(entry)` for its items). This
      *   server writes an Answer's dump, its content a list of items
-     *   (`{ answer: [{ type: 'text', value: '...' }], stopReason: 'end_turn', ... }`); an older
-     *   one writes a string, a JSON value or a turn object, which the reader also reads.
+     *   (`{ answer: [{ type: 'text', value: '...' }], expectJson: false, stopReason: 'end_turn', ... }`),
+     *   or for a turn-mode Question the turn entry `{ message, stopReason, ... }`; the reader
+     *   refuses anything else, such as the string or JSON value an earlier version wrote.
      * - Other types: depends on pipeline configuration
      *
      * Common field names: "text", "output", "content", "data", "result", "answers"
@@ -9766,11 +9767,38 @@ export interface UserMessage {
     role: "user";
     content: string | Array<TextBlock | ToolResultBlock>;
 }
-/** A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. */
+/**
+ * A content block of an assistant turn of a type this version does not know. Kept as it came, every
+ * field, so the message sent back with `addMessage` does not lose it (the Python SDK keeps it alike);
+ * `items()` gives it as an UnknownItem of type `block` holding the block, and `getText()` and
+ * `toolCalls` skip it.
+ */
+export interface UnknownBlock {
+    type: string;
+    [key: string]: unknown;
+}
+/**
+ * A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. A block of a
+ * type this version does not know is kept as an UnknownBlock, so the turn goes back as it came.
+ * Because of that open member TypeScript cannot narrow a block on `type` alone: use the checks
+ * (`isTextBlock(block)`, `isToolCallBlock(block)`, `isReasoningBlock(block)`).
+ */
 export interface AssistantMessage {
     role: "assistant";
-    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock>;
+    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock | UnknownBlock>;
 }
+/** True for a text block. */
+export declare function isTextBlock(block: {
+    type: string;
+}): block is TextBlock;
+/** True for a tool call block. */
+export declare function isToolCallBlock(block: {
+    type: string;
+}): block is ToolCallBlock;
+/** True for a reasoning block. */
+export declare function isReasoningBlock(block: {
+    type: string;
+}): block is ReasoningBlock;
 /** One turn of a turn-mode conversation. */
 export type Message = UserMessage | AssistantMessage;
 /**
@@ -10029,7 +10057,7 @@ export interface QuestionText {
  * images, audio, video, tool calls and reasoning. A text answer is one text item; a JSON answer
  * is one JSON item. `stopReason` says why the model stopped; `error` is set when the call failed,
  * and the Answer then has no content. Read one from a result with `Answer.fromResult` or
- * `Answer.fromEntry`, which read every form a server writes.
+ * `Answer.fromEntry`, which read the two forms this release writes and refuse anything else.
  */
 export declare class Answer {
     /** Set only for a turn-mode Question: the model's turn. */
@@ -10045,30 +10073,29 @@ export declare class Answer {
     tokens?: Record<string, unknown>;
     constructor(expectJson?: boolean);
     /**
-     * Read one entry under a result's `answers` key, in any form a server writes it:
+     * Read one entry under a result's `answers` key, in one of the two forms this release writes:
      *
-     * - the items form, an Answer's dump: `{ answer: [items], stopReason, error, tokens }`;
-     * - a string (a text answer from an older server): one text item;
-     * - a JSON object or list (a JSON answer from an older server): one JSON item;
-     * - the turn form, `{ message, stopReason, error, tokens }`: `message` is set as before, and
-     *   `items()` gives its content as items;
-     * - an older Answer's whole dump, where `answer` is a string, a JSON value or null.
+     * - the items form, an Answer's dump: `{ answer: [items], expectJson, tokens, stopReason?, error? }`;
+     * - the turn form, for a turn-mode Question: `{ message, stopReason?, error?, tokens? }`;
+     *   `message` is set, and `items()` gives its content as items.
      *
-     * A JSON object is read as a JSON answer unless it is one of the object forms above. The items
-     * form is told by its shape (`answer` a list of `{ type, ... }` objects beside `expectJson`) and
-     * the turn form by an assistant `message` (the items form is tried first); the turn form reads
-     * `message`, `stopReason`, `error` and `tokens` alone. A key this version does not know is
-     * ignored (inside `error` and a content block too), a content block of a type it does not know
-     * is left out of `message`, and a `stopReason`, `error.code` or `error.reason` it does not know
-     * is kept as it came, so an answer from a newer server still reads as an Answer. A value of the
-     * wrong kind (a `stopReason` that is no string) and a `message` with no content are refused.
-     * The older forms, which no newer server writes, are told by their exact keys.
-     * Throws if the entry is not a string, an object or a list, or an item is malformed.
+     * An entry holding `answer` and `expectJson` is the items form, and its `answer` must be a list
+     * of `{ type, ... }` items (a `message` beside them is read too); otherwise an entry holding a
+     * `message` object is the turn form, which reads `message`, `stopReason`, `error` and `tokens`
+     * alone. Anything else is refused, naming what it is: a string, a list, any other object (the
+     * answers an earlier version wrote or saved). A key this version does not know is ignored
+     * (inside `error` and a known content block too), and a value it does not know is kept as it
+     * came: an item or a content block of an unknown type (an UnknownItem, an UnknownBlock sent back
+     * with the message), and a `stopReason`, `error.code` or `error.reason`. A value of the wrong kind
+     * (a `stopReason` that is no string, a block that is no object with a string `type`, a block an
+     * assistant turn does not hold) and a `message` with no content are refused; a `message` with
+     * no `role` is the assistant's.
+     * Throws if the entry is neither form, or an item or the message is malformed.
      */
     static fromEntry(entry: unknown): Answer;
     /**
      * Read the answer a `client.chat()` call returned: the last entry under `key`, read with
-     * `fromEntry`, so every form a server writes is read. Throws if there is no entry.
+     * `fromEntry`. Throws if there is no entry, or as `fromEntry` does.
      */
     static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
     /**
@@ -10078,8 +10105,9 @@ export declare class Answer {
     get toolCalls(): ToolCallBlock[];
     /**
      * The answer's items, in the order the model issued them. For a turn-mode answer (`message`
-     * set), the message's content as items: text, toolCall and reasoning. Items of a type this
-     * version does not know are kept; skip them. The list is a copy.
+     * set), the message's content as items: text, toolCall and reasoning, and a block of a type
+     * this version does not know as an UnknownItem of type `block` holding the block as it came.
+     * Items of a type this version does not know are kept; skip them. The list is a copy.
      */
     items(): Item[];
     /** The image, audio and video items, in order. */
@@ -10131,7 +10159,7 @@ export declare class Answer {
     isJson(): boolean;
 }
 /**
- * The items of one answer entry, in any form a server writes it: the same as
+ * The items of one answer entry, in either form this release writes: the same as
  * `Answer.fromEntry(entry).items()`; see there for the forms read. Throws as `fromEntry` does.
  */
 export declare function answerItems(entry: unknown): Item[];

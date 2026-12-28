@@ -513,6 +513,8 @@ import type { ReasoningBlock as Frozen_ReasoningBlock } from '../contract/versio
 import type { ReasoningBlock as Current_ReasoningBlock } from './client/index.js';
 import type { UserMessage as Frozen_UserMessage } from '../contract/versions/v2.0';
 import type { UserMessage as Current_UserMessage } from './client/index.js';
+import type { UnknownBlock as Frozen_UnknownBlock } from '../contract/versions/v2.0';
+import type { UnknownBlock as Current_UnknownBlock } from './client/index.js';
 import type { AssistantMessage as Frozen_AssistantMessage } from '../contract/versions/v2.0';
 import type { AssistantMessage as Current_AssistantMessage } from './client/index.js';
 import type { Message as Frozen_Message } from '../contract/versions/v2.0';
@@ -2640,6 +2642,14 @@ const _b_UserMessage: [_DroppedKeys<Frozen_UserMessage, Current_UserMessage>] ex
 void _b_UserMessage;
 const _n_UserMessage: _StrictSurface<Frozen_UserMessage, _FPairs> = {} as _StrictSurface<Current_UserMessage, _CPairs, _EPairs>;
 void _n_UserMessage;
+const _t_UnknownBlock: Frozen_UnknownBlock = {} as Current_UnknownBlock;
+void _t_UnknownBlock;
+const _k_UnknownBlock: { [K in _AllKeys<Frozen_UnknownBlock>]-?: K } = {} as { [K in _AllKeys<Current_UnknownBlock>]-?: K };
+void _k_UnknownBlock;
+const _b_UnknownBlock: [_DroppedKeys<Frozen_UnknownBlock, Current_UnknownBlock>] extends [never] ? true : _DroppedKeys<Frozen_UnknownBlock, Current_UnknownBlock> = true;
+void _b_UnknownBlock;
+const _n_UnknownBlock: _StrictSurface<Frozen_UnknownBlock, _FPairs> = {} as _StrictSurface<Current_UnknownBlock, _CPairs, _EPairs>;
+void _n_UnknownBlock;
 const _t_AssistantMessage: Frozen_AssistantMessage = {} as Current_AssistantMessage;
 void _t_AssistantMessage;
 const _k_AssistantMessage: { [K in _AllKeys<Frozen_AssistantMessage>]-?: K } = {} as { [K in _AllKeys<Current_AssistantMessage>]-?: K };

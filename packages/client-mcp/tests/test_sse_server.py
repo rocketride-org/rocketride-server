@@ -101,6 +101,7 @@ async def test_run_pipeline_gives_an_answers_items_in_order_with_media_by_link_a
             {'type': 'image', 'value': {**image, 'data': png}},
             {'type': 'text', 'value': 'the chart.'},
         ],
+        'expectJson': False,
         'stopReason': 'end_turn',
     }
     _answering(monkeypatch, tmp_path, {'answers': [answer]})
@@ -201,21 +202,22 @@ async def test_run_pipeline_describes_a_lane_entry_with_no_link_block_when_its_t
         assert len(lane_texts) == 1 and described in lane_texts[0] and '"image/png"' in lane_texts[0]
 
 
-async def test_run_pipeline_reads_an_old_string_answer(
+async def test_run_pipeline_does_not_read_an_older_servers_string_answer_as_one(
     env_rocketride: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # Failing first: the string was read as a text answer and sent on as one
     _answering(monkeypatch, tmp_path, {'answers': ['hello']})
 
     out = await sse_server_mod._run_pipeline('pipe', 'doc.txt')
 
-    assert [block['text'] for block in out] == ['Sent data to pipeline: pipe (filepath: doc.txt)', 'hello']
+    assert [block['text'] for block in out] == ['Sent data to pipeline: pipe (filepath: doc.txt)']
 
 
 async def test_run_pipeline_reports_an_answer_with_an_error_as_an_error(
     env_rocketride: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     error = {'code': 'provider_error', 'message': 'RateLimitError'}
-    _answering(monkeypatch, tmp_path, {'answers': [{'answer': [], 'error': error}]})
+    _answering(monkeypatch, tmp_path, {'answers': [{'answer': [], 'expectJson': False, 'error': error}]})
 
     server = sse_server_mod.create_mcp_server()
     params = sse_server_mod.types.CallToolRequestParams(

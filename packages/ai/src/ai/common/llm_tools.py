@@ -832,6 +832,7 @@ def _to_ai_message(message: AssistantMessage, origin: str) -> Any:
         return AIMessage(content=message.content)
     content: List[Any] = []
     calls = []
+    # A block of a type this version does not know (an UnknownBlock) is not sent, as an unknown item is not
     for block in message.content:
         if isinstance(block, ReasoningBlock):
             state = block.state if isinstance(block.state, dict) else {}
@@ -839,7 +840,7 @@ def _to_ai_message(message: AssistantMessage, origin: str) -> Any:
                 content.append(state['block'])
         elif isinstance(block, TextBlock):
             content.append({'type': 'text', 'text': block.text})
-        else:
+        elif isinstance(block, ToolCallBlock):
             # A call whose arguments were not valid JSON goes back with none: some LangChain
             # versions drop invalid_tool_calls when formatting, which would orphan its result.
             args = block.args if isinstance(block.args, dict) else {}

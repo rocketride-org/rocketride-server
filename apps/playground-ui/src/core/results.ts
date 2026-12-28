@@ -8,18 +8,20 @@
  * response node records each field it writes in `result_types` (key → lane
  * type) and every field is an array of items; these helpers turn that into
  * ordered lanes, read each `answers` entry through the SDK's one reader
- * (`Answer.fromEntry`, which reads every form a server writes) into the
- * pieces the Playground draws, give a media item a source whether it came
- * back as a file-store link or as base64, and keep inline bytes out of what a
- * conversation saves. Pure functions, so node:test drives them directly.
+ * (`readSavedAnswer`, over `Answer.fromEntry`, which knows the two forms this
+ * release writes) into the pieces the Playground draws, draw a `text` or
+ * `json` lane's entry as what it is, give a media item a source whether it
+ * came back as a file-store link or as base64, and keep inline bytes out of
+ * what a conversation saves. Pure functions, so node:test drives them directly.
  */
 
-import { Answer, isJsonItem, isMediaItem, isTextItem, joinTextItems } from 'rocketride';
+import { isJsonItem, isMediaItem, isTextItem, joinTextItems } from 'rocketride';
 import type { Item, MediaItem } from 'rocketride';
 import { formatBytes } from 'shell';
 import type { ChatMessage } from 'shell';
 import { isRecord, recordOfText } from 'shared/utils/jsonRecord';
 import { base64Bytes, laneMediaValue } from 'shared/utils/laneMedia';
+import { EARLIER_ANSWER_NOTICE, readSavedAnswer } from 'shared/utils/savedAnswer';
 import { BODY_ANSWER } from './model';
 import type { AnswerBodyData, ResultBody } from './model';
 
@@ -63,32 +65,40 @@ export function lanesOf(result: ResultBody | undefined | null): ResultLane[] {
 
 /**
  * One drawn piece of an answer, in the model's order: text (markdown), a
- * record of fields (a JSON object), a media item, or the error a failed
- * answer carries.
+ * record of fields (a JSON object), a media item, the error a failed answer
+ * carries, or the one notice line that stands for an answer the reader
+ * refuses (one an earlier version saved).
  */
-export type AnswerPiece = { kind: 'text'; text: string } | { kind: 'record'; record: Record<string, unknown> } | { kind: 'media'; item: MediaItem } | { kind: 'error'; message: string };
+export type AnswerPiece = { kind: 'text'; text: string } | { kind: 'record'; record: Record<string, unknown> } | { kind: 'media'; item: MediaItem } | { kind: 'error'; message: string } | { kind: 'notice'; text: string };
+
+/**
+ * Pieces as drawn: a run that is one text holding one JSON object (JSON
+ * written as text) reads as a record, as it always was.
+ *
+ * @param pieces - The pieces, in order.
+ * @returns The pieces to draw.
+ */
+function asDrawn(pieces: AnswerPiece[]): AnswerPiece[] {
+	const first = pieces[0];
+	const only = pieces.length === 1 && first.kind === 'text' ? recordOfText(first.text) : null;
+	return only ? [{ kind: 'record', record: only }] : pieces;
+}
 
 /**
  * One `answers` entry as the pieces the Playground draws, read through the
- * one reader, so every form a server writes reads the same: a failed answer
- * is its error; otherwise its items in order, with consecutive text items as
- * one text, a JSON object as a record, a JSON list as its JSON text, and
- * images, audio and video as media. Tool calls, tool results, reasoning and
- * item types this version does not know are skipped. An answer that is one
- * text holding one JSON object is a record, as it always was; an entry the
- * reader refuses is shown as its JSON text.
+ * one reader: a failed answer is its error; otherwise its items in order,
+ * with consecutive text items as one text, a JSON object as a record, a JSON
+ * list as its JSON text, and images, audio and video as media. Tool calls,
+ * tool results, reasoning and item types this version does not know are
+ * skipped. An entry the reader refuses (one an earlier version saved) is the
+ * one notice line, never drawn as if it were the answer.
  *
- * @param entry - The entry as returned.
+ * @param entry - The entry as returned or saved.
  * @returns The pieces, in order.
  */
 export function answerPieces(entry: unknown): AnswerPiece[] {
-	let answer: Answer;
-	try {
-		answer = Answer.fromEntry(entry);
-	} catch {
-		// Not an answer the reader knows: shown as its JSON text, so nothing is hidden
-		return [{ kind: 'text', text: entry === undefined || entry === null ? '' : JSON.stringify(entry) }];
-	}
+	const answer = readSavedAnswer(entry);
+	if (!answer) return [{ kind: 'notice', text: EARLIER_ANSWER_NOTICE }];
 	if (answer.error) return [{ kind: 'error', message: answer.error.message }];
 
 	const pieces: AnswerPiece[] = [];
@@ -99,26 +109,36 @@ export function answerPieces(entry: unknown): AnswerPiece[] {
 		else if (isJsonItem(item)) pieces.push(isRecord(item.value) ? { kind: 'record', record: item.value } : { kind: 'text', text: JSON.stringify(item.value) });
 		else if (isMediaItem(item)) pieces.push({ kind: 'media', item });
 	}
-
-	// step: a text answer that is one JSON object (JSON written as text) reads as a record
-	const first = pieces[0];
-	const only = pieces.length === 1 && first.kind === 'text' ? recordOfText(first.text) : null;
-	return only ? [{ kind: 'record', record: only }] : pieces;
+	return asDrawn(pieces);
 }
 
 /**
- * One entry of an `answers` or `json` lane as the pieces the Playground
- * draws. A `json` lane holds JSON records, not answers: an object there is
- * the record as returned, even one whose keys look like an Answer's
- * (`{answer: [], expectJson: false}`); anything else in it, and every
- * `answers` entry, is read by {@link answerPieces}.
+ * One entry of a lane that holds values, not answers (`text`, `json`), as the
+ * pieces the Playground draws: a string as its text, an object as its record,
+ * anything else as its JSON text. A text that is one JSON object reads as a
+ * record, as an answer's does.
+ *
+ * @param entry - The entry as returned or saved.
+ * @returns The pieces, in order.
+ */
+export function valuePieces(entry: unknown): AnswerPiece[] {
+	if (typeof entry === 'string') return asDrawn([{ kind: 'text', text: entry }]);
+	if (isRecord(entry)) return [{ kind: 'record', record: entry }];
+	return [{ kind: 'text', text: entry === undefined || entry === null ? '' : JSON.stringify(entry) }];
+}
+
+/**
+ * One entry of a lane as the pieces the Playground draws: an `answers`
+ * entry through {@link answerPieces}, any other lane's (`json`, `text`) as
+ * the value it is ({@link valuePieces}), so a `json` lane's object is the
+ * record as returned even when its keys look like an Answer's.
  *
  * @param type - The lane type.
- * @param entry - The entry as returned.
+ * @param entry - The entry as returned or saved.
  * @returns The pieces, in order.
  */
 export function lanePieces(type: string, entry: unknown): AnswerPiece[] {
-	return type === 'json' && isRecord(entry) ? [{ kind: 'record', record: entry }] : answerPieces(entry);
+	return type === 'answers' ? answerPieces(entry) : valuePieces(entry);
 }
 
 /**
@@ -219,8 +239,9 @@ export function readDocument(item: unknown): DocumentPassage {
 /**
  * A close body's answer as plain text, for a message's fallback `text` and
  * for the next question's history: the text lanes and the answers' text and
- * records joined. Media and errors are not text, so no inline bytes reach
- * the copy text or the next question.
+ * records joined. Media, errors and the notice for an answer an earlier
+ * version saved are not text, so no inline bytes, and nothing that is not
+ * the answer, reach the copy text or the next question.
  *
  * @param result - The close body.
  * @returns The text ('' when the answer carries none).
@@ -230,7 +251,7 @@ export function plainTextOf(result: ResultBody | undefined | null): string {
 	for (const lane of lanesOf(result)) {
 		if (lane.type !== 'answers' && lane.type !== 'text') continue;
 		for (const item of lane.items) {
-			for (const piece of answerPieces(item)) {
+			for (const piece of lanePieces(lane.type, item)) {
 				if (piece.kind === 'text') parts.push(piece.text);
 				else if (piece.kind === 'record') parts.push(JSON.stringify(piece.record));
 			}
@@ -271,13 +292,9 @@ function storedItem(item: Item): Item {
  * @returns The entry to save.
  */
 function storedEntry(entry: unknown): unknown {
-	let answer: Answer;
-	try {
-		answer = Answer.fromEntry(entry);
-	} catch {
-		// Not an answer the reader knows, so it holds no media item to strip: it is saved as it came
-		return entry;
-	}
+	const answer = readSavedAnswer(entry);
+	// Not an answer the reader knows, so it holds no media item to strip: it is saved as it came
+	if (!answer) return entry;
 	if (!answer.media().some((item) => item.value.data !== undefined)) return entry;
 	const dict = answer.toDict();
 	return { ...dict, answer: dict.answer.map(storedItem) };

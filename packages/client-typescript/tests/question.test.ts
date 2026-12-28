@@ -94,12 +94,14 @@ describe('Question turn mode', () => {
 		expect(() => question.addToolResult('toolu_03', 'rejected', true)).toThrow('already has a result');
 	});
 
-	it('reads a text entry as a text answer', () => {
-		const answer = Answer.fromResult({ answers: ['plain'] } as never);
+	it('reads a text answer in the items form, and refuses a bare string an older server wrote', () => {
+		const result = { name: 'result', path: '', objectId: 'object-1' };
+		const answer = Answer.fromResult({ ...result, answers: [{ answer: [{ type: 'text', value: 'plain' }], expectJson: false, tokens: null }] });
 
 		expect(answer.getText()).toBe('plain');
 		expect(answer.toolCalls).toEqual([]);
 		expect(answer.message).toBeUndefined();
+		expect(() => Answer.fromResult({ ...result, answers: ['plain'] })).toThrow('not an answer of this release');
 	});
 
 	it('names the key when the result has no entry under it', () => {

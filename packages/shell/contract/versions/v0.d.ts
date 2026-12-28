@@ -23,7 +23,7 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV0 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-28T18:07:38.079Z
+// Generated:     2026-12-28T19:13:28.400Z
 // Source commit: b700a8d7ce8fe3fa636be6f35c17c336aac5e7f8
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
@@ -9825,11 +9825,38 @@ export interface UserMessage {
     role: "user";
     content: string | Array<TextBlock | ToolResultBlock>;
 }
-/** A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. */
+/**
+ * A content block of an assistant turn of a type this version does not know. Kept as it came, every
+ * field, so the message sent back with `addMessage` does not lose it (the Python SDK keeps it alike);
+ * `items()` gives it as an UnknownItem of type `block` holding the block, and `getText()` and
+ * `toolCalls` skip it.
+ */
+export interface UnknownBlock {
+    type: string;
+    [key: string]: unknown;
+}
+/**
+ * A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. A block of a
+ * type this version does not know is kept as an UnknownBlock, so the turn goes back as it came.
+ * Because of that open member TypeScript cannot narrow a block on `type` alone: use the checks
+ * (`isTextBlock(block)`, `isToolCallBlock(block)`, `isReasoningBlock(block)`).
+ */
 export interface AssistantMessage {
     role: "assistant";
-    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock>;
+    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock | UnknownBlock>;
 }
+/** True for a text block. */
+export declare function isTextBlock(block: {
+    type: string;
+}): block is TextBlock;
+/** True for a tool call block. */
+export declare function isToolCallBlock(block: {
+    type: string;
+}): block is ToolCallBlock;
+/** True for a reasoning block. */
+export declare function isReasoningBlock(block: {
+    type: string;
+}): block is ReasoningBlock;
 /** One turn of a turn-mode conversation. */
 export type Message = UserMessage | AssistantMessage;
 /**
@@ -10116,11 +10143,14 @@ export declare class Answer {
      * form is told by its shape (`answer` a list of `{ type, ... }` objects beside `expectJson`) and
      * the turn form by an assistant `message` (the items form is tried first); the turn form reads
      * `message`, `stopReason`, `error` and `tokens` alone. A key this version does not know is
-     * ignored (inside `error` and a content block too), a content block of a type it does not know
-     * is left out of `message`, and a `stopReason`, `error.code` or `error.reason` it does not know
-     * is kept as it came, so an answer from a newer server still reads as an Answer. A value of the
-     * wrong kind (a `stopReason` that is no string) and a `message` with no content are refused.
-     * The older forms, which no newer server writes, are told by their exact keys.
+     * ignored (inside `error` and a known content block too), a content block of a type it does
+     * not know is kept in `message` as it came (an UnknownBlock, sent back with the message), and
+     * a `stopReason`, `error.code` or `error.reason` it does not know is kept as it came, so an
+     * answer from a newer server still reads as an Answer. A value of the wrong kind (a
+     * `stopReason` that is no string, a block that is no object with a string `type`, a block an
+     * assistant turn does not hold) and a `message` with no content are refused; a `message` with
+     * no `role` is the assistant's. An older server's turn error is told by an `error` object with a
+     * code it wrote, other keys ignored, and an older Answer's dump by its exact keys.
      * Throws if the entry is not a string, an object or a list, or an item is malformed.
      */
     static fromEntry(entry: unknown): Answer;
@@ -10136,8 +10166,9 @@ export declare class Answer {
     get toolCalls(): ToolCallBlock[];
     /**
      * The answer's items, in the order the model issued them. For a turn-mode answer (`message`
-     * set), the message's content as items: text, toolCall and reasoning. Items of a type this
-     * version does not know are kept; skip them. The list is a copy.
+     * set), the message's content as items: text, toolCall and reasoning, and a block of a type
+     * this version does not know as an UnknownItem of type `block` holding the block as it came.
+     * Items of a type this version does not know are kept; skip them. The list is a copy.
      */
     items(): Item[];
     /** The image, audio and video items, in order. */

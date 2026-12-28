@@ -49,9 +49,10 @@ Dynamic Field Access Pattern:
 
 Answers:
     An entry under an "answers" field is an Answer's dump, its content a list of items
-    ({"answer": [{"type": "text", "value": "..."}], "stopReason": "end_turn", ...}). An
-    older server writes a string, a JSON value, or a turn object instead. Never read an
-    entry as a string: Answer.fromEntry (or answer_items) reads every form.
+    ({"answer": [{"type": "text", "value": "..."}], "expectJson": false, "stopReason": "end_turn", ...}),
+    or for a turn-mode Question the turn entry ({"message": ..., "stopReason": ...}). Never read
+    an entry as a string: Answer.fromEntry (or answer_items) reads these two forms and refuses
+    anything else, such as the string or JSON value an earlier version wrote.
 
         from rocketride.schema import Answer
         answers = [Answer.fromEntry(entry) for entry in result.get('answers', [])]

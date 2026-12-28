@@ -13,9 +13,21 @@ import type { ChatMessage } from 'shell';
 import { answerPieces, cellText, firstRecord, laneMediaItem, lanePieces, lanesOf, plainTextOf, readDocument, storedRows, withoutInlineMedia } from '../src/core/results';
 import { BODY_ANSWER } from '../src/core/model';
 import type { AnswerBodyData } from '../src/core/model';
+import { EARLIER_ANSWER_NOTICE } from 'shared/utils/savedAnswer';
+
+/** An `answers` entry as this release writes it: an Answer's dump in the items form. */
+function answerOf(...answer: Array<Record<string, unknown>>): Record<string, unknown> {
+	return { answer, expectJson: false, tokens: null, stopReason: 'end_turn' };
+}
+
+/** A text item. */
+const text = (value: string) => ({ type: 'text', value });
+
+/** The one piece an answer an earlier version saved is drawn as. */
+const NOTICE = { kind: 'notice', text: EARLIER_ANSWER_NOTICE };
 
 test('lanesOf: result_types order, every field as a list, missing fields left out', () => {
-	const lanes = lanesOf({ result_types: { answers: 'answers', images: 'image', gone: 'text' }, answers: ['hi'], images: { mimeType: 'image/png', image: 'AAA' } });
+	const lanes = lanesOf({ result_types: { answers: 'answers', images: 'image', gone: 'text' }, answers: [answerOf(text('hi'))], images: { mimeType: 'image/png', image: 'AAA' } });
 	assert.deepEqual(
 		lanes.map((l) => [l.key, l.type, l.items.length]),
 		[
@@ -27,18 +39,18 @@ test('lanesOf: result_types order, every field as a list, missing fields left ou
 	assert.deepEqual(lanesOf(undefined), []);
 });
 
-test('answerPieces: objects and JSON-object strings are records; everything else is text', () => {
-	assert.deepEqual(answerPieces({ total: 4431 }), [{ kind: 'record', record: { total: 4431 } }]);
-	assert.deepEqual(answerPieces('{"vendor": "Globex"}'), [{ kind: 'record', record: { vendor: 'Globex' } }]);
-	assert.deepEqual(answerPieces('{not json}'), [{ kind: 'text', text: '{not json}' }]);
-	assert.deepEqual(answerPieces('Contractors are not covered.'), [{ kind: 'text', text: 'Contractors are not covered.' }]);
+test('answerPieces: a JSON object item and a text answer that is one JSON object are records; other text is text', () => {
+	assert.deepEqual(answerPieces({ answer: [{ type: 'json', value: { total: 4431 } }], expectJson: true, tokens: null }), [{ kind: 'record', record: { total: 4431 } }]);
+	assert.deepEqual(answerPieces(answerOf(text('{"vendor": "Globex"}'))), [{ kind: 'record', record: { vendor: 'Globex' } }]);
+	assert.deepEqual(answerPieces(answerOf(text('{not json}'))), [{ kind: 'text', text: '{not json}' }]);
+	assert.deepEqual(answerPieces(answerOf(text('Contractors are '), text('not covered.'))), [{ kind: 'text', text: 'Contractors are not covered.' }]);
 });
 
-test('answerPieces: the items form and an older Answer dump read the same through the reader', () => {
-	const items = answerPieces({ answer: [{ type: 'text', value: 'Contractors are ' }, { type: 'text', value: 'not covered.' }], expectJson: false, tokens: null, stopReason: 'end_turn' });
-	assert.deepEqual(items, [{ kind: 'text', text: 'Contractors are not covered.' }]);
-	assert.deepEqual(answerPieces({ answer: 'Contractors are not covered.', expectJson: false, tokens: null }), items);
-	assert.deepEqual(answerPieces({ answer: [{ type: 'json', value: { total: 5 } }], expectJson: true, tokens: null }), [{ kind: 'record', record: { total: 5 } }]);
+test('answerPieces: an answer an earlier version saved is one notice line, never its contents drawn as the answer', () => {
+	// Failing first: the reader read each of these as an answer (a JSON record, text, an older dump's text)
+	for (const older of [{ total: 4431 }, 'Contractors are not covered.', [1, 2], { answer: 'Contractors are not covered.', expectJson: false, tokens: null }, { error: { code: 'provider_error', message: 'm' }, tokens: null }]) {
+		assert.deepEqual(answerPieces(older), [NOTICE], JSON.stringify(older));
+	}
 });
 
 test('answerPieces: text, an image and text in the model order', () => {
@@ -58,15 +70,20 @@ test('answerPieces: a failed answer is its error; tool calls and unknown items a
 });
 
 test('firstRecord: only when every item is a record', () => {
-	assert.deepEqual(firstRecord([{ a: 1 }, '{"a": 2}'], 'answers'), { a: 1 });
-	assert.equal(firstRecord([{ a: 1 }, 'text'], 'answers'), null);
+	const json = { answer: [{ type: 'json', value: { a: 1 } }], expectJson: true, tokens: null };
+	assert.deepEqual(firstRecord([json, answerOf(text('{"a": 2}'))], 'answers'), { a: 1 });
+	assert.equal(firstRecord([json, answerOf(text('text'))], 'answers'), null);
+	assert.deepEqual(firstRecord([{ a: 1 }, '{"a": 2}'], 'json'), { a: 1 });
 });
 
-test('lanePieces: a json lane record is the record as returned, never read as an answer; an answers lane entry is read through the reader', () => {
+test('lanePieces: a json or text lane entry is the value it is, never read as an answer; an answers lane entry is read through the reader', () => {
 	const record = { answer: [], expectJson: false };
 	assert.deepEqual(lanePieces('json', record), [{ kind: 'record', record }]);
 	assert.deepEqual(lanePieces('json', '{"vendor": "Globex"}'), [{ kind: 'record', record: { vendor: 'Globex' } }]);
+	assert.deepEqual(lanePieces('json', [1, 2]), [{ kind: 'text', text: '[1,2]' }]);
+	assert.deepEqual(lanePieces('text', 'Plain words.'), [{ kind: 'text', text: 'Plain words.' }]);
 	assert.deepEqual(lanePieces('answers', record), [], 'in an answers lane it is an empty answer');
+	assert.deepEqual(lanePieces('answers', 'Plain words.'), [NOTICE], 'a bare string in an answers lane is an earlier version');
 	assert.deepEqual(firstRecord([record], 'json'), record, 'a json lane lays it out as its own row');
 	assert.equal(firstRecord([record], 'answers'), null);
 });
@@ -120,8 +137,9 @@ test('readDocument: the parent file name, the passage, chunk and score', () => {
 	});
 });
 
-test('plainTextOf: text lanes and text answers, records as JSON', () => {
-	assert.equal(plainTextOf({ result_types: { answers: 'answers', text: 'text' }, answers: ['A', { b: 1 }], text: ['T'] }), 'A\n\n{"b":1}\n\nT');
+test('plainTextOf: text lanes and text answers, records as JSON; an answer an earlier version saved adds nothing', () => {
+	const json = { answer: [{ type: 'json', value: { b: 1 } }], expectJson: true, tokens: null };
+	assert.equal(plainTextOf({ result_types: { answers: 'answers', text: 'text' }, answers: [answerOf(text('A')), json, 'older'], text: ['T'] }), 'A\n\n{"b":1}\n\nT');
 });
 
 test('plainTextOf: an answer with media gives its text only, never the bytes', () => {
@@ -173,8 +191,21 @@ test('withoutInlineMedia: a stored image keeps its path and link; an inline-only
 });
 
 test('withoutInlineMedia: a body with no inline media is returned as it is', () => {
-	const result = { result_types: { answers: 'answers' }, answers: ['Plain.', { answer: [{ type: 'image', value: { mimeType: 'image/png', path: '.tmp/x.png' } }], expectJson: false, tokens: null }] };
+	const result = { result_types: { answers: 'answers' }, answers: [answerOf(text('Plain.')), { answer: [{ type: 'image', value: { mimeType: 'image/png', path: '.tmp/x.png' } }], expectJson: false, tokens: null }] };
 	assert.equal(withoutInlineMedia(result), result);
+});
+
+test('a saved conversation holding an answer an earlier version saved: that row is one notice line, the rest draw, and saving keeps it as it was', () => {
+	// Failing first: the older entry was read as an answer and drawn as its text
+	const older = { answer: 'Saved before items.', expectJson: false, tokens: null };
+	const result = { result_types: { answers: 'answers' }, answers: [older, answerOf(text('Saved today.'))] };
+	const rows: ChatMessage[] = [{ id: 1, text: 'Saved before items.', sender: 'bot', timestamp: '09:00', body: { kind: BODY_ANSWER, data: { state: 'done', startedAt: 1, endedAt: 2, thinking: [], result } } }];
+
+	const [first, second] = lanesOf(result)[0].items.map((entry) => lanePieces('answers', entry));
+	assert.deepEqual(first, [NOTICE]);
+	assert.deepEqual(second, [{ kind: 'text', text: 'Saved today.' }]);
+	assert.equal(plainTextOf(result), 'Saved today.');
+	assert.equal(storedRows(rows)[0], rows[0], 'saving it again keeps the older entry as it was');
 });
 
 test('storedRows: the saved conversation holds no media data, for a question and for files', () => {

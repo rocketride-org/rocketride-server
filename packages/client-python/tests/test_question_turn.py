@@ -93,11 +93,15 @@ def test_answer_from_a_result_without_the_key_names_it(result):
         Answer.fromResult(result)
 
 
-def test_answer_from_a_text_result_is_a_text_answer():
-    answer = Answer.fromResult({'answers': ['plain text']})
+def test_answer_from_a_text_result_in_the_items_form_is_a_text_answer_and_a_bare_string_is_refused():
+    answer = Answer.fromResult(
+        {'answers': [{'answer': [{'type': 'text', 'value': 'plain text'}], 'expectJson': False, 'tokens': None}]}
+    )
 
     assert answer.getText() == 'plain text'
     assert answer.message is None and answer.toolCalls() == []
+    with pytest.raises(ValueError, match='not an answer of this release'):
+        Answer.fromResult({'answers': ['plain text']})
 
 
 @pytest.mark.parametrize(

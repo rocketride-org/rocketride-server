@@ -68,6 +68,7 @@ from typing import Annotated, Literal, Union, List, Dict, Optional, Any, TypeGua
 from pydantic import (
     BaseModel,
     BeforeValidator,
+    ConfigDict,
     Discriminator,
     Field,
     Tag,
@@ -139,8 +140,70 @@ class ReasoningBlock(BaseModel):
     state: Any = None
 
 
+def _block_type(model: type) -> str:
+    """Return a block model's own tag: the one value of its `type` Literal."""
+    return get_args(model.model_fields['type'].annotation)[0]
+
+
+# The content block types this version knows, and those an assistant turn holds
+_BLOCK_TYPES = frozenset(_block_type(model) for model in (TextBlock, ToolCallBlock, ToolResultBlock, ReasoningBlock))
+_ASSISTANT_BLOCK_TYPES = frozenset(_block_type(model) for model in (TextBlock, ToolCallBlock, ReasoningBlock))
+
+
+class UnknownBlock(BaseModel):
+    """
+    A content block of an assistant turn of a type this version does not know.
+
+    Kept as it came, every field, so the message sent back with `addMessage` does not lose
+    it (the TypeScript SDK keeps it alike). `items()` gives it as an UnknownItem of type
+    `block` holding the block; `getText()` and `toolCalls()` skip it.
+    """
+
+    model_config = ConfigDict(extra='allow')
+
+    type: str
+
+    @field_validator('type')
+    @classmethod
+    def _type_is_unknown(cls, value: str) -> str:
+        """Refuse a known type here: it is validated by its own model, or does not belong in an assistant turn."""
+        if value in _ASSISTANT_BLOCK_TYPES:
+            raise ValueError(f'{value!r} is a known block type; use its own model')
+        if value in _BLOCK_TYPES:
+            raise ValueError(f'a {value} block does not belong in an assistant turn')
+        return value
+
+
+def _assistant_block_tag(raw: Any) -> str:
+    """Name the model to validate `raw` as: its own type, or 'unknown' for a type an assistant turn does not hold."""
+    kind = raw.get('type') if isinstance(raw, dict) else getattr(raw, 'type', None)
+    return kind if kind in _ASSISTANT_BLOCK_TYPES else 'unknown'
+
+
+def _block_shape(raw: Any) -> Any:
+    """Refuse a content block that is no object with a string `type`, in the TypeScript SDK's words."""
+    if isinstance(raw, dict):
+        kind = raw.get('type')
+    elif isinstance(raw, BaseModel):
+        kind = getattr(raw, 'type', None)
+    else:
+        kind = None
+    if not isinstance(kind, str):
+        raise ValueError('each content block must be an object with a string type')
+    return raw
+
+
 UserBlock = Annotated[Union[TextBlock, ToolResultBlock], Field(discriminator='type')]
-AssistantBlock = Annotated[Union[TextBlock, ToolCallBlock, ReasoningBlock], Field(discriminator='type')]
+AssistantBlock = Annotated[
+    Union[
+        Annotated[TextBlock, Tag('text')],
+        Annotated[ToolCallBlock, Tag('tool_call')],
+        Annotated[ReasoningBlock, Tag('reasoning')],
+        Annotated[UnknownBlock, Tag('unknown')],
+    ],
+    Discriminator(_assistant_block_tag),
+    BeforeValidator(_block_shape),
+]
 
 
 class UserMessage(BaseModel):
@@ -151,7 +214,12 @@ class UserMessage(BaseModel):
 
 
 class AssistantMessage(BaseModel):
-    """A model turn: text, tool calls and reasoning. Append it to Question.messages as is."""
+    """
+    A model turn: text, tool calls and reasoning. Append it to Question.messages as is.
+
+    A block of a type this version does not know is kept as an UnknownBlock, so the turn
+    goes back as it came. A `role` left out is `assistant`; any other role is refused.
+    """
 
     role: Literal['assistant'] = 'assistant'
     content: Union[str, List[AssistantBlock]]
@@ -434,12 +502,8 @@ MediaItem = Union[ImageItem, AudioItem, VideoItem]
 # The items the prompt text cannot carry (see Question.hasStructuredContent)
 _STRUCTURED_ITEMS = (ImageItem, AudioItem, VideoItem, ToolCallItem, ToolResultItem, ReasoningItem)
 _ITEM = TypeAdapter(Item)
-# The error codes an older server's turn error entry (`{error, tokens}`, no message) carries
-_TURN_ERROR_CODES = ('tools_unsupported', 'invalid_request', 'provider_error')
 
-# The keys of an Answer's dump as this version writes it, and of an older server's turn error entry.
-# Only the forms no newer server writes (an Answer's dump from before items, the turn error entry) are
-# told by these exact keys; the items form and the turn form are told by their shape (`fromEntry`)
+# The keys each of the two forms this release writes is read from (`Answer.fromEntry`): every other key is ignored
 _ANSWER_KEYS = frozenset({'answer', 'expectJson', 'stopReason', 'error', 'tokens', 'message'})
 _TURN_KEYS = frozenset({'message', 'stopReason', 'error', 'tokens'})
 
@@ -533,8 +597,17 @@ def _text_of(items: List[Any]) -> str:
     return ''
 
 
+# The item type a content block of a type this version does not know becomes in `items()`. Not the
+# block's own type: that may name an item type (an `image` block is no image item)
+_UNKNOWN_BLOCK_ITEM = 'block'
+
+
 def _message_items(message: 'AssistantMessage') -> List[Item]:
-    """Return a turn-mode message's content as items, in its order."""
+    """
+    Return a turn-mode message's content as items, in its order.
+
+    A block of a type this version does not know is an UnknownItem of type `block` whose value is the block as it came.
+    """
     content = message.content
     if isinstance(content, str):
         return [TextItem(value=content)] if content else []
@@ -546,57 +619,49 @@ def _message_items(message: 'AssistantMessage') -> List[Item]:
             items.append(ToolCallItem(value=ToolCallValue(id=block.id, name=block.name, args=block.args)))
         elif isinstance(block, ReasoningBlock):
             items.append(ReasoningItem(value=ReasoningValue(text=block.text or None, state=block.state)))
+        else:
+            items.append(UnknownItem(type=_UNKNOWN_BLOCK_ITEM, value=block.model_dump()))
     return items
 
 
-def _is_items_entry(entry: Dict[str, Any]) -> bool:
-    """
-    Return True for an Answer in the items form, told by its shape: other keys are ignored.
-
-    `answer` is a list of `{type, ...}` objects, and `expectJson` is there (every writer of the
-    form writes it). Without `expectJson`, only an entry of the keys this version knows, as before.
-    """
-    items = entry.get('answer')
-    return (
-        isinstance(items, list)
-        and ('expectJson' in entry or set(entry) <= _ANSWER_KEYS)
-        and all(isinstance(item, dict) and isinstance(item.get('type'), str) for item in items)
+def _is_item_list(value: Any) -> bool:
+    """Return True for a list of `{type, ...}` objects: the items of an Answer's dump, before each is read."""
+    return isinstance(value, list) and all(
+        isinstance(item, dict) and isinstance(item.get('type'), str) for item in value
     )
 
 
-def _is_turn_entry(entry: Dict[str, Any]) -> bool:
-    """
-    Return True for the entry a turn-mode answer is written as.
+def _found(entry: Any) -> str:
+    """Name what an answers entry that is neither form of this release is, for the refusal: the TypeScript SDK's words."""
+    if isinstance(entry, str):
+        return 'a string'
+    if isinstance(entry, list):
+        return 'a list'
+    if entry is None:
+        return 'null'
+    if isinstance(entry, bool):
+        return 'a boolean'
+    if isinstance(entry, (int, float)):
+        return 'a number'
+    if isinstance(entry, dict):
+        if 'answer' in entry and 'expectJson' in entry:
+            return 'an object whose answer is not a list of items'
+        return 'an object with neither answer and expectJson nor a message object'
+    return f'a {type(entry).__name__}'
 
-    The turn form, told by its shape: `message` is an assistant turn; other keys are ignored. Or an
-    older server's turn error, `{error, tokens}` with a code it wrote, told by its exact keys: no
-    newer server writes that form (a failure is written in the items form).
-    """
-    message, error = entry.get('message'), entry.get('error')
-    if isinstance(message, dict) and message.get('role') == 'assistant':
-        return True
-    return set(entry) <= _TURN_KEYS and isinstance(error, dict) and error.get('code') in _TURN_ERROR_CODES
 
-
-def _is_old_dump(entry: Dict[str, Any]) -> bool:
-    """Return True for the whole dump of an Answer from before items (a trace holds one), told by its exact keys."""
-    return 'answer' in entry and 'expectJson' in entry and set(entry) <= _ANSWER_KEYS
-
-
-# The content block types of an assistant turn this version knows: the block models' own tags
-_ASSISTANT_BLOCK_TYPES = frozenset(
-    get_args(model.model_fields['type'].annotation)[0] for model in (TextBlock, ToolCallBlock, ReasoningBlock)
-)
+def _not_an_answer(entry: Any) -> ValueError:
+    """Return the refusal of an answers entry that is neither form this release writes (`Answer.fromEntry`)."""
+    return ValueError(
+        'not an answer of this release: an answers entry is an Answer (answer, a list of items, and expectJson) '
+        f'or a turn (a message object), and this one is {_found(entry)}; an earlier version of RocketRide may have '
+        'saved it'
+    )
 
 
 def _entry_fields(entry: Dict[str, Any], keys: frozenset) -> Dict[str, Any]:
     """
     Return the fields of an answer entry that its Answer is built from: the keys named, every other key ignored.
-
-    A turn's `message` keeps only the content blocks of a type this version knows: a block of
-    another type is left out, and the rest of the turn reads (the TypeScript SDK reads it alike).
-    A block that is no object with a string `type` stays, so the model refuses it, as it refuses
-    a message with no content.
 
     Args:
         entry: The answer entry.
@@ -605,25 +670,12 @@ def _entry_fields(entry: Dict[str, Any], keys: frozenset) -> Dict[str, Any]:
     Returns:
         The fields, ready for `Answer.model_validate`.
     """
-    fields = {key: entry[key] for key in keys if key in entry}
-    message = fields.get('message')
-    if isinstance(message, dict) and isinstance(message.get('content'), list):
-        known = [
-            block
-            for block in message['content']
-            if not (
-                isinstance(block, dict)
-                and isinstance(block.get('type'), str)
-                and block['type'] not in _ASSISTANT_BLOCK_TYPES
-            )
-        ]
-        fields['message'] = {**message, 'content': known}
-    return fields
+    return {key: entry[key] for key in keys if key in entry}
 
 
 def answer_items(entry: Any) -> List[Item]:
     """
-    Return the items of one answer entry, in any form a server writes it.
+    Return the items of one answer entry, in either form this release writes.
 
     The same as `Answer.fromEntry(entry).items()`; see there for the forms read.
 
@@ -634,7 +686,7 @@ def answer_items(entry: Any) -> List[Item]:
         List[Item]: The answer's items, in order. Unknown item types are kept.
 
     Raises:
-        ValueError: If the entry is not a string, a dict or a list, or an item is malformed.
+        ValueError: If the entry is neither form, or an item or the message is malformed.
     """
     return Answer.fromEntry(entry).items()
 
@@ -674,7 +726,7 @@ class Answer(BaseModel):
     model stopped; `error` is set when the call failed, and the Answer then has no
     content. You typically receive Answer objects from chat operations rather than
     creating them directly; read one from a result with `Answer.fromResult` or
-    `Answer.fromEntry`, which read every form a server writes.
+    `Answer.fromEntry`, which read the two forms this release writes and refuse anything else.
 
     Example:
         result = await client.chat(token="chat_token", question=question)
@@ -746,8 +798,9 @@ class Answer(BaseModel):
         Return the answer's items, in the order the model issued them.
 
         For a turn-mode answer (`message` set), the message's content as items: text,
-        toolCall and reasoning. Items of a type this version does not know are kept as
-        UnknownItem; skip them. The list is a copy.
+        toolCall and reasoning, and a block of a type this version does not know as an
+        UnknownItem of type `block` holding the block as it came. Items of a type this
+        version does not know are kept as UnknownItem; skip them. The list is a copy.
         """
         if self.message is not None:
             return _message_items(self.message)
@@ -802,25 +855,24 @@ class Answer(BaseModel):
     @classmethod
     def fromEntry(cls, entry: Any) -> 'Answer':
         """
-        Read one entry under a result's `answers` key, in any form a server writes it.
+        Read one entry under a result's `answers` key, in one of the two forms this release writes.
 
         The forms read:
-            - the items form, an Answer's dump: `{"answer": [items], "stopReason", "error", "tokens"}`;
-            - a string (a text answer from an older server): one text item;
-            - a JSON object or list (a JSON answer from an older server): one JSON item;
-            - the turn form, `{"message", "stopReason", "error", "tokens"}`: `message` is set,
-              and `items()` gives its content as items;
-            - an older Answer's whole dump, where `answer` is a string, a JSON value or None.
+            - the items form, an Answer's dump: `{"answer": [items], "expectJson", "tokens", "stopReason"?, "error"?}`;
+            - the turn form, for a turn-mode Question: `{"message", "stopReason"?, "error"?, "tokens"?}`;
+              `message` is set, and `items()` gives its content as items.
 
-        A JSON object is read as a JSON answer unless it is one of the dict forms above. The items
-        form is told by its shape (`answer` a list of `{type, ...}` objects beside `expectJson`) and
-        the turn form by an assistant `message` (the items form is tried first); the turn form reads
-        `message`, `stopReason`, `error` and `tokens` alone. A key this version does not know is
-        ignored (inside `error` and a content block too), a content block of a type it does not know
-        is left out of `message`, and a `stopReason`, `error.code` or `error.reason` it does not know
-        is kept as it came, so an answer from a newer server still reads as an Answer. A value of the
-        wrong kind (a `stopReason` that is no string) and a `message` with no content are refused.
-        The older forms, which no newer server writes, are told by their exact keys.
+        An entry holding `answer` and `expectJson` is the items form, and its `answer` must be a list
+        of `{type, ...}` items (a `message` beside them is read too); otherwise an entry holding a
+        `message` object is the turn form, which reads `message`, `stopReason`, `error` and `tokens`
+        alone. Anything else is refused, naming what it is: a string, a list, any other object (the
+        answers an earlier version wrote or saved). A key this version does not know is ignored
+        (inside `error` and a known content block too), and a value it does not know is kept as it
+        came: an item or a content block of an unknown type (an UnknownItem, an UnknownBlock sent
+        back with the message), and a `stopReason`, `error.code` or `error.reason`. A value of the
+        wrong kind (a `stopReason` that is no string, a block that is no object with a string `type`,
+        a block an assistant turn does not hold) and a `message` with no content are refused; a
+        `message` with no `role` is the assistant's.
 
         Args:
             entry: One entry under a result's `answers` key.
@@ -829,37 +881,24 @@ class Answer(BaseModel):
             Answer: The answer.
 
         Raises:
-            ValueError: If the entry is not a string, a dict or a list, or an item is malformed.
+            ValueError: If the entry is neither form, or an item or the message is malformed.
         """
-        if isinstance(entry, str):
-            answer = cls()
-            answer.setAnswer(entry)
-            return answer
         if isinstance(entry, dict):
-            if _is_items_entry(entry):
+            if 'answer' in entry and 'expectJson' in entry:
+                if not _is_item_list(entry['answer']):
+                    raise _not_an_answer(entry)
                 return cls.model_validate(_entry_fields(entry, _ANSWER_KEYS))
-            if _is_turn_entry(entry):
-                # The turn form reads its four keys alone: an `answer` or `expectJson` beside them is ignored
+            if isinstance(entry.get('message'), dict):
+                # The turn form reads its four keys alone: an `answer` beside them is ignored
                 return cls.model_validate(_entry_fields(entry, _TURN_KEYS))
-            if _is_old_dump(entry):
-                answer = cls.model_validate(_entry_fields(entry, _ANSWER_KEYS - {'answer'}))
-                if entry['answer'] is not None:
-                    answer.setAnswer(entry['answer'])
-                return answer
-        if isinstance(entry, (dict, list)):
-            answer = cls(expectJson=True)
-            answer.setAnswer(entry)
-            return answer
-        raise ValueError(
-            f'an answer entry must be a string, a JSON object or list, or an Answer, not {type(entry).__name__}'
-        )
+        raise _not_an_answer(entry)
 
     @classmethod
     def fromResult(cls, result: Dict[str, Any], key: str = 'answers') -> 'Answer':
         """
         Read the answer a `client.chat()` call returned: the last entry under `key`.
 
-        The entry is read with `fromEntry`, so every form a server writes is read.
+        The entry is read with `fromEntry`, which reads the two forms this release writes.
 
         Args:
             result: The dict `client.chat()` returned.
@@ -869,7 +908,8 @@ class Answer(BaseModel):
             Answer: The answer. A turn-mode entry gives `message` and `stopReason` set, or `error` set.
 
         Raises:
-            ValueError: If `result` has no entry under `key` (a blocked guardrail, or a wrong key).
+            ValueError: If `result` has no entry under `key` (a blocked guardrail, or a wrong key),
+                or as `fromEntry` raises.
         """
         entries = result.get(key) or []
         if not entries:

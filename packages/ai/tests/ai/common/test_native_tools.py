@@ -113,6 +113,26 @@ def _loop_question(llm) -> Question:
     return q
 
 
+def test_a_block_this_version_does_not_know_is_not_sent_to_the_provider():
+    # Failing first: every assistant block that was no reasoning or text was taken for a tool call (`args`)
+    llm = _anthropic()
+    q = Question(messages=[UserMessage(content='Find the rates.')])
+    q.addMessage(
+        AssistantMessage.model_validate(
+            {'content': [{'type': 'text', 'text': 'Looking.'}, {'type': 'server_tool_use', 'id': 'srv_1', 'input': {}}]}
+        )
+    )
+    q.addMessage(UserMessage(content='And the fees?'))
+
+    (sent,) = [
+        message
+        for message in to_langchain('', q.getTurnMessages(), model_origin(llm), False)
+        if isinstance(message, AIMessage)
+    ]
+
+    assert sent.content == [{'type': 'text', 'text': 'Looking.'}] and sent.tool_calls == []
+
+
 def test_provider_names_are_legal_distinct_and_map_back():
     names = [
         'navigate',

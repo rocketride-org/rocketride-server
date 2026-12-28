@@ -107,7 +107,11 @@ NEW_FORM = {
             'tokens': None,
             'stopReason': 'end_turn',
         },
-        {'answer': [{'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': PNG}}], 'stopReason': 'end_turn'},
+        {
+            'answer': [{'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': PNG}}],
+            'expectJson': False,
+            'stopReason': 'end_turn',
+        },
     ],
 }
 ERROR_FORM = {
@@ -202,7 +206,7 @@ async def test_only_a_web_link_becomes_a_link_block_and_only_a_store_path_is_nam
         {'type': 'image', 'value': IMAGE},
     ]
 
-    out = await _called({'answers': [{'answer': items}]})
+    out = await _called({'answers': [{'answer': items, 'expectJson': False}]})
 
     links = [block for block in out['content'] if block['type'] == 'resource_link']
     assert [link['uri'] for link in links] == ['https://files.example/x.png', IMAGE['url']]
@@ -213,7 +217,9 @@ async def test_only_a_web_link_becomes_a_link_block_and_only_a_store_path_is_nam
 
 async def _links(*values: dict) -> list:
     """The resource_link blocks a call gives for image items with these values, read as a real answer is."""
-    out = await _called({'answers': [{'answer': [{'type': 'image', 'value': value} for value in values]}]})
+    out = await _called(
+        {'answers': [{'answer': [{'type': 'image', 'value': value} for value in values], 'expectJson': False}]}
+    )
     return [block for block in out['content'] if block['type'] == 'resource_link']
 
 
@@ -329,7 +335,12 @@ async def test_a_by_value_answer_item_arrives_as_a_link_with_no_bytes() -> None:
     client = StoringClient()
 
     out = await _called(
-        {'answers': [{'answer': [{'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': PNG}}]}]}, client=client
+        {
+            'answers': [
+                {'answer': [{'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': PNG}}], 'expectJson': False}
+            ]
+        },
+        client=client,
     )
 
     assert PNG not in json.dumps(out) and PNG[:40] not in json.dumps(out)
@@ -352,7 +363,7 @@ async def test_an_app_older_than_resource_links_gets_the_stored_link_in_the_json
 
 
 async def test_media_that_cannot_be_stored_is_described_without_its_bytes() -> None:
-    audio = {'answer': [{'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': PNG}}]}
+    audio = {'answer': [{'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': PNG}}], 'expectJson': False}
     client = StoringClient(refuse=True)
 
     out = await _called({**_lane_result('image', 'image/png', PNG), 'answers': [audio]}, client=client)
@@ -401,7 +412,7 @@ BOUND_CASES = [(102, None, 100), (2, 400, 1)]
 def _media_result(where: str, value: dict) -> dict:
     """A result holding one media ``value``, as an answer item or as an image lane's entry."""
     if where == 'answer':
-        return {'answers': [{'answer': [{'type': 'image', 'value': value}]}]}
+        return {'answers': [{'answer': [{'type': 'image', 'value': value}], 'expectJson': False}]}
     return {'result_types': {'image': 'image'}, 'image': [value]}
 
 
@@ -496,15 +507,13 @@ async def test_a_media_values_type_and_path_are_kept_only_in_the_stores_form(
     assert text[:60] not in json.dumps(out)
 
 
-async def test_handle_call_reads_an_old_string_answer_and_a_json_one() -> None:
+async def test_handle_call_says_an_older_servers_string_and_json_answers_cannot_be_read() -> None:
+    # Failing first: each was read as an answer, its text sent to the client as the answer
     out = await _called({'answers': ['hello', {'total': 5}]})
 
-    assert out['isError'] is False
-    assert [block['text'] for block in out['content'][1:]] == ['hello', '{"total": 5}']
-    assert out['structuredContent']['result']['answers'][0] == {
-        'answer': [{'type': 'text', 'value': 'hello'}],
-        'stopReason': 'end_turn',
-    }
+    unreadable = {'answer': [], 'unreadable': 'This answer entry is not in a form this server can read.'}
+    assert out['structuredContent']['result']['answers'] == [unreadable, unreadable]
+    assert 'hello' not in json.dumps(out['content'])
 
 
 async def test_handle_call_makes_an_answer_with_an_error_an_error_result() -> None:
