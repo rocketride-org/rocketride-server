@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV6 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-25T03:26:02.213Z
-// Source commit: 01b8738ed1892884420758879527bd9a52f6b26d
+// Generated:     2026-12-25T03:25:51.554Z
+// Source commit: 8d07c1ceb02bc6099306c9ccef619e7410d3f9af
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -2287,21 +2287,6 @@ export interface BillingDetail {
     labels: Record<string, string> | null;
 }
 /**
- * Alternative click action for a plan card. Plans without an action
- * proceed to Stripe checkout. Plans with an action navigate the user
- * elsewhere (e.g. GitHub repo for free tier, mailto for enterprise).
- */
-export interface PlanAction {
-    /** ``link`` opens a URL, ``mailto`` opens email compose. */
-    type: "link" | "mailto";
-    /** Target URL (for ``link``) or email address (for ``mailto``). */
-    url: string;
-    /** Optional email subject line (only for ``mailto``). */
-    subject?: string;
-    /** Button label shown on the card (e.g. "Get started", "Contact us"). */
-    label: string;
-}
-/**
  * App pricing tier row from the ``app_prices`` table.
  * Returned by the ``prices`` subcommand. Used in the checkout plan picker.
  */
@@ -2663,14 +2648,7 @@ export interface CatalogCost {
     /** YYYYMM month the figure is from. */
     period: number;
 }
-/**
- * Result of resolving a promo code via `promo_validate`.
- *
- * `valid: false` carries a human-readable `reason`. A grant/hackathon code
- * is recognisable by `appId` + `creditsGranted`; a discount-only code has
- * neither and applies to whichever plan is selected at checkout.
- */
-export interface PromoValidation {
+interface PromoValidation {
     /** Whether the code resolved to an active Stripe promotion code. */
     valid: boolean;
     /** Human-readable failure reason when `valid` is false. */
@@ -2700,10 +2678,7 @@ export interface PromoValidation {
     /** First-invoice price in cents after the discount (if priceId given). */
     discountedAmountCents?: number;
 }
-/**
- * Result of redeeming a credit-grant code via `promo_redeem`.
- */
-export interface PromoRedemption {
+interface PromoRedemption {
     /** True when the redemption succeeded. */
     redeemed: boolean;
     /** 'subscribed' = new $0 subscription created; 'credits_only' = org was already subscribed. */
@@ -4151,12 +4126,6 @@ export interface ConnectResult {
      */
     defaultOrgId?: string;
 }
-/**
- * A single app entry in the server-provided manifest.
- *
- * Same shape as the build-time apps.json entries, extended with
- * optional pricing and visibility metadata for SaaS deployments.
- */
 interface AppManifestEntry {
     /** Unique app identifier (e.g. "rocketride.pipeBuilder"). */
     id: string;
@@ -6631,8 +6600,9 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next call on the transaction fails with the server's
- * error, and nothing of it is committed but what no rollback undoes (above).
+ * After a reap the next statement or commit fails with the code
+ * `PIPE_RECLAIMED` and the transaction has ended: nothing of it is committed
+ * but what no rollback undoes (above), and `rollback()` answers `ok: true`.
  */
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
@@ -6675,7 +6645,10 @@ export interface DatabaseTransaction {
      * transaction has ended. A refusal carries the PipeException `code`
      * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
      * statement or insert batch ran in it, savepoint statements aside), so
-     * nothing of it can be in the database. Every other failure (any other
+     * nothing of it can be in the database. The code `PIPE_RECLAIMED` says the
+     * pipe was reaped idle before the commit, which never ran (on MySQL a
+     * DDL statement in the transaction had already committed the work before
+     * it). Every other failure (any other
      * refusal, the database failing the COMMIT, an answer that never came)
      * leaves the outcome unknown: some or all of it may have been committed.
      */
@@ -6686,7 +6659,7 @@ export interface DatabaseTransaction {
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
      * `ok: true` only when it certainly ended without a commit (rolled back,
-     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * closed, reaped idle, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
      * once the pipe has closed when another rollback or close is still under
      * way; `ok: false` when it committed or when a commit's outcome is unknown
      * (any other commit failure, or an answer that never came or has not come
@@ -7061,6 +7034,48 @@ export declare class DatabaseApi {
         sequelizeOptions?: import("sequelize").Options;
     }): import("sequelize").Sequelize;
 }
+/**
+ * Whether a path's file name is `.npmrc`, the one file a pack is refused for
+ * by its content.
+ *
+ * Read as `isEnvFile` reads a name (any case, either reading of the name,
+ * without leading whitespace or trailing dots and whitespace), and by its 8.3
+ * short name (`NPMRC~1`). The name alone refuses nothing: an `.npmrc` is
+ * refused only when `npmrcHoldsToken` finds a registry credential in it.
+ * Mirrors the Python SDK's and the server's `is_npmrc_file`.
+ *
+ * @param path - A file path, relative or absolute, with `/` or `\` separators.
+ * @returns True when the file name is `.npmrc`.
+ */
+export declare function isNpmrcFile(path: string): boolean;
+/**
+ * Whether an `.npmrc`'s content holds a registry credential, which refuses
+ * the pack carrying it.
+ *
+ * The content is read as npm reads it (UTF-8, ini 2.0.0's `decode`): lines
+ * split at `\r` and `\n`; a key is the text before a line's first `=`, the
+ * value the text after it; each is trimmed of every whitespace JavaScript's
+ * `trim` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
+ * spaces), unquoted from a matching pair of `"` or `'` (then JSON-parsed when
+ * it parses, and used as `String()` gives it: `'["_authToken"]'` is the key
+ * `_authToken`), and otherwise cut at an inline `;` or `#` comment; a key
+ * ending `[]` is an array key. A credential is a key whose last
+ * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case),
+ * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`),
+ * quoted or not. A value that is exactly an environment reference after that
+ * reading (`${NPM_TOKEN}`, `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret
+ * and is not one; `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A
+ * commented-out credential ships in the file all the same, so a comment line
+ * is read without its markers, and every piece of a line between unescaped
+ * comment markers is read as a line too, however many markers stand before
+ * it (one pass, linear in the line's length). An `.npmrc` without one is
+ * plain registry config and packs. Mirrors the Python SDK's and the server's
+ * `npmrc_holds_token`.
+ *
+ * @param content - The file's bytes.
+ * @returns True when a line sets one of the credential keys.
+ */
+export declare function npmrcHoldsToken(content: Uint8Array): boolean;
 /** The result of {@link scaffoldPipe}. */
 export interface CreatedPipe {
     /** Workspace-relative POSIX path of the created folder. */
@@ -7691,13 +7706,7 @@ export declare class LogEventStream {
      * A seek only positions: it stops the current delivery at once (events
      * that arrive meanwhile are kept), and nothing is delivered until the
      * next `play()` or `show()`. A later transport call supersedes a seek
-     * still reading: it then positions nothing (see OWNERSHIP). Seeking before
-     * the first surviving segment span (for example, into a deleted or evicted
-     * range) succeeds without error or a truncation marker: seeded reads return
-     * empty state (`getStatus()` is `null`, `getConsole()` is `[]`,
-     * `getTraces()` has empty `open`/`closed` arrays) when no segments survive
-     * or when the first surviving segment starts a run, or that segment's
-     * opening keyframe state if it is a mid-run continuation.
+     * still reading: it then positions nothing (see OWNERSHIP).
      *
      * @param pos - Epoch seconds, or 'live' to pin to now.
      */
@@ -7711,16 +7720,8 @@ export declare class LogEventStream {
      */
     getStatus(): Promise<Record<string, unknown> | null>;
     /**
-     * Console scrollback at the position (terminal semantics: the segment
-     * keyframe scrollback plus output printed since, last `n` lines).
-     *
-     * After a mid-run segment seal (16 MB or 24-hour backstop), the keyframe
-     * scrollback holds at most the trailing 2,000 lines, truncates lines to
-     * 400 characters without a marker, and normalizes line endings via Python's
-     * `splitlines()` (preserving blank lines as `''`). Use
-     * `client.log.read(stream, { types: ['output'] })` or `client.log.segment()`
-     * to avoid the keyframe scrollback limits across seals (individual output
-     * events remain subject to event-level recording truncation caps).
+     * The console exactly as it read at the position (terminal semantics:
+     * the keyframe scrollback + everything printed since, last `n` lines).
      *
      * @param n - Number of trailing lines wanted.
      * @returns The last `n` console lines as of the position.
@@ -7738,9 +7739,7 @@ export declare class LogEventStream {
      * One trace's complete event set (its call tree's raw material).
      *
      * IDENTITY CONTRACT: a trace is identified by its BEGIN event's continuum
-     * seq — monotonic and unique across normal runs, segment seals, and engine
-     * restarts (it may restart from 1 only after the stream is wiped with
-     * `delete(stream, { all: true })`). The flow events' `body.id`
+     * seq — the only key that is unique forever. The flow events' `body.id`
      * is a pipe SLOT, reused across requests, and cannot name a trace.
      * Resolution is deterministic and position-independent: locate the
      * segment containing the seq (the span table carries each segment's
@@ -7899,21 +7898,8 @@ declare class LogApi {
      * Deletes log data for a stream (destructive).
      *
      * Provide `beforeTime` to drop segments wholly older than the cutoff
-     * (chapters trimmed, horizon advanced), or `all: true` to delete all sealed
-     * historical segments, clear the chapter list, and remove the control file
-     * (when no live writer is active, the next fresh run may restart `logSeq`
-     * from 1; an engine kept idle from before the delete goes on above the old
-     * numbers). Calling `delete(stream, { all: true })` during a live run removes
-     * historical sealed segments and clears the chapter list while the active
-     * writer retains `lastSeq`, continues writing its active segment, and
-     * recreates the control file so later runs continue above that sequence;
-     * terminate the live run before deletion to wipe the stream and let
-     * `logSeq` restart from 1.
-     *
-     * A delete that comes while the last storage write of a run whose stop
-     * timed out is still running is refused (`previous storage write is still
-     * in flight`) and deletes nothing; call it again once that write has
-     * returned.
+     * (chapters trimmed, horizon advanced), or `all: true` to remove the
+     * entire stream including its control file.
      *
      * @param stream - Stream identity (projectId + source; teamId = a team deploy continuum).
      * @param options - Cutoff time and/or the delete-all flag.
@@ -8457,8 +8443,6 @@ export declare class RocketRideClient extends DAPClient {
      * @param options.app - An app's own pipe, by reference: `{ appId, pipe, version }` (on the shell, in an app loaded from a deployed version, `{ pipe }`; a dev preview passes `version` itself)
      * @param options.source - Optional override for the source component ID
      * @param options.appId - The app a `pipeline` is labelled for, `developerId.slug`, exactly as on {@link use}; never beside `app`
-     * @param options.structureOnly - When true, validate structure, wiring, config, and static
-     *        credential declarations without failing on missing keyring connections
      * @returns Promise resolving to validation result with errors, warnings,
      *          and resolved component; `credentials` (when any node needs one) says, per node,
      *          whether the connection it names serves it for the caller, and if not why (`CredentialBinding`)
@@ -8487,7 +8471,6 @@ export declare class RocketRideClient extends DAPClient {
         app?: AppPipeRef;
         source?: string;
         appId?: string;
-        structureOnly?: boolean;
     }): Promise<ValidationResult>;
     /**
      * Start an RocketRide pipeline for processing data.
@@ -9102,11 +9085,6 @@ export declare class RocketRideClient extends DAPClient {
      * The filename is derived from `contents.body.startTime` so logs are
      * naturally sortable by execution start time.
      *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
-     * server-recorded run logs, or `fsWriteJson` under a regular path outside `.logs/`.
-     *
      * @param options.projectId - Project identifier that owns this log
      * @param options.source - Source component identifier the log is associated with
      * @param options.contents - Log payload; must contain `body.startTime`
@@ -9121,11 +9099,6 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Retrieve a previously saved pipeline execution log from the account store.
      *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.*` (`rrext_log`) for
-     * server-recorded run logs, or `fsReadJson` under a regular path outside `.logs/`.
-     *
      * @param options.projectId - Project identifier that owns the log
      * @param options.name - Filename of the log (as returned by saveLog)
      * @returns The log payload that was saved
@@ -9138,11 +9111,6 @@ export declare class RocketRideClient extends DAPClient {
     /**
      * Delete a pipeline execution log from the account store.
      *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.delete()` (`rrext_log`)
-     * for server-recorded run logs, or `fsDelete` under a regular path outside `.logs/`.
-     *
      * @param options.projectId - Project identifier that owns the log
      * @param options.name - Filename of the log to delete
      * @throws Error if the log does not exist or projectId is invalid
@@ -9153,12 +9121,6 @@ export declare class RocketRideClient extends DAPClient {
     }): Promise<void>;
     /**
      * List pipeline execution logs stored for a project, optionally filtered by source.
-     *
-     * @deprecated Retired on RocketRide 4.0+: `.logs/` is system-owned (`SYSTEM_TREES`),
-     * so `rrext_store` rejects direct access for non-`sys.admin` callers with
-     * `.logs/ is system-owned (use its API)`. Use `client.log.streams()` /
-     * `client.log.chapters()` (`rrext_log`) for server-recorded run logs, or
-     * `fsListDir` under a regular path outside `.logs/`.
      *
      * Results are sorted ascending by `modified` timestamp so the oldest log
      * appears first. The caller can page through or slice the array as needed.
@@ -10137,6 +10099,51 @@ export declare function resolveTeamArg(input: string, _teams: DeployTeamRef[]): 
  * @returns The basename without its `.pipe` extension.
  */
 export declare function pipelineNameFromPath(filePath: string): string;
+/**
+ * The app-folder-relative path the server will look for when a manifest declares an icon or
+ * readme, or why it would look for none.
+ *
+ * Asked of the declaration as the manifest wrote it, before anything is resolved: the pack carries
+ * it as written, and the server validates it again (`_safe_asset_rel`) and SKIPS an asset it
+ * refuses without a word, so the app publishes without the icon its manifest promises. Resolving
+ * first hid two of these: `missing/../icon.png` collapses into a file that does exist, and an
+ * absolute path pointing INSIDE the folder resolves to itself.
+ *
+ * @param declared - The path as the manifest wrote it, with or without a leading `./`.
+ * @returns The path as the server reads it, or the reason as a fragment that follows the asset name.
+ */
+export declare function appAssetPath(declared: string): {
+    rel: string;
+    why?: undefined;
+} | {
+    rel?: undefined;
+    why: string;
+};
+/**
+ * Why what stands at a declared asset's path is not an asset.
+ *
+ * @param declared - The path as the manifest wrote it.
+ * @param rel - The path `appAssetPath` read from it.
+ * @param kind - What is there: null for nothing, 'other' for neither a file nor a folder.
+ * @returns The reason as a fragment that follows the asset name, or undefined for a file.
+ */
+export declare function appAssetProblem(declared: string, rel: string, kind: "file" | "dir" | "other" | null): string | undefined;
+/**
+ * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
+ *
+ * Normalization and validation travel together on purpose. They were split once -- preflight
+ * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
+ * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
+ * checks then asked about the workspace root itself and passed. A preflight that approves what the
+ * deploy will reject is worse than one that is merely strict.
+ *
+ * @param item - The entry exactly as the manifest spells it.
+ * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
+ */
+export declare function readIncludeEntry(item: string): {
+    entry: string;
+    problem: string | null;
+};
 interface ShellConnectionState {
     /**
      * The realm's RocketRideClient, or `null` while the realm has none yet.
@@ -10657,13 +10664,31 @@ export interface AppConfiguration {
  * Lightweight descriptor for an app, available at boot before the app's
  * JavaScript bundle has been loaded.
  *
- * Extends the SDK's wire `AppManifestEntry` (`ClientAppManifestEntry`) with the
- * runtime `load` function (synthesised at runtime by `bootstrap.tsx` to trigger
- * the dynamic MF import) and shell-local metadata (`dev`, `costPer1k`,
- * `shellApiVersion`), narrowing `shells` and `configuration` to the shell's
- * normalized shapes.
+ * Generated at build time from each app's `package.json` `appManifest` field.
+ * The `load` function is the only non-JSON field — it is synthesised at
+ * runtime by `bootstrap.tsx` to trigger the dynamic MF import.
  */
-interface AppManifestEntry$1 extends Omit<AppManifestEntry, "shells" | "configuration"> {
+interface AppManifestEntry$1 {
+    /** Stable unique identifier — matches the AppDescriptor id. */
+    id: string;
+    /**
+     * Module Federation container name.  Derived from id by replacing
+     * non-identifier characters with underscores (e.g. 'rocketride.pipeBuilder' → 'rocketride_pipeBuilder').
+     * Populated at build time by the registerApp script; not declared in package.json.
+     */
+    moduleId: string;
+    /** Publisher name shown in the app store (e.g. 'Aparavi Software AG'). */
+    publisher?: string;
+    /** Display name shown in the app switcher. */
+    name: string;
+    /** Short description shown in the app store. */
+    description?: string;
+    /** URL to the app's icon (e.g. /apps/rocket-ui/icon.svg). */
+    icon?: string;
+    /** Markdown description shown on the app detail card. */
+    readme?: string;
+    /** Categories for filtering/grouping in the app store. */
+    categories?: string[];
     /**
      * Shell editions this app serves ('saas' | 'oss' | 'vscode'). Absent means
      * the app works on every shell. Matches the catalog wire's `shell` filter
@@ -10676,8 +10701,48 @@ interface AppManifestEntry$1 extends Omit<AppManifestEntry, "shells" | "configur
      * flattened from the configurations of all desktop apps.
      */
     configuration?: AppConfiguration;
+    /**
+     * Resolved app version (semver) for the desktop tile version chip —
+     * a built-in's package version, a marketplace app's active version, or
+     * a deployed pin's appVersion. Absent when the server sent none.
+     */
+    version?: string;
+    /**
+     * Registry version number the entry resolves to (the scope-walk winner) —
+     * present for published store apps; absent for built-ins and dev overlays.
+     * The desktop's version drop list matches on this (the wire identity),
+     * never the display semver.
+     */
+    registryVersion?: number;
     /** True when the entry is a dev-overlay override (live watch build). */
     dev?: boolean;
+    /**
+     * When false, the app can run without authentication (e.g. home/landing page).
+     * Defaults to true — most apps require the user to be logged in.
+     */
+    authenticated?: boolean;
+    /**
+     * The app's MONETIZATION MODEL: 'free' | 'paywall' | 'subscription'
+     * (absent = free). Declared in the app's manifest and passed through the
+     * wire. Distinct from {@link appStatus}, which is THIS account's current
+     * relationship to it — a free app never has subscription state, and a
+     * paid app's status varies per account.
+     */
+    mode?: string;
+    /** App lifecycle status: auth | free | unsubscribed | subscribed | trialing | past_due | canceled. */
+    appStatus?: string;
+    /** Whether this app is on the user's desktop. */
+    onDesktop?: boolean;
+    /**
+     * `'pipe'` on an AGENT entry: a published pipeline in the catalog or on
+     * the desktop (plan 9.1). It is no app of its own: it opens `hostAppId`
+     * bound to `pipe`. Absent on an app.
+     */
+    kind?: "app" | "pipe";
+    /** An agent entry's address `developerId.pipeId` (`id` carries the same name). */
+    pipe?: string;
+    /** The app an agent entry opens with `?pipe=<address>`; `moduleId` is that app's module. */
+    hostAppId?: string;
     /**
      * What 1,000 requests cost on average across every customer in the last
      * full month (`period`, `YYYYMM`): `tokens`, and `cents` at the floor price
@@ -11285,6 +11350,29 @@ export interface IAuthProvider {
     isSignedIn(): Promise<boolean>;
 }
 /**
+ * Checkout module type definitions.
+ *
+ * Shapes for the plan picker and checkout flow. These mirror the server's
+ * DAP response shapes from the `rrext_account_billing` `prices` subcommand.
+ */
+/**
+ * Defines an alternative click action for a plan card.
+ *
+ * Plans without an action proceed to Stripe checkout as normal.
+ * Plans with an action navigate the user elsewhere instead (e.g. a
+ * GitHub repo for a free/OSS tier, or a mailto for enterprise sales).
+ */
+export interface PlanAction {
+    /** Action type: ``link`` opens a URL, ``mailto`` opens an email compose. */
+    type: "link" | "mailto";
+    /** Target URL (for ``link``) or email address (for ``mailto``). */
+    url: string;
+    /** Optional email subject line (only used when type is ``mailto``). */
+    subject?: string;
+    /** Button label shown on the card (e.g. "Get started", "Contact us"). */
+    label: string;
+}
+/**
  * A single plan card shown in the CheckoutModal plan picker.
  *
  * Mirrors the ``app_prices`` DB row shape returned by ``_price_to_dict``.
@@ -11312,17 +11400,68 @@ export interface CheckoutPlan {
     /** ISO 8601 creation timestamp. */
     createdAt: string | null;
 }
+/**
+ * UI-local result of validating a promo code via the host callback.
+ *
+ * Mirrors the SDK's `PromoValidation` response shape. A grant/hackathon
+ * code is recognisable by `appId` + `creditsGranted`; a discount-only code
+ * has neither and applies to whichever plan is selected.
+ */
+interface PromoValidation$1 {
+    /** Whether the code resolved to an active Stripe promotion code. */
+    valid: boolean;
+    /** Human-readable failure reason when `valid` is false. */
+    reason?: string;
+    /** Canonical code string as stored in Stripe. */
+    code?: string;
+    /** Human-readable description, e.g. "25% off for 3 months". */
+    description?: string;
+    /** Percentage discount (e.g. 25 or 100), if percent-based. */
+    percentOff?: number | null;
+    /** Fixed discount in cents, if amount-based. */
+    amountOffCents?: number | null;
+    /** ISO currency for `amountOffCents`. */
+    currency?: string | null;
+    /** Coupon duration: 'once' | 'repeating' | 'forever'. */
+    duration?: string | null;
+    /** Months the discount repeats for (duration === 'repeating'). */
+    durationInMonths?: number | null;
+    /** Credits granted on redemption ({resource: amount}) — grant codes only. */
+    creditsGranted?: Record<string, number> | null;
+    /** Target app for a grant code — presence marks a hackathon/grant code. */
+    appId?: string | null;
+    /** List price in cents of the plan passed as priceId (if any). */
+    amountCents?: number;
+    /** First-invoice price in cents after the discount (if priceId given). */
+    discountedAmountCents?: number;
+}
+/**
+ * UI-local result of redeeming a credit-grant code via the host callback.
+ * Mirrors the SDK's `PromoRedemption` response shape.
+ */
+interface PromoRedemption$1 {
+    /** True when the redemption succeeded. */
+    redeemed: boolean;
+    /** 'subscribed' = new $0 subscription; 'credits_only' = already subscribed. */
+    mode: "subscribed" | "credits_only";
+    /** App the code targets. */
+    appId: string;
+    /** Subscription status after redemption (e.g. 'active'). */
+    status?: string;
+    /** Credits granted ({resource: amount}). */
+    credits: Record<string, number>;
+}
 type CheckoutModalPromoProps = {
     /**
      * Resolves a promo code without side effects. Providing the pair
      * renders a Promo Code box under the plan cards.
      */
-    onValidatePromoCode: (code: string, priceId?: string) => Promise<PromoValidation>;
+    onValidatePromoCode: (code: string, priceId?: string) => Promise<PromoValidation$1>;
     /**
      * Redeems a credit-grant (hackathon) code — $0 subscription plus
      * immediate credits, no plan selection or payment step.
      */
-    onRedeemPromoCode: (code: string) => Promise<PromoRedemption>;
+    onRedeemPromoCode: (code: string) => Promise<PromoRedemption$1>;
 } | {
     onValidatePromoCode?: undefined;
     onRedeemPromoCode?: undefined;
@@ -11356,7 +11495,7 @@ interface CheckoutModalBaseProps {
      * preselected-plan checkout. Seeds the applied promo so the auto-advanced
      * payment step shows and charges the discounted amount.
      */
-    preselectedPromo?: PromoValidation | null;
+    preselectedPromo?: PromoValidation$1 | null;
     /** Fetches available subscription plans from the server. */
     onFetchPlans: () => Promise<CheckoutPlan[]>;
     /**
@@ -11649,7 +11788,7 @@ interface ShellConnectionEventMap {
     "shell:subscribe": {
         app: ShellAppEntry;
         plan?: CheckoutPlan;
-        promo?: PromoValidation | null;
+        promo?: PromoValidation$1 | null;
         team?: string;
     };
     /**
@@ -21262,7 +21401,7 @@ export declare function PlanBox({ minimised, onMinimise, instant, foldRef }: Pla
  * @returns The card, or null.
  */
 export declare function PlanTokensCard(): React$1.ReactElement | null;
-declare function shareWithTeam(client: Pick<RocketRideClient, "listDeployments" | "publishApp">, r: AppRequestRecord): Promise<string | null>;
+declare function shareWithTeam(client: RocketRideClient, r: AppRequestRecord): Promise<string | null>;
 /** What an Approve did. */
 export type ApproveResult = {
     state: "checkout";
@@ -21920,7 +22059,7 @@ export type ShellApiShape = typeof shellApi;
  * @returns The frozen `shellApi` object.
  */
 export declare function getShellApi(): ShellApiShape;
-export { AppManifestEntry as ClientAppManifestEntry, AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, ConsentApi$1 as ConsentApi, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
+export { AppManifestEntry$1 as AppManifestEntry, ConnectResult as AuthUser, ConsentApi$1 as ConsentApi, Document$1 as Document, Explorer as DocExplorer, ExplorerChild as DocEntryChild, ExplorerConfig as DocExplorerConfig, ExplorerEntry as DocEntry, ExplorerStatus as DocEntryStatus, IExplorerProps as DocExplorerProps, PipelineControlConnection as IControlConnection, PipelineInputConnection as IInputConnection, PromoRedemption$1 as PromoRedemption, PromoValidation$1 as PromoValidation, ShellConnectionEventMap as ShellEventMap, TASK_STATE as ITaskState, TASK_STATUS as ITaskStatus, TASK_STATUS_FLOW as IFlowData, };
 export {};
 // ===== END FROZEN BUNDLE =====
 export type ShellApiV6 = ShellApiShape;

@@ -11,7 +11,8 @@
  *     Download (Advanced adds Raw) (BODY_ANSWER); a request refused for its
  *     connections lists each node the refusal names with the button that
  *     opens the connection screen for it, and one refused until its uses are
- *     allowed has the one button that opens the consent dialog;
+ *     allowed has the one button that opens the consent dialog; one
+ *     interrupted before it finished has the button that sends it again;
  *   - the agent's one-sentence refusal of files it does not take (BODY_REFUSAL).
  */
 
@@ -372,6 +373,8 @@ export interface IAnswerBodyProps {
 	onReviewConsent: (question: ConsentQuestion) => void;
 	/** Who is reading, for the out-of-tokens sentence (default: a member). */
 	who?: FailureViewer;
+	/** Sends an interrupted request again; none when it cannot be. */
+	onSendAgain?: (() => void) | null;
 }
 
 /**
@@ -380,7 +383,7 @@ export interface IAnswerBodyProps {
  * @param props - {@link IAnswerBodyProps}.
  * @returns The body.
  */
-export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName, editable, onOpenPane, onReviewConsent, who }) => {
+export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName, editable, onOpenPane, onReviewConsent, who, onSendAgain }) => {
 	const [now, setNow] = useState(Date.now());
 	const [showThinking, setShowThinking] = useState(false);
 	const [showRaw, setShowRaw] = useState(false);
@@ -400,7 +403,7 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 	if (running) {
 		const done = files.filter((f) => f.state === 'done').length;
 		const failed = files.filter((f) => f.state === 'failed').length;
-		const line = many ? `${done + failed} of ${files.length} done${failed ? ` · ${failed} couldn't be read` : ''} · ${elapsedWords(data.startedAt, now)}` : files.length === 1 ? `Working on ${files[0].name}… ${elapsedWords(data.startedAt, now)}` : `Thinking… ${elapsedWords(data.startedAt, now)}`;
+		const line = data.queued ? 'Waiting for the answer above…' : many ? `${done + failed} of ${files.length} done${failed ? ` · ${failed} couldn't be read` : ''} · ${elapsedWords(data.startedAt, now)}` : files.length === 1 ? `Working on ${files[0].name}… ${elapsedWords(data.startedAt, now)}` : `Thinking… ${elapsedWords(data.startedAt, now)}`;
 		const recent = data.thinking.slice(-THINKING_ROWS);
 		// step: the rows worth showing for many files: in progress first, then the latest settled, then the next waiting
 		const fileRows = many ? [...files.filter((f) => f.state === 'working'), ...files.filter((f) => f.state === 'done' || f.state === 'failed').slice(-2), ...files.filter((f) => f.state === 'waiting').slice(0, 1)].slice(0, FILE_ROWS) : [];
@@ -477,7 +480,18 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
 				</div>
 			)}
 
-			{data.state === 'interrupted' && <div style={styles.sentence}>This request was interrupted before it finished.</div>}
+			{data.state === 'interrupted' && (
+				<div>
+					<div style={styles.sentence}>{`This request was interrupted before it finished.${files.length > 0 && !onSendAgain ? ' Add the files again to send them.' : ''}`}</div>
+					{onSendAgain && (
+						<div style={styles.consent}>
+							<Button variant="secondary" small onClick={onSendAgain}>
+								Send again
+							</Button>
+						</div>
+					)}
+				</div>
+			)}
 			{failedWhole && (
 				<div>
 					<div style={styles.sentence}>{sentenceOf(data, agentName, who)}</div>
@@ -537,14 +551,18 @@ export const AnswerBody: React.FC<IAnswerBodyProps> = ({ data, simple, agentName
  * @param onOpenPane - Opens the connection screen for a node a refusal names, with that answer's row id.
  * @param onReviewConsent - Opens the consent dialog on the question a refused answer carried, with that answer's row id.
  * @param who - Who is reading, for the out-of-tokens sentence.
+ * @param sendAgain - What sends an answer's request again, by the answer's row id; null when it cannot be.
  * @returns The renderer.
  */
-export function playgroundBodies(simple: boolean, agentName: string, editable: ReadonlySet<string>, onOpenPane: (request: ConnectionPaneRequest, answerId: number) => void, onReviewConsent: (question: ConsentQuestion, answerId: number) => void, who?: FailureViewer): ChatMessageBodyRenderer {
+export function playgroundBodies(simple: boolean, agentName: string, editable: ReadonlySet<string>, onOpenPane: (request: ConnectionPaneRequest, answerId: number) => void, onReviewConsent: (question: ConsentQuestion, answerId: number) => void, who?: FailureViewer, sendAgain?: (answerId: number) => (() => void) | null): ChatMessageBodyRenderer {
 	return (message: ChatMessage) => {
 		const body = message.body;
 		if (!body) return null;
 		if (body.kind === BODY_UPLOAD) return <UploadBody data={body.data as UploadBodyData} />;
-		if (body.kind === BODY_ANSWER) return <AnswerBody data={body.data as AnswerBodyData} simple={simple} agentName={agentName} editable={editable} onOpenPane={(request) => onOpenPane(request, message.id)} onReviewConsent={(question) => onReviewConsent(question, message.id)} who={who} />;
+		if (body.kind === BODY_ANSWER) {
+			const data = body.data as AnswerBodyData;
+			return <AnswerBody data={data} simple={simple} agentName={agentName} editable={editable} onOpenPane={(request) => onOpenPane(request, message.id)} onReviewConsent={(question) => onReviewConsent(question, message.id)} who={who} onSendAgain={data.state === 'interrupted' ? sendAgain?.(message.id) : null} />;
+		}
 		if (body.kind === BODY_REFUSAL) return <div style={styles.sentence}>{(body.data as RefusalBodyData).text}</div>;
 		return null;
 	};
