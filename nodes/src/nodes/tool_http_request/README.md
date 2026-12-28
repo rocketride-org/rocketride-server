@@ -329,7 +329,8 @@ configured with authentication, `bearer_token`, `basic_auth`, an `auth` object o
 `body` holds at most the first `maxResponseKB` of the response (1 MiB by default); past that
 the rest is not read, `truncated` is `true` and `json` is `null`. `headers` holds at most
 64 KiB of names and values; the headers past that are left out and `truncated` is `true`.
-The whole request, the body's download included, ends with an error once `timeout` has passed.
+Once the host name is resolved, the whole request, the body's download included, ends with an
+error when `timeout` has passed.
 `elapsed_ms` is wall-clock request time in milliseconds.
 
 ---

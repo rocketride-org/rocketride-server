@@ -244,6 +244,7 @@ def _serve(monkeypatch, handler_class):
     return server, f'http://service.example:{port}/data'
 
 
+@pytest.mark.full
 @pytest.mark.parametrize('content_length', [True, False])
 def test_execute_request_ends_a_slow_body_at_the_timeout(monkeypatch, content_length):
     """A server sending one byte every 0.2 s restarts the socket timeout each time; the whole request still ends at timeout."""
@@ -314,6 +315,19 @@ def test_build_response_detects_a_byte_order_mark_when_no_charset_is_named():
     result = http_client._build_response(resp, b'\xef\xbb\xbf{"x":1}', False, 1)
 
     assert result['json'] == {'x': 1} and result['body'] == '{"x":1}'
+
+
+def test_build_response_keeps_utf_8_when_the_cap_splits_the_last_character():
+    """No charset and a body cut inside its last character: still read as UTF-8, not as what the detector guesses."""
+    resp = Mock(status_code=200, reason='OK', headers={'Content-Type': 'application/xml'}, encoding=None)
+    text = "<p>L'été dernier, à Orléans, nous avons visité la cathédrale.</p>\n" * 40
+    body = text.encode('utf-8')
+    # Cut after the first byte of the last 'é'
+    cut = body[: body.rindex('é'.encode('utf-8')) + 1]
+
+    result = http_client._build_response(resp, cut, True, 1)
+
+    assert result['body'].startswith("<p>L'été dernier, à Orléans") and result['truncated'] is True
 
 
 def test_build_response_leaves_out_headers_past_64_kib():

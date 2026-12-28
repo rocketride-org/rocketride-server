@@ -30,6 +30,7 @@ params) and returns a structured response dict.  Uses the ``requests`` library.
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
 import ssl
@@ -366,7 +367,15 @@ def _build_response(resp: requests.Response, body: bytes, truncated: bool, elaps
     content_type = resp.headers.get('Content-Type', '')
 
     # As resp.text: the response's charset, else the one detected from the bytes (a byte-order mark included)
-    encoding = resp.encoding or (chardet.detect(body)['encoding'] if chardet else None) or 'utf-8'
+    encoding = resp.encoding
+    if not encoding and truncated:
+        # The cap can split the last character, and the detector then rejects UTF-8 for the whole body
+        try:
+            codecs.getincrementaldecoder('utf-8')().decode(body)
+            encoding = 'utf-8-sig'
+        except UnicodeDecodeError:
+            pass
+    encoding = encoding or (chardet.detect(body)['encoding'] if chardet else None) or 'utf-8'
     try:
         text = str(body, encoding, errors='replace')
     except (LookupError, TypeError):
