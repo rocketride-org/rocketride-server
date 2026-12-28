@@ -558,6 +558,8 @@ jobs:
       - run: node --test packages/vcpkg/scripts/tasks.test.js
       # Reading nm and readelf for the Linux engine's post-build checks
       - run: node --test packages/server/scripts/runtime-libs.test.js
+      # The engine's copy of JsonCpp matches the checksums in the README beside it
+      - run: node --test packages/server/scripts/vendored-json.test.js
       # The JDK and JRE download: the pinned Temurin release's own archive on GitHub
       - run: node --test packages/java/scripts/temurin.test.js
       # The test suites a pull request runs, picked from the files it changes;
