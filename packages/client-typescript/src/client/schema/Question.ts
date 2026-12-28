@@ -556,9 +556,7 @@ function foundOf(entry: unknown): string {
 
 /** The refusal of an answers entry that is neither form this release writes (`Answer.fromEntry`). */
 function notAnAnswer(entry: unknown): Error {
-	return new Error(
-		`not an answer of this release: an answers entry is an Answer (answer, a list of items, and expectJson) or a turn (a message object), and this one is ${foundOf(entry)}; an earlier version of RocketRide may have saved it`
-	);
+	return new Error(`not an answer of this release: an answers entry is an Answer (answer, a list of items, and expectJson) or a turn (a message object), and this one is ${foundOf(entry)}; an earlier version of RocketRide may have saved it`);
 }
 
 /** Read an Answer dump's stop reason, kept as it came when this version does not know it; throw if it is no string. */
@@ -567,7 +565,7 @@ function readStopReason(value: unknown): StopReason | undefined {
 		return undefined;
 	}
 	if (typeof value !== 'string') {
-		throw new Error(`invalid stopReason: ${JSON.stringify(value)} (it must be a string)`);
+		throw new Error('invalid stopReason: it must be a string');
 	}
 	return value;
 }
@@ -582,19 +580,19 @@ function readError(value: unknown): AnswerError | undefined {
 		return undefined;
 	}
 	if (!isPlainObject(value)) {
-		throw new Error(`invalid error: ${JSON.stringify(value)} (it must be an object with a code and a message)`);
+		throw new Error('invalid error: it must be an object with a code and a message');
 	}
 	const { code, message, reason } = value;
 	if (typeof code !== 'string') {
-		throw new Error(`invalid error.code: ${JSON.stringify(code)} (it must be a string)`);
+		throw new Error('invalid error.code: it must be a string');
 	}
 	if (typeof message !== 'string') {
-		throw new Error(`invalid error.message: ${JSON.stringify(message)} (it must be a string)`);
+		throw new Error('invalid error.message: it must be a string');
 	}
 	const error: AnswerError = { code, message };
 	if (reason !== undefined && reason !== null) {
 		if (typeof reason !== 'string') {
-			throw new Error(`invalid error.reason: ${JSON.stringify(reason)} (it must be a string)`);
+			throw new Error('invalid error.reason: it must be a string');
 		}
 		error.reason = reason;
 	}
@@ -607,7 +605,7 @@ function readTokens(value: unknown): Record<string, unknown> | undefined {
 		return undefined;
 	}
 	if (!isPlainObject(value)) {
-		throw new Error(`invalid tokens: ${JSON.stringify(value)} (it must be an object)`);
+		throw new Error('invalid tokens: it must be an object');
 	}
 	return value;
 }
@@ -658,10 +656,8 @@ function readAssistantBlock(raw: unknown): TextBlock | ToolCallBlock | Reasoning
 			if (block.text !== undefined && typeof block.text !== 'string') {
 				throw new Error("invalid message.content: a reasoning block's text must be a string");
 			}
-			const reasoning: ReasoningBlock = { type: 'reasoning' };
-			if (block.text !== undefined) reasoning.text = block.text;
-			if (block.state !== undefined) reasoning.state = block.state;
-			return reasoning;
+			// A text or state left out reads as the Python model reads it, so the two SDKs give the same block
+			return { type: 'reasoning', text: block.text ?? '', state: block.state ?? null };
 		}
 		default:
 			if (BLOCK_TYPES.includes(block.type)) {
@@ -704,17 +700,17 @@ function readUserBlock(raw: unknown): TextBlock | ToolResultBlock {
  */
 function readMessage(value: unknown): AssistantMessage {
 	if (!isPlainObject(value)) {
-		throw new Error(`invalid message: ${JSON.stringify(value)} (it must be an object)`);
+		throw new Error('invalid message: it must be an object');
 	}
 	const { role, content } = value;
 	if (role !== undefined && role !== 'assistant') {
-		throw new Error(`invalid message.role: ${JSON.stringify(role)} (an answer's message is the assistant's turn)`);
+		throw new Error("invalid message.role: an answer's message is the assistant's turn");
 	}
 	if (typeof content === 'string') {
 		return { role: 'assistant', content };
 	}
 	if (!Array.isArray(content)) {
-		throw new Error(`invalid message.content: ${JSON.stringify(content)} (it must be a string or a list of blocks)`);
+		throw new Error('invalid message.content: it must be a string or a list of blocks');
 	}
 	return { role: 'assistant', content: content.map(readAssistantBlock) };
 }
@@ -743,7 +739,7 @@ function readMessages(value: unknown): Message[] {
 			return { role: 'user', content };
 		}
 		if (!Array.isArray(content)) {
-			throw new Error(`invalid message.content: ${JSON.stringify(content)} (it must be a string or a list of blocks)`);
+			throw new Error('invalid message.content: it must be a string or a list of blocks');
 		}
 		return { role: 'user', content: content.map(readUserBlock) };
 	});
@@ -876,7 +872,11 @@ export class Answer {
 				if (!isItemList(items)) {
 					throw notAnAnswer(entry);
 				}
-				const answer = Answer.fromDump(entry, entry.expectJson === true);
+				const { expectJson } = entry;
+				if (typeof expectJson !== 'boolean') {
+					throw new Error('invalid expectJson: it must be true or false');
+				}
+				const answer = Answer.fromDump(entry, expectJson);
 				answer.answer = items.map(parseItem);
 				return answer;
 			}

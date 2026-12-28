@@ -408,7 +408,7 @@ describe('attachments are uploaded and sent by path', () => {
 
 	describe.each(['items', 'history'])('a string file in a wire object (%s)', (where) => {
 		it.each(STRING_FILE.cases)('is refused and nothing is read: $name', async ({ item }) => {
-			// Failing first: the object's string file was opened with fs/promises and its bytes uploaded to .tmp
+			// The object's string file is never opened with fs/promises, and nothing is uploaded to .tmp
 			const { client, sent } = scripted();
 			const opened = recordOpens(client);
 			const path = secretFile();
@@ -424,7 +424,7 @@ describe('attachments are uploaded and sent by path', () => {
 	});
 
 	it('refuses a string file put in a history entry, and sends nothing', async () => {
-		// Failing first: addHistory keeps an entry as given, so its item's path reached the upload
+		// addHistory keeps an entry as given, so the string file is caught when the question is sent
 		const { client, sent } = scripted();
 		const opened = recordOpens(client);
 		const question = new Question();

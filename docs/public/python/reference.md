@@ -347,8 +347,8 @@ From `rocketride.schema`. Parses chat response content — see
 | `tokens` | field | Turn-total LLM token usage reported by the server. |
 | `fromResult` | `Answer.fromResult(result: dict, key: str = 'answers') -> Answer` | Classmethod. Reads the answer a turn-mode `client.chat()` returned. A text entry gives a text `Answer`. Raises `ValueError` if `result` has no entry under `key`. |
 | `message` | field | The model's turn (`AssistantMessage`). Set only in turn mode. |
-| `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal` today; a `str`, so a reason a newer server adds is kept as it came ([how an answer may change](/clients/python/chat#the-answer-entry-and-how-it-may-change)). Set only in turn mode. |
-| `error` | field | `AnswerError(code, message)` when a turn failed; `code` is `tools_unsupported`, `invalid_request` or `provider_error` today, and a code or `reason` a newer server adds is kept as it came. |
+| `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal` today; a `str`, so a reason a newer server adds is kept as it came ([how an answer may change](/clients/python/chat#the-answer-entry-and-how-it-may-change)). Set on every answer with content (`end_turn` when the node set none) and on a turn. |
+| `error` | field | `AnswerError(code, message, reason?)` when the call failed, on any question (the answer then has no content); `code` is `tools_unsupported`, `invalid_request` or `provider_error` today, and a code or `reason` a newer server adds is kept as it came. |
 | `toolCalls` | `toolCalls(self) -> List[ToolCallBlock]` | The calls in `message`, in order. Empty for a text answer. |
 
 ## Types

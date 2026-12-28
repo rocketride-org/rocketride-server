@@ -43,7 +43,7 @@ Item Models (the content of an Answer, a Question and a history entry):
     TextItem, JsonItem, ImageItem, AudioItem, VideoItem, ToolCallItem, ToolResultItem,
     ReasoningItem, UnknownItem; their values MediaValue, ToolCallValue, ToolResultValue,
     ReasoningValue; the unions Item, KnownItem, MediaItem
-    answer_items: The items of one answer entry, in any form a server writes it
+    answer_items: The items of one answer entry, in either form this release writes
     parse_item: Validate one item from its wire form
     join_text_items: Items with each run of consecutive text items joined into one
     is_text_item, is_json_item, is_image_item, ...: Checks on an item's type

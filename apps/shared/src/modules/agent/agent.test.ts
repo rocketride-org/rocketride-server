@@ -1493,20 +1493,16 @@ test("a turn reads the same items from every provider's pipeline, from the items
 		{ type: 'text', value: 'Reading.' },
 		{ type: 'toolCall', value: { id: 'c1', name: 'read_file', args: { path: 'a.txt' } } },
 	];
-	const forms = {
-		items: itemsAnswer(expected, 'tool_use'),
-	};
+	const entry = itemsAnswer(expected, 'tool_use');
 	// step: a model no other test asks, since a refusal of tools earlier in the page sends that model's turns as text
 	const model = 'history-any-provider';
 	for (const { id: provider } of providersOf(summariesOf(SERVICES) as never, SERVICES as never)) {
-		for (const [form, entry] of Object.entries(forms)) {
-			const sent: Submitted[] = [];
-			const client = { ...MODEL_READS, chat: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: [entry] }) };
-			const response = await openChatModel({ provider, model }, () => client as never).send(request);
-			assert.deepEqual(response.kind === 'turn' && { items: response.items, stop: response.stop }, { items: expected, stop: 'tool_use' }, `${provider}, ${form} form`);
-			const wire = sent[0].question.toDict();
-			assert.deepEqual({ messages: 'messages' in wire, history: wire.history, tools: wire.tools, params: sent[0].params }, { messages: false, history: request.history, tools: request.tools, params: { model } }, `${provider} is sent history and tools`);
-		}
+		const sent: Submitted[] = [];
+		const client = { ...MODEL_READS, chat: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: [entry] }) };
+		const response = await openChatModel({ provider, model }, () => client as never).send(request);
+		assert.deepEqual(response.kind === 'turn' && { items: response.items, stop: response.stop }, { items: expected, stop: 'tool_use' }, `${provider} reads the items form`);
+		const wire = sent[0].question.toDict();
+		assert.deepEqual({ messages: 'messages' in wire, history: wire.history, tools: wire.tools, params: sent[0].params }, { messages: false, history: request.history, tools: request.tools, params: { model } }, `${provider} is sent history and tools`);
 	}
 });
 

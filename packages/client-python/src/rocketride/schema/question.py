@@ -659,6 +659,87 @@ def _not_an_answer(entry: Any) -> ValueError:
     )
 
 
+def _check_assistant_block(block: Any) -> None:
+    """
+    Refuse a content block of an answer's message that is of the wrong kind, in the TypeScript SDK's sentence.
+
+    A block of a type this version does not know passes, and is kept as an UnknownBlock.
+
+    Raises:
+        ValueError: Naming the block and why.
+    """
+    if not isinstance(block, dict) or not isinstance(block.get('type'), str):
+        raise ValueError('invalid message.content: each content block must be an object with a string type')
+    kind = block['type']
+    if kind == 'text':
+        if not isinstance(block.get('text'), str):
+            raise ValueError('invalid message.content: a text block needs its text')
+    elif kind == 'tool_call':
+        for key in ('id', 'name'):
+            if not isinstance(block.get(key), str) or block[key] == '':
+                raise ValueError(f'invalid message.content: a tool_call block needs a non-empty {key}')
+        if not isinstance(block.get('args'), (str, dict)):
+            raise ValueError('invalid message.content: a tool_call block needs its args as an object or a string')
+    elif kind == 'reasoning':
+        if 'text' in block and not isinstance(block['text'], str):
+            raise ValueError("invalid message.content: a reasoning block's text must be a string")
+    elif kind in _BLOCK_TYPES:
+        raise ValueError(f'invalid message.content: a {kind} block does not belong in an assistant turn')
+
+
+def _check_message(message: Any) -> None:
+    """
+    Refuse an answer's `message` that is of the wrong kind, in the TypeScript SDK's sentence.
+
+    Raises:
+        ValueError: Naming the field and why.
+    """
+    if not isinstance(message, dict):
+        raise ValueError('invalid message: it must be an object')
+    if 'role' in message and message['role'] != 'assistant':
+        raise ValueError("invalid message.role: an answer's message is the assistant's turn")
+    content = message.get('content')
+    if isinstance(content, str):
+        return
+    if not isinstance(content, list):
+        raise ValueError('invalid message.content: it must be a string or a list of blocks')
+    for block in content:
+        _check_assistant_block(block)
+
+
+def _check_entry_fields(entry: Dict[str, Any]) -> None:
+    """
+    Refuse an answer entry whose own fields are of the wrong kind, in the TypeScript SDK's sentences and order.
+
+    `message` (and each of its content blocks), `stopReason`, `error` and `tokens` are checked here
+    before the models read them, so the caller hears the one sentence both SDKs give for each
+    refusal, never the models' own text. A key or a value this version does not know passes.
+
+    Args:
+        entry: The answer entry.
+
+    Raises:
+        ValueError: Naming the field and why.
+    """
+    if entry.get('message') is not None:
+        _check_message(entry['message'])
+    stop_reason = entry.get('stopReason')
+    if stop_reason is not None and not isinstance(stop_reason, str):
+        raise ValueError('invalid stopReason: it must be a string')
+    error = entry.get('error')
+    if error is not None:
+        if not isinstance(error, dict):
+            raise ValueError('invalid error: it must be an object with a code and a message')
+        for key in ('code', 'message'):
+            if not isinstance(error.get(key), str):
+                raise ValueError(f'invalid error.{key}: it must be a string')
+        if error.get('reason') is not None and not isinstance(error['reason'], str):
+            raise ValueError('invalid error.reason: it must be a string')
+    tokens = entry.get('tokens')
+    if tokens is not None and not isinstance(tokens, dict):
+        raise ValueError('invalid tokens: it must be an object')
+
+
 def _entry_fields(entry: Dict[str, Any], keys: frozenset) -> Dict[str, Any]:
     """
     Return the fields of an answer entry that its Answer is built from: the keys named, every other key ignored.
@@ -887,9 +968,13 @@ class Answer(BaseModel):
             if 'answer' in entry and 'expectJson' in entry:
                 if not _is_item_list(entry['answer']):
                     raise _not_an_answer(entry)
+                if not isinstance(entry['expectJson'], bool):
+                    raise ValueError('invalid expectJson: it must be true or false')
+                _check_entry_fields(entry)
                 return cls.model_validate(_entry_fields(entry, _ANSWER_KEYS))
             if isinstance(entry.get('message'), dict):
                 # The turn form reads its four keys alone: an `answer` beside them is ignored
+                _check_entry_fields(entry)
                 return cls.model_validate(_entry_fields(entry, _TURN_KEYS))
         raise _not_an_answer(entry)
 

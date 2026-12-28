@@ -115,7 +115,6 @@ def test_the_reader_reads_the_forms_this_release_writes(case):
 
 @pytest.mark.parametrize('case', FIXTURE['notAnswers']['cases'], ids=lambda case: case['name'])
 def test_the_reader_refuses_every_other_entry_naming_what_it_found(case):
-    # Failing first: each was read as an answer of some older form (text, JSON, an older error or dump)
     with pytest.raises(ValueError, match=FIXTURE['notAnswers']['rule']) as refused:
         Answer.fromEntry(case['entry'])
     assert case['found'] in str(refused.value)
@@ -125,8 +124,7 @@ def test_the_reader_refuses_every_other_entry_naming_what_it_found(case):
 
 @pytest.mark.parametrize('case', FIXTURE['forward'], ids=lambda case: case['name'])
 def test_the_reader_ignores_what_a_newer_server_adds(case):
-    # Failing first: one key more made an Answer read as a JSON answer (a failure then read as a success),
-    # and a stop reason or error code this version does not know raised
+    # A key this version does not know is ignored; a value it does not know is kept as it came
     answer = Answer.fromEntry(case['entry'])
 
     assert _dump(answer.items()) == case['items']
@@ -140,14 +138,14 @@ def test_the_reader_ignores_what_a_newer_server_adds(case):
 
 
 @pytest.mark.parametrize('case', FIXTURE['forwardRefused'], ids=lambda case: case['name'])
-def test_the_reader_refuses_a_turn_entry_that_is_malformed_not_merely_newer(case):
-    # A value of the wrong kind, or a message with no content, is not an addition: it is refused, as in TypeScript
-    with pytest.raises(ValueError, match=case['rule']):
+def test_the_reader_refuses_an_entry_that_is_malformed_not_merely_newer(case):
+    # A value of the wrong kind, or a message with no content, is refused in the TypeScript SDK's own sentence
+    with pytest.raises(ValueError) as refused:
         Answer.fromEntry(case['entry'])
+    assert str(refused.value) == case['message']
 
 
 def test_a_block_this_version_does_not_know_is_sent_back_as_it_came():
-    # Failing first: the block was left out of `message`, so the turn sent back lacked it
     case = next(
         case
         for case in FIXTURE['forward']
@@ -167,7 +165,6 @@ def test_a_block_this_version_does_not_know_is_sent_back_as_it_came():
 
 
 def test_a_question_whose_assistant_turn_holds_a_block_this_version_does_not_know_round_trips():
-    # Failing first: the closed block union refused the block
     question = Question.model_validate(FIXTURE['sentBack']['question'])
 
     assert question.model_dump()['messages'] == FIXTURE['sentBack']['question']['messages']
@@ -381,7 +378,7 @@ def _with_string_file(case, local) -> dict:
 
 @pytest.mark.parametrize('case', FIXTURE['stringFile']['cases'], ids=lambda case: case['name'])
 def test_a_string_file_is_refused_wherever_an_item_is_added(case, tmp_path):
-    # Failing first: a dict's string file was kept, so chat() would read and upload that local path
+    # A string file is never kept as a local path for chat() to read and upload
     local = tmp_path / 'secret.txt'
     local.write_bytes(b'not for upload')
     rule = FIXTURE['stringFile']['rule']

@@ -62,7 +62,8 @@ interface AnswerItemsFixture {
 	/** Every entry that is neither form, refused with one sentence naming what was found. */
 	notAnswers: { rule: string; cases: Array<{ name: string; entry: unknown; found: string }> };
 	forward: ForwardCase[];
-	forwardRefused: Array<{ name: string; entry: unknown; rule: string }>;
+	/** Malformed entries, each with the one sentence both SDKs refuse it with. */
+	forwardRefused: Array<{ name: string; entry: unknown; message: string }>;
 	/** A Question carrying a turn back, with an assistant block this version does not know, and the messages both SDKs refuse. */
 	sentBack: { question: { messages: unknown[] }; refused: Array<{ name: string; messages: unknown[]; rule: string }> };
 	invalid: Array<{ item: unknown; rule: string }>;
@@ -131,15 +132,13 @@ describe('Answer.fromEntry', () => {
 	});
 
 	it.each(FIXTURE.notAnswers.cases)('refuses every other entry, naming what it found: $name', ({ entry, found }) => {
-		// Failing first: each was read as an answer of some older form (text, JSON, an older error or dump)
 		expect(() => Answer.fromEntry(entry)).toThrow(new RegExp(FIXTURE.notAnswers.rule));
 		expect(() => Answer.fromEntry(entry)).toThrow(found);
 		expect(() => answerItems(entry)).toThrow(new RegExp(FIXTURE.notAnswers.rule));
 	});
 
 	it.each(FIXTURE.forward)('ignores what a newer server adds: $name', (forward) => {
-		// Failing first: one key more made an Answer read as a JSON answer (a failure then read as a
-		// success), and a stop reason or error code this version does not know threw
+		// A key this version does not know is ignored; a value it does not know is kept as it came
 		const answer = Answer.fromEntry(forward.entry);
 
 		expect(answer.items()).toEqual(forward.items);
@@ -154,13 +153,12 @@ describe('Answer.fromEntry', () => {
 		}
 	});
 
-	it.each(FIXTURE.forwardRefused)('refuses a turn entry that is malformed, not merely newer: $name', ({ entry, rule }) => {
-		// A value of the wrong kind, or a message with no content, is not an addition: it is refused, as in Python
-		expect(() => Answer.fromEntry(entry)).toThrow(new RegExp(rule));
+	it.each(FIXTURE.forwardRefused)('refuses an entry that is malformed, not merely newer: $name', ({ entry, message }) => {
+		// A value of the wrong kind, or a message with no content, is refused in the Python SDK's own sentence
+		expect(() => Answer.fromEntry(entry)).toThrow(new Error(message));
 	});
 
 	it('sends a block this version does not know back as it came', () => {
-		// Failing first: the block was left out of `message`, so the turn sent back lacked it
 		const forward = FIXTURE.forward.find((entry) => entry.name === 'a turn message with a block type this version does not know');
 		if (forward === undefined || forward.message === undefined) throw new Error('the fixture has no turn with an unknown block');
 		const answer = Answer.fromEntry(forward.entry);
@@ -177,7 +175,6 @@ describe('Answer.fromEntry', () => {
 	});
 
 	it('reads a Question whose assistant turn holds a block this version does not know, as Python does', () => {
-		// Passing first too: `fromDict` copied `messages` unchecked, which kept every block and checked none (the refusals below fail first)
 		expect(Question.fromDict(FIXTURE.sentBack.question).toDict()).toMatchObject(FIXTURE.sentBack.question);
 	});
 
@@ -398,7 +395,7 @@ describe('a local file, not uploaded yet', () => {
 	}
 
 	it.each(FIXTURE.stringFile.cases)('refuses a string file wherever an item is added: $name', ({ item }) => {
-		// Failing first: an object's string file was kept, so chat() would read and upload that local path
+		// A string file is never kept as a local path for chat() to read and upload
 		const path = join(mkdtempSync(join(tmpdir(), 'rr-f7-')), 'secret.txt');
 		writeFileSync(path, 'not for upload');
 		const question = new Question();

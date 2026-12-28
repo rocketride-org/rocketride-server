@@ -118,6 +118,17 @@ newer server writes:
   `isToolCallBlock` or `isReasoningBlock`, not on `type` alone. A block that is no
   object with a string `type`, or a `tool_result` block in an assistant turn, is
   refused.
+- A value of the wrong kind is refused with an `Error` whose sentence names the
+  field, the same sentence the Python SDK gives: an `expectJson` that is not
+  `true` or `false`; a `stopReason` that is not a string; an `error` that is not
+  an object, or whose `code`, `message` or `reason` is not a string; `tokens` that
+  is not an object; a `message` that is not an object, whose `role` is not
+  `assistant`, or whose `content` is neither a string nor a list; and in that
+  list a block that is not an object with a string `type`, a `text` block without
+  its text, a `tool_call` block without a non-empty `id` and `name` or whose
+  `args` are neither an object nor a string, a `reasoning` block whose `text` is
+  not a string, and a `tool_result` block. A `reasoning` block without `text` or
+  `state` reads with `text` `''` and `state` `null`.
 - Adding a key, an item type, a block type, a stop reason, an error code or a
   reason stays within protocol 2. Renaming or removing one, or giving one a new
   meaning, raises the [protocol version](/connect/websocket#protocol-version); a
