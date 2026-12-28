@@ -126,6 +126,22 @@
 			"description": "LLM model",
 			"default": "claude-sonnet-5-5",
 			"enum": {
+				"claude-opus-5-6": {
+					"title": "Claude Opus 5.6",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
+				"claude-sonnet-5-6": {
+					"title": "Claude Sonnet 5.6",
+					"properties": [
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "reasoning", "type": "constant", "default": true }
+					]
+				},
 				"claude-fable-5-2": {
 					"title": "Claude Fable 5.2",
 					"properties": [
