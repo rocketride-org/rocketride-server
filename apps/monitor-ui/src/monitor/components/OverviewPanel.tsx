@@ -108,7 +108,7 @@ function readPulse(view: IEngineMapView, data: DashboardResponse): IOverviewRead
 	const measured = view.engines.filter((engine) => engine.engine.cpuPercent != null && engine.engine.memoryMb != null);
 	return {
 		pipes: view.ready ? view.inFlight : null,
-		completed: view.ready ? view.tasks.reduce((sum, task) => sum + task.control.stats.completed, 0) : null,
+		completedByTask: view.ready ? Object.fromEntries(view.tasks.map((task) => [task.control.controlId, task.control.stats.completed])) : null,
 		cpu: view.ready && measured.length > 0 ? measured.reduce((sum, engine) => sum + (engine.engine.cpuPercent ?? 0), 0) : null,
 		memory: view.ready && measured.length > 0 ? measured.reduce((sum, engine) => sum + (engine.engine.memoryMb ?? 0), 0) : null,
 		connections: data.overview.totalConnections,

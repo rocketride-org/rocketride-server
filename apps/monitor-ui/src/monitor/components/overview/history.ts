@@ -40,11 +40,15 @@ const RATE_WINDOW_MS = 60 * 1000;
 // TYPES
 // =============================================================================
 
-/** The numbers one sample reads. A null is a number the page could not see at that moment. */
-export interface IOverviewReading {
+/** The numbers one sample holds. A null is a number the page could not see at that moment. */
+export interface IOverviewNumbers {
 	/** Pipes open (null before the engine map arrived). */
 	pipes: number | null;
-	/** Requests completed, summed over every task shown (null before the engine map arrived). */
+	/**
+	 * Requests completed since this history began, by every task that was on
+	 * the map meanwhile (null before the engine map arrived). It only ever
+	 * grows: a task that ends takes nothing away ({@link countCompletions}).
+	 */
 	completed: number | null;
 	/** CPU percent summed over the engines whose figures the viewer is sent (null when none). */
 	cpu: number | null;
@@ -54,8 +58,14 @@ export interface IOverviewReading {
 	connections: number;
 }
 
-/** One sample: a reading and when it was taken. */
-export interface IOverviewSample extends IOverviewReading {
+/** What the page reads for one sample: the numbers, with the completions as each task's own count. */
+export interface IOverviewReading extends Omit<IOverviewNumbers, 'completed'> {
+	/** Each task's completed requests by control id, as the map has them now (null before the engine map arrived). */
+	completedByTask: Record<string, number> | null;
+}
+
+/** One sample: the numbers and when they were read. */
+export interface IOverviewSample extends IOverviewNumbers {
 	/** When it was taken (epoch ms). */
 	at: number;
 }
@@ -73,6 +83,8 @@ export interface ISeriesPoint {
 // =============================================================================
 
 let _samples: IOverviewSample[] = [];
+/** The completions counted so far, and each task's count at the last sample that saw the map. */
+let _completions: ICompletionCount | null = null;
 const _listeners = new Set<() => void>();
 
 /** The readers of the mounted Overviews (the newest is read), and the one timer that reads it. */
@@ -92,7 +104,9 @@ function _sample(): void {
 	const reader = _readers[_readers.length - 1];
 	if (!reader) return;
 	const at = Date.now();
-	const sample: IOverviewSample = { ...reader(), at };
+	const { completedByTask, ...numbers } = reader();
+	if (completedByTask) _completions = countCompletions(_completions, completedByTask);
+	const sample: IOverviewSample = { ...numbers, completed: completedByTask ? (_completions?.total ?? 0) : null, at };
 	const kept = _samples.filter((row) => at - row.at <= HISTORY_MS);
 	_samples = [...kept, sample];
 	_emit();
@@ -112,6 +126,7 @@ export function registerOverviewReader(reader: () => IOverviewReading): () => vo
 		_watchingAccount = true;
 		watchAccount(ConnectionManager.getInstance(), () => {
 			_samples = [];
+			_completions = null;
 			_emit();
 		});
 	}
@@ -160,6 +175,44 @@ export function overviewSamples(): IOverviewSample[] {
 }
 
 // =============================================================================
+// COMPLETIONS
+// =============================================================================
+
+/** The completions counted so far, and what each task had completed when they were last counted. */
+export interface ICompletionCount {
+	/** Requests completed since the count began. */
+	total: number;
+	/** Each task's completed requests at the last count, by control id. */
+	byTask: Record<string, number>;
+}
+
+/**
+ * Add the requests completed since the last count.
+ *
+ * The map gives each task's own total. Summing those over the tasks on the
+ * map goes DOWN whenever a task ends, so a rate taken from that sum read far
+ * too low, or zero, on a server whose tasks come and go. Counted here is
+ * what each task completed since it was last seen: a task seen for the first
+ * time after the count began started meanwhile, so all it has completed
+ * counts; one whose total went down was restarted, and counts from zero. A
+ * task's last few requests, completed after the last sample that saw it,
+ * are not counted: the map no longer carries the task.
+ *
+ * @param before - The count so far, or null to begin: the tasks there now are the starting point and add nothing.
+ * @param byTask - Each task's completed requests now, by control id.
+ * @returns The new count.
+ */
+export function countCompletions(before: ICompletionCount | null, byTask: Record<string, number>): ICompletionCount {
+	if (before === null) return { total: 0, byTask: { ...byTask } };
+	let total = before.total;
+	for (const [id, completed] of Object.entries(byTask)) {
+		const last = before.byTask[id] ?? 0;
+		total += completed >= last ? completed - last : completed;
+	}
+	return { total, byTask: { ...byTask } };
+}
+
+// =============================================================================
 // SERIES
 // =============================================================================
 
@@ -181,8 +234,9 @@ export function seriesOf(samples: readonly IOverviewSample[], pick: (sample: IOv
 
 /**
  * Completions per minute: at each sample, the completions since the sample
- * about a minute earlier, per minute. A total that went down (tasks left the
- * map) counts as no completions, never as a negative rate.
+ * about a minute earlier, per minute. The samples' total only grows
+ * ({@link countCompletions}); a total that went down counts as no
+ * completions, never as a negative rate.
  *
  * @param samples - The samples.
  * @returns The rate series; empty until two samples carry a total.

@@ -28,8 +28,8 @@ import { afterEach, beforeEach, test, mock } from 'node:test';
 import type { ConnectResult } from 'rocketride';
 import { ConnectionManager } from 'shell';
 
-import { overviewSamples, registerOverviewReader } from './history';
-import type { IOverviewReading } from './history';
+import { completionRate, countCompletions, overviewSamples, registerOverviewReader } from './history';
+import type { ICompletionCount, IOverviewReading, IOverviewSample } from './history';
 
 // =============================================================================
 // HELPERS
@@ -58,7 +58,7 @@ function account(userId: string, orgId: string): ConnectResult {
 
 /** A reading whose CPU figure names whose it was. */
 function reading(cpu: number): IOverviewReading {
-	return { pipes: 1, completed: 0, cpu, memory: 100, connections: 1 };
+	return { pipes: 1, completedByTask: {}, cpu, memory: 100, connections: 1 };
 }
 
 /** Register a reader for one sample (the first reader samples at once when the last sample is not recent) and unregister it. */
@@ -142,4 +142,42 @@ test('the same account reconnecting keeps its history', async () => {
 	cm.emit('shell:accountUpdate', current);
 	await delivered();
 	assert.equal(overviewSamples(), kept, 'nothing dropped, nothing copied');
+});
+
+test('countCompletions: a task that ends takes nothing away, and one that started meanwhile counts whole', () => {
+	// The tasks there when the count begins are the starting point
+	let count: ICompletionCount = countCompletions(null, { a: 100, b: 40 });
+	assert.equal(count.total, 0);
+
+	// a did 20 more; b ended (it is gone from the map); c started and has done 7
+	count = countCompletions(count, { a: 120, c: 7 });
+	assert.equal(count.total, 27);
+
+	// Nothing ran: the count stands
+	count = countCompletions(count, { a: 120, c: 7 });
+	assert.equal(count.total, 27);
+
+	// a was restarted, so its own total began again and reads 5: those 5 count
+	count = countCompletions(count, { a: 5, c: 10 });
+	assert.equal(count.total, 35);
+
+	// Every task gone: still nothing is taken away
+	count = countCompletions(count, {});
+	assert.equal(count.total, 35);
+});
+
+test('completionRate: tasks ending between samples leave the rate what the others completed', () => {
+	// One sample a minute. Each minute the tasks that stay complete 600 between them while others end,
+	// so the sum over the tasks on the map would fall; the counted total rises by 600 a minute
+	const at = (minute: number, completed: number): IOverviewSample => ({ at: minute * 60_000, pipes: 0, completed, cpu: null, memory: null, connections: 1 });
+	let count = countCompletions(null, { a: 5000, b: 5000, c: 5000 });
+	const samples = [at(0, count.total)];
+	count = countCompletions(count, { a: 5300, b: 5300 });
+	samples.push(at(1, count.total));
+	count = countCompletions(count, { a: 5900 });
+	samples.push(at(2, count.total));
+	assert.deepEqual(
+		completionRate(samples).map((point) => point.value),
+		[600, 600]
+	);
 });
