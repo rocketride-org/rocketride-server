@@ -2027,7 +2027,7 @@ class K8sLauncher(Launcher):
                 self._watcher.forget(job)
                 if create == 'unanswered':
                     await remove_made_late(
-                        f'[k8s] job {job}', lambda timeout: self._delete_if_made(job, timeout), self._leftovers
+                        f'[k8s] job {job}', lambda timeout, _: self._delete_if_made(job, timeout), self._leftovers
                     )
 
     async def _delete_if_made(self, job: str, timeout: float) -> bool:

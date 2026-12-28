@@ -526,7 +526,9 @@ startup it removes what an earlier run of the **same instance** left
   (<reason>); it may still run, ...`). A published docker port stays taken
   meanwhile, since the container may hold it, and goes back to the pool with the
   container. The list is in memory: what an engine still holds when it ends is
-  left to the next start of the same instance.
+  left to the next start of the same instance. It holds 1000 at most, and past
+  that only containers that keep a port: the warning then says that the engine
+  does not try again, and what it names is left to that next start, or to you.
 - **Abandoned starts are swept** every five minutes, whichever instance made
   them. Under docker, a task container that does not run and is more than ten
   minutes old: no start takes that long to run it. Under k8s, a task pod still

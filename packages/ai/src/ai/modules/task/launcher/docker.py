@@ -468,7 +468,7 @@ def masked_said(said: Union[bytes, bytearray], scrub: Callable[[str], str], cut:
     return scrub(text)
 
 
-async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]], leftovers: Leftovers) -> bool:
+async def remove_made_late(what: str, remove: Callable[[float, bool], Awaitable[bool]], leftovers: Leftovers) -> bool:
     """
     Remove what a create its CLI's timeout cut short may still make: at once, then for ``CONST_LATE_CREATE_WINDOW``.
 
@@ -483,8 +483,8 @@ async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]
 
     Args:
         what: What is looked for, for the log.
-        remove: Removes it by its name within the seconds given: True when there was something to remove, False
-            when there was nothing; raises when the try failed.
+        remove: Removes it by its name within the seconds given, and is told whether an earlier try failed: True when
+            there was something to remove, False when there was nothing; raises when the try failed.
         leftovers: The runtime's leftovers.
 
     Returns:
@@ -499,7 +499,7 @@ async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]
         # since the deadline was set, deadline - now can round above the window
         left = max(min(deadline - loop.time(), CONST_LATE_CREATE_WINDOW), CONST_LATE_CREATE_POLL)
         try:
-            if await remove(left):
+            if await remove(left, failed > 0):
                 return True
             unanswered = None
         except Exception as e:
@@ -510,7 +510,7 @@ async def remove_made_late(what: str, remove: Callable[[float], Awaitable[bool]]
     if failed:
         debug(f'{what}: {failed} looks for it after its create timed out failed, the last: {last}')
     if unanswered is not None:
-        leftovers.hold(what, lambda: remove(CONST_CLI_TIMEOUT), unanswered)
+        leftovers.hold(what, lambda: remove(CONST_CLI_TIMEOUT, True), unanswered)
     return False
 
 
@@ -2125,7 +2125,7 @@ class DockerLauncher(Launcher):
         if unanswered:
             await remove_made_late(
                 f'[docker] container {container_id}',
-                lambda timeout: self._remove_if_made(container_id, timeout),
+                lambda timeout, again: self._remove_if_made(container_id, timeout, again),
                 self._leftovers,
             )
         elif container_id:
@@ -2137,27 +2137,29 @@ class DockerLauncher(Launcher):
                     return
         give_port_back()
 
-    async def _remove_if_made(self, name: str, timeout: float) -> bool:
+    async def _remove_if_made(self, name: str, timeout: float, again: bool) -> bool:
         """
         ``rm -f`` by name of a container a create cut short may have made.
 
         Args:
             name: The container's name.
             timeout: Seconds the CLI may take.
+            again: An earlier removal of it failed.
 
         Returns:
-            True when there was one, or the daemon is already removing it; False when there was none.
+            True when there was one, or the daemon is removing it (``removed_without_us``); False when there was none.
 
         Raises:
             DockerError: If the daemon refused, or the CLI did not end within ``timeout``.
         """
         result = await self._cli.run(['rm', '-f', name], check=False, timeout=timeout)
-        said = result.stderr.lower()
-        # It names the container it removed; from docker 20.10 an rm -f of none ends with 0 and says nothing
-        if (result.returncode == 0 and result.stdout.strip()) or 'already in progress' in said:
-            return True
-        if result.returncode == 0 or 'no such container' in said:
+        if result.returncode == 0:
+            # It names the container it removed; from docker 20.10 an rm -f of none ends with 0 and says nothing
+            return bool(result.stdout.strip())
+        if 'no such container' in result.stderr.lower():
             return False
+        if removed_without_us(result.stderr, again=again):
+            return True
         raise DockerError(f'docker rm failed (exit {result.returncode}): {result.stderr.strip()}')
 
 

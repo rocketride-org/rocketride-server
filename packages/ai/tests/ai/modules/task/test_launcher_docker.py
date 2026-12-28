@@ -2227,12 +2227,13 @@ async def test_the_late_look_logs_its_failed_tries_once(monkeypatch):
     monkeypatch.setattr(base, 'warning', said.append)
     leftovers = base.Leftovers()
 
-    async def failing(timeout):
-        given.append(timeout)
+    async def failing(timeout, again):
+        given.append((timeout, again))
         raise DockerError('docker rm failed (exit 1): daemon gone')
 
     assert not await dk.remove_made_late('[docker] container rr-x', failing, leftovers)
-    assert len(given) > 1 and all(timeout <= 0.1 for timeout in given)
+    assert len(given) > 1 and all(timeout <= 0.1 for timeout, _ in given)
+    assert [again for _, again in given] == [False] + [True] * (len(given) - 1)
     assert logged == [
         f'[docker] container rr-x: {len(given)} looks for it after its create timed out failed, the last: '
         'docker rm failed (exit 1): daemon gone'
@@ -2241,7 +2242,7 @@ async def test_the_late_look_logs_its_failed_tries_once(monkeypatch):
     given.clear()
     leftovers.look()
     await leftovers._pass
-    assert given == [dk.CONST_CLI_TIMEOUT]
+    assert given == [(dk.CONST_CLI_TIMEOUT, True)]
 
 
 async def test_a_late_look_that_ends_with_an_answer_holds_nothing(monkeypatch):
@@ -2252,7 +2253,7 @@ async def test_a_late_look_that_ends_with_an_answer_holds_nothing(monkeypatch):
     monkeypatch.setattr(base, 'warning', said.append)
     leftovers = base.Leftovers()
 
-    async def look(timeout):
+    async def look(timeout, again):
         tries.append(timeout)
         if len(tries) == 1:
             raise DockerError('docker rm failed (exit 1): daemon gone')
@@ -2260,6 +2261,48 @@ async def test_a_late_look_that_ends_with_an_answer_holds_nothing(monkeypatch):
 
     assert not await dk.remove_made_late('[docker] container rr-x', look, leftovers)
     assert len(tries) > 1 and said == [] and leftovers._held == {}
+
+
+@pytest.mark.parametrize(
+    'refused',
+    [
+        pytest.param('could not kill', id='the first look is refused'),
+        pytest.param(None, id='the first look finds the removal under way'),
+    ],
+)
+async def test_a_late_look_takes_a_removal_that_is_stuck_for_none(refused, monkeypatch):
+    """An rm -f that comes after a refused one and meets "already in progress" has removed nothing yet: the look goes
+    on to the end of its window, and the leftovers try until the daemon says that the container is gone. The first
+    rm -f that meets it leaves the container to the removal under way, as everywhere else.
+    """
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(dk, 'CONST_LATE_CREATE_WINDOW', 0.05)
+    monkeypatch.setattr(base, 'warning', lambda text: None)
+    stuck = CliResult(1, '', 'Error response from daemon: removal of container rr-x is already in progress')
+    answers = [CliResult(1, '', f'Error response from daemon: {refused}')] if refused else []
+
+    def timed_out(args):
+        raise DockerError('docker create timed out after 60 s')
+
+    cli = FakeCli(create=timed_out, rm=lambda args: answers.pop(0) if answers else stuck)
+    launcher = _launcher(cli)
+    with pytest.raises(DockerError, match='timed out'):
+        await launcher.start(_spec())
+    held = launcher._leftovers._held
+    if not refused:
+        assert cli.commands().count('rm') == 1 and held == {}
+        return
+    assert cli.commands().count('rm') > 2 and len(held) == 1
+
+    async def a_pass():
+        launcher._leftovers.look()
+        await launcher._leftovers._pass
+
+    await a_pass()
+    assert len(held) == 1, 'let go of while its removal is stuck'
+    answers.append(CliResult(1, '', 'Error response from daemon: No such container: rr-x'))
+    await a_pass()
+    assert held == {}
 
 
 # Clock readings at which (t + 0.1) - t rounds above 0.1
@@ -2273,7 +2316,7 @@ async def test_a_look_is_given_no_more_than_the_window_when_the_clock_has_not_mo
     clock = SimpleNamespace(time=lambda: now)
     given = []
 
-    async def look(timeout):
+    async def look(timeout, again):
         given.append(timeout)
         # The look took longer than the window
         clock.time = lambda: now + 1.0
