@@ -202,7 +202,7 @@ export function layoutFlow(view: IEngineMapView, measuredWidth: number): IFlowLa
 	}
 
 	// Step 2: agents, every one by name however many there are (most tasks first; ties are ordered in step 3b): the
-	// chart grows a label line for each, and the page scrolls it when it is taller than its frame
+	// chart grows a label line for each and is as tall as they need; the page scrolls
 	const agents = view.agents;
 	const agentColumn: IFlowNode[] = agents.map((agent) => node({ id: `a:${agent.address}`, kind: 'agent', column: 0, agent }));
 

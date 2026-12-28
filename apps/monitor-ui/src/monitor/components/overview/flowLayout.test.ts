@@ -86,7 +86,7 @@ test('layoutFlow: each agent has a label line of its own, so the chart grows wit
 	for (let i = 1; i < centres.length; i++) {
 		assert.ok(centres[i] - centres[i - 1] >= LINE_H, `label ${i} sits ${centres[i] - centres[i - 1]} px under the one before it`);
 	}
-	// Taller than any page: the frame around the chart scrolls it
+	// Taller than any page: the chart is as tall as its agents need, and the page scrolls
 	assert.ok(layout.height >= 120 * LINE_H);
 });
 

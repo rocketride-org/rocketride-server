@@ -31,11 +31,6 @@ const styles = {
 	wrap: {
 		padding: '10px 16px 4px',
 	} as CSSProperties,
-	// Every agent is drawn, so the chart can be taller than the page: it scrolls whole, inside this frame
-	scroll: {
-		maxHeight: 560,
-		overflowY: 'auto',
-	} as CSSProperties,
 	svg: {
 		display: 'block',
 		width: '100%',
@@ -325,63 +320,61 @@ export const LoadFlow: React.FC<ILoadFlowProps> = ({ view, onPick, onNavigate })
 
 	return (
 		<div ref={wrapRef} style={styles.wrap}>
-			{/* Raw scroll frame and SVG: the shell has no flow (Sankey) chart, nor a scroll area control */}
-			<div style={styles.scroll}>
-				<svg style={styles.svg} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={`Where the load is: ${plural(layout.total, 'task')} from ${plural(layout.agentCount, 'agent')} onto ${plural(layout.engineCount, 'engine')}, by state`}>
-					<text style={styles.caption(false)} x={x.agents + NODE_W} y={14} textAnchor="end">
-						AGENTS {'·'} {layout.agentCount}
-					</text>
-					<text style={styles.caption(false)} x={x.engines} y={14}>
-						ENGINES {'·'} {layout.engineCount}
-					</text>
-					<text style={styles.caption(false)} x={x.states} y={14}>
-						TASK STATE {'·'} {layout.total} {layout.total === 1 ? 'TASK' : 'TASKS'}
-					</text>
+			{/* Raw SVG: the shell has no flow (Sankey) chart. It is as tall as its agents need; the page scrolls */}
+			<svg style={styles.svg} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={`Where the load is: ${plural(layout.total, 'task')} from ${plural(layout.agentCount, 'agent')} onto ${plural(layout.engineCount, 'engine')}, by state`}>
+				<text style={styles.caption(false)} x={x.agents + NODE_W} y={14} textAnchor="end">
+					AGENTS {'·'} {layout.agentCount}
+				</text>
+				<text style={styles.caption(false)} x={x.engines} y={14}>
+					ENGINES {'·'} {layout.engineCount}
+				</text>
+				<text style={styles.caption(false)} x={x.states} y={14}>
+					TASK STATE {'·'} {layout.total} {layout.total === 1 ? 'TASK' : 'TASKS'}
+				</text>
 
-					{/* Bands first, so nodes and labels sit on top */}
-					{layout.links.map((row) => {
-						const tone = ribTone(row);
-						const opacity = active == null ? tone.opacity : lit(row) ? 0.78 : 0.08;
+				{/* Bands first, so nodes and labels sit on top */}
+				{layout.links.map((row) => {
+					const tone = ribTone(row);
+					const opacity = active == null ? tone.opacity : lit(row) ? 0.78 : 0.08;
+					return (
+						<path key={row.id} d={ribPath(row)} style={styles.rib(tone.color, opacity, !reduced)} onMouseEnter={() => setActive(row.id)} onMouseLeave={() => setActive(null)}>
+							<title>{`${nodeName(row.source)} to ${nodeName(row.target)}: ${plural(row.count, 'task')}`}</title>
+						</path>
+					);
+				})}
+
+				{layout.unsettled && (
+					<text style={styles.caption(true)} x={x.states + NODE_W + 8} y={(layout.unsettled.top - 9).toFixed(1)}>
+						FAILING OR CHANGING {'·'} {layout.unsettled.count}
+					</text>
+				)}
+
+				{layout.columns.map((column) =>
+					column.map((item) => {
+						const paint = nodePaint(item);
+						const on = active === item.id;
+						const label = nodeLabel(item, layout);
+						const labelX = item.column === 0 ? item.x - 8 : item.x + NODE_W + 8;
+						const anchor = item.column === 0 ? 'end' : undefined;
+						const firstY = item.labelY - (label.second ? LINE_H / 2 : 0) + 4;
+						const name = nodeName(item);
 						return (
-							<path key={row.id} d={ribPath(row)} style={styles.rib(tone.color, opacity, !reduced)} onMouseEnter={() => setActive(row.id)} onMouseLeave={() => setActive(null)}>
-								<title>{`${nodeName(row.source)} to ${nodeName(row.target)}: ${plural(row.count, 'task')}`}</title>
-							</path>
-						);
-					})}
-
-					{layout.unsettled && (
-						<text style={styles.caption(true)} x={x.states + NODE_W + 8} y={(layout.unsettled.top - 9).toFixed(1)}>
-							FAILING OR CHANGING {'·'} {layout.unsettled.count}
-						</text>
-					)}
-
-					{layout.columns.map((column) =>
-						column.map((item) => {
-							const paint = nodePaint(item);
-							const on = active === item.id;
-							const label = nodeLabel(item, layout);
-							const labelX = item.column === 0 ? item.x - 8 : item.x + NODE_W + 8;
-							const anchor = item.column === 0 ? 'end' : undefined;
-							const firstY = item.labelY - (label.second ? LINE_H / 2 : 0) + 4;
-							const name = nodeName(item);
-							return (
-								<g key={item.id} style={styles.node} tabIndex={0} role="button" aria-label={`${name}: ${plural(item.count, 'task')}`} onClick={() => open(item)} onKeyDown={activateOnKey(() => open(item))} onMouseEnter={() => setActive(item.id)} onMouseLeave={() => setActive(null)} onFocus={() => setActive(item.id)} onBlur={() => setActive(null)}>
-									<title>{nodeTip(item)}</title>
-									<rect x={item.x} y={item.y.toFixed(1)} width={NODE_W} height={item.h.toFixed(1)} rx={2} fill={paint.fill} fillOpacity={paint.fillOpacity} stroke={on ? 'var(--rr-border-focus)' : paint.stroke} strokeWidth={on ? 2.5 : 1.5} strokeDasharray={on ? undefined : paint.strokeDasharray} />
-									<text style={{ ...styles.text, textDecoration: on ? 'underline' : undefined }} x={labelX} y={firstY.toFixed(1)} textAnchor={anchor}>
-										{label.first}
+							<g key={item.id} style={styles.node} tabIndex={0} role="button" aria-label={`${name}: ${plural(item.count, 'task')}`} onClick={() => open(item)} onKeyDown={activateOnKey(() => open(item))} onMouseEnter={() => setActive(item.id)} onMouseLeave={() => setActive(null)} onFocus={() => setActive(item.id)} onBlur={() => setActive(null)}>
+								<title>{nodeTip(item)}</title>
+								<rect x={item.x} y={item.y.toFixed(1)} width={NODE_W} height={item.h.toFixed(1)} rx={2} fill={paint.fill} fillOpacity={paint.fillOpacity} stroke={on ? 'var(--rr-border-focus)' : paint.stroke} strokeWidth={on ? 2.5 : 1.5} strokeDasharray={on ? undefined : paint.strokeDasharray} />
+								<text style={{ ...styles.text, textDecoration: on ? 'underline' : undefined }} x={labelX} y={firstY.toFixed(1)} textAnchor={anchor}>
+									{label.first}
+								</text>
+								{label.second && (
+									<text style={styles.text} x={labelX} y={(firstY + LINE_H).toFixed(1)} textAnchor={anchor}>
+										{label.second}
 									</text>
-									{label.second && (
-										<text style={styles.text} x={labelX} y={(firstY + LINE_H).toFixed(1)} textAnchor={anchor}>
-											{label.second}
-										</text>
-									)}
-								</g>
-							);
-						})
-					)}
-				</svg>
-			</div>
+								)}
+							</g>
+						);
+					})
+				)}
+			</svg>
 		</div>
 	);
 };

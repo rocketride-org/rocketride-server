@@ -76,7 +76,7 @@ Server health at a glance:
 - **Where the load is**: every task traced from its agent, to its engine, to
   its state. The width of a band is the number of tasks.
   Every agent is listed by name with its number of tasks, most tasks first;
-  when the list is taller than its frame the whole chart scrolls.
+  the chart is as tall as the list needs and scrolls with the page.
 - **Every engine**: one mark per engine, sized by the tasks on it.
 - **Tasks by org**: one bar per organization, with the share that has pipes
   open.
