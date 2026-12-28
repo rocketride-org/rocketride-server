@@ -48,7 +48,6 @@ const {
 	mkdir,
 	syncDir,
 	formatSyncStats,
-	writeFile,
 	startServer,
 	stopServer,
 	bracket,
@@ -62,6 +61,7 @@ const {
 	pytestPatternArgs,
 } = require('../../../scripts/lib');
 const { stripDtsDir } = require('../../../scripts/lib/stripDts');
+const { writeModuleTypeMarker } = require('./module-type-marker');
 
 const PACKAGE_DIR = path.join(__dirname, '..');
 const SRC_DIR = path.join(PACKAGE_DIR, 'src');
@@ -192,19 +192,19 @@ function makePostBuildAction() {
 			// Create package.json for CJS subdirectory
 			const cjsDir = path.join(LOCAL_DIST, 'cjs');
 			if (await exists(cjsDir)) {
-				await writeFile(path.join(cjsDir, 'package.json'), JSON.stringify({ type: 'commonjs' }, null, 2));
+				await writeModuleTypeMarker(cjsDir, 'commonjs');
 			}
 
 			// Create package.json for ESM subdirectory
 			const esmDir = path.join(LOCAL_DIST, 'esm');
 			if (await exists(esmDir)) {
-				await writeFile(path.join(esmDir, 'package.json'), JSON.stringify({ type: 'module' }, null, 2));
+				await writeModuleTypeMarker(esmDir, 'module');
 			}
 
 			// Save source hash for future builds
 			await saveCompileHash();
 
-			task.output = 'Created module type markers';
+			task.output = 'Module type markers up to date';
 		},
 	};
 }
