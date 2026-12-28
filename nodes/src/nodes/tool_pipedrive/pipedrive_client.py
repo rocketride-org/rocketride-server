@@ -44,6 +44,8 @@ from typing import Any
 import requests
 from tenacity import RetryCallState, Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential
 
+from ai.common.utils import read_capped
+
 BASE_URL = 'https://api.pipedrive.com/api/v1'
 
 #: Pipedrive retired the v1 search routes: ``/persons/search`` and its siblings
@@ -249,19 +251,6 @@ def _raise_pipedrive_error(resp: requests.Response) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _read_at_most(resp: requests.Response, limit: int) -> bytes:
-    """The first ``limit`` bytes of a streamed body; the rest is not read and the connection is closed."""
-    body = bytearray()
-    try:
-        for chunk in resp.iter_content(chunk_size=64 * 1024):
-            body += chunk
-            if len(body) >= limit:
-                break
-    finally:
-        resp.close()
-    return bytes(body[:limit])
-
-
 def call_envelope(
     token: str,
     method: str,
@@ -307,6 +296,11 @@ def call_envelope(
                 timeout=timeout,
                 stream=max_bytes is not None,
             )
+            if resp.ok and raw and max_bytes is not None:
+                # Read here, so a body that breaks off gets the same message as a failed request
+                content, more = read_capped(resp, max_bytes)
+                # The read stops at the byte past the cap; one byte stands in for it so the caller's size check sees it
+                return content + b'\0' if more else content
         except requests.RequestException as exc:
             # Never let this exception near the message. On the personal-token path
             # _auth() puts the credential in the query string, so requests bakes it
@@ -318,12 +312,18 @@ def call_envelope(
             raise ValueError(f'Pipedrive request failed: {type(exc).__name__} on {method.upper()} {path}') from None
 
         if not resp.ok:
-            if _is_rate_limited(resp):
-                raise RateLimitError(resp)
-            _raise_pipedrive_error(resp)
+            # Closed once read: a streamed answer would hold its connection through the retry's wait
+            try:
+                if _is_rate_limited(resp):
+                    # Read before the close: the message after the last retry is built from this body
+                    _ = resp.content
+                    raise RateLimitError(resp)
+                _raise_pipedrive_error(resp)
+            finally:
+                resp.close()
 
         if raw:
-            return resp.content if max_bytes is None else _read_at_most(resp, max_bytes + 1)
+            return resp.content
 
         if resp.status_code == 204 or not (resp.content or b'').strip():
             return {'success': True, 'data': {}}

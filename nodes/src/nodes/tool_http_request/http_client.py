@@ -46,6 +46,7 @@ from ai.common.utils import (
     abort_after,
     canonicalize_url,
     pinned_session,
+    read_capped,
     resolve_public_addresses,
     url_has_dot_segments,
 )
@@ -56,7 +57,6 @@ MAX_TIMEOUT_SECONDS = 300
 MAX_BODY_BYTES = 1024 * 1024
 # Largest total of header names and values returned; the headers past it are left out.
 MAX_HEADER_BYTES = 64 * 1024
-_READ_CHUNK_BYTES = 64 * 1024
 
 # (family, socktype, proto, sockaddr) from ai.common.utils.resolve_public_addresses.
 ResolvedAddress = tuple[int, int, int, tuple]
@@ -181,19 +181,14 @@ def _request_with_validated_addresses(
     with pinned_session(addresses, context) as session, abort_after(session, seconds, process=process) as timed_out:
         try:
             resp = session.request(**req_kwargs, stream=True)
-            with resp:
-                body = bytearray()
-                for chunk in resp.iter_content(chunk_size=_READ_CHUNK_BYTES):
-                    body += chunk
-                    if len(body) > max_body_bytes:
-                        break
+            body, truncated = read_capped(resp, max_body_bytes)
         except (requests.RequestException, OSError):
             if not timed_out.is_set():
                 raise
         # A body without Content-Length ends without an error when the abort shuts its socket
         if timed_out.is_set():
             raise _DeadlineExceeded(f'HTTP request timed out after {seconds:g}s')
-        return resp, bytes(body[:max_body_bytes]), len(body) > max_body_bytes
+        return resp, body, truncated
 
 
 def _pinned_refusal(error: requests.RequestException, ca_pem: str) -> Optional[requests.RequestException]:

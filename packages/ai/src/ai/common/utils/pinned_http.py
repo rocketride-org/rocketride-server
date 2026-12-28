@@ -55,6 +55,7 @@ from typing import Any, Callable, Iterator, Optional, Tuple
 from urllib.parse import urlsplit
 
 import requests
+import urllib3
 from requests.adapters import HTTPAdapter
 from requests.exceptions import ProxyError
 from requests.utils import select_proxy
@@ -507,3 +508,37 @@ def abort_after(session: PinnedSession, seconds: float, *, process: Any) -> Iter
         yield timed_out
     finally:
         cancelled.set()
+
+
+def read_capped(resp: requests.Response, max_bytes: int) -> Tuple[bytes, bool]:
+    """Read a streamed body up to ``max_bytes``, then close the response; returns the bytes and whether more was left.
+
+    The read stops one byte past the cap, so a larger body is never held whole.
+    """
+    body = bytearray()
+    try:
+        # Each read asks for at most the room left plus one byte: a server that stalls past the cap is not waited on
+        while len(body) <= max_bytes:
+            chunk = _read_raw(resp, min(64 * 1024, max_bytes + 1 - len(body)))
+            if not chunk:
+                break
+            body += chunk
+    finally:
+        resp.close()
+    return bytes(body[:max_bytes]), len(body) > max_bytes
+
+
+def _read_raw(resp: requests.Response, amt: int) -> bytes:
+    """Read up to ``amt`` decoded bytes, raising what ``iter_content`` raises for the same failure."""
+    if not hasattr(resp.raw, 'stream'):
+        return resp.raw.read(amt)
+    try:
+        return resp.raw.read(amt, decode_content=True)
+    except urllib3.exceptions.ProtocolError as error:
+        raise requests.exceptions.ChunkedEncodingError(error)
+    except urllib3.exceptions.DecodeError as error:
+        raise requests.exceptions.ContentDecodingError(error)
+    except urllib3.exceptions.ReadTimeoutError as error:
+        raise requests.ConnectionError(error)
+    except urllib3.exceptions.SSLError as error:
+        raise requests.exceptions.SSLError(error)

@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import ipaddress
 import socket
 import ssl
@@ -645,3 +646,48 @@ def test_a_redirect_body_is_not_read_by_requests():
 def test_pinned_session_requires_addresses():
     with pytest.raises(ValueError):
         pinned_session(())
+
+
+@pytest.mark.parametrize(('size', 'cut'), [(10, False), (11, True), (200_000, True)])
+def test_read_capped_returns_the_bytes_up_to_the_cap_and_whether_more_was_left(size, cut):
+    """The read stops one byte past the cap, and a body cut there is closed unread."""
+    from ai.common.utils import read_capped
+
+    closed_at = []
+
+    class Raw(io.BytesIO):
+        def close(self):
+            closed_at.append(self.tell())
+            super().close()
+
+    resp = requests.Response()
+    resp.raw = Raw(b'x' * size)
+    body, truncated = read_capped(resp, 10)
+    assert body == b'x' * min(size, 10) and truncated is cut
+    if cut:
+        assert closed_at == [11]
+
+
+def test_read_capped_returns_once_the_byte_past_the_cap_arrives_from_a_stalled_server():
+    """A server that sends one byte past the cap and then stalls is not waited on for the rest of its body."""
+    from ai.common.utils import read_capped
+
+    listener = socket.create_server(('127.0.0.1', 0))
+    release = threading.Event()
+
+    def serve():
+        conn, _ = listener.accept()
+        conn.recv(65536)
+        conn.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n' + b'x' * 1025)
+        release.wait(5)
+        conn.close()
+
+    server = threading.Thread(target=serve, daemon=True)
+    server.start()
+    try:
+        resp = requests.get(f'http://127.0.0.1:{listener.getsockname()[1]}/', stream=True, timeout=1)
+        assert read_capped(resp, 1024) == (b'x' * 1024, True)
+    finally:
+        release.set()
+        server.join()
+        listener.close()

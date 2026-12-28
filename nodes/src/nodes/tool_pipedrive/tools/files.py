@@ -61,7 +61,7 @@ _ATTACH_PROPS = {
 #: collections accept — asking for more is rejected rather than clamped.
 _FILES_MAX_LIMIT = 100
 
-#: Largest file file_download returns; a larger one raises with its size.
+#: Largest file file_download returns; the read stops there and a larger one raises.
 _MAX_DOWNLOAD = 10 * 1024 * 1024
 
 

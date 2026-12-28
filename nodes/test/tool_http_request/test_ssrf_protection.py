@@ -301,8 +301,8 @@ def test_execute_request_cuts_the_body_at_the_given_size(monkeypatch):
     )
 
     assert result['body'] == 'a' * 1024 and result['truncated'] is True
-    # One 64 KiB chunk read, not the rest
-    assert closed_at == [64 * 1024]
+    # The cap plus one byte read, not the rest
+    assert closed_at == [1025]
 
 
 def test_build_response_detects_a_byte_order_mark_when_no_charset_is_named():

@@ -9,6 +9,7 @@ env-gated live suite.
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import traceback
@@ -23,6 +24,7 @@ import requests
 
 from test.zone_audit import audit_time_fields
 
+from .._real_utils import real_utils
 from .._redirect import real_no_cookie_session, redirect_server
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src' / 'nodes'))
@@ -97,6 +99,8 @@ def _install_stubs() -> None:
     # keep no cookie between calls and carry one through a redirect, which is the defect the node
     # moved off, so the redirect test would pass on a session that still has it
     mod_utils.no_cookie_session = real_no_cookie_session()
+    # The real capped read: the download tests check where it stops and what a broken read raises
+    mod_utils.read_capped = real_utils('pinned_http').read_capped
     sys.modules['ai.common.utils'] = mod_utils
 
 
@@ -160,9 +164,7 @@ def _resp(status=200, *, json_data=None, headers=None, text='', content=b'{}', o
     resp.headers = headers or {}
     resp.text = text
     resp.content = content
-    resp.iter_content.side_effect = lambda chunk_size=1: (
-        content[i : i + chunk_size] for i in range(0, len(content), chunk_size)
-    )
+    resp.raw = io.BytesIO(content)
     resp.reason = 'reason'
     if json_data is None:
         resp.json.side_effect = ValueError('no json')
@@ -791,22 +793,57 @@ class TestFileDownloadCap:
 
     @patch.object(requests.Session, 'request')
     def test_file_download_stops_reading_past_the_cap(self, mock_request):
-        """The body is streamed and the read stops one chunk past 10 MiB; the rest never reaches memory."""
+        """The body is streamed and the read stops one byte past 10 MiB; the rest never reaches memory."""
         read = []
 
-        def chunks(chunk_size=1):
-            for _ in range(400):  # 25 MiB in 64 KiB chunks
-                read.append(chunk_size)
-                yield b'x' * chunk_size
+        class Endless:
+            def read(self, amt):
+                read.append(amt)
+                return b'x' * amt
 
         resp = _resp()
-        resp.iter_content.side_effect = chunks
+        resp.raw = Endless()
         mock_request.return_value = resp
         with pytest.raises(ValueError, match='10 MiB'):
             _instance().file_download({'file_id': 7})
         assert mock_request.call_args[1]['stream'] is True
-        assert len(read) == 161 and sum(read) == 161 * 64 * 1024
+        assert read == [64 * 1024] * 160 + [1]
         resp.close.assert_called_once()
+
+    @patch.object(requests.Session, 'request')
+    def test_a_download_cut_one_byte_past_the_cap_reports_the_size(self, mock_request):
+        """A body that breaks off right after the byte past the cap is not read again: the size error, not the break."""
+
+        class CutAfterCap(io.BytesIO):
+            def read(self, amt):
+                chunk = super().read(amt)
+                if not chunk:
+                    raise requests.exceptions.ChunkedEncodingError('incomplete chunk')
+                return chunk
+
+        resp = _resp()
+        resp.raw = CutAfterCap(b'x' * (10 * 1024 * 1024 + 1))
+        mock_request.return_value = resp
+        with pytest.raises(ValueError, match=r'^file_download: file 7 is over'):
+            _instance().file_download({'file_id': 7})
+
+    @patch.object(requests.Session, 'request')
+    def test_a_download_that_breaks_off_names_the_call(self, mock_request):
+        """A body that fails mid-read gets the same message as a request that failed, not requests' own error."""
+        resp = _resp()
+        resp.raw = Mock(read=Mock(side_effect=requests.ConnectionError('Read timed out')))
+        mock_request.return_value = resp
+        with pytest.raises(ValueError, match=r'^Pipedrive request failed: ConnectionError on GET /files/7/download$'):
+            _instance().file_download({'file_id': 7})
+
+    @patch('time.sleep')
+    @patch.object(requests.Session, 'request')
+    def test_a_rate_limited_download_is_closed_before_the_retry(self, mock_request, mock_sleep):
+        """A streamed 429 holds its connection until closed; it is closed before the wait, its body kept for the message."""
+        limited = _resp(429, headers={'Retry-After': '1'}, text='rate limit')
+        mock_request.side_effect = [limited, _resp(content=b'file')]
+        assert _instance().file_download({'file_id': 7})
+        limited.close.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
