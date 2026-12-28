@@ -572,9 +572,24 @@ def _written(metrics):
 
 
 def _bound(caller):
-    """A node instance as the facade sees one: the caller the engine bound to it, by org and user."""
+    """A node instance bound to a caller as the engine binds one: through the instance's own binding, once."""
+    from rocketlib import IInstanceBase
+
     org, user = caller
-    return types.SimpleNamespace(caller=types.SimpleNamespace(orgId=org, userId=user))
+    node = IInstanceBase()
+    node._caller = {'orgId': org, 'userId': user}
+    return node
+
+
+def test_an_object_that_only_carries_a_caller_is_refused_as_an_images_owner():
+    """The count is kept by the caller the engine bound: an object of a node's own making names nobody."""
+    from ai.common.models.vision.image_generation import _billed_caller
+
+    made_up = types.SimpleNamespace(caller=types.SimpleNamespace(orgId='org-1', userId='someone-else'))
+    with pytest.raises(TypeError, match='takes the node instance'):
+        _billed_caller(made_up)
+    assert _billed_caller(_bound(('org-1', 'user-a'))) == ('org-1', 'user-a')
+    assert _billed_caller(None) is None
 
 
 def _cancel_on_the_server(held, trace_id, prompt, caller):

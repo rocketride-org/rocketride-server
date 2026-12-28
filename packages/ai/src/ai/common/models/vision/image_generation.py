@@ -452,11 +452,10 @@ def _billed_caller(owner: Any) -> Optional[Tuple[str, str]]:
 
     The engine binds a caller to a node instance once, before the node runs
     (``IInstanceBase.caller``). The abandoned-image count is the platform's,
-    kept by that caller, so it is read here, from the object the node hands
-    over: the platform's own node hands over itself and reads no identity.
-    Nothing here proves the object is an engine-bound instance: code running
-    in the engine's process could hand over one of its own making, as it
-    could bind an instance itself.
+    kept by that caller, so it is read here from the instance's binding: a
+    node hands over itself and reads no identity. Only a node instance is
+    taken; any other object, one that merely carries a caller of its
+    maker's choosing, is refused.
 
     Args:
         owner: The node instance the image is drawn for, or None.
@@ -464,10 +463,18 @@ def _billed_caller(owner: Any) -> Optional[Tuple[str, str]]:
     Returns:
         ``(orgId, userId)``, or None for a call with no instance: every such call is one caller.
         A binding with no caller reads as the engine's NO_CALLER, so those share one count too.
+
+    Raises:
+        TypeError: ``owner`` is not a node instance.
     """
-    caller = getattr(owner, 'caller', None)
-    if caller is None:
+    if owner is None:
         return None
+    # Read when a node asks, not as this module loads: the model server loads the loader from here without rocketlib
+    from rocketlib import IInstanceBase
+
+    if not isinstance(owner, IInstanceBase):
+        raise TypeError('generate(owner=...) takes the node instance the image is drawn for')
+    caller = owner.caller
     return (caller.orgId, caller.userId)
 
 
