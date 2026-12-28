@@ -552,7 +552,7 @@ function billedWith(failure: ModelFailure, tokens: Tokens | undefined): ModelFai
 
 /**
  * Reads what a pipeline answered into what the session acts on, or throws the failure it stands
- * for. The last answer is read by the SDK's one reader, whatever form the engine wrote it in, as
+ * for. The last answer is read by the SDK's one reader, in either form this release writes, as
  * items. A failure is the Answer's `error`, never its text. A turn answers with its items (text, tool
  * calls, reasoning); a node without native tool calling refuses before any provider call. The counts
  * are the answer's own, or the result's `tokens` key, where the response node sums them; every billed
