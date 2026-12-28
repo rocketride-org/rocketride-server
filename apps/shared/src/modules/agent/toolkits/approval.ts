@@ -59,7 +59,7 @@ import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
 import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, FILE_URL_TOOL, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
-import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN } from './media';
+import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN, readPipelineMedia } from './media';
 import { moduleOf } from './nodePackage';
 import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
 
@@ -108,6 +108,8 @@ interface Names {
 	 * that no connection of the name is available to the person. None when they cannot be read.
 	 */
 	connectionsOf(pipeline: unknown): Promise<string[]>;
+	/** The media nodes a pipeline holds, by title (media.ts readPipelineMedia); null when the engine's node list cannot be read in time. */
+	mediaIn(pipeline: unknown): Promise<string[] | null>;
 }
 
 /** What a card shows before the shell adds its buttons: `calls` lists what the run will use, one line each, under the detail. */
@@ -136,10 +138,17 @@ interface AskRule {
 	/** True for an ask the user answers every time: neither Auto nor any grant lets it through. */
 	readonly always?: true;
 	/**
-	 * The most of these acts (calls, whatever each returns) Auto or the grant lets through with no card in one run (one turn), and the sentence
-	 * the card adds past it: from then on each one shows its card, with no "Always allow" (Approvals.letThrough).
+	 * The cap these acts are counted against: the most of them (calls, whatever each returns) Auto or the grant lets through with no
+	 * card in one run (one turn), and the sentence the card adds past it: from then on each one shows its card, with no "Always
+	 * allow" (Approvals.letThrough). Every act whose rule names the same cap shares its one count.
 	 */
-	readonly unasked?: { readonly max: number; readonly past: string };
+	readonly unasked?: UnaskedCap;
+}
+
+/** A cap on the acts Auto or a grant lets through with no card in one run (AskRule.unasked). */
+interface UnaskedCap {
+	readonly max: number;
+	readonly past: string;
 }
 
 /** How the list rates one name. */
@@ -587,6 +596,23 @@ const CLIENT_POLICY: ClientPolicy = {
 /** The list by plain name, for lookups at run time. */
 const CLIENT_RULES: Readonly<Record<string, Rule>> = CLIENT_POLICY;
 
+/**
+ * The cap on generations in one turn (media.ts GENERATIONS_UNASKED_PER_TURN), and the sentence a card adds past it.
+ * generate_media is counted against it, and so is every request sent into a run whose pipeline makes media
+ * (RunRecord.media), and a submit that starts such a pipeline with data (Approvals.withMedia): one count for all of them.
+ */
+const MEDIA_CAP: UnaskedCap = { max: GENERATIONS_UNASKED_PER_TURN, past: `This turn already generated ${GENERATIONS_UNASKED_PER_TURN} times without asking, the most it does before asking each time.` };
+
+/** What a card of a request into a run whose pipeline makes media adds. */
+const MAKES_MEDIA = "The run's pipeline generates media, which may spend your provider credit.";
+
+/** What the card of a run of a pipeline that holds media nodes adds: the nodes by title, or that its node list could not be read. */
+function holdsMedia(nodes: readonly string[] | null): string {
+	if (nodes === null) return "The engine's node list could not be read, so this run counts as generating media.";
+	const named = [...new Set(nodes)];
+	return `It holds ${named.join(', ')}, which ${named.length === 1 ? 'generates' : 'generate'} media and may spend your provider credit.`;
+}
+
 /** The tool acts: tools rated by their own name, not by a client method (delete_file skips the client; deploy_app's deploy.add is free). Their params are their target. */
 const TOOL_LIST: Readonly<Record<string, Rule>> = {
 	// params are [path] (filesystem.ts), always a file under the caller's own .tmp, where the media tools store what they make (prepareUrl
@@ -621,7 +647,7 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 			title: `Generate ${text(what)} with ${text(node)} (${text(model)})`,
 			detail: `${quoted(description)} ${connection === null ? 'The engine runs the model.' : `It runs on your connection ${text(connection)}, and the provider may charge for it.`} The file is kept in your storage under .tmp.`,
 		}),
-		{ grant: 'mediaGenerations', unasked: { max: GENERATIONS_UNASKED_PER_TURN, past: `This turn already generated ${GENERATIONS_UNASKED_PER_TURN} times without asking, the most it does before asking each time.` } }
+		{ grant: 'mediaGenerations', unasked: MEDIA_CAP }
 	),
 };
 
@@ -897,6 +923,59 @@ function toolRun([o]: readonly unknown[]): RunTarget {
 	return byToken(isJsonObject(o) ? (o.address ?? o.token) : undefined);
 }
 
+/**
+ * The run a call sends a request into, so into its nodes: send's token, chat's and tool's run, and a submit by
+ * token (its data goes to the running pipeline as send's does). Undefined for any other call.
+ */
+function requestRun(name: string, params: readonly unknown[]): RunTarget | undefined {
+	const [o] = params;
+	if (name === 'send') return byToken(o);
+	if (name === 'chat') return optionsRun(params);
+	if (name === 'tool') return toolRun(params);
+	return name === 'submit' && isJsonObject(o) && o.token !== undefined ? byToken(o.token) : undefined;
+}
+
+/**
+ * The rule of a request into a run whose pipeline makes media (RunRecord.media): generate_media's grant and cap, the
+ * run as its target (so Auto and the grant let it through only on this conversation's run, rechecked), and the
+ * call's own card, which names the run (a submit by token takes send's), with what the run makes.
+ */
+function mediaRequestRule(name: string): AskRule {
+	const own = listedRule(name === 'submit' ? 'send' : name, false);
+	const card = own !== FREE && own.tier === 'ask' ? own.card : unlisted(name).card;
+	return ask(
+		async (params, n) => {
+			const [o] = params;
+			const base = await card(name === 'submit' && isJsonObject(o) ? [o.token, o.data] : params, n);
+			return { ...base, detail: [base.detail, MAKES_MEDIA].filter(Boolean).join(' ') };
+		},
+		{ grant: 'mediaGenerations', target: (params) => requestRun(name, params) ?? {}, unasked: MEDIA_CAP }
+	);
+}
+
+/**
+ * A pipeline run's rule (use, submit, restart) once its pipeline holds media nodes, or could not be read to say it
+ * holds none: a card it shows says so, and a submit that sends data with the pipeline it starts is a request into
+ * it, so it counts against MEDIA_CAP, under generate_media's grant when nothing else asks for it.
+ *
+ * @param nodes - The media nodes it holds, by title; null when the engine's node list could not be read.
+ * @param sends - Whether the call sends data into the run it starts (a submit with data).
+ */
+function startsMedia(rule: Rule, nodes: readonly string[] | null, sends: boolean): Rule {
+	const note = holdsMedia(nodes);
+	if (rule === FREE) {
+		if (!sends) return FREE;
+		return ask(async ([o]) => ({ title: `Run the pipeline ${field(o, 'filepath')}`, detail: [isJsonObject(o) ? `With ${quoted(o.data)}` : undefined, note].filter(Boolean).join(' ') }), { grant: 'mediaGenerations', unasked: MEDIA_CAP });
+	}
+	if (rule.tier === 'never') return rule;
+	const own = rule.card;
+	const card: CardBuilder = async (params, n) => {
+		const base = await own(params, n);
+		return { ...base, detail: [base.detail, note].filter(Boolean).join(' ') };
+	};
+	return { ...rule, card, ...(sends ? { unasked: MEDIA_CAP } : {}) };
+}
+
 /** The pipeline submit({ name }) names: an address the server resolves. */
 function submitRun([o]: readonly unknown[]): RunTarget {
 	return { address: isJsonObject(o) && typeof o.name === 'string' && o.name ? o.name : undefined };
@@ -1051,6 +1130,7 @@ function cardNames(client: ClientGetter, vfs: IWorkspaceFileSystem, signal: Abor
 		connectionName: (credentialId) => capped(async () => (await requireClient(client).credentials.get(text(credentialId))).name, text(credentialId), signal),
 		connectionType: (type) => capped(() => typeLabel(text(type)), text(type), signal),
 		connectionsOf: (pipeline) => capped(() => connectionLines(requireClient(client), pipeline), [], signal),
+		mediaIn: (pipeline) => capped<string[] | null>(() => readPipelineMedia(requireClient(client), pipeline), null, signal),
 		app: (appId, folder) =>
 			capped(
 				async () => {
@@ -1114,8 +1194,8 @@ export class Approvals {
 	private readonly booting = new Map<string, Promise<BootApproval>>();
 	/** The checked view of each client object, so identity holds within a run. */
 	private readonly views = new WeakMap<object, object>();
-	/** How many acts of each capped name (AskRule.unasked) Auto or a grant let through with no card in this run, by act name. */
-	private readonly unaskedCounts = new Map<string, number>();
+	/** How many capped acts Auto or a grant let through with no card in this run, by the cap they count against (AskRule.unasked). */
+	private readonly unaskedCounts = new Map<UnaskedCap, number>();
 	private readonly names: Names;
 
 	constructor(private readonly o: ApprovalsOptions) {
@@ -1204,7 +1284,8 @@ export class Approvals {
 		const rule = code ? onTopOf(rated, code) : rated;
 		if (rule === FREE) return { go: run, source: 'free' };
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
-		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks
+		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks.
+		// A request into the conversation's own run that Auto did not let through is past its cap (mediaRequestRule): it asks, in Auto too
 		const target = rule.target?.(act.params);
 		const own = (): RunRecord | undefined => (target ? this.o.runs?.owned(target) : undefined);
 		const unasked = (): { go: () => Promise<string>; source: BootApproval } | null => {
@@ -1216,7 +1297,7 @@ export class Approvals {
 		};
 		const now = unasked();
 		if (now) return now;
-		if (target && this.prefs().mode === 'auto') return refuseForeign();
+		if (target && this.prefs().mode === 'auto' && !own()) return refuseForeign();
 
 		const built = await rule.card(act.params, this.names);
 		const card = target ? { ...built, detail: [built.detail, await this.startedBy(target)].filter(Boolean).join(' ') } : built;
@@ -1224,7 +1305,7 @@ export class Approvals {
 		// the settings may have changed while the names were looked up
 		const later = unasked();
 		if (later) return later;
-		if (target && this.prefs().mode === 'auto') return refuseForeign();
+		if (target && this.prefs().mode === 'auto' && !own()) return refuseForeign();
 		if (!this.o.ask) throw new Error(noChat(card.title));
 		// step: a build waiting on this boot card resolves what it will read first (onBootCard), so the card covers it; the
 		// wait is bounded, and past it the card shows and the build resolves after the approval instead
@@ -1239,7 +1320,7 @@ export class Approvals {
 
 		// step: past its cap for the run the card says so and offers no Always allow: neither Auto nor the grant is why it asks
 		const cappedCard = rule.unasked ? { ...card, detail: [card.detail, rule.unasked.past].filter(Boolean).join(' ') } : card;
-		let pastCap = this.pastCap(rule, act);
+		let pastCap = this.pastCap(rule);
 		const told = pastCap ? cappedCard : card;
 		// without settings an Always click would save nothing; on a run this conversation did not start the grant would not cover the next one
 		const asking = this.o.ask(rule.grant && this.o.settings && (!target || own()) && !pastCap ? { ...told, alwaysLabel: ALWAYS_LABELS[rule.grant] } : told);
@@ -1249,7 +1330,7 @@ export class Approvals {
 		let approvedBySettings = false;
 		const off = this.o.settings?.subscribe(() => {
 			if (approvedBySettings) return;
-			if (this.pastCap(rule, act)) {
+			if (this.pastCap(rule)) {
 				// step: the cap filled while the card waited (the same change approved the cards raised before it, whose
 				// listeners ran first): from now on it asks as a card past the cap does, so it is redrawn as one, once
 				if (!pastCap) {
@@ -1266,7 +1347,7 @@ export class Approvals {
 			}
 			// step: a card the settings approve is let through with no click, so it counts toward the cap
 			approvedBySettings = true;
-			this.countUnasked(rule, act);
+			this.countUnasked(rule);
 			asking.approve();
 		});
 		let answer: ChatAskAnswer;
@@ -1293,26 +1374,26 @@ export class Approvals {
 	 * wave that arrive together cannot pass the cap between them.
 	 */
 	private letThrough(rule: AskRule, act: ToolAct, run: () => Promise<string>): (() => Promise<string>) | null {
-		if (!allowed(rule, this.prefs()) || this.pastCap(rule, act)) return null;
+		if (!allowed(rule, this.prefs()) || this.pastCap(rule)) return null;
 		const target = rule.target?.(act.params);
 		if (!target) {
-			this.countUnasked(rule, act);
+			this.countUnasked(rule);
 			return this.withPass(act, run);
 		}
 		const record = this.o.runs?.owned(target);
 		if (!record) return null;
-		this.countUnasked(rule, act);
+		this.countUnasked(rule);
 		return this.withPass(act, this.rechecked(act.name, target, record, run));
 	}
 
-	/** Whether this run already let through as many of a capped act with no card as its rule allows (AskRule.unasked); never for an uncapped one. */
-	private pastCap(rule: AskRule, act: ToolAct): boolean {
-		return rule.unasked !== undefined && (this.unaskedCounts.get(act.name) ?? 0) >= rule.unasked.max;
+	/** Whether this run already let through as many acts with no card as the rule's cap allows (AskRule.unasked), counting every act of that cap; never for an uncapped one. */
+	private pastCap(rule: AskRule): boolean {
+		return rule.unasked !== undefined && (this.unaskedCounts.get(rule.unasked) ?? 0) >= rule.unasked.max;
 	}
 
-	/** Counts one capped act let through with no card (Auto, the grant, or a settings change that approved its card). */
-	private countUnasked(rule: AskRule, act: ToolAct): void {
-		if (rule.unasked) this.unaskedCounts.set(act.name, (this.unaskedCounts.get(act.name) ?? 0) + 1);
+	/** Counts one capped act let through with no card (Auto, the grant, or a settings change that approved its card), against its rule's cap. */
+	private countUnasked(rule: AskRule): void {
+		if (rule.unasked) this.unaskedCounts.set(rule.unasked, (this.unaskedCounts.get(rule.unasked) ?? 0) + 1);
 	}
 
 	/**
@@ -1435,13 +1516,41 @@ export class Approvals {
 		}
 	}
 
+	/** rate() for the approve step (ratedAsListed), with what a pipeline that makes media adds (withMedia). */
+	private async rated(act: ToolAct): Promise<Rule> {
+		return this.withMedia(act, await this.ratedAsListed(act));
+	}
+
+	/**
+	 * A call's rule once media is in it. A request into a run of this conversation's whose pipeline makes media
+	 * (RunRecord.media: send, chat, tool, a submit by token) is a generation: generate_media's grant and cap
+	 * (mediaRequestRule), on that run alone. A run of a pipeline (use, submit, restart) that holds a media node,
+	 * or whose node list could not be read, says so on the card it shows, and a submit that sends data with it
+	 * counts as a generation too (startsMedia). The pipeline is the one the call sends. An app's pipe by reference
+	 * sends none, so its card says nothing of it; the run it starts is marked from the pipeline its control holds
+	 * (RunLedger). A submit by name sends none either and starts no run of this conversation's: it asks in Ask,
+	 * and Auto refuses it.
+	 */
+	private async withMedia(act: ToolAct, rule: Rule): Promise<Rule> {
+		if (rule !== FREE && rule.tier === 'never') return rule;
+		const into = requestRun(act.name, act.params);
+		if (into && this.o.runs?.owned(into)?.media) return mediaRequestRule(act.name);
+		const [o] = act.params;
+		if (!PIPELINE_RUNS.has(act.name) || !isJsonObject(o) || !isJsonObject(o.pipeline)) return rule;
+		// step: a free run that sends nothing shows no card and is counted at none, so its nodes need no read
+		const sends = act.name === 'submit' && o.data !== undefined;
+		if (rule === FREE && !sends) return rule;
+		const nodes = await this.names.mediaIn(o.pipeline);
+		return nodes !== null && nodes.length === 0 ? rule : startsMedia(rule, nodes, sends);
+	}
+
 	/**
 	 * rate() for the approve step. A grant never covers running the code of an app the agent wrote or
 	 * deployed (agentMade): booting it, clicking in it (use_app), or running its pipe by reference. A
 	 * call that a matching run record made free gets its listed ask back when the run's control is gone
 	 * or the workspace switched scope (RunLedger.recheck), so Ask shows the card and Auto refuses.
 	 */
-	private async rated(act: ToolAct): Promise<Rule> {
+	private async ratedAsListed(act: ToolAct): Promise<Rule> {
 		const rule = rate(act.name, act.params, true, this.o.runs, this.o.vfs);
 		if (rule !== FREE && rule.tier === 'ask' && rule.grant && (act.name === BOOT_ACT || act.name === USE_APP || PIPELINE_RUNS.has(act.name)) && (await this.agentMade(act))) return agentCodeRule(rule);
 		// step: a deploy of a folder whose app id another folder also claims ships this folder as that app's next version, so it asks with no grant

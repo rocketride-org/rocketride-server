@@ -49,6 +49,7 @@ import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { RunRecord } from '../turn';
 import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, workspacePath, type ClientGetter, type JsonObject } from './common';
 import { envRefusal } from './filesystem';
+import { readPipelineMedia } from './media';
 import { AGENT_TRACE_LEVEL, requestTrace, tracedWires } from './runTrace';
 
 // =============================================================================
@@ -495,6 +496,9 @@ function callFailure(method: string, err: unknown): Error {
  *   under the same token, so a reply replaces the record of its own token and leaves every other
  *   record as it is. Nothing is stopped for the agent: a run stops when it is terminated or its idle
  *   ttl ends.
+ * - A record says whether the run's pipeline holds a media node (`media`, read from the pipeline the call
+ *   sent, or from the run's control when it sent none): every request into such a run counts as a
+ *   generate_media call (approval.ts, MEDIA_CAP), so a run cannot carry generations past the cap.
  * Records live in the session file, so a reloaded conversation still owns its runs.
  */
 
@@ -669,10 +673,12 @@ export class RunLedger implements RunOwnership {
 		const ignored = Array.isArray(result.ignored) && result.ignored.includes('pipeline');
 		const path = ignored ? undefined : fileOf(options);
 		const wires = ignored ? earlier?.wires : result.converged === 'started' || earlier?.wires ? tracedWires(options) : undefined;
+		// step: a run that ignored the pipeline sent goes on running its own, so that one says whether it makes media
+		const sent = !ignored && isJsonObject(options) && isJsonObject(options.pipeline) ? options.pipeline : undefined;
 		let record: RunRecord;
 		try {
-			const status = await this.status(token);
-			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId, path: unsaved() ? path : undefined, wires, logSeq: earlier?.logSeq };
+			const [status, media] = await Promise.all([this.status(token), this.makesMedia(token, sent)]);
+			record = { token, projectId: status.project_id, source: status.source, startTime: status.startTime, scopeKey: this.o.scopeKey, conversationId: this.o.conversationId, path: unsaved() ? path : undefined, wires, logSeq: earlier?.logSeq, ...(media ? { media } : {}) };
 		} catch (err) {
 			console.log(`[agent] run ${token} answered, but its status could not be read, so no new record of it is written: ${messageOf(err)}`);
 			return;
@@ -687,17 +693,42 @@ export class RunLedger implements RunOwnership {
 		replace(this.started);
 	}
 
-	/** Refreshes a record after a restart, which keeps the run's trace level, and its pipeline when it sent none; one whose status cannot be read stays as it was, and its recheck then fails. */
+	/**
+	 * Refreshes a record after a restart, which keeps the run's trace level, and its pipeline when it sent none; one
+	 * whose status cannot be read stays as it was, and its recheck then fails. A pipeline sent says again whether the
+	 * run makes media.
+	 */
 	private async refresh(record: RunRecord, options: unknown): Promise<void> {
-		if (isJsonObject(options) && options.pipeline) {
+		if (isJsonObject(options) && isJsonObject(options.pipeline)) {
 			record.path = fileOf(options);
 			if (record.wires) record.wires = tracedWires({ pipelineTraceLevel: AGENT_TRACE_LEVEL, ...options });
+			if (await this.makesMedia(record.token, options.pipeline)) record.media = true;
+			else delete record.media;
 		}
 		try {
 			const status = await this.status(record.token);
 			Object.assign(record, { projectId: status.project_id, source: status.source, startTime: status.startTime });
 		} catch (err) {
 			console.log(`[agent] run ${record.token} restarted, but its status could not be read: ${messageOf(err)}`);
+		}
+	}
+
+	/**
+	 * Whether a run's pipeline holds a media node (mediaNodesIn): the pipeline the call sent, else the one the run's
+	 * control holds (an app's pipe by reference sends none, and a run that ignored the pipeline sent runs its own). A
+	 * pipeline with no component holds none, and the services list is not read for it. A pipeline or a services list
+	 * that cannot be read counts as holding one, so a failed read never lifts the cap.
+	 *
+	 * @param sent - The pipeline the call sent and the run took; undefined when there is none.
+	 */
+	private async makesMedia(token: string, sent: JsonObject | undefined): Promise<boolean> {
+		const client = this.o.client();
+		try {
+			if (!client) throw new Error('not connected');
+			return (await readPipelineMedia(client, sent ?? (await client.getTaskPipeline(token)))).length > 0;
+		} catch (err) {
+			console.log(`[agent] whether run ${token} makes media could not be read, so its requests count as generations: ${messageOf(err)}`);
+			return true;
 		}
 	}
 

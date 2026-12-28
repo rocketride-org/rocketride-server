@@ -199,6 +199,13 @@ export interface RunRecord {
 	wires?: Wire[];
 	/** Where in the run log the last traced request was read, so the next account starts there and not at the run's start. */
 	logSeq?: number;
+	/**
+	 * True when the run's pipeline holds a media node (media.ts mediaNodesIn), or could not be read to say it holds
+	 * none: each request sent into the run counts as a generate_media call (approval.ts, MEDIA_CAP). Set from the
+	 * pipeline the call that started or restarted the run sent, since the record keeps no pipeline of its own;
+	 * left out for a run that makes none.
+	 */
+	media?: boolean;
 }
 
 /** How one turn ended. */

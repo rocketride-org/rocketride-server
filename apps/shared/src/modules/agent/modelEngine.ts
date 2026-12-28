@@ -83,6 +83,18 @@ function mediaKindOf(name: string, summary: ServiceSummary): MediaKind | undefin
 	return MEDIA_KINDS.find((kind) => out.includes(kind) && summary.classType?.includes(kind));
 }
 
+/**
+ * The engine's media nodes by service, each with its title: every node of the services list that mediaKindOf
+ * classes as one, the same test that picks the nodes generate_media chooses among, whether or not its full
+ * definition can be read. The approvals read it to tell a pipeline that makes media (approval.ts, MEDIA_CAP).
+ *
+ * @throws When the services list cannot be read.
+ */
+export async function readMediaServices(c: Pick<RocketRideClient, 'getServices'>): Promise<ReadonlyMap<string, string>> {
+	const { services } = await c.getServices();
+	return new Map(Object.entries(services).flatMap(([name, summary]): Array<[string, string]> => (mediaKindOf(name, summary) ? [[name, summary.title || name]] : [])));
+}
+
 /** The names of the nodes among the engine's service summaries whose full definitions are read: the providers' and the media nodes'. */
 function definedNodesOf(services: Readonly<Record<string, ServiceSummary>>): string[] {
 	return Object.entries(services).flatMap(([name, summary]) => (providerCredentialOf(name, summary) || mediaKindOf(name, summary) ? [name] : []));

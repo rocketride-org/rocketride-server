@@ -52,13 +52,13 @@
  *   is in its context and the transcript; file_url links nothing but files under the caller's own .tmp.
  */
 
-import type { Answer, MediaItem } from 'rocketride';
+import type { Answer, MediaItem, RocketRideClient } from 'rocketride';
 
 import { MEDIA_KINDS, MEDIA_MODEL_NOUNS, MEDIA_NOUNS, MEDIA_TITLES, mediaReady, type MediaKind, type MediaOffer, type MediaSettings } from '../model';
-import { mediaFor, sendMedia, type MediaTarget } from '../modelEngine';
+import { mediaFor, readMediaServices, sendMedia, type MediaTarget } from '../modelEngine';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { NeedsInputRequest } from '../turn';
-import { brief, findSecrets, textArg, type ClientGetter } from './common';
+import { brief, findSecrets, isJsonObject, textArg, type ClientGetter } from './common';
 
 // =============================================================================
 // CONSTANTS
@@ -253,6 +253,33 @@ export class MediaToolkit extends AgentToolkit {
 // =============================================================================
 // HELPERS
 // =============================================================================
+
+/**
+ * The media nodes a pipeline holds, by title, in its order: each of its components whose provider is one of the
+ * engine's media nodes (readMediaServices). A tool_pipe's inline sub-pipeline is wired on the same canvas, so its
+ * nodes are among the components; nothing outside the document is read.
+ *
+ * @param pipeline - The pipeline document, as a run call sends it.
+ * @param media - The engine's media nodes, by service, with their titles.
+ */
+function mediaNodesIn(pipeline: unknown, media: ReadonlyMap<string, string>): string[] {
+	const components = isJsonObject(pipeline) && Array.isArray(pipeline.components) ? pipeline.components.filter(isJsonObject) : [];
+	return components.flatMap((component) => {
+		const title = typeof component.provider === 'string' ? media.get(component.provider) : undefined;
+		return title === undefined ? [] : [title];
+	});
+}
+
+/**
+ * The media nodes a pipeline holds, by title (mediaNodesIn), against the engine's services list. A pipeline with no
+ * component holds none, and the list is not read for it.
+ *
+ * @throws When the services list cannot be read.
+ */
+export async function readPipelineMedia(client: Pick<RocketRideClient, 'getServices'>, pipeline: unknown): Promise<string[]> {
+	if (!isJsonObject(pipeline) || !Array.isArray(pipeline.components) || pipeline.components.length === 0) return [];
+	return mediaNodesIn(pipeline, await readMediaServices(client));
+}
 
 /**
  * The kind argument.

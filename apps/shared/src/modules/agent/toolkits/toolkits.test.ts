@@ -64,6 +64,7 @@ import { isJsonObject, redactSecrets, redactText, type ChoiceFn, type JsonObject
 import { AGENT_ORIGIN, agentMarkedUnder, FILE_URL_SECONDS, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
 import { FindModelToolkit } from './findModel';
 import { InventoryToolkit } from './inventory';
+import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN } from './media';
 import { validateNote, validateSaved } from './pipelineValidate';
 import { TRACE_MARK, requestTrace, tracedWires } from './runTrace';
 import { NODE_TEMPLATES } from './nodeTemplates.generated';
@@ -2163,6 +2164,149 @@ test("send, chat and tool are free on the conversation's own run, still so once 
 	await toolIn('auto').execute(dataCalls(MINE)[0]);
 	assert.equal(asked.cards.length, 3, 'a changed start time asks nothing');
 	assert.equal(reached(), 7, 'every call reached its own run');
+});
+
+/** The conversation's run of a pipeline that holds a media node: `use` of MEDIA_PIPE starts it. */
+const MEDIA_RUN = controlId('3ed1a003');
+const MEDIA_RUN_STATUS = { project_id: 'p-gen', source: 'webhook_1', startTime: 2001, name: 'webhook_1' };
+
+/** A pipeline the user wrote that makes images: a webhook into OpenAI Images, answered back. */
+const MEDIA_PIPE = JSON.stringify({
+	schema: 2,
+	project_id: 'p-gen',
+	source: 'webhook_1',
+	components: [
+		{ id: 'webhook_1', provider: 'rocketride.webhook', config: {} },
+		{ id: 'image_1', provider: 'rocketride.image_generate_openai', config: { model: 'image-model-2' }, input: [{ lane: 'questions', from: 'webhook_1' }] },
+		{ id: 'response_1', provider: 'rocketride.response_answers', config: {}, input: [{ lane: 'answers', from: 'image_1' }] },
+	],
+});
+
+/** The engine's services list as getServices serves it: a media node (its questions lane gives answers and an image, and it is classed so), and two that are none. */
+const MEDIA_CATALOG = {
+	'rocketride.webhook': { title: 'Webhook', classType: ['source'] },
+	'rocketride.image_generate_openai': { title: 'OpenAI Images', classType: ['image'], lanes: { questions: ['answers', 'image'] } },
+	'rocketride.response_answers': { title: 'Answers', classType: ['response'] },
+};
+
+/** The sentence a capped act's card adds once the turn's unasked generations reach the cap (approval.ts, MEDIA_CAP). */
+const CAP_SENTENCE = new RegExp(`This turn already generated ${GENERATIONS_UNASKED_PER_TURN} times without asking`);
+
+/**
+ * One turn's real Approvals over a scripted client with two of the conversation's runs to be: `use` of
+ * pipelines/chat.pipe (no media node) starts MINE and `use` of pipelines/gen.pipe (MEDIA_PIPE) starts
+ * MEDIA_RUN. `generate()` lets one generate_media act through these approvals, as the media tool's call is.
+ */
+function mediaRunFixture(mode: ApprovalPrefs['mode'], grants: Grant[], answers: ChatAskAnswer[] = [], vfs = new MemoryWorkspace({ ...CHAT_PIPE, 'pipelines/gen.pipe': MEDIA_PIPE })) {
+	const runs = new Map<string, RunStatus>();
+	const { client, calls } = scriptedClient({
+		getServices: { services: MEDIA_CATALOG },
+		use: (o: { pipeline?: { project_id?: string } }) => {
+			const [token, status] = o.pipeline?.project_id === 'p-gen' ? [MEDIA_RUN, MEDIA_RUN_STATUS] : [MINE, MINE_RUN];
+			runs.set(token, status);
+			return { token, reused: false, converged: 'started' };
+		},
+		getTaskStatus: (token: string) => ({ ...runs.get(token), completed: false, state: 2 }),
+		getTasks: () => [],
+		chat: { answers: ['ok'] },
+		send: { answers: ['ok'] },
+		tool: { ok: true },
+		submit: { answers: ['ok'] },
+	});
+	Object.assign(client, { getAccountInfo: () => ({ userId: ME_USER }) });
+	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const asked = fakeAsk(answers);
+	const approvals = new Approvals({ client: () => client, vfs, ask: asked.ask, settings: fakeSettings(mode, grants), signal: new AbortController().signal, runs: ledger });
+	const tool = toolOf(new RocketRideClientToolkit(approvals.client, vfs, undefined, ledger), 'rocketride_client', approvals);
+	let generated = 0;
+	const generate = async (): Promise<void> => {
+		const go = await approvals.approve({ name: GENERATE_MEDIA_TOOL, params: ['an image', 'OpenAI Images', 'Image Model 2', 'A fox.', 'OpenAI'] }, async () => String((generated += 1)));
+		await go();
+	};
+	const reached = (method: string, token = MEDIA_RUN): number =>
+		calls.filter(([called, params]) => called === method && (method === 'send' ? params[0] : isJsonObject(params[0]) ? params[0].token : undefined) === token).length;
+	return { tool, asked, generate, generated: () => generated, reached, calls };
+}
+
+/** The two settings that let a generation through with no card, under the cap. */
+const UNASKED_MEDIA: ReadonlyArray<readonly [label: string, mode: ApprovalPrefs['mode'], grants: Grant[]]> = [
+	['the media grant', 'ask', ['mediaGenerations']],
+	['Auto', 'auto', []],
+];
+
+test(`a chat to the conversation's own run of a pipeline that holds a media node counts as a generation: past ${GENERATIONS_UNASKED_PER_TURN} unasked generations in a turn it asks, with the capped card, and a click runs that one call; under the media grant and in Auto`, async () => {
+	for (const [label, mode, grants] of UNASKED_MEDIA) {
+		const { tool, asked, generate, reached } = mediaRunFixture(mode, grants, ['approve']);
+		for (let i = 0; i < GENERATIONS_UNASKED_PER_TURN; i++) await generate();
+		assert.equal(asked.cards.length, 0, `${label}: ${GENERATIONS_UNASKED_PER_TURN} generations ran with no card`);
+		await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/gen.pipe' }] });
+		assert.equal(asked.cards.length, 0, `${label}: starting the user's own pipeline asks nothing`);
+
+		await tool.execute({ method: 'chat', params: [{ token: MEDIA_RUN, question: 'A fox.' }] });
+		assert.equal(asked.cards.length, 1, `${label}: the chat past the cap asks`);
+		const [card] = asked.cards;
+		assert.equal(card.alwaysLabel, undefined, `${label}: past the cap the card offers no Always allow`);
+		assert.match(card.detail ?? '', CAP_SENTENCE, `${label}: and says why it asks`);
+		assert.match(card.detail ?? '', /generates media/, `${label}: and that the run makes media`);
+		assert.equal(reached('chat'), 1, `${label}: the click ran that one call`);
+
+		for (const call of [
+			{ method: 'chat', params: [{ token: MEDIA_RUN, question: 'Another fox.' }] },
+			{ method: 'send', params: [MEDIA_RUN, 'A third fox.'] },
+			{ method: 'tool', params: [{ token: MEDIA_RUN, tool: 'image_1.generate', input: { q: 'A fourth fox.' } }] },
+			{ method: 'submit', params: [{ token: MEDIA_RUN, data: 'A fifth fox.' }] },
+		])
+			await assert.rejects(tool.execute(call), /declined/, `${label}: ${call.method} to the media run asks again, and a no runs nothing`);
+		assert.equal(asked.cards.length, 5, `${label}: one card per call`);
+		assert.deepEqual(
+			['chat', 'send', 'tool', 'submit'].map((method) => reached(method)),
+			[1, 0, 0, 0],
+			`${label}: nothing past the approved call reached the run`
+		);
+	}
+});
+
+test(`generate_media and the calls into a media run share the one count of ${GENERATIONS_UNASKED_PER_TURN}; a run whose pipeline holds no media node is not counted; under the media grant and in Auto`, async () => {
+	for (const [label, mode, grants] of UNASKED_MEDIA) {
+		const { tool, asked, generate, generated, reached } = mediaRunFixture(mode, grants);
+		await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+		await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/gen.pipe' }] });
+		for (let i = 0; i < 6; i++) await tool.execute({ method: 'chat', params: [{ token: MINE, question: `Hello ${i}.` }] });
+		assert.equal(reached('chat', MINE), 6, `${label}: a run with no media node takes every call`);
+		assert.equal(asked.cards.length, 0, `${label}: with no card, and none of them counts`);
+
+		await generate();
+		await generate();
+		await tool.execute({ method: 'chat', params: [{ token: MEDIA_RUN, question: 'A fox.' }] });
+		await tool.execute({ method: 'send', params: [MEDIA_RUN, 'An owl.'] });
+		assert.equal(asked.cards.length, 0, `${label}: two generations and two calls into the media run make ${GENERATIONS_UNASKED_PER_TURN}, with no card`);
+
+		await assert.rejects(generate(), /declined/, `${label}: the next generation asks`);
+		await assert.rejects(tool.execute({ method: 'chat', params: [{ token: MEDIA_RUN, question: 'A cat.' }] }), /declined/, `${label}: and so does the next call into the media run`);
+		assert.equal(asked.cards.length, 2);
+		for (const card of asked.cards) assert.match(card.detail ?? '', CAP_SENTENCE, `${label}: each with the capped card`);
+		assert.equal(generated(), 2, `${label}: no generation ran past the cap`);
+		assert.equal(reached('chat') + reached('send'), 2, `${label}: no call into the media run went past the cap`);
+		await tool.execute({ method: 'chat', params: [{ token: MINE, question: 'Still there?' }] });
+		assert.equal(asked.cards.length, 2, `${label}: the run with no media node still takes calls with no card`);
+	}
+});
+
+test('the card that starts a pipeline holding a media node names it and says it makes media; a submit that starts one with data counts as a generation', async () => {
+	const vfs = new MemoryWorkspace({ ...CHAT_PIPE });
+	await vfs.write('pipelines/gen.pipe', MEDIA_PIPE, AGENT_ORIGIN);
+	const { tool, asked } = mediaRunFixture('ask', [], [], vfs);
+	await assert.rejects(tool.execute({ method: 'use', params: [{ filepath: 'pipelines/gen.pipe' }] }), /declined/);
+	assert.equal(asked.cards.length, 1);
+	assert.match(asked.cards[0].detail ?? '', /It holds OpenAI Images, which generates media and may spend your provider credit\./, 'the start card says the pipeline makes media, by node');
+
+	for (const [label, mode, grants] of UNASKED_MEDIA) {
+		const user = mediaRunFixture(mode, grants);
+		for (let i = 0; i < GENERATIONS_UNASKED_PER_TURN; i++) await user.tool.execute({ method: 'submit', params: [{ filepath: 'pipelines/gen.pipe', data: `Fox ${i}.` }] });
+		assert.equal(user.asked.cards.length, 0, `${label}: ${GENERATIONS_UNASKED_PER_TURN} submits with data run with no card`);
+		await assert.rejects(user.tool.execute({ method: 'submit', params: [{ filepath: 'pipelines/gen.pipe', data: 'One fox too many.' }] }), /declined/, `${label}: the next one asks`);
+		assert.match(user.asked.cards[0]?.detail ?? '', CAP_SENTENCE, `${label}: with the capped card`);
+	}
 });
 
 test('submit runs a workspace file like use and refuses an inline pipeline; a submit by name, or a tool address beside its own token, gets a card in Ask and is refused in Auto', async () => {
