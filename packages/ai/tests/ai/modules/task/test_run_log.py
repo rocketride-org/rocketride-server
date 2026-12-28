@@ -2063,6 +2063,32 @@ async def test_two_hundred_small_runs_keep_every_one_of_their_segments(istore, s
     assert 'run-0' in await stored_segment_text(istore, 0)
 
 
+def _store_deletes(monkeypatch, writer) -> list:
+    """
+    One future per store delete the writer's retention starts, done when that delete has ended.
+
+    Retention deletes an evicted segment's store object in a task of its own and waits for none of them.
+    A test awaits these futures where it would otherwise sleep and hope the deletes had run.
+    """
+    ended: list = []
+    real = writer._delete_store_segment
+
+    def tracked(seg_id):
+        done = asyncio.get_running_loop().create_future()
+        ended.append(done)
+
+        async def delete():
+            try:
+                return await real(seg_id)
+            finally:
+                done.set_result(None)
+
+        return delete()
+
+    monkeypatch.setattr(writer, '_delete_store_segment', tracked)
+    return ended
+
+
 @pytest.mark.asyncio
 async def test_a_stream_over_its_byte_budget_evicts_its_oldest_segments_first(istore, spool_root, monkeypatch):
     """The budget is the stored size of the sealed segments: the oldest go until the rest fit, the newest stay."""
@@ -2072,10 +2098,12 @@ async def test_a_stream_over_its_byte_budget_evicts_its_oldest_segments_first(is
     monkeypatch.setattr(run_log, 'CONST_LOG_RETAINED_BYTES', budget, raising=False)
     stamp, raise_floor, _ = make_stamp()
     writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    deletes = _store_deletes(monkeypatch, writer)
     for _ in range(200):
         writer.append(stamp(narration_event('b' * 64)))
         await writer._drain_uploads()
-    await asyncio.sleep(0.05)
+    assert deletes, 'nothing was evicted'
+    await asyncio.gather(*deletes)
     sealed = int(writer._control['nextSegmentId'])
     assert sealed > 16
 
@@ -2130,12 +2158,14 @@ async def test_one_run_over_the_byte_budget_keeps_its_newest_segments_and_stays_
     monkeypatch.setattr(run_log, 'CONST_LOG_RETAINED_BYTES', 8192, raising=False)
     stamp, raise_floor, _ = make_stamp()
     writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    deletes = _store_deletes(monkeypatch, writer)
     begin_seq = writer.chapter_begin_seq
     for index in range(200):
         writer.append(stamp(narration_event(f'line-{index:03d} ' + 'k' * 64)))
         await writer._drain_uploads()
     assert await writer.end_run('ok') is True
-    await asyncio.sleep(0.05)
+    assert deletes, 'nothing was evicted'
+    await asyncio.gather(*deletes)
 
     # The run's chapter is still listed, though its first segments are gone
     reader = run_log.RunLogReader(make_file_store(istore), OWNER, PROJECT, SOURCE, KIND, spool_root=spool_root)
