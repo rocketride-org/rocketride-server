@@ -871,6 +871,13 @@ class TestRequestShapes:
         assert mock_request.call_count == 1
 
     @patch.object(requests.Session, 'request')
+    def test_file_download_reads_an_as_text_of_none_as_not_given(self, mock_request):
+        """LangChain and Deep Agent pass None for an optional argument the model left out."""
+        mock_request.return_value = _resp(200, json_data={'success': True}, content=b'hello')
+        result = _instance(tool_groups=ALL_GROUPS).file_download({'file_id': 1, 'as_text': None})
+        assert result['content_base64'] == 'aGVsbG8='
+
+    @patch.object(requests.Session, 'request')
     def test_file_create_rejects_bad_base64(self, mock_request):
         with pytest.raises(ValueError, match='not valid base64'):
             _instance(tool_groups=ALL_GROUPS).file_create({'file_name': 'a.txt', 'content_base64': 'not base64!!'})
@@ -887,6 +894,13 @@ class TestRequestShapes:
             with pytest.raises(ValueError, match='"done" must be "0" \\(reopen\\) or "1" \\(done\\)'):
                 _instance(tool_groups=ALL_GROUPS).activity_mark_done({'activity_id': 7, 'done': done})
         assert mock_request.call_count == 1
+
+    @patch.object(requests.Session, 'request')
+    def test_activity_mark_done_reads_a_done_of_none_as_not_given(self, mock_request):
+        """LangChain and Deep Agent pass None for an optional argument the model left out: the activity is marked done."""
+        mock_request.return_value = _ok({'id': 7, 'done': True})
+        _instance(tool_groups=ALL_GROUPS).activity_mark_done({'activity_id': 7, 'done': None})
+        assert mock_request.call_args[1]['json'] == {'done': 1}
 
 
 class TestNonDictPayloads:
