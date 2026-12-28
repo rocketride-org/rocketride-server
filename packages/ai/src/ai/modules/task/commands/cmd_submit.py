@@ -165,6 +165,10 @@ class SubmitCommands(DAPConn):
                 'Pass exactly one of name, pipeline (or filepath) or app',
                 field='name',
             )
+        # An endpoints-scoped key may only submit by name (never the @spec or app-pipe execute path),
+        # matching TaskConn.on_receive's refusal of execute before permission or payload checks.
+        if name is None and getattr(info, 'endpoints', None) is not None:
+            raise PermissionError('Command not permitted for an API key with an endpoints scope')
         refuse_team_option(args)
 
         # Step 2: the inline payload fits, or the SDK streams it
@@ -509,7 +513,19 @@ class SubmitCommands(DAPConn):
                 # failed. A write or close the engine refused raised above:
                 # the engine has already put the pipe back (DataConn._process)
                 succeeded = 'error' not in closed_body
+                if not succeeded:
+                    from .cmd_data import _object_error_text, record_object_error
+
+                    err_text = _object_error_text(closed_body)
+                    if err_text:
+                        await record_object_error(self._server, control, task, err_text, trace_id)
                 return closed_body
+            except RuntimeError as exc:
+                from .cmd_data import is_object_runtime_error, record_object_error
+
+                if is_object_runtime_error(exc):
+                    await record_object_error(self._server, control, task, str(exc), trace_id)
+                raise
             finally:
                 if succeeded:
                     control.stats.completedCount += 1

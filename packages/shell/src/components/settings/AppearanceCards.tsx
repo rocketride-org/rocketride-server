@@ -20,7 +20,7 @@ import { CardTitle } from './SettingsParts';
 
 /** A theme's picture: its title bar over its page colour. Literal on purpose: a thumbnail of each theme, drawn while another theme is applied, so the --rr-* tokens (the CURRENT theme) cannot show it. */
 const THEME_ART: Record<string, [string, string]> = {
-	'rocketride-light': ['#f0efe9', '#ffffff'],
+	'rocketride-light': ['#e2e2e0', '#ffffff'],
 	rocketride: ['#1c1c1c', '#0e0e0e'],
 	light: ['#e8e8e8', '#ffffff'],
 	dark: ['#4a4a4a', '#161616'],

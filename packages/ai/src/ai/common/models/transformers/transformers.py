@@ -38,12 +38,24 @@ TASK_OUTPUT_FIELDS: Dict[str, List[str]] = {
     'image-segmentation': ['label', 'score', 'mask'],
     'zero-shot-classification': ['labels', 'scores'],
     'feature-extraction': ['features'],
+    'audio-classification': ['label', 'score'],
+    'zero-shot-audio-classification': ['label', 'score'],
+    'video-classification': ['label', 'score'],
+    'zero-shot-object-detection': ['label', 'score', 'box'],
+    'depth-estimation': ['predicted_depth'],
+    'image-to-text': ['generated_text'],
+    'visual-question-answering': ['answer', 'score'],
 }
 
 
 def _get_output_fields_for_task(task: str) -> List[str]:
     """Get output fields for a task, with fallback to generic."""
     return TASK_OUTPUT_FIELDS.get(task, ['output'])
+
+
+def _input_count(inputs: Any) -> int:
+    """Count the inputs in a call: a list holds many; bytes, an array, a dict or an image is one input."""
+    return len(inputs) if isinstance(inputs, (list, tuple)) else 1
 
 
 class TransformersLoader(BaseLoader):
@@ -290,7 +302,7 @@ class TransformersLoader(BaseLoader):
         if is_pipeline:
             return {
                 'inputs': inputs,
-                'batch_size': len(inputs),
+                'batch_size': _input_count(inputs),
                 'is_pipeline': True,
             }
 
@@ -306,13 +318,13 @@ class TransformersLoader(BaseLoader):
             encoded = tokenizer(inputs, padding=True, truncation=True, return_tensors='pt')
             return {
                 'encoded': encoded,
-                'batch_size': len(inputs),
+                'batch_size': _input_count(inputs),
                 'is_pipeline': False,
             }
         else:
             return {
                 'inputs': inputs,
-                'batch_size': len(inputs),
+                'batch_size': _input_count(inputs),
                 'is_pipeline': True,
             }
 
@@ -648,7 +660,9 @@ class PipelineLocal:
             t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
-        results = TransformersLoader.postprocess(self._pipeline, raw_output, len(inputs), self.output_fields)
+        results = TransformersLoader.postprocess(
+            self._pipeline, raw_output, preprocessed['batch_size'], self.output_fields
+        )
         t_post = (time.perf_counter() - t0) * 1000
 
         # Report all perf counters — same keys as model server response
@@ -794,7 +808,9 @@ class ModelLocal:
             t_gpu = (time.perf_counter() - t0) * 1000
 
         t0 = time.perf_counter()
-        results = TransformersLoader.postprocess(self._model, raw_output, len(inputs), self.output_fields)
+        results = TransformersLoader.postprocess(
+            self._model, raw_output, preprocessed['batch_size'], self.output_fields
+        )
         t_post = (time.perf_counter() - t0) * 1000
 
         # Report all perf counters — same keys as model server response

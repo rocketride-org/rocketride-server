@@ -1,0 +1,17 @@
+{
+  "title": "Image info",
+  "version": "1.0.0",
+  "protocol": "DEV.image_info://",
+  "path": "nodes.DEV__image_info",
+  "prefix": "image_info",
+  "node": "python",
+  "register": "filter",
+  "classType": ["image"],
+  "capabilities": [],
+  "description": ["Reads an image and returns facts about it as JSON text."],
+  "tile": [],
+  "lanes": { "image": ["text"] },
+  "properties": [
+    { "name": "max_side", "type": "integer", "title": "Largest side to analyse (pixels)", "default": 512, "minimum": 16, "maximum": 4096 }
+  ]
+}

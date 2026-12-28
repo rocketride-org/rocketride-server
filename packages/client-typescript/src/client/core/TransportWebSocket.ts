@@ -183,8 +183,13 @@ export class TransportWebSocket extends TransportBase {
 					throw new Error('WebSocket library (ws) not available in Node.js environment. Install it with: npm install ws');
 				}
 				// ws closes on a message over its maxPayload (100 MiB by default): it takes the
-				// server's limit, so an answer the server may send is never refused here
-				socket = new (nodeWs as unknown as new (url: string, options: { maxPayload: number }) => NodeWsInstance)(epoch.uri, { maxPayload: this._maxMessageBytes });
+				// server's limit, so an answer the server may send is never refused here.
+				// Disable perMessageDeflate (matching Python compression=None) so already-compressed
+				// bundles and binary frames are not double-deflated.
+				socket = new (nodeWs as unknown as new (url: string, options: { maxPayload: number; perMessageDeflate: boolean }) => NodeWsInstance)(epoch.uri, {
+					maxPayload: this._maxMessageBytes,
+					perMessageDeflate: false,
+				});
 			}
 
 			if (!this._owns(epoch)) {

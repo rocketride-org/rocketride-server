@@ -33,10 +33,13 @@ import pytest
 from ai.account.deployment_backend import FileDeploymentBackend
 from ai.account.store import StorageError, StorageNotFoundError
 from ai.account.store_providers.filesystem.filesystem import FilesystemStore
-from ai.modules.task.commands import artifact_check
+from ai.modules.task.commands import artifact_check, cmd_pipe
 from ai.modules.task.commands.artifact_check import require_whole_artifact
 
-from .test_cmd_deploy import _account_info, _make_conn, account_stub  # noqa: F401 - a fixture
+from .test_cmd_deploy import _account_info, _make_conn, account_stub, any_readme  # noqa: F401 - fixtures
+
+# Its pipes carry no README, which is not what this file is about
+pytestmark = pytest.mark.usefixtures('any_readme')
 
 ARTIFACT = {'schema': 2, 'project_id': 'proj-1', 'components': []}
 HOOK = {'id': 'webhook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}}
@@ -258,13 +261,19 @@ async def test_a_session_that_ended_during_the_read_moves_nothing(account_stub):
 
 @pytest.mark.asyncio
 async def test_a_version_the_registry_does_not_hold_is_left_to_the_pointer_write(account_stub):  # noqa: F811
-    """Its sentence is the registry's, also for one deleted while its artifact was read."""
+    """Its sentence is the registry's, also for one deleted while its artifact was read.
+
+    The rail's read of the versions, after the artifact's, refuses it in the registry's own words
+    (``FileDeploymentBackend.deploy``) before any pointer is written: a version published meanwhile
+    never slips past the gate.
+    """
     account_stub.deployments_versions.return_value = [{'version': 3}]
     account_stub.deployments_artifact.side_effect = StorageError('acme.proj-1 v9: not in the registry')
     account_stub.deployments_deploy.side_effect = StorageError('acme.proj-1 has no version 9')
 
-    with pytest.raises(StorageError, match='has no version 9'):
+    with pytest.raises(ValueError, match='version 9 is not published for acme.proj-1'):
         await _make_conn(_admin())._deploy_deploy({}, {'projectId': 'proj-1', 'version': 9, 'teamId': '@me'})
+    account_stub.deployments_deploy.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -316,6 +325,30 @@ async def test_a_slow_deploy_never_undoes_what_was_done_meanwhile(then, account_
         'disable': (2, 'disabled'),
         'the same version': (2, 'enabled'),
     }[then]
+
+
+@pytest.mark.asyncio
+async def test_a_removal_while_the_readme_is_read_is_not_undone(account_stub, tmp_path, monkeypatch):  # noqa: F811
+    """The README is read from the store too, so the deploy's last look at its place comes after it."""
+    backend = FileDeploymentBackend(FilesystemStore(f'filesystem://{tmp_path}'))
+    actor = {'userId': 'user-1', 'display': 'A', 'email': 'a@example.com'}
+    for number in (1, 2):
+        await backend.publish('org-1', 'acme.p', {**ONE_SOURCE, 'description': str(number)}, actor)
+        await backend.set_artifact_state('org-1', 'acme.p', number, 'ready', actor)
+    account_stub.review_ladder = False
+    account_stub.deployments_versions, account_stub.deployments_get = backend.versions, backend.get
+    account_stub.deployments_deploy, account_stub.deployments_artifact = backend.deploy, backend.artifact
+    account_stub.deployments_set_state, account_stub.deployments_history = backend.set_state, backend.history
+    conn, place = _make_conn(_account_info()), {'projectId': 'p', 'teamId': '=team/team-1'}
+    await conn._deploy_deploy({}, {**place, 'version': 1})
+
+    async def removed_meanwhile(*_args):
+        await conn._deploy_remove({}, place)
+
+    monkeypatch.setattr(cmd_pipe, 'version_readme_refusal', removed_meanwhile)
+    with pytest.raises(ValueError, match='it was removed, and this request changed nothing'):
+        await conn._deploy_deploy({}, {**place, 'version': 2})
+    assert await backend.get('org-1', '=team/team-1', 'acme.p') is None
 
 
 @pytest.mark.asyncio

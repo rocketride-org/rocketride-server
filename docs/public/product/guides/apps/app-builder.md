@@ -41,8 +41,9 @@ the same loop runs from a terminal or CI.
   registers nothing: it publishes under the fixed id `rocketride`. The
   app's files carry only its slug: the developer id of the organization
   that deploys it is attached at deploy, so every tab works on any app.
-- Catalog nodes only, if the app is headed for the store. Pipelines in a
-  store app use the nodes that ship with the engine and nothing else; see
+- Public nodes only, if the app is headed for the store. Pipelines in a
+  store app use the nodes that ship with the engine and custom nodes that
+  are public; see
   [Adding a pipeline to your app](#adding-a-pipeline-to-your-app).
 
 ## The loop
@@ -156,6 +157,17 @@ organization publishes or disables a version.
 
 A deploy packs the app folder plus any folders listed under
 `appManifest.include`, and nothing else. Every `include` entry must exist.
+The App Builder in the browser packs the app folder only: it warns that the
+listed folders are left out, so deploy an app that needs them from VS Code or
+with `rocketride app deploy`.
+
+A declared icon or README must be a file inside the app folder that the deploy
+carries: not a folder, an absolute path, a path with `..`, or a file under
+`node_modules/` or `dist/`. **Requirements** on the Package tab names each of
+these faults, and Deploy refuses the app for the same ones. That is the App
+Builder in the browser. VS Code does not notice a declared file under
+`node_modules/` or `dist/`: the app deploys without it. `rocketride app verify`
+names it.
 
 A deploy never carries a `.env` file or a credentials file. If the app or an
 `include` folder holds one (`.env`, `.env.local`, `env.local`, `prod.env`,
@@ -199,14 +211,13 @@ There are two ways, and they are different features. See
 is the how-to.
 
 Either way, a pipeline in an app you intend to publish to the store may use
-catalog nodes only: the nodes that ship with the engine, listed in the
-[node catalog](/nodes). A custom node exists only on the engine that loads
-it; RocketRide Cloud loads none, and a few catalog nodes are marked
-unavailable there. Store reviewers reject a pipeline that references
-anything else, and no preflight warns you first. If a step has no catalog
-node, keep that logic in the app, or give an agent step bounded Python
-through the `tool_python` node; ask for a catalog node only for a step
-that must run inside the engine, rather than building one for the app.
+the nodes that ship with the engine, listed in the [node catalog](/nodes), and
+custom nodes that are public. A custom node starts private to its author. On
+RocketRide Cloud, making it public needs a RocketRide review first, as an app
+does, so submit the node before, or together with, the app. A self-hosted
+server has no review step. A few catalog nodes are marked
+unavailable on RocketRide Cloud. No preflight checks which nodes a pipeline
+names, so read your `.pipe` files before you submit.
 
 ### Inside the app: runs per user, on demand
 
@@ -218,12 +229,15 @@ import summarizer from './summarizer.pipe';
 import { useShellConnection } from 'shell';
 
 const { client } = useShellConnection();
-const { token } = await client.use({ pipeline: summarizer, useExisting: true });
+const { token } = await client.use({ pipeline: summarizer });
 ```
 
 Every signed-in user gets their own instance. Start it once per session and
-keep the token; `useExisting: true` re-attaches after a reload instead of
-failing because the pipeline is already running. To run two instances for the
+keep the token. Calling `use()` again with the same pipeline returns the same
+instance (`reused: true`), so a reload re-attaches by itself. Leave
+`useExisting` off: it attaches to the user's live instance even when the
+pipeline differs (ignoring the new pipeline), so after you ship an updated
+`.pipe` a reloading user would keep running the old one. To run two instances for the
 same user at once, give each `use()` its own `token`: it replaces the
 pipeline-id segment of the run's address (`developerId.<token>.source`), one
 segment of letters, digits, `_` and `-`, and is not a credential. The

@@ -36,6 +36,7 @@ from __future__ import annotations
 import base64
 import errno
 import json
+import logging
 import os
 import sys
 import threading
@@ -297,6 +298,26 @@ def test_the_fields_handed_out_cannot_change_the_keyring(ring):
 # =============================================================================
 # Delete, and what a file may hold beside its accounts
 # =============================================================================
+
+
+def test_snapshot_reads_consistent_accounts_and_name_lookups_across_concurrent_writes(ring):
+    levels = [('user', USER)]
+    first = ring.create(ORG, 'user', USER, 'openai', 'first', SECRET).id
+
+    snap = ring.snapshot()
+
+    # A write after the snapshot does not tear it: its rows and its lookups by name are one version
+    ring.delete(first, org_id=ORG)
+    second = ring.create(ORG, 'user', USER, 'openai', 'second', SECRET).id
+
+    assert [row.id for row in snap.list(org_id=ORG)] == [first]
+    assert snap.named(org_id=ORG, levels=levels, provider='openai', name='first').row_id == first
+    assert snap.named(org_id=ORG, levels=levels, provider='openai', name='second') is None
+
+    after = ring.snapshot()
+    assert [row.id for row in after.list(org_id=ORG)] == [second]
+    assert after.named(org_id=ORG, levels=levels, provider='openai', name='first') is None
+    assert after.named(org_id=ORG, levels=levels, provider='openai', name='second').row_id == second
 
 
 def test_deleting_an_account_removes_it_alone(ring):
@@ -912,6 +933,88 @@ def test_two_writers_lose_nothing(path):
         assert reader.secret(account.id) == _sealed(f'{prefix}-secret-{n}')
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX flock')
+def test_a_held_write_lock_fails_after_the_wait_and_logs(ring, path, monkeypatch, caplog):
+    import fcntl
+
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path + '.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    try:
+        monkeypatch.setattr(cf, '_LOCK_WAIT_SECS', 0.05)
+        monkeypatch.setattr(cf, '_LOCK_PAUSE_SECS', 0.005)
+        with caplog.at_level(logging.WARNING, logger=cf.__name__):
+            with pytest.raises(CredentialsFileError, match='locked by another writer') as exc:
+                ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+        assert path in str(exc.value)
+        assert any(
+            path in rec.getMessage() and 'locked by another writer' in rec.getMessage() for rec in caplog.records
+        )
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    # A non-contention flock failure refuses right away instead of spinning until the deadline
+    calls = []
+
+    def fail_flock(_fd, _op):
+        calls.append(1)
+        raise OSError(errno.ENOLCK, 'no locks available')
+
+    monkeypatch.setattr(cf, '_LOCK_WAIT_SECS', 10.0)
+    monkeypatch.setattr(fcntl, 'flock', fail_flock)
+    with pytest.raises(CredentialsFileError, match='cannot be locked for writing'):
+        ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX flock')
+def test_a_waiting_write_does_not_block_reads_and_finishes_on_release(ring, path, monkeypatch):
+    import fcntl
+
+    existing = ring.create(ORG, 'user', USER, 'openai', 'first', SECRET)
+    waiting = threading.Event()
+    real_flock = fcntl.flock
+
+    def tracked_flock(fd, op):
+        try:
+            return real_flock(fd, op)
+        except BlockingIOError:
+            waiting.set()
+            raise
+
+    monkeypatch.setattr(cf, '_LOCK_WAIT_SECS', 2.0)
+    monkeypatch.setattr(cf, '_LOCK_PAUSE_SECS', 0.005)
+    monkeypatch.setattr(fcntl, 'flock', tracked_flock)
+
+    fd = os.open(path + '.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    real_flock(fd, fcntl.LOCK_EX)
+    errors = []
+
+    def write():
+        try:
+            ring.create(ORG, 'user', USER, 'openai', 'second', SECRET)
+        except Exception as e:  # reported below
+            errors.append(e)
+
+    writer = threading.Thread(target=write)
+    try:
+        writer.start()
+        assert waiting.wait(timeout=1.0), 'writer did not hit the held lock'
+        # Reads on the same backend proceed while the writer waits for the file lock
+        assert [a.name for a in ring.list()] == ['first']
+        assert ring.get(existing.id) is not None
+        assert writer.is_alive()
+    finally:
+        real_flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+    writer.join(timeout=2.0)
+    assert not writer.is_alive()
+    assert errors == []
+    assert [a.name for a in ring.list()] == ['first', 'second']
+
+
 def test_a_change_on_disk_is_seen_without_a_restart(ring, path):
     stored = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
     assert ring.get(stored.id) is not None
@@ -1312,6 +1415,84 @@ def test_a_secret_edit_on_an_update_that_moves_the_key_is_refused_and_writes_not
     assert _load(path) == before
 
 
+def _keyless_move(host='elsewhere.example'):
+    """The real guard of an update that moves the row's host and carries no key, as the command builds it."""
+    from ai.credentials.credential_types import parse_type
+    from ai.credentials.origins import KeyGuard
+
+    from .types_fixture import field
+
+    ctype = parse_type('db', {'label': 'Db', 'properties': [field('host'), *(field(name) for name in DB_SECRET)]})
+    return KeyGuard(ctype, ('host',), (), (('host', host),), writes_fields=True)
+
+
+def _held_db(ring):
+    """A database connection at db.example holding two of the login's secret fields: its id."""
+    secret = {'password': DB_SECRET['password'], 'sslkey': DB_SECRET['sslkey']}
+    return ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(secret), fields={'host': 'db.example'}).id
+
+
+def test_a_move_whose_edit_removes_every_held_secret_field_is_written(ring):
+    """A connection leaving a credential mode for one that holds no secret: it takes no key to the new place."""
+    from ai.credentials.keyring import SecretEdit
+
+    row_id = _held_db(ring)
+
+    ring.update(
+        row_id,
+        org_id=ORG,
+        fields={'host': 'elsewhere.example'},
+        secret_edit=SecretEdit.of({}, ['password', 'sslkey']),
+        key_guard=_keyless_move(),
+    )
+
+    assert ring.get(row_id).fields == {'host': 'elsewhere.example'}
+    assert json.loads(ring.secret(row_id)) == {}
+
+
+@pytest.mark.parametrize(
+    'edit',
+    [
+        {'fields': {}, 'clear': ['password']},
+        {'fields': {'readPassword': 'read-pass-0002'}, 'clear': ['password', 'sslkey']},
+        {'fields': {'password': 'db-pass-0002'}, 'clear': []},
+    ],
+    ids=['clears only some held fields', 'gives a field beside clearing every held one', 'gives a field'],
+)
+def test_a_move_whose_edit_keeps_or_gives_a_secret_field_is_refused_and_writes_nothing(ring, path, edit):
+    """A kept field would go where the update moves the row; a given one is an edit, never a key carried whole."""
+    from ai.credentials.keyring import SecretEdit
+    from ai.credentials.origins import KeyNotCarried
+
+    row_id = _held_db(ring)
+    before = _load(path)
+
+    with pytest.raises(KeyNotCarried) as refused:
+        ring.update(
+            row_id,
+            org_id=ORG,
+            fields={'host': 'elsewhere.example'},
+            secret_edit=SecretEdit.of(edit['fields'], edit['clear']),
+            key_guard=_keyless_move(),
+        )
+
+    assert refused.value.moved == ('host',)
+    assert _load(path) == before
+
+
+def test_an_edit_removing_every_held_field_on_an_update_that_moves_nothing_is_written(ring):
+    """The rule reads a move alone: the same clear with the host unchanged is the plain clear it always was."""
+    from ai.credentials.keyring import SecretEdit
+
+    row_id = _held_db(ring)
+
+    ring.update(
+        row_id, org_id=ORG, secret_edit=SecretEdit.of({}, ['password', 'sslkey']), key_guard=_keyless_move('db.example')
+    )
+
+    assert ring.get(row_id).fields == {'host': 'db.example'} and json.loads(ring.secret(row_id)) == {}
+
+
 def test_a_secret_edit_beside_a_whole_secret_or_giving_no_field_is_refused(ring, path):
     from ai.credentials.keyring import SecretEdit
 
@@ -1493,3 +1674,58 @@ def test_a_malformed_revision_is_corrupt_and_named(ring, path, value):
     with pytest.raises(CredentialsFileError) as caught:
         ring.list()
     assert str(caught.value) == f'The keyring file {path} is corrupt: account 0 has no valid revision'
+
+
+def test_crash_left_temp_files_are_swept_on_start_and_on_next_write(path):
+    """Leftover .credentials.json.*.tmp and .credentials.key.*.tmp files are removed on startup and on write."""
+    folder = os.path.dirname(path)
+    ring = FileKeyringBackend(path)
+    created = ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+
+    # Plant crash-left temp files for both the keyring and its key, plus an unrelated file
+    # and a sibling backend's live temp file whose basename starts with credentials.json.
+    json_tmp = os.path.join(folder, '.credentials.json.crash1.tmp')
+    key_tmp = os.path.join(folder, '.credentials.key.crash2.tmp')
+    sibling_tmp = os.path.join(folder, '.credentials.json.backup.live1234.tmp')
+    unrelated = os.path.join(folder, '.other.tmp')
+    for target in (json_tmp, key_tmp, sibling_tmp, unrelated):
+        with open(target, 'wb') as f:
+            f.write(b'leftover')
+
+    # Swept on fresh startup (without needing a write)
+    restarted = FileKeyringBackend(path)
+    assert not os.path.exists(json_tmp)
+    assert not os.path.exists(key_tmp)
+    assert os.path.exists(sibling_tmp)
+    assert os.path.exists(unrelated)
+
+    # Plant again while running: swept on the next write under the exclusive lock
+    with open(json_tmp, 'wb') as f:
+        f.write(b'leftover-again')
+    restarted.delete(created.id, org_id=ORG)
+    assert not os.path.exists(json_tmp)
+    assert os.path.exists(sibling_tmp)
+    assert os.path.exists(unrelated)
+
+
+def test_startup_temp_sweep_skips_without_blocking_when_lock_is_busy(path):
+    """Constructor skips the startup temp-file sweep rather than blocking when another writer holds the lock."""
+    from ai.credentials.credentials_file import _exclusive
+
+    folder = os.path.dirname(path)
+    ring = FileKeyringBackend(path)
+    ring.create(ORG, 'user', USER, 'openai', 'work', SECRET)
+
+    in_flight_tmp = os.path.join(folder, '.credentials.json.busy1234.tmp')
+    with open(in_flight_tmp, 'wb') as f:
+        f.write(b'in-flight')
+
+    # Hold the exclusive lock file as another writer would; constructor must return immediately and leave the temp file.
+    with _exclusive(path + '.lock', path):
+        concurrent = FileKeyringBackend(path)
+        assert concurrent.path == os.path.abspath(path)
+        assert os.path.exists(in_flight_tmp)
+
+    # Once the lock is released, a fresh startup sweeps it cleanly.
+    FileKeyringBackend(path)
+    assert not os.path.exists(in_flight_tmp)

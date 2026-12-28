@@ -318,18 +318,22 @@ one call may do. These differ from the node before the doors:
   default, and the undeclared `tx_idle_timeout` and `tx_max_sessions` keys
   changed that and the number of sessions; a pipeline that still sets them
   is refused at validate, start and publish, naming each: remove them.
-- **Statements the door refuses**, in words that name the rule: transaction
-  control inside a call (`COMMIT`, `ROLLBACK`, `BEGIN` ...; use the begin,
-  commit and rollback tools), `SET` or `RESET` of a setting that bounds the
-  door (the statement timeout among them), `SET ROLE` and `SET SESSION
+- **Statements the door refuses**, in words that name the rule: `COMMIT`
+  or `ROLLBACK` with an option (`AND CHAIN`), `BEGIN IMMEDIATE` and `PREPARE
+  TRANSACTION`, `SET` or `RESET` of a setting that bounds the door (the statement timeout among them), `SET ROLE` and `SET SESSION
   AUTHORIZATION`, `DISCARD`, session-level advisory locks (`pg_advisory_lock`
   and its forms; the transaction-level `pg_advisory_xact_lock` stays allowed),
   `dblink` and the other calls that reach outside the database, and `EXECUTE`
   of a prepared statement (also behind `EXPLAIN` and as `CREATE TABLE ... AS
   EXECUTE`). On the read path also `CALL` and `DO`.
+- **A transaction sent as SQL needs an open pipe too.** On one, `BEGIN` (with
+  or without PostgreSQL's modes), `COMMIT` and `ROLLBACK` sent with execute do
+  what the begin, commit and rollback tools do. In a call with no open pipe
+  the node refuses them as it refuses the tools: the transaction would end
+  with the call.
 - **30 seconds per call at most**, a write through execute included, whatever
   the node's own setting (the 300 seconds the node sends with execute is cut to
-  it), and **1 MiB per result**: the reply the node receives, its JSON. A
+  it), and **16 MiB per result**: the reply the node receives, its JSON. A
   result past it, or past 25,000 rows, is refused, never cut; ask for fewer
   rows or fewer columns.
 - **A cursor declared NO SCROLL is never rewound.** On a PostgreSQL server
@@ -490,9 +494,12 @@ timeout instead).
 Every statement goes through the RocketRide server, which holds each one to
 fixed limits. None of them is a setting, of the node or of the server:
 
-- **1 MiB a reply, and 1 MiB a request.** A result larger than that is
+- **16 MiB a reply, and 16 MiB a request.** A result larger than that is
   refused in words, never cut and never shrunk to fit: ask for fewer rows at
-  once, or read a large value in parts.
+  once, or read a large value in parts. A batch of inserted rows larger than
+  one request is written in several statements, inside one transaction, so
+  the batch is written whole or not at all; one row larger than a request is
+  refused.
 - **25,000 rows a result.**
 - **30 seconds an operation.** A shorter timeout of the node is honoured; a
   longer one runs as 30 seconds.
@@ -512,7 +519,7 @@ and a server that still sets them starts as if they were unset.
 
 On a self-hosted server without a database broker, where each scope is a
 SQLite file, SQLite itself builds no single value larger than 64 MiB; what
-the node receives is still held to the 1 MiB reply.
+the node receives is still held to the 16 MiB reply.
 
 A json or jsonb value holding a whole number of more than 4,300 digits fails
 the node's own reading of the reply (Python's limit on the digits of an

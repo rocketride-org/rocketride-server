@@ -25,7 +25,8 @@
  * a run: whether a node takes one (`takesConnection`, the service's
  * credentials block and its `when`), the connection a name finds
  * (`findConnection`), what stops it serving the node (`connectionProblem`)
- * and the name a dropped node gets (`initialConnection`). Run via
+ * and the name a dropped node gets (`initialConnection`), each for a node
+ * that takes only some credential modes too. Run via
  * `./builder shell:test`.
  */
 
@@ -34,7 +35,7 @@ import { test } from 'node:test';
 import type { ServiceCredentials, ServiceProperty } from 'rocketride';
 
 import type { IConnection, IConnectionType } from './api';
-import { allowedValuesOf, connectionProblem, connectionWithType, findConnection, initialConnection, nameKey, ownerWords, takesConnection } from './connections';
+import { allowedValuesOf, availableOfType, connectionProblem, connectionWithType, findConnection, inCredentialModes, initialConnection, modeProblem, nameKey, ownerWords, takesConnection } from './connections';
 import type { ServiceWithCredentials } from './connections';
 
 // =============================================================================
@@ -282,4 +283,64 @@ test('connectionWithType: the name then its type; a name that is the type label,
 	assert.deepEqual(connectionWithType('Sales DB', 'MySQL'), { name: 'Sales DB', after: ' · MySQL' });
 	assert.deepEqual(connectionWithType('Mistral AI', 'Mistral AI'), { name: 'Mistral AI', after: ' connection' });
 	assert.deepEqual(connectionWithType('mistral  ai ', 'Mistral AI'), { name: 'mistral  ai ', after: ' connection' }, 'compared as the keyring compares names');
+});
+
+// =============================================================================
+// CREDENTIAL MODES
+// =============================================================================
+
+/** Google connections in each mode: the person's own Gemini key, their own sign-in, the team's service account. */
+const GEMINI_KEY = connection({ id: 'g1', name: 'Gemini', type: 'google', fields: { credentialMode: 'apiKey' } });
+const MY_GOOGLE = connection({ id: 'g2', name: 'Google', type: 'google', fields: { credentialMode: 'user' } });
+const TEAM_ROBOT = connection({ id: 'g3', name: 'Robot', type: 'google', level: { kind: 'team', teamId: 'dev' }, ownerName: 'Development', canEdit: false, fields: { credentialMode: 'serviceAccount' } });
+const GOOGLE_LIST = [MY_GOOGLE, TEAM_ROBOT, GEMINI_KEY];
+
+/** Gemini's node: Google connections in the API key mode alone. */
+const GEMINI = { credentials: { type: 'google', label: 'Google', credentialModes: ['apiKey'] } as ServiceCredentials };
+
+/** Google's type, with its standard name. */
+const GOOGLE_TYPE: IConnectionType = { type: 'google', label: 'Google', standardName: 'Google', fields: [] };
+
+test('a node that takes some credential modes lists, and its name finds, only connections in them; one that lists none takes every one', () => {
+	assert.deepEqual(availableOfType(GOOGLE_LIST, 'google', ['apiKey']).map(({ id }) => id), ['g1']);
+	assert.deepEqual(availableOfType(GOOGLE_LIST, 'google', ['user', 'serviceAccount']).map(({ id }) => id), ['g2', 'g3']);
+	assert.deepEqual(availableOfType(GOOGLE_LIST, 'google').map(({ id }) => id), ['g1', 'g2', 'g3']);
+	assert.deepEqual(availableOfType(GOOGLE_LIST, 'google', []).map(({ id }) => id), ['g1', 'g2', 'g3']);
+	// A connection that states no mode is in none of them
+	assert.deepEqual(availableOfType([connection({ id: 'x', name: 'Old', type: 'google' })], 'google', ['apiKey']), []);
+
+	assert.equal(findConnection(GOOGLE_LIST, 'google', 'gemini', ['apiKey']), GEMINI_KEY);
+	assert.equal(findConnection(GOOGLE_LIST, 'google', 'Google', ['apiKey']), undefined);
+	assert.equal(findConnection(GOOGLE_LIST, 'google', 'Google'), MY_GOOGLE);
+	assert.equal(inCredentialModes(MY_GOOGLE, ['user']), true);
+	assert.equal(inCredentialModes(MY_GOOGLE, ['apiKey']), false);
+});
+
+test("a name that finds a connection in a mode the node does not take refuses it in the server's code and words, never another level's", () => {
+	const problem = connectionProblem(GEMINI, { connection: 'Google' }, GOOGLE_LIST);
+	assert.deepEqual(problem, { reason: 'connection_mismatch', text: 'Google (yours) is not in a credential mode this node takes (apiKey).', connection: MY_GOOGLE });
+	assert.deepEqual(modeProblem(TEAM_ROBOT, ['apiKey', 'user'])?.text, "Robot (your team's) is not in a credential mode this node takes (apiKey or user).");
+	// One in a mode the node takes, or a node that takes every mode: nothing wrong
+	assert.equal(connectionProblem(GEMINI, { connection: 'Gemini' }, GOOGLE_LIST), null);
+	assert.equal(connectionProblem({ credentials: { type: 'google' } as ServiceCredentials }, { connection: 'Google' }, GOOGLE_LIST), null);
+	assert.equal(modeProblem(MY_GOOGLE, undefined), null);
+});
+
+test('a dropped node starts only on a connection in a mode it takes', () => {
+	// The standard name finds a sign-in: not Gemini's; its only API key connection is
+	assert.equal(initialConnection(GOOGLE_TYPE, GOOGLE_LIST, ['apiKey']), 'Gemini');
+	assert.equal(initialConnection(GOOGLE_TYPE, GOOGLE_LIST, ['user']), 'Google');
+	// None in its modes: none
+	assert.equal(initialConnection(GOOGLE_TYPE, [MY_GOOGLE, TEAM_ROBOT], ['apiKey']), undefined);
+	// Every mode: the standard name, as before
+	assert.equal(initialConnection(GOOGLE_TYPE, GOOGLE_LIST), 'Google');
+});
+
+test('a dropped node of one credential mode starts on the connection named by the standard name and that mode title', () => {
+	const google: IConnectionType = { type: 'google', label: 'Google', standardName: 'Google', fields: [{ name: 'credentialMode', path: 'credentialMode', type: 'string', default: 'user', enum: { user: { title: 'Sign in as a user', properties: [] }, apiKey: { title: 'API key', properties: [] } } } as ServiceProperty] };
+	const named = connection({ id: 'g4', name: 'Google API key', type: 'google', fields: { credentialMode: 'apiKey' } });
+	// Two connections in the API key mode: the one under the derived name, not the only-one rule
+	assert.equal(initialConnection(google, [MY_GOOGLE, GEMINI_KEY, named], ['apiKey']), 'Google API key');
+	// The sign-in under the bare standard name is not taken for the API key mode
+	assert.equal(initialConnection(google, [MY_GOOGLE], ['apiKey']), undefined);
 });

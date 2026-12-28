@@ -93,20 +93,16 @@ def test_services_schema_only_shows_relevant_n8n_fields():
         'sync': ['tool_n8n.syncTimeout'],
         'async': ['tool_n8n.asyncTimeout'],
     }
-    # The webhook auth names the kind of credential sent; only header auth carries a setting, its header name
-    assert _selector(service, 'webhookAuth') == {
-        'none': [],
-        'header': ['tool_n8n.webhookHeaderName'],
-        'basic': [],
-        'bearer': [],
-        'jwt': [],
-    }
+    # The webhook auth is the n8n connection's credential mode, never a selector of the node's
+    with pytest.raises(AssertionError, match='not a selector'):
+        _selector(service, 'webhookAuth')
+    assert 'tool_n8n.webhookHeaderName' not in fields
 
-    branch_fields = {'tool_n8n.syncTimeout', 'tool_n8n.asyncTimeout', 'tool_n8n.webhookHeaderName'}
+    branch_fields = {'tool_n8n.syncTimeout', 'tool_n8n.asyncTimeout'}
     top_level = {prop for prop in service['properties'] if isinstance(prop, str)}
     assert branch_fields.isdisjoint(top_level)
-    # The header name is required once its branch is selected
-    assert fields['tool_n8n.webhookHeaderName']['required'] is True
+    # The header name is the connection's header auth mode's, required once that mode is chosen
+    assert fields['tool_n8n_connection.webhookHeaderName']['required'] is True
 
 
 class _PreventDefault(Exception):
@@ -194,8 +190,8 @@ for _name in _added_stubs:
 # ---------------------------------------------------------------------------
 
 
-#: The n8n connection the node's server hands it unless a test names another
-_CONNECTION = {'url': 'http://n8n:5678'}
+#: The n8n connection the node's server hands it unless a test names another: its webhooks take no auth
+_CONNECTION = {'url': 'http://n8n:5678', 'credentialMode': 'none'}
 
 
 def _begin(conn_config, connection=None):
@@ -245,10 +241,9 @@ def test_begin_global_reads_the_selected_branches():
         {
             'mode': 'async',
             'async': {'asyncTimeout': 45},
-            'webhookAuth': 'bearer',
             'sync': {'syncTimeout': 7},
         },
-        {**_CONNECTION, 'webhookToken': ' tok '},
+        {**_CONNECTION, 'credentialMode': 'bearer', 'webhookToken': ' tok '},
     )
     options = _run_options(glb)
     assert (options.mode, options.async_timeout) == ('async', 45)
@@ -257,22 +252,21 @@ def test_begin_global_reads_the_selected_branches():
 
 
 @pytest.mark.parametrize(
-    'auth, branch, field',
+    'mode, field',
     [
-        ('bearer', 'bearer', 'webhookToken'),
-        ('jwt', 'jwt', 'webhookToken'),
-        ('header', 'header', 'webhookHeaderName'),
+        ('bearer', 'webhookToken'),
+        ('jwt', 'webhookToken'),
+        ('header', 'webhookHeaderName'),
     ],
 )
-def test_begin_global_refuses_a_blank_webhook_credential(auth, branch, field):
-    # `required` lets a whitespace-only header name through, and the connection's token may be blank; the
-    # start-time guard names the field
-    if auth == 'header':
-        stored, connection = {'webhookAuth': auth, branch: {field: '   '}}, {**_CONNECTION, 'webhookHeaderValue': 'v'}
-    else:
-        stored, connection = {'webhookAuth': auth}, {**_CONNECTION, field: '   '}
+def test_begin_global_refuses_a_blank_webhook_credential(mode, field):
+    # `required` lets a whitespace-only header name or token through the connection's save; the start-time guard
+    # names the field
+    connection = {**_CONNECTION, 'credentialMode': mode, field: '   '}
+    if mode == 'header':
+        connection['webhookHeaderValue'] = 'v'
     with pytest.raises(ValueError, match=field):
-        _begin(stored, connection)
+        _begin({}, connection)
 
 
 @pytest.mark.parametrize('url', ['   ', '/'])

@@ -29,7 +29,7 @@ import pytest
 
 from ai.account.models import AccountInfo
 from ai.doors import database as database_module
-from ai.doors.backend import MAX_REPLY_BYTES
+from ai.doors.backend import MAX_REPLY_BYTES, MAX_REQUEST_BYTES
 from ai.doors.targets import Target, TargetResolver
 
 from .test_service import FakeAccount, FakeEngine, _control
@@ -231,6 +231,20 @@ def test_a_result_over_the_reply_limit_is_refused_in_words_and_nothing_is_return
     assert refused.value.kind == 'overflow' and str(MAX_REPLY_BYTES) in str(refused.value)
     # And the door still answers
     assert db.read('SELECT 1 AS one')['rows'] == [{'one': 1}]
+
+
+def test_a_request_of_several_mebibytes_is_written_and_one_past_the_limit_is_refused(db, table):
+    from rocketlib.doors import DoorError
+
+    # 3 MiB in one request, through the channel and the gateway: written whole (a request held 1 MiB before)
+    body = 'k' * (3 * 1024 * 1024)
+    db.execute(f'INSERT INTO {table} (id, body) VALUES ($1, $2)', [1, body])
+    assert db.read(f'SELECT length(body) AS n FROM {table}')['rows'] == [{'n': len(body)}]
+    # Past the request's limit: refused in words naming it, and nothing of it ran
+    with pytest.raises(DoorError) as refused:
+        db.execute(f'INSERT INTO {table} (id, body) VALUES ($1, $2)', [2, 'k' * MAX_REQUEST_BYTES])
+    assert str(MAX_REQUEST_BYTES) in str(refused.value)
+    assert db.read(f'SELECT count(*) AS n FROM {table}')['rows'] == [{'n': 1}]
 
 
 def test_more_rows_than_asked_for_is_an_overflow_unless_the_read_asks_for_a_cut(db):

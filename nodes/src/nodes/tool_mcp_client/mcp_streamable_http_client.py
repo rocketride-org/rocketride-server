@@ -207,6 +207,7 @@ class McpStreamableHttpClient:
         )
 
         self._session_id: str | None = None
+        self._negotiated_protocol_version: str | None = None
         self._started = False
 
     # ------------------------------------------------------------------
@@ -232,6 +233,11 @@ class McpStreamableHttpClient:
         if sid:
             self._session_id = sid
 
+        negotiated = init_result.get('protocolVersion')
+        self._negotiated_protocol_version = (
+            negotiated.strip() if isinstance(negotiated, str) and negotiated.strip() else self._protocol_version
+        )
+
         # notifications/initialized (a notification only; expect 202 if accepted).
         self._notify('notifications/initialized', None)
         self._started = True
@@ -241,7 +247,12 @@ class McpStreamableHttpClient:
         """The ``Mcp-Session-Id`` the server gave at initialize, or None for a server that keeps no session."""
         return self._session_id
 
-    def attach(self, session_id: str) -> None:
+    @property
+    def protocol_version(self) -> str | None:
+        """The protocol version negotiated at initialize, or None before start/attach."""
+        return self._negotiated_protocol_version
+
+    def attach(self, session_id: str, protocol_version: Optional[str] = None) -> None:
         """Rejoin a session an earlier client started, by its ``Mcp-Session-Id``, without initializing again.
 
         The server answers 404 to a request on a session it no longer has;
@@ -253,18 +264,27 @@ class McpStreamableHttpClient:
 
         # Step 2: every request from now on names the session
         self._session_id = session_id
+        self._negotiated_protocol_version = (
+            protocol_version.strip()
+            if isinstance(protocol_version, str) and protocol_version.strip()
+            else (_get_header(self._headers, 'MCP-Protocol-Version') or self._protocol_version)
+        )
         self._started = True
 
     def stop(self) -> None:
         # Optional: explicitly terminate session if supported.
         sid = self._session_id
+        pv = self._negotiated_protocol_version
         self._session_id = None
+        self._negotiated_protocol_version = None
         self._started = False
         if not sid:
             return
 
         headers = self._build_headers()
         set_header(headers, 'Mcp-Session-Id', sid)
+        if pv:
+            set_header(headers, 'MCP-Protocol-Version', pv)
         try:
             # Any answer will do: 405 is allowed by spec (the server may not let
             # clients terminate), and any other refusal changes nothing here
@@ -344,6 +364,8 @@ class McpStreamableHttpClient:
         set_header(headers, 'Content-Type', 'application/json')
         if self._session_id:
             set_header(headers, 'Mcp-Session-Id', self._session_id)
+        if self._negotiated_protocol_version:
+            set_header(headers, 'MCP-Protocol-Version', self._negotiated_protocol_version)
 
         # Any 2xx accepts it: the spec's 202 with no body, or a server's 200 with or without one
         resp = self._http.post(self._endpoint, content=data, headers=headers, timeout=self._timeout_s)
@@ -356,6 +378,8 @@ class McpStreamableHttpClient:
         set_header(headers, 'Content-Type', 'application/json')
         if self._session_id:
             set_header(headers, 'Mcp-Session-Id', self._session_id)
+        if self._negotiated_protocol_version:
+            set_header(headers, 'MCP-Protocol-Version', self._negotiated_protocol_version)
 
         if self._timeout_s <= 0:
             raise TimeoutError(f'MCP request {req_id} timed out waiting for response')
@@ -615,11 +639,12 @@ def _safe_read(resp: 'httpx.Response') -> bytes:
         return b''
 
 
-def _get_header(headers: Dict[str, str], name: str) -> str | None:
+def _get_header(headers: Dict[str, str | bytes], name: str) -> str | None:
     lname = name.lower()
     for k, v in headers.items():
         if str(k).lower() == lname:
-            s = str(v).strip()
+            raw = v.decode('latin-1') if isinstance(v, bytes) else str(v)
+            s = raw.strip()
             return s or None
     return None
 

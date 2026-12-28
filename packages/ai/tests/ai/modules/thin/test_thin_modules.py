@@ -308,6 +308,23 @@ async def test_pipe_validate_wraps_validate_pipeline_errors(monkeypatch):
     assert 'bad config' in body
 
 
+@pytest.mark.asyncio
+async def test_pipe_validate_names_a_lifecycle_region_error_as_the_dap_validate_does(monkeypatch):
+    """A pipe from examples/incorrect passes the engine's echo but is named on /pipe/validate's errors, as rrext_validate names it."""
+    import json
+
+    monkeypatch.setattr(pipe_validate_mod, 'validatePipeline', lambda payload, custom: {'errors': [], 'warnings': []})
+    pipe_path = (
+        Path(__file__).resolve().parents[6] / 'examples' / 'incorrect' / 'incorrect-subpipe-merges-into-main.pipe'
+    )
+    pipeline = json.loads(pipe_path.read_text(encoding='utf-8'))
+
+    result = await pipe_validate_mod.pipe_Validate(MagicMock(), pipeline)
+
+    errors = json.loads(result.body.decode())['data']['errors']
+    assert any('(main_node) that the main flow owns' in str(e.get('message')) for e in errors), errors
+
+
 # ---------------------------------------------------------------------------
 # clients._find_latest_file (pure logic)
 # ---------------------------------------------------------------------------

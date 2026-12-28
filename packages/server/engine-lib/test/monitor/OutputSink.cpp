@@ -509,32 +509,21 @@ TEST_CASE("monitor::sink::crash_order") {
             (handlerEnv && *handlerEnv) ? std::string(handlerEnv)
                                         : std::string{_ts(handler).c_str()};
 
-        const auto crashDb =
-            std::filesystem::temp_directory_path() /
-            ("rr-sink-crashdb-" + std::to_string(::getpid()));
-        const std::filesystem::path crashDir{
-            _ts(dev::crashDumpLocation()).c_str()};
-        auto listDumps = [&]() {
-            std::set<std::filesystem::path> found;
-            std::error_code ec;
-            if (!std::filesystem::exists(crashDir, ec)) return found;
-            for (const auto &entry :
-                 std::filesystem::directory_iterator(crashDir, ec)) {
-                if (entry.path().extension() == ".dmp")
-                    found.insert(entry.path());
-            }
-            return found;
-        };
-        const auto beforeDumps = listDumps();
+        // The engine child's crash DB and the dump it recovers stay under a
+        // directory of this process's own. Its default dump directory, the
+        // system temp dir, is shared with aptest's crashpad test, which runs
+        // beside engtest in CI and counts the dumps there.
+        const auto root = std::filesystem::temp_directory_path() /
+                          ("rr-sink-crash-" + std::to_string(::getpid()));
+        const auto crashDb = root / "crashdb";
+        const auto dumpDir = root / "tmp";
         std::error_code ec;
-        std::filesystem::remove_all(crashDb, ec);
+        std::filesystem::remove_all(root, ec);
+        std::filesystem::create_directories(dumpDir, ec);
+        REQUIRE(!ec);
         auto cleanup = util::Guard{[&]() noexcept {
             std::error_code cleanEc;
-            std::filesystem::remove_all(crashDb, cleanEc);
-            for (const auto &p : listDumps()) {
-                if (beforeDumps.find(p) == beforeDumps.end())
-                    std::filesystem::remove(p, cleanEc);
-            }
+            std::filesystem::remove_all(root, cleanEc);
         }};
 
         auto res = runEngineSnippet(
@@ -544,7 +533,9 @@ TEST_CASE("monitor::sink::crash_order") {
             "ctypes.c_int.from_address(0).value",
             true, {"--dumps"},
             {{"RR_CRASHDB_DIR", crashDb.string()},
-             {"RR_CRASHPAD_HANDLER", handlerPath}});
+             {"RR_CRASHPAD_HANDLER", handlerPath},
+             // The engine puts a dump it recovers in the temp dir
+             {"TMPDIR", dumpDir.string()}});
         CAPTURE(res.status, res.merged);
         REQUIRE(WIFSIGNALED(res.status));
         const auto outPos = res.merged.find("R14B2_OUT_DUMP");

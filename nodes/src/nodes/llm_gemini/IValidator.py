@@ -26,8 +26,8 @@ gemini save-time validation.
 
 The engine imports this module alone in CONFIG mode: the schema check is the
 resolver (``self.config``). The node holds no key: its service declares a
-``gemini`` credential, and a connection's key is tested in Agent Connections,
-so nothing here calls Gemini.
+``google`` credential in API key mode, and a connection's key is tested in
+Agent Connections, so nothing here calls Gemini.
 """
 
 from rocketlib import IValidatorBase

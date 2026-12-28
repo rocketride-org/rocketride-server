@@ -37,7 +37,8 @@ Usage:
 """
 
 from enum import Flag
-from typing import Any, Dict, List, Literal, Optional, TypedDict
+from typing import Any, Dict, List, Literal, Optional
+from typing_extensions import TypedDict
 
 from .credentials import ScopeShortfall
 
@@ -102,6 +103,9 @@ class SERVICE_CREDENTIALS(TypedDict, total=False):
     # When the block applies: each root setting named maps to the values that make it apply (None is the
     # setting absent or empty), and every setting named must hold one; with no when, the node always takes one
     when: Dict[str, List[Optional[str]]]
+    # The credential modes of the type the node takes a connection in (the branches of the type's credentialMode
+    # selector, e.g. ["apiKey"]); a connection in any other mode refuses the run. Absent: every mode
+    credentialModes: List[str]
 
 
 class SERVICE_SECRET_FIELD(TypedDict):
@@ -141,6 +145,7 @@ class SERVICE_SUMMARY(TypedDict, total=False):
     input: List[SERVICE_INPUT_LANE]  # Structured input/output lane definitions
     invoke: Dict[str, SERVICE_INVOKE_SLOT]  # Control-plane invoke slot definitions
     sourceKind: Literal['request', 'listener', 'scan']  # How work reaches a source (sources only; none = 'scan')
+    permission: Literal['read', 'write', 'destructive']  # Most the node can do with any settings (none = destructive)
     tile: Dict[str, Any]  # Tile/card rendering hint for the pipeline editor
     icon: str  # Opaque id into the response's 'icons' table (absent = no icon)
     documentation: str  # External documentation URL

@@ -112,6 +112,8 @@ class HostedPage implements AppPage {
 	/** Element refs for this page; they reset only with the page (the turn). */
 	private readonly refs = new RefBook();
 	private closing: Promise<void> | null = null;
+	/** Where the agent last acted by ref, and what the app had focused then: a person's click or typing moves the focus, the agent's moves none. */
+	private acted: { el: Element; focus: Element | null; focuses: number } | null = null;
 	/** The app's address in the frame when it opened, without query and hash: any other address means the page left the app. */
 	private readonly home: string | null;
 
@@ -255,11 +257,14 @@ class HostedPage implements AppPage {
 		const field = fieldState(el);
 		const dialogsFrom = this.dialogs.mark();
 		const tabs = holdNewTabs(win);
+		const focus = this.focus(doc);
+		const focuses = this.hidden.focuses();
 		try {
 			// step: watched from before the action, because a plain handler changes the DOM while the event runs
 			const quieting = untilQuiet(win, { quietMs: QUIET_MS, capMs: QUIET_CAP_MS, signal });
 			const refused = act(win, el, action);
 			if (refused) return { status: 'failed', target, why: refused };
+			if (action.ref) this.acted = { el, focus, focuses };
 			const quiet = await quieting;
 			// step: a plain link or a form post takes the frame off the app's page, and the dev hooks with it
 			if (this.leftApp()) return { status: 'failed', target, why: PAGE_TEXT.leftApp };
@@ -278,11 +283,22 @@ class HostedPage implements AppPage {
 
 	/** The element an action aims at, or why there is none. A key with no ref goes where the page has put its focus, as a person's would. */
 	private aim(doc: Document, action: ElementAction): Element | string {
-		if (!action.ref) return doc.activeElement ?? doc.documentElement;
+		if (!action.ref) {
+			// step: where the agent last acted, until the app focuses something, even what it had
+			const focus = this.focus(doc);
+			const at = this.acted?.focus === focus && this.acted.focuses === this.hidden.focuses() ? this.acted.el : focus;
+			return at?.isConnected && at.ownerDocument === doc ? at : (doc.activeElement ?? doc.documentElement);
+		}
 		const el = this.refs.find(action.ref, doc);
 		if (el === 'gone') return PAGE_TEXT.refGone(action.ref);
 		if (el === 'unknown') return PAGE_TEXT.refUnknown(action.ref);
 		return el;
+	}
+
+	/** What the app has focused: its own `activeElement`, or what it had when the keyboard was taken back from it (keepKeyboard). */
+	private focus(doc: Document): Element | null {
+		const now = doc.activeElement;
+		return now && now !== doc.body ? now : this.hidden.focused();
 	}
 
 	/** Looks for the text every WAIT_POLL_MS until it shows, its time is up, or the call's deadline passes. */

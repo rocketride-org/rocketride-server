@@ -19,15 +19,8 @@
 			"parameters": {
 				"method": "POST",
 				"url": "http://localhost:5567/webhook",
-				"sendHeaders": true,
-				"headerParameters": {
-					"parameters": [
-						{
-							"name": "Authorization",
-							"value": "YOUR_ROCKETRIDE_PUBLIC_AUTH_KEY"
-						}
-					]
-				},
+				"authentication": "genericCredentialType",
+				"genericAuthType": "httpHeaderAuth",
 				"sendBody": true,
 				"specifyBody": "json",
 				"jsonBody": "={{ JSON.stringify($json.body) }}",
@@ -37,7 +30,13 @@
 			"name": "Call RocketRide",
 			"type": "n8n-nodes-base.httpRequest",
 			"typeVersion": 4.2,
-			"position": [220, 0]
+			"position": [220, 0],
+			"credentials": {
+				"httpHeaderAuth": {
+					"id": "1",
+					"name": "RocketRide endpoint key"
+				}
+			}
 		},
 		{
 			"parameters": {

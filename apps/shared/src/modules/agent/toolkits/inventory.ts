@@ -216,7 +216,7 @@ async function readNodes(vfs: IWorkspaceFileSystem): Promise<NodeEntry[]> {
 			.map(async (e) => ({
 				folder: e.name,
 				path: `nodes/${e.name}`,
-				services: (await vfs.list(`nodes/${e.name}`)).filter((f) => f.type === 'file' && /^services\..+\.json$/.test(f.name)).map((f) => f.name),
+				services: (await vfs.list(`nodes/${e.name}`)).filter((f) => f.type === 'file' && /^services(\..+)?\.json$/.test(f.name)).map((f) => f.name),
 			}))
 	);
 }

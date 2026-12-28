@@ -18,8 +18,7 @@ ranges), not raw API JSON.
 
 | Field | Notes |
 |-------|-------|
-| `connection` | The node's connection, by name: a Google connection, or a Google Cloud connection for Google Calendar (app) (see Setup). The node holds no credential of its own. |
-| `actAsUser` | Google Calendar (app) only: the Google Workspace user the node acts for, through the service account's domain-wide delegation. Empty, it acts as the service account itself and reaches only the calendars shared with the account's email. |
+| `connection` | The node's connection, by name: a Google connection, signed in as a user or holding a service account's key (see Setup). The node holds no credential of its own, and no acting user: that is the connection's. |
 | `calendarAccess` | `readonly` or `write` (default). Resolved by the shared `CALENDAR` spec in `core/google_access.py`; scopes are never hand-entered. Node configuration only, never a pipeline parameter. The connection must allow the level. |
 | `allowDelete` | Boolean, default **false**. When off, `event_delete` and `calendar_delete` are refused even at the write tier. Enable only to permit permanent, irreversible deletion. A pipeline parameter a caller may set and an agent may not. |
 | `allowPublicSharing` | Boolean, default **false**. When off, `acl_insert` refuses rules that expose the calendar beyond individual grantees (scopeType `default` = anyone on the internet, `domain` = everyone in a domain). Grants to individual users/groups are not gated. A pipeline parameter a caller may set and an agent may not. |
@@ -82,26 +81,26 @@ The node takes a **Google** connection, named in its config:
 "config": { "connection": "Google", "calendarAccess": "write" }
 ```
 
-A person creates the connection on the connection screen (Settings > Agent
-Connections) by signing in with Google. The connection says which levels of
-`calendarAccess` it allows, and signing in asks Google for exactly those. The
-server keeps the sign-in fresh and hands the node a short-lived access token
-only. When the pipeline starts, a node whose `calendarAccess` the connection
-does not allow is refused (reason `not_allowed`). The node acts as the Google
-account that signed in.
+The connection states its credential mode, and Google Calendar takes two:
 
-**Google Calendar (app)** (`tool_calendar_app`) is for runs with no one signing
-in (a schedule, a webhook). It takes a **Google Cloud** connection instead: a
-Google Cloud service account's JSON key, which also serves the Firestore, Cloud
-Storage and Vertex AI Vector Search nodes. It acts for the Google Workspace user
-`actAsUser` names, through the account's domain-wide delegation, authorized for
-this node's scopes in the Google Workspace Admin console. Empty, it acts as the
-service account itself and reaches only the calendars shared with the account's
-email.
+- **Sign in as a user.** A person creates the connection on the connection
+  screen (Settings > Agent Connections) by signing in with Google. The
+  connection says which levels of `calendarAccess` it allows, and signing in
+  asks Google for exactly those. The server keeps the sign-in fresh and hands
+  the node a short-lived access token only. The node acts as the Google
+  account that signed in.
+- **Service account**, for runs with no one signing in (a schedule, a
+  webhook). The connection holds a Google Cloud service account's JSON key,
+  which also serves the Firestore, Cloud Storage and Vertex AI Vector Search
+  nodes, and optionally its **Act as user**: the Google Workspace user the node
+  acts for, through the account's domain-wide delegation, authorized for this
+  node's scopes in the Google Workspace Admin console. With none, the node acts
+  as the service account itself and reaches only the calendars shared with the
+  account's email.
 
-```jsonc
-"config": { "connection": "Google Cloud", "actAsUser": "ana@example.com", "calendarAccess": "write" }
-```
+In either mode, when the pipeline starts, a node whose `calendarAccess` the
+connection does not allow is refused (reason `not_allowed`). A connection in the
+API key mode is refused.
 
 ## Limits
 

@@ -10,12 +10,17 @@ This module provides:
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+import functools
+import importlib
 import logging
 import os
+import sys
 import threading
 import time
 import weakref
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:
     import numpy as np
@@ -26,6 +31,124 @@ from ..base import BaseLoader, get_model_server_address, ModelClient, refusing_r
 from ..shared import NO_LOCK, SharedModel, acquire
 
 logger = logging.getLogger('rocketlib.models.sentence_transformers')
+
+_BUILTIN_MODULE_PREFIX = 'sentence_transformers.'
+_ALLOWED_MODULE_BASE_REFS = (
+    ('sentence_transformers.base.modules', 'Module'),
+    ('sentence_transformers.sentence_transformer.modules.tokenizer', 'WordTokenizer'),
+)
+_GUARD_LOCK = threading.Lock()
+_STRICT_MODULE_IMPORTS: ContextVar[bool] = ContextVar('rr_strict_st_module_imports', default=False)
+
+
+def _load_allowed_module_bases(is_package: bool) -> Optional[Tuple[type, ...]]:
+    """Return the built-in base classes allowed through ``import_module_class`` when untrusted."""
+    bases: List[type] = []
+    for mod_name, attr_name in _ALLOWED_MODULE_BASE_REFS:
+        mod = sys.modules.get(mod_name)
+        if mod is None:
+            if not is_package:
+                return None
+            try:
+                mod = importlib.import_module(mod_name)
+            except ModuleNotFoundError as exc:
+                raise RuntimeError(
+                    f'sentence_transformers is missing {mod_name}.{attr_name}; refusing untrusted load'
+                ) from exc
+        base_cls = getattr(mod, attr_name, None)
+        if not isinstance(base_cls, type):
+            if is_package:
+                raise RuntimeError(f'sentence_transformers is missing {mod_name}.{attr_name}; refusing untrusted load')
+            return None
+        bases.append(base_cls)
+    return tuple(bases)
+
+
+def _untrusted_module_error(class_ref: Any) -> ValueError:
+    return ValueError(
+        f'Module class {class_ref!r} is outside {_BUILTIN_MODULE_PREFIX}* and requires trust_remote_code=True'
+    )
+
+
+def _install_module_import_guard() -> None:
+    """Wrap sentence-transformers' ``import_module_class`` once so untrusted loads stay inside built-in modules.
+
+    sentence-transformers 5.7 treats local directories as trusted and falls back to ``import_from_string`` for
+    Hub ids with only a warning. Replacing the canonical function and every already-bound submodule alias once
+    under ``_GUARD_LOCK`` avoids global-mutation races across concurrent loads; ``_STRICT_MODULE_IMPORTS``
+    scopes enforcement to the current untrusted ``load()`` call. Requiring the resolved class to be a built-in
+    ``Module`` or ``WordTokenizer`` subclass also blocks non-module classes such as ``SentenceTransformer``.
+    """
+    with _GUARD_LOCK:
+        st_pkg = sys.modules.get('sentence_transformers')
+        util_mod = sys.modules.get('sentence_transformers.util.misc') or sys.modules.get('sentence_transformers.util')
+        is_package = hasattr(st_pkg, '__path__')
+        if util_mod is None:
+            if not is_package:
+                return
+            try:
+                util_mod = importlib.import_module('sentence_transformers.util.misc')
+            except ModuleNotFoundError:
+                try:
+                    util_mod = importlib.import_module('sentence_transformers.util')
+                except ModuleNotFoundError as exc:
+                    raise RuntimeError(
+                        'sentence_transformers is missing util.import_module_class; refusing untrusted load'
+                    ) from exc
+
+        current = getattr(util_mod, 'import_module_class', None)
+        if current is None:
+            if is_package:
+                raise RuntimeError('sentence_transformers is missing import_module_class; refusing untrusted load')
+            return
+
+        allowed_bases = _load_allowed_module_bases(is_package)
+        if allowed_bases is None:
+            return
+
+        if getattr(current, '_rr_module_import_guarded', False) is True:
+            guarded = current
+            original = current.__wrapped__
+        else:
+            original = current
+
+            @functools.wraps(original)
+            def guarded(class_ref: Any, *args: Any, **kwargs: Any) -> Any:
+                if _STRICT_MODULE_IMPORTS.get():
+                    if not isinstance(class_ref, str) or not class_ref.startswith(_BUILTIN_MODULE_PREFIX):
+                        raise _untrusted_module_error(class_ref)
+                    resolved = original(class_ref, *args, **kwargs)
+                    resolved_module = getattr(resolved, '__module__', '')
+                    if (
+                        not isinstance(resolved, type)
+                        or not issubclass(resolved, allowed_bases)
+                        or not isinstance(resolved_module, str)
+                        or not resolved_module.startswith(_BUILTIN_MODULE_PREFIX)
+                    ):
+                        raise _untrusted_module_error(class_ref)
+                    return resolved
+                return original(class_ref, *args, **kwargs)
+
+            guarded._rr_module_import_guarded = True
+            util_mod.import_module_class = guarded
+
+        for name, mod in list(sys.modules.items()):
+            if mod is None or (name != 'sentence_transformers' and not name.startswith(_BUILTIN_MODULE_PREFIX)):
+                continue
+            if vars(mod).get('import_module_class') is original:
+                setattr(mod, 'import_module_class', guarded)
+
+
+@contextmanager
+def _guard_module_imports(trusted: bool) -> Iterator[None]:
+    """Enforce ``sentence_transformers.*``-only module-class imports for the current load when untrusted."""
+    if not trusted:
+        _install_module_import_guard()
+    token = _STRICT_MODULE_IMPORTS.set(not trusted)
+    try:
+        yield
+    finally:
+        _STRICT_MODULE_IMPORTS.reset(token)
 
 
 class SentenceTransformerLoader(BaseLoader):
@@ -136,14 +259,15 @@ class SentenceTransformerLoader(BaseLoader):
 
         # A model's own repository code runs only for an id the operator names (RR_TRUSTED_MODEL_CODE); a
         # caller's own flag is not read
-        kwargs['trust_remote_code'] = remote_code_allowed(model_name)
+        trusted = remote_code_allowed(model_name)
+        kwargs['trust_remote_code'] = trusted
 
         exclude_gpus = exclude_gpus or []
 
         if allocate_gpu:
             # === SERVER MODE: CPU-first for accurate memory measurement ===
             logger.info(f'Loading SentenceTransformer {model_name} to CPU...')
-            with refusing_remote_code(model_name):
+            with refusing_remote_code(model_name), _guard_module_imports(trusted):
                 model = ST(model_name_or_path=model_name, device='cpu', **kwargs)
             model.eval()
 
@@ -164,7 +288,7 @@ class SentenceTransformerLoader(BaseLoader):
                 device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
 
             logger.info(f'Loading SentenceTransformer {model_name} to {device}')
-            with refusing_remote_code(model_name):
+            with refusing_remote_code(model_name), _guard_module_imports(trusted):
                 model = ST(model_name_or_path=model_name, device=device, **kwargs)
             model.eval()
 

@@ -68,12 +68,18 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from croniter import croniter
 
 from ai.account import account
-from ai.account.app_deploy import publish_block_of
+from ai.account.app_deploy import _UPLOADING_VERSIONS, is_withdrawn_version, publish_block_of
 from ai.account.audience import PUBLIC_AUDIENCE, org_audience, team_audience, user_audience
 from ai.account.deployment_backend import DEFAULT_REVIEW_STATE
 from ai.account.file_store import normalize_path, parse_scope, roots_problem
 from ai.account.roots import KIND_TEAM
-from ai.account.pipe_deploy import listing_of, version_deploy_failed
+from ai.account.pipe_deploy import (
+    incomplete_build_of,
+    incomplete_build_refusal,
+    listing_of,
+    version_deploy_failed,
+    version_readme_refusal,
+)
 from ai.common.dap import TransportBase
 from ai.common.list_rows import paginate_rows
 
@@ -352,7 +358,7 @@ class DeployPipeCommands(_DeployBase):
 
         # The target, with the publish permission of the artifact's own kind:
         # a pipeline's or a node's, which only the registry tells apart
-        team_id = await self._require_publish_target(args, org_id, project_id)
+        team_id, kind = await self._require_publish_target(args, org_id, project_id)
 
         # The billing decision happens HERE, at pointer time (absolute):
         # team audiences bill themselves; @me stamps the publisher's dev
@@ -372,13 +378,20 @@ class DeployPipeCommands(_DeployBase):
         # any version that did not fail. The internal rungs ('@me', a team,
         # '@org') take the same gate's internal rule: any version that did
         # not fail, since a failed one's content never fully landed and no
-        # rung serves or runs it. A version missing from the rail is left
-        # to the pointer write, which refuses it by name
+        # rung serves or runs it. Nor one whose seed did not store all its
+        # files (its build is not 'ok'), as for the store; plus refusing
+        # versions whose content is still uploading (and explicit 'private'
+        # rows on a ladder-less server, where finished deploys promote to
+        # 'ready'). A version missing from the rail is refused here on an
+        # internal rung so a concurrent publish cannot slip past these checks
         entries = await account.deployments_versions(org_id, project_id)
-        entry = next((e for e in entries if int(e.get('version', 0)) == version), None) or {}
+        entry = next((e for e in entries if int(e.get('version', 0)) == version), None)
         if team_id == PUBLIC_AUDIENCE:
             await self._require_store_publishable(org_id, project_id, version)
+            entry = entry or {}
         else:
+            if entry is None:
+                raise ValueError(f'version {version} is not published for {project_id}')
             refusal = publish_block_of(
                 project_id,
                 version,
@@ -386,8 +399,30 @@ class DeployPipeCommands(_DeployBase):
                 False,
                 bool(account.review_ladder),
             )
+            if not refusal:
+                refusal = incomplete_build_refusal(project_id, version, incomplete_build_of(entries, version))
+            if not refusal and (org_id, project_id, version) in _UPLOADING_VERSIONS:
+                refusal = (
+                    f'Version {version} of {project_id} is still uploading — '
+                    'wait for the upload to finish before deploying'
+                )
+            elif (
+                not refusal
+                and not account.review_ladder
+                and entry.get('state') == 'private'
+                and not await is_withdrawn_version(account, org_id, project_id, version)
+            ):
+                refusal = (
+                    f'Version {version} of {project_id} is not ready to deploy (state {entry["state"]!r}): '
+                    'its deploy did not finish, so deploy it again'
+                )
             if refusal:
                 raise ValueError(refusal)
+
+        # A pipe version goes live on any audience only with a real README (plan 5)
+        refusal = await version_readme_refusal(account, org_id, project_id, version)
+        if refusal:
+            raise ValueError(refusal)
 
         now = await look_at_rung(account, org_id, team_id, project_id)
         self._require_same_session(standing)
@@ -401,7 +436,7 @@ class DeployPipeCommands(_DeployBase):
             request_data={'projectId': project_id, 'teamId': team_id, 'version': version},
             org_id=org_id,
         )
-        await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy')
+        await self._notify_deploy_changed(org_id, team_id, project_id, 'deploy', kind=kind)
         # What the version uses, and which of those connections the audience's people have none of: a warning,
         # never a refusal. Imported here: task_consent imports the task package's modules this one does
         from ..task_consent import publication_subject
@@ -523,7 +558,7 @@ class DeployPipeCommands(_DeployBase):
         standing, actor = self._session_snapshot()
         # Enabling, disabling and removing a publication are publishing: the
         # publish permission of the artifact's own kind, on the target
-        team_id = await self._require_publish_target(args, org_id, project_id)
+        team_id, kind = await self._require_publish_target(args, org_id, project_id)
         self._require_same_session(standing)
 
         dep = await account.deployments_set_state(org_id, team_id, project_id, state, actor)
@@ -535,7 +570,7 @@ class DeployPipeCommands(_DeployBase):
             request_data={'projectId': project_id, 'teamId': team_id},
             org_id=org_id,
         )
-        await self._notify_deploy_changed(org_id, team_id, project_id, state)
+        await self._notify_deploy_changed(org_id, team_id, project_id, state, kind=kind)
         self._require_same_session(standing, done=_DEPLOY_DONE_SESSION_CHANGED)
         return self.build_response(request, body=self._describe(dep))
 
@@ -749,6 +784,11 @@ class DeployPipeCommands(_DeployBase):
             raise ValueError(
                 f'Version {dep["version"]} of {project_id} failed to deploy and is never run; deploy it again'
             )
+        # Nor is a seeded version whose files were not all stored (a rung left on one from before the door
+        # refused it)
+        refusal = incomplete_build_refusal(project_id, dep['version'], incomplete_build_of(entries, dep['version']))
+        if refusal:
+            raise ValueError(refusal)
 
         # The manual path honors the SAME overlap guard as the cron loop:
         # two concurrent runs of one source would share the team storage
@@ -895,16 +935,17 @@ class DeployPipeCommands(_DeployBase):
         for one team's publication). The retired ``team`` option is refused.
 
         Body: ``{address, rung, version, teamId?, handle?, interfaces,
-        sources, parameters}``. ``teamId`` (the team's audience, as a
-        deployment row carries it) and ``handle`` (the team as the caller
+        sources, permission, parameters}``. ``teamId`` (the team's audience,
+        as a deployment row carries it) and ``handle`` (the team as the caller
         knows it) are there only when a team's rung answers. ``interfaces``
         is ``{address: {classType: [{nodeId, name}]}}`` — sources under their own address, every other
         node under the pipe address (see ``interfaces.pipe_interfaces``) —
         and ``sources`` is ``{source address: {nodeId, name, title, kind,
         entry, lanes}}``, what each source's service declares about it (see
-        ``interfaces.pipe_sources``). The caller's own ``@me`` control
-        answers before any publication (for a pipeline they sent, the spec
-        it submitted; ``version`` is None), as it does for ``submit()``; a
+        ``interfaces.pipe_sources``); ``permission`` is the most permissive of
+        its nodes' (``interfaces.pipe_permission``). The caller's own ``@me``
+        control answers before any publication (for a pipeline they sent, the
+        spec it submitted; ``version`` is None), as it does for ``submit()``; a
         live control of a publication reports the version it serves, and a
         publication with no live control the version that would start;
         nothing has to be running on any rung.
@@ -913,7 +954,7 @@ class DeployPipeCommands(_DeployBase):
         from ..address import build_address, refuse_team_option
         from ai.common.parameters import describe_parameters
 
-        from ..interfaces import pipe_interfaces, pipe_sources
+        from ..interfaces import pipe_interfaces, pipe_permission, pipe_sources
         from ..task_control import RESOLVE_READ
 
         # Step 1: who asks, for what
@@ -954,20 +995,22 @@ class DeployPipeCommands(_DeployBase):
         team = self._team_fields(deployment.team) if pin.rung == 'team' else {}
 
         # Step 3: the pinned artifact the decision read, projected through the catalog: its nodes resolved
-        # once, as the rail serves them to the caller (one it is not served describes nothing), for the
-        # interfaces, the sources and the parameters alike
+        # once, as the rail serves them to the caller (one it is not served describes nothing, and counts
+        # as destructive), for the interfaces, the sources, the permission and the parameters alike
         nodes = await node_store.resolve(account_info, resolution.artifact, strict=False)
         self._require_same_session(standing)
         node_store.use(nodes)
         lookup = services_catalog.lookup_in(nodes)
         interfaces = await pipe_interfaces(resolution.artifact, parsed.developer_id, parsed.pipe_id, lookup)
         sources = await pipe_sources(resolution.artifact, parsed.developer_id, parsed.pipe_id, lookup)
+        permission = await pipe_permission(resolution.artifact, lookup)
         body: Dict[str, Any] = {
             'address': pipe_address,
             'rung': pin.rung,
             'version': pin.version,
             'interfaces': interfaces,
             'sources': sources,
+            'permission': permission,
             'parameters': describe_parameters(resolution.artifact),
         }
         name = _pipeline_name(resolution.artifact)
@@ -1000,18 +1043,22 @@ class DeployPipeCommands(_DeployBase):
             control: The resolved control.
 
         Returns:
-            ``{address, rung, version, name?, teamId?, handle?, interfaces,
-            sources, parameters}``: ``version`` is the registry version a live
-            run of a publication serves (the one a ``:N`` call named, or the
+            ``{address, rung, version, name?, teamId?, handle?, app?, interfaces,
+            sources, permission, parameters}``: ``version`` is the registry version
+            a live run of a publication serves (the one a ``:N`` call named, or the
             rung's), None for a pipeline its caller sent. ``teamId`` and
             ``handle`` name the answering team as a deployment row does
-            (``_team_fields``), on the team rung only.
+            (``_team_fields``), on the team rung only. ``app`` is ``{appId, pipe,
+            version}`` on a run of an app's own pipe (R252), the app version it
+            was loaded from. ``runKind`` is ``deploy`` for a publication's run,
+            a run-now or a schedule included (whose ``version`` may be None),
+            and ``dev`` for a pipeline its caller sent.
         """
         from .. import node_store, services_catalog
         from ..address import build_address, parse_address
         from ai.common.parameters import describe_parameters
 
-        from ..interfaces import pipe_interfaces, pipe_sources
+        from ..interfaces import pipe_interfaces, pipe_permission, pipe_sources
 
         # ONE reading of the control, before anything awaits: a restart may
         # put another spec on the control while the catalog is being read
@@ -1022,6 +1069,8 @@ class DeployPipeCommands(_DeployBase):
         pipeline = control.pipeline
         rung = control.rung
         version = control.version
+        run_kind = control.run_kind
+        ref = control.by_reference
         team = self._team_fields(control.owner_id) if rung == 'team' else {}
         # The spec's nodes as the control resolved them at its start, read with the spec
         nodes = {**control.platform_nodes, **control.nodes}
@@ -1030,16 +1079,21 @@ class DeployPipeCommands(_DeployBase):
 
         interfaces = await pipe_interfaces(pipeline, parsed.developer_id, parsed.pipe_id, lookup)
         sources = await pipe_sources(pipeline or {}, parsed.developer_id, parsed.pipe_id, lookup)
+        permission = await pipe_permission(pipeline or {}, lookup)
         body: Dict[str, Any] = {
             'address': build_address(parsed.developer_id, parsed.pipe_id),
             'rung': rung,
             'version': version,
+            'runKind': run_kind,
             'interfaces': interfaces,
             'sources': sources,
+            'permission': permission,
             'parameters': describe_parameters(pipeline or {}),
         }
         name = _pipeline_name(pipeline)
         if name:
             body['name'] = name
         body.update(team)
+        if ref is not None:
+            body['app'] = {'appId': ref.app_id, 'pipe': ref.path, 'version': ref.version}
         return body

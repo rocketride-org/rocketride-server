@@ -108,9 +108,11 @@ def test_a_server_with_its_own_key_starts(account, monkeypatch):
     monkeypatch.setenv('ROCKETRIDE_APIKEY', 'client-key')
     seeded = []
 
-    async def seed():
-        seeded.append(True)
+    async def seed(kind):
+        seeded.append(kind)
 
-    monkeypatch.setattr(account, '_seed_builtin_apps', seed)
+    monkeypatch.setattr(account, '_seed_builtin_apps', lambda: seed('apps'))
+    monkeypatch.setattr(account, '_seed_nodes', lambda: seed('nodes'))
+    monkeypatch.setattr(account, '_seed_pipes', lambda: seed('pipes'))
     asyncio.run(account.init_account(None))
-    assert seeded == [True]
+    assert seeded == ['apps', 'nodes', 'pipes']

@@ -119,7 +119,11 @@ export const HC = {
 	close: 'close',
 	compare: 'compare',
 	compareArr: 'compare-arr',
+	copyA: 'copy-a',
+	copyB: 'copy-b',
 	copyBtn: 'copy-btn',
+	copySay: 'copy-say',
+	copyT: 'copy-t',
 	cv: 'cv',
 	cxChev: 'cx-chev',
 	cxCloud: 'cx-cloud',
@@ -382,7 +386,7 @@ const errorHomeButtonHover: CSSProperties = {
  * The home page's hero demo windows, until a scene's own background has been read: the light and dark scene
  * colours of the product drawn as an illustration (both on screen at once, so neither can follow the theme).
  */
-const heroDemoScene = { light: '#f6f5f1', dark: '#1e1e1e' } as const;
+const heroDemoScene = { light: '#fafaf9', dark: '#1e1e1e' } as const;
 
 /** The site's own looks that inline styles can express; see the file header. */
 export const homeStyles = {
@@ -441,7 +445,7 @@ const HOME_CSS = /* @__PURE__ */ [
 	`.${HC.rrSite} .${HC.btnQuiet} { background: var(--rr-bg-paper); color: var(--rr-fg-button); box-shadow: inset 0 0 0 1px var(--rr-border); }`,
 	`.${HC.rrSite} .${HC.btnQuiet}:hover { background: var(--rr-bg-surface-alt); }`,
 	`.${HC.rrSite} .${HC.btnSand} { background: var(--rr-bg-default); color: var(--rr-fg-button); box-shadow: inset 0 0 0 1px var(--rr-border-hover); }`,
-	`.${HC.rrSite} .${HC.btnSand}:hover { background: var(--rr-bg-card); }`,
+	`.${HC.rrSite} .${HC.btnSand}:hover { background: var(--rr-bg-paper); }`,
 	`.${HC.rrSite} .${HC.btnPlate} { background: color-mix(in srgb, var(--rr-bg-panel) 86%, transparent); color: var(--rr-fg-button); box-shadow: inset 0 0 0 1px var(--rr-border); }`,
 	`.${HC.rrSite} .${HC.btnPlate}:hover { background: var(--rr-bg-card); }`,
 	`.${HC.rrSite} .${HC.btnOutline} { background: transparent; color: var(--rr-fg-button); box-shadow: inset 0 0 0 1px var(--rr-border-hover); }`,
@@ -458,10 +462,23 @@ const HOME_CSS = /* @__PURE__ */ [
 	`.${HC.rrSite} .${HC.btnXxl} { height: 52px; padding: 0 26px; font-size: 17px; }`,
 	`.${HC.rrSite} .${HC.btnPill} { border-radius: 999px; }`,
 	// ---------------------------------------------------------------- the copy button (Copy / Copied), on light or on a night window
-	`.${HC.rrSite} .${HC.copyBtn} { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 80px; height: 28px; border-radius: var(--r-inner); font: 500 12px/1 var(--f-sans); color: var(--rr-text-secondary); transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }`,
+	// Press: gives at once, springs back. Copied: the label rolls over and the check draws itself (home-ui's CopyButton).
+	`.${HC.rrSite} .${HC.copyBtn} { position: relative; display: grid; place-items: center; flex: none; overflow: hidden; width: 80px; height: 28px; padding: 0; border-radius: var(--r-inner); font: 500 12px/1 var(--f-sans); color: var(--rr-text-secondary); transition: scale .35s cubic-bezier(.3, 1.8, .5, 1), background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease); }`,
+	`.${HC.rrSite} .${HC.copyBtn}:active { scale: .93; transition-duration: .06s; }`,
+	`.${HC.rrSite} .${HC.copyBtn} .${HC.copyA}, .${HC.rrSite} .${HC.copyBtn} .${HC.copyB} { grid-area: 1 / 1; display: inline-flex; align-items: center; gap: 6px; transition: translate .26s cubic-bezier(.2, .9, .3, 1.2), opacity .16s ease-out; }`,
+	`.${HC.rrSite} .${HC.copyBtn} .${HC.copyB} { opacity: 0; translate: 0 14px; }`,
+	`.${HC.rrSite} .${HC.copyBtn}.${HC.done} .${HC.copyA} { opacity: 0; translate: 0 -14px; }`,
+	`.${HC.rrSite} .${HC.copyBtn}.${HC.done} .${HC.copyB} { opacity: 1; translate: 0 0; }`,
+	`.${HC.rrSite} .${HC.copyBtn} .${HC.copyB} path { stroke-width: 2.2; stroke-dasharray: 1; stroke-dashoffset: 1; }`,
+	`.${HC.rrSite} .${HC.copyBtn}.${HC.done} .${HC.copyB} path { stroke-dashoffset: 0; transition: stroke-dashoffset .24s .1s ease-out; }`,
+	`.${HC.rrSite} .${HC.copyBtn} .${HC.copySay} { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }`,
+	'@media (prefers-reduced-motion: reduce) {',
+		`.${HC.rrSite} .${HC.copyBtn}, .${HC.rrSite} .${HC.copyBtn} .${HC.copyA}, .${HC.rrSite} .${HC.copyBtn} .${HC.copyB}, .${HC.rrSite} .${HC.copyBtn}.${HC.done} .${HC.copyB} path { transition: none; }`,
+		`.${HC.rrSite} .${HC.copyBtn}:active { scale: none; }`,
+	'}',
 	`.${HC.rrSite} .${HC.copyBtn}:hover { background: var(--rr-bg-toolbar-hover); color: var(--rr-fg-button); }`,
 	`.${HC.rrSite} .${HC.copyBtn}.${HC.done} { color: var(--rr-fg-button); }`,
-	`.${HC.rrSite} .${HC.copyBtn} svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }`,
+	`.${HC.rrSite} .${HC.copyBtn} svg { flex: none; width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }`,
 	`.${HC.rrSite} .${HC.copyBtn}.${HC.onNight} { color: color-mix(in oklab, var(--rr-bg-default), transparent 20%); }`,
 	`.${HC.rrSite} .${HC.copyBtn}.${HC.onNight}:hover, .${HC.rrSite} .${HC.copyBtn}.${HC.onNight}.${HC.done} { background: color-mix(in srgb, var(--rr-bg-card) 8%, transparent); color: var(--rr-bg-default); }`,
 	// ---------------------------------------------------------------- the segmented control (tabs, radios, toggles)
@@ -630,9 +647,9 @@ const HOME_CSS = /* @__PURE__ */ [
 	`.${HC.rrSite} .${HC.depVis} b { font: 700 12.5px/1.3 var(--f-ui); }`,
 	`.${HC.rrSite} .${HC.depVis} span { font: 400 11px/1.35 var(--f-ui); color: var(--rr-text-secondary); }`,
 	`.${HC.rrSite} .${HC.depUrl} { display: flex; align-items: center; gap: var(--s-2); height: 34px; padding: 0 4px 0 var(--s-3); border-radius: var(--r-ctl); background: var(--rr-bg-panel); box-shadow: 0 0 0 1px var(--rr-border-hover); font: 400 11.5px/1 var(--f-mono); }`,
-	`.${HC.rrSite} .${HC.depUrl} span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }`,
+	`.${HC.rrSite} .${HC.depUrl} > span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }`,
 	`.${HC.rrSite} .${HC.depBody} > * { min-width: 0; }`,
-	`.${HC.rrSite} .${HC.depUrl} button { height: 26px; padding: 0 var(--s-2); border-radius: 5px; font: 600 11px/26px var(--f-ui); background: var(--rr-bg-paper); transition: background-color var(--t-fast) var(--ease); }`,
+	`.${HC.rrSite} .${HC.depUrl} button { width: 74px; height: 26px; border-radius: 5px; font: 600 11px/1 var(--f-ui); background: var(--rr-bg-paper); }`,
 	`.${HC.rrSite} .${HC.depUrl} button:hover { background: var(--rr-bg-surface-alt); }`,
 	`.${HC.rrSite} .${HC.depVers} { display: grid; border-radius: var(--r-card); box-shadow: 0 0 0 1px var(--rr-border-hover); overflow: hidden; }`,
 	`.${HC.rrSite} .${HC.depVers} div { display: grid; grid-template-columns: 40px 1fr auto; align-items: center; gap: var(--s-3); padding: var(--s-2) var(--s-3); font-size: 12px; background: var(--rr-bg-panel); }`,
@@ -1146,6 +1163,10 @@ const HOME_CSS = /* @__PURE__ */ [
 	'@media (max-width: 904px) {',
 		`.${HC.rrSite}:where([data-page="index"],[data-page="enterprise"],[data-page="pricing"]) .${HC.feat} h2 { max-width: 18ch; }`,
 	'}',
+	// before the phone size, which has to win
+	'@media (max-width: 904px) {',
+		`.${HC.rrSite}:where([data-page="index"],[data-page="enterprise"],[data-page="pricing"]) .${HC.hero} h1 { font-size: 42px; grid-column: 1 / -1; }`,
+	'}',
 	'@media (max-width: 599px) {',
 		`.${HC.rrSite}:where([data-page="index"],[data-page="enterprise"],[data-page="pricing"]) .${HC.hero} h1 { font-size: 33px; line-height: 1.06; letter-spacing: -0.028em; }`,
 	'}',
@@ -1157,9 +1178,6 @@ const HOME_CSS = /* @__PURE__ */ [
 	'}',
 	'@media (max-width: 599px) {',
 		`.${HC.rrSite} .${HC.close} h2 { font-size: 58px; }`,
-	'}',
-	'@media (max-width: 904px) {',
-		`.${HC.rrSite}:where([data-page="index"],[data-page="enterprise"],[data-page="pricing"]) .${HC.hero} h1 { font-size: 42px; grid-column: 1 / -1; }`,
 	'}',
 	`.${HC.rrSite}:where([data-page="index"],[data-page="pricing"]) .${HC.plan} { padding-bottom: var(--s-4); border-bottom: 1px solid var(--rr-text-primary); }`,
 	`.${HC.rrSite}:where([data-page="cloud"],[data-page="mcp-cli"],[data-page="ide-extension"]) .${HC.ways} li { display: grid; align-items: start; padding: 18px 0; border-bottom: 1px solid var(--rr-border-hover); }`,
@@ -1220,7 +1238,7 @@ const HOME_CSS = /* @__PURE__ */ [
 	`.${HC.rrSite} :where(p, li, td, th) > code { font: 12.5px/1.4 var(--f-mono); color: var(--rr-text-primary); background: var(--rr-bg-paper); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }`,
 	// ---------------------------------------------------------------- the chat mock (an agent conversation drawn in a window): one definition
 	`.${HC.rrSite} .${HC.chat} { padding: 14px; display: grid; gap: 10px; align-content: start; }`,
-	`.${HC.rrSite} .${HC.chat} .${HC.me} { justify-self: end; max-width: 88%; margin: 0; padding: 9px 13px; border-radius: 14px 14px 4px 14px; background: var(--rr-text-primary); color: var(--rr-bg-default); }`,
+	`.${HC.rrSite} .${HC.chat} .${HC.me} { justify-self: end; max-width: 88%; margin: 0; padding: 9px 13px; border-radius: 12px; background: color-mix(in srgb, var(--rr-text-primary) 6%, transparent); color: var(--rr-text-primary); }`,
 	`.${HC.rrSite} .${HC.chat} .${HC.rr} { margin: 0; max-width: 94%; color: var(--rr-text-primary); }`,
 	`.${HC.rrSite} .${HC.chat} .${HC.ask} { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 7px 7px 12px; border: 1px solid var(--rr-border-hover); border-radius: 10px; background: var(--rr-bg-default); font-size: 12.5px; }`,
 	`.${HC.rrSite} .${HC.chat} .${HC.ask} b { font-weight: 600; }`,
@@ -1274,6 +1292,8 @@ const HOME_CSS = /* @__PURE__ */ [
 	'@media (prefers-reduced-motion: reduce) {',
 		`.${HC.rrSite} .${HC.faqItem} summary, .${HC.rrSite} .${HC.faqItem} summary::after, .${HC.rrSite} .${HC.faqMark}, .${HC.rrSite} .${HC.faqMark}::before, .${HC.rrSite} .${HC.faqMark}::after, .${HC.rrSite} .${HC.faqQ} { transition: none; }`,
 	'}',
+	// The shell's cookie banner is above the page, so it would cover the end of the open phone menu: it waits, out of focus too.
+	`body:has(.${HC.rrSite}.${HC.navLocked}) [data-rr-consent-banner] { visibility: hidden !important; }`,
 ].join('\n');
 
 /** Puts the site's shared sheet into the document, once. */
@@ -1535,7 +1555,7 @@ const FRAME_CSS = /* @__PURE__ */ [
 	`.${FC.rrFrBtn} { display: inline-flex; flex: none; align-items: center; justify-content: center; height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--rr-border-hover); background: var(--rr-bg-card); color: var(--rr-text-primary); font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; text-decoration: none; }`,
 	`.${FC.rrFrLayer} .${FC.rrFrBtn} { border: 1px solid var(--rr-border-hover); }`,
 	`.${FC.rrFrBtn} > * + * { margin-left: 6px; }`,
-	`.${FC.rrFrBtn}:hover { background: var(--rr-bg-panel); }`,
+	`.${FC.rrFrBtn}:hover { background: linear-gradient(var(--rr-bg-toolbar-hover), var(--rr-bg-toolbar-hover)) var(--rr-bg-card); }`,
 	`.${FC.rrFrBtn}:active { transform: scale(0.97); }`,
 	`.${FC.rrFrBtn}.${FC.isInk} { background: var(--rr-text-primary); color: var(--rr-bg-default); border-color: var(--rr-text-primary); }`,
 	`.${FC.rrFrBtn}.${FC.isInk}:hover { opacity: 0.88; }`,
@@ -1543,7 +1563,7 @@ const FRAME_CSS = /* @__PURE__ */ [
 	`.${FC.rrFrLink}:hover { opacity: 0.75; }`,
 	// Connect your agent
 	`.${FC.rrFrAgLead} { margin: 0; max-width: 60ch; color: var(--rr-text-secondary); }`,
-	`.${FC.rrFrSeg} { display: flex; padding: 2px; border-radius: 8px; background: var(--rr-bg-toolbar-hover); }`,
+	`.${FC.rrFrSeg} { display: flex; padding: 2px; border-radius: 8px; background: var(--rr-bg-rail-active, var(--rr-bg-toolbar-hover)); }`,
 	`.${FC.rrFrAgTabs} { position: relative; width: 100%; margin-top: 16px; }`,
 	`.${FC.rrFrAgInd} { position: absolute; top: 2px; bottom: 2px; left: 0; border-radius: 6px; pointer-events: none; background: var(--rr-bg-card); box-shadow: 0 1px 2px var(--rr-shadow-widget); }`,
 	`.${FC.rrFrAgTabs}.${FC.isLive} .${FC.rrFrAgInd} { transition: transform 320ms cubic-bezier(0.2, 0.8, 0.2, 1), width 320ms cubic-bezier(0.2, 0.8, 0.2, 1); }`,

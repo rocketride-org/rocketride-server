@@ -956,13 +956,14 @@ GENERATED_QUERY_IN_TRANSACTION = (
 #: What ``begin`` answers while the pipe's transaction is open, on a node's own connection or through the door
 TRANSACTION_ALREADY_OPEN = 'A transaction is already open on this pipe: commit or roll it back before beginning another'
 
-#: The refusal of a commit or rollback with no transaction open while work of the last one may be in the database. It
-#: carries no code (unlike NoTransactionOpenError), and the database door raises the same words for its own
-#: ``no_transaction_work`` kind (door_session.KIND_ERRORS).
+#: The refusal of a commit or rollback with no transaction open while work sent since the last begin may be in the
+#: database. It carries no code (unlike NoTransactionOpenError), and the database door raises the same words for its
+#: own ``no_transaction_work`` kind (door_session.KIND_ERRORS).
 NO_TRANSACTION_WORK = (
-    'No transaction is open on this pipe, and work of its last one may be in the database: it '
-    'was committed, its commit did not answer, or the database kept work sent in it on its own. '
-    'Check what is in the database before repeating that work, then send begin.'
+    'No transaction is open on this pipe, and work sent on it since its last begin may be in the database: the '
+    'transaction was committed, its commit did not answer, the database kept work sent in it on its own, or it was '
+    'ended by SQL and a statement sent after that was committed by itself. Check what is in the database before '
+    'repeating that work, then send begin.'
 )
 
 #: The refusal of every statement on a pipe whose transaction ended in a failure, until a rollback, a commit or a
@@ -1230,6 +1231,10 @@ class PipeConnection:
         # (a statement sent through execute, an insert lane's batch) and when its COMMIT is sent. Only begin clears
         # it, so no refusal after the transaction's loss or end says nothing of it was committed
         self._may_be_durable = False
+        # Whether the pipe's last transaction was ended by a COMMIT or ROLLBACK sent as SQL. Its caller may still be
+        # sending as if inside it (an SDK transaction handle does), so a unit run after it sets the mark above;
+        # only begin clears it
+        self._ended_as_sql = False
         # Whether begin opened the pipe's transaction READ ONLY (``_READ_ONLY_OPENING``)
         self._read_only = False
         # Whether the pipe's last transaction ended in a failure the caller has not acknowledged: set where the
@@ -1255,6 +1260,26 @@ class PipeConnection:
         No transaction is open then (``in_transaction`` is False), and every statement is refused until one does.
         """
         return self._ended
+
+    def parameter_status(self, name: str) -> Optional[str]:
+        """The current value of a setting the server reports on this pipe's connection (its ParameterStatus).
+
+        psycopg2 and psycopg apply each report as they read a reply, so a SET sent on the pipe shows at once.
+
+        Args:
+            name: The setting, such as ``standard_conforming_strings``.
+
+        Returns:
+            Its value; None when the pipe holds no connection or its driver reports no settings.
+        """
+        with self._lock:
+            conn = self._conn
+            if conn is None or conn.invalidated:
+                return None
+            try:
+                return conn.connection.dbapi_connection.info.parameter_status(name)
+            except Exception:
+                return None
 
     @property
     def joins_transaction(self) -> bool:
@@ -1339,13 +1364,17 @@ class PipeConnection:
             # unit from committing the caller's transaction should a caller take the wrong one
             if self._trans is not None:
                 raise RuntimeError('A transaction is open on this pipe; this work does not run inside it')
-            # Step 2: the block is one transaction: rolled back when it raises, committed when it ends
+            # Step 2: after a transaction ended by SQL its caller may take this unit for work of that transaction, so
+            # from here on no refusal says nothing since its begin was committed
+            if self._ended_as_sql:
+                self._may_be_durable = True
+            # Step 3: the block is one transaction: rolled back when it raises, committed when it ends
             try:
                 yield conn
             except BaseException:
                 self._rollback_quietly(conn)
                 raise
-            # Step 3: a commit the database refuses leaves SQLAlchemy's transaction inactive but still on the
+            # Step 4: a commit the database refuses leaves SQLAlchemy's transaction inactive but still on the
             # connection, which would refuse the pipe's next statement (PendingRollbackError), and on some databases
             # the transaction itself stays open; the connection goes, and the commit's own error is raised
             try:
@@ -1561,7 +1590,8 @@ class PipeConnection:
                     # Step 3: connection() left nothing open after the pipe's last call, so the begin is the
                     # transaction's; nothing of a new transaction can be committed yet
                     self._trans = conn.begin()
-                    self._may_be_durable = False
+                    durable, ended_as_sql = self._may_be_durable, self._ended_as_sql
+                    self._may_be_durable = self._ended_as_sql = False
                     # Step 4: read only, a transaction whose access mode is fixed at its start opens READ ONLY; an
                     # opening the database refuses leaves no transaction open
                     dialect = conn.dialect.name if read_only else ''
@@ -1571,7 +1601,9 @@ class PipeConnection:
                         try:
                             exec_as_written(conn, opening)
                         except BaseException:
+                            # No transaction opened, so what the last one may have left in the database still holds
                             self._trans = None
+                            self._may_be_durable, self._ended_as_sql = durable, ended_as_sql
                             self._rollback_quietly(conn)
                             raise
                         self._read_only = True
@@ -1579,7 +1611,7 @@ class PipeConnection:
                 self._ended = self._ended or ended
                 raise
 
-    def finish(self, *, commit: bool) -> None:
+    def finish(self, *, commit: bool, as_sql: bool = False) -> None:
         """Commit or roll back the transaction begin opened on this pipe; the pipe keeps its connection unless that fails.
 
         A commit that fails before COMMIT is sent says so with ``TRANSACTION_NOT_COMMITTED`` (no transaction open,
@@ -1596,8 +1628,13 @@ class PipeConnection:
         an aborted transaction is, since nothing of it can be committed. A caller that sends its commit again is then
         told no transaction is open; none of the three answers runs or saves anything.
 
+        A transaction ended by SQL (``as_sql``) leaves a caller that may go on sending as if inside it: a statement
+        or insert batch run after it, each a unit of its own, takes the code away from these refusals until the next
+        begin, as work written in the transaction does.
+
         Args:
             commit: True to commit, False to roll back.
+            as_sql: Whether the caller sent it as SQL (a COMMIT or ROLLBACK through execute), not as the tool.
 
         Raises:
             NoTransactionOpenError: No transaction is open on this pipe, and nothing since its last begin can be in
@@ -1615,6 +1652,7 @@ class PipeConnection:
             # rollback has nothing left to do, and a commit is refused, coded only when nothing was written in it
             if self._ended:
                 self._ended = False
+                self._ended_as_sql = self._ended_as_sql or as_sql
                 if not commit:
                     return
                 if self._may_be_durable:
@@ -1635,6 +1673,9 @@ class PipeConnection:
                 if self._may_be_durable:
                     raise ValueError(NO_TRANSACTION_WORK)
                 raise NoTransactionOpenError('No transaction is open on this pipe: send begin on it first')
+            # Step 1b: this call ends the transaction however it goes, a connection lost before the end included; one
+            # ended by SQL is marked so before anything can fail
+            self._ended_as_sql = self._ended_as_sql or as_sql
             with self._acknowledging(), self.connection() as conn:
                 # Step 2: the transaction leaves the pipe whatever happens below; the caller begins anew to retry,
                 # and the mark stays until then

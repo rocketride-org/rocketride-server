@@ -60,6 +60,7 @@ from typing import Any, Literal, Optional
 FieldChangeKind = Literal['added', 'removed', 'changed']
 NodeChangeKind = Literal['added', 'removed', 'provider', 'config']
 EdgeChangeKind = Literal['added', 'removed']
+EdgeWire = Literal['input', 'control']
 
 
 @dataclass(frozen=True)
@@ -137,12 +138,14 @@ class EdgeChange:
         lane: The lane label (data ``lane`` or control ``classType``).
         to_id: The destination component id (the component declaring the wire).
         kind: ``"added"`` (only in the new pipe) or ``"removed"`` (only in the old).
+        wire: ``"input"`` (data lane) or ``"control"`` (agent orchestration wire).
     """
 
     from_id: str
     lane: str
     to_id: str
     kind: EdgeChangeKind
+    wire: EdgeWire = 'input'
 
 
 @dataclass

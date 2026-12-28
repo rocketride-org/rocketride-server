@@ -70,6 +70,7 @@ from typing import (
     Callable,
     Deque,
     Dict,
+    FrozenSet,
     Any,
     Iterable,
     Iterator,
@@ -99,6 +100,7 @@ from ai.constants import (
     CONST_TASK_DATA_PATH,
     CONST_BILLING_UNAVAILABLE,
     CONST_CHANNEL_DATA_WAIT,
+    CONST_ENGINE_CUT_CODE,
     CONST_CHANNEL_DIAL_LIMIT,
     CONST_CHANNEL_DIAL_WINDOW,
     CONST_CHANNEL_MAX_INFLIGHT,
@@ -118,6 +120,7 @@ from ai.common.server_env import (
     media_ffmpeg_timeout,
     oauth_broker_url,
 )
+from ai.common.utils.outbound import carries_userinfo as _carries_userinfo
 from hosting import MODEL_SERVER_FLAG
 from rocketride.core.constants import STREAM_EVENT
 from ai.modules.task import node_store
@@ -740,39 +743,6 @@ CONST_SUBPROCESS_ENV_URL_NAMES = frozenset(
 )
 
 
-def _carries_userinfo(value: str, *, schemeless: bool = True) -> bool:
-    """
-    Whether any URL in a variable's value may carry userinfo (``user:password@``).
-
-    Each item (the value split on whitespace and on commas, a uv ``name=``
-    prefix taken off) counts when the text after its ``://``, or, with
-    ``schemeless``, the whole item when it names no scheme (a proxy), holds an
-    ``@`` ANYWHERE. A password may hold a raw ``/``, ``?`` or ``#`` that a
-    lenient parser reads past (``http://u:p/a?b#c@host/``), so an authority
-    cannot be cut at the first of them, and an ``@`` in a path cannot be told
-    from one ending userinfo. A path that needs one writes it ``%40``.
-
-    Args:
-        value: The variable's value: one URL, or several.
-        schemeless: Count an item without ``://`` too (the URL-valued names,
-            ``CONST_SUBPROCESS_ENV_URL_NAMES``); False for any other variable,
-            whose value may hold an ``@`` that is no URL's (an address).
-
-    Returns:
-        True when an item holds an ``@`` after its scheme.
-    """
-    for item in value.replace(',', ' ').split():
-        # Step 1: a uv 'name=' prefix, when the item starts with one (a name holds no ':' or '/')
-        name, equals, rest = item.partition('=')
-        if equals and name and not any(stop in name for stop in ':/@'):
-            item = rest
-        # Step 2: the text after the scheme, or the whole item without one
-        scheme, separator, after = item.partition('://')
-        if '@' in (after if separator else scheme if schemeless else ''):
-            return True
-    return False
-
-
 def _wide_opt_ins(opt_prefixes: Tuple[str, ...]) -> List[str]:
     """
     The refusals for the opt-in prefixes a hosted or shared-host engine would have to narrow.
@@ -1078,14 +1048,11 @@ def _env_macro_refusal(pipeline: Dict[str, Any]) -> Optional[str]:
 
 # Nodes a hosted (SaaS) engine refuses to launch. The canvas already hides
 # `nosaas` services, but a pipeline can reach the engine without the canvas,
-# so the engine enforces the same rule itself. Any service built on the MCP
-# client node is refused in stdio mode while the task gets --shared-host
-# (TaskEngine._shares_host): that transport launches a command. Its HTTP transports
-# are fine. Matching is on the node module, not the provider name: several
-# services share the node (tool_butterbase is one) and provider lookup is
-# case-insensitive.
+# so the engine enforces the same rule itself. The MCP client's stdio transport
+# is its MCP server connection's, not its config's: the node itself refuses it
+# while the task gets --shared-host (TaskEngine._shares_host, read by the node
+# through the hosting module).
 CONST_SAAS_BLOCKED_CAPABILITY = 'nosaas'
-CONST_MCP_CLIENT_NODE_PATH = 'nodes.tool_mcp_client'
 
 # Nodes that read or write files on the engine's host (filesys, local-text-output): refused in a container or a pod
 CONST_HOST_FILES_CAPABILITY = 'filesystem'
@@ -1365,6 +1332,46 @@ def _arg_macro_refusal(arg: str) -> Optional[str]:
     return None
 
 
+#: Total UTF-8 byte cap on a pipeline's own launch arguments (leaves headroom under Windows' 32,767-char command line).
+CONST_PIPELINE_ARGS_MAX_BYTES = 16 * 1024
+
+#: Maximum number of pipeline launch arguments (prevents argv-count E2BIG via empty/tiny args).
+CONST_PIPELINE_ARGS_MAX_COUNT = 256
+
+
+def _collect_bounded_pipeline_args(args: Iterable[str]) -> Tuple[Optional[List[str]], Optional[str]]:
+    """
+    Validate pipeline launch argument count and total UTF-8 byte size lazily before splitting, scanning, or exec.
+
+    Returns:
+        ``(items, None)`` when within bounds, or ``(None, refusal)`` naming only the cap (never any argument text).
+    """
+    items: List[str] = []
+    total = 0
+    for arg in args:
+        if len(items) >= CONST_PIPELINE_ARGS_MAX_COUNT:
+            return (
+                None,
+                f'The pipeline has more than {CONST_PIPELINE_ARGS_MAX_COUNT} arguments. Reduce the arguments.',
+            )
+        if isinstance(arg, str):
+            if len(arg) > CONST_PIPELINE_ARGS_MAX_BYTES:
+                return (
+                    None,
+                    f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. '
+                    'Shorten the arguments.',
+                )
+            total += len(arg.encode('utf-8'))
+            if total > CONST_PIPELINE_ARGS_MAX_BYTES:
+                return (
+                    None,
+                    f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. '
+                    'Shorten the arguments.',
+                )
+        items.append(arg)
+    return items, None
+
+
 def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
     """
     On EVERY engine, the first pipeline argument that reads an environment, as its refusal, or None.
@@ -1381,7 +1388,12 @@ def pipeline_args_macro_refusal(args: Iterable[str]) -> Optional[str]:
     Returns:
         The first refusal (``_arg_macro_refusal``), or None.
     """
-    for token in pipeline_arg_tokens(args):
+    items, refusal = _collect_bounded_pipeline_args(args)
+    if refusal:
+        return refusal
+    for count, token in enumerate(pipeline_arg_tokens(items), start=1):
+        if count > CONST_PIPELINE_ARGS_MAX_COUNT:
+            return f'The pipeline has more than {CONST_PIPELINE_ARGS_MAX_COUNT} arguments. Reduce the arguments.'
         refusal = _arg_macro_refusal(token)
         if refusal:
             return refusal
@@ -1407,6 +1419,10 @@ def pipeline_arg_refusal(arg: str) -> Optional[str]:
     Returns:
         The refusal, naming the option, never the token's text; or None.
     """
+    if len(arg) > CONST_PIPELINE_ARGS_MAX_BYTES or len(arg.encode('utf-8')) > CONST_PIPELINE_ARGS_MAX_BYTES:
+        return (
+            f'The pipeline arguments are over the cap of {CONST_PIPELINE_ARGS_MAX_BYTES} bytes. Shorten the arguments.'
+        )
     refusal = _arg_macro_refusal(arg)
     if refusal:
         return refusal
@@ -1473,7 +1489,12 @@ def hosted_pipeline_args_refusal(args: Iterable[str]) -> Optional[str]:
     Returns:
         The first refusal, naming the option and never its value, or None.
     """
-    for token in pipeline_arg_tokens(args):
+    items, refusal = _collect_bounded_pipeline_args(args)
+    if refusal:
+        return refusal
+    for count, token in enumerate(pipeline_arg_tokens(items), start=1):
+        if count > CONST_PIPELINE_ARGS_MAX_COUNT:
+            return f'The pipeline has more than {CONST_PIPELINE_ARGS_MAX_COUNT} arguments. Reduce the arguments.'
         refusal = pipeline_arg_refusal(token)
         if refusal:
             return refusal
@@ -1526,6 +1547,19 @@ CONST_ENGINE_ENV_REFUSALS = (
         "LLAMA_CLOUD_BASE_URL is set in the engine's environment: it chose this node's LlamaCloud endpoint (the EU "
         "region, or your own LlamaCloud), which is now the region or the Custom endpoint of the node's LlamaParse "
         'connection (Settings > Agent Connections). Set it there, then unset LLAMA_CLOUD_BASE_URL.',
+    ),
+)
+
+# Variables set in the engine's own environment that a node no longer reads and
+# must warn about at start/validate (R483). Checked on the server process's
+# environment because the subprocess allowlist (R427) strips them before task
+# launch. Each row: node module, variable, why.
+CONST_ENGINE_ENV_WARNINGS = (
+    (
+        'nodes.db_firestore',
+        'FIRESTORE_EMULATOR_HOST',
+        "FIRESTORE_EMULATOR_HOST is set in this engine's environment: it does not reroute Firestore, "
+        'which reaches Firestore with the connection chosen for it (Settings > Agent Connections)',
     ),
 )
 
@@ -1597,22 +1631,15 @@ def _service_capabilities(service: Any) -> List[str]:
     return [str(c).lower() for c in (caps or [])]
 
 
-def saas_pipeline_violation(
-    pipeline: Dict[str, Any],
-    get_service: Callable[[str], Any],
-    resolve_node_config: Callable[[str, Dict[str, Any]], Mapping],
-    shared_host: bool = True,
-) -> Optional[str]:
+def saas_pipeline_violation(pipeline: Dict[str, Any], get_service: Callable[[str], Any]) -> Optional[str]:
     """Return why a hosted engine must refuse ``pipeline``, or None if it may run.
 
-    ``get_service`` and ``resolve_node_config`` are ``rocketlib.getServiceDefinition``
-    and ``resolve_node_config`` (the resolver on the engine-resolved schema) in
-    production. The MCP transport is resolved the way the node resolves it (schema
-    defaults under the component config), because the schema default is itself
-    stdio. Anything that cannot be resolved is refused, a node with no service
-    definition included: whether it is nosaas cannot be read, so the gate fails
-    closed rather than leaning on an earlier check. ``shared_host`` says the
-    task gets ``--shared-host``; only then is stdio MCP refused.
+    ``get_service`` is ``rocketlib.getServiceDefinition`` (or the node store's
+    definition of a node the rail serves) in production. A node with no service
+    definition is refused: whether it is nosaas cannot be read, so the gate
+    fails closed rather than leaning on an earlier check. The MCP client's stdio
+    transport is not asked here: it is the node's connection's, which the node
+    refuses itself on a shared host.
     """
     for component in pipeline.get('components', []) or []:
         provider = str(component.get('provider') or '')
@@ -1627,19 +1654,6 @@ def saas_pipeline_violation(
 
         if CONST_SAAS_BLOCKED_CAPABILITY in _service_capabilities(service):
             return f'Node "{label}" ({provider}) is not available on RocketRide Cloud.'
-
-        if shared_host and str((service or {}).get('path') or '').lower() == CONST_MCP_CLIENT_NODE_PATH:
-            try:
-                transport = str(
-                    resolve_node_config(provider, component.get('config') or {}).get('transport') or 'stdio'
-                )
-            except Exception:
-                transport = 'unresolved'
-            if transport.strip().lower() not in ('streamable-http', 'sse'):
-                return (
-                    f'Node "{label}": the stdio MCP transport is not available on RocketRide Cloud. '
-                    'Use streamable-http or sse.'
-                )
     return None
 
 
@@ -1664,6 +1678,25 @@ def _hydradb_env_refused(variable: str, environ: Mapping[str, str]) -> bool:
     return bool(legacy) and legacy != CONST_HYDRADB_DEFAULT_BASE_URL
 
 
+def _component_node(component: Dict[str, Any], get_service: Callable[[str], Any]) -> Tuple[str, str, str]:
+    """
+    The provider, display label and lowercased node path of one pipeline component.
+
+    The lookup ``engine_env_violation`` and ``engine_env_warnings`` both key their rows by.
+
+    Args:
+        component: One entry of the spec's ``components``.
+        get_service: The service definition lookup.
+
+    Returns:
+        ``(provider, label, path)``: ``path`` is empty when the provider is unknown or has none.
+    """
+    provider = str(component.get('provider') or '')
+    label = component.get('name') or component.get('id') or provider
+    service = get_service(provider) if provider else None
+    return provider, label, str((service or {}).get('path') or '').lower()
+
+
 def engine_env_violation(
     pipeline: Dict[str, Any],
     get_service: Callable[[str], Any],
@@ -1686,10 +1719,7 @@ def engine_env_violation(
         The first refusal, naming the component, or None.
     """
     for component in pipeline.get('components', []) or []:
-        provider = str(component.get('provider') or '')
-        label = component.get('name') or component.get('id') or provider
-        service = get_service(provider) if provider else None
-        path = str((service or {}).get('path') or '').lower()
+        provider, label, path = _component_node(component, get_service)
 
         for node_path, variable, sentence in CONST_ENGINE_ENV_REFUSALS:
             if path != node_path or not str(environ.get(variable) or '').strip():
@@ -1698,6 +1728,45 @@ def engine_env_violation(
                 continue
             return f'Node "{label}" ({provider}): {sentence}'
     return None
+
+
+def engine_env_warnings(
+    pipeline: Dict[str, Any],
+    get_service: Optional[Callable[[str], Any]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+) -> List[Dict[str, str]]:
+    """
+    Warnings for retired environment variables set on the engine process that nodes in ``pipeline`` ignore (R483).
+
+    Args:
+        pipeline: The pipeline spec.
+        get_service: Service definition lookup (default: ``_service_of``).
+        environ: The engine process's environment (default: ``os.environ``).
+
+    Returns:
+        List of ``{'id': component_id, 'message': ...}`` entries, never containing variable values.
+    """
+    env = os.environ if environ is None else environ
+    active = [row for row in CONST_ENGINE_ENV_WARNINGS if str(env.get(row[1]) or '').strip()]
+    if not active:
+        return []
+    components = pipeline.get('components')
+    if not isinstance(components, list):
+        return []
+    service_fn = _service_of if get_service is None else get_service
+    warnings_out: List[Dict[str, str]] = []
+    for component in components:
+        if not isinstance(component, dict):
+            continue
+        provider, label, path = _component_node(component, service_fn)
+
+        for node_path, _variable, sentence in active:
+            if path != node_path:
+                continue
+            warnings_out.append(
+                {'id': str(component.get('id') or provider), 'message': f'Node "{label}" ({provider}): {sentence}'}
+            )
+    return warnings_out
 
 
 def _development_layout() -> bool:
@@ -1818,15 +1887,16 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
     string that holds the engine's ``$ENV[...]`` macro
     (``pipeline.engine_env_macro_errors``): a pipeline reads no environment, a
     self-hosted engine's included. On a hosted engine only: the
-    hosted policy (nosaas nodes, the stdio MCP transport;
-    ``saas_pipeline_violation``). The name is the hosted policy's, which came
-    first; the server calls it on every control either way.
+    hosted policy (nosaas nodes; ``saas_pipeline_violation``). The name is the
+    hosted policy's, which came first; the server calls it on every control
+    either way.
 
     The server asks on EVERY control before it holds an engine, warm or cold
-    (``TaskServer.start_task``): the stdio MCP transport is a per-config
-    question, and the table a per-node one, so an engine's own start cannot
-    answer them for the controls that attach later. A hosted engine's task always
-    shares its host (``TaskEngine._shares_host``).
+    (``TaskServer.start_task``): the table is a per-config question (an
+    endpoint a node's environment names), so an engine's own start cannot
+    answer it for the controls that attach later. A hosted engine's task always
+    shares its host (``TaskEngine._shares_host``); the MCP client refuses its
+    connection's stdio transport there itself.
 
     Args:
         pipeline: The control's spec.
@@ -1851,7 +1921,7 @@ def hosted_refusal(pipeline: Dict[str, Any], environ: Optional[Mapping[str, str]
         return refusal
 
     # Step 3: on a hosted engine, the hosted policy
-    return saas_pipeline_violation(pipeline, get_service, resolve_node_config, shared_host=True)
+    return saas_pipeline_violation(pipeline, get_service)
 
 
 def _is_saas_engine() -> bool:
@@ -2366,6 +2436,8 @@ class TaskEngine(DAPBase):
         nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         platform_nodes: Optional[Dict[str, Dict[str, Any]]] = None,
         node_requirements: Optional[Dict[str, Dict[str, str]]] = None,
+        prechecked_hosted: bool = False,
+        prechecked_args: bool = False,
         **kwargs,
     ) -> None:
         """
@@ -2451,6 +2523,8 @@ class TaskEngine(DAPBase):
         self.org_id = org_id
         self.app_id = app_id
         self.shared = shared
+        self._prechecked_hosted = prechecked_hosted
+        self._prechecked_args = prechecked_args
 
         # Whether its entry source drives itself: work no caller sent runs
         # here, on the configs its task file carries (``started_config``)
@@ -2635,6 +2709,10 @@ class TaskEngine(DAPBase):
         # was handed, and its stop is signalled again (TaskServer.connection_changed). Not cleared on a restart in
         # place: a row of an earlier launch at most signals again the stop of an engine already stopping
         self.handed_rows: Set[str] = set()
+        # The last automatic-restart notice of this crashed listener engine ({'message', 'capped'}), None before
+        # one: it names only the engine's restart delay or count, so each holder of a shared engine reads it in its
+        # status as well (TaskControl.project_status). A restart starts a new engine, which has none
+        self.listener_restart_notice: Optional[Dict[str, Any]] = None
         # WHY the stop was requested ('user' | 'ttl'); None until requested.
         # A ttl-window expiry is SUCCESS (the run stayed up exactly as
         # configured), so the run-log outcome derives from this.
@@ -2656,6 +2734,8 @@ class TaskEngine(DAPBase):
         # Status broadcasting
         self._status_update_task: Optional[asyncio.Task] = None
         self._status_updated = False
+        self._status_dirty_controls: Set[str] = set()
+        self._status_broadcast_all: bool = False
 
         # Synchronization
         self._last_event_time = time.time()
@@ -2874,8 +2954,9 @@ class TaskEngine(DAPBase):
 
         A hosted engine's task does, whatever the runtime, a container or a pod
         included; #3524 tracks dropping it for the runtimes that isolate the
-        task. The pre-launch check and the task's command line both ask here,
-        so they agree.
+        task. The environment and argument policies and the task's command
+        line all ask here, so they agree; the MCP client node reads the flag
+        (``hosting.is_shared_host``) to refuse its connection's stdio transport.
 
         Returns:
             True for a task of a hosted engine.
@@ -3425,13 +3506,20 @@ class TaskEngine(DAPBase):
             Response from pipeline's data processing system
 
         Raises:
-            RuntimeError: If task is terminating or connection fails
+            TaskError: TASK_ENGINE_UNAVAILABLE: the engine's end kept a request that takes a new pipe from going out;
+                nothing of it ran, and it may be sent again.
+            TaskError: TASK_STOPPED with ``mayHaveRun``: the engine ended while it had the request, or before a later
+                frame of a pipe open on it; the request may have run in part, and is never sent again by the server.
+            RuntimeError: If the task is not running or the connection fails
         """
-        # Prevent new operations during termination; while gracefully draining (STOPPING
-        # before _is_terminating), allow validated continuation frames for admitted bindings
-        # so open streams can send their final write/close and settle their in-flight bracket.
+        args = data.get('arguments', {})
+
+        # Prevent operations during termination (activity is recorded on the
+        # control the request came through, by the caller)
         if self._is_terminating:
-            raise RuntimeError('Task is terminating, cannot process data requests')
+            raise await self._kept_by_end(args)
+        # While gracefully draining (STOPPING before _is_terminating), allow validated continuation frames for
+        # admitted bindings so open streams can send their final write/close and settle their in-flight bracket
         if getattr(self, 'state', None) is EngineState.STOPPING:
             args_check = data.get('arguments') if isinstance(data, dict) else None
             subcommand = args_check.get('subcommand') if isinstance(args_check, dict) else None
@@ -3452,28 +3540,29 @@ class TaskEngine(DAPBase):
                 raise RuntimeError('Task is terminating, cannot process data requests')
 
         if self._channel_signalled:
-            # Outside the lock: the dial the signal started runs under the lock
+            # Outside the lock: the dial the signal started runs under the lock. The teardown wakes it too
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._data_connected.wait(), CONST_CHANNEL_DATA_WAIT)
+            if self._is_terminating:
+                raise await self._kept_by_end(args)
 
         # No connection yet, or the signalled dial failed: dial here
         async with self._data_lock:
-            if not self._data_client:
-                # No token or no launch: the run never started, the runtime is still
-                # starting it, or it was torn down while we waited for the lock
+            client = self._data_client
+            if not client and not self._is_terminating:
+                # No token or no launch: the run never started, or the runtime is still starting it
                 if not self._data_token or self._launch is None:
                     raise RuntimeError('Task is not running, cannot open the data channel')
-                self._data_client = await self._dial()
+                self._data_client = client = await self._dial()
                 self._data_connected.set()
-            client = self._data_client
             # The wire traceId's prefix of the launch this client belongs to,
             # read with it: a relaunch while the request is out must not give
             # its answer the new launch's prefix (bind_tree would then take
             # the old launch's counter for the new one's)
             launch_prefix = self.trace_ref(0)[:-1]
-
-        # Get the arguments
-        args = data.get('arguments', {})
+        # It was torn down while we waited for the lock
+        if not client:
+            raise await self._kept_by_end(args)
 
         # See if a provider was specified (on the frame that takes the pipe: an open, or a one-frame process)
         if args.get('subcommand', '') in ('open', 'process'):
@@ -3484,25 +3573,31 @@ class TaskEngine(DAPBase):
             if provider and provider != self._provider:
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
 
-        # A stream frame: an event of this connection's own numbering (build_event), no reply
-        if stream:
-            await client._send(client.build_event(STREAM_EVENT, body=args))
-            return {}
+        try:
+            # A stream frame: an event of this connection's own numbering (build_event), no reply
+            if stream:
+                await client._send(client.build_event(STREAM_EVENT, body=args))
+                return {}
 
-        # Build a brand new DAP packet for the outbound hop instead of forwarding
-        # the inbound dict.  Many concurrent inbound chat clients multiplex through
-        # this single _data_client; if we forwarded their dicts verbatim, the
-        # caller-supplied seqs (e.g. two clients both using seq=128) would collide
-        # in DAPClient._pending_requests, the second future would overwrite the
-        # first, and one of the two responses would be silently dropped -- hanging
-        # the originating chat forever.  dap_request() builds a fresh envelope via
-        # build_request() which allocates a unique seq from _data_client._next_seq()
-        # so each outbound message has its own correlation slot.
-        response = await client.dap_request(
-            command=data['command'],
-            arguments=args,
-            token=args.get('token'),
-        )
+            # Build a brand new DAP packet for the outbound hop instead of forwarding
+            # the inbound dict.  Many concurrent inbound chat clients multiplex through
+            # this single _data_client; if we forwarded their dicts verbatim, the
+            # caller-supplied seqs (e.g. two clients both using seq=128) would collide
+            # in DAPClient._pending_requests, the second future would overwrite the
+            # first, and one of the two responses would be silently dropped -- hanging
+            # the originating chat forever.  dap_request() builds a fresh envelope via
+            # build_request() which allocates a unique seq from _data_client._next_seq()
+            # so each outbound message has its own correlation slot.
+            response = await client.dap_request(
+                command=data['command'],
+                arguments=args,
+                token=args.get('token'),
+            )
+        except ConnectionError as error:
+            # The connection closed under the request: the engine ended (a kill, a crash), or only the connection did
+            if await self._has_ended(lost=client):
+                raise self._cut_by_end() from error
+            raise
 
         # Error text a caller receives can quote a credential a fetch handed out: masked before the caller sees it,
         # with the values of the frame's own control only, never another holder's (another caller's value echoed
@@ -3512,11 +3607,20 @@ class TaskEngine(DAPBase):
         frame_control = stamp.get('controlId') if isinstance(stamp, dict) else None
         keys = [frame_control] if isinstance(frame_control, str) and frame_control else self.masking_keys()
 
+        # A node that could not start for this request: its publisher reads why (deployment_failures); the caller's
+        # answer is as it was, and waits for nothing
+        failed_start = response.pop('failedStart', None) if isinstance(response, dict) else None
+        if isinstance(failed_start, dict):
+            self._record_node_start(frame_control, failed_start, keys, stamp)
+
         # Propagate subprocess failures so callers don't silently
         # receive success for a failed operation.
         if client.did_fail(response):
             code = response.get('code')
             message = self._said_to_people(credential_scrub.mask(response.get('message', 'Data request failed'), keys))
+            # The engine was told to stop while it ran the request (data_conn.RequestCut)
+            if code == CONST_ENGINE_CUT_CODE:
+                raise self._cut_by_end()
             if code == OutOfCreditsError.code:
                 raise OutOfCreditsError(message)
             if code == SubscriptionRequiredError.code:
@@ -3538,10 +3642,26 @@ class TaskEngine(DAPBase):
         if forms:
             try:
                 response['body'] = await asyncio.to_thread(credential_scrub.mask_answer, response['body'], forms)
-            except credential_scrub.MaskingFailed:
-                raise TaskError(
-                    credential_scrub.MASKING_FAILED, 'The answer could not be masked and was not sent'
-                ) from None
+            except credential_scrub.MaskingFailed as err:
+                msg = (
+                    'The answer could not be masked and was not sent (masking_failed): '
+                    'a node holding a connection returned output that could not be safely scrubbed'
+                )
+                try:
+                    warning(f'Engine "{self.engine_key}" refused an answer ({credential_scrub.MASKING_FAILED}: {err})')
+                    if not self.shared:
+                        err_event = self.build_event('apaevt_status_error', id=self.id, body={'message': msg})
+                        self._update_status(err_event)
+                        self._status_updated = True
+                        await self._forward_task_event(EVENT_TYPE.DETAIL, err_event)
+                    else:
+                        await self._emit_ops(
+                            credential_scrub.MASKING_FAILED,
+                            {'level': 'warning', 'controlId': frame_control, 'message': msg},
+                        )
+                except Exception:
+                    pass
+                raise TaskError(credential_scrub.MASKING_FAILED, msg) from None
 
         # Those two failure members say the node's own words to the caller, never where its code raised them
         answer = response.get('body')
@@ -3558,6 +3678,67 @@ class TaskEngine(DAPBase):
         if isinstance(body, dict) and isinstance(body.get('traceId'), int) and not isinstance(body['traceId'], bool):
             body['traceId'] = f'{launch_prefix}{body["traceId"]}'
         return response
+
+    async def _has_ended(self, lost: Optional['TaskEngine.TaskData'] = None) -> bool:
+        """
+        Whether this run is ending or ended, once that is known; at most ``CONST_CHANNEL_DATA_WAIT``.
+
+        An end nobody asked for is waited for until its teardown is done, so how it ended is known. After ``lost``, the
+        connection that closed under a request, the wait is over too once the engine has another connection: it
+        lives on (an engine that lives asks for one at once, ``_on_channel_signal``).
+
+        Args:
+            lost: The connection that closed, if any.
+
+        Returns:
+            True when the run is ending or ended.
+        """
+        done, connected = self._teardown_done, self._data_connected
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(CONST_CHANNEL_DATA_WAIT):
+                if lost is not None and not self._is_terminating:
+                    waits = [asyncio.ensure_future(done.wait())]
+                    # A connection the engine does not have yet: the lost one, forgotten (_on_data_client_gone)
+                    if self._data_client is not lost:
+                        waits.append(asyncio.ensure_future(connected.wait()))
+                    try:
+                        await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for wait in waits:
+                            wait.cancel()
+                if self._is_terminating and self._stop_reason is None:
+                    await done.wait()
+        return self._is_terminating
+
+    def _cut_by_end(self) -> TaskError:
+        """
+        What a request this engine had when it ended is told: TASK_STOPPED, with how it ended.
+
+        A shared engine's holder reads its fixed sentence, a private engine's owner its own text (``holder_exit_text``).
+        ``mayHaveRun``: the request may have run in part, and cost money; the server never sends it again.
+        """
+        text = self._said_to_people(self.holder_exit_text('The engine stopped'))
+        return TaskError(TaskError.STOPPED, f'{text} while this request ran; it may have run in part', mayHaveRun=True)
+
+    async def _kept_by_end(self, args: Dict[str, Any]) -> TaskError:
+        """
+        What a request this engine's end kept from going out is told.
+
+        A frame of a pipe open on the engine: its request ran in part (``_cut_by_end``). Any other took no pipe, so
+        nothing of it ran: TASK_ENGINE_UNAVAILABLE, and it may be sent again; an end nobody asked for is waited for
+        first, so the next request finds the run ready to start again.
+
+        Args:
+            args: The request's arguments.
+        """
+        await self._has_ended()
+        if args.get('pipeId') is not None:
+            return self._cut_by_end()
+        return TaskError(
+            TaskError.ENGINE_UNAVAILABLE,
+            'The engine stopped before it took this request; send it again',
+            engineKey=self.engine_key,
+        )
 
     async def release_globals(self, control_id: str, global_key: Optional[str] = None) -> bool:
         """
@@ -3746,6 +3927,9 @@ class TaskEngine(DAPBase):
         binding = self._bindings.pop(correlation_id, None)
         if binding is not None and binding.trace_id is not None and self._task_metrics is not None:
             self._task_metrics.end_tree(binding.trace_id)
+        # A holder's in-flight count just fell (TaskControl.project_status): the next status broadcast carries it
+        if binding is not None:
+            self._status_updated = True
         # Its door handles close with it, rolling back (R7 §7.2), on the core's loop: whether or not this one runs
         from ai.doors.service import end_binding as end_door_binding
 
@@ -3792,6 +3976,11 @@ class TaskEngine(DAPBase):
         Yields:
             Nothing: the body is the send and its answer.
         """
+        in_flight = getattr(self, '_in_flight_controls', None)
+        if in_flight is None:
+            in_flight = {}
+            self._in_flight_controls = in_flight
+        in_flight[control_key] = in_flight.get(control_key, 0) + 1
         metrics = self._task_metrics
         if metrics is not None:
             metrics.request_began(control_key)
@@ -3799,18 +3988,25 @@ class TaskEngine(DAPBase):
         zero = getattr(self, '_in_flight_zero', None)
         if zero is not None:
             zero.clear()
-        # The status carries the requests in flight: its next broadcast shows this one
-        self._status_updated = True
+        # The status carries the requests in flight: its next broadcast shows this one.
+        # On a private engine every holder sees the engine-wide in-flight count.
+        dirty_key = control_key if getattr(self, 'shared', False) else None
+        self._mark_status_dirty(dirty_key)
         try:
             yield
         finally:
+            remaining = in_flight.get(control_key, 0) - 1
+            if remaining > 0:
+                in_flight[control_key] = remaining
+            else:
+                in_flight.pop(control_key, None)
             self._in_flight = max(0, getattr(self, '_in_flight', 1) - 1)
             zero = getattr(self, '_in_flight_zero', None)
             if self._in_flight == 0 and zero is not None:
                 zero.set()
             if metrics is not None:
                 metrics.request_ended(control_key)
-            self._status_updated = True
+            self._mark_status_dirty(dirty_key)
 
     def bindings_of(self, control_key: str) -> int:
         """
@@ -4167,8 +4363,9 @@ class TaskEngine(DAPBase):
         state, send the final status and terminal events, and close the
         run-log chapter. Called once per run, from _terminated() only.
         """
-        # Block new operations (e.g. data requests) during teardown
+        # Block new operations (e.g. data requests) during teardown, and wake the ones waiting for a connection
         self._is_terminating = True
+        self._data_connected.set()
         self._drain_aborted = True
         zero = getattr(self, '_in_flight_zero', None)
         if zero is not None:
@@ -4364,6 +4561,7 @@ class TaskEngine(DAPBase):
         # completed goes with the final state, so a status sent during the
         # cleanup above reads Stopping, not completed
         self._status.completed = True
+        listener_restart: Optional[Dict[str, Any]] = None
         if stop_reason is not None:
             self._status.status = 'Stopped'
             self._status.state = TASK_STATE.CANCELLED.value
@@ -4408,9 +4606,12 @@ class TaskEngine(DAPBase):
             if was_running:
                 self.dormant_reason = 'crash'
                 try:
-                    self._server.engine_crashed(self)
+                    listener_restart = self._server.engine_crashed(self)
                 except Exception as e:
                     self.debug_message(f'Error reporting the engine crash: {e}')
+
+        if isinstance(listener_restart, dict):
+            await self._emit_listener_restart_notice(listener_restart)
 
         # Send final status update — the stream's LAST status. For a real
         # termination the utilization gauges are explicitly zeroed: the
@@ -4531,6 +4732,7 @@ class TaskEngine(DAPBase):
                     'outcome': outcome,
                     'exitMessage': self._engine_said or self._status.exitMessage or '',
                     'reason': stop_reason,
+                    **({'signal': self._crash} if self._crash else {}),
                 },
             )
             # The publishing team reads why its shared engine failed in its deployment's history. The write is
@@ -4719,13 +4921,62 @@ class TaskEngine(DAPBase):
         final = self._final_control_advisory.get(control_key)
         return dict(final) if final is not None else None
 
+    def _mark_controls_dirty(self, keys: Set[str]) -> None:
+        """Mark a non-empty set of controls dirty for the next periodic status update."""
+        if not keys:
+            return
+        dirty = getattr(self, '_status_dirty_controls', None)
+        if dirty is None:
+            dirty = set()
+            self._status_dirty_controls = dirty
+        dirty.update(keys)
+        self._status_updated = True
+
+    def _mark_status_dirty(self, control_key: Optional[str] = None) -> None:
+        """Mark status dirty for one control, or engine-wide when ``control_key`` is None."""
+        if control_key is None:
+            self._status_broadcast_all = True
+            self._status_updated = True
+        else:
+            self._mark_controls_dirty({control_key})
+
+    def _active_status_controls(self) -> Set[str]:
+        """Holding controls that currently have an in-flight request or open binding on this engine."""
+        holds = getattr(self, '_holds', None)
+        if not holds:
+            return set()
+        active: Set[str] = set()
+        for control_key, count in (getattr(self, '_in_flight_controls', None) or {}).items():
+            if count > 0:
+                active.add(control_key)
+        metrics = getattr(self, '_task_metrics', None)
+        if metrics is not None and hasattr(metrics, 'active_control_keys'):
+            active.update(metrics.active_control_keys())
+        for binding in (getattr(self, '_bindings', None) or {}).values():
+            if binding.control_key:
+                active.add(binding.control_key)
+        return active & holds.keys()
+
     def _on_metrics_updated(self) -> None:
         """
         Handle metrics update notification from TaskMetrics.
 
         Sets the status update flag to trigger broadcast on next update cycle.
+        On a multi-holder engine, periodic idle metric samples do not broadcast
+        redundant status updates to idle sibling controls; only active controls
+        or controls whose settled tokens/advisory usage mutated are marked dirty.
         """
-        self._status_updated = True
+        metrics = getattr(self, '_task_metrics', None)
+        mutated = (
+            metrics.drain_dirty_control_keys()
+            if metrics is not None and hasattr(metrics, 'drain_dirty_control_keys')
+            else set()
+        )
+        holds = getattr(self, '_holds', None)
+        if not holds or len(holds) <= 1 or not getattr(self, 'shared', False):
+            self._mark_status_dirty()
+            return
+        self._mark_controls_dirty((self._active_status_controls() | mutated) & holds.keys())
 
     def raise_log_seq_floor(self, floor: int) -> None:
         """
@@ -4820,14 +5071,23 @@ class TaskEngine(DAPBase):
 
         return message
 
-    async def _send_status_update(self) -> None:
+    async def _send_status_update(self, target_keys: Optional[Set[str]] = None) -> None:
         """
-        Send status update to all monitoring clients.
+        Send status update to all monitoring clients (or only ``target_keys`` when given).
 
         Creates comprehensive status message and broadcasts to clients with
         passive monitoring subscriptions.
         """
-        self._status_updated = False
+        dirty = getattr(self, '_status_dirty_controls', None)
+        if target_keys is None:
+            if dirty is not None:
+                dirty.clear()
+            self._status_broadcast_all = False
+            self._status_updated = False
+        else:
+            if dirty is not None:
+                dirty.difference_update(target_keys)
+            self._status_updated = bool(getattr(self, '_status_broadcast_all', False) or dirty)
 
         # Metrics and tokens are updated in-place by TaskMetrics
 
@@ -4851,6 +5111,7 @@ class TaskEngine(DAPBase):
             await self._forward_task_event(
                 EVENT_TYPE.SUMMARY,
                 status_message,
+                target_keys=target_keys,
             )
 
         except Exception as e:
@@ -4867,7 +5128,12 @@ class TaskEngine(DAPBase):
             # Continue until terminal state
             while self._status.state not in [TASK_STATE.COMPLETED.value, TASK_STATE.CANCELLED.value]:
                 if self._status_updated:
-                    await self._send_status_update()
+                    broadcast_all = getattr(self, '_status_broadcast_all', False)
+                    dirty = getattr(self, '_status_dirty_controls', None)
+                    if broadcast_all or not dirty:
+                        await self._send_status_update()
+                    else:
+                        await self._send_status_update(target_keys=set(dirty))
 
                 await asyncio.sleep(CONST_STATUS_UPDATE_FREQ)
 
@@ -4896,11 +5162,77 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f"The step that follows an event's numbering failed; the event is delivered: {e}")
 
+    #: Envelope/body keys carried by an engine ``output`` event before server stamping; when an ``output`` event has
+    #: only these keys with scalar metadata and ``mask_event`` already scrubbed ``body['output']`` for the receiving
+    #: control, ``_sealed_copies`` can skip re-walking the event (``writer.append`` still escapes and stamps ``seal``).
+    _OUTPUT_MESSAGE_KEYS = frozenset({'type', 'event', 'seq', '__id', 'body'})
+    _OUTPUT_BODY_KEYS = frozenset({'category', 'output', 'traceId', 'eventTime', 'logSeq'})
+
+    @classmethod
+    def _is_safe_masked_output(cls, message: Any, body: Any) -> bool:
+        """Whether an ``output`` event carries only already-masked text and scalar protocol/stamp metadata."""
+        if not isinstance(message, dict) or not isinstance(body, dict):
+            return False
+        if not set(message).issubset(cls._OUTPUT_MESSAGE_KEYS) or not set(body).issubset(cls._OUTPUT_BODY_KEYS):
+            return False
+        if message.get('type', 'event') != 'event' or message.get('event') != 'output':
+            return False
+        seq = message.get('seq')
+        if seq is not None and (isinstance(seq, bool) or not isinstance(seq, int)):
+            return False
+        event_time = body.get('eventTime')
+        if event_time is not None and (isinstance(event_time, bool) or not isinstance(event_time, (int, float))):
+            return False
+        log_seq = body.get('logSeq')
+        if log_seq is not None and (isinstance(log_seq, bool) or not isinstance(log_seq, int)):
+            return False
+        category = body.get('category', '')
+        return isinstance(category, str) and len(category) < credential_scrub.MIN_LENGTH
+
+    @staticmethod
+    def _stamped_fields_clean(key: str, body: Any, event: Any = None) -> bool:
+        """Whether envelope and stamped identity strings on an already-masked output event contain no held forms."""
+        forms = credential_scrub.held_forms([key])
+        if not forms:
+            return True
+        if isinstance(event, dict):
+            for field, value in event.items():
+                if field == 'body':
+                    continue
+                if isinstance(value, str):
+                    if len(value) >= credential_scrub.MIN_LENGTH and credential_scrub.held_spans(value, forms):
+                        return False
+                elif value is not None and not isinstance(value, (int, float, bool)):
+                    return False
+        if isinstance(body, dict):
+            for field, value in body.items():
+                if field == 'output':
+                    continue
+                if isinstance(value, str):
+                    if len(value) >= credential_scrub.MIN_LENGTH and credential_scrub.held_spans(value, forms):
+                        return False
+                elif value is not None and not isinstance(value, (int, float, bool)):
+                    return False
+        return True
+
+    def _recipient_stamped_fields_clean(self, key: str, message: Any, body: Any) -> bool:
+        """Whether a recipient's stamped envelope and body fields will pass the already-masked fast path."""
+        probe_body = {**body, 'controlId': key} if isinstance(body, dict) else body
+        if isinstance(probe_body, dict):
+            self._stamp_control_identity(key, probe_body)
+        probe_event = {**message, 'body': probe_body} if isinstance(message, dict) else message
+        if isinstance(probe_event, dict):
+            self._name_control(key, probe_event)
+        return self._stamped_fields_clean(key, probe_body, probe_event)
+
     async def _forward_task_event(
         self,
         type: EVENT_TYPE,
         message: Dict[str, Any] = None,
         numbered: Optional[Callable[[Dict[str, Any]], None]] = None,
+        to_holders: bool = False,
+        target_keys: Optional[Set[str]] = None,
+        already_masked: FrozenSet[str] = frozenset(),
     ):
         """
         Deliver one engine event to the controls it belongs to (plan 7.5), or to the ops stream.
@@ -4919,6 +5251,12 @@ class TaskEngine(DAPBase):
                 (it may be numbered again here, Step 4) and before anything
                 is broadcast: a caller's state that names the seq (the trace
                 analytics) is then current before any send can suspend.
+            to_holders: Deliver it to every holder whose spec runs here, on a
+                shared engine too: for an engine-level line that names no
+                holder's data (a listener's restart notice).
+            target_keys: Deliver it only to these controls of its recipients;
+                none of them a recipient drops it.
+            already_masked: Control keys whose output body was already scrubbed.
         """
         # Step 1: the identity every task-scoped body carries (project_id +
         # source, the run classification) so clients filter uniformly by body
@@ -4944,7 +5282,14 @@ class TaskEngine(DAPBase):
         # Step 2: who receives it (a lifecycle event's action decides which of them take it, _takes_lifecycle)
         event_name = message.get('event', '') if isinstance(message, dict) else ''
         action = body.get('action') if isinstance(body, dict) else None
-        targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+        if to_holders:
+            targets = [(key, None, False) for key in self._holds if self._runs_here(key)]
+        else:
+            targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+        if target_keys is not None:
+            targets = [t for t in targets if t[0] in target_keys]
+            if not targets:
+                return
         if not targets:
             self.stamp_log_event(message)
             self._run_numbered(numbered, body)
@@ -4960,7 +5305,13 @@ class TaskEngine(DAPBase):
         # again until every writer is live or this engine's own. Nothing from
         # this check to the appends of Step 5 awaits
         for _pass in range(_RUN_LOG_RESOLVE_PASSES):
-            writers = await self._resolve_run_logs(targets, body.get('traceId') if isinstance(body, dict) else None)
+            writers = await self._resolve_run_logs(
+                targets,
+                body.get('traceId') if isinstance(body, dict) else None,
+                already_masked=already_masked,
+                message=message,
+                body=body,
+            )
             if all(w is None or w.is_live or self._owns_writer(w) for w in writers.values()):
                 break
         else:
@@ -5038,8 +5389,13 @@ class TaskEngine(DAPBase):
             # under another project id holding the engine is not
             self._name_control(key, event)
             # The control's copy and the stored copy, from one scan: each held value of the control ``***`` in the
-            # copy it receives, sealed in place in the copy its run log keeps (run_log_seal)
-            event, stored = self._sealed_copies(key, writer, event)
+            # copy it receives, sealed in place in the copy its run log keeps (run_log_seal). An ``output`` line
+            # already scrubbed by ``mask_event`` for this control has no pipeline data to seal; ``writer.append``
+            # escapes and stamps it.
+            if key in already_masked and self._stamped_fields_clean(key, copy, event):
+                stored = event
+            else:
+                event, stored = self._sealed_copies(key, writer, event)
             if writer is not None and id(writer) not in recorded:
                 recorded.add(id(writer))
                 # A shared engine's status record carries its receiving control's own counts and tokens: the
@@ -5070,7 +5426,13 @@ class TaskEngine(DAPBase):
             )
 
     async def _resolve_run_logs(
-        self, targets: List[Tuple[Any, ...]], trace_id: Any = None
+        self,
+        targets: List[Tuple[Any, ...]],
+        trace_id: Any = None,
+        *,
+        already_masked: FrozenSet[str] = frozenset(),
+        message: Any = None,
+        body: Any = None,
     ) -> Dict[str, Optional[RunLogWriter]]:
         """
         The run-log writer of each receiving control, with the run-log key of each org its copy would be sealed for.
@@ -5088,6 +5450,9 @@ class TaskEngine(DAPBase):
         Args:
             targets: The receiving controls, as ``_route`` gave them.
             trace_id: The event's wire ``traceId``, or None for an engine-level event.
+            already_masked: Control keys whose output body was already scrubbed.
+            message: Event envelope (used to check whether stamped fields require sealing).
+            body: Event body (used to check whether stamped fields require sealing).
 
         Returns:
             The writer per control key (None for a control that runs unlogged).
@@ -5103,9 +5468,11 @@ class TaskEngine(DAPBase):
         # nothing after Step 3 may await, or a later event could be appended first
         for key, _opener, _late in targets:
             writer = writers.get(key)
-            if writer is not None and credential_scrub.held_forms([key]):
+            if writer is not None and credential_scrub.holds_any([key]):
                 org_id = writer.seal_scope[0]
                 if org_id and run_log_seal.KEYS.cached(org_id) is None:
+                    if key in already_masked and self._recipient_stamped_fields_clean(key, message, body):
+                        continue
                     try:
                         await asyncio.to_thread(run_log_seal.KEYS.for_sealing, org_id)
                     except Exception as e:  # noqa: BLE001 - no key: the copies below are masked, not sealed
@@ -5151,7 +5518,10 @@ class TaskEngine(DAPBase):
             return client, stored
         except Exception as e:
             # Nothing that could not be masked goes out or is stored as it was
-            self.debug_message(f'An event of {key} could not be masked: {type(e).__name__}')
+            warning(
+                f'Engine "{self.engine_key}" withheld an event of {key} '
+                f'({credential_scrub.MASKING_FAILED}: {type(e).__name__})'
+            )
             withheld = {**event, 'body': credential_scrub.WITHHELD}
             return withheld, withheld
 
@@ -5309,6 +5679,64 @@ class TaskEngine(DAPBase):
             # A key the server no longer knows is a plain holder until it goes
             return False
 
+    async def report_to_owner(
+        self,
+        control_key: Optional[str],
+        message: str,
+        trace_id: str = '',
+        *,
+        server: Any = None,
+    ) -> None:
+        """
+        Record an owner-scoped error on a private engine's status and forward console output to the owning control.
+
+        Best-effort: never raises, never mutates a shared engine's engine-level status, and never routes to
+        another holder or to the ops stream.
+        """
+        if (
+            not message
+            or not control_key
+            or getattr(self, '_is_terminating', False)
+            or not callable(getattr(self, '_forward_task_event', None))
+            or not callable(getattr(self, 'build_event', None))
+        ):
+            return
+        try:
+            shared = bool(getattr(self, 'shared', False))
+            holds = getattr(self, '_holds', ())
+            srv = server if server is not None else getattr(self, '_server', None)
+            owners = getattr(srv, 'trace_owners', None)
+            owner = owners.owner(trace_id) if (trace_id and owners is not None) else None
+            owns_trace = bool(
+                owner is not None
+                and owner.control_key == control_key
+                and owner.control_key in holds
+                and not getattr(owner, 'late', False)
+            )
+
+            if not shared:
+                if control_key not in holds:
+                    return
+                runs_here = self._runs_here(control_key)
+                if runs_here:
+                    status = getattr(self, '_status', None)
+                    if status is not None and isinstance(getattr(status, 'errors', None), list):
+                        status.errors.append(cap_status_message(message))
+                        if len(status.errors) > CONST_STATUS_HISTORY_LIMIT:
+                            status.errors = status.errors[-CONST_STATUS_HISTORY_LIMIT:]
+                        self._status_updated = True
+                can_route = owns_trace or runs_here
+            else:
+                can_route = owns_trace
+
+            if can_route:
+                body: Dict[str, Any] = {'category': 'console', 'output': f'{message}\n'}
+                if owns_trace:
+                    body['traceId'] = trace_id
+                await self._forward_task_event(EVENT_TYPE.OUTPUT, self.build_event('output', body=body))
+        except Exception as exc:
+            debug(f'Task {getattr(self, "id", "?")}: owner error report failed: {type(exc).__name__}')
+
     def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any]) -> List[tuple]:
         """
         The controls an event is delivered to, as ``(control_key, opener_conn_id, late)``.
@@ -5394,6 +5822,41 @@ class TaskEngine(DAPBase):
             await self._server.broadcast_server_event(EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': ops_body})
         except Exception as e:
             self.debug_message(f'Ops event delivery failed: {e}')
+
+    async def _emit_listener_restart_notice(self, notice: Dict[str, Any]) -> None:
+        """
+        Route a listener restart notice to each holder's output/run log and, at the cap, to OPS; status as below.
+
+        The notice names only the engine's restart delay or count, no holder's data, so on a shared engine each
+        holder gets it too: the output line on its own control, and the text in its status (``status``, and at the
+        cap ``exitMessage``), which a shared engine's projection otherwise blanks (``TaskControl.project_status``).
+        A private engine's owner gets the output line; its status keeps the engine's own text while the restart is
+        only scheduled and carries the notice once the cap is reached.
+
+        Args:
+            notice: Notice dict returned by ``TaskServer._schedule_listener_restart``.
+        """
+        owner_message = notice.get('owner_message')
+        if owner_message:
+            self.listener_restart_notice = {'message': owner_message, 'capped': bool(notice.get('capped'))}
+        if owner_message and any(self._runs_here(k) for k in self._holds):
+            try:
+                await self._forward_task_event(
+                    EVENT_TYPE.OUTPUT,
+                    self.build_event('output', body={'category': 'console', 'output': f'{owner_message}\n'}),
+                    to_holders=True,
+                )
+            except Exception as e:
+                self.debug_message(f'Listener restart output event failed: {e}')
+        if notice.get('capped'):
+            await self._emit_ops(
+                'listener_restart_stopped',
+                {
+                    'level': 'warning',
+                    'message': notice.get('ops_message') or owner_message or '',
+                    'restarts': notice.get('restarts'),
+                },
+            )
 
     async def _refuse_frame(self, frame: str, detail: str) -> None:
         """
@@ -5511,14 +5974,15 @@ class TaskEngine(DAPBase):
         Write a shared engine's failure to the deployment history of each control that held it (deployment_failures).
 
         The kind follows the end's own classification (``holder_exit_text``): a crash, a start that never confirmed
-        running, or a non-zero exit after running. A requested stop or a ttl end is no failure and writes nothing.
-        Best-effort: nothing here stops the teardown.
+        running, or a non-zero exit after running. A requested stop or a ttl end is no failure and writes nothing, nor
+        does an end while the server stops: it cannot be told from one the stop caused. Best-effort: nothing here stops
+        the teardown.
 
         Args:
             stop_reason: Why a stop was requested, or None for an end nobody asked for.
             start_failed: The engine never confirmed running.
         """
-        if stop_reason is not None:
+        if stop_reason is not None or self._server.is_stopping() is True:
             return
         if self._crash:
             kind, sentence = deployment_failures.KIND_STOPPED_UNEXPECTEDLY, SHARED_EXIT_CRASHED
@@ -5544,11 +6008,44 @@ class TaskEngine(DAPBase):
                     starter = None
             from ai.account import account
 
+            crash_signal = credential_scrub.mask_strings(self._crash, self.masking_keys()) if self._crash else ''
             await deployment_failures.record_engine_end(
-                account, controls, kind, sentence, self._status.exitMessage or '', starter
+                account,
+                controls,
+                kind,
+                sentence,
+                self._status.exitMessage or '',
+                starter,
+                **({'signal': crash_signal} if crash_signal else {}),
             )
         except Exception as e:
             self.debug_message(f'Failure record not written: {e}')
+
+    def _record_node_start(
+        self, control_key: Any, failed: Dict[str, Any], keys: List[str], stamp: Optional[Dict[str, Any]] = None
+    ) -> None:
+        """
+        Record, in the background, that a node of a published pipe could not start for a request (best effort).
+
+        Args:
+            control_key: The control the request came through, as the server stamped it.
+            failed: The engine's mark of the start: ``{node, text}``.
+            keys: The controls whose handed-out credentials are masked in the text.
+            stamp: The frame's ``_caller`` stamp: whose connection the node started on.
+        """
+        try:
+            control = self._server.control_by_key(control_key)
+        except Exception:
+            return
+        if getattr(control, 'deployment', None) is None:
+            return
+        from ai.account import account
+
+        text = self._said_to_people(credential_scrub.mask(str(failed.get('text') or ''), keys))
+        self._server._in_background(
+            deployment_failures.record_node_start(account, control, text, stamp if isinstance(stamp, dict) else None),
+            'record of a node that could not start',
+        )
 
     def holder_exit_text(self, default: str = '') -> str:
         """
@@ -6094,13 +6591,16 @@ class TaskEngine(DAPBase):
         # data is never masked. A trace is capped first (cap_trace_payload, the same cap the flow below applies,
         # which then passes it through): the scan never walks more than the 1 MB a reader can be shown, and a value
         # the cut splits is masked at the preview's end (credential_scrub.mask_event)
+        masked_keys: FrozenSet[str] = frozenset()
         if event_type in credential_scrub.TEXT_MEMBERS:
             if event_type == 'apaevt_trace' and isinstance(body, dict) and body.get('trace'):
                 body['trace'] = cap_trace_payload(body['trace'])
             # A node line the engine's sink cut arrives in pieces: its output is masked across the cut with this
             # engine's carry
             cuts = self._output_cuts if event_type == 'output' else None
-            credential_scrub.mask_event(event_type, body, self._event_masking_keys(body), cuts)
+            mkeys = self._event_masking_keys(body)
+            credential_scrub.mask_event(event_type, body, mkeys, cuts)
+            masked_keys = frozenset(mkeys)
 
         # A node's failure the engine reports (a status error or warning, its exit text, a traced call's error)
         # is kept and sent as the node's own words: the status, the run log and every watcher see those, and
@@ -6187,11 +6687,33 @@ class TaskEngine(DAPBase):
         # Handle status updates
         elif event_type.startswith('apaevt_status_'):
             self._update_status(message)
-            self._status_updated = True
+            # Subprocess billing metrics (>MET*) are internal server telemetry
+            # consumed by _update_status -> _task_metrics; do not fan out or
+            # persist them in run logs (R14-C07-03-b1).
+            if event_type == 'apaevt_status_metrics':
+                return
+
+            detail_targets: Optional[Set[str]] = None
+            if event_type in ('apaevt_status_object', 'apaevt_status_counts') and len(self._holds) > 1:
+                active = self._active_status_controls()
+                if getattr(self, 'shared', False):
+                    self._mark_controls_dirty(active)
+                else:
+                    # Private holders all see the same engine-wide counts in SUMMARY;
+                    # keep high-frequency DETAIL scoped to active/dirty controls.
+                    self._mark_status_dirty()
+                    detail_targets = active or set(getattr(self, '_status_dirty_controls', None) or ())
+                    if not detail_targets:
+                        return
+            elif not (self.shared and len(self._holds) > 1):
+                # On a shared multi-holder engine, project_status() scrubs engine-wide
+                # status/warnings/errors/notes/info to empty, so skip no-op N-control broadcasts.
+                self._mark_status_dirty()
 
             await self._forward_task_event(
                 EVENT_TYPE.DETAIL,
                 message,
+                target_keys=detail_targets,
             )
 
         elif event_type == 'apaevt_exit':
@@ -6217,7 +6739,7 @@ class TaskEngine(DAPBase):
                 self._crash = exit_message
 
             # Send out a status update when needed
-            self._status_updated = True
+            self._mark_status_dirty()
 
         # Handle pipeline trace events to build summary and flow events
         elif event_type == 'apaevt_trace':
@@ -6260,8 +6782,18 @@ class TaskEngine(DAPBase):
                 # arrive regardless of trace level).
                 'trace': {},
             }
-            # Send out a status update when needed
-            self._status_updated = True
+            trace_raw = body.get('traceId')
+            trace_ref = self.trace_ref(trace_raw) if isinstance(trace_raw, int) else trace_raw
+            trace_owner = (
+                self._server.trace_owners.owner(trace_ref) if isinstance(trace_ref, str) and trace_ref else None
+            )
+            trace_control_key = (
+                trace_owner.control_key if trace_owner is not None and trace_owner.control_key in self._holds else None
+            )
+            # Send out a status update when needed (unowned traces on a shared multi-holder
+            # engine are scrubbed by project_status, so do not broadcast N no-op frames)
+            if trace_control_key is not None or not (self.shared and len(self._holds) > 1):
+                self._mark_status_dirty(trace_control_key)
 
             # A trace arrived because ITS binding asked for one: the engine emits
             # >DBG per binding at the binding's own level (plan 7.4), so there
@@ -6284,7 +6816,8 @@ class TaskEngine(DAPBase):
                 this trace. The status is marked dirty after the fold.
                 """
                 self._accumulate_analytics(operation, pipe_id, component_name, pipes, numbered)
-                self._status_updated = True
+                if trace_control_key is not None or not (self.shared and len(self._holds) > 1):
+                    self._mark_status_dirty(trace_control_key)
 
             # Forward off the event: its delivery may number it again
             # (_forward_task_event, Step 4), and folds it then
@@ -6303,9 +6836,11 @@ class TaskEngine(DAPBase):
             if len(self._status_trace) > 5000:
                 self._status_trace = self._status_trace[-5000:]
 
+            safe_output = bool(masked_keys) and self._is_safe_masked_output(message, body)
             await self._forward_task_event(
                 EVENT_TYPE.OUTPUT,
                 message,
+                already_masked=masked_keys if safe_output else frozenset(),
             )
 
         else:
@@ -6330,7 +6865,7 @@ class TaskEngine(DAPBase):
 
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""
-        self._status_updated = True
+        self._mark_status_dirty()
 
     async def wait_terminated(self) -> None:
         """
@@ -7004,6 +7539,11 @@ class TaskEngine(DAPBase):
             self._status.state = TASK_STATE.STARTING.value
             self.state = EngineState.STARTING
 
+            prechecked_hosted = getattr(self, '_prechecked_hosted', False)
+            self._prechecked_hosted = False
+            prechecked_args = getattr(self, '_prechecked_args', False)
+            self._prechecked_args = False
+
             # The engine's VIEW of the spec for the checks below: a copy, which
             # the source check stamps (``_check_pipeline``) and which is then
             # dropped; what the engine runs is written from a copy of its own
@@ -7015,10 +7555,10 @@ class TaskEngine(DAPBase):
             # The pre-launch refusals (the engine's own environment on every
             # engine, the hosted policy on a hosted one), asked again at every
             # start. A shared engine's spec is its SHAPE (every config emptied),
-            # which cannot answer a per-config question such as the MCP
-            # transport or the HydraDB endpoint; the server checks every
-            # control's own config before it holds it
-            if not self.shared:
+            # which cannot answer a per-config question such as the HydraDB
+            # endpoint; the server checks every control's own config before it
+            # holds it
+            if not self.shared and not prechecked_hosted:
                 refusal = hosted_refusal(checked)
                 if refusal:
                     raise ValueError(refusal)
@@ -7031,6 +7571,11 @@ class TaskEngine(DAPBase):
 
             # Mark the start time
             self._status.startTime = time.time()
+
+            for env_warn in engine_env_warnings(checked):
+                self._status.warnings.append(cap_status_message(env_warn['message']))
+                if len(self._status.warnings) > CONST_STATUS_HISTORY_LIMIT:
+                    self._status.warnings = self._status.warnings[-CONST_STATUS_HISTORY_LIMIT:]
 
             # The engine fills no config itself: each control's config reaches
             # it on a binding's open (_caller.config, from caller_config), and,
@@ -7080,12 +7625,13 @@ class TaskEngine(DAPBase):
             # Step 0: on a hosted or shared-host engine the whole policy (hosted_pipeline_args_refusal) refuses
             # the start in words; past it, every token is an option a pipeline may set there. On every other
             # engine its $ENV[...] part does (pipeline_args_macro_refusal)
-            if hosted_or_shared_host:
-                refusal = hosted_pipeline_args_refusal(user_args)
-            else:
-                refusal = pipeline_args_macro_refusal(user_args)
-            if refusal:
-                raise ValueError(refusal)
+            if not (prechecked_args and (not hosted_or_shared_host or _is_saas_engine())):
+                if hosted_or_shared_host:
+                    refusal = hosted_pipeline_args_refusal(user_args)
+                else:
+                    refusal = pipeline_args_macro_refusal(user_args)
+                if refusal:
+                    raise ValueError(refusal)
 
             engine_modelserver = self._server._config.get('modelserver')
             skipped = (
@@ -7300,8 +7846,19 @@ class TaskEngine(DAPBase):
             else:
                 said = self.masked_log_line(said)
             failure = f'Task startup failed: {said}'
+            os_error = isinstance(e, OSError) and not isinstance(e, TaskError)
+            # Masked before the teardown, as said is; str(e) keeps the path that repr(e) drops
+            launch_line = self.masked_log_line(f'Engine "{self.engine_key}" failed to launch: {e}') if os_error else ''
             await self._terminated()
             self.debug_message(failure)
+            if os_error:
+                warning(launch_line)
+                reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
+                raise TaskError(
+                    TaskError.ENGINE_START_FAILED,
+                    f'The engine {self.engine_key!r} could not be launched ({reason})',
+                    engineKey=self.engine_key,
+                ) from e
             raise
 
     def _cancel_launching(self) -> None:
