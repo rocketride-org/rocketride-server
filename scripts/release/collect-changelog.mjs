@@ -146,7 +146,8 @@ export function entriesIn(lines) {
  * CHANGELOG.md with the entries under "[Unreleased]".
  *
  * @returns {{text: string, added: Array<object>, present: Array<object>}} the
- *   new text, the fragments it took, and those whose entry it already had
+ *   new text, the fragments it took, each with the entries it added, and every
+ *   entry it did not add again, as `{name, entry}`
  */
 export function collect(changelog, fragments) {
 	const text = toLf(changelog);
@@ -156,8 +157,17 @@ export function collect(changelog, fragments) {
 	if (start === -1) throw new Error('No "## [Unreleased]" section in CHANGELOG.md');
 
 	const standing = new Set(entriesIn(lines));
-	const present = fragments.filter(({ entry }) => entriesIn(entry.split('\n')).every((one) => standing.has(one)));
-	const added = fragments.filter((fragment) => !present.includes(fragment));
+	const added = [];
+	const present = [];
+	for (const fragment of fragments) {
+		const missing = [];
+		for (const entry of entriesIn(fragment.entry.split('\n'))) {
+			if (standing.has(entry)) present.push({ name: fragment.name, entry });
+			else missing.push(entry);
+			standing.add(entry);
+		}
+		if (missing.length) added.push({ ...fragment, entry: missing.join('\n') });
+	}
 
 	const next = all.findIndex(({ line }, i) => i > start && line.startsWith('## '));
 	const end = next === -1 ? lines.length : all[next].index;
@@ -238,8 +248,8 @@ function main(argv) {
 	writeFileSync(changelogPath, result.text);
 	for (const { name } of fragments) rmSync(join(dir, name));
 	console.log(`Collected ${result.added.length} file(s) of ${FRAGMENT_DIR}/ into [Unreleased].`);
-	for (const { name } of result.present)
-		console.log(`${name}: its entry is already in CHANGELOG.md, not added again.`);
+	for (const { name, entry } of result.present)
+		console.log(`${name}: already in CHANGELOG.md, not added again: ${entry.split('\n')[0].slice(0, 80)}`);
 	return 0;
 }
 

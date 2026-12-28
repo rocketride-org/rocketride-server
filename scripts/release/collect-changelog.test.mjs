@@ -273,8 +273,30 @@ describe('collect', () => {
 		const entry = '- **new**: one\n\n  more\n- **new**: two\n  - nested';
 		const { text } = collect(CHANGELOG, [fragment('fixed', entry)]);
 		const again = collect(text, [fragment('fixed', entry)]);
-		assert.equal(again.present.length, 1);
+		assert.equal(again.present.length, 2);
 		assert.equal(again.text, text);
+	});
+
+	it('adds only the entries of a file that CHANGELOG.md does not have, each once', () => {
+		const { text, added, present } = collect(CHANGELOG, [
+			fragment('fixed', '- **old**: fixed\n- **new**: one\n\n  more\n- **new**: one\n\n  more', 1),
+			fragment('fixed', '- **new**: two\n- **released**: added', 2),
+			fragment('added', '- **new**: two', 3),
+		]);
+		assert.equal(
+			text,
+			CHANGELOG.replace('- **old**: fixed', '- **new**: one\n\n  more\n- **new**: two\n- **old**: fixed')
+		);
+		assert.deepEqual(
+			added.map(({ issue }) => issue),
+			[1, 2]
+		);
+		assert.deepEqual(present, [
+			{ name: '1-x.fixed.md', entry: '- **old**: fixed' },
+			{ name: '1-x.fixed.md', entry: '- **new**: one\n\n  more' },
+			{ name: '2-x.fixed.md', entry: '- **released**: added' },
+			{ name: '3-x.added.md', entry: '- **new**: two' },
+		]);
 	});
 
 	it('needs an [Unreleased] section', () => {
@@ -342,7 +364,7 @@ describe('the script', () => {
 		writeFileSync(path.join(root, 'changelog.d', '7-new.added.md'), files['7-new.added.md']);
 		assert.match(
 			run('collect-changelog.mjs').stdout,
-			/Collected 0 file[\s\S]*7-new\.added\.md: its entry is already in/
+			/Collected 0 file[\s\S]*7-new\.added\.md: already in CHANGELOG\.md, not added again: - \*\*new\*\*: added/
 		);
 		assert.equal(changelogNow(), cut);
 		assert.equal(existsSync(path.join(root, 'changelog.d', '7-new.added.md')), false);
