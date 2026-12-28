@@ -2677,6 +2677,9 @@ class TaskEngine(DAPBase):
         self._pipelineTraceLevel = trace_level
         self._task_name: Optional[str] = _args.get('name', None)
         self._launch: Optional[Launch] = None
+        # The runtime went on to give this run's task what it needs to work (LaunchSpec.hand_over), whether or not
+        # its start then came back with a launch
+        self._handed_over = False
 
         # Status tracking
         self._status = TASK_STATUS()
@@ -7511,6 +7514,7 @@ class TaskEngine(DAPBase):
         # startup failure before the new one exists is not recorded with the
         # old exit code.
         self._launch = None
+        self._handed_over = False
         # The lookups of this start see the definitions of the nodes its pipeline names, seeded and published,
         # as they were resolved for the run's owner when its control was built
         node_store.use({**self.platform_nodes, **self.nodes})
@@ -7727,6 +7731,7 @@ class TaskEngine(DAPBase):
                     debug_attach=debug_attach,
                     env_dir=env_dir,
                     scrub=self.masked_cut_text,
+                    on_hand_over=self._note_hand_over,
                 )
             )
             # A task of its own, which a stop cancels: a pod can stay Pending for the whole start timeout
@@ -7892,14 +7897,19 @@ class TaskEngine(DAPBase):
         """
         The error of a start that the server's own stop ended, or of a request that waited for it.
 
-        A source that runs by itself works as soon as its task is launched, before the engine reads running: that
-        run may have done some of its work. Any other takes no request before that.
+        A source that runs by itself works as soon as the runtime handed its task over, before the runtime's start
+        returns and before the engine reads running: that run may have done some of its work. Any other takes no
+        request before the engine reads running.
 
         Args:
             start: False for a request that waited to be served: nothing of it ran.
         """
-        began = start and self.self_driven and self._launch is not None
+        began = start and self.self_driven and (self._handed_over or self._launch is not None)
         return TaskError.server_stopping(may_have_run=began, engineKey=self.engine_key)
+
+    def _note_hand_over(self) -> None:
+        """The runtime hands this run's task over (``LaunchSpec.hand_over``)."""
+        self._handed_over = True
 
     def _cancel_launching(self) -> None:
         """Cancel the runtime's start once: a second would cut short the removal of a runtime not guarding its own."""

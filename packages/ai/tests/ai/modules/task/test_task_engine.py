@@ -3451,6 +3451,7 @@ def _starting_task(launcher):
     t._terminated = AsyncMock(side_effect=lambda: setattr(t._status, 'state', TASK_STATE.CANCELLED.value))
     t._termination_lock = asyncio.Lock()
     t._stop_count = 0
+    t._handed_over = False
     t._launcher = launcher
     return t
 
@@ -3540,6 +3541,29 @@ async def test_a_start_the_servers_stop_ended_says_when_its_source_may_have_work
     assert ('may have run in part' in str(waited.value)) is may_have_run
     if start:
         assert t._stopped_before_start().wire_fields() == waited.value.wire_fields()
+
+
+@pytest.mark.asyncio
+async def test_a_start_cut_short_after_the_hand_over_may_have_worked_and_the_next_one_starts_afresh(monkeypatch):
+    """The runtime's start waits on after it started the task; a restart's own hand-over counts, not the last run's."""
+    for hands_over, self_driven, fields in ((True, True, {'mayHaveRun': True}), (False, True, {}), (True, False, {})):
+        reached = asyncio.Event()
+
+        async def start_that_waits_on(spec):
+            if hands_over:
+                spec.hand_over()
+            reached.set()
+            await asyncio.Event().wait()
+
+        launcher = MagicMock(task_data_path='/opt/data', start=start_that_waits_on)
+        cut = await _fields_of_a_start_the_server_cut(launcher, reached, monkeypatch, self_driven=self_driven)
+        assert cut == fields
+
+    t = _starting_task(MagicMock(task_data_path='/opt/data', start=AsyncMock(side_effect=OSError(2, 'no engine'))))
+    t._handed_over = True  # the last run's
+    with pytest.raises(TaskError, match='could not be launched'):
+        await TaskEngine.start_task(t)
+    assert t._handed_over is False
 
 
 @pytest.mark.asyncio
@@ -3790,6 +3814,26 @@ async def _stop_while_starting(launcher, reached, monkeypatch):
             await asyncio.wait_for(start, timeout=5)
     t._terminated.assert_awaited_once()
     return t
+
+
+async def _fields_of_a_start_the_server_cut(launcher, reached, monkeypatch, *, self_driven=True):
+    """
+    Start a scan's engine on ``launcher``, and have the server's stop end it once ``reached`` is set (#4532).
+
+    Returns:
+        The wire fields of the start's error.
+    """
+    monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
+    t = _starting_task(launcher)
+    t.self_driven = self_driven
+    async with _running_start(t) as start:
+        await _reach_or_join(reached, start)
+        # Bounds for a start that no longer ends on a stop, as in _stop_while_starting
+        await asyncio.wait_for(TaskEngine.stop_task(t, reason='shutdown'), timeout=10)
+        with pytest.raises(TaskError) as cut:
+            await asyncio.wait_for(start, timeout=5)
+    assert (cut.value.code, cut.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'shutdown')
+    return cut.value.wire_fields()
 
 
 class _MadeLate:

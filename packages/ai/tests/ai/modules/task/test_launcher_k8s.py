@@ -84,7 +84,7 @@ from ai.modules.task.types import EngineState
 from .test_launch_line import EGRESS, _secrets_in
 from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cut_through_the_secret, _masked, _running_engine
 from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
-from .test_task_engine import _stop_while_starting
+from .test_task_engine import _fields_of_a_start_the_server_cut, _stop_while_starting
 
 TOKEN_SHA = 'a' * 64
 SELECTOR = 'rocketride.eas=host-a_5565-7fbe1a96'
@@ -2703,6 +2703,39 @@ async def test_a_stop_while_the_pod_is_pending_cancels_the_start_and_deletes_the
     cli.responses['create'] = lambda args, stdin: reached.set() or create(args, stdin)
     await _stop_while_starting(_launcher(cli), reached, monkeypatch)
     assert cli.calls[-1].args == ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+
+
+@pytest.mark.parametrize(
+    'at, fields',
+    [('pending', {}), ('attach', {}), ('drain', {'mayHaveRun': True}), ('port-forward', {'mayHaveRun': True})],
+)
+async def test_a_start_the_server_cut_says_whether_the_pod_was_given_its_task(at, fields, monkeypatch):
+    """A pod, running or not, only waits until the start stream comes; then it works, the port-forward up or not (#4532)."""
+    cli = FakeKubectl()
+    reached = asyncio.Event()
+
+    async def held(*args):
+        """A step that never comes back."""
+        reached.set()
+        await asyncio.Event().wait()
+
+    attach, spawn, create = cli.attach, cli.spawn, cli.responses['create']
+
+    async def attach_whose_drain_is_held(args):
+        process = await attach(args)
+        process.stdin.drain = held
+        return process
+
+    if at == 'pending':
+        cli.pod_events = [('Pending', '', '', 'ContainerCreating')]
+        cli.responses['create'] = lambda args, stdin: reached.set() or create(args, stdin)
+    elif at == 'attach':
+        cli.attach = held
+    elif at == 'drain':
+        cli.attach = attach_whose_drain_is_held
+    else:
+        cli.spawn = lambda args: held() if args[0] == at else spawn(args)
+    assert await _fields_of_a_start_the_server_cut(_launcher(cli), reached, monkeypatch) == fields
 
 
 async def test_a_stop_during_create_deletes_the_job_the_api_server_makes_after_it(monkeypatch):

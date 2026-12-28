@@ -473,6 +473,7 @@ class SubprocessLauncher(Launcher):
             taskpath = await write_task_file(spec.task_id, spec.task_file)
             exec_path = _python_shim() if spec.debug_attach else sys.executable
             port = self._server.assign_port()
+            spec.hand_over()
             process = await asyncio.create_subprocess_exec(
                 exec_path,
                 *task_argv(spec, CONST_AI_NODE_SCRIPT, taskpath, port, '127.0.0.1', spec.modelserver, nodes_source),
