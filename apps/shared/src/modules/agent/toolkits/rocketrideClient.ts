@@ -72,13 +72,11 @@ export const PIPELINE_METHODS = new Set(['use', 'submit', 'restart', 'validate',
 /** The methods that start a run. They take a pipeline only by `filepath`, so what runs is a file the user can see and undo, validated on save. */
 export const RUN_METHODS = new Set(['use', 'submit', 'restart']);
 
-/** The methods that send a request into a running pipeline by its token (a submit by token too: runRole). */
-const REQUEST_METHODS = new Set(['chat', 'send', 'tool']);
-
 /**
  * What a rocketride_client call, as the model planned it, does to a run, for the order of a wave (wave/loop.ts): a
- * `start` may put a pipeline on a run of this conversation's (use, restart, a submit that sends one), a `request` sends
- * into a run (chat, send, tool, a submit by token). A submit by name puts no pipeline on any run, so it is neither.
+ * `request` sends into a run (requestRun), a `start` may put a pipeline on a run of this conversation's (use,
+ * restart, a submit that starts one: submitStartsPipeline). A submit by name puts no pipeline on any run, so it is
+ * neither.
  *
  * @param method - The planned `method`, `client.` prefix allowed.
  * @param params - The planned `params`.
@@ -88,9 +86,9 @@ export function runRole(method: unknown, params: unknown): 'start' | 'request' |
 	// step: spelled as the toolkit reads it (textArg trims, methodName takes `client.` off), so "use " is a start too
 	const text = String(method).trim();
 	const name = text.startsWith('client.') ? text.slice('client.'.length) : text;
-	const first: unknown = Array.isArray(params) ? params[0] : undefined;
-	if (REQUEST_METHODS.has(name) || (name === 'submit' && isJsonObject(first) && first.token !== undefined)) return 'request';
-	if (name === 'submit' && !sentPipeline(first)) return undefined;
+	const planned: readonly unknown[] = Array.isArray(params) ? params : [];
+	if (requestRun(name, planned)) return 'request';
+	if (name === 'submit') return submitStartsPipeline(planned[0]) ? 'start' : undefined;
 	return RUN_METHODS.has(name) ? 'start' : undefined;
 }
 
@@ -424,7 +422,8 @@ export class RocketRideClientToolkit extends AgentToolkit {
 			act: { name: method, params: actParams },
 			run: async () => {
 				// step: read before the call, since another request to the run may move the log position while this one is out
-				const run = this.runs?.owned(byToken(sentTo(method, clientParams)));
+				const into = requestRun(method, clientParams);
+				const run = into && this.runs?.owned(into);
 				const from = run?.logSeq;
 				const result = await this.call(method, clientParams, () => fn.apply(owner, clientParams));
 				// step: a file saved since it was read is not what the run loaded, so the run is recorded as a run of no file
@@ -436,7 +435,8 @@ export class RocketRideClientToolkit extends AgentToolkit {
 	}
 
 	/**
-	 * The account of the request a `send` or `chat` made to a run this conversation started with a trace:
+	 * The account of the request a `send`, `chat` or submit by token made to a run this conversation started with a trace
+	 * (a `tool` call answers with no trace id, so it gets none):
 	 * what each step received, what failed and which wired inputs stayed empty (runTrace.ts).
 	 *
 	 * @param run - The run the request went to, when it is this conversation's.
@@ -553,17 +553,39 @@ export function byToken(token: unknown): RunTarget {
 }
 
 /**
- * Whether submit's options sent a pipeline: a workspace file (read into `pipeline`) or an app's pipe by
- * reference (`app`). A submit by `name` sent none, as the server tells the two apart.
+ * Whether a submit's options start a pipeline, rather than send their data into a run the server already has: they
+ * carry one (a workspace file: `filepath` as the model plans it, read into `pipeline` before the call; or an app's
+ * pipe by reference, `app`) and name no run by `name` or `token`.
  */
-function sentPipeline(o: unknown): boolean {
-	return isJsonObject(o) && (o.name === undefined || o.name === null);
+function submitStartsPipeline(o: unknown): boolean {
+	if (!isJsonObject(o) || o.token !== undefined || (o.name !== undefined && o.name !== null)) return false;
+	return typeof o.filepath === 'string' || isJsonObject(o.pipeline) || isJsonObject(o.app);
 }
 
-/** The token a send or chat is given; undefined for any other call. */
-export function sentTo(method: unknown, params: unknown): unknown {
-	const first: unknown = Array.isArray(params) ? params[0] : undefined;
-	return method === 'send' ? first : method === 'chat' && isJsonObject(first) ? first.token : undefined;
+/** The run chat({ token, ... }) names. */
+export function optionsRun([o]: readonly unknown[]): RunTarget {
+	return byToken(isJsonObject(o) ? o.token : undefined);
+}
+
+/** The run tool({ address, token }) acts on: the client sends `address ?? token`, so an address beside a token wins. */
+export function toolRun([o]: readonly unknown[]): RunTarget {
+	return byToken(isJsonObject(o) ? (o.address ?? o.token) : undefined);
+}
+
+/**
+ * The run a call sends a request into, and so into its nodes: send's token, chat's and tool's run, and a submit by
+ * token (its data goes to the running pipeline as send's does). The one list of requests: the approvals rate and
+ * hold them by it (approval.ts), the wave orders them (runRole), the ledger never takes one for a start (afterCall),
+ * and a request's trace and test run are read for the run it names.
+ *
+ * @returns The run, with no token when the call names none (a chat by name); undefined for any other call.
+ */
+export function requestRun(method: string, params: readonly unknown[]): RunTarget | undefined {
+	const [o] = params;
+	if (method === 'send') return byToken(o);
+	if (method === 'chat') return optionsRun(params);
+	if (method === 'tool') return toolRun(params);
+	return method === 'submit' && isJsonObject(o) && o.token !== undefined ? byToken(o.token) : undefined;
 }
 
 /** The workspace file a use, submit or restart names in its options, spelled as its read spells it (`./pipelines/a.pipe` is `pipelines/a.pipe`); undefined for an app's own pipe, and for a path the read refuses. */
@@ -670,7 +692,7 @@ export class RunLedger implements RunOwnership {
 	 * @param unsaved - Whether the file the call read is still as it read it (recordStart).
 	 */
 	async afterCall(method: string, params: readonly unknown[], result: unknown, unsaved: () => boolean = () => true): Promise<void> {
-		if (method === 'use' || (method === 'submit' && sentPipeline(params[0]))) return this.recordStart(result, params[0], unsaved);
+		if (method === 'use' || (method === 'submit' && submitStartsPipeline(params[0]))) return this.recordStart(result, params[0], unsaved);
 		if (method === 'restart') {
 			const record = this.owned(restartTarget(params[0]));
 			if (record) await this.refresh(record, params[0]);

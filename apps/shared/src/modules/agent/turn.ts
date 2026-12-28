@@ -201,9 +201,10 @@ export interface RunRecord {
 	logSeq?: number;
 	/**
 	 * True when the run's pipeline holds a node that may make media (media.ts readPipelineMedia), or could not be read to say it holds
-	 * none: each request sent into the run counts as a generate_media call (approval.ts, MEDIA_CAP). Set from the
-	 * pipeline the call that started or restarted the run sent, since the record keeps no pipeline of its own;
-	 * left out for a run that makes none.
+	 * none: each request sent into the run counts as a generate_media call (approval.ts, MEDIA_CAP). Set by the ledger
+	 * (rocketrideClient.ts RunLedger) from the pipeline the call that started or restarted the run sent, else from the
+	 * one the run's control holds (an app's pipe by reference sends none, and a run that ignored the pipeline sent runs
+	 * its own), since the record keeps no pipeline of its own; left out for a run that makes none.
 	 */
 	media?: boolean;
 }
@@ -320,7 +321,7 @@ export type AgentEvents = {
 			/** The retry on a fresh task after a retryable failure. */
 			fresh: boolean;
 			outcome: 'answered' | 'unsupported' | 'failed' | 'timeout' | 'stopped';
-			/** Why the provider stopped writing, on an answered native turn (a refusal and max_tokens show here); 'none' otherwise. */
+			/** Why the provider stopped writing, on an answered native turn (a refusal and max_tokens show here): a reason known by name, 'other' for any other; 'none' when there was none. */
 			stop: StopKind;
 			/** For failed and timeout: whether one fresh try may fix it. */
 			retryable?: boolean;

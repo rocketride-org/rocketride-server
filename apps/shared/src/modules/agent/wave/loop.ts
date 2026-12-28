@@ -563,7 +563,7 @@ interface RunOrder {
 	/** Settles once every start of the wave began its run or ended without one; a request is approved only after it. */
 	readonly after?: Promise<unknown>;
 	/** Called once the call's run began, so a request of the wave can be approved against it. */
-	readonly began?: () => void;
+	readonly began: () => void;
 }
 
 /**
@@ -574,7 +574,7 @@ interface RunOrder {
  * approval wait, the wait for the wave's starts or an open tool question. A RefusedError from the
  * run is `unstarted`.
  */
-async function runOne(call: ToolCall, held: string[], steps: CallSteps, limitMs: number, late: Map<Promise<unknown>, LateCall>, signal: AbortSignal, userTime?: UserTime, order: RunOrder = {}): Promise<CallOutcome> {
+async function runOne(call: ToolCall, held: string[], steps: CallSteps, limitMs: number, late: Map<Promise<unknown>, LateCall>, signal: AbortSignal, order: RunOrder, userTime?: UserTime): Promise<CallOutcome> {
 	// a call that waited on an overlapping write starts after a stop through here
 	if (signal.aborted) return notStarted(0);
 	const ready = await timed(() => steps.prepare(call), limitMs, signal, undefined, 0, userTime);
@@ -596,7 +596,7 @@ async function runOne(call: ToolCall, held: string[], steps: CallSteps, limitMs:
 
 	// step: timed() calls the work before it returns, so a start the approvals track is in place when `began` is heard
 	const running = timed(work, limitMs, signal, (cut) => trackLate(late, call, held, cut), ready.clockMs, userTime);
-	order.began?.();
+	order.began();
 	const done = await running;
 	if (done.ok) return { ok: true, result: done.value, ms: ready.ms + done.ms };
 	return { ok: false, error: done.error, ms: ready.ms + done.ms, timedOut: done.timedOut, ...(done.refused ? { unstarted: true as const } : {}) };
@@ -797,7 +797,7 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 		refreshed[i] = holds;
 		const writing = [...opts.late.values()].find((late) => !late.ended && overlaps([...readPaths(calls[i]), ...holds], late.paths));
 		if (writing) return holdBack(i, writing.call);
-		return moved ? runOne(calls[i], holds, steps, opts.timeoutMs(calls[i].tool), opts.late, opts.signal, opts.userTime, orderOf(i)) : run();
+		return moved ? runOne(calls[i], holds, steps, opts.timeoutMs(calls[i].tool), opts.late, opts.signal, orderOf(i), opts.userTime) : run();
 	};
 
 	calls.forEach((call, i) => {
@@ -807,7 +807,7 @@ async function runWave(calls: ToolCall[], steps: CallSteps, opts: { timeoutMs: (
 			return;
 		}
 		const earlier = outcomes.flatMap((outcome, j) => (overlaps(touched[i], held[j]) ? [{ outcome, j }] : []));
-		const run = (): Promise<CallOutcome> => runOne(call, held[i], steps, opts.timeoutMs(call.tool), opts.late, opts.signal, opts.userTime, orderOf(i));
+		const run = (): Promise<CallOutcome> => runOne(call, held[i], steps, opts.timeoutMs(call.tool), opts.late, opts.signal, orderOf(i), opts.userTime);
 		// step: a call naming its app by id first waits, bounded, for a timed-out call that may still move the id; no other call does
 		const start = byId[i] && writers.length > 0 ? (): Promise<CallOutcome> => afterWriters(i, run) : run;
 		// With nothing to wait for, the call starts now, in this turn, so unrelated calls overlap fully.

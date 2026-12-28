@@ -1882,6 +1882,21 @@ test('the finish rule asks once for a test run of a saved pipeline, and takes on
 	assert.equal(rule.unchecked(), null, 'a run the user declined in the consent dialog is not asked for again');
 });
 
+test("a submit by token into a run of a saved pipeline tests the file as a send does; a tool call on it runs one node's tool and tests nothing", async () => {
+	const path = 'pipelines/bot.pipe';
+	const runs: RunRecord[] = [];
+	const { client } = scriptedClient({ getTaskStatus: {} });
+	const ledger = new RunLedger(runs, { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	const rule = new CheckRecord(async (ref) => ref, runs);
+	rule.beginWave(0);
+	rule.pipelineSaved(path, { errors: [], notes: [] }, JSON.stringify({ components: [{ id: 'llm_1', provider: 'p', config: {} }] }));
+	await ledger.afterCall('use', [{ filepath: path }], { token: MINE, converged: 'started' });
+	await rule.endWave([{ tool: 'rocketride_client', args: { method: 'tool', params: [{ token: MINE, tool: 'search', input: {} }] }, result: JSON.stringify({ ok: true }) }]);
+	assert.match(rule.unchecked() ?? '', /bot\.pipe/, 'a tool call is no test run');
+	await rule.endWave([{ tool: 'rocketride_client', args: { method: 'submit', params: [{ token: MINE, data: 'hi' }] }, result: JSON.stringify({ token: MINE, answers: ['yes'] }) }]);
+	assert.equal(rule.unchecked(), null, 'the submit by token answered from a run of the file');
+});
+
 test('check_app builds an app with no open preview in one it leases and releases, and says CHECK NOT COMPLETE, and why, when none starts', async () => {
 	const source = { modelUris: () => ['file:///apps/daybook-ui/src/App.tsx'], markers: () => [], onChange: () => () => undefined };
 	const check = async (lease: PreviewLease): Promise<{ text: string; evidence: CheckReport['evidence'] }> => {
@@ -2279,7 +2294,7 @@ test(`a chat to the conversation's own run of a pipeline that holds a media node
 		const [card] = asked.cards;
 		assert.equal(card.alwaysLabel, undefined, `${label}: past the cap the card offers no Always allow`);
 		assert.match(card.detail ?? '', CAP_SENTENCE, `${label}: and says why it asks`);
-		assert.match(card.detail ?? '', /can generate media/, `${label}: and that the run makes media`);
+		assert.match(card.detail ?? '', /The run's pipeline may generate media and spend your provider credit\./, `${label}: and that the run may make media`);
 		assert.equal(reached('chat'), 1, `${label}: the click ran that one call`);
 
 		for (const call of [
@@ -2330,7 +2345,7 @@ test('the card that starts a pipeline holding a media node names it and says it 
 	const { tool, asked } = mediaRunFixture('ask', [], [], vfs);
 	await assert.rejects(tool.execute({ method: 'use', params: [{ filepath: 'pipelines/gen.pipe' }] }), /declined/);
 	assert.equal(asked.cards.length, 1);
-	assert.match(asked.cards[0].detail ?? '', /It holds OpenAI Images, which generates media and may spend your provider credit\./, 'the start card says the pipeline makes media, by node');
+	assert.match(asked.cards[0].detail ?? '', /It holds OpenAI Images, which may generate media and spend your provider credit\./, 'the start card says the pipeline may make media, by node');
 
 	for (const [label, mode, grants] of UNASKED_MEDIA) {
 		const user = mediaRunFixture(mode, grants);
@@ -2341,13 +2356,15 @@ test('the card that starts a pipeline holding a media node names it and says it 
 	}
 });
 
-test("a submit by token into a run the conversation did not start is a request into that run: never free; Ask and the media grant show a card that says the run generates media when its pipeline holds a media node or cannot be read, and Auto refuses it; the run's pipeline is read once in the turn", async () => {
+test("a submit by token into a run the conversation did not start is a request into that run: never free; Ask and the media grant show a card that says the run may generate media when its pipeline holds such a node, or that it could not be read, and Auto refuses it; the run's pipeline is read once in the turn", async () => {
 	const submit = { method: 'submit', params: [{ token: OTHER, data: 'A fox.' }] };
-	for (const [label, mode, grants, pipeline, makes] of [
-		['Ask, a media pipeline', 'ask', [], JSON.parse(MEDIA_PIPE), true],
-		['the media grant, a media pipeline', 'ask', ['mediaGenerations'], JSON.parse(MEDIA_PIPE), true],
-		['Ask, a pipeline it may not read', 'ask', [], null, true],
-		['Ask, a pipeline with no media node', 'ask', [], { schema: 2, components: [] }, false],
+	const MAY = /The run's pipeline may generate media and spend your provider credit\./;
+	const UNREAD = /The run's pipeline could not be read, so this counts as generating media\./;
+	for (const [label, mode, grants, pipeline, says] of [
+		['Ask, a media pipeline', 'ask', [], JSON.parse(MEDIA_PIPE), MAY],
+		['the media grant, a media pipeline', 'ask', ['mediaGenerations'], JSON.parse(MEDIA_PIPE), MAY],
+		['Ask, a pipeline it may not read', 'ask', [], null, UNREAD],
+		['Ask, a pipeline with no media node', 'ask', [], { schema: 2, components: [] }, null],
 	] as const) {
 		const { tool, asked, reached, runs, calls } = mediaRunFixture(mode, [...grants], [], undefined, { getTaskPipeline: () => (pipeline === null ? Promise.reject(new Error('Not allowed to read that pipeline')) : pipeline) });
 		runs.set(OTHER, OTHER_RUN);
@@ -2355,7 +2372,8 @@ test("a submit by token into a run the conversation did not start is a request i
 		assert.equal(asked.cards.length, 3, `${label}: one card per submit`);
 		for (const card of asked.cards) {
 			assert.match(`${card.title} ${card.detail}`, /Send data to the pipeline run Daily digest .*This conversation did not start it\./, `${label}: the card is the send card of that run`);
-			assert.equal(/can generate media/.test(card.detail ?? ''), makes, `${label}: the card says the run can generate media only when it may`);
+			if (says) assert.match(card.detail ?? '', says, `${label}: the card says why it counts as media`);
+			else assert.doesNotMatch(card.detail ?? '', /media/, `${label}: the card says nothing of media`);
 			assert.equal(card.alwaysLabel, undefined, `${label}: no grant covers a run the conversation did not start`);
 		}
 		assert.equal(reached('submit', OTHER), 0, `${label}: nothing reached the run`);
@@ -2573,7 +2591,7 @@ test("a request whose plain card waits while a start of its turn marks its run i
 	// step: event-loop turns, not time, until the card is up: the scripted client answers in promise jobs alone
 	for (let turn = 0; turn < 100 && asked.cards.length === 0; turn++) await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(asked.cards.length, 1, 'the chat waits on its plain card');
-	assert.doesNotMatch(asked.cards[0].detail ?? '', /can generate media/, 'a card that does not count it');
+	assert.doesNotMatch(asked.cards[0].detail ?? '', /media/, 'a card that does not count it');
 	// step: the start runs and marks the run while the card waits (its status read fails too: the mark still comes from what it sent)
 	await goUse();
 	assert.equal(ledger.records.find((r) => r.token === MINE)?.media, true);
@@ -2647,6 +2665,20 @@ test("a use that lands in place on the conversation's run whose status then cann
 	}
 });
 
+test("a submit by token into the conversation's run sends data into it and starts nothing: the run's record keeps its file and its wires, and nothing is read again", async () => {
+	const { client, calls } = scriptedClient({ getTaskStatus: () => ({ ...MINE_RUN, completed: false, state: 2 }), getServices: { services: MEDIA_CATALOG } });
+	const ledger = new RunLedger([], { client: () => client, scopeKey: '', currentScope: () => '', conversationId: 'conv-1' });
+	await ledger.afterCall('use', [{ filepath: 'pipelines/chat.pipe', pipeline: JSON.parse(pipeOf('p1', 'rocketride.response_answers')), pipelineTraceLevel: 'summary' }], { token: MINE, converged: 'started' });
+	const before = ledger.records.find((r) => r.token === MINE);
+	assert.ok(before?.path && before.wires?.length, 'the run is recorded with its file and its wires');
+	const kept = { path: before.path, wires: before.wires };
+	const reads = calls.length;
+	await ledger.afterCall('submit', [{ token: MINE, data: 'Hello.' }], { token: MINE, answers: ['ok'] });
+	const after = ledger.records.find((r) => r.token === MINE);
+	assert.deepEqual({ path: after?.path, wires: after?.wires }, kept, 'the record keeps its file and its wires');
+	assert.equal(calls.length, reads, 'no status, pipeline or services read');
+});
+
 test('submit runs a workspace file like use and refuses an inline pipeline; a submit by name, or a tool address beside its own token, gets a card in Ask and is refused in Auto', async () => {
 	const { calls, asked, toolIn } = ownRunFixture({ script: { submit: { answers: ['ok'] }, tool: { ok: true } } });
 	const inAsk = toolIn('ask');
@@ -2686,8 +2718,6 @@ test("a submit of a workspace file is free when it starts a run or lands on the 
 				return { token: MINE, resolved: '@me', converged: 'started', answers: ['ok'] };
 			},
 			getTasks: () => [...live].map(([token, run]) => ({ token, name: run.name, source: run.source, pipeline: { project_id: run.project_id } })),
-			// step: the user's live run runs the same pipeline, with no node, so the card says nothing of media (Approvals.foreignMedia reads it)
-			getTaskPipeline: () => ({ schema: 2, project_id: 'p1', source: 'chat_1', components: [] }),
 		},
 	});
 	const submit = { method: 'submit', params: [{ filepath: 'pipelines/chat.pipe', data: 'hello' }] };
@@ -2915,6 +2945,32 @@ test("a use that passes `token` is matched by that token as its project, as the 
 	await assert.rejects(toolIn('ask').execute(use), /The user declined: Restart the pipeline run Support bot/, 'Ask shows the restart card');
 	assert.equal(asked.cards.length, 1);
 	assert.equal(calls.filter(([method]) => method === 'use').length, 0, 'nothing reached the run it did not start');
+});
+
+test("a use or submit that lands on a live run the conversation didn't start says on its card what the pipeline it sends may make, not what the run ran before", async () => {
+	const USERS = controlId('05e70009');
+	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p1', source: 'webhook_1', startTime: 7, name: 'Support bot' }]]);
+	const { asked, toolIn } = ownRunFixture({
+		runs: live,
+		vfs: new MemoryWorkspace({ 'pipelines/gen.pipe': pipeOf('p1', 'rocketride.image_generate_openai'), 'pipelines/plain.pipe': pipeOf('p1', 'rocketride.response_answers') }),
+		script: {
+			getServices: { services: MEDIA_CATALOG },
+			getTasks: tasksOf(live),
+			submit: { answers: ['ok'] },
+			// step: the user's run holds a media node now; what the call sends decides the card
+			getTaskPipeline: () => JSON.parse(pipeOf('p1', 'rocketride.image_generate_openai')),
+		},
+	});
+	const inAsk = toolIn('ask');
+	await assert.rejects(inAsk.execute({ method: 'use', params: [{ filepath: 'pipelines/gen.pipe' }] }), /declined/);
+	await assert.rejects(inAsk.execute({ method: 'submit', params: [{ filepath: 'pipelines/gen.pipe', data: 'A fox.' }] }), /declined/);
+	await assert.rejects(inAsk.execute({ method: 'submit', params: [{ filepath: 'pipelines/plain.pipe', data: 'Hello.' }] }), /declined/);
+	const [restart, send, plain] = asked.cards;
+	assert.match(restart?.title ?? '', /^Restart the pipeline run Support bot/);
+	assert.match(restart?.detail ?? '', /It holds OpenAI Images, which may generate media/, 'the restart card names the media node of the pipeline sent');
+	assert.match(send?.title ?? '', /^Send data to the pipeline run Support bot/);
+	assert.match(send?.detail ?? '', /may generate media/, 'the send card says the pipeline sent may make media');
+	assert.doesNotMatch(plain?.detail ?? '', /media/, 'a pipeline sent with no media node adds nothing, whatever the run holds now');
 });
 
 test("a use with useExisting attaches to a live run the conversation didn't start as it runs: no card, and the run stays unrecorded; so does a reply that reuses a run no approval let the call reach", async () => {
@@ -4737,6 +4793,23 @@ test('a traced request says what each step received and which wired inputs staye
 	assert.equal(run.logSeq, 3, 'the next request reads on from here');
 	assert.equal(await requestTrace(client, run, 'no such request', run.logSeq, 1), '', 'a request with no events gets no account');
 	assert.equal(tracedWires({ pipelineTraceLevel: 'none', pipeline: { components: [] } }), undefined, 'a run that records no data is not traced');
+});
+
+test("a submit by token into the conversation's traced run gets the account of what each step received, as a send does", async () => {
+	const bodies = [
+		{ op: 'enter', traceId: 't', component: 'node_1', pipes: ['x', 'node_1'], trace: { lane: 'questions', data: { count: 1 } } },
+		{ op: 'end', traceId: 't' },
+	];
+	const events = bodies.map((body, i) => ({ body: { ...body, eventTime: 5, logSeq: i + 1 } }));
+	const { toolIn } = ownRunFixture({
+		vfs: new MemoryWorkspace({ 'pipelines/chat.pipe': pipeOf('p1', 'rocketride.response_answers') }),
+		// step: a submit by token answers with the close body alone, as send does (client.ts submit)
+		script: { getTasks: () => [], getServices: { services: MEDIA_CATALOG }, send: { answers: ['ok'], traceId: 't' }, submit: { answers: ['ok'], traceId: 't' }, 'log.read': () => ({ events }) },
+	});
+	const tool = toolIn('ask');
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	assert.match(await tool.execute({ method: 'send', params: [MINE, 'Hello.'] }), /node_1 received questions/, 'a send gets the account');
+	assert.match(await tool.execute({ method: 'submit', params: [{ token: MINE, data: 'Hello.' }] }), /node_1 received questions/, 'and so does a submit by token');
 });
 
 test('a sample answer and a trace note strip a key before they cut, so the cut leaves no half of one', async () => {

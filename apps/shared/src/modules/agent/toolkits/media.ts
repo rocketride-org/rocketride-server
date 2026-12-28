@@ -40,8 +40,9 @@
  *   is asked or sent), and a model only when the user named one
  * - the act, `generate_media` on `[what, node title, model, description, connection line or null]`: a
  *   generation spends the user's provider credit and writes a file, so it asks unless granted (approval.ts),
- *   and past GENERATIONS_UNASKED_PER_TURN calls in one turn it asks even under Auto or the grant; a model the call
- *   names runs only on the node the person chose for the kind (mediaFor)
+ *   and past GENERATIONS_UNASKED_PER_TURN generations in one turn it asks even under Auto or the grant (the count
+ *   takes in requests into a run that may make media, too); a model the call names runs only on the node the
+ *   person chose for the kind (mediaFor)
  * - the node's status events, shown as the turn's progress while it generates, and the run's stop, which
  *   cancels the call and the node's generation with it
  * - what goes back: the model reads each item's stored path and type and a one-line note; the chat shows
@@ -74,10 +75,12 @@ export const MEDIA_ROW = 'media';
 export const GENERATE_MEDIA_TIMEOUT_MS = 30 * 60_000;
 
 /**
- * The most generate_media calls Auto or the media grant lets through with no card in one turn (one run's
- * approvals): past it each call asks, so text the model read cannot spend the person's credit without end.
- * It counts calls, not items: one call can return several items (a provider may answer one question with
- * more than one image), and how many it returns is not known before it runs.
+ * The most generations Auto or the media grant lets through with no card in one turn (one run's approvals), one
+ * count for all of them: generate_media calls, requests (chat, send, tool, a submit by token) into a run whose
+ * pipeline may make media, and submits that start such a pipeline with data (approval.ts MEDIA_CAP). Past it each
+ * asks, so text the model read cannot spend the person's credit without end. It counts calls, not items: one call
+ * can return several items (a provider may answer one question with more than one image), and how many it returns
+ * is not known before it runs.
  */
 export const GENERATIONS_UNASKED_PER_TURN = 4;
 

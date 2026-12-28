@@ -61,7 +61,7 @@ import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, FILE_
 import { readApps } from './inventory';
 import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN, readPipelineMedia, sentPipeline } from './media';
 import { moduleOf } from './nodePackage';
-import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
+import { byToken, optionsRun, requestRun, restartTarget, toolRun, type RunOwnership, type RunTarget } from './rocketrideClient';
 
 // =============================================================================
 // TYPES
@@ -607,14 +607,29 @@ const CLIENT_RULES: Readonly<Record<string, Rule>> = CLIENT_POLICY;
  */
 const MEDIA_CAP: UnaskedCap = { max: GENERATIONS_UNASKED_PER_TURN, past: `This turn already generated ${GENERATIONS_UNASKED_PER_TURN} times without asking, the most it does before asking each time.` };
 
-/** What a card of a request into a run that may make media adds: true of a run whose pipeline holds such a node, and of one whose pipeline could not be read. */
-const MAKES_MEDIA = "The run's pipeline can generate media, which may spend your provider credit.";
+/**
+ * Whether a run's pipeline may make media, as a read of it says: it holds a node that may (`media`), it holds none
+ * (`none`), or it could not be read, so it counts as making media (`unread`).
+ */
+type MediaRead = 'media' | 'none' | 'unread';
 
-/** What the card of a run of a pipeline that holds media nodes adds: the nodes by title, or that its node list could not be read. */
+/**
+ * What a card of a request into a run that counts as making media adds. A record's mark (RunRecord.media) does not
+ * say whether a node or a failed read set it, so its sentence says only that the run may make media.
+ */
+const MEDIA_NOTES: Readonly<Record<Exclude<MediaRead, 'none'>, string>> = {
+	media: "The run's pipeline may generate media and spend your provider credit.",
+	unread: "The run's pipeline could not be read, so this counts as generating media.",
+};
+
+/**
+ * What the card of a run of a pipeline that holds nodes that may make media adds: the nodes by title, or that its
+ * node list could not be read. A node may be named for what its catalog entry declares, or only for having no entry
+ * or sitting outside RocketRide's own namespace (modelEngine.ts makesMedia), so the sentence says "may".
+ */
 function holdsMedia(nodes: readonly string[] | null): string {
 	if (nodes === null) return "The engine's node list could not be read, so this run counts as generating media.";
-	const named = [...new Set(nodes)];
-	return `It holds ${named.join(', ')}, which ${named.length === 1 ? 'generates' : 'generate'} media and may spend your provider credit.`;
+	return `It holds ${[...new Set(nodes)].join(', ')}, which may generate media and spend your provider credit.`;
 }
 
 /** The tool acts: tools rated by their own name, not by a client method (delete_file skips the client; deploy_app's deploy.add is free). Their params are their target. */
@@ -680,6 +695,18 @@ interface CodeAsk {
 	readonly card: CardBuilder;
 	/** The grant that covers it, when the code is not the agent's (Approvals.rated takes it away when it is). */
 	readonly grant?: Grant;
+}
+
+/** What Approvals.decide is given beside the act. */
+interface DecideOptions {
+	/** The code ask of the use or submit a foreign restart or send stands for (approve), put on top of the act's rule. */
+	readonly code?: CodeAsk;
+	/** Asked from inside a running call (confirmBoot, afterStarts): the card's wait holds the tool clocks (userTime). */
+	readonly inTool?: boolean;
+	/** The pipeline the use or submit sends, for the foreign restart or send that stands for it: its card's media note is read from it. */
+	readonly sent?: unknown;
+	/** The run's mark as approve() read it, for a request into this conversation's run; unset, the record is read when the act is rated. */
+	readonly marked?: boolean;
 }
 
 /**
@@ -917,28 +944,6 @@ function field(options: unknown, name: string): string {
 	return text(isJsonObject(options) ? options[name] : undefined);
 }
 
-/** The run chat({ token, ... }) names. */
-function optionsRun([o]: readonly unknown[]): RunTarget {
-	return byToken(isJsonObject(o) ? o.token : undefined);
-}
-
-/** The run tool({ address, token }) acts on: the client sends `address ?? token`, so an address beside a token wins. */
-function toolRun([o]: readonly unknown[]): RunTarget {
-	return byToken(isJsonObject(o) ? (o.address ?? o.token) : undefined);
-}
-
-/**
- * The run a call sends a request into, so into its nodes: send's token, chat's and tool's run, and a submit by
- * token (its data goes to the running pipeline as send's does). Undefined for any other call.
- */
-function requestRun(name: string, params: readonly unknown[]): RunTarget | undefined {
-	const [o] = params;
-	if (name === 'send') return byToken(o);
-	if (name === 'chat') return optionsRun(params);
-	if (name === 'tool') return toolRun(params);
-	return name === 'submit' && isJsonObject(o) && o.token !== undefined ? byToken(o.token) : undefined;
-}
-
 /**
  * Which of this conversation's runs a start may put its pipeline on. A restart: the run its token names, else its
  * project and source. A use or submit with a pipeline: a live run of the pipeline's project and source, as the server
@@ -977,15 +982,17 @@ function landingProject(name: string, o: Record<string, unknown>, pipeline: unkn
  * The rule of a request into a run that may make media (RunRecord.media, or a run another conversation or person
  * started whose pipeline holds a node that may, or cannot be read): generate_media's grant and cap, the run as its
  * target (so Auto and the grant let it through only on this conversation's run, rechecked; any other run asks in
- * Ask and is refused in Auto), and the call's own card, which names the run, with what the run makes.
+ * Ask and is refused in Auto), and the call's own card, which names the run and says why it counts (MEDIA_NOTES).
+ *
+ * @param read - Why the run counts: a node that may make media, or a pipeline that could not be read.
  */
-function mediaRequestRule(name: string): AskRule {
+function mediaRequestRule(name: string, read: Exclude<MediaRead, 'none'>): AskRule {
 	const own = listedRule(name, false);
 	const card = own !== FREE && own.tier === 'ask' ? own.card : unlisted(name).card;
 	return ask(
 		async (params, n) => {
 			const base = await card(params, n);
-			return { ...base, detail: [base.detail, MAKES_MEDIA].filter(Boolean).join(' ') };
+			return { ...base, detail: [base.detail, MEDIA_NOTES[read]].filter(Boolean).join(' ') };
 		},
 		{ grant: 'mediaGenerations', target: (params) => requestRun(name, params) ?? {}, unasked: MEDIA_CAP }
 	);
@@ -1242,7 +1249,7 @@ export class Approvals {
 	/** How many capped acts Auto or a grant let through with no card in this run, by the cap they count against (AskRule.unasked). */
 	private readonly unaskedCounts = new Map<UnaskedCap, number>();
 	/** Whether each run this conversation did not start may make media, by token, as read once in this run (foreignMedia). */
-	private readonly foreignReads = new Map<string, Promise<boolean>>();
+	private readonly foreignReads = new Map<string, Promise<MediaRead>>();
 	/** The pipeline runs (use, submit, restart) let through and still running, each with the record it may land on (approve). */
 	private readonly starting = new Set<{ readonly lands: (record: RunRecord) => boolean; readonly settled: Promise<unknown> }>();
 	private readonly names: Names;
@@ -1262,18 +1269,23 @@ export class Approvals {
 	 * capped act's card that such a change takes past the cap is redrawn as a
 	 * card past it instead (no Always allow, and the reason it asks).
 	 *
-	 * @returns The work to start: `run` itself for a free act, or `run` holding a pass for an asked one.
-	 * @throws The refusal the model reads: blocked, declined, or not answered.
+	 * @returns The work to start: `run` itself for a free act, or `run` holding a pass for an asked one, wrapped for
+	 *   what must happen as it runs: a run another call lands on is adopted for it, a start is tracked while it runs
+	 *   (asStart), and a request into this conversation's run waits for such a start and may be decided again from
+	 *   inside the work (afterStarts).
+	 * @throws The refusal the model reads: blocked, declined, or not answered. The returned work can throw them too,
+	 *   when it is decided again, and once the turn is stopped.
 	 */
 	async approve(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
 		// step: a use or submit that lands on a live run it did not start is asked as that run's restart or send, but
 		// the call is still the use or submit, which puts its pipeline on that run: so the code ask of the call (an
-		// agent-written file) rides on the card, built from the call's params. Once let through, the call's reply
-		// records the run as one this conversation acts on (RunOwnership.adopt)
+		// agent-written file) rides on the card, built from the call's params, and the card's media note is read from
+		// the pipeline it sends. Once let through, the call's reply records the run as one this conversation acts on
+		// (RunOwnership.adopt)
 		const foreign = await this.foreignRun(act);
 		if (foreign) {
 			const code = runsCode(act.name, act.params, this.o.vfs);
-			const { go } = await this.decide(foreign.act, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
+			const { go } = await this.decide(foreign.act, run, { code: code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined, sent: foreign.sent });
 			return async () => {
 				const release = this.o.runs?.adopt(foreign.token);
 				try {
@@ -1285,15 +1297,15 @@ export class Approvals {
 		}
 		// step: a tool that runs an app's code in a preview signed in as the user needs that folder's boot approval first
 		await this.bootApproved(act);
-		// step: the mark is read before the decision, which takes the media rule only from a run marked then: a start
-		// that marks the run while a card waits leaves a decision that did not count it (afterStarts decides it again)
+		// step: the run's mark is read once, here, and the decision takes the media rule from this reading alone, so the
+		// two agree: a start that marks the run while the decision waits leaves one that did not count it, and
+		// afterStarts decides that one again
 		const into = requestRun(act.name, act.params);
 		const counted = into !== undefined && this.o.runs?.owned(into)?.media === true;
-		const { go } = await this.decide(act, run);
+		const { go } = await this.decide(act, run, { marked: counted });
 		// step: the calls of one wave are approved in no fixed order, so a request into this conversation's run is decided
 		// by what a start of the same turn puts on that run, not by which was approved first (afterStarts, asStart)
-		const record = into && this.o.runs?.owned(into);
-		if (into && record) return this.afterStarts(act, run, go, into, counted);
+		if (into && this.o.runs?.owned(into)) return this.afterStarts(act, run, go, into, counted);
 		if (!into && PIPELINE_RUNS.has(act.name)) return this.asStart(act, go);
 		// step: a deploy the agent makes marks the app as its own, so no grant covers running its code later in the session
 		if (act.name === DEPLOY_APP) {
@@ -1332,13 +1344,13 @@ export class Approvals {
 	/**
 	 * approve() past the foreign send and the boot: the card, or Auto or the grant.
 	 *
-	 * @param code - The code ask of the submit a foreign send stands for (approve), put on top of the act's rule.
-	 * @param inTool - Asked from inside a running tool (confirmBoot): the card's wait holds the tool clocks (userTime).
+	 * @param o - What the act carries beside itself (DecideOptions).
 	 * @returns The work to start (`go`), and how the ask was let through (`source`): `free` for a free act,
 	 *   `settings` when Auto or the grant let it through or approved its card, `asked` when the user answered it.
 	 */
-	private async decide(act: ToolAct, run: () => Promise<string>, code?: CodeAsk, inTool = false): Promise<{ go: () => Promise<string>; source: BootApproval }> {
-		const rated = await this.rated(act);
+	private async decide(act: ToolAct, run: () => Promise<string>, o: DecideOptions = {}): Promise<{ go: () => Promise<string>; source: BootApproval }> {
+		const { code, inTool = false } = o;
+		const rated = await this.rated(act, o);
 		const rule = code ? onTopOf(rated, code) : rated;
 		if (rule === FREE) return { go: run, source: 'free' };
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
@@ -1495,7 +1507,7 @@ export class Approvals {
 			return this.bootApproved(act, inTool);
 		}
 		const stamp = folderStamp(this.o.vfs, key);
-		const done = this.decide({ name: BOOT_ACT, params: [appId, key] }, async () => '', undefined, inTool)
+		const done = this.decide({ name: BOOT_ACT, params: [appId, key] }, async () => '', { inTool })
 			.then(({ source }) => {
 				// step: only the user's answer is held for the turn; the settings' approval is decided again at every call
 				if (source === 'asked') this.booted.set(key, stamp);
@@ -1575,36 +1587,45 @@ export class Approvals {
 	}
 
 	/** rate() for the approve step (ratedAsListed), with what a pipeline that makes media adds (withMedia). */
-	private async rated(act: ToolAct): Promise<Rule> {
-		return this.withMedia(act, await this.ratedAsListed(act));
+	private async rated(act: ToolAct, o: DecideOptions = {}): Promise<Rule> {
+		return this.withMedia(act, await this.ratedAsListed(act), o);
 	}
 
 	/**
 	 * A call's rule once media is in it. A request into a run of this conversation's whose pipeline makes media
-	 * (RunRecord.media: send, chat, tool, a submit by token) is a generation: generate_media's grant and cap
-	 * (mediaRequestRule), on that run alone. A run of a pipeline (use, submit, restart) that holds a media node,
-	 * or whose node list could not be read, says so on the card it shows, and a submit that sends data with it
-	 * counts as a generation too (startsMedia). The pipeline is the one the call sends. An app's pipe by reference
-	 * sends none, so its card says nothing of it; the run it starts is marked from the pipeline its control holds
-	 * (RunLedger). A submit by name sends none either and starts no run of this conversation's: it asks in Ask,
-	 * and Auto refuses it.
+	 * (RunRecord.media, as approve() read it: send, chat, tool, a submit by token) is a generation: generate_media's
+	 * grant and cap (mediaRequestRule), on that run alone. A run of a pipeline (use, submit, restart) that holds a
+	 * media node, or whose node list could not be read, says so on the card it shows, and a submit that sends data
+	 * with it counts as a generation too (startsMedia). The pipeline is the one the call sends, and so it is for the
+	 * foreign restart or send a landing use or submit is rated as (`o.sent`). An app's pipe by reference sends none,
+	 * so its card says nothing of it; the run it starts is marked from the pipeline its control holds (RunLedger). A
+	 * submit by name sends none either and starts no run of this conversation's: it asks in Ask, and Auto refuses it.
 	 */
-	private async withMedia(act: ToolAct, rule: Rule): Promise<Rule> {
+	private async withMedia(act: ToolAct, rule: Rule, o: DecideOptions): Promise<Rule> {
 		if (rule !== FREE && rule.tier === 'never') return rule;
 		const into = requestRun(act.name, act.params);
 		if (into) {
 			const record = this.o.runs?.owned(into);
-			if (record) return record.media ? mediaRequestRule(act.name) : rule;
-			// step: a run this conversation did not start has no record to say: its own pipeline is read (foreignMedia)
-			return rule !== FREE && (await this.foreignMedia(into)) ? mediaRequestRule(act.name) : rule;
+			if (record) return (o.marked ?? record.media === true) ? mediaRequestRule(act.name, 'media') : rule;
+			if (rule === FREE) return rule;
+			// step: a run this conversation did not start has no record to say: the pipeline sent onto it is read, else its own (foreignMedia)
+			const read = o.sent !== undefined ? await this.mediaOf(o.sent) : await this.foreignMedia(into);
+			return read === 'none' ? rule : mediaRequestRule(act.name, read);
 		}
-		const [o] = act.params;
-		if (!PIPELINE_RUNS.has(act.name) || !isJsonObject(o) || !isJsonObject(o.pipeline)) return rule;
+		const [first] = act.params;
+		const pipeline = o.sent ?? (isJsonObject(first) ? first.pipeline : undefined);
+		if (!PIPELINE_RUNS.has(act.name) || !isJsonObject(pipeline)) return rule;
 		// step: a free run that sends nothing shows no card and is counted at none, so its nodes need no read
-		const sends = act.name === 'submit' && o.data !== undefined;
+		const sends = act.name === 'submit' && isJsonObject(first) && first.data !== undefined;
 		if (rule === FREE && !sends) return rule;
-		const nodes = await this.names.mediaIn(o.pipeline);
+		const nodes = await this.names.mediaIn(pipeline);
 		return nodes !== null && nodes.length === 0 ? rule : startsMedia(rule, nodes, sends);
+	}
+
+	/** Whether a pipeline a call sends may make media (Names.mediaIn), as MediaRead says it. */
+	private async mediaOf(pipeline: unknown): Promise<MediaRead> {
+		const nodes = await this.names.mediaIn(pipeline);
+		return nodes === null ? 'unread' : nodes.length > 0 ? 'media' : 'none';
 	}
 
 	/**
@@ -1613,20 +1634,19 @@ export class Approvals {
 	 * pipeline only for a caller who may see the run (getTaskPipeline), so another person's run, another org's
 	 * published pipe, a read that fails or takes too long, and a target with no token all count as making media.
 	 */
-	private foreignMedia(target: RunTarget): Promise<boolean> {
+	private foreignMedia(target: RunTarget): Promise<MediaRead> {
 		const { token } = target;
-		if (!token) return Promise.resolve(true);
+		if (!token) return Promise.resolve('unread');
 		let read = this.foreignReads.get(token);
 		if (!read) {
-			const looked = capped(
+			read = capped<MediaRead>(
 				async () => {
 					const client = requireClient(this.o.client);
-					return { media: (await readPipelineMedia(client, await client.getTaskPipeline(token))).length > 0 };
+					return (await readPipelineMedia(client, await client.getTaskPipeline(token))).length > 0 ? 'media' : 'none';
 				},
-				{ media: true },
+				'unread',
 				this.o.signal
 			);
-			read = looked.then(({ media }) => media);
 			this.foreignReads.set(token, read);
 		}
 		return read;
@@ -1715,10 +1735,11 @@ export class Approvals {
 	 * the client sends it (sentPipeline), so a file wrapped twice is matched as the run it lands on, and a use's
 	 * `token` is its project, as the server takes it (landingProject).
 	 *
-	 * @returns The act it is rated as, and the run's token; undefined for any other call, and for a call that starts a run or lands on this conversation's.
+	 * @returns The act it is rated as, the run's token, and the pipeline the call sends (its card's media note is read
+	 *   from it); undefined for any other call, and for a call that starts a run or lands on this conversation's.
 	 * @throws When the live runs can't be read in time.
 	 */
-	private async foreignRun(act: ToolAct): Promise<{ act: ToolAct; token: string } | undefined> {
+	private async foreignRun(act: ToolAct): Promise<{ act: ToolAct; token: string; sent: unknown } | undefined> {
 		const [o] = act.params;
 		// step: read as the client sends it, every wrapper off (sentPipeline), as the mark and landsOn read it
 		const pipeline = isJsonObject(o) ? sentPipeline(o.pipeline) : undefined;
@@ -1735,7 +1756,7 @@ export class Approvals {
 			const run = byToken(t.token);
 			if (this.o.runs?.owned(run) && (await this.moved(run)) === null) continue;
 			// a row with no token still asks: it names no run a reply could be adopted for
-			return { act: act.name === 'use' ? { name: 'restart', params: [{ token: t.token }] } : { name: 'send', params: [t.token, o.data] }, token: run.token ?? '' };
+			return { act: act.name === 'use' ? { name: 'restart', params: [{ token: t.token }] } : { name: 'send', params: [t.token, o.data] }, token: run.token ?? '', sent: o.pipeline };
 		}
 		return undefined;
 	}
@@ -1794,7 +1815,7 @@ export class Approvals {
 				if (waited === 'stopped' || this.o.signal.aborted) throw new RefusedError(afterStop(act.name));
 			}
 			if (counted || !this.o.runs?.owned(target)?.media) return go();
-			return (await this.decide(act, run, undefined, true)).go();
+			return (await this.decide(act, run, { inTool: true })).go();
 		};
 	}
 
