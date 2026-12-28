@@ -130,3 +130,16 @@ export function createWorkspaceGridPersistence(
 		},
 	};
 }
+
+/**
+ * Copies a stored layout: its lists and plain objects are new, and any other
+ * value (a custom store may keep more than JSON holds) is passed on as it is.
+ *
+ * @param value - The layout as the store answered it.
+ * @returns The copy, for Tabulator to write into.
+ */
+export function copyLayout(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(copyLayout);
+	if (value === null || typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) return value;
+	return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, copyLayout(child)]));
+}

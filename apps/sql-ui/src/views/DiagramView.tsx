@@ -56,6 +56,9 @@ export interface DiagramViewProps {
 const styles = {
 	root: {
 		flex: 1,
+		// A TabPanel body is a block, where `flex` has no effect: without an
+		// explicit height the canvas (a percentage height) collapses to zero.
+		height: '100%',
 		minHeight: 0,
 		minWidth: 0,
 		position: 'relative',
