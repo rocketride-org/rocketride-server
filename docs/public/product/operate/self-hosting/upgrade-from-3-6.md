@@ -341,25 +341,18 @@ command is in the Python package only.
   before you remove it, then start the new container with
   `-v rocketride-home:/home/rocketride` and copy it back, as
   [Run the Engine in Docker](/operate/self-hosting/docker#persistence) shows.
-  An image older than 4.0 kept `credentials.json` and `credentials.key` in
-  `/opt/rocketride`, which no volume holds and the new engine does not read:
-  before you remove the old container, copy them into
-  `/home/rocketride/.rocketlib` inside it
-  (`docker exec rocketride-engine sh -c 'mkdir -p -m 700 /home/rocketride/.rocketlib && cp -p /opt/rocketride/credentials.json /opt/rocketride/credentials.key /home/rocketride/.rocketlib/'`),
-  then carry `.rocketlib` over as above.
+  A 3.x engine saved no connections, so there are none to carry over: add them
+  in Settings > Agent Connections after the new container starts.
   [Production](/operate/self-hosting/production#run-agents-with-docker-compose)
   has a compose file with both volumes.
 - **Native download:** extract the new release into a new, empty runtime
-  directory. An engine older than 4.0 kept the saved connections
-  (`credentials.json` and `credentials.key`) in its runtime directory; the new
-  engine does not read them from there. Copy both into the `.rocketlib` folder
-  in the home folder of the user the engine runs as (`mkdir -m 700 ~/.rocketlib`,
-  then copy them there) before the first start, or add the connections again in
-  Settings > Agent Connections.
+  directory. A 3.x engine saved no connections: after the first start, add
+  them in Settings > Agent Connections. The new engine keeps them in the
+  `.rocketlib` folder in the home folder of the user it runs as, outside the
+  runtime directory, so later upgrades keep them.
 - **VS Code extension:** the extension manages its own local engine and empties
-  that engine's folder when it installs a new version. Before you update, copy
-  `credentials.json` and `credentials.key` into `~/.rocketlib` as for a native
-  download, or add the connections again afterwards. See
+  that engine's folder when it installs a new version. A 3.x engine saved no
+  connections: after you update, add them in Settings > Agent Connections. See
   [VS Code Extension](/clients/vscode).
 - **RocketRide Cloud:** there is nothing to upgrade on your side. Upgrade the
   SDKs and the CLI you use with it.

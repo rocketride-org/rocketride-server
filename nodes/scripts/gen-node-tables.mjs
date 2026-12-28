@@ -367,13 +367,40 @@ function modelService(dir) {
 	return null;
 }
 
+/** A label made a connection name: characters outside A-Za-z0-9 space - _ . become spaces, then spaces are tidied. */
+function standardName(label) {
+	return String(label)
+		.replace(/[^A-Za-z0-9 _.-]/g, ' ')
+		.replace(/ +/g, ' ')
+		.trim();
+}
+
 /**
- * The connection's standard name: the credentials label with characters outside
- * A-Za-z0-9 space - _ . turned to spaces.
+ * The name the server looks a node's connection up by, as keyring.default_connection_name
+ * makes it: the type's standard name, or for a node whose credentials block lists exactly one
+ * credential mode other than the type's default, the standard name then that mode's title
+ * (the Gemini nodes take a Google connection in API key mode alone: `Google API key`).
  */
-function connectionName(data) {
-	const label = data.credentials && data.credentials.label;
-	return label ? String(label).replace(/[^A-Za-z0-9 _.-]/g, ' ') : '';
+function connectionName(data, definitions = loadSharedDefinitions()) {
+	const credentials = data.credentials;
+	const label = credentials && credentials.label;
+	if (!label) return '';
+	const name = standardName(label);
+	const modes = credentials.credentialModes;
+	if (!Array.isArray(modes) || modes.length !== 1) return name;
+	const [mode] = modes;
+	let selector = null;
+	for (const entry of credentials.properties || []) {
+		const resolved = resolveProperty(entry, definitions);
+		if (resolved && resolved.name === 'credentialMode') {
+			selector = resolved.descriptor;
+			break;
+		}
+	}
+	const branch = selector && isSelector(selector) ? selector.enum[mode] : null;
+	// A type without modes, or the type's default mode, keeps the bare name
+	if (!branch || typeof branch !== 'object' || selector.default === mode) return name;
+	return standardName(`${name} ${branch.title || mode}`);
 }
 
 /** The context limit the custom branch starts at: the default of its modelTotalTokens property. */
@@ -393,7 +420,7 @@ function changeModelBlock(dir) {
 	if (!found) return '';
 	const { data, definitions, selector } = found;
 	const provider = String(data.protocol).replace(/:\/\/$/, '');
-	const connection = connectionName(data);
+	const connection = connectionName(data, definitions);
 	const tokens = customTokens(selector, definitions);
 	if (tokens === null) return '';
 	// A listed text model other than the default, not deprecated (image models such as Nano Banana are skipped)
