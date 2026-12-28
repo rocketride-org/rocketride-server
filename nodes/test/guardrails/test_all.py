@@ -614,6 +614,10 @@ class TestIInstanceLifecycle:
             def toolCalls(self):
                 return []
 
+            def items(self):
+                # Its text is getText's alone: it holds no JSON, tool call or media item
+                return []
+
         stubs['rocketlib'].IInstanceBase = FakeIInstanceBase
         stubs['rocketlib'].Entry = FakeEntry
         stubs['rocketlib'].debug = lambda *a, **kw: None
@@ -943,6 +947,111 @@ class TestIInstanceLifecycle:
         inst.writeAnswers(answer)
 
         assert forwarded == [answer]
+
+    #: Private data an agent's JSON entry can carry
+    _PII_RECORD = {'ssn': '123-45-6789', 'card': '4111-1111-1111-1111'}
+
+    def _block_items(self, items, policy='block'):
+        """Run a real Answer of ``items`` through the node's writeAnswers; return what went downstream."""
+        from ai.common.schema import Answer
+
+        IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': policy, 'enable_pii_detection': True, 'enable_content_safety': True})
+        inst.source_documents = []
+        forwarded = []
+        inst.instance = types.SimpleNamespace(writeAnswers=forwarded.append)
+        answer = Answer()
+        answer.setItems(items)
+        inst.writeAnswers(answer)
+        return forwarded
+
+    @pytest.mark.parametrize(
+        'items',
+        [
+            # Failing first: getText read the text item alone, and the JSON beside it went out unchecked
+            [{'type': 'text', 'value': 'Here are the details.'}, {'type': 'json', 'value': _PII_RECORD}],
+            # Failing first: with no text item getText read the FIRST JSON item only
+            [{'type': 'json', 'value': {'ok': 1}}, {'type': 'json', 'value': _PII_RECORD}],
+            # The data as a key, not a value
+            [{'type': 'text', 'value': 'Indexed by number.'}, {'type': 'json', 'value': {'123-45-6789': 'on file'}}],
+            # Nested in a list of objects
+            [
+                {'type': 'text', 'value': 'The records.'},
+                {'type': 'json', 'value': {'records': [{'note': 'ok'}, {'holder': {'ssn': '123-45-6789'}}]}},
+            ],
+            # A line break JSON would write as backslash-n, against the digits
+            [{'type': 'json', 'value': {'ok': 1}}, {'type': 'json', 'value': {'note': 'Records:\n123-45-6789'}}],
+        ],
+        ids=['text-then-json', 'json-then-json', 'json-key', 'nested-json', 'escaped-break'],
+    )
+    def test_private_data_in_any_json_item_blocks_the_whole_answer(self, items):
+        """Every JSON item leaves with the answer, so each is read by its keys and values; one blocks it all."""
+        assert self._block_items(items) == []
+
+    def test_an_answer_of_harmless_text_json_and_media_passes_whole(self):
+        """The mutation pair of the cases above: nothing private anywhere, so the answer goes on as it came."""
+        from ai.common.schema import ImageItem, MediaValue, JsonItem, TextItem
+
+        items = [
+            TextItem(value='Here is the chart.'),
+            JsonItem(value={'quarter': 'Q3', 'rows': [{'city': 'Paris', 'sales': 12}]}),
+            ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/run-1/chart.png')),
+        ]
+        (sent,) = self._block_items(items)
+        assert [item.type for item in sent.items()] == ['text', 'json', 'image']
+
+    def test_media_beside_harmless_json_is_not_read(self):
+        """Media is not text: an image whose path holds digits shaped like private data is not checked."""
+        from ai.common.schema import ImageItem, MediaValue, JsonItem
+
+        items = [
+            ImageItem(value=MediaValue(mimeType='image/png', path='.tmp/123-45-6789.png')),
+            JsonItem(value={'ok': 1}),
+        ]
+        assert len(self._block_items(items)) == 1
+
+    def test_a_turn_answers_message_is_checked_on_its_text(self):
+        """A turn answer carries its words in ``message``: that text is checked, and its private data blocks it."""
+        from ai.common.schema import Answer, AssistantMessage, TextBlock
+
+        IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': 'block', 'enable_pii_detection': True})
+        inst.source_documents = []
+        forwarded = []
+        inst.instance = types.SimpleNamespace(writeAnswers=forwarded.append)
+
+        inst.writeAnswers(Answer(message=AssistantMessage(content=[TextBlock(text='The SSN is 123-45-6789.')])))
+        assert forwarded == []
+        inst.writeAnswers(Answer(message=AssistantMessage(content=[TextBlock(text='Nothing private here.')])))
+        assert len(forwarded) == 1
+
+    def test_in_warn_mode_a_json_item_goes_on_and_its_violation_is_logged_as_rule_and_size(self, monkeypatch):
+        """Warn forwards the answer whole, as for text; the line names the rule and the size, never the data."""
+        from ai.common.schema import Answer
+
+        IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': 'warn', 'enable_pii_detection': True})
+        inst.source_documents = []
+        forwarded = []
+        inst.instance = types.SimpleNamespace(writeAnswers=forwarded.append)
+        lines = []
+        monkeypatch.setitem(IInstance.writeAnswers.__globals__, 'warning', lambda msg, *a, **kw: lines.append(msg))
+        answer = Answer()
+        answer.setItems(
+            [{'type': 'text', 'value': 'Here are the details.'}, {'type': 'json', 'value': {'ssn': '123-45-6789'}}]
+        )
+
+        inst.writeAnswers(answer)
+
+        assert forwarded == [answer]
+        # The JSON item is read as its key and its value, joined by a line break
+        assert lines == [
+            f'Guardrails output warning: pii_leak (high), checked {len("ssn" + chr(10) + "123-45-6789"):,} chars, ssn 1'
+        ]
+        assert '123-45-6789' not in lines[0]
 
     def test_a_text_item_of_the_question_is_checked_as_its_questions_are(self):
         """A question whose words ride in its items is checked on them; its image is not."""

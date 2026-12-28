@@ -157,6 +157,23 @@ def _turn_output(answer: Answer) -> str:
     return '\n'.join(parts)
 
 
+def _structured_output(answer: Answer) -> str:
+    """Return what an answer sends beside its text, as one text: its JSON items, then its tool calls' arguments.
+
+    Each JSON item is read by its keys and values (``_item_input``, as a question's JSON
+    items are read), every one of them: ``getText`` gives the text items and, only when
+    there is none, the first JSON item, yet the whole answer leaves the node. Media is
+    not text and is not read.
+    """
+    if answer is None:
+        return ''
+    parts = _item_input([item for item in answer.items() if is_json_item(item)])
+    calls = _turn_output(answer)
+    if calls:
+        parts.append(calls)
+    return '\n'.join(parts)
+
+
 def _violation_line(violation: dict, checked: int) -> str:
     """Describe one violation for the engine log: its rule, severity, the size checked and any counts.
 
@@ -264,11 +281,18 @@ class IInstance(IInstanceBase):
     def writeAnswers(self, answer: Answer):
         """Run output guardrails on the answer before forwarding.
 
-        Runs output-mode evaluation on the answer text (its text items, or its
-        JSON when it has none), with any collected source documents as
-        context, and tool-call evaluation on the arguments of its tool calls,
-        then applies the configured policy. Images, audio and video are not
-        checked: an answer that passes goes on whole, every item in its place.
+        Runs output-mode evaluation on the answer text as it reads (its text
+        items, or its first JSON item when it has none: what the grounding and
+        format rules judge), with any collected source documents as context,
+        and the leak rules (content safety and PII, ``tool_call`` mode) on what
+        else leaves with it: every JSON item, by its keys and values, and the
+        arguments of its tool calls. Then applies the configured policy to the
+        answer whole: one offending item blocks it in ``block`` mode and is
+        logged in ``warn`` mode, as offending text is; there is no mode that
+        rewrites an answer. Images, audio and video are not checked: an answer
+        that passes goes on whole, every item in its place. Nothing is cleaned
+        before it is read: the node forwards the answer as it came, so the
+        checks read what leaves.
 
         Args:
             answer: The incoming Answer object.
@@ -284,9 +308,9 @@ class IInstance(IInstanceBase):
         if text.strip():
             context = {'source_documents': self.source_documents}
             results.append((len(text), engine.evaluate(text, mode='output', context=context)))
-        calls = _turn_output(answer)
-        if calls:
-            results.append((len(calls), engine.evaluate(calls, mode='tool_call')))
+        structured = _structured_output(answer)
+        if structured.strip():
+            results.append((len(structured), engine.evaluate(structured, mode='tool_call')))
 
         # With nothing to check, both are empty and the answer goes on as-is
         violations = [(checked, violation) for checked, result in results for violation in result['violations']]

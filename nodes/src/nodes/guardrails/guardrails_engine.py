@@ -605,9 +605,10 @@ class GuardrailsEngine:
 
         Args:
             text: The text to evaluate.
-            mode: 'input' (pre-LLM), 'output' (post-LLM), or 'tool_call' (the
-                  arguments of a model's tool calls: content safety and PII only,
-                  since grounding and format do not apply to arguments).
+            mode: 'input' (pre-LLM), 'output' (post-LLM), or 'tool_call' (what an
+                  answer sends beside its text: a model's tool-call arguments and
+                  the keys and values of its JSON items; content safety and PII
+                  only, since grounding and format do not apply to them).
             context: Optional context dict with keys like 'source_documents',
                      'allowed_topics', 'blocked_topics', 'expected_format'.
 
