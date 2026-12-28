@@ -53,6 +53,10 @@ node scripts/build.js docs:check                     # export drift gate (CI-enf
 
 - **Commits**: conventional commits (`feat(scope):`, `fix(scope):`, `chore(scope):`).
 - **Branches**: `feat/RR-<ticket>-short-description`, `fix/RR-<ticket>-...`; PR base is `develop`.
+- **Changelog**: never edit `CHANGELOG.md`. A `feat`, `fix`, `perf`, `refactor`
+  or `style` pull request, and any breaking one, adds its entry as a file,
+  `changelog.d/<ticket>-<words>.<section>.md` (CI checks it; see
+  `changelog.d/README.md`).
 - **Python**: 3.10+, single quotes, ruff for lint/format.
 - **TypeScript**: tabs, single quotes, semicolons.
 - **Store apps**: pipelines bundled in an app for the public store use the

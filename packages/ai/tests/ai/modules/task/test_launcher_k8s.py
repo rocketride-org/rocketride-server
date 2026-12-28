@@ -57,6 +57,7 @@ from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from ai.modules.task import launcher as launcher_pkg
 from ai.modules.task import task_engine
 from ai.modules.task.launcher import LaunchSpec, create_launcher
+from ai.modules.task.launcher import base as launcher_base
 from ai.modules.task.launcher import docker as docker_runtime
 from ai.modules.task.launcher import k8s as k8
 from ai.modules.task.launcher import subprocess as spawn
@@ -79,9 +80,11 @@ from ai.modules.task.launcher.k8s import (
 )
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
+from tests.loop_sleep import instantly, patch_module_sleep
 
 from .test_launch_line import EGRESS, _secrets_in
-from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cut_through_the_secret, _masked, _running_engine
+from .test_launcher_docker import _LAUNCH_HOME_NAMES, TASK_SECRET, _cleanup_pass, _cut_through_the_secret, _masked
+from .test_launcher_docker import _running_engine
 from .test_task_engine import _console, _ending_task, _HeldCommand, _MadeLate, _stop_while_rolling_back
 from .test_task_engine import _stop_while_starting
 
@@ -253,8 +256,8 @@ class FakeKubectl:
         job = job or self.job
         self.watches[-1].stdout.feed(f'{event}|{job}-x7k2p|{job}|{phase}|{ip}|{exit_code}|{waiting}|{reason}\n')
 
-    async def run(self, args, *, stdin=None, check=True, timeout=None):
-        self.calls.append(SimpleNamespace(args=list(args), stdin=stdin, timeout=timeout))
+    async def run(self, args, *, stdin=None, check=True, timeout=None, output_limit=None):
+        self.calls.append(SimpleNamespace(args=list(args), stdin=stdin, timeout=timeout, output_limit=output_limit))
         self.log.append(args[0])
         key = ' '.join(args[:2])
         response = self.responses[key] if key in self.responses else self.responses.get(args[0], CliResult(0, '', ''))
@@ -494,6 +497,14 @@ def test_config_instance_survives_a_restart(monkeypatch):
     monkeypatch.setattr(k8.socket, 'gethostname', lambda: 'box')
     assert k8s_config({'port': 5566}, {})['instance'] == 'box-5566'
     assert k8s_config({}, {'RR_K8S_INSTANCE': 'eas-pod'})['instance'] == 'eas-pod'
+
+
+def test_config_writes_seconds_without_leading_zeros(monkeypatch):
+    """The start timeout goes on the pod as text, and a sweep reads no text longer than nine digits."""
+    monkeypatch.setattr(k8, 'engine_version', lambda: '3.4.0')
+    config = k8s_config({}, {'RR_K8S_START_TIMEOUT': '0000000120', 'RR_K8S_TTL': '060'})
+    assert (config['start_timeout'], config['ttl']) == ('120', '60')
+    assert k8.start_limit({'annotations': {'rocketride.start-timeout': config['start_timeout']}}) == 120
 
 
 def test_config_takes_the_pull_policy_in_any_case(monkeypatch):
@@ -767,13 +778,17 @@ def _keeps_older(args, stdin):
 
 @pytest.mark.parametrize('delete_all', [_refused, _delete_timed_out], ids=['refused', 'timed-out'])
 async def test_a_sweep_that_fails_deletes_job_by_job_and_the_start_goes_on(monkeypatch, delete_all):
-    """One leftover the cluster keeps would otherwise fail prepare(), and so every start after it."""
-    said = []
+    """One leftover the cluster keeps would otherwise fail prepare(), and so every start after it. The server's
+    cleanup passes try again to delete it (#4352).
+    """
+    said, warned = [], []
     monkeypatch.setattr(k8, 'debug', said.append)
+    monkeypatch.setattr(launcher_base, 'warning', warned.append)
     cli = FakeKubectl(delete=_keeps_older)
     cli.responses['delete jobs'] = delete_all
     cli.responses['get jobs'] = LEFTOVERS
-    await _launcher(cli).start(_spec())
+    launcher = _launcher(cli)
+    await launcher.start(_spec())
     assert [call.args for call in cli.calls[:4]] == [
         ['delete', 'jobs', '-l', SELECTOR, '--ignore-not-found', '--wait=false'],
         ['get', 'jobs', '-l', SELECTOR, '-o', 'name'],
@@ -784,6 +799,13 @@ async def test_a_sweep_that_fails_deletes_job_by_job_and_the_start_goes_on(monke
     (line,) = [line for line in said if 'job(s) left by an earlier run' in line]
     assert 'could not delete 1 of 2 job(s) left by an earlier run of host-a:5565' in line
     assert 'job.batch/rr-older-4d5e6f: Error from server (Forbidden): denied by policy' in line
+    (line,) = warned
+    assert 'job rr-older-4d5e6f was not removed (left by an earlier run: Error from server (Forbidden)' in line
+
+    cli.responses['delete'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert cli.deletes('job') == [['delete', 'job', 'rr-older-4d5e6f', '--ignore-not-found', '--wait=false']]
 
 
 async def test_a_sweep_that_fails_then_deletes_every_job_says_how_many(monkeypatch):
@@ -797,18 +819,24 @@ async def test_a_sweep_that_fails_then_deletes_every_job_says_how_many(monkeypat
 
 
 async def test_a_job_delete_with_no_answer_ends_the_sweep(monkeypatch):
-    """Each delete may wait a minute and every start waits for the sweep: after one with no answer, the rest wait."""
+    """Each delete may wait a minute and every start waits for the sweep: after one with no answer, the rest wait, for
+    the server's cleanup passes, as that one does.
+    """
     said = []
     monkeypatch.setattr(k8, 'debug', said.append)
     cli = FakeKubectl(delete=_delete_timed_out)
     cli.responses['get jobs'] = CliResult(0, 'job.batch/rr-a\njob.batch/rr-b\njob.batch/rr-c\n', '')
-    await _launcher(cli).start(_spec())
+    launcher = _launcher(cli)
+    await launcher.start(_spec())
     assert [call.args[1] for call in cli.calls if call.args[0] == 'delete'] == ['jobs', 'job.batch/rr-a']
     assert 'create' in cli.commands()
     (line,) = [line for line in said if 'job(s) left by an earlier run' in line]
     assert 'could not delete 3 of 3 job(s) left by an earlier run of host-a:5565' in line
     assert 'job.batch/rr-a: kubectl delete timed out after 60 s' in line
     assert 'job.batch/rr-b: not tried; job.batch/rr-c: not tried' in line
+    cli.responses['delete'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    assert [args[2] for args in cli.deletes('job')] == ['rr-a', 'rr-b', 'rr-c']
 
 
 async def test_a_missing_kubectl_is_named():
@@ -951,7 +979,7 @@ async def test_a_refusal_the_metrics_look_warned_of_is_not_warned_of_again_by_a_
     launcher = _launcher(FakeKubectl(metrics=NO_METRICS_API))
     await launcher.prepare()
     await asyncio.wait_for(launcher._metrics_look, timeout=5)
-    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc').sample() is None
+    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc', launcher._cli).sample() is None
     assert said == [
         '[k8s] Tasks read zero CPU and memory: ' + _unread(f'kubectl get failed (exit 1): {NO_METRICS_API.stderr}')
     ]
@@ -979,7 +1007,7 @@ async def test_a_reading_that_fails_after_a_check_was_answered_is_warned_of(monk
     cli.responses['get --raw'] = CliResult(0, '{"kind": "PodMetricsList", "items": []}', '')
     await launcher.start(_spec())
     cli.responses['get --raw'] = NO_METRICS_API
-    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc').sample() is None
+    assert await K8sMetricsSampler(launcher.pod_metrics, 'rr-x-abc', launcher._cli).sample() is None
     assert [line for line in said if 'cannot be listed' in line] == [
         f'[k8s] the pod metrics cannot be listed, tasks read no CPU or memory: kubectl get failed (exit 1): '
         f'{NO_METRICS_API.stderr}'
@@ -1090,16 +1118,20 @@ async def test_manifest_pod_asks_node_autoscalers_to_leave_it():
     assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
         'karpenter.sh/do-not-disrupt': 'true',
         'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
+        'rocketride.start-timeout': '120',
     }
 
 
 async def test_manifest_pod_annotations_add_to_the_defaults_and_replace_them():
+    """The operator's annotations win over the defaults, but not over the start timeout every engine's sweep reads."""
     cli = FakeKubectl()
-    await _launcher(cli, pod_annotations='{"karpenter.sh/do-not-disrupt": "8h", "team": "ingest"}').start(_spec())
+    annotations = {'karpenter.sh/do-not-disrupt': '8h', 'team': 'ingest', 'rocketride.start-timeout': '1'}
+    await _launcher(cli, pod_annotations=json.dumps(annotations), start_timeout='45').start(_spec())
     assert cli.manifest()['spec']['template']['metadata']['annotations'] == {
         'karpenter.sh/do-not-disrupt': '8h',
         'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false',
         'team': 'ingest',
+        'rocketride.start-timeout': '45',
     }
 
 
@@ -2414,17 +2446,62 @@ async def test_a_cleanup_cancelled_while_the_job_goes_still_gives_the_port_back(
     server.release_port.assert_called_once_with(20009)
 
 
-async def test_a_job_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
-    """A refused delete leaves the Job to its TTL and to the next start's sweep, so the log must say it."""
+def _delete_cancelled(args, stdin):
+    """A kubectl delete whose caller was cancelled."""
+    raise asyncio.CancelledError
+
+
+def _kubectl_missing(args, stdin):
+    """A kubectl that could not be run."""
+    raise FileNotFoundError(2, 'No such file or directory', 'kubectl')
+
+
+@pytest.mark.parametrize(
+    'delete, raised, why',
+    [
+        (CliResult(1, '', 'Error from server (Forbidden): jobs.batch is forbidden'), None, 'Forbidden'),
+        (_delete_timed_out, None, 'timed out after 60 s'),
+        (_kubectl_missing, None, 'No such file or directory'),
+        (_delete_cancelled, asyncio.CancelledError, 'its removal was cut short'),
+    ],
+    ids=['refused', 'timed out', 'no kubectl', 'cancelled'],
+)
+@pytest.mark.parametrize('ending', ['cleanup', 'rollback'])
+async def test_a_job_that_was_not_deleted_is_deleted_by_a_later_pass(ending, delete, raised, why, monkeypatch):
+    """A task's teardown or a failed start's rollback could not delete the Job (#4352): the log names it once, and the
+    server's cleanup passes try again until it is gone.
+    """
     said = []
-    monkeypatch.setattr(k8, 'debug', said.append)
-    server = _server()
+    monkeypatch.setattr(launcher_base, 'warning', said.append, raising=False)
     cli = FakeKubectl()
-    launch = await _launcher(cli, server=server).start(_spec())
-    cli.responses['delete'] = CliResult(1, '', 'Error from server (Forbidden): jobs.batch is forbidden')
-    await launch.cleanup()
-    server.release_port.assert_called_once_with(20009)
-    assert [line for line in said if f'could not delete job {cli.job}' in line and 'Forbidden' in line]
+    launcher = _launcher(cli)
+    if ending == 'cleanup':
+        launch = await launcher.start(_spec())
+        cli.responses['delete job'] = delete
+        if raised is None:
+            await launch.cleanup()
+        else:
+            with pytest.raises(raised):
+                await launch.cleanup()
+    else:
+        cli.attach_error = OSError('no attach')
+        cli.responses['delete job'] = delete
+        with pytest.raises(raised or OSError):
+            await launcher.start(_spec())
+    asked = ['delete', 'job', cli.job, '--ignore-not-found', '--wait=false']
+    assert cli.deletes('job') == [asked]
+    assert len(said) == 1 and cli.job in said[0] and why in said[0]
+
+    cli.responses['delete job'] = _delete_timed_out
+    cli.responses['get pods'] = CliResult(0, '[]', '')
+    await _cleanup_pass(launcher)
+    assert cli.deletes('job') == [asked] * 2
+    # Gone by itself after its TTL, or deleted now: the same answer
+    cli.responses['delete job'] = CliResult(0, '', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert cli.deletes('job') == [asked] * 3
+    assert len(said) == 1
 
 
 async def test_a_pod_the_cluster_refuses_to_delete_is_named_in_the_log(monkeypatch):
@@ -2536,10 +2613,6 @@ async def test_a_create_timed_out_deletes_the_job_the_api_server_made(when, monk
         assert all(delete.timeout <= 0.1 for delete in deletes)
 
 
-def _kubectl_missing(args, stdin):
-    raise FileNotFoundError(2, 'No such file or directory', 'kubectl')
-
-
 @pytest.mark.parametrize(
     'create, error, match',
     [
@@ -2566,6 +2639,171 @@ async def test_a_create_that_made_no_job_of_this_run_deletes_nothing(create, err
     with pytest.raises(error, match=match):
         await _launcher(cli).start(_spec())
     assert [call.args for call in cli.calls if call.args[:2] == ['delete', 'job']] == []
+
+
+async def test_a_late_job_no_look_could_delete_is_deleted_by_a_later_pass(monkeypatch):
+    """The API server is gone: the create times out, and so does every look for the Job it may have made. Nobody knows
+    whether the Job is there, so the server's cleanup passes go on trying (#4352).
+    """
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_POLL', 0.01)
+    monkeypatch.setattr(docker_runtime, 'CONST_LATE_CREATE_WINDOW', 0.05)
+    said = []
+    monkeypatch.setattr(launcher_base, 'warning', said.append)
+
+    def gone(args, stdin):
+        """No answer in time."""
+        raise K8sError(f'kubectl {args[0]} timed out after 60 s')
+
+    cli = FakeKubectl(create=gone)
+    cli.responses['delete job'] = gone
+    launcher = _launcher(cli)
+    with pytest.raises(K8sError, match='create timed out'):
+        await launcher.start(_spec())
+    assert len(said) == 1 and cli.job in said[0] and 'kubectl delete timed out' in said[0]
+    cli.calls[:] = [call for call in cli.calls if call.args[0] == 'create']
+    cli.responses['delete job'] = CliResult(0, '', '')
+    cli.responses['get pods'] = CliResult(0, '[]', '')
+    await _cleanup_pass(launcher)
+    await _cleanup_pass(launcher)
+    assert [args[2] for args in cli.deletes('job')] == [cli.job]
+
+
+def _pending_pod(name, uid=None, annotations=None, **more):
+    """A task pod's metadata as the API gives it."""
+    metadata = {'name': name, 'uid': uid or f'uid-{name}', 'labels': {'job-name': 'rr-victim-0123456789ab'}, **more}
+    if annotations is not None:
+        metadata['annotations'] = annotations
+    return metadata
+
+
+class _Pending:
+    """The namespace's Pending pods under a launcher whose cleanup passes the test times."""
+
+    LIST = ['get', 'pods', '-l', 'rocketride.task', '--field-selector=status.phase=Pending', '-o']
+    LIST += ['jsonpath-as-json={.items[*].metadata}']
+
+    def __init__(self, monkeypatch, cli):
+        """No pod is Pending, and the clock stands."""
+        self.now = 1000.0
+        self.pods = []
+        self.cli = cli
+        cli.responses['get pods'] = lambda args, stdin: CliResult(0, json.dumps(self.pods), '')
+        # The clock the passes and the sweep read, in the two modules alone
+        for module in (launcher_base, k8):
+            patch_module_sleep(monkeypatch, module, instantly())
+            monkeypatch.setattr(module.asyncio, 'get_running_loop', lambda: SimpleNamespace(time=lambda: self.now))
+
+    async def passes(self, launcher, seconds):
+        """The server's passes, one a minute, for ``seconds``."""
+        for _ in range(seconds // 60):
+            self.now += 60
+            await _cleanup_pass(launcher)
+
+
+async def test_the_cleanup_passes_delete_a_pod_no_start_waits_for(monkeypatch):
+    """A Job made once nobody looked for it any more leaves its pod Pending for good (#4518): it is deleted once it has
+    been so for its own start timeout and five minutes more, whichever instance it is labelled with.
+    """
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli, start_timeout='5')
+    await launcher.prepare()
+    # Another engine's: its start may take 600 s, and this engine's own 5 s do not count
+    cluster.pods = [_pending_pod('rr-late-x7k2p', annotations={'rocketride.start-timeout': '600'})]
+    await cluster.passes(launcher, 900)
+    assert cli.calls[-1].args == cluster.LIST
+    assert cli.deletes('pod') == []
+    await cluster.passes(launcher, 360)
+    # The pod itself, not the Job its label names: a label is written by whoever makes the pod
+    assert cli.deletes('pod') == [['delete', 'pod', 'rr-late-x7k2p', '--ignore-not-found', '--wait=false']]
+    assert cli.deletes('job') == []
+
+
+@pytest.mark.parametrize(
+    'annotations',
+    [None, {}]
+    + [{'rocketride.start-timeout': text} for text in ('', 'soon', '-1', '1.5', 'nan', '1e3', '\u0661', '9' * 5000)],
+    ids=lambda value: str(value)[:40].encode('ascii', 'replace').decode(),
+)
+async def test_a_pod_that_does_not_say_how_long_its_start_waits_is_left_alone(annotations, monkeypatch):
+    """One an older engine made, or not an engine: nothing says its start is over. The others are swept all the same."""
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    cluster.pods = [
+        _pending_pod('rr-unsaid', annotations=annotations),
+        _pending_pod('rr-late', annotations={'rocketride.start-timeout': '60'}),
+    ]
+    await cluster.passes(launcher, 1200)
+    assert {name for call in cli.deletes('pod') for name in call[2:-2]} == {'rr-late'}
+
+
+async def test_a_pod_that_runs_or_is_another_starts_anew(monkeypatch):
+    """The time counts for one pod while it is Pending: one that ran meanwhile, or a new one of its name, has its own."""
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    said = {'rocketride.start-timeout': '120'}
+    cluster.pods = [_pending_pod('rr-a', 'uid-1', said), _pending_pod('rr-b', 'uid-2', said)]
+    await cluster.passes(launcher, 360)
+    # rr-a runs; rr-b went and another pod has its name
+    cluster.pods = [_pending_pod('rr-b', 'uid-3', said)]
+    await cluster.passes(launcher, 300)
+    assert cli.deletes('pod') == []
+    assert set(launcher._pending) == {'uid-3'}
+
+
+async def test_the_pods_are_not_swept_before_the_cluster_is_known(monkeypatch):
+    """No pass asks a cluster prepare() has not found usable."""
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli)
+    await cluster.passes(launcher, 600)
+    assert cli.calls == []
+
+
+@pytest.mark.parametrize('why', ['denied by policy', 'timed out after 60 s'])
+async def test_pods_the_cluster_keeps_do_not_stand_before_the_others(why, monkeypatch):
+    """The names go on several command lines, and one the cluster refuses, or does not answer in time, ends none of the
+    others: a sweep asks for every abandoned pod, or as many as fit one line would hide all the later ones for good.
+    """
+    monkeypatch.setattr(k8, 'CONST_ABANDONED_PER_DELETE', 2)
+    said = []
+    monkeypatch.setattr(launcher_base, 'warning', said.append)
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+
+    def delete(args, stdin):
+        """The cluster refuses rr-0 and rr-1, and deletes the others."""
+        cluster.pods = [pod for pod in cluster.pods if pod['name'] not in args or pod['name'] in ('rr-0', 'rr-1')]
+        if 'rr-0' in args and why.startswith('timed out'):
+            raise K8sError(f'kubectl delete {why}')
+        return CliResult(1, '', why) if 'rr-0' in args else CliResult(0, '', '')
+
+    cli.responses['delete pod'] = delete
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    cluster.pods = [_pending_pod(f'rr-{i}', annotations={'rocketride.start-timeout': '1'}) for i in range(5)]
+    await cluster.passes(launcher, 660)
+    assert [call[2:-2] for call in cli.deletes('pod')] == [['rr-0', 'rr-1'], ['rr-2', 'rr-3'], ['rr-4']]
+    assert len(said) == 1 and why in said[0]
+
+
+async def test_a_pod_already_being_deleted_is_not_asked_for_again(monkeypatch):
+    """A finalizer, or a node that is gone, keeps a deleted pod Pending (measured on k3s 1.33): the sweep leaves it."""
+    cli = FakeKubectl()
+    cluster = _Pending(monkeypatch, cli)
+    launcher = _launcher(cli)
+    await launcher.prepare()
+    said = {'rocketride.start-timeout': '1'}
+    cluster.pods = [
+        _pending_pod('rr-going', annotations=said, deletionTimestamp='2026-12-27T11:37:59Z'),
+        _pending_pod('rr-late', annotations=said),
+    ]
+    await cluster.passes(launcher, 660)
+    assert {name for call in cli.deletes('pod') for name in call[2:-2]} == {'rr-late'}
 
 
 async def test_an_attach_that_does_not_take_the_start_stream_is_given_up():
@@ -2889,7 +3127,8 @@ async def test_addresses_of_other_hosts_need_no_alias(modelserver):
 
 def _pod_metrics(*usages, pod='rr-x-abc', **timestamp):
     """What the metrics API answers for the namespace: here one pod, one usage per container, and a ``timestamp``."""
-    containers = [{'name': f'c{i}', 'usage': usage} for i, usage in enumerate(usages)]
+    # The first container is the task's, as the launcher names it; the others were put beside it
+    containers = [{'name': f'sidecar-{i}' if i else 'task', 'usage': usage} for i, usage in enumerate(usages)]
     return json.dumps(
         {
             'kind': 'PodMetricsList',
@@ -2900,7 +3139,7 @@ def _pod_metrics(*usages, pod='rr-x-abc', **timestamp):
 
 def _sampler(cli, pod='rr-x-abc'):
     """The sampler of one pod, on the namespace's list."""
-    return K8sMetricsSampler(PodMetrics(cli, 'rocketride-tasks', SELECTOR), pod)
+    return K8sMetricsSampler(PodMetrics(cli, 'rocketride-tasks', SELECTOR), pod, cli, '1')
 
 
 async def test_metrics_sampler_reads_cpu_and_memory():
@@ -2929,24 +3168,344 @@ async def test_a_reading_carries_when_its_window_ended(timestamp, end):
     assert await _sampler(cli).sample() == (pytest.approx(100.0), 2**20, end)
 
 
-async def test_metrics_sampler_adds_up_the_containers():
+async def test_metrics_sampler_reads_the_tasks_cpu_and_the_pods_memory():
+    """Billed by the rate or by the total, the CPU is the task container's: a mesh's sidecar is not in either."""
     cli = FakeKubectl(
         metrics=CliResult(0, _pod_metrics({'cpu': '250m', 'memory': '1Mi'}, {'cpu': '1', 'memory': '1024'}), '')
     )
-    assert await _sampler(cli).sample() == (pytest.approx(125.0), 2**20 + 1024, None)
+    assert await _sampler(cli).sample() == (pytest.approx(25.0), 2**20 + 1024, None)
+
+
+def _exec_answer(total='usage_usec 4000000\nuser_usec 3\n', own='0::/\n', v1=None):
+    """How ``kubectl exec ... cat <path>`` answers: the pod's total, and the cgroup its process sees itself in."""
+
+    def answer(args, stdin):
+        """The file at the last argument; a CliResult is given as it is, None is a file that is not there."""
+        text = {'/sys/fs/cgroup/cpu.stat': total, '/proc/self/cgroup': own}.get(args[-1])
+        if args[-1] == '/sys/fs/cgroup/cpuacct/cpuacct.usage':
+            text = v1
+        if text is None:
+            return CliResult(1, '', '/bin/cat: no such file\ncommand terminated with exit code 1\n')
+        return CliResult(0, text, '')
+
+    return answer
+
+
+async def test_the_pod_cpu_total_is_read_with_kubectl_exec():
+    """The total comes from the task container's own cgroup, so what the pod used before its end is read as it is."""
+    cli = FakeKubectl(exec=_exec_answer())
+    assert await _sampler(cli).cpu_seconds() == pytest.approx(4.0)
+    assert cli.calls[0].args == ['exec', 'rr-x-abc', '-c', 'task', '--', '/bin/cat', '/sys/fs/cgroup/cpu.stat']
+    assert cli.calls[0].timeout == 3.0 and cli.calls[0].output_limit == 8192
+
+
+@pytest.mark.parametrize(
+    'text, seconds',
+    [
+        ('usage_usec 1500000\nuser_usec 1000000\nsystem_usec 500000\nnr_periods 0\n', 1.5),
+        ('2500000000\n', 2.5),
+        ('', None),
+        ('usage_usec soon\n', None),
+        ('permission denied', None),
+        ('²\n', None),
+        ('9' * 5000, None),
+        ('usage_usec ' + '9' * 5000 + '\n', None),
+    ],
+    ids=['v2', 'v1', 'empty', 'not-a-number', 'text', 'not-ascii', 'v1-too-long', 'v2-too-long'],
+)
+def test_a_cgroups_cpu_total_is_read_in_seconds(text, seconds):
+    """A cgroup v2 cpu.stat counts microseconds, a v1 cpuacct.usage nanoseconds; the task can print anything else."""
+    assert k8.parse_cgroup_cpu(text) == seconds
+
+
+async def test_a_cgroup_v1_node_is_found_once_and_then_asked_first():
+    """cpu.stat is not there on cgroup v1: the next path is tried, and remembered for the next reading."""
+    cli = FakeKubectl(exec=_exec_answer(total=None, v1='3000000000\n'))
+    sampler = _sampler(cli)
+    assert await sampler.cpu_seconds() == pytest.approx(3.0)
+    assert [call.args[-1] for call in cli.calls] == ['/sys/fs/cgroup/cpu.stat', '/sys/fs/cgroup/cpuacct/cpuacct.usage']
+    assert await sampler.cpu_seconds() == pytest.approx(3.0)
+    assert cli.calls[-1].args[-1] == '/sys/fs/cgroup/cpuacct/cpuacct.usage' and len(cli.calls) == 3
+
+
+async def test_the_hosts_cgroup_is_never_billed():
+    """In the host's cgroup namespace cpu.stat is every process on the node: it is not a task's total, nor asked again."""
+    cli = FakeKubectl(exec=_exec_answer(own='0::/kubepods.slice/pod1.scope\n'))
+    sampler = _sampler(cli)
+    assert await sampler.cpu_seconds() is None
+    asked = len(cli.calls)
+    assert await sampler.cpu_seconds() is None
+    assert len(cli.calls) == asked == 2
+
+
+@pytest.mark.parametrize(
+    'failure',
+    [
+        CliResult(1, '', 'exec failed'),
+        CliResult(1, '', 'command terminated with exit code 137'),
+        K8sError('kubectl exec timed out after 3 s'),
+        CliResult(0, '', ''),
+        CliResult(0, '12:cpu:/kubepods/pod1\n', ''),
+    ],
+    ids=['refused', 'killed', 'timeout', 'empty', 'no-v2-line'],
+)
+async def test_a_look_at_the_cgroup_that_failed_is_not_taken_for_the_containers_own(failure):
+    """A /proc/self/cgroup that does not say whose it is shows nothing: nothing is billed, and the look is made again."""
+    looks = []
+    answered = _exec_answer()
+
+    def answer(args, stdin):
+        """The first look at the process's cgroup fails; the next one shows the container's own."""
+        if args[-1] == '/proc/self/cgroup':
+            looks.append(args)
+            if len(looks) == 1:
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+        return answered(args, stdin)
+
+    sampler = _sampler(FakeKubectl(exec=answer))
+    assert await sampler.cpu_seconds() is None
+    assert await sampler.cpu_seconds() == pytest.approx(4.0)
+
+
+@pytest.mark.parametrize(
+    'answer, asked',
+    [
+        # Each file is looked for
+        (_exec_answer(total=None), 3),
+        (CliResult(1, '', 'Error from server (Forbidden): pods "rr-x-abc" is forbidden'), 1),
+    ],
+    ids=['no-file', 'no-right'],
+)
+async def test_a_total_that_cannot_be_read_at_all_is_not_asked_for_at_every_sample(monkeypatch, answer, asked):
+    """The next samples start no more commands for it until a minute has gone."""
+    clock = [5000.0]
+    monkeypatch.setattr(k8, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
+    cli = FakeKubectl(exec=answer)
+    sampler = _sampler(cli)
+    assert await sampler.cpu_seconds() is None
+    assert await sampler.cpu_seconds() is None
+    assert len(cli.calls) == asked
+    clock[0] += 60.0
+    cli.responses['exec'] = _exec_answer(total=None, v1='7000000000')
+    assert await sampler.cpu_seconds() == pytest.approx(7.0)
+
+
+async def test_one_exec_that_failed_costs_one_reading(monkeypatch):
+    """The connection broke, or the container was not up yet: no other file is asked for, and the next sample reads."""
+    cli = FakeKubectl(exec=CliResult(1, '', 'error: unable to upgrade connection: container not found ("task")'))
+    sampler = _sampler(cli)
+    assert await sampler.cpu_seconds() is None
+    assert len(cli.calls) == 1
+    cli.responses['exec'] = _exec_answer()
+    assert await sampler.cpu_seconds() == pytest.approx(4.0)
+
+
+async def test_a_pod_without_a_cpu_limit_has_no_total():
+    """Nothing would hold a figure the task made up, which other callers of a shared engine pay a share of."""
+    cli = FakeKubectl(exec=_exec_answer())
+    sampler = K8sMetricsSampler(PodMetrics(cli, 'rocketride-tasks', SELECTOR), 'rr-x-abc', cli, '0')
+    assert await sampler.cpu_seconds() is None
+    assert cli.calls == []
+
+
+async def test_a_refused_exec_is_said_once_and_no_other_task_asks_for_a_while(monkeypatch):
+    """A role without pods/exec refuses every task: one line names the right, and tasks do not start a kubectl each."""
+    clock, said = [5000.0], []
+    monkeypatch.setattr(k8, 'time', SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0]))
+    monkeypatch.setattr(k8, 'warning', said.append)
+    refusal = CliResult(1, '', 'Error from server (Forbidden): pods "rr-a" is forbidden: cannot create "pods/exec"')
+    cli = FakeKubectl(exec=refusal)
+    metrics = PodMetrics(cli, 'rocketride-tasks', SELECTOR)
+    a, b = K8sMetricsSampler(metrics, 'rr-a', cli, '1'), K8sMetricsSampler(metrics, 'rr-b', cli, '1')
+    assert await a.cpu_seconds() is None and await b.cpu_seconds() is None
+    clock[0] += 60.0
+    assert await b.cpu_seconds() is None
+    assert len(cli.calls) == 2 and len(said) == 1
+    assert '`pods/exec`' in said[0] and 'rr-a' in said[0]
+    # Granted, then taken away: said again
+    clock[0] += 60.0
+    cli.responses['exec'] = _exec_answer()
+    assert await a.cpu_seconds() == await b.cpu_seconds() == pytest.approx(4.0)
+    cli.responses['exec'] = refusal
+    assert await a.cpu_seconds() is None
+    assert len(said) == 2
+
+
+async def test_a_container_cannot_pass_for_a_refusing_api_server(monkeypatch):
+    """What a command in the pod prints is the task's to write: it must not stop the other tasks' readings."""
+    said = []
+    monkeypatch.setattr(k8, 'warning', said.append)
+    forged = 'Error from server (Forbidden): no\ncommand terminated with exit code 1\n'
+    cli = FakeKubectl(exec=lambda args, stdin: CliResult(1, '', forged) if args[1] == 'rr-a' else good(args, stdin))
+    good = _exec_answer()
+    metrics = PodMetrics(cli, 'rocketride-tasks', SELECTOR)
+    assert await K8sMetricsSampler(metrics, 'rr-a', cli, '1').cpu_seconds() is None
+    assert await K8sMetricsSampler(metrics, 'rr-b', cli, '1').cpu_seconds() == pytest.approx(4.0)
+    assert said == []
+
+
+@pytest.mark.parametrize('held', ['/sys/fs/cgroup/cpu.stat', '/proc/self/cgroup'])
+async def test_a_task_that_holds_its_reading_up_costs_one_bound_not_one_per_file(monkeypatch, held):
+    """The task can stop every cat in its pod: the reading ends in time for the metrics API's to bill the end instead."""
+    monkeypatch.setattr(k8, 'CGROUP_READ_TIMEOUT', 0.05)
+    answered, asked = _exec_answer(), []
+
+    async def cat(path):
+        """The held file never comes."""
+        asked.append(path)
+        if path == held:
+            await asyncio.Event().wait()
+        return answered([path], None).stdout
+
+    assert await asyncio.wait_for(k8.CgroupCpuReader(cat).seconds(), timeout=30) is None
+    assert asked[-1] == held and len(asked) <= 2
+
+
+@pytest.mark.parametrize(
+    'window, seconds',
+    [('15.5s', 15.5), ('1m0.5s', 60.5), ('1h2m3s', 3723.0), ('0s', None), ('', None), ('500ms', None), (None, None)],
+)
+async def test_a_reading_says_the_window_it_was_measured_over(window, seconds):
+    """
+    The API's timestamp is the window's end and its length is beside it; a pod it says neither for has no window.
+
+    The CPU in it is the task's own (half a core): what a mesh's sidecar uses is not billed as the task's.
+    """
+    usages = ({'cpu': '500m', 'memory': '1Mi'}, {'cpu': '3', 'memory': '1Mi'})
+    item = json.loads(_pod_metrics(*usages, timestamp='2026-11-26T10:00:15Z'))
+    item['items'][0]['window'] = window
+    sampler = _sampler(FakeKubectl(metrics=CliResult(0, json.dumps(item), '')))
+    assert sampler.last_window is None
+    _, _, end = await sampler.sample()
+    assert sampler.last_window == ((end - seconds, end, seconds / 2) if seconds else None)
+
+
+@pytest.mark.parametrize(
+    'usages',
+    [
+        ({'cpu': '500m'},),
+        ({'cpu': '500m', 'memory': 'lots'},),
+        ({'cpu': '500m', 'memory': '1Mi'}, {'cpu': '3'}),
+        ({'cpu': '500m', 'memory': '1Mi'}, 'unavailable'),
+    ],
+    ids=['none', 'unreadable', 'sidecar-without', 'sidecar-unreadable'],
+)
+async def test_a_pod_without_its_memory_is_no_reading_and_keeps_its_window(usages):
+    """The CPU the API measured for the task holds the pod's own total, so it is not dropped with the reading."""
+    listed = _pod_metrics(*usages, timestamp='2026-11-26T10:00:15Z')
+    sampler = _sampler(FakeKubectl(metrics=CliResult(0, listed, '')))
+    assert await sampler.sample() is None
+    end = datetime(2026, 11, 26, 10, 0, 15, tzinfo=timezone.utc).timestamp()
+    assert sampler.last_window == (end - 15.0, end, 7.5)
+
+
+@pytest.mark.parametrize(
+    'result',
+    [
+        CliResult(
+            1, '', 'Error from server (Forbidden): pods "rr-x-abc" is forbidden: cannot create resource "pods/exec"'
+        ),
+        CliResult(1, '', 'Error from server (NotFound): pods "rr-x-abc" not found'),
+        OSError('no kubectl'),
+    ],
+    ids=['no-exec-right', 'pod-gone', 'no-kubectl'],
+)
+async def test_a_pod_that_cannot_be_exec_read_has_no_total(result):
+    """Without the exec right (or without the pod) the sampler has no total, and billing falls back to the metrics API."""
+
+    def answer(args, stdin):
+        """What kubectl says, or that it cannot run."""
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    assert await _sampler(FakeKubectl(exec=answer)).cpu_seconds() is None
+
+
+@pytest.mark.parametrize(
+    'cpus, limit', [('500m', 0.5), ('2', 2.0), ('0', None), ('', None), ('1e0', 1.0), ('5E-1', 0.5)]
+)
+def test_the_sampler_says_how_many_cores_the_pod_can_use(cpus, limit):
+    """No difference of the total can be more than that many cores for the time: a limit of 0 limits nothing."""
+    cli = FakeKubectl()
+    sampler = K8sMetricsSampler(PodMetrics(cli, 'rocketride-tasks', SELECTOR), 'rr-x-abc', cli, cpus)
+    assert sampler.cpu_limit == limit
+
+
+@pytest.mark.parametrize(
+    'cli, error',
+    [(KubectlCli, K8sError), (docker_runtime.DockerCli, docker_runtime.DockerError)],
+    ids=['k8s', 'docker'],
+)
+async def test_a_killed_cli_whose_helper_holds_its_pipes_is_not_waited_for(monkeypatch, cli, error):
+    """A credential plugin or an ssh outlives the CLI that started it, with its stderr: the command's bound still holds."""
+    monkeypatch.setattr(launcher_base, 'CONST_DRAIN_TIMEOUT', 0.01)
+    killed = []
+
+    async def communicate(stdin=None):
+        """The pipes never close."""
+        await asyncio.Event().wait()
+
+    async def spawn(*args, **kwargs):
+        """A CLI that hangs."""
+        return SimpleNamespace(returncode=None, kill=lambda: killed.append(True), communicate=communicate)
+
+    monkeypatch.setattr(k8.asyncio, 'create_subprocess_exec', spawn)
+    with pytest.raises(error, match='get timed out after 0.01 s'):
+        await asyncio.wait_for(cli().run(['get', 'pods'], timeout=0.01), timeout=30)
+    assert killed == [True]
+
+
+async def test_the_pipes_a_killed_clis_helper_holds_are_closed_on_this_side(monkeypatch, tmp_path):
+    """A real helper that outlives its CLI: the server keeps no descriptor for it, however many commands it runs."""
+    monkeypatch.setattr(launcher_base, 'CONST_DRAIN_TIMEOUT', 0.05)
+    alive = tmp_path / 'alive'
+    alive.touch()
+    helper = f'import os, time\nwhile os.path.exists({str(alive)!r}): time.sleep(0.05)'
+    cli = (
+        'import subprocess, sys, time\n'
+        f'subprocess.Popen([sys.executable, "-c", {helper!r}], stdout=sys.stdout, stderr=sys.stderr)\n'
+        'print("started", flush=True)\n'
+        'time.sleep(3600)'
+    )
+    pipe = asyncio.subprocess.PIPE
+    process = await asyncio.create_subprocess_exec(sys.executable, '-c', cli, stdout=pipe, stderr=pipe)
+    try:
+        assert (await process.stdout.readline()).strip() == b'started'
+        process.kill()
+        await launcher_base.drain_killed(process)
+        assert all(process._transport.get_pipe_transport(fd).is_closing() for fd in (1, 2))
+    finally:
+        alive.unlink()
+
+
+async def test_a_kubectl_command_that_prints_without_end_is_killed_at_its_output_limit(monkeypatch):
+    """The task can write to the output of an exec in its pod: what the server holds of it is bounded."""
+    real_exec = asyncio.create_subprocess_exec
+
+    async def spawn(executable, *args, **kwargs):
+        """A program that prints without end, in kubectl's place."""
+        script = "import sys\nwhile True: sys.stdout.write('x' * 65536)"
+        return await real_exec(sys.executable, '-c', script, **kwargs)
+
+    monkeypatch.setattr(k8.asyncio, 'create_subprocess_exec', spawn)
+    with pytest.raises(K8sError, match='kubectl exec was cut: more than 8192 bytes'):
+        await KubectlCli().run(['exec', 'rr-x-abc'], check=False, timeout=60, output_limit=8192)
 
 
 async def test_one_metrics_request_serves_every_task(monkeypatch):
     """Every task reads its own pod out of one list, taken again only once it is older than the interval."""
     listed = {
         'items': [
-            {'metadata': {'name': 'rr-a'}, 'containers': [{'usage': {'cpu': '1', 'memory': '1Mi'}}]},
-            {'metadata': {'name': 'rr-b'}, 'containers': [{'usage': {'cpu': '500m', 'memory': '2Mi'}}]},
+            {'metadata': {'name': 'rr-a'}, 'containers': [{'name': 'task', 'usage': {'cpu': '1', 'memory': '1Mi'}}]},
+            {'metadata': {'name': 'rr-b'}, 'containers': [{'name': 'task', 'usage': {'cpu': '500m', 'memory': '2Mi'}}]},
         ]
     }
     cli = FakeKubectl(metrics=CliResult(0, json.dumps(listed), ''))
     metrics = PodMetrics(cli, 'rocketride-tasks', SELECTOR)
-    a, b = K8sMetricsSampler(metrics, 'rr-a'), K8sMetricsSampler(metrics, 'rr-b')
+    a, b = K8sMetricsSampler(metrics, 'rr-a', cli), K8sMetricsSampler(metrics, 'rr-b', cli)
     assert await asyncio.gather(a.sample(), b.sample(), a.sample()) == [
         (pytest.approx(100.0), 2**20, None),
         (pytest.approx(50.0), 2 * 2**20, None),
@@ -2982,10 +3541,13 @@ async def test_a_pod_that_cannot_be_read_does_not_cost_the_others_their_reading(
     listed = {
         'items': [
             {'metadata': {}, 'containers': [{'usage': {'cpu': '1', 'memory': '1Mi'}}]},
-            {'metadata': {'name': 'rr-x-abc'}, 'containers': [{'usage': {'cpu': '1', 'memory': '1Mi'}}]},
-            {'metadata': {'name': 'rr-bad'}, 'containers': [{'usage': 'unavailable'}]},
-            {'metadata': {'name': 'rr-false'}, 'containers': [{'usage': False}]},
-            {'metadata': {'name': 'rr-unsampled'}, 'containers': [{}]},
+            {
+                'metadata': {'name': 'rr-x-abc'},
+                'containers': [{'name': 'task', 'usage': {'cpu': '1', 'memory': '1Mi'}}],
+            },
+            {'metadata': {'name': 'rr-bad'}, 'containers': [{'name': 'task', 'usage': 'unavailable'}]},
+            {'metadata': {'name': 'rr-false'}, 'containers': [{'name': 'task', 'usage': False}]},
+            {'metadata': {'name': 'rr-unsampled'}, 'containers': [{'name': 'task'}]},
         ]
     }
     cli = FakeKubectl(metrics=CliResult(0, json.dumps(listed), ''))
@@ -3254,6 +3816,7 @@ async def test_metrics_come_from_the_metrics_api_no_oftener_than_it_measures():
     sampler = launch.metrics()['sampler']
     assert isinstance(sampler, K8sMetricsSampler)
     assert sampler.min_interval == 15.0
+    assert sampler.cpu_limit == 1.0, "the task container's own limit"
     await sampler.sample()
     assert cli.calls[-1].args == ['get', '--raw', METRICS_PATH]
 
@@ -3271,13 +3834,18 @@ async def test_metrics_come_from_the_metrics_api_no_oftener_than_it_measures():
         ('2Gi', 2 * 1024**3),
         ('3M', 3_000_000),
         ('1024', 1024),
+        ('1e3', 1000),
+        ('5E-1', 0.5),
+        ('+1', 1.0),
+        ('1.', 1.0),
+        ('.5', 0.5),
     ],
 )
 def test_parse_quantity(text, expected):
     assert parse_quantity(text) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize('text', ['lots', '', None, '12 parsecs', '1ki'])
+@pytest.mark.parametrize('text', ['lots', '', None, '12 parsecs', '1ki', '1e', '.', '-1', '1e999'])
 def test_parse_quantity_rejects_junk(text):
     assert parse_quantity(text) is None
 
