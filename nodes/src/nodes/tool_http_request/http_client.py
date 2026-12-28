@@ -39,9 +39,11 @@ from urllib.parse import quote, urlsplit
 
 import requests
 from requests.auth import HTTPBasicAuth
+from requests.compat import chardet
 
 from ai.common.utils import (
     HostResolutionError,
+    abort_after,
     canonicalize_url,
     pinned_session,
     resolve_public_addresses,
@@ -50,8 +52,10 @@ from ai.common.utils import (
 
 DEFAULT_TIMEOUT_SECONDS = 30
 MAX_TIMEOUT_SECONDS = 300
-# Largest body returned; the rest is not read and the result says `truncated: true`.
+# Largest body returned by default (the node's maxResponseKB); the rest is not read and the result says `truncated: true`.
 MAX_BODY_BYTES = 1024 * 1024
+# Largest total of header names and values returned; the headers past it are left out.
+MAX_HEADER_BYTES = 64 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
 
 # (family, socktype, proto, sockaddr) from ai.common.utils.resolve_public_addresses.
@@ -71,6 +75,8 @@ def execute_request(
     origin: Optional[Any] = None,
     ca_bundle: Optional[str] = None,
     ca_pem: str = '',
+    max_body_bytes: int = MAX_BODY_BYTES,
+    process: Any,
 ) -> Dict[str, Any]:
     """Execute an HTTP request and return a structured response.
 
@@ -82,8 +88,11 @@ def execute_request(
     ``ca_pem`` that CA's text: a server whose certificate does not chain to it is refused in words. None and '' in
     every other case, which verifies as before.
 
-    Raises ``requests.RequestException`` on transport-level failures, and ``ConnectionOriginError`` (a
-    ``ValueError``) for a URL off the connection's origin.
+    ``max_body_bytes`` is the largest body returned. ``process`` is the node's ``self.process``: it starts the timer
+    that aborts a request still running when ``timeout`` has passed, the body's download included.
+
+    Raises ``requests.RequestException`` on transport-level failures (``requests.Timeout`` once ``timeout`` has
+    passed), and ``ConnectionOriginError`` (a ``ValueError``) for a URL off the connection's origin.
     """
     start = time.monotonic()
     resolved_url = _build_final_url(url, path_params=path_params, query_params=query_params, auth=auth)
@@ -129,7 +138,11 @@ def execute_request(
 
     transport_error = None
     try:
-        resp, body, truncated = _request_with_validated_addresses(req_kwargs, validated_addresses, context)
+        resp, body, truncated = _request_with_validated_addresses(
+            req_kwargs, validated_addresses, max_body_bytes, process, context
+        )
+    except _DeadlineExceeded as error:
+        transport_error = error
     except requests.RequestException as error:
         transport_error = _pinned_refusal(error, ca_pem) or _sanitize_transport_error(error)
     if transport_error is not None:
@@ -144,26 +157,43 @@ def execute_request(
 # ---------------------------------------------------------------------------
 
 
+class _DeadlineExceeded(requests.Timeout):
+    """The request, its body's download included, ran past its timeout; the message names no URL."""
+
+
 def _request_with_validated_addresses(
-    req_kwargs: Dict[str, Any], addresses: tuple[ResolvedAddress, ...], context: Optional[ssl.SSLContext] = None
+    req_kwargs: Dict[str, Any],
+    addresses: tuple[ResolvedAddress, ...],
+    max_body_bytes: int,
+    process: Any,
+    context: Optional[ssl.SSLContext] = None,
 ) -> tuple[requests.Response, bytes, bool]:
     """Execute one request using only the DNS addresses already validated.
 
     The shared pinned session ignores environment proxies and ``.netrc``,
     keeps a custom CA bundle, and connects only to ``addresses``; ``context``,
-    when given, is the TLS context it verifies with (a connection's pinned CA).
+    when given, is the TLS context it verifies with (a connection's pinned CA). The socket timeout restarts with
+    every byte, so the session is also aborted once ``req_kwargs['timeout']`` has passed.
 
-    Returns the response, its body read up to ``MAX_BODY_BYTES``, and whether more was left unread.
+    Returns the response, its body read up to ``max_body_bytes``, and whether more was left unread.
     """
-    with pinned_session(addresses, context) as session:
-        resp = session.request(**req_kwargs, stream=True)
-        with resp:
-            body = bytearray()
-            for chunk in resp.iter_content(chunk_size=_READ_CHUNK_BYTES):
-                body += chunk
-                if len(body) > MAX_BODY_BYTES:
-                    break
-        return resp, bytes(body[:MAX_BODY_BYTES]), len(body) > MAX_BODY_BYTES
+    seconds = req_kwargs['timeout']
+    with pinned_session(addresses, context) as session, abort_after(session, seconds, process=process) as timed_out:
+        try:
+            resp = session.request(**req_kwargs, stream=True)
+            with resp:
+                body = bytearray()
+                for chunk in resp.iter_content(chunk_size=_READ_CHUNK_BYTES):
+                    body += chunk
+                    if len(body) > max_body_bytes:
+                        break
+        except (requests.RequestException, OSError):
+            if not timed_out.is_set():
+                raise
+        # A body without Content-Length ends without an error when the abort shuts its socket
+        if timed_out.is_set():
+            raise _DeadlineExceeded(f'HTTP request timed out after {seconds:g}s')
+        return resp, bytes(body[:max_body_bytes]), len(body) > max_body_bytes
 
 
 def _pinned_refusal(error: requests.RequestException, ca_pem: str) -> Optional[requests.RequestException]:
@@ -340,9 +370,10 @@ def _build_response(resp: requests.Response, body: bytes, truncated: bool, elaps
     """Convert a ``requests.Response`` and its read body into a structured dict for the agent."""
     content_type = resp.headers.get('Content-Type', '')
 
-    # The response's charset, UTF-8 when it names none
+    # As resp.text: the response's charset, else the one detected from the bytes (a byte-order mark included)
+    encoding = resp.encoding or (chardet.detect(body)['encoding'] if chardet else None) or 'utf-8'
     try:
-        text = str(body, resp.encoding or 'utf-8', errors='replace')
+        text = str(body, encoding, errors='replace')
     except (LookupError, TypeError):
         text = str(body, errors='replace')
 
@@ -354,13 +385,27 @@ def _build_response(resp: requests.Response, body: bytes, truncated: bool, elaps
         except Exception:
             pass
 
+    headers, headers_cut = _capped_headers(resp.headers)
+
     return {
         'status_code': resp.status_code,
         'status_text': resp.reason or '',
-        'headers': dict(resp.headers),
+        'headers': headers,
         'body': text,
-        'truncated': truncated,
+        'truncated': truncated or headers_cut,
         'json': parsed_json,
         'elapsed_ms': elapsed_ms,
         'content_type': content_type,
     }
+
+
+def _capped_headers(raw: Any) -> tuple[Dict[str, str], bool]:
+    """The response headers in order, up to ``MAX_HEADER_BYTES`` of names and values; and whether any were left out."""
+    headers: Dict[str, str] = {}
+    total = 0
+    for name, value in raw.items():
+        total += len(name) + len(value)
+        if total > MAX_HEADER_BYTES:
+            return headers, True
+        headers[name] = value
+    return headers, False

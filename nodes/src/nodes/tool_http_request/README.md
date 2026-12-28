@@ -259,6 +259,7 @@ into an error.
 | `rateLimitPerSecond` | number | Default 10. Maximum number of HTTP requests allowed per second. Counted per clock second across every engine replica. |
 | `rateLimitPerMinute` | number | Default 100. Maximum number of HTTP requests allowed per minute. Provides a broader throttle beyond the per-second limit. |
 | `maxConcurrentRequests` | number | Default 5. Maximum number of HTTP requests that can be in-flight simultaneously. |
+| `maxResponseKB` | number | Default 1024 (1 MiB), 1 to 102400. The largest response body a call returns; a longer one is cut, with `truncated: true` and `json: null`. |
 
 
 The node ships one profile, **Default**, which sets `serverName` to `http`.
@@ -325,8 +326,10 @@ configured with authentication, `bearer_token`, `basic_auth`, an `auth` object o
 
 `json` is populated automatically when the response `Content-Type` contains `json` (or
 `javascript`) and the body parses; otherwise it is `null` and the raw text is in `body`.
-`body` holds at most the first 1 MiB of the response; past that the rest is not read,
-`truncated` is `true` and `json` is `null`.
+`body` holds at most the first `maxResponseKB` of the response (1 MiB by default); past that
+the rest is not read, `truncated` is `true` and `json` is `null`. `headers` holds at most
+64 KiB of names and values; the headers past that are left out and `truncated` is `true`.
+The whole request, the body's download included, ends with an error once `timeout` has passed.
 `elapsed_ms` is wall-clock request time in milliseconds.
 
 ---
@@ -417,6 +420,7 @@ non-zero value is clamped to a minimum of `1`.
 | `rateLimitPerSecond` | `integer` | **Max requests per second**<br/>Maximum number of HTTP requests allowed per second. Counted per clock second across every engine replica. 0 keeps the default; all three limits at 0 disable rate limiting. | `10` |
 | `rateLimitPerMinute` | `integer` | **Max requests per minute**<br/>Maximum number of HTTP requests allowed per minute. Provides a broader throttle beyond the per-second limit. 0 keeps the default; all three limits at 0 disable rate limiting. | `100` |
 | `maxConcurrentRequests` | `integer` | **Max concurrent requests**<br/>Maximum number of HTTP requests that can be in-flight simultaneously. 0 keeps the default; all three limits at 0 disable rate limiting. | `5` |
+| `maxResponseKB` | `integer` | **Max response size (KB)**<br/>The largest response body a call returns. A longer body is cut here and not read further; the result says truncated: true and json is null. | `1024` |
 
 ## Source
 

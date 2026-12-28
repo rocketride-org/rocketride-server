@@ -50,7 +50,8 @@ import ssl
 import sys
 import threading
 import time
-from typing import Callable, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, Optional, Tuple
 from urllib.parse import urlsplit
 
 import requests
@@ -484,3 +485,25 @@ def pinned_session(
     if not addresses:
         raise ValueError('pinned_session needs at least one validated address')
     return PinnedSession(PinnedAddressAdapter(addresses, ssl_context))
+
+
+@contextmanager
+def abort_after(session: PinnedSession, seconds: float, *, process: Any) -> Iterator[threading.Event]:
+    """Call ``session.abort()`` once ``seconds`` have passed inside the block; yields the event set when it fired.
+
+    A socket timeout restarts with every byte, so a server that sends its body a byte at a time holds a read open
+    far past it. ``process`` (the node's ``self.process``) starts the timer thread; leaving the block cancels it.
+    """
+    timed_out = threading.Event()
+    cancelled = threading.Event()
+
+    def fire() -> None:
+        if not cancelled.wait(seconds):
+            timed_out.set()
+            session.abort()
+
+    process.thread(fire, daemon=True)
+    try:
+        yield timed_out
+    finally:
+        cancelled.set()
