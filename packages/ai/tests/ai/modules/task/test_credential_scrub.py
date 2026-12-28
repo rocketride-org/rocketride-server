@@ -38,10 +38,13 @@ import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from statistics import median
 from time import perf_counter, thread_time
+from unittest.mock import Mock
 
 import pytest
 
 from ai.modules.task import credential_scrub
+
+from ...instruction_count import instructions_run
 
 #: A secret long enough to be held, with characters the encodings treat apart: a space, both quotes, a slash, a plus,
 #: an ampersand and a non-ASCII letter (and its base64 holds a / or +, which base64's URL-safe form changes)
@@ -1048,19 +1051,15 @@ def _medians(*cases):
     return [median(sample) for sample in samples]
 
 
-# A bound on speed: the slow-test step runs it in a process of its own, without the coverage tracer
-@pytest.mark.slow
-def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_forms(control):
+def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_forms(control, monkeypatch):
     """
     The scan runs on every text line a node writes, so its cost is bounded against the least any value scan does:
     one substring test per held form. Most lines quote nothing; one in ten here quotes a value.
 
-    Measured with the least of many short alternated passes (``_least``), which load cannot move. The scan costs
-    about 3.2-3.6x the plain pass: per line, the lock, a copy of the forms, and per form one search, a test and
-    the loop's own steps. Before unfound forms were skipped at once it cost 3.8-4.2x, and a scan that builds one
-    pattern of all forms for each line costs 68-77x. The author measured 3.2-3.6x; Ubuntu CI runners read 6.5-7.4x
-    for the same code. 12x passes the scan
-    there and still fails the per-line pattern by a wide margin.
+    The cost is counted in bytecode instructions (``instructions_run``), which load does not change: the scan runs
+    about 1.1x the plain pass (2.6x where RE2 is missing), and one that escapes the forms into a pattern for each
+    line 2.2x or more. Building the matcher is C code, which that count does not see, so a build per line is caught
+    by counting the builds.
     """
     credential_scrub.register_values(control, _connection_forms())
     forms = list(credential_scrub._held[control].ordered)
@@ -1069,16 +1068,23 @@ def test_masking_a_line_costs_a_bounded_ratio_of_a_plain_pass_over_the_same_form
     lines = [f'2026-12-08 12:00:{n:02d} INFO node wrote line {n} of its output, nothing secret here' for n in range(90)]
     lines += [f'error: the API refused placeholder-api-key-0123456789 at step {n}' for n in range(10)]
 
-    def plain(line):
-        for form in forms:
-            if form in line:
-                pass
+    def plain():
+        for line in lines:
+            for form in forms:
+                if form in line:
+                    pass
 
-    def masked(line):
-        credential_scrub.mask(line, [control])
+    def masked():
+        for line in lines:
+            credential_scrub.mask(line, [control])
 
-    plain_time, masked_time = _least((plain, lines), (masked, lines))
-    assert masked_time < 12 * plain_time, (plain_time, masked_time)
+    build = Mock(wraps=credential_scrub._compile_matcher)
+    monkeypatch.setattr(credential_scrub, '_compile_matcher', build)
+    masked()
+    plain_work, masked_work = instructions_run(plain), instructions_run(masked)
+    assert build.call_count == 1, f'the matcher was built {build.call_count} times'
+    bound = 3 if credential_scrub._re2 is None else 1.5
+    assert masked_work < bound * plain_work, (plain_work, masked_work)
 
 
 @pytest.mark.full
