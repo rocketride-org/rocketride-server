@@ -49,6 +49,11 @@ from depends import depends
 depends(os.path.dirname(os.path.realpath(__file__)) + '/requirements.txt')
 
 from apify_client import ApifyClient
+from apify_client.http_clients import ImpitHttpClient
+
+from ai.common.utils.outbound import current
+
+import impit
 
 #: The schema's defaults for the run bounds, used when the configuration gives no value
 DEFAULT_MAX_ITEMS = 100
@@ -89,6 +94,25 @@ def _bound(
     return value if integer else Decimal(str(value))
 
 
+class _ProxiedImpitHttpClient(ImpitHttpClient):
+    """ImpitHttpClient with the operator's proxy set on both of Impit's clients: the plain one and the
+    redirect-less one ``send_request`` builds lazily on its first use without-redirects call.
+
+    Impit's ``Client`` takes ``verify`` as a bare True/False only, no custom CA path (RR_OUTBOUND_CA_FILE
+    cannot be applied here), so this covers the proxy alone.
+    """
+
+    def __init__(self, *, proxy: str, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._proxy = proxy
+        self._impit_client = impit.Client(follow_redirects=True, proxy=proxy)
+
+    def send_request(self, *, follow_redirects: bool = True, **kwargs: Any) -> impit.Response:
+        if not follow_redirects and self._impit_client_without_redirects is None:
+            self._impit_client_without_redirects = impit.Client(follow_redirects=False, proxy=self._proxy)
+        return super().send_request(follow_redirects=follow_redirects, **kwargs)
+
+
 class IGlobal(IGlobalBase):
     """Global state for tool_apify: the control's ApifyClient and the run bounds of its configuration."""
 
@@ -118,7 +142,14 @@ class IGlobal(IGlobalBase):
         self.max_cost_usd = _bound(config, 'max_cost_usd', 'Max Cost (USD)', DEFAULT_MAX_COST_USD, 0, integer=False)
 
         creds = self.server.credentials('apify')
-        self.client = ApifyClient(token=creds.fields['apikey'])
+        outbound = current()
+        if outbound is not None and outbound.proxy:
+            self.client = ApifyClient.with_custom_http_client(
+                token=creds.fields['apikey'],
+                http_client=_ProxiedImpitHttpClient(proxy=outbound.proxy_url()),
+            )
+        else:
+            self.client = ApifyClient(token=creds.fields['apikey'])
 
     def endGlobal(self) -> None:
         """Close the client's transport and let the client go."""

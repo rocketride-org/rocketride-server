@@ -27,6 +27,7 @@
 from typing import Any, Dict, Mapping
 
 from ai.common.store import StoreGlobalBase
+from ai.common.utils.outbound import pinecone_kwargs
 
 # What the store is handed from the connection: its type of index (its credential mode) and that mode's
 # fields, by short name; never the key, which only the client holds
@@ -63,7 +64,7 @@ class IGlobal(StoreGlobalBase):
         if creds.fields.get('credentialMode') not in INDEX_TYPES:
             raise ValueError(NO_INDEX_TYPE)
 
-        return Pinecone(api_key=key)
+        return Pinecone(api_key=key, **pinecone_kwargs())
 
     def _open_store(self, logical_type: str, config: Mapping, bag: Dict[str, Any], client: Any = None):
         """Return the driver's Store on the caller's client, with the connection's type of index; imported lazily so the validator path never loads the driver.
