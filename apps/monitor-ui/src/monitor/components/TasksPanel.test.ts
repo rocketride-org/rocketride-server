@@ -7,7 +7,9 @@
 // TASKS PANEL TESTS — what the page says when it has no rows
 // =============================================================================
 //
-// Run by `./builder monitor-ui:test` from the repo root. By hand, from
+// Run by `./builder monitor-ui:test` from the repo root, which compiles the
+// client SDK first. By hand, after `./builder client-typescript:build` (the
+// shell loads the SDK's built entry, absent on a fresh checkout), from
 // apps/shared (where tsx is installed):
 //   node --require ./scripts/stub-css.cjs --import tsx --test ../monitor-ui/src/monitor/components/TasksPanel.test.ts
 // The module under test imports the shell barrel, which pulls the shell's

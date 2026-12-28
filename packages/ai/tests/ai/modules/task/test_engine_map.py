@@ -826,6 +826,142 @@ async def test_a_subscription_snapshot_that_stalls_holds_back_no_tick():
     ]
 
 
+def _waits_in_turn(gates, delivered):
+    """A ``send_event`` whose first calls each wait for the next of ``gates``, and later ones not; it records each body it delivered."""
+
+    async def send_event(event, body):
+        if gates:
+            await gates.pop(0).wait()
+        delivered.append(body)
+
+    return send_event
+
+
+@pytest.mark.asyncio
+async def test_a_tick_that_meets_a_snapshot_being_handed_the_turn_does_not_wait_for_it():
+    """Snapshot A ends as a tick starts and hands the connection's turn to snapshot B, queued behind it, which then stalls: the tick ends."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    conn = _viewer(1)
+    first, second, delivered = asyncio.Event(), asyncio.Event(), []
+    conn.send_event = AsyncMock(side_effect=_waits_in_turn([first, second], delivered))
+    feed = EngineMapFeed(_server([control], [conn]))
+    before = control.stats.totalCount
+    a = b = ticking = None
+    try:
+        # Subscription A's snapshot is in flight; B, the same connection subscribing again, waits behind it
+        a = asyncio.ensure_future(feed.attach(conn))
+        await _settle()
+        b = asyncio.ensure_future(feed.attach(conn))
+        await _settle()
+        assert conn.send_event.await_count == 1 and not a.done() and not b.done()
+
+        # In one turn of the loop a tick starts and A's client takes the snapshot. The tick's step runs first and
+        # queues the viewer's part; A runs next, ends and hands the turn to B; the viewer's part runs before B does
+        control.stats.totalCount += 1
+        ticking = asyncio.ensure_future(feed.tick())
+        first.set()
+        await _settle()
+        assert conn.send_event.await_count == 2 and a.done() and not b.done()
+        assert ticking.done(), 'the tick is waiting for the snapshot that was being handed the turn'
+        await ticking
+
+        # B's snapshot goes out at last, and a later tick sends that viewer what changed after it
+        second.set()
+        await b
+        control.stats.totalCount += 1
+        await feed.tick()
+    finally:
+        first.set()
+        second.set()
+        await _cancel(ticking, a, b)
+        feed.stop()
+
+    assert [(body['action'], body['seq'], body['controls'][0]['stats']['total']) for body in delivered] == [
+        ('engine_map', 0, before),
+        ('engine_map', 0, before + 1),
+        ('engine_map_update', 1, before + 2),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('when', ['while it waits', 'as it is handed the turn'])
+async def test_a_queued_subscription_snapshot_that_is_cancelled_leaves_the_turn_to_the_next_tick(when):
+    """Subscription B waits behind A's snapshot and its handler is cancelled: the turn is not lost, and a tick sends B's viewer the map."""
+    engine = _engine('shape-hash', shared=True)
+    control = _control(1, engine)
+    conn = _viewer(1)
+    first, delivered = asyncio.Event(), []
+    conn.send_event = AsyncMock(side_effect=_waits_in_turn([first], delivered))
+    feed = EngineMapFeed(_server([control], [conn]))
+    a = b = None
+    try:
+        a = asyncio.ensure_future(feed.attach(conn))
+        await _settle()
+        b = asyncio.ensure_future(feed.attach(conn))
+        await _settle()
+        if when == 'while it waits':
+            b.cancel()
+            await _settle()
+            first.set()
+        else:
+            # A runs first, ends and hands B the turn; B is cancelled before it runs
+            first.set()
+            asyncio.get_running_loop().call_soon(b.cancel)
+        await _settle()
+        assert a.done() and b.cancelled()
+        await feed.tick()
+    finally:
+        first.set()
+        await _cancel(a, b)
+        feed.stop()
+
+    assert [body['action'] for body in delivered] == ['engine_map', 'engine_map']
+
+
+@pytest.mark.asyncio
+async def test_a_replacement_subscription_queued_when_the_permission_lapses_still_clears_the_clients_map():
+    """The client holds rows; it subscribes again behind an update being sent, and the permission lapses meanwhile: its map is cleared."""
+    engine = _engine('shape-hash:user-1')
+    control = _control(1, engine)
+    conn = _viewer(1, visible={control.key}, operator=False)
+    gate, delivered = asyncio.Event(), []
+    gate.set()
+    conn.send_event = AsyncMock(side_effect=_stalls_until(gate, delivered))
+    feed = EngineMapFeed(_server([control], [conn]))
+    attaching = ticking = None
+    try:
+        await feed.attach(conn)
+
+        # A tick's update is being sent when the client subscribes again: the new viewer's snapshot waits behind it
+        gate.clear()
+        control.stats.totalCount += 1
+        ticking = asyncio.ensure_future(feed.tick())
+        await _settle()
+        attaching = asyncio.ensure_future(feed.attach(conn))
+        await _settle()
+
+        # The permission lapses during that wait; a tick of the lapse follows, then the permission returns
+        conn.scope = None
+        gate.set()
+        await ticking
+        await attaching
+        await feed.tick()
+        conn.scope = ({control.key}, False)
+        await feed.tick()
+    finally:
+        gate.set()
+        await _cancel(ticking, attaching)
+        feed.stop()
+
+    assert [(body['action'], body['seq'], [row['controlId'] for row in body['controls']]) for body in delivered] == [
+        ('engine_map', 0, [control.control_id]),
+        ('engine_map_update', 1, [control.control_id]),
+        ('engine_map', 0, []),
+        ('engine_map', 0, [control.control_id]),
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_subscription_snapshot_is_not_sent_once_the_client_unsubscribed():
     """The client subscribes again while an update is being sent, then unsubscribes: the snapshot that waited is not sent."""

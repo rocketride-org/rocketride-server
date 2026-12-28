@@ -58,7 +58,8 @@ import asyncio
 import hashlib
 import secrets
 import time
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Tuple
+from collections import deque
+from typing import Any, Deque, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from .types import EngineState
 
@@ -527,6 +528,66 @@ def build_engine_map(controls: Iterable[Any], connections: Iterable[Any], operat
     return {kind: list(rows[kind].values()) for kind in _KINDS}
 
 
+class _Slot:
+    """
+    One connection's turn to be delivered to, shared by the connection's successive viewers.
+
+    Its deliveries go out one at a time, in order. A subscription's snapshot
+    waits for the turn (``take``); a tick's delivery never waits: it takes the
+    turn only when it is free (``try_take``), a test and a set with no await
+    between. A turn given back while a snapshot waits is handed straight to
+    that snapshot and the slot stays busy, so no tick takes it in between:
+    ``asyncio.Lock.locked()`` reads False from the release until the waiter
+    runs, and a tick that trusted it queued behind the waiter.
+
+    Attributes:
+        busy: A delivery to the connection holds the turn, or was handed it and has not run yet.
+        holds_rows: The client may hold rows: a delivery carrying rows was started and no later delivery is known
+            to have left the client's map empty. It outlives a replaced viewer, whose successor starts with
+            nothing sent but whose client still shows the rows it was sent.
+    """
+
+    __slots__ = ('busy', 'holds_rows', '_waiting')
+
+    def __init__(self) -> None:
+        """A free turn, to a client that holds nothing."""
+        self.busy = False
+        self.holds_rows = False
+        self._waiting: Deque[asyncio.Future] = deque()
+
+    def try_take(self) -> bool:
+        """Take the turn if it is free, without waiting; whether it was taken."""
+        if self.busy:
+            return False
+        self.busy = True
+        return True
+
+    async def take(self) -> None:
+        """Wait for the turn, after every delivery that holds it or asked for it before."""
+        if self.try_take():
+            return
+        turn = asyncio.get_running_loop().create_future()
+        self._waiting.append(turn)
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if not turn.cancelled():
+                # Handed the turn just as the wait was cancelled: pass it on, or the connection is never sent again
+                self.give_back()
+            elif turn in self._waiting:
+                self._waiting.remove(turn)
+            raise
+
+    def give_back(self) -> None:
+        """End the holder's turn: hand it to the first delivery still waiting, or free it."""
+        while self._waiting:
+            turn = self._waiting.popleft()
+            if not turn.done():
+                turn.set_result(None)
+                return
+        self.busy = False
+
+
 class _Viewer:
     """
     One subscribed connection: the session that subscribed, the rows it was sent last and its sequence.
@@ -534,22 +595,23 @@ class _Viewer:
     Attributes:
         conn: The connection.
         epoch: The ``_session_epoch`` of the session that subscribed.
-        lock: Held around each delivery to the connection, so its snapshot and its updates go out one at a time,
-            in order. A viewer that replaces another of the same connection takes over its lock.
-        sent: The rows the client holds, as far as the feed knows.
+        slot: The connection's turn to be delivered to, so its snapshot and its updates go out one at a time, in
+            order. A viewer that replaces another of the same connection takes over its slot.
+        sent: The rows this viewer last delivered, which its next update is compared with. A viewer that replaced
+            another starts with none; whether the client still holds rows is the slot's (``_Slot.holds_rows``).
         seq: The ``seq`` of the last event the client was sent.
         pending: The next delivery is a whole snapshot, whatever changed: no snapshot was delivered yet, the last
             delivery did not complete (the client may not hold ``sent``), or the viewer's permission lapsed (its
             map was cleared, and is sent whole when the permission returns).
     """
 
-    __slots__ = ('conn', 'epoch', 'lock', 'pending', 'sent', 'seq')
+    __slots__ = ('conn', 'epoch', 'pending', 'sent', 'seq', 'slot')
 
-    def __init__(self, conn: Any, epoch: int, lock: asyncio.Lock) -> None:
+    def __init__(self, conn: Any, epoch: int, slot: _Slot) -> None:
         """Start with nothing sent: the first delivery is the snapshot."""
         self.conn = conn
         self.epoch = epoch
-        self.lock = lock
+        self.slot = slot
         self.sent: Dict[str, Dict[str, Dict[str, Any]]] = {kind: {} for kind in _KINDS}
         self.seq = 0
         self.pending = True
@@ -578,9 +640,10 @@ class EngineMapFeed:
     await between that judgement and the send: an update is never built for
     one session and sent to the next, nor to a viewer a new subscription
     replaced. The viewers are sent to at once, so a stalled one holds back no
-    other; each viewer's own events go out one at a time (``_Viewer.lock``).
-    A tick never waits for that lock: a viewer whose subscription snapshot is
-    still being sent is skipped, and the next tick sends it what it lacks.
+    other; each viewer's own events go out one at a time (``_Viewer.slot``).
+    A tick never waits for that turn: a viewer whose subscription snapshot
+    holds it, or is being handed it, is skipped, and the next tick sends it
+    what it lacks.
 
     A viewer whose session changed or whose subscription was dropped is
     forgotten: the connection subscribes again for more. One whose permission
@@ -614,14 +677,17 @@ class EngineMapFeed:
         """
         conn_id = conn.get_connection_id()
         previous = self._viewers.get(conn_id)
-        lock = previous.lock if previous is not None else asyncio.Lock()
-        viewer = _Viewer(conn, getattr(conn, '_session_epoch', 0), lock)
+        slot = previous.slot if previous is not None else _Slot()
+        viewer = _Viewer(conn, getattr(conn, '_session_epoch', 0), slot)
         self._viewers[conn_id] = viewer
         try:
-            async with viewer.lock:
+            await slot.take()
+            try:
                 controls = list(self._server._task_control.values())
                 state = EngineMapState(controls, list(self._server._connections.values()), time.monotonic())
                 await self._deliver(conn_id, viewer, state, controls, subscribing=True)
+            finally:
+                slot.give_back()
         finally:
             # A snapshot that was not delivered is sent again by the next tick
             if self._viewers:
@@ -689,24 +755,26 @@ class EngineMapFeed:
 
     async def _feed_one(self, conn_id: int, viewer: _Viewer, state: EngineMapState, controls: List[Any]) -> None:
         """One viewer's part of a tick. Never waits for another delivery to the connection, and never raises."""
-        # A delivery to the connection is under way: a subscription's own snapshot, which is the handler's send and
-        # has no bound (a tick's own delivery ends before the next tick starts). Waiting for it would hold this tick,
-        # and every later one, behind a client that may have stopped reading, so the viewer is skipped. The holder
-        # marked it pending before its send: unless that delivery completes, the next tick sends a whole snapshot,
-        # and if it does, the next tick sends what changed since the snapshot the client then holds
-        if viewer.lock.locked():
+        # A delivery to the connection holds the turn or is being handed it: a subscription's own snapshot, which is
+        # the handler's send and has no bound (a tick's own delivery ends before the next tick starts). Waiting for
+        # it would hold this tick, and every later one, behind a client that may have stopped reading, so the viewer
+        # is skipped. That snapshot's viewer is pending until it is delivered: unless it completes, the next tick
+        # sends a whole snapshot, and if it does, the next tick sends what changed since the snapshot the client
+        # then holds
+        if not viewer.slot.try_take():
             return
         try:
-            async with viewer.lock:
-                await self._deliver(conn_id, viewer, state, controls, subscribing=False)
+            await self._deliver(conn_id, viewer, state, controls, subscribing=False)
         except Exception as e:
             self._server.debug_message(f'Failed to send an engine map update to connection {conn_id}: {e}')
+        finally:
+            viewer.slot.give_back()
 
     async def _deliver(
         self, conn_id: int, viewer: _Viewer, state: EngineMapState, controls: List[Any], subscribing: bool
     ) -> None:
         """
-        Judge, project and send one viewer its snapshot or its update, in one step. The caller holds ``viewer.lock``.
+        Judge, project and send one viewer its snapshot or its update, in one step. The caller holds ``viewer.slot``.
 
         Args:
             conn_id: The connection's id.
@@ -728,12 +796,15 @@ class EngineMapFeed:
                 self._forget(conn_id, viewer)
                 return
 
-            # Step 2: what the viewer sees now. One whose permission lapsed sees nothing: a client that holds rows
-            # is sent an empty map once (a snapshot, so the client logs no task or engine as ended), and the
-            # viewer stays pending, sent nothing until the permission returns and then sent the whole map
+            # Step 2: what the viewer sees now. One whose permission lapsed sees nothing: a client that may hold
+            # rows is sent an empty map once (a snapshot, so the client logs no task or engine as ended), and the
+            # viewer stays pending, sent nothing until the permission returns and then sent the whole map. What the
+            # client holds is the connection's, not the viewer's: a viewer that replaced another has sent nothing
+            # yet, and its client still shows what the one before it was sent
+            slot = viewer.slot
             scope = viewer.conn.engine_map_scope(controls)
             rows = state.project(*scope) if scope is not None else {kind: {} for kind in _KINDS}
-            if scope is None and not any(viewer.sent.values()):
+            if scope is None and not slot.holds_rows:
                 viewer.pending = True
                 return
             if viewer.pending or scope is None:
@@ -753,10 +824,13 @@ class EngineMapFeed:
 
             # Step 3: the rows count as sent once the event is delivered; one that times out or fails leaves the
             # viewer pending, and its next tick sends a snapshot. A cleared map stays pending, so the map comes back
-            # whole with the permission
+            # whole with the permission. A send that carries rows may reach the client even if it does not complete,
+            # so the client may hold rows from its start; it holds exactly ``rows`` once the send completes
             viewer.pending = True
+            slot.holds_rows = slot.holds_rows or any(rows.values())
             await viewer.conn.send_event('apaevt_dashboard', body=body)
             viewer.sent, viewer.seq, viewer.pending = rows, body['seq'], scope is None
+            slot.holds_rows = any(rows.values())
 
         if subscribing:
             await judge_and_send()
