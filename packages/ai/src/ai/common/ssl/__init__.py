@@ -129,7 +129,14 @@ class PinnedContext(_STDLIB_CONTEXT):
 
     @property
     def __class__(self) -> type:
-        """This context's type; the ssl module's class after the switch, so that a check against it holds."""
+        """
+        This context's type; the ssl module's class after the switch, so that a check against it holds.
+
+        The technique is truststore's own. What it cannot give: ``context.__class__(protocol)``
+        builds a new context of the ssl module's class, which is not pinned, so a library that
+        clones a context that way loses the pin (none the engine uses does); and after the
+        switch the context reads as a ``truststore.SSLContext`` without having its ``_ctx``.
+        """
         named = ssl.SSLContext
         return type(self) if issubclass(type(self), named) else named
 
