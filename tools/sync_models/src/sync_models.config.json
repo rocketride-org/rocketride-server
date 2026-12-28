@@ -234,12 +234,24 @@
 			// any stale OpenRouter / LiteLLM values.
 			"token_limit_overrides": {
 				"models/gemini-3.1-pro-preview": 1048576,
+				"models/gemini-3.1-flash-image-preview": 131072,
 				"models/gemini-3.1-flash-lite-preview": 1048576,
 				"models/gemini-3-flash-preview": 1048576,
+				"models/gemini-3-pro-image-preview": 65536,
 				"models/gemini-2.5-pro": 1048576,
 				"models/gemini-2.5-flash": 1048576,
 				"models/gemini-2.5-flash-lite": 1048576,
-				"models/gemini-3.1-pro-preview-customtools": 1048576
+				"models/gemini-2.5-flash-image": 65536,
+				"models/gemini-3.1-pro-preview-customtools": 1048576,
+				// Google's model pages (aistudio.google.com/docs/models/<model>) give these
+				// windows; the models API reports other figures for some of them. This node
+				// lists none of the image models (exclude_patterns above): their windows are
+				// kept here because the vision node, which does list them, must pin the same
+				"models/gemini-3-pro-image": 65536,
+				"models/gemini-3.1-flash-image": 131072,
+				"models/gemini-nano-banana-2.1": 131072,
+				"models/gemini-nano-banana-3": 131072,
+				"models/gemini-3.1-flash-lite-image": 65536
 			}
 		},
 		// ----------------------------------------------------------------------
