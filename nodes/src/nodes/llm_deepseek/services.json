@@ -130,16 +130,16 @@
 				"deepseek-flash": {
 					"title": "DeepSeek-V4.1-Flash",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 393216 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 393216 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},
 				"deepseek-v4-pro": {
 					"title": "DeepSeek-V4-Pro",
 					"properties": [
-						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 384000 },
+						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
+						{ "name": "modelOutputTokens", "type": "constant", "default": 393216 },
 						{ "name": "reasoning", "type": "constant", "default": true }
 					]
 				},

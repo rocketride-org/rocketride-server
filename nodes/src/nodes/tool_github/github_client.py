@@ -216,12 +216,15 @@ class Api:
 
     Built from the connection's API URL (``Api.of``) and held by the control for
     the run, so every request it sends -- a tool call, a token mint, an
-    installation lookup -- starts at that GitHub (a redirect is followed only to
-    an https URL, ``_refuse_insecure_redirect``): GitHub.com
+    installation lookup -- starts at that GitHub (a redirect is followed only to an
+    https URL, or on an http connection only to the same server,
+    ``_refuse_insecure_redirect``): GitHub.com
     (``https://api.github.com``, GraphQL at ``https://api.github.com/graphql``),
     GitHub Enterprise Cloud with data residency (``https://api.<name>.ghe.com``,
     the same shape), or GitHub Enterprise Server (``https://<host>/api/v3``,
-    GraphQL at ``https://<host>/api/graphql``).
+    GraphQL at ``https://<host>/api/graphql``). A connection may name a GitHub
+    Enterprise Server, or a test server, over plain ``http`` instead; the layout
+    is the same.
 
     Attributes:
         rest: The REST API's base URL, with no trailing slash; a request's path is appended to it.
@@ -312,7 +315,7 @@ def _auth_headers(token: str) -> dict:
 
 
 class RedirectRefused(requests.RequestException):
-    """GitHub answered an https request with a redirect to a URL that is not https; it was not followed.
+    """GitHub answered with a redirect that leaves https, or leaves an http connection's server; it was not followed.
 
     A ``requests`` error, so every caller reports it as the transport failure it already reports, with its
     own fixed words. The message names neither the URL nor anything in it (a query can hold a credential).
@@ -320,27 +323,55 @@ class RedirectRefused(requests.RequestException):
 
 
 def _refuse_insecure_redirect(response: requests.Response, *args, **kwargs) -> requests.Response:
-    """A response hook: refuse a redirect off https before ``requests`` follows it.
+    """A response hook: refuse a redirect that leaves https, or an http connection's server, before it is followed.
 
     ``requests`` runs a request's response hooks on every response, a redirect's included, before it
     resolves that redirect, so raising here sends nothing to the redirect's target. A 307 or 308 would
     resend the method and the body (a file's content, GraphQL variables) as they are; ``requests`` drops
-    the Authorization header on that hop, but not the body. The ``Location`` is read as ``requests``
-    reads it: requoted first (``requote_uri``, which turns ``%68ttp://`` into ``http://``), then, when
-    relative or scheme-relative, joined to the request's own URL. A redirect from a plain http
-    request is left alone: the connection's API URL is https only (``node_config.read_api_url``), so
-    every chain starts on https and each hop this lets through is https too.
+    the Authorization header on that hop, but not the body. A ``Location`` that holds a space or a control
+    character is refused outright: ``requests`` drops some of them before it reads the host, so the server
+    it would follow is not the one such a ``Location`` reads as here. Any other is read as ``requests``
+    reads it: requoted (``requote_uri``, which turns ``%68ttp://`` into ``http://``), then, when
+    relative or scheme-relative, joined to the request's own URL. Two rules, by the scheme of the request
+    that was answered:
+
+    - An https request is redirected only to an https URL: a chain that starts on https stays on https.
+    - An http request (only a connection whose API URL is http starts one, ``node_config.read_api_url``) is
+      redirected only to the server that answered it: the same scheme, host and port. An http answer can be
+      changed by anyone on the network path, so it may not choose another server for the node to call from
+      inside the engine's network, with the request's body, and have that server's answer returned.
 
     Raises:
-        RedirectRefused: The redirect leaves https; the response is closed, and nothing is sent.
+        RedirectRefused: The redirect's address holds a space or a control character, leaves https, or
+            leaves the http server that answered; the response is closed, and nothing is sent.
     """
-    if response.is_redirect and urlsplit(response.url).scheme.lower() == 'https':
-        target = urljoin(response.url, requote_uri(response.headers.get('Location') or ''))
-        if urlsplit(target).scheme.lower() != 'https':
+    if response.is_redirect:
+        location = response.headers.get('Location') or ''
+        # requests reads the scheme and host of the Location as written, before it requotes it, and that read
+        # drops a control character or a space that leads it and a tab or a line break anywhere: to requests
+        # '\x01http://other/' names another server, while requoted first it is the path '%01http://other/' on
+        # this one. A URL holds none of these characters, so such a Location is not read at all. ASCII only: the
+        # header is read as Latin-1, where a byte of a UTF-8 path can look like a space (0x85, 0xA0)
+        if any(ord(char) <= 32 or ord(char) == 127 for char in location):
+            response.close()
+            raise RedirectRefused(
+                'GitHub answered with a redirect whose address holds a space or a control character; it was not '
+                'followed, and nothing was sent there'
+            )
+        target = urljoin(response.url, requote_uri(location))
+        # Scheme, and host with its port, each in one normal form
+        here, there = (tuple(urlsplit(_normal_url(url))[:2]) for url in (response.url, target))
+        if here[0] == 'https' and there[0] != 'https':
             response.close()
             raise RedirectRefused(
                 'GitHub answered with a redirect to a URL that is not https; it was not followed, and nothing '
                 'was sent there'
+            )
+        if here[0] != 'https' and there != here:
+            response.close()
+            raise RedirectRefused(
+                "GitHub answered with a redirect to another server than the connection's; it was not followed, "
+                'and nothing was sent there'
             )
     return response
 
@@ -377,7 +408,7 @@ def _send(token: str, method: str, path: str, session=None, *, api: Api, **kwarg
     if not isinstance(api, Api):
         raise TypeError("tool_github: a GitHub request must name the connection's API; nothing was sent")
     url = api.url(path)
-    # Both paths carry the hook that refuses a redirect off https before it is followed
+    # Both paths carry the hook that refuses a redirect off https, or off an http connection's server
     if session is not None:
         return _guarded(session).request(method, url, headers=_auth_headers(token), auth=_Bearer(token), **kwargs)
     with closing(no_cookie_session()) as own:
