@@ -15,50 +15,70 @@
 	"lanes": {},
 	//
 	// Optional:
-	//		Local property definitions: the two fields of the node's Slack
-	//		connection (see "credentials"). The node has no setting of its own.
+	//		Local property definitions: the fields of the node's Slack connection
+	//		(see "credentials"), its credential mode and each mode's one field.
+	//		The node has no setting of its own.
 	//
 	"propertyDefinitions": {
+		"slack.credentialMode": {
+			"name": "credentialMode",
+			"type": "string",
+			"title": "Connect as",
+			"default": "bot",
+			"description": "How the node reaches Slack: as a bot with a bot token (it posts, lists channels and reads history), or post-only through an incoming-webhook URL.",
+			"enum": {
+				"bot": {
+					"title": "Bot (bot token)",
+					"properties": ["slack.token"]
+				},
+				"webhook": {
+					"title": "Incoming webhook (post only)",
+					"properties": ["slack.webhookUrl"]
+				}
+			}
+		},
 		"slack.token": {
 			"type": "string",
 			"title": "Bot token",
-			"description": "The bot token (xoxb-...) from the Slack app's OAuth & Permissions page. With it the node runs as a bot: it posts, lists channels and reads history. Leave it empty when the connection holds an incoming-webhook URL instead.",
+			"description": "The bot token (xoxb-...) from the Slack app's OAuth & Permissions page. With it the node runs as a bot: it posts, lists channels and reads history.",
 			"secret": true,
-			"optional": true
+			"required": true
 		},
 		"slack.webhookUrl": {
 			"type": "string",
 			"title": "Incoming Webhook URL",
-			"description": "A Slack incoming-webhook URL, for zero-scope post-only setups. With it the node only posts (message_post), always to the channel the webhook was created for. Leave it empty when the connection holds a bot token instead.",
+			"description": "A Slack incoming-webhook URL, for zero-scope post-only setups. With it the node only posts (message_post), always to the channel the webhook was created for.",
 			"secret": true,
-			"optional": true
+			"required": true
 		}
 	},
 	"properties": ["type"],
 	//
 	// Optional:
-	//		The node's Slack connection, which it always takes: a bot token or
-	//		an incoming-webhook URL, one of the two. beginGlobal reads them with
-	//		self.server.credentials('slack'), runs as a bot on a token and
-	//		post-only on a URL, and refuses a connection holding both or neither.
+	//		The node's Slack connection, which it always takes: its credential
+	//		mode, bot (a bot token) or webhook (an incoming-webhook URL), each
+	//		mode holding its one field. beginGlobal reads it with
+	//		self.server.credentials('slack') and runs as the mode says: as a bot
+	//		on the token, or post-only on the URL.
 	//
 	"credentials": {
 		"type": "slack",
 		"label": "Slack bot",
-		"description": "Slack, either as a bot through the Slack Web API (slack.com/api) with a bot token (xoxb-...) from the Slack app's OAuth & Permissions page, or post-only through an incoming-webhook URL. Fill in one of the two. As a bot, tool_slack needs chat:write to post, channels:read to list channels and channels:history to read history.",
-		"properties": ["slack.token", "slack.webhookUrl"]
+		"description": "Slack, either as a bot through the Slack Web API (slack.com/api) with a bot token (xoxb-...) from the Slack app's OAuth & Permissions page, or post-only through an incoming-webhook URL. As a bot, tool_slack needs chat:write to post, channels:read to list channels and channels:history to read history.",
+		"properties": ["slack.credentialMode"]
 	},
 	//
 	// Optional:
 	//		Test configuration for automated node testing. "connection" is the
 	//		connection the test adds to the keyring and chooses for the node:
-	//		its secret fields, as rrext_credentials create takes them (${NAME}
-	//		reads the environment).
+	//		its fields and secret fields, as rrext_credentials create takes
+	//		them (the mode under credentialMode, a mode's field under
+	//		<mode>.<name>; ${NAME} reads the environment).
 	//
 	"test": {
 		"profiles": ["default"],
 		// A dummy token: the case only starts the node in bot mode, it sends no request
-		"connection": { "secretFields": { "token": "xoxb-mock-placeholder-for-tests" } }, // gitleaks:allow
+		"connection": { "fields": { "credentialMode": "bot" }, "secretFields": { "bot.token": "xoxb-mock-placeholder-for-tests" } }, // gitleaks:allow
 		"outputs": [],
 		"cases": [
 			{

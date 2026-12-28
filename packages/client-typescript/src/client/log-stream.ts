@@ -150,6 +150,54 @@ const LIVE_BUCKET_ID = Number.MAX_SAFE_INTEGER;
  */
 const MAX_RESIDENT_SEGMENTS = 6;
 
+const STATUS_COUNT_FIELDS = [
+	'totalSize',
+	'totalCount',
+	'completedSize',
+	'completedCount',
+	'failedSize',
+	'failedCount',
+	'wordsSize',
+	'wordsCount',
+] as const;
+
+const STATUS_HISTORY_LIMIT = 1000;
+
+function foldStatusEvent(status: Record<string, unknown> | null, ev: LogEvent): Record<string, unknown> | null {
+	const body = ev.body as Record<string, unknown> | undefined;
+	if (!body || typeof body !== 'object' || Array.isArray(body)) return status;
+	if (ev.event === 'apaevt_status_update') return Object.keys(body).length > 0 ? { ...body } : status;
+	if (!status) return null;
+	if (ev.event === 'apaevt_status_counts') {
+		for (const field of STATUS_COUNT_FIELDS) {
+			if (field in body) status[field] = body[field];
+		}
+	} else if (ev.event === 'apaevt_status_message') {
+		if ('message' in body) status.status = String(body.message ?? '');
+	} else if (ev.event === 'apaevt_status_download') {
+		const info = body.info as Record<string, unknown> | undefined;
+		status.status = `Downloading "${String(info?.name ?? 'unknown')}"`;
+	} else if (ev.event === 'apaevt_status_object') {
+		if ('object' in body) status.currentObject = body.object;
+		if ('size' in body) status.currentSize = body.size;
+	} else if (ev.event === 'apaevt_status_error') {
+		if ('message' in body) {
+			const errors = Array.isArray(status.errors) ? [...status.errors] : [];
+			errors.push(String(body.message ?? ''));
+			status.errors = errors.length > STATUS_HISTORY_LIMIT ? errors.slice(-STATUS_HISTORY_LIMIT) : errors;
+		}
+	} else if (ev.event === 'apaevt_status_warning') {
+		if ('message' in body) {
+			const warnings = Array.isArray(status.warnings) ? [...status.warnings] : [];
+			warnings.push(String(body.message ?? ''));
+			status.warnings = warnings.length > STATUS_HISTORY_LIMIT ? warnings.slice(-STATUS_HISTORY_LIMIT) : warnings;
+		}
+	} else if (ev.event === 'apaevt_status_state') {
+		if ('service' in body) status.serviceUp = Boolean(body.service);
+	}
+	return status;
+}
+
 // =============================================================================
 // SESSION
 // =============================================================================
@@ -710,9 +758,9 @@ export class LogEventStream {
 		const seg = await this.ensureCoveringSegment(pos);
 		let status: Record<string, unknown> | null = null;
 		const kfStatus = seg?.keyframe?.status;
-		if (kfStatus && Object.keys(kfStatus).length > 0) status = kfStatus;
+		if (kfStatus && Object.keys(kfStatus).length > 0) status = { ...kfStatus };
 		for (const ev of this.eventsThrough(seg, pos)) {
-			if (ev.event === 'apaevt_status_update' && ev.body) status = ev.body as Record<string, unknown>;
+			status = foldStatusEvent(status, ev);
 		}
 		return status;
 	}
@@ -752,6 +800,20 @@ export class LogEventStream {
 		const pos = this.position();
 		const seg = await this.ensureCoveringSegment(pos);
 		const fold = this.foldTraces(seg, pos);
+		const chapters = this.timeline?.chapters ?? [];
+		if (fold.open.size > 0 && chapters.length > 0) {
+			for (const [pid, entry] of [...fold.open.entries()]) {
+				const ch = chapterForTrace(chapters, entry.beginSeq, entry.beginTime);
+				if (ch && typeof ch.endTime === 'number' && pos >= ch.endTime) {
+					fold.open.delete(pid);
+					fold.closed.push({
+						...entry,
+						open: false,
+						elapsed: entry.beginTime !== undefined && !fold.approxBegin.has(pid) ? Math.max(0, ch.endTime - entry.beginTime) : undefined,
+					});
+				}
+			}
+		}
 		return { open: [...fold.open.values()], closed: fold.closed.slice(-Math.max(0, n)) };
 	}
 
@@ -832,38 +894,98 @@ export class LogEventStream {
 		// The request tree the begin belongs to: SSE lines correlate by it (a
 		// slot is reused by the next request; a traceId never is)
 		const tree = beginBody.traceId;
+		const beginControlId = beginBody.controlId;
+
+		// Chapter bounds for this trace: a trace belongs to one run (chapter)
+		// and must never cross into a subsequent run even if the original run
+		// crashed before emitting an end event or a run-end marker.
+		const chapters = this.timeline?.chapters ?? [];
+		let owningChapter: (typeof chapters)[number] | undefined;
+		let nextChapterSeq: number | undefined;
+		for (let chIdx = 0; chIdx < chapters.length; chIdx++) {
+			const ch = chapters[chIdx];
+			if (typeof ch.beginSeq === 'number' && ch.beginSeq <= traceId) {
+				owningChapter = ch;
+				const nxt = chapters[chIdx + 1]?.beginSeq;
+				nextChapterSeq = typeof nxt === 'number' ? nxt : undefined;
+			}
+		}
+		const chapterEndTime = typeof owningChapter?.endTime === 'number' ? owningChapter.endTime : undefined;
+
 		const events: LogEvent[] = [];
-		let ended = false;
+		let stopped = false;
+		let open = true;
 		let endTime: number | undefined;
 		let calls = 0;
 		const consume = (list: LogEvent[], fromIdx: number): void => {
-			for (let i = fromIdx; i < list.length && !ended; i++) {
+			for (let i = fromIdx; i < list.length && !stopped; i++) {
 				const ev = list[i];
-				if (ev.body.logSeq < traceId) continue;
+				const seq = ev.body.logSeq;
+				if (seq < traceId) continue;
+				if (nextChapterSeq !== undefined && seq >= nextChapterSeq) {
+					stopped = true;
+					open = false;
+					if (endTime === undefined && chapterEndTime !== undefined) endTime = chapterEndTime;
+					return;
+				}
 				const body = ev.body as Record<string, unknown> | undefined;
 				if (!body) continue;
+				if (seq > traceId && ev.event === 'apaevt_log_lifecycle') {
+					const action = body.action;
+					if (action === 'run-end' || action === 'run-begin') {
+						stopped = true;
+						open = false;
+						if (action === 'run-end') endTime = ev.body.eventTime;
+						else if (endTime === undefined && chapterEndTime !== undefined) endTime = chapterEndTime;
+						return;
+					}
+				}
+				// In multi-control streams, ignore events from a different control.
+				const evControlId = body.controlId;
+				if (beginControlId !== undefined && beginControlId !== null && evControlId !== undefined && evControlId !== null && evControlId !== beginControlId) {
+					continue;
+				}
 				// The trace's events: its flow ops (slot = body.id) and the
 				// node's SSE narration in the same request tree (body.traceId)
 				const isFlow = ev.event === 'apaevt_flow' && body.id === slot;
 				const isSse = ev.event === 'apaevt_sse' && tree !== undefined && body.traceId === tree;
 				if (!isFlow && !isSse) continue;
+				// A second begin on the same slot means the prior request ended
+				// without emitting an end event; stop before stitching the next request.
+				if (isFlow && seq > traceId && body.op === 'begin') {
+					stopped = true;
+					open = false;
+					return;
+				}
 				// Seq-dedupe across sources (a tail copy may duplicate disk).
-				if (events.length > 0 && events[events.length - 1].body.logSeq >= ev.body.logSeq) continue;
+				if (events.length > 0 && events[events.length - 1].body.logSeq >= seq) continue;
 				events.push(ev);
 				if (isFlow && body.op === 'enter') calls += 1;
 				if (isFlow && body.op === 'end') {
-					ended = true;
+					stopped = true;
+					open = false;
 					endTime = ev.body.eventTime;
 				}
 			}
 		};
+		const spanFirstSeq = new Map<number, number>();
+		for (const span of this.timeline?.segments ?? []) {
+			if (span.id !== undefined && typeof span.seq === 'number') spanFirstSeq.set(span.id, span.seq);
+		}
 		consume(beginList, beginIdx);
 		for (const segId of laterSegIds) {
-			if (ended) break;
+			if (stopped) break;
+			const firstSeq = spanFirstSeq.get(segId);
+			if (nextChapterSeq !== undefined && firstSeq !== undefined && firstSeq >= nextChapterSeq) break;
 			const seg = await this.ensureSegment(segId);
 			if (seg) consume(seg.events, 0);
 		}
-		if (!ended) consume(this.live.events, 0);
+		if (!stopped) consume(this.live.events, 0);
+
+		if (open && chapterEndTime !== undefined) {
+			open = false;
+			if (endTime === undefined) endTime = chapterEndTime;
+		}
 
 		const summary: LogTraceSummary = {
 			id: traceId,
@@ -871,7 +993,7 @@ export class LogEventStream {
 			beginTime: beginEvent.body.eventTime,
 			...(endTime !== undefined ? { elapsed: Math.max(0, endTime - beginEvent.body.eventTime) } : {}),
 			calls,
-			open: !ended,
+			open,
 		};
 		return { summary, events };
 	}
@@ -1706,20 +1828,26 @@ export class LogEventStream {
 	private foldTraces(
 		seg: CachedSegment | null,
 		pos: number,
-	): { open: Map<number | string, LogTraceSummary>; closed: LogTraceSummary[] } {
+	): { open: Map<number | string, LogTraceSummary>; closed: LogTraceSummary[]; approxBegin: Set<number | string> } {
 		const open = new Map<number | string, LogTraceSummary>();
 		const closed: LogTraceSummary[] = [];
+		// Keys whose beginTime fell back to a frame's enterTime (an old keyframe without beginTime): no elapsed
+		const approxBegin = new Set<number | string>();
 
 		for (const frame of seg?.keyframe?.openFrames ?? []) {
 			if (!open.has(frame.id)) {
+				// The trace's begin, which the writer keeps on each open frame; an old keyframe has only the frame's enter
+				const beginSeq = frame.beginSeq ?? frame.enterSeq;
+				const hasBeginTime = typeof frame.beginTime === 'number';
 				open.set(frame.id, {
 					id: frame.id,
-					...(typeof frame.enterSeq === 'number' ? { beginSeq: frame.enterSeq } : {}),
+					...(typeof beginSeq === 'number' ? { beginSeq } : {}),
 					doc: frame.doc,
-					beginTime: frame.enterTime,
+					beginTime: hasBeginTime ? frame.beginTime : frame.enterTime,
 					open: true,
 					touched: frame.touched,
 				});
+				if (!hasBeginTime) approxBegin.add(frame.id);
 			}
 		}
 		for (const done of seg?.keyframe?.closedRecent ?? []) {
@@ -1736,19 +1864,53 @@ export class LogEventStream {
 		}
 
 		for (const ev of this.eventsThrough(seg, pos)) {
-			if (ev.event !== 'apaevt_flow' || !ev.body) continue;
+			if (!ev.body) continue;
 			const body = ev.body as Record<string, unknown>;
+			if (ev.event === 'apaevt_log_lifecycle') {
+				const action = body.action;
+				if (action === 'run-begin') {
+					open.clear();
+					closed.length = 0;
+					approxBegin.clear();
+				} else if (action === 'run-end') {
+					const endTime = ev.body.eventTime;
+					for (const [openKey, entry] of open.entries()) {
+						closed.push({
+							...entry,
+							open: false,
+							elapsed: entry.beginTime !== undefined && !approxBegin.has(openKey) ? Math.max(0, endTime - entry.beginTime) : undefined,
+						});
+					}
+					open.clear();
+					approxBegin.clear();
+				}
+				continue;
+			}
+			if (ev.event !== 'apaevt_flow') continue;
 			const pid = body.id as number | string;
+			const controlId = body.controlId;
+			const hasControl = controlId !== undefined && controlId !== null;
+			let key: number | string = hasControl ? `${String(controlId)}\0${String(pid)}` : pid;
 			const op = body.op;
 			// An interior event proves this trace touches the covering
 			// segment — the keyframe's touched list predates it.
-			const tracked = open.get(pid);
+			let tracked = open.get(key);
+			if (!tracked && hasControl) {
+				tracked = open.get(pid);
+				if (tracked) key = pid;
+			}
 			if (tracked && seg) {
 				if (!tracked.touched) tracked.touched = [];
 				if (!tracked.touched.includes(seg.id)) tracked.touched.push(seg.id);
 			}
 			if (op === 'begin') {
-				open.set(pid, {
+				const beginKey: number | string = hasControl ? `${String(controlId)}\0${String(pid)}` : pid;
+				if (tracked && key !== beginKey) {
+					open.delete(key);
+				}
+				approxBegin.delete(key);
+				approxBegin.delete(beginKey);
+				open.set(beginKey, {
 					id: pid,
 					// The trace's PERMANENT identity — what getTrace resolves.
 					beginSeq: ev.body.logSeq,
@@ -1759,21 +1921,21 @@ export class LogEventStream {
 					touched: seg ? [seg.id] : [],
 				});
 			} else if (op === 'enter') {
-				const entry = open.get(pid);
-				if (entry) entry.calls = (entry.calls ?? 0) + 1;
+				if (tracked) tracked.calls = (tracked.calls ?? 0) + 1;
 			} else if (op === 'end') {
-				const entry = open.get(pid);
-				open.delete(pid);
+				const entry = open.get(key);
+				open.delete(key);
+				const wasApprox = approxBegin.delete(key);
 				if (entry) {
 					closed.push({
 						...entry,
 						open: false,
-						elapsed: entry.beginTime !== undefined ? Math.max(0, ev.body.eventTime - entry.beginTime) : undefined,
+						elapsed: entry.beginTime !== undefined && !wasApprox ? Math.max(0, ev.body.eventTime - entry.beginTime) : undefined,
 					});
 				}
 			}
 		}
-		return { open, closed };
+		return { open, closed, approxBegin };
 	}
 
 	/** Highest seq at-or-before `pos` in the segment (0 when none). */
@@ -1808,6 +1970,27 @@ export class LogEventStream {
 // =============================================================================
 // HELPERS
 // =============================================================================
+
+/** Return the chapter that owns a trace identified by `beginSeq` or `beginTime`. */
+function chapterForTrace<T extends { beginSeq?: number; beginTime?: number; endTime?: number | null }>(
+	chapters: T[],
+	beginSeq: number | undefined,
+	beginTime: number | undefined,
+): T | undefined {
+	let owner: T | undefined;
+	if (typeof beginSeq === 'number') {
+		for (const ch of chapters) {
+			if (typeof ch.beginSeq === 'number' && ch.beginSeq <= beginSeq) owner = ch;
+		}
+		if (owner !== undefined) return owner;
+	}
+	if (typeof beginTime === 'number') {
+		for (const ch of chapters) {
+			if (typeof ch.beginTime === 'number' && ch.beginTime <= beginTime) owner = ch;
+		}
+	}
+	return owner;
+}
 
 /** Index of the first event with body.logSeq > `afterSeq` (seq-ascending). */
 function firstSeqAbove(events: LogEvent[], afterSeq: number): number {

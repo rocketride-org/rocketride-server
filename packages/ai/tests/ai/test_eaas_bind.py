@@ -185,6 +185,8 @@ async def test_webserver_serve_forwards_sockets_and_logs_started_message():
     uvicorn_server.startup = _build_bound_port_publisher(uvicorn_server, lambda: None)
     web = object.__new__(WebServer)
     web.server = uvicorn_server
+    # serve() runs the module shutdown hooks when the lifespan never started (this bare server has none)
+    web._on_shutdown = AsyncMock()
 
     await web.serve(sockets=[sock])
     uvicorn_server.serve.assert_awaited_once_with(sockets=[sock])

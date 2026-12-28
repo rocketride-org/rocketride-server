@@ -64,8 +64,8 @@ _AUTH_TYPES = ('none', 'connection')
 #: The credential type the connection mode asks the server for (services.json "credentials")
 CONNECTION_TYPE = 'http'
 
-#: The ways an HTTP API connection sends its credential (its apiAuth field)
-_CONNECTION_AUTHS = ('bearer', 'basic', 'api_key')
+#: The ways an HTTP API connection sends its credential: its credential modes (its credentialMode field)
+_CONNECTION_AUTHS = ('bearer', 'basic', 'apiKey')
 
 #: Headers a connection's API key may not travel in: Host (derived from the checked URL), the hop-by-hop headers
 #: (RFC 9110 7.6.1, and the Proxy-Connection some clients still send), and the body's framing. A connection names its
@@ -93,17 +93,19 @@ def _connection_auth(fields: Mapping) -> dict:
     An HTTP API connection's credential, in the per-call ``auth`` shape the sender takes.
 
     Args:
-        fields: The connection's fields as the server handed them (``apiAuth``, ``apiToken``, ``apiUsername``,
-            ``apiPassword``, ``apiHeaderName``).
+        fields: The connection's fields as the server handed them: its credential mode (``credentialMode``) and that
+            mode's own fields alone (``apiToken`` for bearer, ``apiUsername`` and ``apiPassword`` for basic,
+            ``apiHeaderName`` and ``apiToken`` for apiKey).
 
     Returns:
         The credential: bearer, basic or an API key header.
 
     Raises:
-        ValueError: A field the connection's credential type needs is empty, or the API key header is Host, a
-            hop-by-hop header or a body header. Never quotes a secret.
+        ValueError: The connection states no credential mode the node knows, a field its mode needs is empty, or
+            the API key header is Host, a hop-by-hop header or a body header. Never quotes a secret.
     """
-    auth = _config_text(fields, 'apiAuth') or 'bearer'
+    # The mode is stored on the connection, never inferred from which fields are filled
+    auth = _config_text(fields, 'credentialMode')
     if auth not in _CONNECTION_AUTHS:
         raise ValueError(f"The HTTP API connection's credential type must be one of {', '.join(_CONNECTION_AUTHS)}")
     if auth == 'bearer':
@@ -141,7 +143,8 @@ def _connection_auth(fields: Mapping) -> dict:
 
 def _connection_headers(fields: Mapping, auth: dict) -> dict[str, str]:
     """
-    An HTTP API connection's secret headers, one ``Name: value`` per line of its ``apiHeaders``.
+    An HTTP API connection's secret headers, one ``Name: value`` per line of its ``apiHeaders`` (a field every
+    credential mode shares).
 
     Args:
         fields: The connection's fields as the server handed them.

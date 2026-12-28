@@ -28,9 +28,10 @@ GitHub tool node - reading the resolved node config and the GitHub connection.
 
 The schema validates the node's scalars (types, ranges, the tool allowlist's
 names); this module keeps the checks it cannot express: ``defaultRepo`` is
-``owner/repo``, and the connection's fields are one credential: a personal
-access token, or a GitHub App whose PEM key decodes to an RSA key and whose
-installation id is numeric. ``IGlobal.beginGlobal`` and
+``owner/repo``, the connection's API URL is an https base URL (or an http one,
+for a server that is not GitHub's own) with no login, query or fragment, and the connection's credential mode is one credential: a
+personal access token, or a GitHub App whose PEM key decodes to an RSA key and
+whose installation id is numeric. ``IGlobal.beginGlobal`` and
 ``IValidator.validateConfig`` share the option readers so they can never
 disagree. No message holds a credential.
 """
@@ -39,21 +40,22 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
-from ai.common.utils import decode_data_url
+from ai.common.utils import ConnectionOrigin, ConnectionOriginError, decode_data_url
 
 from . import credentials, github_client
 
 _INSTALLATION_ID_RE = re.compile(r'[0-9]+')
-# The fields of the connection type's GitHub App group ("oneOf"); either held means the connection holds an App.
-_APP_FIELDS = ('appId', 'privateKey')
-# Every field of the connection the node reads, with the words a message names it by.
-_FIELD_WORDS = (
-    ('pat', 'token'),
-    ('appId', 'App ID'),
-    ('privateKey', 'private key'),
-    ('installationId', 'installation ID'),
-)
+#: The connection's credential modes (its ``credentialMode`` selector): a personal access token, or a GitHub App.
+MODE_PAT = 'pat'
+MODE_APP = 'app'
+# The fields of each credential mode the node reads, with the words a message names each by;
+# the node is handed its connection's mode's fields only.
+_MODE_FIELDS = {
+    MODE_PAT: (('pat', 'token'),),
+    MODE_APP: (('appId', 'App ID'), ('privateKey', 'private key'), ('installationId', 'installation ID')),
+}
 
 
 def _decode_pem_blob(value: str) -> str:
@@ -99,48 +101,66 @@ def _check_filled(what: str, value: str) -> None:
 # ==== The connection =========================================================
 
 
+#: The ends of GitHub's own host names, GitHub.com and GHE.com (GitHub Enterprise Cloud with data residency): they
+#: always have https, so http is never taken for them (``read_api_url``)
+_GITHUB_OWN_HOSTS = ('.github.com', '.ghe.com')
+
+#: The refusal of an http API URL that names one of GitHub's own hosts
+HTTP_TO_GITHUB = (
+    "tool_github: the GitHub connection's API URL must be https for GitHub.com and GHE.com; "
+    'http is taken only for a test server or a GitHub Enterprise Server of your own'
+)
+
+
 def read_connection(fields: Mapping) -> dict:
     """
-    Read the GitHub connection's fields as the one credential the node uses.
+    Read the GitHub connection's fields as the GitHub it reaches and the one credential the node uses.
 
-    The connection holds a personal access token (``pat``) or a GitHub App
-    (``appId``, ``privateKey`` and an optional ``installationId``), never both:
-    the type's ``oneOf`` says so when the connection is saved, and the node
-    refuses any other shape again here, before anything is sent. It holds an
-    App when it holds an App ID or a private key, as the ``oneOf`` reads it;
-    the installation ID is read with the App only.
+    Every connection holds its API URL (``apiUrl``), which every request goes
+    to, and states its credential mode (``credentialMode``): ``pat``, a
+    personal access token (``pat``), or ``app``, a GitHub App (``appId``,
+    ``privateKey`` and an optional ``installationId``). The mode decides; the
+    node never infers it from which fields hold a value. The server hands the
+    node its connection's mode's fields only, and the node reads that mode's
+    fields only.
 
     Args:
         fields: The connection's fields by short name (``Credential.fields``).
 
     Returns:
-        ``{'kind': 'pat', 'token': ...}``, or ``{'kind': 'app', 'appId': ...,
-        'privateKeyPem': ..., 'installationId': ..., 'rawKey': ...}`` with the
-        installation ID ``''`` to find it per repository.
+        ``{'api': Api, 'kind': 'pat', 'token': ...}``, or ``{'api': Api,
+        'kind': 'app', 'appId': ..., 'privateKeyPem': ..., 'installationId':
+        ..., 'rawKey': ...}`` with the installation ID ``''`` to find it per
+        repository.
 
     Raises:
-        ValueError: The connection holds both a token and App fields, neither,
-            a token with a space or line break in it, a field holding
-            ``<REDACTED>``, or a missing or malformed App field. The message
-            never holds a value.
+        ValueError: The connection's API URL is missing or not an https or http
+            base URL, its credential mode is none of ``pat`` and ``app``, or its
+            mode's fields are missing or malformed: an empty token or one with
+            a space or line break in it, a field holding ``<REDACTED>``, or a
+            missing or malformed App field. The message never holds a value.
     """
-    for name, what in _FIELD_WORDS:
-        _check_filled(what, _text(fields.get(name)))
-    token = _text(fields.get('pat'))
-    app = [name for name in _APP_FIELDS if _text(fields.get(name))]
-    if token and app:
+    api = github_client.Api.of(read_api_url(fields.get('apiUrl')))
+    mode = _text(fields.get('credentialMode'))
+    if mode not in _MODE_FIELDS:
         raise ValueError(
-            'tool_github: the GitHub connection holds both a personal access token and a GitHub App; '
-            'keep one of them in the connection: the token, or the App ID and private key'
+            'tool_github: the GitHub connection states no credential mode the node knows; choose Personal '
+            'access token or GitHub App in the GitHub connection'
         )
-    if app:
+    for name, what in _MODE_FIELDS[mode]:
+        _check_filled(what, _text(fields.get(name)))
+    if mode == MODE_APP:
         # Checked above as stored; an uploaded key file is stored encoded, so its text is checked too
         _check_filled('private key', _decode_pem_blob(fields.get('privateKey')))
-        return {'kind': 'app', **_read_app(fields.get('appId'), fields.get('privateKey'), fields.get('installationId'))}
+        return {
+            'api': api,
+            'kind': 'app',
+            **_read_app(fields.get('appId'), fields.get('privateKey'), fields.get('installationId')),
+        }
+    token = _text(fields.get('pat'))
     if not token:
         raise ValueError(
-            'tool_github: the GitHub connection holds neither a personal access token nor a GitHub App; '
-            'give it one of them: a personal access token, or an App ID and a private key'
+            'tool_github: the GitHub connection signs in with a personal access token but holds none; give it the token'
         )
     # A line break inside a token would be refused by requests with the header value in
     # its error text; refuse it here, without the value.
@@ -148,7 +168,83 @@ def read_connection(fields: Mapping) -> dict:
         raise ValueError(
             "tool_github: the GitHub connection's personal access token must not contain spaces or line breaks"
         )
-    return {'kind': 'pat', 'token': token}
+    return {'api': api, 'kind': 'pat', 'token': token}
+
+
+def read_api_url(value) -> str:
+    """
+    The GitHub connection's API URL, checked: the REST API's base URL, without a trailing slash.
+
+    Every request the node sends, with its token or App key on it, goes to this
+    base, so only a plain URL is taken: ``https`` or ``http``, a host (and
+    port), an optional base path such as GitHub Enterprise Server's
+    ``/api/v3``, and nothing else. An ``http`` URL is taken as the other
+    connection types take one (a test server, or a GitHub Enterprise Server
+    reached without TLS): the token then travels unencrypted, which is the
+    connection's owner's choice, stated in the field's description. It is
+    never taken for GitHub's own hosts (``github.com``, ``ghe.com`` and their
+    subdomains), which always have https.
+
+    Args:
+        value: The connection's ``apiUrl`` field.
+
+    Returns:
+        The URL as ``<scheme>://<host>[:port][/path]``, no trailing slash, built
+        by the shared rule (``ConnectionOrigin``): the scheme and the host
+        lower-cased (a non-ASCII host IDNA-encoded) and the scheme's own port
+        (443, or 80 for http) dropped, the path as written.
+
+    Raises:
+        ValueError: The URL is empty, holds ``<REDACTED>``, or, once the
+            whitespace around it is trimmed, a space, line break, backslash
+            or control character, is neither https nor http,
+            names no host or port 0, carries a login, a query or a fragment,
+            has a ``.``, ``..`` or empty path segment, or is http and names one
+            of GitHub's own hosts. The message never repeats the URL: one
+            written with a login in it would show it.
+    """
+    url = _text(value)
+    _check_filled('API URL', url)
+    if not url:
+        raise ValueError(
+            'tool_github: the GitHub connection holds no API URL; give it https://api.github.com for GitHub.com, '
+            'or https://<host>/api/v3 for GitHub Enterprise Server'
+        )
+    wrong = (
+        "tool_github: the GitHub connection's API URL must be an https or http URL of the REST API: "
+        'https://api.github.com for GitHub.com, or https://<host>/api/v3 for GitHub Enterprise Server, '
+        'with no login, query or fragment'
+    )
+    # On the value with the whitespace around it trimmed, as every connection field is saved: urlsplit drops a
+    # control character that leads the URL (and a tab or a line break anywhere), so what is checked below would not
+    # be what was written
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in url):
+        raise ValueError(wrong)
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - a port that is not a number raises here
+    except ValueError:
+        raise ValueError(wrong) from None
+    scheme = parts.scheme.lower()
+    if scheme not in ('https', 'http') or not parts.hostname or '@' in parts.netloc:
+        raise ValueError(wrong)
+    if parts.query or parts.fragment or url.endswith(('?', '#')):
+        raise ValueError(wrong)
+    # One trailing slash names the same path; a second one is an empty segment, refused below
+    path = parts.path[:-1] if parts.path.endswith('/') else parts.path
+    if any(segment in ('', '.', '..') or '%' in segment for segment in path.split('/')[1:]):
+        raise ValueError(wrong)
+    # The shared rule builds the result: the host urlsplit reads is not always the host requests sends the token
+    # to (a backslash, port 0 or a control character), and it refuses each of those
+    try:
+        origin = ConnectionOrigin.of(f'{scheme}://{parts.netloc}{path}')
+    except ConnectionOriginError:
+        raise ValueError(wrong) from None
+    # GitHub's own hosts answer http with a redirect to https: every call would work, and each would first send
+    # the token unencrypted. One missing letter is enough, so it is refused here
+    if origin.scheme == 'http' and f'.{origin.host}'.endswith(_GITHUB_OWN_HOSTS):
+        raise ValueError(HTTP_TO_GITHUB)
+    return origin.url
 
 
 def _read_app(app_id, private_key, installation_id) -> dict:

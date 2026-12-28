@@ -20,7 +20,7 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""The service description types: a credentials block's ``when``, and ``deprecated`` on a property."""
+"""The service description types: a credentials block's ``when`` and ``credentialModes``, and ``deprecated`` on a property."""
 
 from rocketride import types
 from rocketride.types import service
@@ -28,6 +28,10 @@ from rocketride.types import service
 
 def test_a_credentials_block_types_its_optional_when():
     assert 'when' in service.SERVICE_CREDENTIALS.__optional_keys__
+
+
+def test_a_credentials_block_types_its_optional_credential_modes():
+    assert 'credentialModes' in service.SERVICE_CREDENTIALS.__optional_keys__
 
 
 def test_a_property_types_its_optional_deprecated_flag():

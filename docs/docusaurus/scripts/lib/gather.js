@@ -359,7 +359,22 @@ function rewriteExampleRefs(body, nodeRel) {
 			new RegExp(String.raw`(\]\(|src=["']|href=["'])(?:\./)?${name}(?=[)"'])`, 'g'),
 			(_, prefix) => `${prefix}${base}/${nodeRel}/${name}`
 		);
-	const out = [rewrite('example.png', REPO_RAW), rewrite('example.pipe', REPO_BLOB)].reduce((s, f) => f(s), body);
+	let out = [rewrite('example.png', REPO_RAW), rewrite('example.pipe', REPO_BLOB)].reduce((s, f) => f(s), body);
+	// Relative links climbing out of a node folder to non-doc repo files
+	// (such as ../../../../examples/guild-agent.pipe) would otherwise be copied
+	// by Docusaurus into /assets/files/ and given a trailing slash under
+	// trailingSlash: true, producing 404 links. Resolve them against nodeRel
+	// to develop-pinned GitHub URLs.
+	out = out.replace(/(\]\(|src=["']|href=["'])((?:\.\.\/)+[^)"'\s]+)(?=[)"'])/g, (match, prefix, relTarget) => {
+		const [, rawPath, suffix = ''] = /^([^?#]*)(.*)$/.exec(relTarget);
+		if (rawPath.endsWith('/')) return match;
+		const ext = path.posix.extname(rawPath).toLowerCase();
+		if (!ext || ext === '.md' || ext === '.mdx') return match;
+		const resolved = path.posix.normalize(path.posix.join(nodeRel, rawPath));
+		if (resolved === '..' || resolved.startsWith('../') || path.posix.isAbsolute(resolved)) return match;
+		const base = /\.(png|jpe?g|gif|webp|svg)$/.test(ext) ? REPO_RAW : REPO_BLOB;
+		return `${prefix}${base}/${resolved}${suffix}`;
+	});
 	return sizeExampleImages(out, nodeRel);
 }
 
@@ -1032,6 +1047,7 @@ function assertNoUnexpectedPlaceholders(manifest, allowed = EXPECTED_PLACEHOLDER
 module.exports = {
 	gather,
 	withProviderIds,
+	rewriteExampleRefs,
 	docIdFor,
 	pageDescription,
 	nodeDescription,

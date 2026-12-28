@@ -35,7 +35,7 @@ The model settings (the selector, a custom model id and its token limits), the s
 To switch models, set `model` in the node's `config` to a model id from the Models table below. The model's token limits come with it, so nothing else changes:
 
 ```json
-{ "id": "llm_1", "provider": "rocketride.image_vision_gemini", "config": { "connection": "Google Gemini", "model": "models/gemini-4-neon" } }
+{ "id": "llm_1", "provider": "rocketride.image_vision_gemini", "config": { "connection": "Google", "model": "models/gemini-3-flash-preview" } }
 ```
 
 For a model that is not listed, set `model` to `custom` and give the model id and its context limit under `custom`:
@@ -45,7 +45,7 @@ For a model that is not listed, set `model` to `custom` and give the model id an
   "id": "llm_1",
   "provider": "rocketride.image_vision_gemini",
   "config": {
-    "connection": "Google Gemini",
+    "connection": "Google",
     "model": "custom",
     "custom": { "customModel": "<model id>", "modelTotalTokens": 1048576 }
   }
@@ -133,11 +133,14 @@ to perform on each image. The **Prompt** field defaults to
 
 ## Authentication
 
-The node has no `apikey` field and holds no key. Its service declares a `gemini`
-credential, so the key is the one held by an **Agent Connections** connection of the
-Google Gemini type: add one in Settings → Agent Connections with your Google AI API key
-(get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes the type's standard name when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its
-key when the pipeline starts. A pipeline
+The node has no `apikey` field and holds no key. Its service declares a `google`
+credential in its **API key** credential mode, so the key is the Gemini API key held by
+an **Agent Connections** connection of the **Google** type in that mode: add one in
+Settings → Agent Connections, choose **API key** as its credential and enter your Gemini
+API key from Google AI Studio (get one at [aistudio.google.com/apikey](https://aistudio.google.com/apikey)), then name it in the node's settings (yours, your team's or the workspace's; a node added on the canvas after your connections have loaded takes its default name, `Google API key` (the type's standard name then the title of the one mode this node takes), when a connection by that name is available to you, else the only connection of the type available to you; opening the settings of a node that names none selects that connection, and the node keeps it when you save the settings). The node fetches its
+key when the pipeline starts. The node takes only the API key mode: a Google connection
+in another mode (signed in as a user, or a service account) is refused when the pipeline
+starts. A pipeline
 started while the node names no connection is refused with `TASK_AUTH_REQUIRED`
 naming the node ("has no connection yet: pick one in its settings, or add one").
 
@@ -167,7 +170,7 @@ Retry behavior: one retry for transient errors (timeout, connection, `500`/`502`
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string (selector)` | **Model**<br/>Select the Gemini vision model to use<br/>One of: `models/gemini-helium`, `models/gemini-4-neon`, `models/gemini-4-hydrogen`, `models/gemini-4-carbon`, `models/gemini-3.8-flash`, `models/gemini-3.6-flash`, `models/gemini-3.5-flash-lite`, `models/gemini-2.5-flash-lite`, `models/gemini-3.1-flash-lite`, `models/gemini-3.1-flash-image-preview`, `models/gemini-3.1-pro-preview`, `models/gemini-2.5-pro`, `models/gemini-2.5-flash`, `custom` | `"models/gemini-helium"` |
+| `model` | `string (selector)` | **Model**<br/>Select the Gemini vision model to use<br/>One of: `models/gemini-2.5-flash-image`, `models/gemini-3-flash-preview`, `models/gemini-3-pro-image`, `models/gemini-3-pro-image-preview`, `models/gemini-3.1-flash-image`, `models/gemini-3.1-flash-lite-image`, `models/gemini-3.1-flash-lite-preview`, `models/gemini-3.1-pro-preview-customtools`, `models/gemini-3.5-flash`, `models/gemini-3.7-flash`, `models/gemini-4-argon`, `models/gemini-4-helium`, `models/gemini-flash-latest`, `models/gemini-flash-lite-latest`, `models/gemini-nano-banana-2.1`, `models/gemini-nano-banana-3`, `models/gemini-pro-latest`, `models/gemini-helium`, `models/gemini-4-neon`, `models/gemini-4-hydrogen`, `models/gemini-4-carbon`, `models/gemini-3.8-flash`, `models/gemini-3.6-flash`, `models/gemini-3.5-flash-lite`, `models/gemini-2.5-flash-lite`, `models/gemini-3.1-flash-lite`, `models/gemini-3.1-flash-image-preview`, `models/gemini-3.1-pro-preview`, `models/gemini-2.5-pro`, `models/gemini-2.5-flash`, `custom` | `"models/gemini-helium"` |
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `1048576` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. |  |

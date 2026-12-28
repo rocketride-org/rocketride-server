@@ -1371,3 +1371,62 @@ def test_mask_answer_does_not_parse_json_when_no_held_form_matches(control, monk
 
     # Invalid JSON with an escape-adjacent match falls back cleanly to plain masked text without raising
     assert credential_scrub.mask_answer({'bad': '{not valid "\\n12345678"'}, forms) == {'bad': '{not valid "\\***"'}
+
+
+def test_mask_strings_handles_deep_nesting_without_recursion_error(control):
+    """R14-C11-03-b2: deep dicts and lists (>1000 levels) mask iteratively."""
+    secret = 'fake-deep-test-' + '0' * 12
+    credential_scrub.register_values(control, [secret])
+
+    depth = 1200
+    node = f'key={secret}'
+    for _ in range(depth):
+        node = {'a': node}
+    masked = credential_scrub.mask_strings(node, [control])
+    cur = masked
+    for _ in range(depth):
+        cur = cur['a']
+    assert cur == 'key=***'
+
+    list_node = f'item={secret}'
+    for _ in range(depth):
+        list_node = [list_node]
+    masked_list = credential_scrub.mask_strings(list_node, [control])
+    cur_list = masked_list
+    for _ in range(depth):
+        cur_list = cur_list[0]
+    assert cur_list == 'item=***'
+
+    forms = credential_scrub.held_forms([control])
+    ans_node = json.dumps({'secret': secret})
+    for _ in range(depth):
+        ans_node = {'a': ans_node}
+    masked_ans = credential_scrub.mask_answer(ans_node, forms)
+    cur_ans = masked_ans
+    for _ in range(depth):
+        cur_ans = cur_ans['a']
+    assert json.loads(cur_ans)['secret'] == '***'
+
+
+def test_mask_strings_and_mask_answer_handle_cyclic_containers_safely(control):
+    """Cyclic containers fail safely (withhold/raise) instead of allocating without bound."""
+    secret = 'fake-cycle-test-' + '0' * 12
+    credential_scrub.register_values(control, [secret])
+
+    cyclic_list: list = [f'leak={secret}']
+    cyclic_list.append(cyclic_list)
+    assert credential_scrub.mask_strings(cyclic_list, [control]) == credential_scrub.WITHHELD
+
+    cyclic_dict: dict = {'k': f'leak={secret}'}
+    cyclic_dict['self'] = cyclic_dict
+    forms = credential_scrub.held_forms([control])
+    with pytest.raises(credential_scrub.MaskingFailed):
+        credential_scrub.mask_answer(cyclic_dict, forms)
+
+    # Shared non-cyclic DAG references are still walked and masked cleanly in every branch
+    shared = {'token': f'leak={secret}'}
+    dag = {'first': shared, 'second': shared}
+    assert credential_scrub.mask_strings(dag, [control]) == {
+        'first': {'token': 'leak=***'},
+        'second': {'token': 'leak=***'},
+    }

@@ -38,6 +38,8 @@ import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
 
+from rocketlib import debug
+
 from ai.account.base import OutOfCreditsError
 from ai.common.close_body import object_failed
 from ai.common.dap import DAPConn, TransportBase
@@ -73,6 +75,9 @@ _ENGINE_RELEASES: Set['asyncio.Task'] = set()
 #: ``release`` names a global key that controls of other callers may share
 #: (``TaskServer`` sends it when the last control using the key ends)
 SERVER_ONLY_SUBCOMMANDS = frozenset({'release'})
+
+#: Pipes a control remembers after their engine gave their slot to a later open (``TaskControl.handed_on``)
+MAX_HANDED_ON = 256
 
 #: How long a pipe stays in flight on the frames of its stream that went to the engine as events, when
 #: nothing ends that sooner. An event has no answer, so the engine's work on it is in flight until an
@@ -132,6 +137,54 @@ def _stream_settled(record: OpenPipe) -> None:
 
 #: The frames that carry a caller's data into the run's source: a pipe's open and a one-frame request
 _DATA_FRAMES = frozenset({'open', 'process'})
+
+
+def _object_error_text(body: Any) -> str:
+    """Extract the failure message from a close or process body carrying ``error``."""
+    if not isinstance(body, dict) or 'error' not in body:
+        return ''
+    err = body.get('error')
+    if isinstance(err, dict):
+        return str(err.get('message') or err.get('error') or '')
+    return str(err or '')
+
+
+def is_object_runtime_error(exc: Exception) -> bool:
+    """True for uncoded pipeline node RuntimeErrors, False for coded refusals (cancellation, billing, task errors)."""
+    from ai.account.base import SubscriptionRequiredError
+
+    from ..types import TaskError
+
+    return isinstance(exc, RuntimeError) and not isinstance(
+        exc, (TaskError, OutOfCreditsError, SubscriptionRequiredError)
+    )
+
+
+async def record_object_error(
+    server: Any,
+    control: 'TaskControl',
+    engine: 'TaskEngine',
+    message: str,
+    trace_id: str = '',
+) -> None:
+    """
+    Record a failed pipeline object's error where the run is watched (private status.errors + output/run log).
+
+    Best-effort: never masks or alters the request's reply or exception, never mutates a shared engine's
+    engine-level status, and never leaks an error to another holder or to OPS.
+    """
+    if not message or not callable(getattr(engine, 'report_to_owner', None)):
+        return
+    try:
+        from .. import credential_scrub
+
+        masked = credential_scrub.mask(message, [control.key])
+    except Exception as exc:
+        debug(f'Task {getattr(engine, "id", "?")}: object error mask failed: {type(exc).__name__}')
+        return
+    if not masked:
+        return
+    await engine.report_to_owner(control.key, masked, trace_id=trace_id, server=server)
 
 
 def _answered_trace(body: Any) -> str:
@@ -330,7 +383,9 @@ class DataCommands(DAPConn):
                 dispatch = getattr(self, 'deploy_dispatch', False) is True
                 self._server.admit_binding(control, frame.engine, frame.correlation_id, info, dispatch=dispatch)
             else:
-                frame = self._attached_binding(control, pipe_id, arguments.get('traceId'), caller)
+                frame = self._attached_binding(
+                    control, pipe_id, arguments.get('traceId'), caller, answered=subcommand != 'write_stream'
+                )
 
             # Step 3: forward with the caller stamped, as activity of this
             # control; a close retires its record whatever the engine answered.
@@ -360,6 +415,21 @@ class DataCommands(DAPConn):
                 try:
                     body = await self._forward(control, frame, request, arguments)
                     succeeded = True
+                    if subcommand in ('close', 'process') and object_failed(body):
+                        err_text = _object_error_text(body)
+                        if err_text:
+                            err_trace = (
+                                (frame.record.trace_id if frame.record is not None else '')
+                                or claimed
+                                or _answered_trace(body)
+                                or ''
+                            )
+                            await record_object_error(self._server, control, frame.engine, err_text, err_trace)
+                except RuntimeError as exc:
+                    if subcommand in ('close', 'process') and is_object_runtime_error(exc):
+                        err_trace = (frame.record.trace_id if frame.record is not None else '') or claimed or ''
+                        await record_object_error(self._server, control, frame.engine, str(exc), err_trace)
+                    raise
                 finally:
                     if subcommand == 'close' and frame.record is not None:
                         # Transport success is not object success: a close the
@@ -655,7 +725,12 @@ class DataCommands(DAPConn):
 
     @staticmethod
     def _attached_binding(
-        control: 'TaskControl', pipe_id: Any, trace_id: Any, caller: Tuple[str, str, str]
+        control: 'TaskControl',
+        pipe_id: Any,
+        trace_id: Any,
+        caller: Tuple[str, str, str],
+        *,
+        answered: bool = False,
     ) -> '_Frame':
         """
         The binding a write/close/cancel/tool frame names, from the control's open-pipe record.
@@ -695,6 +770,9 @@ class DataCommands(DAPConn):
             pipe_id: The slot the frame names.
             trace_id: The ``traceId`` the frame names, or None.
             caller: Who the frame is from (``caller_stamp.caller_identity``).
+            answered: Whether the engine answers the frame. One naming a pipe whose slot was handed on then
+                goes to that pipe's engine, which refuses it under its own request id and knows why the pipe
+                ended (``PIPE_RECLAIMED`` for one it reaped idle).
 
         Returns:
             The frame on the recorded engine, under the open's request id.
@@ -705,6 +783,12 @@ class DataCommands(DAPConn):
                 was opened as, or (for a frame naming no tree) is open on more
                 than one engine.
         """
+        # Step 0: a pipe that ended when its engine gave the slot out again: the engine says how it ended. The
+        # frame carries that pipe's request id, so the engine never runs it in the binding on the slot now
+        gone = control.handed_on.get(str(trace_id)) if answered and trace_id is not None else None
+        if gone is not None and gone.opener == caller:
+            return _Frame(engine=gone.engine, correlation_id=gone.correlation_id, record=gone)
+
         # Step 1: the slot's records the caller opened, on the caller's control. Another caller's are left out
         # before anything below looks at the slot, so each answer is the one it would be without them
         records = [record for record in control.open_pipes.get(pipe_id) or [] if record.opener == caller]
@@ -888,6 +972,10 @@ class DataCommands(DAPConn):
         # slot's pipes on other engines stay
         for ended in [record for record in control.open_pipes.get(slot, []) if record.engine is frame.engine]:
             self._retire(control, ended, False)
+            if ended.trace_id:
+                control.handed_on[ended.trace_id] = ended
+                if len(control.handed_on) > MAX_HANDED_ON:
+                    del control.handed_on[next(iter(control.handed_on))]
 
         # Step 3: the new pipe's record, its count, and its request tree claimed for the control
         control.open_pipes.setdefault(slot, []).append(

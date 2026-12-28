@@ -439,6 +439,196 @@ async def test_a_row_holding_its_url_only_as_its_origin_serves_it_as_url(keyring
     assert body['fields'] == {'url': URL, 'apikey': 'placeholder-old-key'}
 
 
+# ==== A connection with credential modes =========================================================
+
+#: The arangoish server the moded rows below name.
+ARANGO = 'https://arango.example:8529'
+
+
+def _moded(keyring, monkeypatch, row_id, kind, plain, sealed, *, modes=()):
+    """
+    Serve the fixture's moded types (arangoish and googleish), hold one row of ``kind``, and make every node declare it.
+
+    ``modes`` is the node's ``credentialModes``: none takes every mode.
+    """
+    import json
+
+    from ai.credentials import credential_types as types_module
+
+    from ...credentials.types_fixture import arangoish, googleish
+
+    schemas = {'arangoish': {**arangoish(), 'type': 'arangoish'}, 'googleish': {**googleish(), 'type': 'googleish'}}
+    table = types_module.CredentialTypes.from_mapping(schemas, strict=True)
+    monkeypatch.setattr(types_module, 'credential_types', lambda: table)
+    monkeypatch.setattr(types_module, 'load_credential_types', lambda: schemas)
+    keyring.put(AccountRef(row_id, 'user', kind, NAME, '', plain, {}), 'user-a', json.dumps(sealed))
+    monkeypatch.setattr(
+        task_credentials,
+        'node_credential',
+        lambda provider, stored: task_credentials.CredentialDecl(kind, credential_modes=tuple(modes)),
+    )
+    return _control(row_id, type_name=kind)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'plain, sealed, served',
+    [
+        (
+            {'url': ARANGO, 'credentialMode': 'jwt'},
+            {'jwt.token': 'placeholder-jwt'},
+            {'url': ARANGO, 'credentialMode': 'jwt', 'token': 'placeholder-jwt'},
+        ),
+        (
+            {'url': ARANGO, 'credentialMode': 'basic', 'basic.user': 'root'},
+            {'basic.password': 'placeholder-pw'},
+            {'url': ARANGO, 'credentialMode': 'basic', 'user': 'root', 'password': 'placeholder-pw'},
+        ),
+    ],
+    ids=['jwt', 'basic'],
+)
+async def test_a_moded_connection_hands_its_mode_and_fields_by_short_name(keyring, monkeypatch, plain, sealed, served):
+    """The node reads ``fields['token']`` whatever mode holds it; the row keeps it under ``jwt.token``."""
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, sealed)
+
+    body = await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+    assert body['fields'] == served
+
+
+@pytest.mark.asyncio
+async def test_a_moded_connection_never_hands_a_field_of_another_mode(keyring, monkeypatch):
+    """A row holding another mode's field (written before the mode check, or by hand): that field stays behind."""
+    plain = {'url': ARANGO, 'credentialMode': 'jwt', 'basic.user': 'root'}
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, {'jwt.token': 'tk', 'basic.password': 'pw'})
+
+    body = await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+    assert body['fields'] == {'url': ARANGO, 'credentialMode': 'jwt', 'token': 'tk'}
+
+
+@pytest.mark.asyncio
+async def test_a_moded_connections_secret_handed_by_its_short_name_is_masked_in_the_controls_output(
+    keyring, monkeypatch
+):
+    """The secret names follow the fields to their short names, so what the node is handed is masked."""
+    from ai.modules.task import credential_scrub
+
+    plain = {'url': ARANGO, 'credentialMode': 'basic', 'basic.user': 'root'}
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, {'basic.password': 'placeholder-arango-pw'})
+    try:
+        await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+        line = 'login refused: placeholder-arango-pw'
+        assert credential_scrub.mask(line, [control.key]) == 'login refused: ***'
+    finally:
+        credential_scrub.release_control(control.key)
+
+
+@pytest.mark.asyncio
+async def test_a_moded_connection_stating_no_mode_is_refused_and_nothing_of_its_secret_is_handed(keyring, monkeypatch):
+    """A row saved before its type had modes: refused before anything is done with its secret."""
+    from ai.modules.task import credential_scrub
+
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', {'url': ARANGO}, {'token': 'placeholder-old-token'})
+
+    with pytest.raises(RuntimeError) as refused:
+        await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+    assert str(refused.value) == (
+        'credential.get: unavailable: the connection states no credential mode: save it again with one'
+    )
+    assert 'placeholder-old-token' not in str(refused.value)
+    # Nothing was handed, so nothing is held for masking
+    assert credential_scrub.mask('placeholder-old-token', [control.key]) == 'placeholder-old-token'
+
+
+@pytest.mark.asyncio
+async def test_a_connection_in_a_mode_the_node_does_not_take_is_refused(keyring, monkeypatch):
+    plain = {'url': ARANGO, 'credentialMode': 'jwt'}
+    control = _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, {'jwt.token': 'tk'}, modes=('basic',))
+
+    with pytest.raises(RuntimeError) as refused:
+        await _fetch(_bound(control), 'cid-1', type_name='arangoish')
+
+    assert str(refused.value) == (
+        'credential.get: connection_mismatch: the connection is in a credential mode the node does not take'
+    )
+    # A node that takes the mode is served
+    _moded(keyring, monkeypatch, 'row-m', 'arangoish', plain, {'jwt.token': 'tk'}, modes=('basic', 'jwt'))
+    assert (await _fetch(_bound(control), 'cid-1', type_name='arangoish'))['fields']['token'] == 'tk'
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_in_a_mode_the_node_does_not_take_is_refused_before_its_grant_is_refreshed(
+    keyring, monkeypatch
+):
+    """A node taking only a service account is never the reason a user's sign-in is refreshed, or signed out."""
+    from ai.credentials import signin
+
+    served = []
+    monkeypatch.setattr(signin, 'serve_grant', lambda *args: served.append(args) or dict(args[2]))
+    control = _moded(
+        keyring,
+        monkeypatch,
+        'row-g',
+        'googleish',
+        {'credentialMode': 'user'},
+        {'user.grant': '{"access_token": "at", "refresh_token": "rt"}'},
+        modes=('serviceAccount',),
+    )
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: connection_mismatch: .*credential mode'):
+        await _fetch(_bound(control), 'cid-1', type_name='googleish')
+
+    assert served == []
+
+
+@pytest.mark.asyncio
+async def test_a_service_account_of_a_sign_in_type_is_served_its_key_with_no_grant_service(keyring, monkeypatch):
+    from ai.credentials import signin
+
+    monkeypatch.setattr(signin, 'serve_grant', lambda *args: pytest.fail('a service account is no sign-in'))
+    control = _moded(
+        keyring,
+        monkeypatch,
+        'row-g',
+        'googleish',
+        {'credentialMode': 'serviceAccount'},
+        {'serviceAccount.serviceAccountKey': 'placeholder-sa-key'},
+    )
+
+    body = await _fetch(_bound(control), 'cid-1', type_name='googleish')
+
+    assert body['fields'] == {'credentialMode': 'serviceAccount', 'serviceAccountKey': 'placeholder-sa-key'}
+
+
+@pytest.mark.asyncio
+async def test_a_user_mode_sign_in_is_served_through_the_grant_service_at_its_path(keyring, monkeypatch):
+    from ai.credentials import signin
+
+    asked = []
+
+    def serve_grant(row_id, org_id, fields, path):
+        asked.append((row_id, path))
+        return {**fields, path: '{"access_token": "at-served"}'}
+
+    monkeypatch.setattr(signin, 'serve_grant', serve_grant)
+    control = _moded(
+        keyring,
+        monkeypatch,
+        'row-g',
+        'googleish',
+        {'credentialMode': 'user'},
+        {'user.grant': '{"access_token": "at", "refresh_token": "rt"}'},
+    )
+
+    body = await _fetch(_bound(control), 'cid-1', type_name='googleish')
+
+    assert asked == [('row-g', 'user.grant')]
+    assert body['fields'] == {'credentialMode': 'user', 'grant': '{"access_token": "at-served"}'}
+
+
 # ==== The binding ================================================================================
 
 
@@ -635,9 +825,9 @@ async def test_a_sign_in_the_provider_refuses_ends_the_runs_on_the_connection_in
     from ai.credentials import signin
 
     keyring.add('row-a', 'user', 'user-a', 'placeholder-a-key')
-    monkeypatch.setattr(signin, 'is_sign_in_type', lambda type_name: True)
+    monkeypatch.setattr(signin, 'grant_path', lambda type_name, fields: 'grant')
 
-    def refused(row_id, org_id, fields):
+    def refused(row_id, org_id, fields, path):
         raise signin.SignInNeeded('the provider refused the grant')
 
     monkeypatch.setattr(signin, 'serve_grant', refused)
@@ -1352,6 +1542,107 @@ async def test_a_stack_index_the_control_has_no_component_at_is_refused(keyring)
     with pytest.raises(RuntimeError, match=r'^credential\.get: not_declared: '):
         await _fetch(engine, 'cid-1', node='store_e2')
     assert keyring.read == []
+
+
+@pytest.mark.asyncio
+async def test_a_mid_run_credential_refusal_reports_to_status_and_output_without_leaking_on_shared(
+    keyring, monkeypatch
+):
+    """A disabled-connection refusal records on private status + output, and on shared only to the owning trace."""
+    from rocketride import EVENT_TYPE
+
+    # Private engine: disabled connection populates _status.errors and forwards console output
+    control = _control('row-a')
+    engine = _bound(control, _caller('user-a'))
+    engine._status = SimpleNamespace(errors=[])
+    engine._status_updated = False
+    engine._holds = {control.key: True}
+    engine._runs_here = lambda key: key == control.key
+    forwarded = []
+
+    async def capture_forward(ev_type, msg):
+        forwarded.append((ev_type, msg))
+
+    engine._forward_task_event = capture_forward
+    engine.build_event = lambda name, body=None, **kw: {'event': name, 'body': body or {}}
+
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(engine, 'cid-1')
+
+    assert engine._status_updated is True
+    assert len(engine._status.errors) == 1
+    assert 'store_1' in engine._status.errors[0]
+    assert 'unavailable' in engine._status.errors[0]
+    assert len(forwarded) == 1
+    assert forwarded[0][0] == EVENT_TYPE.OUTPUT
+    assert 'store_1' in forwarded[0][1]['body']['output']
+    assert 'unavailable' in forwarded[0][1]['body']['output']
+
+    # Shared engine: never writes _status.errors; emits output only for a live trace owned by the control
+    forwarded.clear()
+    shared_engine = _bound(control, _caller('user-a'))
+    shared_engine.shared = True
+    shared_engine._status = SimpleNamespace(errors=[])
+    shared_engine._status_updated = False
+    shared_engine._holds = {control.key: True}
+    shared_engine._runs_here = lambda key: key == control.key
+    shared_engine._forward_task_event = capture_forward
+    shared_engine.build_event = lambda name, body=None, **kw: {'event': name, 'body': body or {}}
+    shared_engine.trace_ref = lambda tid: f'1.1.{tid}'
+    trace_map = {
+        '1.1.7': SimpleNamespace(control_key=control.key, late=False),
+        '1.1.8': SimpleNamespace(control_key=control.key, late=True),
+        '1.1.9': SimpleNamespace(control_key='other-control', late=False),
+    }
+    shared_engine._server.trace_owners = SimpleNamespace(owner=trace_map.get)
+
+    # Without a bound trace_id: nothing emitted, status.errors untouched
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(shared_engine, 'cid-1')
+    assert shared_engine._status.errors == []
+    assert shared_engine._status_updated is False
+    assert forwarded == []
+
+    # Late or foreign-owned trace: nothing emitted on shared engine
+    for tid in (8, 9):
+        shared_engine._bindings['cid-1'] = shared_engine._bindings['cid-1']._replace(trace_id=tid)
+        with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+            await _fetch(shared_engine, 'cid-1')
+    assert forwarded == []
+
+    # Live trace owned by the control: emitted with traceId, status.errors & _status_updated untouched
+    shared_engine._bindings['cid-1'] = shared_engine._bindings['cid-1']._replace(trace_id=7)
+    with pytest.raises(RuntimeError, match=r'^credential\.get: unavailable: '):
+        await _fetch(shared_engine, 'cid-1')
+    assert shared_engine._status.errors == []
+    assert shared_engine._status_updated is False
+    assert len(forwarded) == 1
+    assert forwarded[0][1]['body']['traceId'] == '1.1.7'
+    assert 'store_1' in forwarded[0][1]['body']['output']
+
+    # Step 4b no_binding (binding ended mid-read): never writes _status.errors or emits output
+    forwarded.clear()
+    keyring.add('row-live', 'user', 'user-a', 'placeholder-live-key')
+    ending_control = _control('row-live')
+    ending_engine = _bound(ending_control, _caller('user-a'))
+    ending_engine._status = SimpleNamespace(errors=[])
+    ending_engine._status_updated = False
+    ending_engine._holds = {ending_control.key: True}
+    ending_engine._runs_here = lambda key: key == ending_control.key
+    ending_engine._forward_task_event = capture_forward
+    ending_engine.build_event = lambda name, body=None, **kw: {'event': name, 'body': body or {}}
+    real_read = node_credentials._read_row
+
+    def end_during_read(*args, **kwargs):
+        ending_engine._bindings.pop('cid-1', None)
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(node_credentials, '_read_row', end_during_read)
+    with pytest.raises(RuntimeError, match=r'^credential\.get: no_binding: '):
+        await _fetch(ending_engine, 'cid-1')
+    assert ending_engine._status.errors == []
+    assert ending_engine._status_updated is False
+    assert forwarded == []
 
 
 @pytest.mark.asyncio

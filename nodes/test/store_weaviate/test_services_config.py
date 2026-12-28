@@ -24,20 +24,19 @@
 """
 What the Weaviate node's stored config resolves to.
 
-The host type is one selector with one default, so an unconfigured node
-reaches its own server the way it always did, and every branch the selector
-offers resolves. Neither branch holds an address, a port or a key: those are
-the fields of the node's Weaviate connection (test_connection.py), so the
-resolved config carries the host type, the score, the collection and the
-tool name only.
+The node's config is flat: the score, the collection and the tool name. The
+host type (your own server or Weaviate Cloud), the address, the gRPC port and
+the key are the fields of the node's Weaviate connection (test_connection.py),
+so one config serves callers whose Weaviate is hosted either way, and a config
+that still stores the former host type does not resolve.
 """
 
 import pytest
 import rocketlib
 from rocketlib.config import ConfigError, resolveConfig
 
-#: What a resolved config of either host type holds: the address and the key are the connection's.
-_KEYS = {'profile', 'score', 'collection', 'serverName'}
+#: What a resolved config holds: the host type, the address and the key are the connection's.
+_KEYS = {'score', 'collection', 'serverName'}
 
 
 def _resolve(conn_config):
@@ -47,30 +46,26 @@ def _resolve(conn_config):
     return resolveConfig(schema, conn_config)
 
 
-def test_an_unconfigured_node_connects_to_a_local_server():
-    """The default branch is an own server; where it answers is the connection's, so nothing is left to fill in."""
+def test_an_unconfigured_node_resolves_to_its_defaults():
+    """Nothing about the server is the node's, so nothing is left to fill in."""
     config = _resolve({})
 
-    assert config['profile'] == 'local'
     assert config['collection'] == 'ROCKETRIDE'
+    assert config['serverName'] == 'weaviate'
     assert set(config.to_dict()) == _KEYS
 
 
-def test_the_cloud_branch_resolves_with_no_host_or_key():
-    """Weaviate Cloud's cluster and key are the connection's: the branch needs nothing more of the node."""
-    config = _resolve({'profile': 'cloud'})
-
-    assert config['profile'] == 'cloud'
-    assert set(config.to_dict()) == _KEYS
-
-
-def test_an_empty_block_of_either_branch_is_nothing_set():
-    """A branch whose leaves are all shared still owns a block: an empty one stored for it is not an unknown key."""
-    config = _resolve({'profile': 'local', 'cloud': {}, 'local': {}})
-
-    assert config['profile'] == 'local'
-
-
-def test_a_stale_branch_value_is_an_error():
-    with pytest.raises(ConfigError, match='profile'):
-        _resolve({'profile': 'hybrid'})
+@pytest.mark.parametrize(
+    'stored, key',
+    [
+        ({'profile': 'local'}, 'profile'),
+        ({'profile': 'cloud'}, 'profile'),
+        ({'cloud': {}}, 'cloud'),
+        ({'local': {}}, 'local'),
+    ],
+    ids=['profile-local', 'profile-cloud', 'cloud-block', 'local-block'],
+)
+def test_the_former_host_type_is_an_unknown_key(stored, key):
+    """No conversion: the host type is the connection's, and a saved pipeline that still stores it is refused."""
+    with pytest.raises(ConfigError, match=f'unknown config key "{key}'):
+        _resolve(stored)

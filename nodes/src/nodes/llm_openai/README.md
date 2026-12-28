@@ -29,7 +29,7 @@ The model settings (the selector, a custom model id and its token limits) and th
 To switch models, set `model` in the node's `config` to a model id from the Models table below. The model's token limits come with it, so nothing else changes:
 
 ```json
-{ "id": "llm_1", "provider": "rocketride.llm_openai", "config": { "connection": "OpenAI", "model": "gpt-6.3-astra" } }
+{ "id": "llm_1", "provider": "rocketride.llm_openai", "config": { "connection": "OpenAI", "model": "gpt-6-astra-healthcare" } }
 ```
 
 For a model that is not listed, set `model` to `custom` and give the model id and its context limit under `custom`:
@@ -157,7 +157,7 @@ chooses for the node; the real group's key is read from `ROCKETRIDE_OPENAI_KEY`.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string (selector)` | **Model**<br/>LLM model<br/>One of: `gpt-6.3-astra`, `chat-latest`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.3-chat-latest`, `gpt-5.2`, `gpt-5.2-chat-latest`, `gpt-5.1`, `gpt-5.1-chat-latest`, `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-chat-latest`, `gpt-oss-120b`, `gpt-oss-20b`, `o3-pro`, `o3`, `o4-mini`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `o3-mini`, `o1`, `gpt-4o-mini`, `gpt-4o`, `gpt-4-turbo`, `gpt-4-turbo-preview`, `gpt-3.5-turbo`, `gpt-4`, `custom` | `"gpt-6.2-sol"` |
+| `model` | `string (selector)` | **Model**<br/>LLM model<br/>One of: `gpt-6-astra-healthcare`, `gpt-6-luna-healthcare`, `gpt-6.1-sol-healthcare`, `gpt-6.1-terra-healthcare`, `gpt-6.2-astra-healthcare`, `gpt-6.2-sol-healthcare`, `gpt-6.3-astra-healthcare`, `gpt-6.3-astra`, `chat-latest`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.5-pro`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.4`, `gpt-5.4-pro`, `gpt-5.3-chat-latest`, `gpt-5.2`, `gpt-5.2-chat-latest`, `gpt-5.1`, `gpt-5.1-chat-latest`, `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-chat-latest`, `gpt-oss-120b`, `gpt-oss-20b`, `o3-pro`, `o3`, `o4-mini`, `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`, `o3-mini`, `o1`, `gpt-4o-mini`, `gpt-4o`, `gpt-4-turbo`, `gpt-4-turbo-preview`, `gpt-3.5-turbo`, `gpt-4`, `custom` | `"gpt-6.2-sol"` |
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `16384` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `128000` |

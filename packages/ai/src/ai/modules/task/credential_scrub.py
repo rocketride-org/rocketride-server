@@ -1361,15 +1361,44 @@ def _engine_cut_members(trace: Any) -> List[str]:
     return cut
 
 
-def _walk(value: Any, forms: Sequence[str]) -> Any:
+def _walk(value: Any, forms: Sequence[str], leaf: Optional[Callable[[str], str]] = None) -> Any:
     """``value`` with every text inside it masked: mappings' keys and values, and lists, walked."""
+    mask_val = leaf or (lambda text: _mask_with(text, forms) if text else text)
     if isinstance(value, str):
-        return _mask_with(value, forms) if value else value
-    if isinstance(value, Mapping):
-        return {_walk(name, forms): _walk(item, forms) for name, item in value.items()}
-    if isinstance(value, list):
-        return [_walk(item, forms) for item in value]
-    return value
+        return mask_val(value)
+    if not isinstance(value, (Mapping, list)):
+        return value
+    root: Any = {} if isinstance(value, Mapping) else [None] * len(value)
+    active: Set[int] = {id(value)}
+    stack: List[Tuple[Any, Any, Any]] = [
+        (value, root, iter(value.items()) if isinstance(value, Mapping) else enumerate(value))
+    ]
+    while stack:
+        src, dst, it = stack[-1]
+        try:
+            key_or_idx, item = next(it)
+        except StopIteration:
+            stack.pop()
+            active.discard(id(src))
+            continue
+        out_key = (
+            _mask_with(key_or_idx, forms)
+            if isinstance(src, Mapping) and isinstance(key_or_idx, str) and key_or_idx
+            else key_or_idx
+        )
+        if isinstance(item, str):
+            dst[out_key] = mask_val(item)
+        elif isinstance(item, (Mapping, list)):
+            item_id = id(item)
+            if item_id in active:
+                raise ValueError('cyclic container in credential_scrub._walk')
+            child: Any = {} if isinstance(item, Mapping) else [None] * len(item)
+            dst[out_key] = child
+            active.add(item_id)
+            stack.append((item, child, iter(item.items()) if isinstance(item, Mapping) else enumerate(item)))
+        else:
+            dst[out_key] = item
+    return root
 
 
 def mask(text: Any, control_keys: Iterable[str]) -> Any:
@@ -1575,25 +1604,18 @@ def mask_answer(body: Any, forms: Sequence[str]) -> Any:
     if not forms:
         return body
 
-    def walk(value: Any) -> Any:
-        if isinstance(value, str):
-            if not value:
-                return value
-            spans = held_spans(value, forms)
-            if not spans:
-                return value
-            if _JSON_OPEN.match(value) is not None:
-                return _mask_json_spans(value, spans, forms)
-            return replace_spans(value, spans, lambda _held: MASK)
-        if isinstance(value, Mapping):
-            # A key is masked as text: a held value used as a key reaches nobody either
-            return {_walk(name, forms): walk(item) for name, item in value.items()}
-        if isinstance(value, list):
-            return [walk(item) for item in value]
-        return value
+    def mask_leaf(text: str) -> str:
+        if not text:
+            return text
+        spans = held_spans(text, forms)
+        if not spans:
+            return text
+        if _JSON_OPEN.match(text) is not None:
+            return _mask_json_spans(text, spans, forms)
+        return replace_spans(text, spans, lambda _held: MASK)
 
     try:
-        return walk(body)
+        return _walk(body, forms, leaf=mask_leaf)
     except Exception as e:
         raise MaskingFailed(type(e).__name__) from None
 

@@ -59,6 +59,7 @@
  */
 
 import * as fs from 'fs';
+import { readIncludeEntry } from '../client/app-source.js';
 import { appSlugOf } from '../client/deploy-helpers.js';
 import * as path from 'path';
 import AdmZip from 'adm-zip';
@@ -515,39 +516,6 @@ export function collectPackedFiles(workspaceRoot: string, packRoots: string[], l
 // =============================================================================
 // INCLUDE VALIDATION
 // =============================================================================
-
-/**
- * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
- *
- * Normalization and validation travel together on purpose. They were split once -- preflight
- * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
- * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
- * checks then asked about the workspace root itself and passed. A preflight that approves what the
- * deploy will reject is worse than one that is merely strict.
- *
- * @param item - The entry exactly as the manifest spells it.
- * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
- */
-function readIncludeEntry(item: string): { entry: string; problem: string | null } {
-	const entry = item.replace(/[\\]/g, '/').replace(/[/]+$/, '');
-	if (!entry) {
-		return { entry, problem: 'appManifest.include contains an empty entry.' };
-	}
-	// workspace-relative means RELATIVE — no absolute paths, no drive letters, and no `..` escapes
-	const parts = entry.split('/');
-	if (entry.startsWith('/') || entry.includes(':') || parts.includes('..') || parts.includes('.')) {
-		return {
-			entry,
-			problem: `appManifest.include entry "${item}" must be a plain workspace-relative path (no absolute paths, drive letters, "." or "..").`,
-		};
-	}
-	// An interior `//` is not a segment: the filesystem reads `apps//clock` as `apps/clock`, and
-	// so does the deploy, but the pack used the entry's own TEXT as the zip name, so the zip
-	// carried `apps//clock/...` and verify -- comparing the clean path -- reported the asset
-	// missing from an app that deploys correctly. Dropped here, AFTER the checks above, so a
-	// leading slash is still refused as the absolute path it is rather than filtered away.
-	return { entry: parts.filter(Boolean).join('/'), problem: null };
-}
 
 /**
  * Reads and validates the app's `appManifest.include` list.

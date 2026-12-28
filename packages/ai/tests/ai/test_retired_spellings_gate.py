@@ -32,7 +32,8 @@ the source tree and fails on any of them outside
   its test file;
 - the frozen contract version files (``contract/versions/``), which are
   history and are never edited;
-- the release notes (``CHANGELOG.md``), which name the spellings they retire;
+- the release notes (``CHANGELOG.md``, and ``changelog.d/`` with the entries that
+  wait for it), which name the spellings they retire;
 - this file.
 """
 
@@ -83,7 +84,7 @@ def _source_files() -> 'list[str]':
 
 def _allowed(path: str) -> bool:
     """True for the files allowed to spell the retired forms."""
-    return path in ALLOWED or '/contract/versions/' in f'/{path}'
+    return path in ALLOWED or path.startswith('changelog.d/') or '/contract/versions/' in f'/{path}'
 
 
 def test_no_retired_audience_spelling_outside_the_translator_and_the_frozen_contracts():

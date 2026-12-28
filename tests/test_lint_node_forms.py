@@ -182,14 +182,16 @@ def test_the_members_the_engine_reads_are_a_nodes_own_and_are_kept(tmp_path):
     assert rules(root) == []
 
 
-def test_a_block_naming_one_of_its_field_groups_is_a_form(tmp_path):
-    """A block's oneOf (a password or a token) is read by the engine and the server, so a form carries it."""
+def test_a_block_carrying_one_of_is_refused_as_the_engine_refuses_an_unknown_member(tmp_path):
+    """Before: a block's oneOf (a password or a token) was a form's member. The ways in are credential modes now."""
     service = form(oneOf=[['key'], ['token']])
     service['credentials']['properties'] = ['thing.key', 'thing.token']
     service['propertyDefinitions']['thing.token'] = {'type': 'string', 'title': 'Token', 'secret': True}
     root = write_tree(tmp_path, {'a_node/services.json': service})
 
-    assert rules(root) == []
+    found = LINT.lint(root, secrets={})
+    assert [finding.rule for finding in found] == ['block-member']
+    assert '"oneOf"' in found[0].detail and 'credentialMode' in found[0].detail
 
 
 def test_a_block_with_no_properties_is_still_the_proxys(tmp_path):
@@ -220,17 +222,37 @@ def test_a_field_a_shared_definitions_file_defines_is_defined_for_every_form_tha
     assert rules(root) == []
 
 
-def test_a_form_field_that_is_a_group_or_a_selector_is_refused(tmp_path):
-    """A form's fields are top-level values a person enters, never a group or a selector."""
+def test_a_form_field_that_is_a_group_is_refused(tmp_path):
+    """The node and the server read a connection's fields at the top level and in its mode only, never in a group."""
     group = form()
     group['propertyDefinitions']['thing.key'] = {'type': 'object', 'properties': [{'name': 'inner', 'type': 'string'}]}
+
+    assert rules(write_tree(tmp_path, {'a_node/services.json': group})) == ['group']
+
+
+def test_a_selector_holding_fields_that_is_not_the_credential_mode_is_refused(tmp_path):
+    """Only the selector named credentialMode holds fields, so a form has one at most."""
     selector = form()
     selector['propertyDefinitions']['thing.key'] = {
         'type': 'string',
         'enum': {'a': {'title': 'A', 'properties': [{'name': 'inner', 'type': 'string'}]}},
     }
-    assert rules(write_tree(tmp_path / 'group', {'a_node/services.json': group})) == ['nested-field']
-    assert rules(write_tree(tmp_path / 'selector', {'a_node/services.json': selector})) == ['nested-field']
+    found = LINT.lint(write_tree(tmp_path, {'a_node/services.json': selector}), secrets={})
+
+    assert [finding.rule for finding in found] == ['credential-mode']
+    assert 'only the selector named credentialMode' in found[0].detail
+
+
+def test_a_selector_whose_branches_hold_no_fields_is_a_plain_field(tmp_path):
+    """A choice among values (a region) holds no fields, so any name may have it."""
+    service = form(properties=['thing.key', 'thing.region'])
+    service['propertyDefinitions']['thing.region'] = {
+        'type': 'string',
+        'title': 'Region',
+        'enum': {'eu': {'title': 'Europe'}, 'us': {'title': 'United States'}},
+    }
+
+    assert rules(write_tree(tmp_path, {'a_node/services.json': service})) == []
 
 
 def test_a_field_whose_base_is_a_group_is_refused_as_a_group_written_out_is(tmp_path):
@@ -241,7 +263,7 @@ def test_a_field_whose_base_is_a_group_is_refused_as_a_group_written_out_is(tmp_
         'thing.box': {'type': 'object', 'properties': [{'name': 'inner', 'type': 'string'}]},
     }
 
-    assert rules(write_tree(tmp_path, {'a_node/services.json': aliased})) == ['nested-field']
+    assert rules(write_tree(tmp_path, {'a_node/services.json': aliased})) == ['group']
 
 
 def test_a_field_whose_base_leads_back_to_itself_is_reported(tmp_path):
@@ -271,16 +293,305 @@ def test_a_revision_git_cannot_read_fails_the_lint_rather_than_passing_it():
         LINT.service_files(ROOT, 'no-such-revision-of-this-repository')
 
 
-def test_a_name_the_file_defines_only_inside_a_group_is_refused(tmp_path):
-    """A field nested in another definition is not a top-level field of the form."""
+def test_a_name_the_file_defines_only_inside_a_group_is_undefined(tmp_path):
+    """A field written inline inside another definition is no definition the form can list."""
     nested = form(properties=['thing.key', 'thing.inner'])
     nested['propertyDefinitions']['thing.box'] = {
         'type': 'object',
         'properties': [{'name': 'thing.inner', 'type': 'string'}],
     }
-    found = rules(write_tree(tmp_path, {'a_node/services.json': nested}))
-    # Named as nested, not as undefined; the engine's own resolution misses it as well
-    assert 'nested-field' in found and 'undefined-property' not in found
+
+    assert 'undefined-property' in rules(write_tree(tmp_path, {'a_node/services.json': nested}))
+
+
+# =============================================================================
+# Credential modes
+# =============================================================================
+
+
+def moded(**over):
+    """
+    A form a connection fills one of two ways, stated by its credentialMode selector, with ``over`` over its block.
+
+    The server's URL is shared by both modes; ``personal`` holds a token, ``app`` an app's ID and key.
+    """
+    service = form(properties=['thing.url', 'thing.credentialMode'], **over)
+    service['propertyDefinitions'] = {
+        'thing.url': {'type': 'string', 'title': 'Server'},
+        'thing.credentialMode': {
+            'type': 'string',
+            'title': 'Sign in with',
+            'default': 'personal',
+            'enum': {
+                'personal': {'title': 'Personal token', 'properties': ['thing.token']},
+                'app': {'title': 'App', 'properties': ['thing.appId', 'thing.privateKey']},
+            },
+        },
+        'thing.token': {'type': 'string', 'title': 'Token', 'secret': True, 'required': True},
+        'thing.appId': {'type': 'string', 'title': 'App ID', 'required': True},
+        'thing.privateKey': {'type': 'string', 'title': 'Private key', 'secret': True, 'format': 'textarea'},
+    }
+    return service
+
+
+def modes(service):
+    """The ``credentialMode`` selector's branches of a fixture, to write a case into."""
+    return service['propertyDefinitions']['thing.credentialMode']['enum']
+
+
+def lint_one(tmp_path, service, secrets=None):
+    """What the lint reports for one file, ``secrets`` standing in for the committed list."""
+    return LINT.lint(write_tree(tmp_path, {'a_node/services.json': service}), secrets=secrets or {})
+
+
+def test_a_form_with_two_credential_modes_and_nodes_taking_some_of_them_is_right(tmp_path):
+    """Nodes of one type declare one form; which of its modes each takes is the node's own, as scopes are."""
+    root = write_tree(
+        tmp_path,
+        {
+            'a_node/services.json': moded(credentialModes=['app']),
+            'b_node/services.json': moded(credentialModes=['personal', 'app']),
+            'c_node/services.json': moded(),
+        },
+    )
+
+    assert rules(root, secrets={'thing': ['token', 'privateKey']}) == []
+
+
+def test_a_modes_own_field_is_kept_under_the_mode_and_a_field_every_mode_lists_beside_it(tmp_path):
+    """As the engine expands the branches: ``<mode>.<field>``, and a specifier in every branch is resolved once."""
+    service = moded()
+    modes(service)['personal']['properties'].append('thing.timeout')
+    modes(service)['app']['properties'].append('thing.timeout')
+    service['propertyDefinitions']['thing.timeout'] = {'type': 'number', 'title': 'Timeout'}
+
+    fields = LINT.resolve_form(service['credentials']['properties'], service['propertyDefinitions'], {})
+    found = [(field['path'], mode) for field, mode in LINT.every_field(fields.values())]
+
+    assert found == [
+        ('url', None),
+        ('credentialMode', None),
+        ('personal.token', 'personal'),
+        ('timeout', None),
+        ('app.appId', 'app'),
+        ('app.privateKey', 'app'),
+    ]
+    assert rules(write_tree(tmp_path, {'a_node/services.json': service})) == []
+
+
+def test_a_credential_mode_field_that_is_not_a_selector_is_refused(tmp_path):
+    service = moded()
+    service['propertyDefinitions']['thing.credentialMode'] = {
+        'type': 'string',
+        'title': 'Sign in with',
+        'enum': [['personal', 'Personal token'], ['app', 'App']],
+    }
+
+    found = lint_one(tmp_path, service)
+    assert [finding.rule for finding in found] == ['credential-mode']
+    assert 'not a selector' in found[0].detail
+
+
+@pytest.mark.parametrize(
+    ('branches', 'said'),
+    [({}, 'has no credential mode'), ({'personal': 'Personal token'}, 'is not an object')],
+    ids=['no-mode', 'mode-not-an-object'],
+)
+def test_a_credential_mode_selector_with_no_mode_or_a_mode_that_is_no_object_is_refused(tmp_path, branches, said):
+    service = moded()
+    service['propertyDefinitions']['thing.credentialMode']['enum'] = branches
+
+    found = lint_one(tmp_path, service)
+    assert [finding.rule for finding in found] == ['credential-mode']
+    assert said in found[0].detail
+
+
+@pytest.mark.parametrize(
+    'inner',
+    [
+        {'name': 'box', 'type': 'object', 'properties': [{'name': 'inner', 'type': 'string'}]},
+        {
+            'name': 'how',
+            'type': 'string',
+            'enum': {'a': {'title': 'A', 'properties': [{'name': 'x', 'type': 'string'}]}},
+        },
+    ],
+    ids=['group', 'selector-holding-fields'],
+)
+def test_a_mode_holds_plain_fields_only(tmp_path, inner):
+    service = moded()
+    modes(service)['app']['properties'].append(inner)
+
+    found = lint_one(tmp_path, service)
+    assert [finding.rule for finding in found] == ['mode-field']
+    assert 'credential mode app' in found[0].detail
+
+
+def test_a_modes_field_with_the_short_name_of_a_shared_field_is_refused(tmp_path):
+    """The node is handed the shared fields and its mode's by short name: two ``url`` would be one."""
+    service = moded()
+    modes(service)['app']['properties'].append('app.url')
+    service['propertyDefinitions']['app.url'] = {'type': 'string', 'title': 'App server'}
+
+    found = lint_one(tmp_path, service)
+    assert [finding.rule for finding in found] == ['mode-shadow']
+    assert 'url' in found[0].detail and 'credential mode app' in found[0].detail
+
+
+def test_a_mode_named_as_a_shared_field_is_refused(tmp_path):
+    """The engine keeps a selector's branch names in the name space of the fields beside it."""
+    service = moded()
+    modes(service)['url'] = modes(service).pop('app')
+
+    found = lint_one(tmp_path, service)
+    assert [finding.rule for finding in found] == ['mode-shadow']
+
+
+def test_a_field_every_mode_lists_that_is_also_beside_the_selector_is_refused(tmp_path):
+    """Listed in every branch it is resolved beside the selector, where a field of its name already is."""
+    service = moded()
+    modes(service)['personal']['properties'].append('thing.url')
+    modes(service)['app']['properties'].append('thing.url')
+
+    assert [finding.rule for finding in lint_one(tmp_path, service)] == ['duplicate-field']
+
+
+def test_a_mode_naming_one_field_twice_is_refused(tmp_path):
+    service = moded()
+    modes(service)['app']['properties'].append('other.appId')
+    service['propertyDefinitions']['other.appId'] = {'type': 'string', 'title': 'App ID'}
+
+    assert [finding.rule for finding in lint_one(tmp_path, service)] == ['duplicate-field']
+
+
+def test_a_name_a_mode_lists_that_nothing_defines_is_refused(tmp_path):
+    service = moded()
+    modes(service)['app']['properties'].append('thing.nobody')
+
+    found = [finding for finding in lint_one(tmp_path, service) if finding.rule == 'undefined-property']
+    assert len(found) == 1 and 'credential mode app' in found[0].detail and 'thing.nobody' in found[0].detail
+
+
+def test_a_modes_field_whose_base_leads_back_to_itself_is_reported(tmp_path):
+    service = moded()
+    service['propertyDefinitions']['thing.appId'] = {'base': 'thing.appId', 'title': 'App ID'}
+
+    found = lint_one(tmp_path, service)
+    assert [finding.rule for finding in found] == ['base-cycle']
+    assert 'credential mode app' in found[0].detail
+
+
+def test_a_mode_that_lists_its_own_selector_is_reported_and_the_other_modes_still_resolve(tmp_path):
+    """The selector would hold itself without end: the lint reports the cycle instead of following it."""
+    service = moded()
+    modes(service)['app']['properties'].append('thing.credentialMode')
+
+    found = lint_one(tmp_path, service)
+    assert [finding.rule for finding in found] == ['base-cycle']
+    assert 'credential mode app' in found[0].detail and 'thing.credentialMode' in found[0].detail
+
+    fields = LINT.resolve_form(service['credentials']['properties'], service['propertyDefinitions'], {})
+    found = [field['path'] for field, _mode in LINT.every_field(fields.values())]
+    assert found == ['url', 'credentialMode', 'personal.token', 'app.appId', 'app.privateKey']
+
+
+def test_a_mode_that_lists_its_own_selector_inside_an_array_item_is_reported_too(tmp_path):
+    """The cycle is found through an array's item as well: it is recorded, never dropped with the item resolved."""
+    service = moded()
+    modes(service)['app']['properties'].append('thing.credentialMode')
+    problems: list = []
+    LINT.resolve_field(
+        {'name': 'arr', 'type': 'array', 'item': 'thing.credentialMode'},
+        service['propertyDefinitions'],
+        {},
+        problems=problems,
+    )
+    assert [(mode, type(error).__name__) for _selector, mode, _name, error in problems] == [('app', 'SelfReference')]
+
+
+def test_a_modes_field_the_committed_list_holds_secret_must_say_so(tmp_path):
+    """A mode's field is a field of the connection: the secret rule reads it as a top-level one."""
+    service = moded()
+    service['propertyDefinitions']['thing.privateKey']['secret'] = False
+
+    found = lint_one(tmp_path, service, secrets={'thing': ['privateKey']})
+    assert [finding.rule for finding in found] == ['secret']
+    assert 'app.privateKey' in found[0].detail
+
+
+def test_a_ca_field_in_a_mode_carries_the_marker(tmp_path):
+    service = moded()
+    modes(service)['app']['properties'].append('thing.caCertificate')
+    service['propertyDefinitions']['thing.caCertificate'] = {'type': 'string', 'title': 'CA', 'format': 'textarea'}
+
+    found = lint_one(tmp_path, service)
+    assert [finding.rule for finding in found] == ['ca-role']
+    assert 'app.caCertificate' in found[0].detail
+
+
+def test_two_files_of_one_type_whose_modes_field_differs_are_refused(tmp_path):
+    """A mode's field is compared on its own, as the engine compares the whole form."""
+    other = moded()
+    other['propertyDefinitions']['thing.appId']['title'] = 'Application'
+    root = write_tree(tmp_path, {'a_node/services.json': moded(), 'b_node/services.json': other})
+
+    found = LINT.lint(root, secrets={})
+    assert [finding.rule for finding in found] == ['type-agrees']
+    assert 'app.appId (title)' in found[0].detail
+
+
+def test_two_files_of_one_type_whose_modes_differ_are_refused(tmp_path):
+    other = moded()
+    del modes(other)['personal']
+    root = write_tree(tmp_path, {'a_node/services.json': moded(), 'b_node/services.json': other})
+
+    assert rules(root) == ['type-agrees']
+
+
+def test_two_files_of_one_type_that_write_its_modes_in_another_order_agree(tmp_path):
+    """The engine holds a selector's modes in an object map ordered by key, so the order they are written in is no difference."""
+    other = moded()
+    other['propertyDefinitions']['thing.credentialMode']['enum'] = dict(reversed(list(modes(other).items())))
+    root = write_tree(tmp_path, {'a_node/services.json': moded(), 'b_node/services.json': other})
+
+    assert list(modes(other)) == ['app', 'personal']
+    assert rules(root) == []
+
+
+def test_two_files_of_one_type_whose_mode_lists_its_fields_in_another_order_are_refused(tmp_path):
+    """A mode's fields are a list, and the engine keeps their order as it keeps the top-level fields'."""
+    other = moded()
+    modes(other)['app']['properties'].reverse()
+    root = write_tree(tmp_path, {'a_node/services.json': moded(), 'b_node/services.json': other})
+
+    assert rules(root) == ['type-agrees']
+    (finding,) = LINT.lint(root, secrets={})
+    assert 'the order of its fields' in finding.detail
+
+
+@pytest.mark.parametrize(
+    ('listed', 'said'),
+    [
+        ('app', 'not a list of credential mode names'),
+        ([], 'not a list of credential mode names'),
+        (['app', 'app'], 'not a list of credential mode names'),
+        (['app', ''], 'not a list of credential mode names'),
+        (['app', 'oauth'], 'oauth, which are no credential mode'),
+    ],
+    ids=['not-a-list', 'empty', 'twice', 'empty-name', 'unknown-mode'],
+)
+def test_credential_modes_the_engine_or_the_server_would_refuse_are_reported(tmp_path, listed, said):
+    found = lint_one(tmp_path, moded(credentialModes=listed))
+
+    assert [finding.rule for finding in found] == ['credential-modes']
+    assert said in found[0].detail
+
+
+def test_credential_modes_on_a_form_with_no_credential_mode_are_refused(tmp_path):
+    found = lint_one(tmp_path, form(credentialModes=['app']))
+
+    assert [finding.rule for finding in found] == ['credential-modes']
+    assert 'no credentialMode selector' in found[0].detail
 
 
 # =============================================================================
@@ -320,88 +631,6 @@ def test_two_files_of_one_type_that_list_its_fields_in_another_order_are_refused
     assert rules(root) == ['type-agrees']
     (finding,) = LINT.lint(root, secrets={})
     assert 'the order of its fields' in finding.detail
-
-
-def two_ways(**over):
-    """A form a connection fills one of two ways, a key or a token, with ``over`` written over its block."""
-    service = form(properties=['thing.key', 'thing.token'], **over)
-    service['propertyDefinitions']['thing.token'] = {'type': 'string', 'title': 'Token', 'secret': True}
-    return service
-
-
-#: Groups the server takes: two, each of the form's short field names
-KEY_OR_TOKEN = [['key'], ['token']]
-
-
-def test_two_files_of_one_type_whose_one_of_groups_differ_are_refused(tmp_path):
-    """The engine compares the oneOf groups with the rest of the form and refuses the pair at start."""
-    root = write_tree(
-        tmp_path,
-        {
-            'a_node/services.json': two_ways(oneOf=KEY_OR_TOKEN),
-            'b_node/services.json': two_ways(),
-        },
-    )
-
-    assert rules(root) == ['type-agrees']
-    (finding,) = LINT.lint(root, secrets={})
-    assert 'its oneOf groups' in finding.detail
-
-
-def test_two_files_of_one_type_with_the_same_one_of_groups_agree(tmp_path):
-    root = write_tree(
-        tmp_path,
-        {
-            'a_node/services.json': two_ways(oneOf=KEY_OR_TOKEN),
-            'b_node/services.json': two_ways(oneOf=KEY_OR_TOKEN),
-        },
-    )
-
-    assert rules(root) == []
-
-
-@pytest.mark.parametrize(
-    ('one_of', 'said'),
-    [
-        ([['thing.key']], 'two or more groups'),
-        ([['key']], 'two or more groups'),
-        ('key', 'two or more groups'),
-        ([['key'], []], 'not a non-empty list'),
-        ([['key'], 'token'], 'not a non-empty list'),
-        ([['key'], ['']], 'not a non-empty list'),
-        ([['key'], ['key', 'token']], 'names key twice'),
-        ([['thing.key'], ['thing.token']], 'which the form has no field for'),
-        ([['key'], ['nothing']], 'which the form has no field for'),
-    ],
-    ids=[
-        'one-dotted-group',
-        'one-group',
-        'not-a-list',
-        'empty-group',
-        'group-not-a-list',
-        'empty-name',
-        'twice',
-        'dotted-names',
-        'unknown-name',
-    ],
-)
-def test_a_one_of_the_server_would_refuse_is_reported(tmp_path, one_of, said):
-    """Red on the lint that took any oneOf unread: the server refuses each of these when the node loads."""
-    root = write_tree(tmp_path, {'a_node/services.json': two_ways(oneOf=one_of)})
-
-    found = LINT.lint(root, secrets={})
-    assert [finding.rule for finding in found] == ['one-of']
-    assert said in found[0].detail
-
-
-def test_a_one_of_naming_a_field_the_form_requires_is_reported(tmp_path):
-    service = two_ways(oneOf=KEY_OR_TOKEN)
-    service['propertyDefinitions']['thing.token']['required'] = True
-    root = write_tree(tmp_path, {'a_node/services.json': service})
-
-    found = LINT.lint(root, secrets={})
-    assert [finding.rule for finding in found] == ['one-of']
-    assert 'token' in found[0].detail and 'requires' in found[0].detail
 
 
 def test_two_files_of_one_type_whose_field_differs_only_in_its_description_are_refused(tmp_path):
@@ -674,8 +903,8 @@ def test_the_committed_secret_list_stands_alone_and_covers_every_secret_a_form_d
     The central file is gone, so the committed list is the only record of which fields are secret.
 
     Every type it names is one a node's form declares, so it names no type that has no form. Every field a
-    form declares secret is in it. It may hold a field no form offers: one no person enters, which a form
-    may leave out.
+    form declares secret, at the top level or in a credential mode, is in it by its short name. It may hold
+    a field no form offers: one no person enters, which a form may leave out.
     """
     parsed = LINT.parse_all(ROOT)
     assert LINT.CENTRAL not in parsed
@@ -685,7 +914,9 @@ def test_the_committed_secret_list_stands_alone_and_covers_every_secret_a_form_d
         block = service.get('credentials')
         if isinstance(block, dict) and isinstance(block.get('properties'), list):
             fields = LINT.resolve_form(block['properties'], LINT._definitions(service), shared)
-            secret = {key for key, field in fields.items() if field.get('secret') is True}
+            secret = {
+                field['name'] for field, _mode in LINT.every_field(fields.values()) if field.get('secret') is True
+            }
             declared.setdefault(block['type'], set()).update(secret)
     listed = LINT.load_secrets()
 

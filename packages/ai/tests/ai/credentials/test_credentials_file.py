@@ -1415,6 +1415,84 @@ def test_a_secret_edit_on_an_update_that_moves_the_key_is_refused_and_writes_not
     assert _load(path) == before
 
 
+def _keyless_move(host='elsewhere.example'):
+    """The real guard of an update that moves the row's host and carries no key, as the command builds it."""
+    from ai.credentials.credential_types import parse_type
+    from ai.credentials.origins import KeyGuard
+
+    from .types_fixture import field
+
+    ctype = parse_type('db', {'label': 'Db', 'properties': [field('host'), *(field(name) for name in DB_SECRET)]})
+    return KeyGuard(ctype, ('host',), (), (('host', host),), writes_fields=True)
+
+
+def _held_db(ring):
+    """A database connection at db.example holding two of the login's secret fields: its id."""
+    secret = {'password': DB_SECRET['password'], 'sslkey': DB_SECRET['sslkey']}
+    return ring.create(ORG, 'user', USER, 'postgres', 'db', json.dumps(secret), fields={'host': 'db.example'}).id
+
+
+def test_a_move_whose_edit_removes_every_held_secret_field_is_written(ring):
+    """A connection leaving a credential mode for one that holds no secret: it takes no key to the new place."""
+    from ai.credentials.keyring import SecretEdit
+
+    row_id = _held_db(ring)
+
+    ring.update(
+        row_id,
+        org_id=ORG,
+        fields={'host': 'elsewhere.example'},
+        secret_edit=SecretEdit.of({}, ['password', 'sslkey']),
+        key_guard=_keyless_move(),
+    )
+
+    assert ring.get(row_id).fields == {'host': 'elsewhere.example'}
+    assert json.loads(ring.secret(row_id)) == {}
+
+
+@pytest.mark.parametrize(
+    'edit',
+    [
+        {'fields': {}, 'clear': ['password']},
+        {'fields': {'readPassword': 'read-pass-0002'}, 'clear': ['password', 'sslkey']},
+        {'fields': {'password': 'db-pass-0002'}, 'clear': []},
+    ],
+    ids=['clears only some held fields', 'gives a field beside clearing every held one', 'gives a field'],
+)
+def test_a_move_whose_edit_keeps_or_gives_a_secret_field_is_refused_and_writes_nothing(ring, path, edit):
+    """A kept field would go where the update moves the row; a given one is an edit, never a key carried whole."""
+    from ai.credentials.keyring import SecretEdit
+    from ai.credentials.origins import KeyNotCarried
+
+    row_id = _held_db(ring)
+    before = _load(path)
+
+    with pytest.raises(KeyNotCarried) as refused:
+        ring.update(
+            row_id,
+            org_id=ORG,
+            fields={'host': 'elsewhere.example'},
+            secret_edit=SecretEdit.of(edit['fields'], edit['clear']),
+            key_guard=_keyless_move(),
+        )
+
+    assert refused.value.moved == ('host',)
+    assert _load(path) == before
+
+
+def test_an_edit_removing_every_held_field_on_an_update_that_moves_nothing_is_written(ring):
+    """The rule reads a move alone: the same clear with the host unchanged is the plain clear it always was."""
+    from ai.credentials.keyring import SecretEdit
+
+    row_id = _held_db(ring)
+
+    ring.update(
+        row_id, org_id=ORG, secret_edit=SecretEdit.of({}, ['password', 'sslkey']), key_guard=_keyless_move('db.example')
+    )
+
+    assert ring.get(row_id).fields == {'host': 'db.example'} and json.loads(ring.secret(row_id)) == {}
+
+
 def test_a_secret_edit_beside_a_whole_secret_or_giving_no_field_is_refused(ring, path):
     from ai.credentials.keyring import SecretEdit
 

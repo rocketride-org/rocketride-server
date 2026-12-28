@@ -41,7 +41,7 @@ The model settings (the selector, a custom model id and its token limits) are pe
 To switch models, set `model` in the node's `config` to a model id from the Models table below. The model's token limits come with it, so nothing else changes:
 
 ```json
-{ "id": "llm_1", "provider": "rocketride.llm_glm", "config": { "connection": "Z.ai", "model": "glm-5.3-flash" } }
+{ "id": "llm_1", "provider": "rocketride.llm_glm", "config": { "connection": "Z.ai", "model": "glm-4.7-flash" } }
 ```
 
 For a model that is not listed, set `model` to `custom` and give the model id and its context limit under `custom`:
@@ -146,7 +146,7 @@ The `sync_models` tooling has a provider for this node (`llm_glm`). Its include 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string (selector)` | **Model**<br/>Zhipu AI GLM LLM model<br/>One of: `glm-5.4`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.3`, `glm-5.2`, `glm-5.1`, `glm-5`, `glm-5-turbo`, `glm-4.7`, `glm-4.6`, `glm-4.5`, `glm-4.5-air`, `custom` | `"glm-5.4"` |
+| `model` | `string (selector)` | **Model**<br/>Zhipu AI GLM LLM model<br/>One of: `glm-4.7-flash`, `glm-5.3-flashx-legal`, `glm-5.3-prime`, `glm-flash-latest`, `glm-latest`, `glm-5.4`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.3`, `glm-5.2`, `glm-5.1`, `glm-5`, `glm-5-turbo`, `glm-4.7`, `glm-4.6`, `glm-4.5`, `glm-4.5-air`, `custom` | `"glm-5.4"` |
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `131072` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `32768` |

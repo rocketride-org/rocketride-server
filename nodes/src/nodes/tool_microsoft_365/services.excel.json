@@ -11,7 +11,7 @@
 	"prefix": "excel",
 	"icon": "excel.svg",
 	"documentation": "https://docs.rocketride.ai/nodes/tool_microsoft_365/excel",
-	"description": ["Exposes Microsoft Excel operations as agent tools.", "List worksheets and tables; read, write, and clear ranges; add worksheets, tables, table rows, and charts; recalculate; create workbooks. Operates on xlsx files in the acting user's OneDrive via the Microsoft Graph workbook API.", "Signs in with a Microsoft 365 connection."],
+	"description": ["Exposes Microsoft Excel operations as agent tools.", "List worksheets and tables; read, write, and clear ranges; add worksheets, tables, table rows, and charts; recalculate; create workbooks. Operates on xlsx files in the acting user's OneDrive via the Microsoft Graph workbook API.", "Signs in with a Microsoft 365 connection, as the person who signed in."],
 	"tile": ["Excel (${parameters.excel.excelAccess})"],
 	"lanes": {},
 	//
@@ -34,18 +34,21 @@
 	"properties": ["type", "excel.excelAccess"],
 	//
 	// Required:
-	//		The node's Microsoft 365 sign-in connection: the grant the person
-	//		signed in with and the accesses it allows
-	//		(core/services.common.microsoft.json). beginGlobal reads its token
-	//		with self.server.credentials('microsoft'). What the connection allows
-	//		of excelAccess is held by the connection; a node whose level it does not
-	//		allow is refused when the pipeline starts.
+	//		The node's Microsoft 365 connection (core/services.common.microsoft.json),
+	//		in its user mode only: the grant the person signed in with and the
+	//		accesses it allows. Graph's workbook API takes delegated
+	//		Files.ReadWrite alone and documents application permissions as not
+	//		supported, so Excel takes no app registration. beginGlobal reads the
+	//		token with self.server.credentials('microsoft'). What the connection
+	//		allows of excelAccess is held by the connection; a node whose level it
+	//		does not allow is refused when the pipeline starts.
 	//
 	"credentials": {
 		"type": "microsoft",
 		"label": "Microsoft 365",
-		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word) as the Microsoft account that signed in, with the accesses the connection lists. The server keeps the sign-in fresh, and a node is handed a short-lived token alone.",
-		"properties": ["microsoft.grant"],
-		"scopes": [{ "field": "excelAccess", "title": "Excel access" }]
+		"description": "Microsoft Graph (Outlook mail and calendar, OneDrive, Excel, Word), one of two ways: as the Microsoft account that signed in (the server keeps the sign-in fresh, and a node is handed a short-lived token alone), or as an app registered in a Microsoft Entra tenant, with a client secret, for the one user the connection names (the app's application permissions, with admin consent, reach every user of its tenant; the connection holds a node to that user). Either way, with the accesses the connection lists.",
+		"properties": ["microsoft.credentialMode"],
+		"scopes": [{ "field": "excelAccess", "title": "Excel access" }],
+		"credentialModes": ["user"]
 	}
 }

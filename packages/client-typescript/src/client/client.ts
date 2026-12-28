@@ -3585,14 +3585,34 @@ export class RocketRideClient extends DAPClient {
 		this._scheduleReconnect();
 	}
 
+	/** Validate that monitor/event types were passed as a dense array of strings, returning a shallow copy. */
+	private _validateMonitorTypes(types: unknown, name: string): string[] {
+		if (!Array.isArray(types)) {
+			const got = types === null ? 'null' : typeof types;
+			throw new TypeError(`${name} must be an array of event type names (got ${got}); e.g. ['task']`);
+		}
+		const out: string[] = new Array(types.length);
+		for (let i = 0; i < types.length; i++) {
+			const t = types[i];
+			if (typeof t !== 'string') {
+				throw new TypeError(`${name} must contain only string event type names`);
+			}
+			out[i] = t;
+		}
+		return out;
+	}
+
 	/**
 	 * Subscribe to specific types of events from the server.
+	 * @throws TypeError if `eventTypes` is not an array of strings (for example, a bare string).
 	 * @deprecated Use {@link addMonitor} / {@link removeMonitor} instead.
 	 */
 	async setEvents(token: string, eventTypes: string[], pipeId?: number): Promise<void> {
+		// Refuse a bare string or non-string types before anything is sent or recorded
+		const validated = this._validateMonitorTypes(eventTypes, 'eventTypes');
 		if (pipeId !== undefined) {
 			try {
-				await this.call('rrext_monitor', { types: eventTypes, pipeId }, { token });
+				await this.call('rrext_monitor', { types: validated, pipeId }, { token });
 			} catch (err) {
 				throw new Error(`Event subscription failed: ${err instanceof Error ? err.message : err}`);
 			}
@@ -3601,7 +3621,7 @@ export class RocketRideClient extends DAPClient {
 
 		const key: MonitorKey = { token };
 		const keyStr = this._monitorKeyToString(key);
-		const types = Array.from(new Set(eventTypes.map((t) => (typeof t === 'string' ? t.toLowerCase() : t))));
+		const types = Array.from(new Set(validated.map((t) => t.toLowerCase())));
 		// One replacement at a time per key: this one starts once the one before it has settled
 		const before = this._setEventsTails.get(keyStr);
 		const replace = () => this._replaceEvents(key, keyStr, types);
@@ -3784,8 +3804,10 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @param key - Monitor key: `{ token }` (the control id) for one control, or `{ projectId, source }` for a project.
 	 * @param types - Event types to subscribe to (e.g. `['summary', 'flow']`).
+	 * @throws TypeError if `types` is not an array of strings (for example, a bare string).
 	 */
 	async addMonitor(key: MonitorKey, types: string[]): Promise<void> {
+		const validated = this._validateMonitorTypes(types, 'types');
 		const keyStr = this._monitorKeyToString(key);
 		if (types.length === 0) return;
 		let refCounts = this._monitorKeys.get(keyStr);
@@ -3801,7 +3823,7 @@ export class RocketRideClient extends DAPClient {
 			owners = new Map();
 			this._monitorAdds.set(keyStr, owners);
 		}
-		const normalized = types.map((t) => (typeof t === 'string' ? t.toLowerCase() : t));
+		const normalized = validated.map((t) => t.toLowerCase());
 		for (const t of normalized) {
 			refCounts.set(t, (refCounts.get(t) ?? 0) + 1);
 			const held = owners.get(t);
@@ -3848,22 +3870,24 @@ export class RocketRideClient extends DAPClient {
 	 *
 	 * @param key - Monitor key (must match the key used in addMonitor).
 	 * @param types - Event types to unsubscribe from.
+	 * @throws TypeError if `types` is not an array of strings (for example, a bare string).
 	 */
 	async removeMonitor(key: MonitorKey, types: string[]): Promise<void> {
+		const validated = this._validateMonitorTypes(types, 'types');
 		const keyStr = this._monitorKeyToString(key);
 		if (types.length === 0) return;
 		const refCounts = this._monitorKeys.get(keyStr);
 		// A setEvents replacement of the key in flight replays this remove if it is refused
 		const journal = this._setEventsJournals.get(keyStr);
 		if (!refCounts) {
-			for (const raw of types) journal?.removals.push({ type: typeof raw === 'string' ? raw.toLowerCase() : raw, given: undefined, landed: false });
+			for (const raw of validated) journal?.removals.push({ type: raw.toLowerCase(), given: undefined, landed: false });
 			return;
 		}
 
 		// Decrement reference counts; each gives up the oldest reference whose add landed, or the oldest when none has (F77, N2)
 		const owners = this._monitorAdds.get(keyStr);
-		for (const raw of types) {
-			const t = typeof raw === 'string' ? raw.toLowerCase() : raw;
+		for (const raw of validated) {
+			const t = raw.toLowerCase();
 			const current = refCounts.get(t) ?? 0;
 			if (current <= 1) {
 				refCounts.delete(t);
@@ -5517,15 +5541,18 @@ export class RocketRideClient extends DAPClient {
 	 * Stop the active cProfile profiling session.
 	 *
 	 * @param target - Control id if profiling a pipeline, or undefined for server.
+	 * @param session - Optional expected session name; when provided, the server
+	 *          refuses to stop a different active session.
 	 * @returns Result with session name and runtime. With no active session, or a
 	 *          server-process session another connection started, status is
 	 *          'error' with a message instead.
 	 * @throws Error if the caller lacks task.control, or the target is not a
 	 *         task the caller may control.
 	 */
-	async cprofileStop(target?: string | null): Promise<CProfileStopResponse> {
+	async cprofileStop(target?: string | null, session?: string | null): Promise<CProfileStopResponse> {
 		const args: Record<string, unknown> = {};
 		if (target) args.target = target;
+		if (session) args.session = session;
 		return this.call<CProfileStopResponse>('rrext_cprofile_stop', args);
 	}
 

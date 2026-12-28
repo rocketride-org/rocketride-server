@@ -12,9 +12,11 @@ authentication across its components.
 
 API keys, tokens, passwords and sign-in grants are not part of the pipeline
 definition. Each is a field of a **connection**, added in Settings > Agent
-Connections and sealed in the server's keyring. A node that takes one names its
-connection in its config; in the pipeline file, the node holds the name and no
-key:
+Connections (in the RocketRide VS Code extension, or in the RocketRide web app,
+which a local engine serves at its own address, such as
+`http://localhost:5565/`) and sealed in the server's keyring. A node that takes
+one names its connection in its config; in the pipeline file, the node holds the
+name and no key:
 
 ```json
 {
@@ -51,20 +53,32 @@ Each running pipeline is a separate engine process (a task). A task does not
 inherit the engine's full environment, only an allowlist:
 
 - process basics: `PATH`, `HOME`, locale, TLS and proxy settings
-- interpreter and ML runtime settings (`PYTHON*`, `HF_*`, `CUDA_*`, and similar),
-  except the Hugging Face tokens (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
+- interpreter, package-tooling, and ML runtime prefixes (`PYTHON*`, `UV_*`,
+  `PIP_*`, `VIRTUAL_ENV*`, `LC_*`, `XDG_*`, `HF_*`, `HUGGINGFACE_*`,
+  `TRANSFORMERS_*`, `TOKENIZERS_*`, `TORCH_*`, `PYTORCH_*`, `CUDA_*`,
+  `NVIDIA_*`, `OMP_*`, `MKL_*`, `OPENBLAS_*`, `TIKTOKEN_*`, `NLTK_*`), except
+  the four Hugging Face token names (`HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`,
   `HUGGINGFACE_HUB_TOKEN`, `HF_API_TOKEN`), which pass only when you opt them
-  in with `RR_SUBPROCESS_ENV`
+  in with `RR_SUBPROCESS_ENV`. On a self-hosted engine, the secret-name filter
+  below does not run, so any other variable matching one of these prefixes
+  (such as `NVIDIA_API_KEY`, `HUGGINGFACE_API_KEY`, `HF_AUTH_TOKEN`,
+  `UV_PUBLISH_TOKEN`, `UV_INDEX_<NAME>_PASSWORD`, or `PIP_PASSWD`) passes to
+  built-in (non-published-node) tasks without opt-in, except host-specific path,
+  cache, and `uv` runtime variables (such as `HF_HOME`, `UV_NO_CACHE`, and
+  `UV_LINK_MODE`) that the Docker and Kubernetes launchers strip so containers
+  and pods use their own image or runtime values
+  — tasks running a published node use exact-name filtering as described below
+  — keep sensitive variables out of the engine's environment if tasks should
+  not read them
 - what nodes and the task itself use directly: `RR_CORS_ORIGINS`,
   `RR_PROC_PRIVATE`, `RR_TRUSTED_MODEL_CODE`, `RR_DUMPABLE`, `RR_MOCK` (test
   servers only), `RR_POOL_STARTUP_BILLED`, the operator's outbound proxy and
   CA file for the nodes' own calls, `RR_OUTBOUND_PROXY` (with its user name
   and password, when it has them) and `RR_OUTBOUND_CA_FILE`, and
   the engine's crash-reporting overrides on Linux, `RR_CRASHPAD_HANDLER` and
-  `RR_CRASHDB_DIR`. A bare
-  provider variable (such as `OPENAI_API_KEY`) is not on the list: on a
-  self-hosted engine it reaches a task only when the operator names it in
-  `RR_SUBPROCESS_ENV`.
+  `RR_CRASHDB_DIR`. Provider variables outside those prefixes (such as
+  `OPENAI_API_KEY`) are not on the list: on a self-hosted engine they reach a
+  task only when the operator names them in `RR_SUBPROCESS_ENV`.
 
 No `ROCKETRIDE_` variable reaches a task, on any engine, whatever
 `RR_SUBPROCESS_ENV` names (a bare `*` included). `ROCKETRIDE_` is the clients'
@@ -93,8 +107,10 @@ in the engine.
 A task that runs a node someone published (see
 [Publishing a node](https://github.com/rocketride-org/rocketride-server/tree/develop/docs/development/nodes#publishing-a-node)) gets only the
 exact names on that list: no prefix passes, the `RR_SUBPROCESS_ENV` ones
-included. It runs only under `--runtime=docker` or `--runtime=k8s`, in the
-task's own container; under `--runtime=spawn` the run is refused.
+included. It runs under whichever runtime the operator chose with `--runtime`
+(a subprocess, a container, or a pod); under `--runtime=spawn` it runs on the
+server's host, so a server that runs nodes from developers it does not trust
+should use `--runtime=docker` or `--runtime=k8s`.
 
 No `AWS_*` variable reaches a task by default: the engine's AWS identity
 (boto3's environment chain: keys, profile, web-identity role, container
@@ -104,8 +120,8 @@ These rules, and the stricter ones below, are what the engine passes: under
 `--runtime=k8s` the cluster can add variables of its own to a task's pod (see
 [Tasks in containers](/operate/self-hosting/task-containers#what-the-cluster-needs)).
 
-A hosted engine, and any task that shares the engine's host, is stricter,
-whatever `RR_SUBPROCESS_ENV` says:
+A hosted engine is stricter, whatever `RR_SUBPROCESS_ENV` says (self-hosted
+engines, including `--runtime=spawn`, do not apply these extra rules):
 
 - no `AWS_*`, `GOOGLE_*`, `AZURE_*`, `CLOUDSDK_*`, `GCE_*` or `KUBERNETES_*`
   variable passes, nor `MSI_ENDPOINT`, `MSI_SECRET`, `IDENTITY_ENDPOINT`,
@@ -166,11 +182,11 @@ whatever `RR_SUBPROCESS_ENV` says:
   spanning or inside one, refuses server start and every task's start, naming
   the entry. None of these reaches a task by default on any engine; self-hosted
   opt-in is unchanged
-- Google Cloud Application Default Credentials on `tool_vertex_search` are
-  refused on managed engines, naming Service Account JSON instead (a
-  self-hosted engine may still use ADC on a permitted host). `db_firestore`
-  always requires a Service Account JSON key on both managed and self-hosted
-  engines
+- no node uses the engine host's own Google identity (Google Cloud
+  Application Default Credentials), on a managed or a self-hosted engine:
+  `tool_vertex_search`, `db_firestore` and `tool_gcs` take a Google
+  connection whose credential is a service account, with its JSON key, and
+  a connection of another kind is refused for them
 - a variable that passes only by a prefix does
   not pass when its name looks like a secret: a `_`-separated part of it
   starts or ends with `TOKEN`, `TOKENS`, `AUTHTOKEN`, `APITOKEN`,
@@ -295,9 +311,8 @@ and the hosted server's `RR_ENCRYPTION_KEY`,
 `ROCKETRIDE_DB_BROKER_URL` and `ROCKETRIDE_DB_BROKER_TOKEN` spellings never
 reach a task either, nor does `RR_PARAM_TOKEN_SECRET`: the engine no longer
 seals a pipeline's parameters, so nothing reads it, but a deployment that
-still sets it keeps the same guarantee. On a hosted engine, and for a task that shares the
-engine's host, the same holds for the cloud identity and Hugging Face
-variables listed above.
+still sets it keeps the same guarantee. On a hosted engine, the same holds for
+the cloud identity and Hugging Face variables listed above.
 
 Set them in the engine's own environment or its `.env` file. Pipelines cannot
 change `RR_` variables.
@@ -327,10 +342,9 @@ it. A model that does (its `config.json` names classes of its own in
 loads, naming the model and the setting. On a self-hosted engine you can
 allow such a model by naming its exact id in `RR_TRUSTED_MODEL_CODE`, a
 comma-separated list (no wildcard, no prefix): the task's loaders and the
-model server read it from their own environment. A hosted engine, or one
-whose tasks share its host, refuses to start with `RR_TRUSTED_MODEL_CODE`
-set, and so does each task: there, the embedding and named-entity nodes run
-no model's repository code.
+model server read it from their own environment. A hosted engine refuses to
+start with `RR_TRUSTED_MODEL_CODE` set, and so does each task: there, the
+embedding and named-entity nodes run no model's repository code.
 
 Not covered yet: the background removal (`background_removal`) and image
 caption (`caption`) nodes load the model their profile names (BiRefNet,

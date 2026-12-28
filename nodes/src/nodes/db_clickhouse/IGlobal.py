@@ -159,13 +159,15 @@ class IGlobal(DatabaseGlobalBase):
     foreign keys; ``clickhouse-sqlalchemy`` reflects an empty FK list and a
     best-effort primary key, so the dialect-agnostic base works unchanged.
 
-    The host, port, user, password and TLS are the node's ClickHouse
-    connection's, fetched once in beginGlobal and held on the instance until
-    endGlobal; the database and the table are the node's.
+    The host, port, user, password, TLS and database are the node's
+    ClickHouse connection's, fetched once in beginGlobal and held on the
+    instance until endGlobal; the table is the node's. The connection names
+    the database the node signs in to and lists no allowed databases: a
+    statement naming another database reaches what the user's grants allow.
     """
 
-    #: The connection's login (host, user, password, tls), held from the start to endGlobal; None before the fetch.
-    #: The base's ``connection`` is a Credential's place, which ``check_databases`` reads, and stays None here
+    #: The connection's login (host, user, password, tls, database), held from the start to endGlobal; None before
+    #: the fetch. The base's ``connection`` is a Credential's place, which ``check_databases`` reads, and stays None here
     login: Optional[Dict[str, str]] = None
 
     def beginGlobal(self) -> None:
@@ -211,9 +213,10 @@ class IGlobal(DatabaseGlobalBase):
         TLS switch.
 
         Returns:
-            ``{'host', 'user', 'password', 'tls'}``: the host joined with the connection's port, an empty user
-            read as ``default``, the password as given, and ``tls`` as the flag string ``_build_connection_url``
-            reads.
+            ``{'host', 'user', 'password', 'tls', 'database'}``: the host joined with the connection's port, an
+            empty user read as ``default``, the password as given, ``tls`` as the flag string
+            ``_build_connection_url`` reads, and the database stripped, an empty one read as ClickHouse's
+            ``default``.
 
         Raises:
             ValueError: No connection could be had (the server's words, and what to do), or its host is empty,
@@ -248,6 +251,8 @@ class IGlobal(DatabaseGlobalBase):
             # A row saved by an API or CLI client may hold the flag as a string or a number ("true", 1, "1"): read
             # by identity those would connect in plain text
             'tls': 'true' if parse_bool(fields.get('tls')) else '',
+            # A connection that names no database signs in to ClickHouse's own default one
+            'database': str(fields.get('database') or '').strip() or 'default',
         }
 
     def _create_engine(self, url: str, **kwargs: Any) -> Engine:
@@ -268,10 +273,10 @@ class IGlobal(DatabaseGlobalBase):
     def _connection_params(self, config: Dict[str, Any]) -> Dict[str, str]:
         """Map the fetched connection and the resolved node config to a flat ClickHouse connection-params dict.
 
-        The host, user, password and tls are the connection's, fetched in
-        beginGlobal (``_fetch_connection``). The database and the table are
-        the node's: the resolver has applied the schema defaults and flattened
-        the keys to their short names ('database', not 'clickhouse.database').
+        The host, user, password, tls and database are the connection's,
+        fetched in beginGlobal (``_fetch_connection``). The table is the
+        node's: the resolver has applied the schema defaults and flattened the
+        keys to their short names ('table', not 'clickhouse.table').
 
         Args:
             config: The control's resolved config.
@@ -289,7 +294,6 @@ class IGlobal(DatabaseGlobalBase):
             )
         return {
             **self.login,
-            'database': config['database'].strip(),
             'table': config['table'].strip(),
         }
 

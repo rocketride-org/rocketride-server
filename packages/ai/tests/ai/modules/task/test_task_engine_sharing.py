@@ -62,7 +62,7 @@ from ai.account.audience import audience_fields
 from ai.account.models import AccountInfo
 from ai.common import node_config
 from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL
-from ai.modules.task import deploy_events, task_control, task_engine, task_server
+from ai.modules.task import deploy_events, run_log, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl
@@ -207,6 +207,9 @@ def engines(monkeypatch):
     monkeypatch.setattr(TaskEngine, 'start_task', start)
     monkeypatch.setattr(TaskEngine, 'stop_task', stop)
     monkeypatch.setattr(TaskEngine, 'wait_terminated', terminated)
+    # The engines never end, so a run log one opens (an object error's output line) is never closed: each test
+    # gets a registry of its own, or that writer is found as the live one of its stream by the next test's run
+    monkeypatch.setattr(run_log, 'WRITERS', {})
     return stopped
 
 
@@ -3894,6 +3897,213 @@ async def test_capped_listener_does_not_restart_when_claiming_peer_leaves_during
     assert caller.task is shared and caller.dormant
     if action == 'age':
         assert second.task is shared and second.dormant
+
+
+@pytest.mark.asyncio
+async def test_a_listener_restart_cap_notifies_owner_status_output_run_log_and_ops(catalog, engines, clock, restarts):
+    """When the hourly listener restart cap is hit, owner status, output events, run log, and OPS all report it."""
+    ts = _server()
+    task_events: List[tuple] = []
+    server_events: List[tuple] = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        server_events.append((event_type, event))
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # A private engine: the owner's status and output notices are a private engine's (#4551 shares by default)
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0, args=['--isolated'])
+
+    # First 5 crashes schedule automatic restarts; status stays 'Stopped unexpectedly' and output notes the delay
+    pending_status = None
+    for idx in range(5):
+        crashed = listener.task
+        crashed._crash = 'SIGKILL (code 9)'
+        await _crash(crashed)
+        if idx == 0:
+            pending_status = (crashed.get_status().status, crashed.get_status().exitMessage)
+        await _settle(ts)
+    assert pending_status == ('Stopped unexpectedly', 'Stopped unexpectedly')
+    assert any(
+        ev.get('event') == 'output' and 'automatic restart' in (ev.get('body') or {}).get('output', '').lower()
+        for _, _, ev in task_events
+    )
+
+    # Attach a mock run-log writer before the 6th (capped) crash so we verify both output append and run-end detail
+    task_events.clear()
+    server_events.clear()
+    capped_engine = listener.task
+    capped_engine._crash = 'SIGKILL (code 9)'
+    appended: List[dict] = []
+    writer = SimpleNamespace(
+        is_live=True,
+        is_opening=False,
+        last_offered_seq=0,
+        mark_ending=MagicMock(),
+        append=appended.append,
+        end_run=AsyncMock(return_value=True),
+    )
+    capped_engine._run_logs[listener.key] = writer
+
+    await _crash(capped_engine)
+    await _settle(ts)
+
+    # Status and exitMessage distinguish capped stop from a crash awaiting restart
+    capped_status = (capped_engine.get_status().status, capped_engine.get_status().exitMessage)
+    assert capped_status != pending_status
+    assert 'leaving it stopped' in capped_status[0].lower()
+    assert 'automatic restarts' in capped_status[1].lower()
+
+    # Live owner output event and run log both record the give-up
+    outputs = [(ev.get('body') or {}).get('output', '') for _, _, ev in task_events if ev.get('event') == 'output']
+    assert any('leaving it stopped' in line.lower() for line in outputs)
+    assert any(
+        'leaving it stopped' in ((ev.get('body') or {}).get('output', '')).lower()
+        for ev in appended
+        if ev.get('event') == 'output'
+    )
+    writer.end_run.assert_awaited_once()
+    assert 'leaving it stopped' in writer.end_run.await_args.args[1].lower()
+
+    # OPS stream receives listener_restart_stopped
+    ops = [ev for ev_type, ev in server_events if ev_type == EVENT_TYPE.OPS and ev.get('event') == 'apaevt_ops']
+    assert any(
+        (ev.get('body') or {}).get('kind') == 'listener_restart_stopped'
+        and 'leaving it stopped' in ((ev.get('body') or {}).get('message', '')).lower()
+        for ev in ops
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_shared_listener_restart_and_cap_reach_every_holder(catalog, engines, clock, restarts):
+    """On a shared engine each holder gets the restart and cap notices: an output line of its own and its status."""
+    ts = _server()
+    task_events: List[tuple] = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        pass
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # Two users' listeners on the default (shared) engine
+    a = await _start(ts, _pipeline(), user='user-a', team='team-a', org='org-a', ttl=0)
+    b = await _start(ts, _pipeline(), user='user-b', team='team-b', org='org-b', ttl=0)
+    assert a.task is b.task and a.task.shared
+
+    def outputs(key):
+        return [
+            (ev.get('body') or {}).get('output', '').lower()
+            for _, to, ev in task_events
+            if to == key and ev.get('event') == 'output'
+        ]
+
+    # The first backoff waits until the test lets it pass, so the holders' view meanwhile can be read
+    gate = asyncio.Event()
+
+    async def held_sleep(seconds):
+        restarts.slept.append(seconds)
+        await gate.wait()
+
+    task_server.asyncio.sleep = held_sleep
+
+    # A crash schedules the automatic restart: each holder hears of it, and reads it in its status meanwhile
+    crashed = a.task
+    await _crash(crashed)
+    assert a.task is crashed and a.dormant
+    for holder in (a, b):
+        assert any('automatic restart scheduled in 5s' in line for line in outputs(holder.key))
+        view = holder.status_view()
+        assert 'automatic restart scheduled in 5s' in view['status'].lower()
+        assert view['exitMessage'] == ''
+    gate.set()
+    await _settle(ts)
+    assert a.task is not crashed and a.task is b.task and a.engine_state == 'running'
+    # The restarted engine has no notice: its holders' status is the shared engine's blank again
+    assert a.status_view()['status'] == ''
+
+    # Four more crashes, then the sixth in the hour: the cap
+    for _ in range(4):
+        await _crash(a.task)
+        await _settle(ts)
+    task_events.clear()
+    capped = a.task
+    await _crash(capped)
+    await _settle(ts)
+    assert a.dormant and b.dormant and a.task is capped
+    for holder in (a, b):
+        assert any('leaving it stopped' in line for line in outputs(holder.key))
+        view = holder.status_view()
+        assert view['engine']['availability'] == 'stopped'
+        assert 'leaving it stopped' in view['status'].lower()
+        assert 'leaving it stopped' in view['exitMessage'].lower()
+
+
+@pytest.mark.asyncio
+async def test_a_listener_restart_failure_cap_and_mid_restart_stop(catalog, engines, clock, restarts, monkeypatch):
+    """Failed restart attempts retry up to the cap and notify owner + OPS; stopping mid-restart emits nothing."""
+    ts = _server()
+    task_events: List[tuple] = []
+    server_events: List[tuple] = []
+
+    async def capture_task_event(event_type, key, event, *args, **kwargs):
+        task_events.append((event_type, key, event))
+
+    async def capture_server_event(event_type, event, *args, **kwargs):
+        server_events.append((event_type, event))
+
+    ts.broadcast_task_event = capture_task_event
+    ts.broadcast_server_event = capture_server_event
+
+    # Case 1: listener crashes once, then every ensure_engine attempt raises until the hourly cap is reached
+    listener = await _start(ts, _pipeline(), user='user-a', ttl=0, args=['--isolated'])
+    monkeypatch.setattr(ts, 'ensure_engine', AsyncMock(side_effect=RuntimeError('boom')))
+    listener.task._crash = 'SIGKILL (code 9)'
+    await _crash(listener.task)
+    await _settle(ts)
+
+    assert restarts.slept == [5.0, 10.0, 20.0, 40.0, 80.0]
+    view = listener.status_view()
+    assert 'leaving it stopped' in view['status'].lower()
+    assert any(
+        ev.get('event') == 'output' and 'automatic restart failed' in (ev.get('body') or {}).get('output', '').lower()
+        for _, _, ev in task_events
+    )
+    ops_kinds = [
+        (ev.get('body') or {}).get('kind')
+        for ev_type, ev in server_events
+        if ev_type == EVENT_TYPE.OPS and ev.get('event') == 'apaevt_ops'
+    ]
+    assert 'listener_restart_stopped' in ops_kinds
+    assert 'output' not in ops_kinds
+
+    # Case 2: listener is stopped while ensure_engine is in flight -> no extra retry slot, no OPS leak
+    task_events.clear()
+    server_events.clear()
+    restarts.slept.clear()
+    ts2 = _server()
+    ts2.broadcast_task_event = capture_task_event
+    ts2.broadcast_server_event = capture_server_event
+    listener2 = await _start(ts2, _pipeline(), user='user-a', ttl=0, args=['--isolated'])
+
+    async def stop_during_restart(control):
+        await ts2.stop_task(control.key)
+        raise RuntimeError('stopped mid-restart')
+
+    monkeypatch.setattr(ts2, 'ensure_engine', stop_during_restart)
+    listener2.task._crash = 'SIGKILL (code 9)'
+    await _crash(listener2.task)
+    await _settle(ts2)
+
+    assert restarts.slept == [5.0]
+    assert not any(ev_type == EVENT_TYPE.OPS for ev_type, _ in server_events)
 
 
 @pytest.mark.asyncio
