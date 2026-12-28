@@ -46,18 +46,18 @@ function storeOverPrefs() {
 test('writeMeasuredLayout: a column layout measured at no width is dropped and the stored layout is unchanged', () => {
 	const { persistence, prefs } = storeOverPrefs();
 	const good = [{ field: 'name', width: 220, visible: true }];
-	writeMeasuredLayout(persistence, 'tasks', 'columns', good, 1164);
+	writeMeasuredLayout(persistence, 'tasks', 'columns', good, { clientWidth: 1164 });
 	assert.deepEqual(persistence.read('tasks', 'columns'), good);
 
 	// The grid's page is hidden: Tabulator lays out at width 0 and asks to save every column at its minimum
-	writeMeasuredLayout(persistence, 'tasks', 'columns', [{ field: 'name', width: 40, visible: true }], 0);
+	writeMeasuredLayout(persistence, 'tasks', 'columns', [{ field: 'name', width: 40, visible: true }], { clientWidth: 0 });
 	assert.deepEqual(persistence.read('tasks', 'columns'), good);
 	assert.deepEqual(prefs.tableLayouts, { tasks: { columns: good } });
 });
 
 test('writeMeasuredLayout: a grid first laid out hidden stores no column layout at all', () => {
 	const { persistence, prefs } = storeOverPrefs();
-	writeMeasuredLayout(persistence, 'tasks', 'columns', [{ field: 'name', width: 40, visible: true }], 0);
+	writeMeasuredLayout(persistence, 'tasks', 'columns', [{ field: 'name', width: 40, visible: true }], { clientWidth: 0 });
 	assert.equal(persistence.read('tasks', 'columns'), false);
 	assert.equal(prefs.tableLayouts, undefined);
 });
@@ -65,8 +65,14 @@ test('writeMeasuredLayout: a grid first laid out hidden stores no column layout 
 test('writeMeasuredLayout: sort and page do not depend on the width and are saved while hidden', () => {
 	const { persistence } = storeOverPrefs();
 	const sort = [{ column: 'time', dir: 'desc' }];
-	writeMeasuredLayout(persistence, 'tasks', 'sort', sort, 0);
-	writeMeasuredLayout(persistence, 'tasks', 'page', { paginationSize: 25 }, 0);
+	writeMeasuredLayout(persistence, 'tasks', 'sort', sort, { clientWidth: 0 });
+	writeMeasuredLayout(persistence, 'tasks', 'page', { paginationSize: 25 }, { clientWidth: 0 });
 	assert.deepEqual(persistence.read('tasks', 'sort'), sort);
 	assert.deepEqual(persistence.read('tasks', 'page'), { paginationSize: 25 });
+});
+
+test('writeMeasuredLayout: a grid whose container is gone has no width to measure', () => {
+	const { persistence } = storeOverPrefs();
+	writeMeasuredLayout(persistence, 'tasks', 'columns', [{ field: 'name', width: 40, visible: true }], null);
+	assert.equal(persistence.read('tasks', 'columns'), false);
 });

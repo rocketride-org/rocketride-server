@@ -547,17 +547,18 @@ class _Slot:
 
     Attributes:
         busy: A delivery to the connection holds the turn, or was handed it and has not run yet.
-        holds_rows: The client may hold rows: a delivery carrying rows was started and no later delivery is known
-            to have left the client's map empty. It outlives a replaced viewer, whose successor starts with
-            nothing sent but whose client still shows the rows it was sent.
+        told_lapsed: The client was told its permission lapsed: the empty map marked ``lapsed`` was delivered and
+            nothing has been started towards it since. While it stands a tick sends the lapsed viewer nothing. It is
+            the connection's, not the viewer's: a viewer that replaced another has sent nothing yet, and its client
+            still shows what the one before it was sent, rows or the lapse.
     """
 
-    __slots__ = ('busy', 'holds_rows', '_waiting')
+    __slots__ = ('busy', 'told_lapsed', '_waiting')
 
     def __init__(self) -> None:
-        """A free turn, to a client that holds nothing."""
+        """A free turn, to a client that was told nothing."""
         self.busy = False
-        self.holds_rows = False
+        self.told_lapsed = False
         self._waiting: Deque[asyncio.Future] = deque()
 
     def try_take(self) -> bool:
@@ -603,7 +604,7 @@ class _Viewer:
         slot: The connection's turn to be delivered to (``EngineMapFeed._slot_of``), so its snapshots and its updates
             go out one at a time, in order, whichever of its viewers they belong to.
         sent: The rows this viewer last delivered, which its next update is compared with. A viewer that replaced
-            another starts with none; whether the client still holds rows is the slot's (``_Slot.holds_rows``).
+            another starts with none; what the client was told last is the slot's (``_Slot.told_lapsed``).
         seq: The ``seq`` of the last event the client was sent.
         pending: The next delivery is a whole snapshot, whatever changed: no snapshot was delivered yet, the last
             delivery did not complete (the client may not hold ``sent``), or the viewer's permission lapsed (its
@@ -820,15 +821,16 @@ class EngineMapFeed:
                 self._forget(conn_id, viewer)
                 return
 
-            # Step 2: what the viewer sees now. One whose permission lapsed sees nothing: a client that may hold
-            # rows is sent an empty map once (a snapshot, so the client logs no task or engine as ended), and the
-            # viewer stays pending, sent nothing until the permission returns and then sent the whole map. What the
-            # client holds is the connection's, not the viewer's: a viewer that replaced another has sent nothing
-            # yet, and its client still shows what the one before it was sent
+            # Step 2: what the viewer sees now. One whose permission lapsed sees nothing: its client is sent an
+            # empty map marked ``lapsed`` once (a snapshot, so the client logs no task or engine as ended), whether
+            # or not it held rows: a map that was empty already must still learn it is empty for another reason.
+            # The viewer stays pending, sent nothing more until the permission returns and then sent the whole map.
+            # A subscription made during the lapse is answered with the marked map again, as every subscription
+            # is answered. What the client was told is the connection's, not the viewer's (``_Slot.told_lapsed``)
             slot = viewer.slot
             scope = viewer.conn.engine_map_scope(controls)
             rows = state.project(*scope) if scope is not None else {kind: {} for kind in _KINDS}
-            if scope is None and not slot.holds_rows:
+            if scope is None and slot.told_lapsed and not subscribing:
                 viewer.pending = True
                 return
             if viewer.pending or scope is None:
@@ -851,13 +853,15 @@ class EngineMapFeed:
 
             # Step 3: the rows count as sent once the event is delivered; one that times out or fails leaves the
             # viewer pending, and its next tick sends a snapshot. A cleared map stays pending, so the map comes back
-            # whole with the permission. A send that carries rows may reach the client even if it does not complete,
-            # so the client may hold rows from its start; it holds exactly ``rows`` once the send completes
+            # whole with the permission. A send of the map may reach the client even if it does not complete, so
+            # from its start the client no longer counts as told of a lapse; it is told once the marked map is
+            # delivered whole
             viewer.pending = True
-            slot.holds_rows = slot.holds_rows or any(rows.values())
+            if scope is not None:
+                slot.told_lapsed = False
             await viewer.conn.send_event('apaevt_dashboard', body=body)
             viewer.sent, viewer.seq, viewer.pending = rows, body['seq'], scope is None
-            slot.holds_rows = any(rows.values())
+            slot.told_lapsed = scope is None
 
         if subscribing:
             await judge_and_send()

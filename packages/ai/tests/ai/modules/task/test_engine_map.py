@@ -664,8 +664,8 @@ async def test_the_turn_of_a_connection_that_closed_is_forgotten():
 
 
 @pytest.mark.asyncio
-async def test_a_subscription_made_while_the_permission_is_away_is_sent_the_map_when_it_returns():
-    """The scope lapsed before the subscription's snapshot was sent: nothing is sent, and the map follows the permission back."""
+async def test_a_subscription_made_while_the_permission_is_away_is_told_so_and_sent_the_map_when_it_returns():
+    """The scope lapsed before the subscription's snapshot was sent: one empty map marked lapsed, then the map follows the permission back."""
     engine = _engine('shape-hash:user-1')
     control = _control(1, engine)
     conn = _viewer(1, visible={control.key}, operator=False)
@@ -680,8 +680,33 @@ async def test_a_subscription_made_while_the_permission_is_away_is_sent_the_map_
     finally:
         feed.stop()
 
-    assert (kept, sent_while_away) == (1, 0)
-    assert _sent(conn) == [('engine_map', 0, [control.control_id])]
+    assert (kept, sent_while_away) == (1, 1)
+    assert _sent(conn) == [('engine_map', 0, []), ('engine_map', 0, [control.control_id])]
+    assert ['lapsed' in body for body in _bodies(conn)] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_of_an_empty_map_whose_permission_lapsed_is_told_once():
+    """Nothing runs and the client holds no rows: the lapse is still said, once, or the page goes on reporting an idle server."""
+    conn = _viewer(1, visible=set(), operator=False)
+    feed = EngineMapFeed(_server([], [conn]))
+    try:
+        await feed.attach(conn)
+        conn.scope = None
+        await feed.tick()
+        await feed.tick()
+        told = [(body['action'], body.get('lapsed')) for body in _bodies(conn)]
+        conn.scope = (set(), False)
+        await feed.tick()
+        conn.scope = None
+        await feed.tick()
+    finally:
+        feed.stop()
+
+    # The subscription's empty map, then the lapse once however many ticks pass
+    assert told == [('engine_map', None), ('engine_map', True)]
+    # The permission returned (an unmarked map) and lapsed again: said again
+    assert [body.get('lapsed') for body in _bodies(conn)] == [None, True, None, True]
 
 
 @pytest.mark.asyncio

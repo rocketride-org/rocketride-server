@@ -1558,7 +1558,7 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 						// Through writeMeasuredLayout: a column layout measured while
 						// the grid is hidden (no width) is never saved.
 						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => {
-							if (persistenceRef.current) writeMeasuredLayout(persistenceRef.current, tableId!, type, blob, containerRef.current?.clientWidth ?? 0);
+							if (persistenceRef.current) writeMeasuredLayout(persistenceRef.current, tableId!, type, blob, containerRef.current);
 						},
 					}
 				: {}),

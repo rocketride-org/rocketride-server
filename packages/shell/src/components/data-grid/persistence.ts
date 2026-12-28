@@ -76,16 +76,23 @@ export interface IDataGridPersistence {
  * as it was; the layout made at the reveal is saved as usual. Sort, page
  * and the other blobs do not depend on the width and are always saved.
  *
+ * The limits: a layout already saved crushed stays as it is until Reset
+ * layout (this stops new ones), and a layout measured at a small width that
+ * is not zero (a panel part-way through opening) is saved like any other.
+ *
+ * The container is taken whole, not its width, so the caller decides
+ * nothing: a grid whose container is gone counts as having no width.
+ *
  * @internal Used by DataGrid's Tabulator writer; not exported from the barrel.
  *
  * @param persistence - The grid's store.
  * @param tableId - The grid's stable persistence key.
  * @param type - Tabulator persistence type ('sort' | 'columns' | 'page' ...).
  * @param data - The blob Tabulator wants stored.
- * @param containerWidth - The grid container's width in pixels at the time of the save.
+ * @param container - The grid's container element at the time of the save (its `clientWidth` is read), or null when it is gone.
  */
-export function writeMeasuredLayout(persistence: IDataGridPersistence, tableId: string, type: string, data: unknown, containerWidth: number): void {
-	if (type === 'columns' && containerWidth <= 0) return;
+export function writeMeasuredLayout(persistence: IDataGridPersistence, tableId: string, type: string, data: unknown, container: Pick<HTMLElement, 'clientWidth'> | null): void {
+	if (type === 'columns' && (container?.clientWidth ?? 0) <= 0) return;
 	persistence.write(tableId, type, data);
 }
 
@@ -118,7 +125,10 @@ const PREFS_KEY = 'tableLayouts';
  * @param updatePrefs - The workspace `updatePrefs` patch function.
  * @returns A persistence adapter to pass to one or more DataGrids in a view.
  */
-export function createWorkspaceGridPersistence(getPrefs: () => Record<string, unknown>, updatePrefs: (patch: Record<string, unknown>) => void): IDataGridPersistence {
+export function createWorkspaceGridPersistence(
+	getPrefs: () => Record<string, unknown>,
+	updatePrefs: (patch: Record<string, unknown>) => void,
+): IDataGridPersistence {
 	// Seed the cache from whatever the store has hydrated; clone one level so
 	// grid writes never mutate the store's own object graph in place.
 	const stored = getPrefs()[PREFS_KEY];

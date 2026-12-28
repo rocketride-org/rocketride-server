@@ -1772,11 +1772,14 @@ async def test_task_monitor_is_sent_the_map_of_the_runs_it_sees_and_no_other():
 
 @pytest.mark.asyncio
 async def test_the_engine_map_is_not_sent_without_task_monitor_nor_to_an_endpoints_key():
-    """No task.monitor, or a key scoped to endpoints (which receives no server event): no map."""
+    """No task.monitor: an empty map that says so. A key scoped to endpoints (which receives no server event): nothing."""
     without = _make_conn(account_info=_account_info(), server=_map_server())
     without.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
     await _subscribe_dashboard(without)
-    without.send_event.assert_not_awaited()
+    without.send_event.assert_awaited_once()
+    body = without.send_event.await_args.kwargs['body']
+    assert (body['action'], body['lapsed']) == ('engine_map', True)
+    assert (body['controls'], body['engines'], body['globalSets']) == ([], [], [])
 
     scoped_account = _account_info()
     scoped_account.endpoints = [ADDRESS]

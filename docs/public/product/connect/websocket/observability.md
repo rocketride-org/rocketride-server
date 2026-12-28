@@ -353,6 +353,9 @@ open, and the IGlobal sets inside each engine. It is pushed, never polled:
   sent one empty `engine_map` carrying `lapsed: true`: the map is empty because
   you may not see it, not because nothing is running. Nothing more is sent
   until the permission returns, and then the whole map, without `lapsed`.
+- A key scoped to endpoints receives no server events, so it is sent no engine
+  map at all, with or without `task.monitor`: use a key without an endpoint
+  scope to monitor.
 - After that, at most once a second, `engine_map_update` events carry the rows
   that changed, each one whole, and `removed` (the ids of the rows that left),
   with the next `seq`.
