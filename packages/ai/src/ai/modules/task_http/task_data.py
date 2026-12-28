@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import logging
 import re
 import uuid
 import weakref
@@ -61,6 +62,8 @@ OPEN_REFUSED_CODES = frozenset(
         OutOfCreditsError.code,
     }
 )
+
+_log = logging.getLogger(__name__)
 
 # The item a file beside a form's question part is attached as, by the kind its media type names
 _MEDIA_ITEMS = {'image': ImageItem, 'audio': AudioItem, 'video': VideoItem}
@@ -656,8 +659,8 @@ class RequestProcessing:
             declared = self._getDeclaredMimeType(field.content_type)
         except (LookupError, ValueError):
             declared = ''
-        # In a thread, so other requests get their turn between the parts of a large form. Parsing one JSON
-        # part holds Python's lock, so a part of the full 1 MiB can still hold them up for a moment
+        # In a thread, so other requests get their turn between the parts of a large form. A JSON parse may
+        # hold Python's lock while it runs, so a part of the full 1 MiB can still hold them up for a moment
         return await asyncio.to_thread(typed_field, declared, field.content, field.form_charset)
 
     def _is_question_part(self, value: Any) -> bool:
@@ -721,7 +724,9 @@ class RequestProcessing:
             """Give the slot back once the thread has ended, and take its failure when nobody awaits it any more."""
             slots.release()
             if not running.cancelled():
-                running.exception()
+                failure = running.exception()
+                if failure is not None:
+                    _log.debug('a question part failed in its worker thread: %r', failure)
 
         # The slot follows the thread, not this request: a request cancelled while its
         # thread works leaves, and the slot stays taken until that thread ends
@@ -734,9 +739,10 @@ class RequestProcessing:
         The question part's JSON: a field's bytes, or a file part read whole, at most ``QUESTION_PART_MAX_BYTES``.
 
         A field (a part without a filename) is held to 1 MiB by the form parser,
-        which refuses a larger one with ``400``. A file part's size is the one the
-        form parser counted as it arrived, so one over the limit is refused before
-        a byte of it is read into memory.
+        which refuses a larger one with ``400``. A file part has been spooled by the
+        form parser, which counted its size as it arrived: one over the limit is
+        refused before any of it is read back into memory, and a part whose size
+        was not counted is read to one byte past the limit and refused there.
 
         Args:
             unique_key: The part's key, for the refusal.
@@ -912,8 +918,10 @@ class RequestProcessing:
         content = await self._question_part_bytes(question_key, question_part)
         try:
             # In a worker thread, a few at once: parsing a part near its limit takes about half a second, which
-            # on the event loop would hold up every other caller (the parser lets the lock go as it runs). The
-            # form has been read whole, so a caller who leaves while it waits for a slot leaves the queue
+            # on the event loop would hold up every other caller. In a thread the loop takes its turns between
+            # parses and while one waits for a slot; whether the parser also lets Python's lock go while it
+            # runs is not relied on. The form has been read whole, so a caller who leaves while it waits for a
+            # slot leaves the queue
             async with self._abort_on_disconnect(request):
                 question = await self._in_parse_slot(Question.model_validate_json, content)
         except ClientDisconnect:

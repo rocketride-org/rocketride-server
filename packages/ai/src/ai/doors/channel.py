@@ -71,8 +71,8 @@ it (``ai.doors.authorize``), and audited there; the unscoped door and
   API) names in ``.tmp`` only what its own request created there and has not
   deleted or renamed away, writes there only where no file is yet (a name it
   cannot take, because a file is there, a write of it is open or the store
-  failed, answers one sentence; an error of its own value or of its handle
-  limit is told as it is), and holds nothing once the binding ends
+  failed, answers one sentence; an error of its own value is told as it
+  is, its handle limit in the door's own words), and holds nothing once the binding ends
   (``_same_request_only``). A store's error reaches a node naming the node's
   own path, never the server's, on the filesystem, S3 and Azure stores
   alike, whether the store wrapped the backend's failure or let a transport
@@ -589,8 +589,8 @@ def _same_request_only(
     deleted it or renamed it away (``_disown``): a file someone writes at that
     name later is not the request's. A create at a name the request cannot
     take (a file there, a write of it open, a failure of the store) answers
-    the same sentence; an error of the request's own value or handle limit is
-    told as it is (``_create_refusal``).
+    the same sentence; an error of the request's own value is told as it is,
+    its handle limit in the door's own words (``_create_refusal``).
     Nothing is stored elsewhere: a file stays in the owner's ``.tmp``, and a
     link it was given still fetches.
 
@@ -736,6 +736,7 @@ async def _remove_created(creating: 'asyncio.Future[Any]', store: 'FileStore', p
     except _store_errors():
         # Refused (a file was there) or failed: nothing of this request's is at the name (an Azure create that
         # failed in transit may have been stored: the door cannot know, and leaves it)
+        _log.debug('files door: a cancelled create of %s ended without a file of this request', path)
         return
     # create_json answers False when a file was already there; every other create answers what it wrote
     if created is not False:
