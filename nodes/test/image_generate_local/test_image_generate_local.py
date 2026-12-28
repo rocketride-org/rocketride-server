@@ -30,7 +30,7 @@ import sys
 import threading
 import zlib
 from pathlib import Path
-from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence
 
 import pytest
 
@@ -46,6 +46,7 @@ from ai.common.models.vision.image_generation import (
     LOAD_LOADING,
     LOAD_REMOTE,
     WAITING_FOR_ABANDONED,
+    _billed_caller,
     LoadProgress,
 )
 
@@ -114,7 +115,7 @@ class FakeGenerator:
         seed: Optional[int] = None,
         on_step: Optional[Callable[[int, int], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
-        caller: Optional[Tuple[str, str]] = None,
+        owner: Any = None,
         waiting: Optional[Callable[[str], ContextManager[Any]]] = None,
     ) -> bytes:
         """Wait for the caller's abandoned image when the factory says there is one, run the steps, return the PNG."""
@@ -128,7 +129,7 @@ class FakeGenerator:
                 'guidance_scale': guidance_scale,
                 'seed': seed,
                 'on_step': on_step,
-                'caller': caller,
+                'owner': owner,
             }
         )
         if self._factory.abandoned_wait is not None and waiting is not None:
@@ -399,8 +400,8 @@ def test_under_a_model_server_no_step_callback_is_passed(monkeypatch):
     assert node.instance.answers[0].error is None
 
 
-def test_the_node_names_its_caller_and_says_a_wait_for_the_callers_cancelled_image(monkeypatch):
-    """The facade gets the caller as billing names it (org, user); its wait is said as queued, then generating again."""
+def test_the_node_hands_the_facade_its_binding_and_says_a_wait_for_the_callers_cancelled_image(monkeypatch):
+    """The facade gets the node's binding, from which it reads the caller as billing names it; its wait is said as queued."""
     built = Factory(reports_steps=False)
     monkeypatch.setattr(global_module, 'ImageGenerator', built)
     node = _node(_global(), built)
@@ -409,7 +410,9 @@ def test_the_node_names_its_caller_and_says_a_wait_for_the_callers_cancelled_ima
 
     node.writeQuestions(question())
 
-    assert built.made[0].calls[0]['caller'] == ('org-1', 'user-1')
+    # The node hands over itself, never an identity it read: the platform reads who the image is for
+    assert built.made[0].calls[0]['owner'] is node
+    assert _billed_caller(node) == ('org-1', 'user-1')
     waited = f'{WAITING_FOR_ABANDONED}.'
     assert _in_order(_said(node), ['Generating the image.', waited, 'Generating the image.', 'The image is ready.'])
     events = [data for kind, data in node.instance.events if kind == STATUS_EVENT]

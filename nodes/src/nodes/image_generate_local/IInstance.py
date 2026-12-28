@@ -187,15 +187,15 @@ class IInstance(MediaBase):
                 )
 
         with job.working('Generating the image'):
-            # The facade takes its own inference lock: never hold generator.lock around this call. The
-            # caller is billing's (org, user): under a model server it counts the caller's cancelled images
-            # still drawn, and a wait for one is said as queued
+            # The facade takes its own inference lock: never hold generator.lock around this call. It reads
+            # who the image is for from this binding: under a model server it counts the caller's cancelled
+            # images still drawn, and a wait for one is said as queued
             png = generator.generate(
                 prompt,
                 **params,
                 on_step=job.progress if generator.reports_steps else None,
                 is_cancelled=job.is_cancelled,
-                caller=(self.caller.orgId, self.caller.userId),
+                owner=self,
                 waiting=lambda message: say_wait(job, message),
             )
 

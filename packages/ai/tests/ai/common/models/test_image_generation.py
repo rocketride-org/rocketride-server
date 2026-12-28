@@ -571,6 +571,12 @@ def _written(metrics):
     return snapshot
 
 
+def _bound(caller):
+    """A node instance as the facade sees one: the caller the engine bound to it, by org and user."""
+    org, user = caller
+    return types.SimpleNamespace(caller=types.SimpleNamespace(orgId=org, userId=user))
+
+
 def _cancel_on_the_server(held, trace_id, prompt, caller):
     """A request whose image the model server is drawing is cancelled: ``generate`` raises, the reply is held."""
     held.server.hold(prompt)
@@ -578,7 +584,9 @@ def _cancel_on_the_server(held, trace_id, prompt, caller):
         _in_request(
             held.metrics,
             trace_id,
-            lambda: held.generator.generate(prompt, caller=caller, is_cancelled=held.server.in_flight[prompt].is_set),
+            lambda: held.generator.generate(
+                prompt, owner=_bound(caller), is_cancelled=held.server.in_flight[prompt].is_set
+            ),
         )
 
 
@@ -655,7 +663,7 @@ def test_a_cancelled_image_whose_late_reply_is_a_failure_releases_its_request_on
     # Released once: a second end (the bound reached late) changes nothing, and the caller is free again
     bound.function()
     assert '9' not in _written(metrics)['traces']
-    assert held.generator.generate('a lynx again', caller=caller)[:4] == _PNG_MAGIC
+    assert held.generator.generate('a lynx again', owner=_bound(caller))[:4] == _PNG_MAGIC
 
 
 class _Waiting:
@@ -690,7 +698,7 @@ def test_a_callers_next_image_waits_for_its_cancelled_one_while_another_callers_
 
     def second_image():
         """Caller A's next image, on a thread of its own: it must wait."""
-        second['png'] = held.generator.generate('a hare', caller=caller_a, waiting=waiting)
+        second['png'] = held.generator.generate('a hare', owner=_bound(caller_a), waiting=waiting)
 
     thread = threading.Thread(target=second_image, daemon=True)
     thread.start()
@@ -699,7 +707,7 @@ def test_a_callers_next_image_waits_for_its_cancelled_one_while_another_callers_
     assert server.sent == ['a fox']
 
     # Another caller is not held back by A's cancelled image
-    assert held.generator.generate('a crow', caller=caller_b)[:4] == _PNG_MAGIC
+    assert held.generator.generate('a crow', owner=_bound(caller_b))[:4] == _PNG_MAGIC
     assert server.sent == ['a fox', 'a crow']
 
     server.release['a fox'].set()
@@ -723,7 +731,9 @@ def test_a_cancel_while_waiting_for_the_callers_cancelled_image_sends_nothing(he
     def second_image():
         """The caller's next image, cancelled while it waits."""
         try:
-            held.generator.generate('a hare', caller=caller, waiting=waiting, is_cancelled=lambda: flag['cancelled'])
+            held.generator.generate(
+                'a hare', owner=_bound(caller), waiting=waiting, is_cancelled=lambda: flag['cancelled']
+            )
         except BaseException as e:
             raised.append(e)
 
@@ -761,7 +771,9 @@ def test_an_image_not_cancelled_starts_no_bound_and_holds_nothing(held):
     """A reply that comes before any cancel: no bound starts, and the request closes as soon as it ends."""
     metrics = held.metrics
     _in_request(
-        metrics, 3, lambda: held.generator.generate('a wren', caller=('org-1', 'user-calm'), is_cancelled=lambda: False)
+        metrics,
+        3,
+        lambda: held.generator.generate('a wren', owner=_bound(('org-1', 'user-calm')), is_cancelled=lambda: False),
     )
     metrics._close_trace(3)
 

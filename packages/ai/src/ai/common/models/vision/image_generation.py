@@ -446,6 +446,27 @@ def _wait_cancellable(work: Callable[[], Any], is_cancelled: Callable[[], bool],
     return result[0]
 
 
+def _billed_caller(owner: Any) -> Optional[Tuple[str, str]]:
+    """
+    Who an image is drawn for, as billing names them: the org and user of the caller bound to ``owner``.
+
+    The engine binds a caller to a node instance once, before the node runs
+    (``IInstanceBase.caller``). The abandoned-image count is the platform's,
+    kept by that caller, so it is read here from the binding and not handed
+    in by node code as an identity of its choosing.
+
+    Args:
+        owner: The node instance the image is drawn for, or None.
+
+    Returns:
+        ``(orgId, userId)``, or None for a call with no instance: every such call is one caller.
+    """
+    caller = getattr(owner, 'caller', None)
+    if caller is None:
+        return None
+    return (caller.orgId, caller.userId)
+
+
 class _SentImage:
     """
     One image sent to the model server from a worker: the hold on its request's figures, and, once
@@ -1077,7 +1098,7 @@ class ImageGenerator:
         seed: Optional[int] = None,
         on_step: Optional[Callable[[int, int], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
-        caller: Optional[Tuple[str, str]] = None,
+        owner: Any = None,
         waiting: Optional[Callable[[str], ContextManager[Any]]] = None,
     ) -> bytes:
         """Draw one image for a prompt.
@@ -1098,7 +1119,9 @@ class ImageGenerator:
                 dropped, and its GPU time is still booked to this request, whose
                 figures wait for it up to ``ABANDONED_IMAGE_HOLD_S``. The image is then
                 the caller's abandoned one until it ends.
-            caller: Who the image is for, as billing names them: ``(orgId, userId)``.
+            owner: The node instance the image is drawn for. Who it is for is read here, from
+                the caller the engine bound to it, as billing names them (``_billed_caller``):
+                a node hands over its binding, never an identity it read itself.
                 Under a model server, an image of a caller with
                 ``ABANDONED_IMAGES_PER_CALLER`` abandoned images waits, unsent, until
                 one of them ends. None: every call without one is one caller.
@@ -1121,7 +1144,7 @@ class ImageGenerator:
         _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
-            rows = self._generate_remote(prompt, params, is_cancelled, caller, waiting)
+            rows = self._generate_remote(prompt, params, is_cancelled, _billed_caller(owner), waiting)
         else:
             rows = self._generate_local(prompt, params, on_step, is_cancelled)
         if not rows or not rows[0].get('image_base64'):
