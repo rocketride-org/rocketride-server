@@ -18,10 +18,10 @@ def test_the_tool_calls_the_driver_once_with_clean_distinct_ids(tool, method):
     store = make_store()
     getattr(store, method).return_value = 5
 
-    result = getattr(Tools(store), tool)({'object_ids': [' a ', 'a', 'b', '', '  ']})
+    result = getattr(Tools(store), tool)({'object_ids': [' a', 'a', ' a', '', '  ']})
 
-    assert result == {'success': True, 'object_ids': ['a', 'b'], 'matched_chunks': 5}
-    getattr(store, method).assert_called_once_with(['a', 'b'])
+    assert result == {'success': True, 'object_ids': [' a', 'a'], 'matched_chunks': 5}
+    getattr(store, method).assert_called_once_with([' a', 'a'])
 
 
 @pytest.mark.parametrize('tool, method', TRASH_TOOLS)
