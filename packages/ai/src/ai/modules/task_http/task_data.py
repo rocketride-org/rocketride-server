@@ -685,6 +685,7 @@ class RequestProcessing:
         At most ``QUESTION_PARSE_SLOTS`` parses or serializations of a question part
         hold a thread at once. The wait does not block the loop, and a request that
         stops waiting (its caller gone, ``_abort``, or its task cancelled) takes no slot.
+        A request cancelled while its thread works keeps the slot until that thread ends.
 
         Args:
             work: The parse or serialization.
@@ -715,10 +716,18 @@ class RequestProcessing:
             give_up()
             raise ClientDisconnect()
         gone.cancel()
-        try:
-            return await asyncio.to_thread(work, *args)
-        finally:
+
+        def ended(running: asyncio.Future) -> None:
+            """Give the slot back once the thread has ended, and take its failure when nobody awaits it any more."""
             slots.release()
+            if not running.cancelled():
+                running.exception()
+
+        # The slot follows the thread, not this request: a request cancelled while its
+        # thread works leaves, and the slot stays taken until that thread ends
+        running = asyncio.ensure_future(asyncio.to_thread(work, *args))
+        running.add_done_callback(ended)
+        return await asyncio.shield(running)
 
     async def _question_part_bytes(self, unique_key: str, value: Any) -> bytes:
         """

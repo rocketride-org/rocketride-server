@@ -738,6 +738,34 @@ async def test_a_request_that_stops_waiting_for_a_parse_slot_takes_none(monkeypa
 
 
 @pytest.mark.asyncio
+async def test_a_request_cancelled_while_its_parse_runs_keeps_the_slot_until_the_parse_ends(monkeypatch):
+    """The slot follows the parsing thread: the next form's parse starts only once the cancelled one's has ended."""
+    monkeypatch.setattr(task_data_mod, 'QUESTION_PARSE_SLOTS', 1)
+    order, release = [], threading.Event()
+    started = _held_parses(monkeypatch, order, 'one', release)
+    first = asyncio.ensure_future(
+        RequestProcessing(_client([_Pipe()]), 'acme.vision.chat')._processMultipart(_Request(fields=_asking('one')))
+    )
+    assert await asyncio.to_thread(started.wait, 60), 'the first parse never started'
+    first.cancel()
+    (stopped,) = await asyncio.gather(first, return_exceptions=True)
+    second = asyncio.ensure_future(
+        RequestProcessing(_client([_Pipe()]), 'acme.vision.chat')._processMultipart(_Request(fields=_asking('two')))
+    )
+    for _ in range(10):
+        await asyncio.sleep(0)
+    waiting = list(order)  # the first's thread still parses: the second may not have started
+
+    release.set()
+    two = await asyncio.wait_for(second, 120)
+
+    assert isinstance(stopped, asyncio.CancelledError)
+    assert waiting == ['one starts']
+    assert order == ['one starts', 'one ends', 'two starts', 'two ends']
+    assert two.objects['q']['status'] == 'OK'
+
+
+@pytest.mark.asyncio
 async def test_a_file_that_grows_past_the_limit_as_it_is_read_is_discarded(monkeypatch):
     """A part whose size the parser did not count is stopped mid-write: its handle is discarded, never committed."""
     monkeypatch.setattr(task_data_mod, 'ATTACHMENT_MAX_BYTES', 8)
