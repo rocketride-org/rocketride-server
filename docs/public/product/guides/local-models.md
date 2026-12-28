@@ -13,20 +13,20 @@ A RocketRide agent's model is a node. To run the agent on open-weight models you
 
 ## Ollama
 
-Start Ollama and pull a model first, as its documentation describes (`ollama pull <model>`). Ollama serves an OpenAI-compatible API at `http://localhost:11434/v1`. The `llm_ollama` node needs no connection or API key.
+Start Ollama and pull a model first, as its documentation describes (`ollama pull <model>`). Ollama serves an OpenAI-compatible API at `http://localhost:11434/v1`. The server's address is not in the pipeline: add an Ollama connection in Settings > Agent Connections with that address as its LLM URL. It takes no API key. Keep the name the screen offers, `Ollama`: the nodes below name it.
 
-Choose a listed model and set the server address. This node uses `gemma4:12b` (Gemma 4 12B):
+Choose a listed model. This node uses `gemma4:12b` (Gemma 4 12B):
 
 ```json
 {
   "id": "llm_1",
   "provider": "rocketride.llm_ollama",
-  "config": { "model": "gemma4:12b", "serverbase": "http://localhost:11434" },
+  "config": { "connection": "Ollama", "model": "gemma4:12b" },
   "control": [{ "classType": "llm", "from": "agent_1" }]
 }
 ```
 
-The rest of the pipeline is the [example agent](/guides/agent-to-production#the-agent): replace its `llm_1` node with one of the node configurations in this section and save the result as `ollama-agent.pipe`. The node adds `/v1` to the address if it is missing, so `http://localhost:11434` and `http://localhost:11434/v1` both work; the default is `http://localhost:11434/v1`.
+The rest of the pipeline is the [example agent](/guides/agent-to-production#the-agent): replace its `llm_1` node with one of the node configurations in this section and save the result as `ollama-agent.pipe`. The node adds `/v1` to the connection's address if it is missing, so `http://localhost:11434` and `http://localhost:11434/v1` both work; a new connection starts at `http://localhost:11434/v1`.
 
 For a model that is not listed, set `model` to `custom` and put its settings in a `custom` block: the model's tag in `customModel`, the context you run it with in `modelTotalTokens`, and optionally `modelOutputTokens`:
 
@@ -35,9 +35,9 @@ For a model that is not listed, set `model` to `custom` and put its settings in 
   "id": "llm_1",
   "provider": "rocketride.llm_ollama",
   "config": {
+    "connection": "Ollama",
     "model": "custom",
-    "custom": { "customModel": "qwen2.5:7b", "modelTotalTokens": 32768, "modelOutputTokens": 4096 },
-    "serverbase": "http://localhost:11434"
+    "custom": { "customModel": "qwen2.5:7b", "modelTotalTokens": 32768, "modelOutputTokens": 4096 }
   },
   "control": [{ "classType": "llm", "from": "agent_1" }]
 }
@@ -89,18 +89,17 @@ Nodes
 
 Config
   llm_1
-    + config.connection = OpenAI-compatible server
+    ~ config.connection: Ollama -> OpenAI-compatible server
     - config.custom = {"customModel": "qwen2.5:7b", "modelOutputTokens": 4096, "modelTotalTokens": 32768}
     ~ config.model: custom -> local-model
     + config.modelTotalTokens = 8192
-    - config.serverbase = http://localhost:11434
 ```
 
-The llama.cpp server's URL is in its connection, so only the connection's name is in the diff. The command exits `1` because the behavior changed.
+Both servers' addresses are in their connections, so only the connection names are in the diff. The command exits `1` because the behavior changed.
 
 ## Reach the model server from a Docker engine
 
-If the engine runs in Docker and the model server runs on the host, `localhost` inside the container is the container itself. Use `host.docker.internal` as the host name in `serverbase` or in the connection's URL. On Docker Desktop for Mac and Windows this name resolves to the host. On Linux you may need to add it with `--add-host=host.docker.internal:host-gateway` to `docker run`. Also make sure the model server listens on an interface the container can reach, not only on `127.0.0.1` (check the listen-address setting in the server's documentation).
+If the engine runs in Docker and the model server runs on the host, `localhost` inside the container is the container itself. Use `host.docker.internal` as the host name in the connection's URL. On Docker Desktop for Mac and Windows this name resolves to the host. On Linux you may need to add it with `--add-host=host.docker.internal:host-gateway` to `docker run`. Also make sure the model server listens on an interface the container can reach, not only on `127.0.0.1` (check the listen-address setting in the server's documentation).
 
 ## Settings that matter for agents
 
