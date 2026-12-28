@@ -637,7 +637,13 @@ async def test_a_subscription_made_after_its_viewer_was_forgotten_mid_send_goes_
 
 @pytest.mark.asyncio
 async def test_the_turn_of_a_connection_that_closed_is_forgotten():
-    """A connection's turn is kept while it is open, with or without a viewer, and dropped once it is gone."""
+    """
+    A connection's turn is kept while it is open, with or without a viewer, and dropped once it is gone.
+
+    This pins the feed's housekeeping only (it reads ``_slots``, which the code before did not have, so it
+    is no witness of the earlier behaviour). What the kept turn is for is witnessed by
+    ``test_a_subscription_made_after_its_viewer_was_forgotten_mid_send_goes_out_after_that_send``.
+    """
     control = _control(1, _engine('shape-hash:user-1'))
     stays, leaves = _viewer(1), _viewer(2)
     server = _server([control], [stays, leaves])
