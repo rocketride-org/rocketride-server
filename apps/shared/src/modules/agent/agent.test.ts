@@ -191,6 +191,13 @@ function store(engine: Record<string, unknown> = {}, extra: AgentSessionFile[] =
 			written.set(path, value);
 			files.set(path, JSON.stringify(value));
 		},
+		fsReadJsonVersioned: async () => {
+			throw new Error('File not found');
+		},
+		fsWriteJsonVersioned: async (path: string, value: unknown) => {
+			written.set(path, value);
+			files.set(path, JSON.stringify(value));
+		},
 		submit: async () => {
 			throw new Error('no engine in this test');
 		},

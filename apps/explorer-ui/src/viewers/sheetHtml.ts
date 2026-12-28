@@ -24,9 +24,10 @@
 // SHEET HTML — a workbook's table, sanitized so nothing in it can fetch
 // =============================================================================
 //
-// A stored workbook is anybody's: a pipeline's output lands in storage, and a
-// workbook read from an HTML or rich source carries cell markup that SheetJS
-// passes through (`cell.h`). DOMPurify's default config keeps <img src>,
+// A stored workbook is anybody's: a pipeline's output lands in storage. SheetJS
+// writes a cell's value, number format, link target and rich text (`cell.h`)
+// into its HTML as they stand, so a quote or a tag in a cell became markup:
+// `sheetTableHtml` gives it escaped text only. DOMPurify's default config keeps <img src>,
 // <picture>/<source srcset>, <video poster> and the like, so opening such a
 // file loaded a remote URL with no click: a way to tell a third party who
 // opened it, or to carry what a prompt-injected pipeline saw out in the URL.
@@ -36,6 +37,8 @@
 
 import DOMPurify from 'dompurify';
 import type { Config } from 'dompurify';
+import * as XLSX from 'xlsx';
+import { isSafeLink, SAFE_LINK_SCHEME } from './safeLink';
 
 /** The one part of DOMPurify this module uses, so a test can hand in an instance bound to its own DOM. */
 export interface ISheetPurifier {
@@ -51,14 +54,49 @@ export interface ISheetPurifier {
 export const SHEET_PURIFY_CONFIG: Config = {
 	ALLOWED_TAGS: ['table', 'caption', 'colgroup', 'col', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'a', 'span', 'br', 'b', 'strong', 'i', 'em', 'u', 's', 'sub', 'sup'],
 	ALLOWED_ATTR: ['id', 'colspan', 'rowspan', 'span', 'href', 'title'],
-	ALLOWED_URI_REGEXP: /^(?:https?|mailto):/i,
+	ALLOWED_URI_REGEXP: SAFE_LINK_SCHEME,
 	// DOMPurify holds every attribute that is not URI-safe to ALLOWED_URI_REGEXP,
 	// so a span count ("2") would be dropped; these carry numbers, never a URL
 	ADD_URI_SAFE_ATTR: ['colspan', 'rowspan', 'span'],
 };
 
+const HTML_ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+/** Text as HTML that shows exactly it, in an element or a quoted attribute. */
+const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (char) => HTML_ESCAPES[char]!);
+
 /**
- * A sheet's HTML (`XLSX.utils.sheet_to_html`) with nothing left that fetches.
+ * A sheet as an HTML table whose cells hold their displayed text and nothing else.
+ *
+ * SheetJS lays the table out (merges, empty cells) from a copy in which every
+ * string it would write is already escaped, so no cell can add markup. A rich
+ * cell shows its text without its inline styling.
+ *
+ * @param sheet - The worksheet; not changed.
+ * @returns The table's HTML.
+ */
+export function sheetTableHtml(sheet: XLSX.WorkSheet): string {
+	const safe: XLSX.WorkSheet = {};
+	for (const [ref, cell] of Object.entries(sheet) as [string, XLSX.CellObject][]) {
+		if (ref.startsWith('!')) {
+			safe[ref] = cell;
+			continue;
+		}
+		const text = cell.v == null ? '' : String(XLSX.utils.format_cell(cell) ?? '');
+		const target = cell.l?.Target;
+		safe[ref] = {
+			t: 's',
+			v: '',
+			w: '',
+			h: escapeHtml(text).replace(/\n/g, '<br>'),
+			...(isSafeLink(target) && { l: { Target: escapeHtml(target) } }),
+		} satisfies XLSX.CellObject;
+	}
+	return XLSX.utils.sheet_to_html(safe, { id: 'rr-sheet' });
+}
+
+/**
+ * A sheet's HTML (`sheetTableHtml`) with nothing left that fetches.
  *
  * @param rawHtml - SheetJS's HTML for one sheet.
  * @param purifier - The DOMPurify instance; the page's own by default.
