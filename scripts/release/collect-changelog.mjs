@@ -51,8 +51,8 @@ export const SECTIONS = new Map([
 // Lower case only: names that differ in case are one file on Windows and macOS
 const NAME_RE = /^(\d+)-[a-z0-9]+(?:-[a-z0-9]+)*\.([a-z]+)\.md$/;
 
-// The same column-0 fence and headings that "Set release body" (_release.yaml) reads
-const FENCE_RE = /^(```|~~~)/;
+// A fence at column 0; backticks with one more behind them are inline code
+const FENCE_RE = /^(`{3,}(?!.*`)|~{3,})(.*)$/;
 const UNRELEASED_RE = /^## \[Unreleased\b/;
 
 /** Text without a byte order mark and with Unix line ends. */
@@ -109,15 +109,37 @@ export function readFragments(dir) {
 		.sort((a, b) => (a.issue ?? 0) - (b.issue ?? 0) || (a.name < b.name ? -1 : 1));
 }
 
+/** For each line, whether it belongs to a fenced code block. Only a fence of the same kind ends one. */
+function fenced(lines) {
+	let open = '';
+	return lines.map((line) => {
+		const [, fence, rest] = line.match(FENCE_RE) ?? [];
+		const inside = Boolean(open || fence);
+		if (!open) open = fence ?? '';
+		else if (fence?.startsWith(open) && !rest.trim()) open = '';
+		return inside;
+	});
+}
+
 /** The headings of CHANGELOG.md with their line index; one inside a fenced code block is text. */
 export function headings(lines) {
+	const code = fenced(lines);
+	return lines
+		.map((line, index) => ({ index, line }))
+		.filter(({ index, line }) => !code[index] && /^###? /.test(line));
+}
+
+/** The "- " entries, each whole: with its indented lines, also those behind a blank one. */
+export function entriesIn(lines) {
+	const code = fenced(lines);
 	const found = [];
-	let fence = false;
+	let entry = null;
 	lines.forEach((line, index) => {
-		if (FENCE_RE.test(line)) fence = !fence;
-		else if (!fence && /^##[#]? /.test(line)) found.push({ index, line });
+		if (!code[index] && line.startsWith('- ')) found.push((entry = [line]));
+		else if (!code[index] && /^(\s|$)/.test(line)) entry?.push(line);
+		else entry = null;
 	});
-	return found;
+	return found.map((own) => own.join('\n').trimEnd());
 }
 
 /**
@@ -133,13 +155,8 @@ export function collect(changelog, fragments) {
 	const start = all.findIndex(({ line }) => UNRELEASED_RE.test(line));
 	if (start === -1) throw new Error('No "## [Unreleased]" section in CHANGELOG.md');
 
-	// An indented line after it makes it the start of another, longer entry
-	const stands = ({ entry }) =>
-		`\n${text}\n`
-			.split(`\n${entry}\n`)
-			.slice(1)
-			.some((rest) => !/^(?: {2}|\t)/.test(rest));
-	const present = fragments.filter(stands);
+	const standing = new Set(entriesIn(lines));
+	const present = fragments.filter(({ entry }) => entriesIn(entry.split('\n')).every((one) => standing.has(one)));
 	const added = fragments.filter((fragment) => !present.includes(fragment));
 
 	const next = all.findIndex(({ line }, i) => i > start && line.startsWith('## '));

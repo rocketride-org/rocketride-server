@@ -147,6 +147,13 @@ describe('misplacedIn', () => {
 		assert.deepEqual(misplacedIn(CHANGELOG, inReleased.after), ['[3.6.0]']);
 	});
 
+	it('reads the versions behind a fenced block, and no entry inside it', () => {
+		const block = '```\n~~~\n- example\n```\n';
+		const [before, after] = [CHANGELOG, inReleased.after].map((text) => text.replace('- u1\n', `- u1\n${block}`));
+		assert.deepEqual(misplacedIn(before, after), ['[3.6.0]']);
+		assert.deepEqual(misplacedIn(CHANGELOG, `${CHANGELOG}\n${block}`), []);
+	});
+
 	it('takes a new section for a cut', () => {
 		const cut = CHANGELOG.replace(
 			'## [Unreleased]\n',

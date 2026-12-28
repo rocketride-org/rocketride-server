@@ -375,7 +375,7 @@ jobs:
             SECTIONS="$(printf '%s\n' changelog.d/*.md |
               sed -nE 's#^changelog\.d/[0-9]+-[a-z0-9-]+\.([a-z]+)\.md$#\1#p' | sort -u)"
             for SECTION in $SECTIONS; do
-              NOTES+=$'\n\n'"### ${SECTION^}"
+              NOTES+=$'\n\n'"### $(echo "${SECTION:0:1}" | tr '[:lower:]' '[:upper:]')${SECTION:1}"
               for FILE in changelog.d/[0-9]*".$SECTION.md"; do
                 if [ -f "$FILE" ] && [ ! -L "$FILE" ]; then
                   NOTES+=$'\n'"$(cat "$FILE")"

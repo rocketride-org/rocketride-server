@@ -39,7 +39,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { FRAGMENT_DIR, headings, readFragment, toLf } from './collect-changelog.mjs';
+import { FRAGMENT_DIR, entriesIn, headings, readFragment, toLf } from './collect-changelog.mjs';
 
 /**
  * A pull request opened before this may still edit CHANGELOG.md. Over a hundred
@@ -82,7 +82,7 @@ export function entryCounts(changelog) {
 	return new Map(
 		sections.map(({ index, line }, i) => [
 			line.match(/\[[^[\]]*\]/)?.[0] ?? line,
-			lines.slice(index, sections[i + 1]?.index).filter((text) => text.startsWith('- ')).length,
+			entriesIn(lines.slice(index, sections[i + 1]?.index)).length,
 		])
 	);
 }

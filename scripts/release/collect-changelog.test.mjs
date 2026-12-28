@@ -224,9 +224,22 @@ describe('collect', () => {
 		);
 	});
 
-	it('does not take a heading inside a fenced block for a section', () => {
-		const fenced = '## [Unreleased]\n\n```\n### Fixed\n## [1.0.0]\n```\n\n### Fixed\n- old\n';
-		assert.equal(collect(fenced, [fragment('fixed', '- f')]).text, fenced.replace('- old', '- f\n- old'));
+	it('takes a heading or an entry inside a fenced block for text', () => {
+		// Another kind of fence, a shorter one and one with words behind it do not end the block
+		for (const [open, close] of [
+			['```', '```'],
+			['```md\n~~~', '```'],
+			['````\n```', '`````'],
+			['~~~\n```\n~~~ x', '~~~  '],
+		]) {
+			const block = `${open}\n### Fixed\n- f\n## [1.0.0]\n${close}`;
+			const text = `## [Unreleased]\n\n${block}\n\n### Fixed\n- old\n`;
+			const result = collect(text, [fragment('fixed', '- f')]);
+			assert.equal(result.text, text.replace('- old', '- f\n- old'), open);
+		}
+		// Backticks on both sides are inline code
+		const inline = '## [Unreleased]\n\n```x``` y\n\n### Fixed\n- old\n';
+		assert.equal(collect(inline, [fragment('fixed', '- f')]).text, inline.replace('- old', '- f\n- old'));
 	});
 
 	it('uses the first of two sections with one name', () => {
@@ -248,10 +261,20 @@ describe('collect', () => {
 	});
 
 	it('adds an entry that is only the first line of a longer one', () => {
-		const longer = CHANGELOG.replace('- **old**: fixed', '- **old**: fixed\n  in two places');
-		const { present, text } = collect(longer, [fragment('fixed', '- **old**: fixed')]);
-		assert.deepEqual(present, []);
-		assert.equal(text, longer.replace('- **old**: fixed', '- **old**: fixed\n- **old**: fixed'));
+		for (const rest of ['  in two places', '\n  in two places', '  - nested']) {
+			const longer = CHANGELOG.replace('- **old**: fixed', `- **old**: fixed\n${rest}`);
+			const { present, text } = collect(longer, [fragment('fixed', '- **old**: fixed')]);
+			assert.deepEqual(present, []);
+			assert.equal(text, longer.replace('- **old**: fixed', '- **old**: fixed\n- **old**: fixed'));
+		}
+	});
+
+	it('finds a whole entry again, with its blank lines, and every entry of a file', () => {
+		const entry = '- **new**: one\n\n  more\n- **new**: two\n  - nested';
+		const { text } = collect(CHANGELOG, [fragment('fixed', entry)]);
+		const again = collect(text, [fragment('fixed', entry)]);
+		assert.equal(again.present.length, 1);
+		assert.equal(again.text, text);
 	});
 
 	it('needs an [Unreleased] section', () => {
