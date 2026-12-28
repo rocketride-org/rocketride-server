@@ -44,7 +44,7 @@ import { FilesystemTools } from './toolkits/filesystem';
 import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN, MEDIA_ROW } from './toolkits/media';
 import type { UndoRecord } from './toolkits/undo';
 import { UserTime } from './tools';
-import { briefAnswer, CONTINUE, CONTINUE_TEXT, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, mediaChosenText, mediaLeftOffText, OPEN_CONNECTIONS, OPEN_MODELS, ownName, thinkMs, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
+import { briefAnswer, CONTINUE, CONTINUE_TEXT, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, mediaChosenText, mediaLeftOffText, OPEN_CONNECTIONS, OPEN_MODELS, ownName, stopKind, thinkMs, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -1174,6 +1174,16 @@ test("a new conversation whose last pick its node now marks deprecated starts on
 // =============================================================================
 // WHAT A TURN REPORTS
 // =============================================================================
+
+test("a model request reports a stop reason this version knows by name, and 'other' for one a server made up", () => {
+	assert.deepEqual(
+		['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal'].map((reason) => stopKind(reason)),
+		['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal']
+	);
+	// A newer server's reason is the caller's text as far as a report can tell: it is never reported as sent
+	assert.equal(stopKind('guardrail_intervened: the user asked about Acme'), 'other');
+	assert.equal(stopKind(''), 'other');
+});
 
 test('a turn reports its end, each model request and each tool call, with real token counts and no user content', async () => {
 	const events: Array<[string, Record<string, unknown>]> = [];

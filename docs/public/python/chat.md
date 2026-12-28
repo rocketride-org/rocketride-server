@@ -78,6 +78,43 @@ Semantics worth knowing:
 
 A complete chat program is [example 6](/clients/python/examples#6-chat-question-with-instructions-and-examples-parse-json-answer).
 
+## The answer entry, and how it may change
+
+`Answer.fromEntry(entry)` reads one entry under a result's `answers` key
+(`Answer.fromResult(result)` reads the last one). A server of this release
+writes one of two forms:
+
+- **The items form:** `{"answer": [items], "expectJson", "tokens", "stopReason"?, "error"?}`,
+  each item `{"type", "value"}`. A failed call has `"answer": []` and
+  `"error": {"code", "message", "reason"?}`.
+- **The turn form**, for an answer in turn mode: `{"message", "stopReason"?, "tokens"?}`,
+  where `message` is the assistant turn (`"role": "assistant"`).
+
+`fromEntry` also reads what older servers wrote: a string (a text answer), a JSON
+object or list (a JSON answer), an Answer dump from before items, and a turn
+error `{"error", "tokens"}`.
+
+The answer may grow within protocol 2, and a client of this release reads what a
+newer server writes:
+
+- An entry is told by its shape: the items form by an `answer` list of
+  `{"type", ...}` objects beside `expectJson`, the turn form by an assistant
+  `message`. A key the client does not know is ignored, inside `error` too.
+- A `stopReason`, `error.code` or `error.reason` the client does not know is kept
+  as it came. They are plain `str` (`StopReason` is `str`; the values named on
+  `AnswerError` and `StopReason` are today's), so compare with the values you
+  handle and never treat the named ones as all there are; an unknown code is
+  still a failure.
+- An item type the client does not know is kept as an `UnknownItem` and skipped
+  by `getText()`, `getJson()`, `media()` and `toolCalls()`.
+- Adding a key, an item type, a stop reason, an error code or a reason stays
+  within protocol 2. Renaming or removing one, or giving one a new meaning,
+  raises the [protocol version](/connect/websocket#protocol-version).
+
+The one cost: an older server's plain JSON answer that holds `expectJson` and an
+`answer` list of `{"type"}` objects, or an assistant `message` object, beside
+other keys reads as an Answer, not as JSON.
+
 ## Native tool calling
 
 Put the conversation in `messages` to send it as real model turns, with tools

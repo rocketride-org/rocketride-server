@@ -87,7 +87,13 @@ export interface AssistantMessage {
 /** One turn of a turn-mode conversation. */
 export type Message = UserMessage | AssistantMessage;
 
-export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'stop_sequence' | 'refusal';
+/**
+ * Why the model stopped. The five named here are today's; a newer server may add one, and a client
+ * keeps a reason it does not know as it came (an addition stays within protocol 2), so compare
+ * with the values named, never switch on them as the only ones. `string & {}` keeps the names
+ * offered by the editor while any other string is taken.
+ */
+export type StopReason = 'end_turn' | 'tool_use' | 'max_tokens' | 'stop_sequence' | 'refusal' | (string & {});
 
 /**
  * How generated media comes back: stored in the caller's file storage (`download`, the
@@ -118,12 +124,16 @@ function readMediaReturn(value: unknown): MediaReturn | undefined {
  * A value the node's connection does not allow (a model it does not list) is an
  * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
  * call, and `message` is the server's sentence naming the connection.
+ *
+ * `code` and `reason` take any string beside the values named: a newer server may add a code or a
+ * reason, and a client keeps one it does not know as it came (an addition stays within protocol 2).
+ * Treat an unknown code as a failure, as any error is.
  */
 export interface AnswerError {
-	code: 'tools_unsupported' | 'invalid_request' | 'provider_error';
+	code: 'tools_unsupported' | 'invalid_request' | 'provider_error' | (string & {});
 	message: string;
 	/** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
-	reason?: 'not_allowed';
+	reason?: 'not_allowed' | (string & {});
 }
 
 // ---------------------------------------------------------------------------
@@ -484,9 +494,13 @@ function messageItems(message: AssistantMessage): Item[] {
 
 /** The item types the prompt text cannot carry (see `Question.hasStructuredContent`). */
 const STRUCTURED_ITEM_TYPES: readonly string[] = ['image', 'audio', 'video', 'toolCall', 'toolResult', 'reasoning'];
-const STOP_REASONS: readonly StopReason[] = ['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal'];
-const ERROR_CODES: readonly AnswerError['code'][] = ['tools_unsupported', 'invalid_request', 'provider_error'];
-/** The keys of an Answer's dump, and of the turn entry the response node writes today. */
+/** The error codes an older server's turn error entry (`{ error, tokens }`, no message) carries. */
+const TURN_ERROR_CODES: readonly string[] = ['tools_unsupported', 'invalid_request', 'provider_error'];
+/**
+ * The keys of an Answer's dump as this version writes it, and of an older server's turn error entry.
+ * Only the forms no newer server writes (an Answer's dump from before items, the turn error entry)
+ * are told by these exact keys; the items form and the turn form are told by their shape (`fromEntry`).
+ */
 const ANSWER_KEYS: readonly string[] = ['answer', 'expectJson', 'stopReason', 'error', 'tokens', 'message'];
 const TURN_KEYS: readonly string[] = ['message', 'stopReason', 'error', 'tokens'];
 
@@ -495,65 +509,62 @@ function keysWithin(entry: Record<string, unknown>, keys: readonly string[]): bo
 	return Object.keys(entry).every((key) => keys.includes(key));
 }
 
-/** True for a stop reason this version knows. */
-function isStopReason(value: unknown): value is StopReason {
-	return STOP_REASONS.some((reason) => reason === value);
-}
-
-/** True for an error code this version knows. */
-function isErrorCode(value: unknown): value is AnswerError['code'] {
-	return ERROR_CODES.some((code) => code === value);
-}
-
-/** True for an Answer in the items form: `answer` is a list of `{type, value}` objects. */
+/**
+ * True for an Answer in the items form, told by its shape: other keys are ignored. `answer` is a
+ * list of `{ type, ... }` objects, and `expectJson` is there (every writer of the form writes it).
+ * Without `expectJson`, only an entry of the keys this version knows, as before.
+ */
 function isItemsEntry(entry: Record<string, unknown>): entry is Record<string, unknown> & { answer: unknown[] } {
 	const items = entry.answer;
-	return Array.isArray(items) && keysWithin(entry, ANSWER_KEYS) && items.every((item) => isPlainObject(item) && typeof item.type === 'string');
+	return Array.isArray(items) && ('expectJson' in entry || keysWithin(entry, ANSWER_KEYS)) && items.every((item) => isPlainObject(item) && typeof item.type === 'string');
 }
 
-/** True for the `{message, stopReason, error, tokens}` entry a turn-mode answer is written as. */
+/**
+ * True for the entry a turn-mode answer is written as. The turn form, told by its shape: `message`
+ * is an assistant turn; other keys are ignored. Or an older server's turn error, `{ error, tokens }`
+ * with a code it wrote, told by its exact keys: no newer server writes that form (a failure is
+ * written in the items form).
+ */
 function isTurnEntry(entry: Record<string, unknown>): boolean {
-	if (!keysWithin(entry, TURN_KEYS)) {
-		return false;
-	}
 	const { message, error } = entry;
 	if (isPlainObject(message) && message.role === 'assistant') {
 		return true;
 	}
-	return isPlainObject(error) && isErrorCode(error.code);
+	return keysWithin(entry, TURN_KEYS) && isPlainObject(error) && TURN_ERROR_CODES.some((code) => code === error.code);
 }
 
-/** True for the whole dump of an Answer from before items (a trace holds one): `answer` is not items. */
+/** True for the whole dump of an Answer from before items (a trace holds one), told by its exact keys. */
 function isOldDump(entry: Record<string, unknown>): boolean {
 	return 'answer' in entry && 'expectJson' in entry && keysWithin(entry, ANSWER_KEYS);
 }
 
-/** Read an Answer dump's stop reason, or throw. */
+/** Read an Answer dump's stop reason, kept as it came when this version does not know it; throw if it is no string. */
 function readStopReason(value: unknown): StopReason | undefined {
 	if (value === undefined || value === null) {
 		return undefined;
 	}
-	if (!isStopReason(value)) {
-		throw new Error(`invalid stopReason: ${JSON.stringify(value)}`);
+	if (typeof value !== 'string') {
+		throw new Error(`invalid stopReason: ${JSON.stringify(value)} (it must be a string)`);
 	}
 	return value;
 }
 
 /**
- * Read an Answer dump's error, or throw. Only the AnswerError fields are kept, and a `reason`
- * other than `not_allowed` is refused, as the Python SDK's model refuses it.
+ * Read an Answer dump's error, or throw. Only the AnswerError fields are kept (other keys are
+ * ignored); a `code` or `reason` this version does not know is kept as it came, as the Python SDK's
+ * model keeps it.
  */
 function readError(value: unknown): AnswerError | undefined {
 	if (value === undefined || value === null) {
 		return undefined;
 	}
-	if (!isPlainObject(value) || !isErrorCode(value.code) || typeof value.message !== 'string') {
-		throw new Error('invalid error: it needs a known code and a message');
+	if (!isPlainObject(value) || typeof value.code !== 'string' || typeof value.message !== 'string') {
+		throw new Error('invalid error: it needs a code and a message');
 	}
 	const error: AnswerError = { code: value.code, message: value.message };
 	if (value.reason !== undefined && value.reason !== null) {
-		if (value.reason !== 'not_allowed') {
-			throw new Error(`invalid error reason: ${JSON.stringify(value.reason)} (expected 'not_allowed')`);
+		if (typeof value.reason !== 'string') {
+			throw new Error(`invalid error reason: ${JSON.stringify(value.reason)} (it must be a string)`);
 		}
 		error.reason = value.reason;
 	}
@@ -681,7 +692,12 @@ export class Answer {
 	 *   `items()` gives its content as items;
 	 * - an older Answer's whole dump, where `answer` is a string, a JSON value or null.
 	 *
-	 * A JSON object is read as a JSON answer unless it is one of the object forms above.
+	 * A JSON object is read as a JSON answer unless it is one of the object forms above. The items
+	 * form is told by its shape (`answer` a list of `{ type, ... }` objects beside `expectJson`) and
+	 * the turn form by an assistant `message`: a key this version does not know is ignored, and a
+	 * `stopReason`, `error.code` or `error.reason` it does not know is kept as it came, so an answer
+	 * from a newer server still reads as an Answer. The older forms, which no newer server writes,
+	 * are told by their exact keys.
 	 * Throws if the entry is not a string, an object or a list, or an item is malformed.
 	 */
 	static fromEntry(entry: unknown): Answer {

@@ -321,7 +321,7 @@ export type AgentEvents = {
 			fresh: boolean;
 			outcome: 'answered' | 'unsupported' | 'failed' | 'timeout' | 'stopped';
 			/** Why the provider stopped writing, on an answered native turn (a refusal and max_tokens show here); 'none' otherwise. */
-			stop: StopReason | 'none';
+			stop: StopKind;
 			/** For failed and timeout: whether one fresh try may fix it. */
 			retryable?: boolean;
 			/** Whether it counts toward the turn's usage: false only for a request that cannot have been billed. */
@@ -344,6 +344,22 @@ export type AgentEvents = {
 		wave: number;
 	};
 };
+
+/** The stop reasons this version knows by name; a server may send one it does not. */
+const STOP_KINDS = ['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal'] as const;
+
+/** Why a request's reply stopped, as it is reported: a reason known by name, 'other' for any other, 'none' when there was none. */
+export type StopKind = (typeof STOP_KINDS)[number] | 'other' | 'none';
+
+/**
+ * A reply's stop reason as a closed kind, so the report never carries a string a server made up.
+ *
+ * @param reason - The answer's stop reason, as the server sent it.
+ * @returns The reason when this version knows it by name, else 'other'.
+ */
+export function stopKind(reason: StopReason): StopKind {
+	return STOP_KINDS.find((kind) => kind === reason) ?? 'other';
+}
 
 export type AgentEvent = keyof AgentEvents;
 

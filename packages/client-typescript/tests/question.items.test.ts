@@ -45,12 +45,18 @@ interface LegacyCase {
 	stopReason: string | null;
 }
 
+/** An entry as a newer server may write it (a key, a stop reason or a code this version does not know), or a shape at the edge of the rule. */
+interface ForwardCase extends LegacyCase {
+	error: Record<string, unknown> | null;
+}
+
 /** The shared fixture, as `answer_items.json` holds it. */
 interface AnswerItemsFixture {
 	items: Item[];
 	answer: { answer: Item[]; tokens: Record<string, unknown> } & Record<string, unknown>;
 	errorAnswer: Record<string, unknown>;
 	legacy: LegacyCase[];
+	forward: ForwardCase[];
 	invalid: Array<{ item: unknown; rule: string }>;
 	question: { items: Item[]; history: unknown[] } & Record<string, unknown>;
 	structured: Array<{ item: Item; structured: boolean }>;
@@ -118,6 +124,20 @@ describe('Answer.fromEntry', () => {
 		if (first !== undefined && first.type === 'json') {
 			expect(answer.isJson()).toBe(true);
 			expect(answer.getJson()).toEqual(first.value);
+		}
+	});
+
+	it.each(FIXTURE.forward)('ignores what a newer server adds: $name', (forward) => {
+		// Failing first: one key more made an Answer read as a JSON answer (a failure then read as a
+		// success), and a stop reason or error code this version does not know threw
+		const answer = Answer.fromEntry(forward.entry);
+
+		expect(answer.items()).toEqual(forward.items);
+		expect(answerItems(forward.entry)).toEqual(forward.items);
+		expect(answer.stopReason ?? null).toBe(forward.stopReason);
+		expect(answer.error ?? null).toEqual(forward.error);
+		if (forward.text !== undefined) {
+			expect(answer.getText()).toBe(forward.text);
 		}
 	});
 

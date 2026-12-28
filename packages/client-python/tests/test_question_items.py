@@ -115,6 +115,20 @@ def test_the_reader_reads_every_older_form(case):
         assert answer.isJson() and answer.getJson() == case['items'][0]['value']
 
 
+@pytest.mark.parametrize('case', FIXTURE['forward'], ids=lambda case: case['name'])
+def test_the_reader_ignores_what_a_newer_server_adds(case):
+    # Failing first: one key more made an Answer read as a JSON answer (a failure then read as a success),
+    # and a stop reason or error code this version does not know raised
+    answer = Answer.fromEntry(case['entry'])
+
+    assert _dump(answer.items()) == case['items']
+    assert _dump(answer_items(case['entry'])) == case['items']
+    assert answer.stopReason == case['stopReason']
+    assert (answer.error.model_dump(exclude_none=True) if answer.error else None) == case['error']
+    if 'text' in case:
+        assert answer.getText() == case['text']
+
+
 def test_the_turn_form_is_read_as_before():
     case = next(case for case in FIXTURE['legacy'] if case['name'] == 'the turn form')
     answer = Answer.fromResult({'answers': [case['entry']]})

@@ -9773,7 +9773,13 @@ export interface AssistantMessage {
 }
 /** One turn of a turn-mode conversation. */
 export type Message = UserMessage | AssistantMessage;
-export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal";
+/**
+ * Why the model stopped. The five named here are today's; a newer server may add one, and a client
+ * keeps a reason it does not know as it came (an addition stays within protocol 2), so compare
+ * with the values named, never switch on them as the only ones. `string & {}` keeps the names
+ * offered by the editor while any other string is taken.
+ */
+export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal" | (string & {});
 /**
  * How generated media comes back: stored in the caller's file storage (`download`, the
  * default) or as base64 in the answer (`inline`, honoured only under 16 MiB).
@@ -9791,12 +9797,16 @@ export type MediaReturn = "download" | "inline";
  * A value the node's connection does not allow (a model it does not list) is an
  * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
  * call, and `message` is the server's sentence naming the connection.
+ *
+ * `code` and `reason` take any string beside the values named: a newer server may add a code or a
+ * reason, and a client keeps one it does not know as it came (an addition stays within protocol 2).
+ * Treat an unknown code as a failure, as any error is.
  */
 export interface AnswerError {
-    code: "tools_unsupported" | "invalid_request" | "provider_error";
+    code: "tools_unsupported" | "invalid_request" | "provider_error" | (string & {});
     message: string;
     /** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
-    reason?: "not_allowed";
+    reason?: "not_allowed" | (string & {});
 }
 /**
  * An image, audio or video file inside an item.
@@ -10044,7 +10054,12 @@ export declare class Answer {
      *   `items()` gives its content as items;
      * - an older Answer's whole dump, where `answer` is a string, a JSON value or null.
      *
-     * A JSON object is read as a JSON answer unless it is one of the object forms above.
+     * A JSON object is read as a JSON answer unless it is one of the object forms above. The items
+     * form is told by its shape (`answer` a list of `{ type, ... }` objects beside `expectJson`) and
+     * the turn form by an assistant `message`: a key this version does not know is ignored, and a
+     * `stopReason`, `error.code` or `error.reason` it does not know is kept as it came, so an answer
+     * from a newer server still reads as an Answer. The older forms, which no newer server writes,
+     * are told by their exact keys.
      * Throws if the entry is not a string, an object or a list, or an item is malformed.
      */
     static fromEntry(entry: unknown): Answer;

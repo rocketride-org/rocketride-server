@@ -135,6 +135,89 @@
 			"stopReason": null
 		}
 	],
+	"forward": [
+		{
+			"name": "a failed answer with a key this version does not know",
+			"entry": { "answer": [], "expectJson": false, "tokens": null, "error": { "code": "provider_error", "message": "rate limit" }, "abc": 1 },
+			"items": [],
+			"text": "",
+			"stopReason": null,
+			"error": { "code": "provider_error", "message": "rate limit" }
+		},
+		{
+			"name": "a text answer with a key this version does not know",
+			"entry": { "answer": [{ "type": "text", "value": "hello" }], "expectJson": false, "stopReason": "end_turn", "tokens": null, "abc": 1 },
+			"items": [{ "type": "text", "value": "hello" }],
+			"text": "hello",
+			"stopReason": "end_turn",
+			"error": null
+		},
+		{
+			"name": "a turn answer with a key this version does not know",
+			"entry": { "message": { "role": "assistant", "content": "Done." }, "stopReason": "end_turn", "abc": 1 },
+			"items": [{ "type": "text", "value": "Done." }],
+			"text": "Done.",
+			"stopReason": "end_turn",
+			"error": null
+		},
+		{
+			"name": "an error with a key this version does not know",
+			"entry": { "answer": [], "expectJson": false, "tokens": null, "error": { "code": "provider_error", "message": "rate limit", "retryAfter": 30 } },
+			"items": [],
+			"stopReason": null,
+			"error": { "code": "provider_error", "message": "rate limit" }
+		},
+		{
+			"name": "a stop reason this version does not know",
+			"entry": { "answer": [{ "type": "text", "value": "Blocked." }], "expectJson": false, "stopReason": "guardrail_intervened", "tokens": null },
+			"items": [{ "type": "text", "value": "Blocked." }],
+			"text": "Blocked.",
+			"stopReason": "guardrail_intervened",
+			"error": null
+		},
+		{
+			"name": "a stop reason this version does not know, in the turn form",
+			"entry": { "message": { "role": "assistant", "content": "Wait." }, "stopReason": "pause_turn" },
+			"items": [{ "type": "text", "value": "Wait." }],
+			"stopReason": "pause_turn",
+			"error": null
+		},
+		{
+			"name": "an error code and reason this version does not know",
+			"entry": { "answer": [], "expectJson": false, "tokens": null, "error": { "code": "quota_exceeded", "message": "The monthly quota is used up.", "reason": "monthly_cap" } },
+			"items": [],
+			"stopReason": null,
+			"error": { "code": "quota_exceeded", "message": "The monthly quota is used up.", "reason": "monthly_cap" }
+		},
+		{
+			"name": "an older JSON answer holding expectJson and an answer list of typed objects beside another key",
+			"entry": { "answer": [{ "type": "text", "value": "x" }], "expectJson": true, "source": "kb" },
+			"items": [{ "type": "text", "value": "x" }],
+			"stopReason": null,
+			"error": null
+		},
+		{
+			"name": "an older JSON answer holding an answer list of typed objects beside another key, with no expectJson",
+			"entry": { "answer": [{ "type": "text", "value": "x" }], "confidence": 0.9 },
+			"items": [{ "type": "json", "value": { "answer": [{ "type": "text", "value": "x" }], "confidence": 0.9 } }],
+			"stopReason": "end_turn",
+			"error": null
+		},
+		{
+			"name": "an older turn error beside another key",
+			"entry": { "error": { "code": "provider_error", "message": "rate limit" }, "tokens": null, "abc": 1 },
+			"items": [{ "type": "json", "value": { "error": { "code": "provider_error", "message": "rate limit" }, "tokens": null, "abc": 1 } }],
+			"stopReason": "end_turn",
+			"error": null
+		},
+		{
+			"name": "an older JSON answer whose message is an assistant turn, beside another key",
+			"entry": { "message": { "role": "assistant", "content": "Hi." }, "mood": "cheerful" },
+			"items": [{ "type": "text", "value": "Hi." }],
+			"stopReason": null,
+			"error": null
+		}
+	],
 	"invalid": [
 		{ "item": { "value": "no type" }, "rule": "type" },
 		{ "item": { "type": "text", "value": 5 }, "rule": "value must be a string|valid string" },

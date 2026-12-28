@@ -160,7 +160,10 @@ class AssistantMessage(BaseModel):
 Message = Annotated[Union[UserMessage, AssistantMessage], Field(discriminator='role')]
 _MESSAGE = TypeAdapter(Message)
 
-StopReason = Literal['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal']
+# Why the model stopped: 'end_turn', 'tool_use', 'max_tokens', 'stop_sequence' or 'refusal' today.
+# A str, not a Literal: a newer server may add a reason, and a client keeps one it does not know as
+# it came (an addition stays within protocol 2), so compare it with the values above, never only them.
+StopReason = str
 
 # How generated media comes back: stored in the caller's file storage (`download`, the
 # default) or as base64 in the answer (`inline`, honoured only under 16 MiB)
@@ -182,11 +185,15 @@ class AnswerError(BaseModel):
     A value the node's connection does not allow (a model it does not list) is an
     `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
     call, and `message` is the server's sentence naming the connection.
+
+    `code` and `reason` are strings: a newer server may add a code or a reason, and a client
+    keeps one it does not know as it came (an addition stays within protocol 2). Treat an
+    unknown code as a failure, as any error is.
     """
 
-    code: Literal['tools_unsupported', 'invalid_request', 'provider_error']
+    code: str
     message: str
-    reason: Optional[Literal['not_allowed']] = None
+    reason: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -427,9 +434,12 @@ MediaItem = Union[ImageItem, AudioItem, VideoItem]
 # The items the prompt text cannot carry (see Question.hasStructuredContent)
 _STRUCTURED_ITEMS = (ImageItem, AudioItem, VideoItem, ToolCallItem, ToolResultItem, ReasoningItem)
 _ITEM = TypeAdapter(Item)
-_ERROR_CODES = get_args(AnswerError.model_fields['code'].annotation)
+# The error codes an older server's turn error entry (`{error, tokens}`, no message) carries
+_TURN_ERROR_CODES = ('tools_unsupported', 'invalid_request', 'provider_error')
 
-# The keys of an Answer's dump, and of the entry a turn-mode answer is written as
+# The keys of an Answer's dump as this version writes it, and of an older server's turn error entry.
+# Only the forms no newer server writes (an Answer's dump from before items, the turn error entry) are
+# told by these exact keys; the items form and the turn form are told by their shape (`fromEntry`)
 _ANSWER_KEYS = frozenset({'answer', 'expectJson', 'stopReason', 'error', 'tokens', 'message'})
 _TURN_KEYS = frozenset({'message', 'stopReason', 'error', 'tokens'})
 
@@ -540,27 +550,36 @@ def _message_items(message: 'AssistantMessage') -> List[Item]:
 
 
 def _is_items_entry(entry: Dict[str, Any]) -> bool:
-    """Return True for an Answer in the items form: `answer` is a list of `{type, value}` objects."""
+    """
+    Return True for an Answer in the items form, told by its shape: other keys are ignored.
+
+    `answer` is a list of `{type, ...}` objects, and `expectJson` is there (every writer of the
+    form writes it). Without `expectJson`, only an entry of the keys this version knows, as before.
+    """
     items = entry.get('answer')
     return (
         isinstance(items, list)
-        and set(entry) <= _ANSWER_KEYS
+        and ('expectJson' in entry or set(entry) <= _ANSWER_KEYS)
         and all(isinstance(item, dict) and isinstance(item.get('type'), str) for item in items)
     )
 
 
 def _is_turn_entry(entry: Dict[str, Any]) -> bool:
-    """Return True for the `{message, stopReason, error, tokens}` entry a turn-mode answer is written as."""
-    if not set(entry) <= _TURN_KEYS:
-        return False
+    """
+    Return True for the entry a turn-mode answer is written as.
+
+    The turn form, told by its shape: `message` is an assistant turn; other keys are ignored. Or an
+    older server's turn error, `{error, tokens}` with a code it wrote, told by its exact keys: no
+    newer server writes that form (a failure is written in the items form).
+    """
     message, error = entry.get('message'), entry.get('error')
     if isinstance(message, dict) and message.get('role') == 'assistant':
         return True
-    return isinstance(error, dict) and error.get('code') in _ERROR_CODES
+    return set(entry) <= _TURN_KEYS and isinstance(error, dict) and error.get('code') in _TURN_ERROR_CODES
 
 
 def _is_old_dump(entry: Dict[str, Any]) -> bool:
-    """Return True for the whole dump of an Answer from before items (a trace holds one): `answer` is not items."""
+    """Return True for the whole dump of an Answer from before items (a trace holds one), told by its exact keys."""
     return 'answer' in entry and 'expectJson' in entry and set(entry) <= _ANSWER_KEYS
 
 
@@ -755,7 +774,12 @@ class Answer(BaseModel):
               and `items()` gives its content as items;
             - an older Answer's whole dump, where `answer` is a string, a JSON value or None.
 
-        A JSON object is read as a JSON answer unless it is one of the dict forms above.
+        A JSON object is read as a JSON answer unless it is one of the dict forms above. The items
+        form is told by its shape (`answer` a list of `{type, ...}` objects beside `expectJson`) and
+        the turn form by an assistant `message`: a key this version does not know is ignored, and a
+        `stopReason`, `error.code` or `error.reason` it does not know is kept as it came, so an
+        answer from a newer server still reads as an Answer. The older forms, which no newer server
+        writes, are told by their exact keys.
 
         Args:
             entry: One entry under a result's `answers` key.
