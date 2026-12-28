@@ -190,6 +190,15 @@ class PathInUseError(StorageError):
     """
 
 
+class HandleLimitError(StorageError):
+    """
+    An open refused because its connection already holds ``MAX_HANDLES_PER_CONNECTION`` handles.
+
+    Nothing was opened. Its own type so a caller can answer it without the
+    connection's id, which the message names for the server's log.
+    """
+
+
 #: The most one start-up check of the store may take, in seconds. A store that has not answered by then is
 #: refused as unreachable, and the refusal names this limit, so an operator can tell a slow store from a wrong one.
 PROBE_TIMEOUT_SECONDS = 15

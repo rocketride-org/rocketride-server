@@ -468,6 +468,8 @@ class _HeldServer:
         self.release = {}
         self.fail = set()
         self.on_send = None
+        # A hold's guard that expired: the test that held it fails at its end (held's teardown) in these words
+        self.expired = []
 
     def hold(self, prompt):
         """Hold the reply to ``prompt`` until ``release[prompt]`` is set."""
@@ -493,7 +495,9 @@ class _HeldServer:
                     server.on_send(prompt)
                 if prompt in server.release:
                     server.in_flight[prompt].set()
-                    assert server.release[prompt].wait(10), 'the test never released the reply'
+                    if not server.release[prompt].wait(10):
+                        # Noted for the test's end: an error raised here would reach it only as the facade's failure
+                        server.expired.append(f'the test never released the reply to {prompt!r}')
                 if prompt in server.fail:
                     # As ModelClient raises a reply with success false: before any perf is booked
                     raise RuntimeError('Command failed: CUDA out of memory')
@@ -548,6 +552,7 @@ def held(monkeypatch):
     for thread in server.threads.values():
         if thread is not threading.current_thread():
             thread.join(10)
+    assert server.expired == []
 
 
 def _in_request(metrics, trace_id, call):

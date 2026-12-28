@@ -61,22 +61,25 @@ def servers(tmp_path):
     (``switched`` depends on this fixture): a server's context built under it would ask every client for a chain.
     """
     started = {}
-    for name, subject in (('machine', 'Test CA the machine trusts'), ('own', "Test connection's own CA")):
-        (tmp_path / name).mkdir()
-        cert, key = tls.make_cert(tmp_path / name, subject)
-        server, port = tls.serve_https(cert, key)
-        started[name] = (cert, server, port)
-    yield types.SimpleNamespace(
-        machine_cert=started['machine'][0],
-        machine_pem=Path(started['machine'][0]).read_text(encoding='ascii'),
-        machine_port=started['machine'][2],
-        own_cert=started['own'][0],
-        own_pem=Path(started['own'][0]).read_text(encoding='ascii'),
-        own_port=started['own'][2],
-    )
-    for _cert, server, _port in started.values():
-        server.shutdown()
-        server.server_close()
+    # Every server started is stopped, whatever fails after it started (the second's start included)
+    try:
+        for name, subject in (('machine', 'Test CA the machine trusts'), ('own', "Test connection's own CA")):
+            (tmp_path / name).mkdir()
+            cert, key = tls.make_cert(tmp_path / name, subject)
+            server, port = tls.serve_https(cert, key)
+            started[name] = (cert, server, port)
+        yield types.SimpleNamespace(
+            machine_cert=started['machine'][0],
+            machine_pem=Path(started['machine'][0]).read_text(encoding='ascii'),
+            machine_port=started['machine'][2],
+            own_cert=started['own'][0],
+            own_pem=Path(started['own'][0]).read_text(encoding='ascii'),
+            own_port=started['own'][2],
+        )
+    finally:
+        for _cert, server, _port in started.values():
+            server.shutdown()
+            server.server_close()
 
 
 @pytest.fixture

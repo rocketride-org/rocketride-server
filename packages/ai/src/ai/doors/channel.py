@@ -70,12 +70,17 @@ it (``ai.doors.authorize``), and audited there; the unscoped door and
   A caller holding a key limited to endpoints (its owner's ``.tmp``, no file
   API) names in ``.tmp`` only what its own request created there and has not
   deleted or renamed away, writes there only where no file is yet (a name it
-  cannot take answers one sentence, whatever stopped it), and holds nothing
-  once the binding ends (``_same_request_only``). A store's error reaches a
-  node naming the node's own path, never the server's, on the filesystem, S3
-  and Azure stores alike: a backend's failure is told by its short reason
+  cannot take, because a file is there, a write of it is open or the store
+  failed, answers one sentence; an error of its own value or of its handle
+  limit is told as it is), and holds nothing once the binding ends
+  (``_same_request_only``). A store's error reaches a node naming the node's
+  own path, never the server's, on the filesystem, S3 and Azure stores
+  alike, whether the store wrapped the backend's failure or let a transport
+  error through raw: a backend's failure is told by its short reason
   (``_store_refusal``), never by the backend's text, which the server's log
-  keeps.
+  keeps (``_for_log``). Text the file store composes from an earlier
+  failure (a directory rename's partial-failure list, a write handle's
+  earlier failure) is the one exception and goes as it is.
   A path may begin with a
   scope word (``@team/x``) on the
   unscoped door; every other root, ``..`` and every escape is refused here
@@ -103,6 +108,7 @@ from ai.account.models import RequestContext
 from ai.account.roots import KIND_ORG, KIND_USER
 from ai.account.state_store import StateError, encode_value, state_key, state_scope, state_store
 from ai.account.store import (
+    HandleLimitError,
     PathInUseError,
     StorageError,
     StorageNotFoundError,
@@ -261,14 +267,16 @@ def _cloud_errors() -> Tuple[type, ...]:
     return tuple(kind for kind in found if isinstance(kind, type) and issubclass(kind, BaseException))
 
 
-def _cleanup_errors() -> Tuple[type, ...]:
+def _store_errors() -> Tuple[type, ...]:
     """
-    What a removal the door makes for itself (a claim's placeholder) may raise from the store, and survives.
+    What a store call may raise that the door answers (every fs handler) or survives (its own cleanup).
 
     The store's errors (``_NODE_ERRORS``), and the transport errors a cloud
     store re-raises as they are once its retries run out (the built-in
     ``ConnectionError`` and ``TimeoutError``, and the SDKs' own,
-    ``_cloud_errors``): S3's delete lets botocore's through raw.
+    ``_cloud_errors``): S3 lets botocore's through raw. Each is answered
+    through ``_store_refusal`` (the node's path and the failure's type) and
+    logged through ``_for_log``, never left to the channel's catch-all.
     """
     return _NODE_ERRORS + (ConnectionError, TimeoutError) + _cloud_errors()
 
@@ -285,9 +293,11 @@ def _backend_failure(error: BaseException) -> Optional[str]:
     system's (``OSError.strerror``), or the service's error code (S3's
     ``Error.Code``, Azure's ``error_code``), or else the failure's type. The
     errors are known by their types (``_cloud_errors``), never by their text.
-    An ``OSError`` raised as it is counts when it names a path; any other
-    error raised as it is, with no backend failure behind it, is the file
-    store's own words.
+    An ``OSError`` raised as it is counts when it names a path or is a
+    transport error (``ConnectionError``, ``TimeoutError``: a cloud store
+    lets those through raw), and so does an SDK error raised as it is; any
+    other error raised as it is, with no backend failure behind it, is the
+    file store's own words.
 
     Args:
         error: What the store raised.
@@ -297,7 +307,7 @@ def _backend_failure(error: BaseException) -> Optional[str]:
     """
     cloud = _cloud_errors()
     failure: Optional[BaseException] = error
-    if isinstance(error, OSError) and error.filename is None:
+    if isinstance(error, OSError) and error.filename is None and not isinstance(error, (ConnectionError, TimeoutError)):
         failure = error.__cause__
     while failure is not None:
         if isinstance(failure, OSError) and not isinstance(failure, cloud):
@@ -364,6 +374,10 @@ def _store_refusal(command: str, error: Exception, *paths: Any) -> ChannelRefuse
         )
     if isinstance(error, StorageNotFoundError):
         return ChannelRefused(f'{command}: File not found: {named[0]}' if named else f'{command}: File not found')
+    if isinstance(error, HandleLimitError):
+        # The store's text names the door's connection id (engine, control, binding): the log has it
+        _log.warning('files door: %s refused: %s', command, _for_log(error))
+        return ChannelRefused(f'{command}: too many files are open in this call; close one before opening another')
     reason = _backend_failure(error)
     if reason is not None:
         where = ' to '.join(named) if named else "this handle's file"
@@ -574,7 +588,9 @@ def _same_request_only(
     only once the store created it (``_own``), and no longer once the request
     deleted it or renamed it away (``_disown``): a file someone writes at that
     name later is not the request's. A create at a name the request cannot
-    take answers the same sentence, whatever stopped it (``_create_refusal``).
+    take (a file there, a write of it open, a failure of the store) answers
+    the same sentence; an error of the request's own value or handle limit is
+    told as it is (``_create_refusal``).
     Nothing is stored elsewhere: a file stays in the owner's ``.tmp``, and a
     link it was given still fetches.
 
@@ -717,7 +733,7 @@ async def _remove_created(creating: 'asyncio.Future[Any]', store: 'FileStore', p
     """
     try:
         created = await creating
-    except _cleanup_errors():
+    except _store_errors():
         # Refused (a file was there) or failed: nothing of this request's is at the name (an Azure create that
         # failed in transit may have been stored: the door cannot know, and leaves it)
         return
@@ -753,7 +769,7 @@ async def _remove_claim(store: 'FileStore', path: str, when: str) -> bool:
     Remove what is at a claimed name whose write was not committed: the placeholder, or what a failed commit left.
 
     Never raises for the store: a removal that fails (a store error, or a
-    cloud store's transport error it re-raises as it is, ``_cleanup_errors``)
+    cloud store's transport error it re-raises as it is, ``_store_errors``)
     is logged and answered False, so one failure never stops the removal of
     another claim, or the rest of a binding's end. A file already gone counts
     as removed. The removal runs to its end even when its caller is cancelled
@@ -771,7 +787,7 @@ async def _remove_claim(store: 'FileStore', path: str, when: str) -> bool:
         await run_to_end(store.delete(path))
     except StorageNotFoundError:
         return True
-    except _cleanup_errors() as error:
+    except _store_errors() as error:
         _log.warning('files door: %s left the claimed name %s in .tmp in place: %s', when, path, _for_log(error))
         return False
     return True
@@ -1242,7 +1258,7 @@ async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
                     raise
             else:
                 body = await store.open_read(path)
-        except _NODE_ERRORS as e:
+        except _store_errors() as e:
             if new:
                 raise _create_refusal('fs_open', e, arguments.get('path')) from None
             raise _store_refusal('fs_open', e, arguments.get('path')) from None
@@ -1308,7 +1324,7 @@ async def _fs_read(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
     # Step 3: the bytes
     try:
         chunk = await store.read_chunk(str(arguments.get('handle') or ''), offset, min(length, CONST_CHANNEL_CHUNK))
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         raise _store_refusal('fs_read', e) from None
     return ChannelReply(body={'size': len(chunk)}, data=chunk)
 
@@ -1321,7 +1337,7 @@ async def _fs_write(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
     # Step 2: the append
     try:
         written = await store.write_chunk(str(arguments.get('handle') or ''), bytes(data or b''))
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         raise _store_refusal('fs_write', e) from None
     return ChannelReply(body={'bytesWritten': written})
 
@@ -1340,7 +1356,7 @@ async def _fs_close(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
             await store.close_write(handle)
         else:
             await store.close_read(handle)
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         # A claimed name whose commit failed is not the request's: the write never happened as asked, and what is
         # at the name (the placeholder, or what the failed commit left) goes, now or at the binding's end
         if write:
@@ -1372,7 +1388,7 @@ async def _fs_discard(task: 'TaskEngine', arguments: Dict[str, Any], data: Optio
     binding = str(arguments.get('correlationId') or '')
     try:
         await store.discard_write(handle)
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         # Uncommitted either way: a name it claimed goes as below
         await _drop_claim(task, binding, handle, 'a discard that failed')
         raise _store_refusal('fs_discard', e) from None
@@ -1394,7 +1410,7 @@ async def _fs_delete(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
     # now, or already gone): what anyone writes at that name later is not its own
     try:
         await store.delete(path)
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         if isinstance(e, StorageNotFoundError):
             _disown(task, binding, named)
         raise _store_refusal('fs_delete', e, arguments.get('path')) from None
@@ -1410,7 +1426,7 @@ async def _fs_list_dir(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
     # Step 2: the listing; a folder nothing was written to yet lists empty
     try:
         return ChannelReply(body=await store.list_dir(path))
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         raise _store_refusal('fs_list_dir', e, arguments.get('path') or '.') from None
 
 
@@ -1422,7 +1438,7 @@ async def _fs_mkdir(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
     # Step 2: the folder
     try:
         await store.mkdir(path)
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         raise _store_refusal('fs_mkdir', e, arguments.get('path')) from None
     return ChannelReply(body={})
 
@@ -1435,7 +1451,7 @@ async def _fs_stat(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
     # Step 2: what is there
     try:
         return ChannelReply(body=await store.stat(path))
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         raise _store_refusal('fs_stat', e, arguments.get('path') or '.') from None
 
 
@@ -1450,7 +1466,7 @@ async def _fs_rename(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
     # Step 2: the move
     try:
         await store.rename(old_path, new_path, overwrite=arguments.get('overwrite') is True)
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         raise _store_refusal('fs_rename', e, arguments.get('old_path'), arguments.get('new_path')) from None
 
     # Step 3: a key limited to endpoints names the old path no more: its file is at the new one now, and what anyone
@@ -1472,7 +1488,7 @@ async def _fs_geturl(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
     # Step 2: the signed link
     try:
         url = await store.get_url(path, expires_in, name if isinstance(name, str) and name else None)
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         raise _store_refusal('fs_geturl', e, arguments.get('path')) from None
     return ChannelReply(body={'url': url})
 
@@ -1486,7 +1502,8 @@ async def _fs_put_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
         raise ChannelRefused('fs_put_json: requires a "value"')
 
     # Step 2: one backend write; a new name of a key limited to endpoints only where no file is (if_version None),
-    # refused in the words a read of it is whatever stopped it, and its request's own once written
+    # refused in the words a read of it is when it cannot be taken (_create_refusal: a value error is told as it
+    # is), and its request's own once written
     try:
         if new:
             written = await _create_new(
@@ -1494,7 +1511,7 @@ async def _fs_put_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
             )
         else:
             written = await store.put_json(path, arguments['value'])
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         if new:
             raise _create_refusal('fs_put_json', e, arguments.get('path')) from None
         raise _store_refusal('fs_put_json', e, arguments.get('path')) from None
@@ -1512,13 +1529,14 @@ async def _fs_create_json(task: 'TaskEngine', arguments: Dict[str, Any], data: O
         raise ChannelRefused('fs_create_json: requires a "value"')
 
     # Step 2: the backend's create-if-absent decides: exactly one of racing calls creates the document. For a new
-    # name of a key limited to endpoints, whatever stopped the create is refused in the words a read of it is
+    # name of a key limited to endpoints, a name it cannot take is refused in the words a read of it is
+    # (_create_refusal: a value error is told as it is)
     try:
         if new:
             created = await _create_new(store, path, functools.partial(store.create_json, path, arguments['value']))
         else:
             created = await store.create_json(path, arguments['value'])
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         if new:
             raise _create_refusal('fs_create_json', e, arguments.get('path')) from None
         raise _store_refusal('fs_create_json', e, arguments.get('path')) from None
@@ -1540,7 +1558,7 @@ async def _fs_get_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
     # Step 2: the document
     try:
         value = await store.get_json(path)
-    except _NODE_ERRORS as e:
+    except _store_errors() as e:
         raise _store_refusal('fs_get_json', e, arguments.get('path')) from None
     return ChannelReply(body={'value': value})
 

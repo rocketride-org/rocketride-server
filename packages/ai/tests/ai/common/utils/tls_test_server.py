@@ -97,11 +97,12 @@ def os_trust_store(machine_cert: str) -> Iterator[None]:
             return
         asked_platform(context, chain, server_hostname=server_hostname)
 
-    platform_check._verify_peercerts_impl = machine_store
-    if sys.platform not in ('win32', 'darwin'):
-        os.environ['SSL_CERT_FILE'] = machine_cert
-    truststore.inject_into_ssl()
+    # Every change inside the try, so a switch that fails partway is undone too
     try:
+        platform_check._verify_peercerts_impl = machine_store
+        if sys.platform not in ('win32', 'darwin'):
+            os.environ['SSL_CERT_FILE'] = machine_cert
+        truststore.inject_into_ssl()
         assert ssl.SSLContext is truststore.SSLContext
         yield
     finally:

@@ -595,15 +595,15 @@ async def test_a_question_part_at_its_limit_is_parsed_and_serialized_off_the_eve
 @pytest.mark.asyncio
 async def test_other_callers_are_served_while_a_question_part_is_parsed(monkeypatch):
     """While a parse is in flight, the loop runs another caller's work: counted, in order, not timed."""
-    started, release, served = threading.Event(), threading.Event(), []
+    started, release, served, expired = threading.Event(), threading.Event(), [], []
     parse = task_data_mod.Question.model_validate_json
 
     def slow(cls, data):
         started.set()
         # Released only by the other caller, which runs only while the loop is free. The guard is for a hang: its
-        # expiry fails the parse (and so the test), never lets it go on
+        # expiry is noted for the test to fail on (an error raised here would reach it only as the door's refusal)
         if not release.wait(60):
-            raise AssertionError('the parse was never released: it held the event loop')
+            expired.append('the parse was never released: it held the event loop')
         served.append('parsed')
         return parse(data)
 
@@ -622,6 +622,7 @@ async def test_other_callers_are_served_while_a_question_part_is_parsed(monkeypa
 
     results, _ = await asyncio.wait_for(asyncio.gather(proc._processMultipart(request), other_caller()), 120)
 
+    assert expired == []
     assert served == [0, 1, 2, 'released', 'parsed'] and results.objects['q']['status'] == 'OK'
 
 
@@ -636,7 +637,9 @@ def _held_parses(monkeypatch, order, hold, release):
     Parse each question part as the door does, noting in ``order`` when each parse starts and ends.
 
     The parse of the question that asks ``hold`` waits for ``release``; the guard is for a hang, and its
-    expiry fails that parse (and so the test). Returns the event set once that parse has started.
+    expiry is noted in ``order`` (each caller asserts ``order`` whole, so the note fails it in these words: an
+    error raised here would reach the test only as the door's refusal). Returns the event set once that parse
+    has started.
     """
     parse = task_data_mod.Question.model_validate_json
     started = threading.Event()
@@ -647,7 +650,7 @@ def _held_parses(monkeypatch, order, hold, release):
         if text == hold:
             started.set()
             if not release.wait(60):
-                raise AssertionError(f'the parse of {text!r} was never released')
+                order.append(f'the parse of {text!r} was never released')
         order.append(f'{text} ends')
         return parse(data)
 
@@ -672,6 +675,8 @@ class _Leaving(_Request):
 @pytest.mark.asyncio
 async def test_past_its_parse_slots_a_question_part_waits_for_one_while_other_callers_are_served(monkeypatch):
     """With one slot, the second form's parse starts only once the first's has ended; the loop serves others meanwhile."""
+    # The slots are made per event loop on their first use (_parse_slots), and each test runs on a loop of its own,
+    # so the patched count is the one this test's slots are made with
     monkeypatch.setattr(task_data_mod, 'QUESTION_PARSE_SLOTS', 1)
     order, release = [], threading.Event()
     started = _held_parses(monkeypatch, order, 'one', release)
@@ -718,7 +723,9 @@ async def test_a_request_that_stops_waiting_for_a_parse_slot_takes_none(monkeypa
     )
     for _ in range(10):
         await asyncio.sleep(0)
-    assert not second.done()  # waiting for the slot the first holds
+    # The witness: the first holds the only slot, so the second waits for it however far it has run
+    assert task_data_mod._parse_slots().locked()
+    assert not second.done()
 
     if how == 'cancelled':
         second.cancel()
@@ -749,18 +756,18 @@ async def test_a_request_cancelled_while_its_parse_runs_keeps_the_slot_until_the
     assert await asyncio.to_thread(started.wait, 60), 'the first parse never started'
     first.cancel()
     (stopped,) = await asyncio.gather(first, return_exceptions=True)
+    # The witness: the first request is gone and its thread still parses, so its slot is still taken (the only one).
+    # A slot given back at the cancel lets the next parse start on a worker thread while this one runs
+    held = task_data_mod._parse_slots().locked()
     second = asyncio.ensure_future(
         RequestProcessing(_client([_Pipe()]), 'acme.vision.chat')._processMultipart(_Request(fields=_asking('two')))
     )
-    for _ in range(10):
-        await asyncio.sleep(0)
-    waiting = list(order)  # the first's thread still parses: the second may not have started
-
+    # A slot still taken lets no second parse start before the release, whatever the loop runs meanwhile
     release.set()
     two = await asyncio.wait_for(second, 120)
 
     assert isinstance(stopped, asyncio.CancelledError)
-    assert waiting == ['one starts']
+    assert held
     assert order == ['one starts', 'one ends', 'two starts', 'two ends']
     assert two.objects['q']['status'] == 'OK'
 

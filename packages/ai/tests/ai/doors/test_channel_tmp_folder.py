@@ -1391,3 +1391,73 @@ def test_an_azure_code_the_sdk_gives_as_an_enum_reaches_a_node_as_the_services_o
     except StorageError as error:
         # As the refusal writes it into its sentence
         assert f'{node_doors._backend_failure(error)}' == 'AuthorizationFailure'
+
+
+# ---- A transport error a cloud store lets through raw --------------------------------
+
+#: A query that stands for a signature in a request's URL: no answer and no log line may hold it
+_SIGNED = '?X-Amz-Signature=SECRET&sig=SECRET'
+
+
+def _raw_transport(kind):
+    """A transport error as a cloud store re-raises it once its retries run out (no StorageError around it)."""
+    url = f'https://{BUCKET}.s3.amazonaws.com/p/users/alice/files/.tmp/x.json{_SIGNED}'
+    if kind == 'botocore':
+        return EndpointConnectionError(endpoint_url=url)
+    if kind == 'azure-core':
+        return ServiceResponseError(f"HTTPSConnectionPool(host='{ACCOUNT}.blob.core.windows.net'): {url}")
+    return ConnectionError(f'connection reset by {ACCOUNT}.blob.core.windows.net: {url}')
+
+
+#: Each raw transport error, and the reason a node is told for it
+_RAW_TRANSPORT = {
+    'botocore': 'EndpointConnectionError',
+    'azure-core': 'ServiceResponseError',
+    'builtin': 'ConnectionError',
+}
+
+
+@pytest.mark.parametrize('kind', list(_RAW_TRANSPORT))
+async def test_a_raw_transport_error_is_answered_with_the_nodes_path_and_its_type(files, monkeypatch, caplog, kind):
+    # Failing first: the handlers caught only the store's own errors, so a raw transport error reached the channel's
+    # catch-all, which answered "internal error" and logged the error's text, signature included
+    backend = files._store
+
+    async def lost(*args, **kwargs):
+        raise _raw_transport(kind)
+
+    for method in ('write_object', 'open_read', 'write_bytes_if_absent'):
+        monkeypatch.setattr(backend, method, lost)
+    engine = _Engine({'c1': (TEAM_PUB, ALICE), 'k1': (TEAM_PUB, KEYED)})
+    asked = (
+        ('c1', 'fs_put_json', {'path': 'run.json', 'value': 1}, f'fs_put_json: run.json: {_RAW_TRANSPORT[kind]}'),
+        ('c1', 'fs_open', {'path': 'run.json', 'mode': 'r'}, f'fs_open: run.json: {_RAW_TRANSPORT[kind]}'),
+        ('k1', 'fs_put_json', {'path': 'new.json', 'value': 1}, f'fs_put_json: {SAME_REQUEST_ONLY}'),
+        ('k1', 'fs_open', {'path': 'new.json', 'mode': 'w'}, f'fs_open: {SAME_REQUEST_ONLY}'),
+    )
+    with caplog.at_level(logging.DEBUG):
+        for cid, command, arguments, answer in asked:
+            with pytest.raises(RuntimeError) as failed:
+                await _ask(engine, command, correlationId=cid, **arguments, **TMP)
+            assert str(failed.value) == answer
+    assert not [record for record in caplog.records if 'SECRET' in record.getMessage()]
+    warned = [record for record in caplog.records if record.name == 'ai.doors.channel']
+    assert len(warned) == len(asked) and all(record.levelno == logging.WARNING for record in warned)
+    await node_doors.release_engine(engine)
+
+
+async def test_the_handle_limit_is_told_without_the_servers_connection_id(files, monkeypatch, caplog):
+    # Failing first: the store's text named the door's connection id (engine, control and binding)
+    from ai.account import file_store
+
+    monkeypatch.setattr(file_store, 'MAX_HANDLES_PER_CONNECTION', 1)
+    engine = _Engine({'c1': (TEAM_PUB, ALICE)})
+    await _write(engine, 'c1', 'a.png', b'a', **TMP)
+    await _ask(engine, 'fs_open', correlationId='c1', path='a.png', mode='r', **TMP)
+    with caplog.at_level(logging.WARNING, logger='ai.doors.channel'):
+        for mode in ('r', 'w'):
+            said = await _refused(engine, 'fs_open', path='a.png' if mode == 'r' else 'b.png', mode=mode)
+            assert said == 'fs_open: too many files are open in this call; close one before opening another'
+    # The store's own words, the connection id with them, are the server's log
+    assert [record.getMessage() for record in caplog.records if 'engine:' in record.getMessage()]
+    await node_doors.release_engine(engine)

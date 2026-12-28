@@ -72,6 +72,7 @@ from .roots import (
     team_name_key,
 )
 from .store import (
+    HandleLimitError,
     IStore,
     PathInUseError,
     StorageError,
@@ -1561,13 +1562,14 @@ class FileStore:
 
         Raises:
             PathInUseError: If the path is already open for writing.
+            HandleLimitError: If the connection already holds ``MAX_HANDLES_PER_CONNECTION`` handles.
         """
         connection_id = self._ctx.conn_id
         full_path = self._full_path(path)
         if self._has_exclusive_conflict(full_path):
             raise PathInUseError(f'File already open for writing: {path}')
         if connection_id and self._count_handles_for(connection_id) >= MAX_HANDLES_PER_CONNECTION:
-            raise StorageError(f'Too many open handles for connection {connection_id}')
+            raise HandleLimitError(f'Too many open handles for connection {connection_id}')
 
         # Acquire lock before awaiting to prevent races at suspension points
         self._write_locks.add(full_path)
@@ -1697,11 +1699,14 @@ class FileStore:
 
         Returns:
             Dict with 'handle' (str) and 'size' (int).
+
+        Raises:
+            HandleLimitError: If the connection already holds ``MAX_HANDLES_PER_CONNECTION`` handles.
         """
         connection_id = self._ctx.conn_id
         full_path = self._full_path(path)
         if connection_id and self._count_handles_for(connection_id) >= MAX_HANDLES_PER_CONNECTION:
-            raise StorageError(f'Too many open handles for connection {connection_id}')
+            raise HandleLimitError(f'Too many open handles for connection {connection_id}')
         result = await self._store.open_read(full_path)
         handle = FileHandle(
             path=full_path,

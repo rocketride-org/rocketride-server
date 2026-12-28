@@ -12,6 +12,7 @@ so the module collects without the engine's library.
 """
 
 import importlib
+import importlib.util
 import os
 import ssl
 import sys
@@ -276,15 +277,19 @@ def test_under_the_os_trust_store_the_root_certificate_is_the_only_authority_pym
     # Each engine process switches to the OS trust store as it starts (ai.common.ssl.ensure). Failing first: the
     # context the node gave PyMySQL was then truststore's, which accepted a server the machine's store vouches for
     # although the connection names its own CA
-    pymysql = pytest.importorskip('pymysql')
+    pymysql = pytest.importorskip(
+        'pymysql',
+        reason="PyMySQL is the db_mysql node's own requirement; without it there is no client to hand a context",
+    )
     no_operator_ca(monkeypatch)
     tls = _tls_test_server()
     servers = {}
-    for name, subject in (('machine', 'MySQL test CA the machine trusts'), ('own', 'MySQL test connection CA')):
-        (tmp_path / name).mkdir()
-        cert, key = tls.make_cert(tmp_path / name, subject)
-        servers[name] = (cert, *tls.serve_https(cert, key))
+    # Every server started is stopped, whatever fails after it started (the second's start included)
     try:
+        for name, subject in (('machine', 'MySQL test CA the machine trusts'), ('own', 'MySQL test connection CA')):
+            (tmp_path / name).mkdir()
+            cert, key = tls.make_cert(tmp_path / name, subject)
+            servers[name] = (cert, *tls.serve_https(cert, key))
         with tls.os_trust_store(servers['machine'][0]):
             own = Path(servers['own'][0]).read_text(encoding='ascii')
             node = _node(module, _served({'mysql': _fields(own)}))
