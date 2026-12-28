@@ -348,8 +348,9 @@ jobs:
           # ENTIRE published notes — no appended, squashed stage->main merge-PR
           # list (which is all GitHub's auto-notes would add under squash-merge).
           #
-          #   Prerelease (nightly): emit the current [Unreleased] section — the
-          #     "what's cooking on stage" view a prerelease should expose.
+          #   Prerelease (nightly): emit the current [Unreleased] section, then
+          #     the entries that wait in changelog.d/ — the "what's cooking"
+          #     view a prerelease should expose.
           #   Stable: emit the most recent *released* section (the first "## ["
           #     that is NOT [Unreleased]). The version-bump PR archives
           #     [Unreleased] into that dated, versioned section via
@@ -367,6 +368,20 @@ jobs:
               c == 1              { print }
               c == 2              { exit }
             ' CHANGELOG.md | sed '1d')"
+            # Then the entries that wait in changelog.d/ for the version-bump PR,
+            # by the section in their file names. They are read as plain text:
+            # this job holds tokens that can write, so it runs no script of the
+            # checkout.
+            SECTIONS="$(printf '%s\n' changelog.d/*.md |
+              sed -nE 's#^changelog\.d/[0-9]+-[a-z0-9-]+\.([a-z]+)\.md$#\1#p' | sort -u)"
+            for SECTION in $SECTIONS; do
+              NOTES+=$'\n\n'"### ${SECTION^}"
+              for FILE in changelog.d/[0-9]*".$SECTION.md"; do
+                if [ -f "$FILE" ] && [ ! -L "$FILE" ]; then
+                  NOTES+=$'\n'"$(cat "$FILE")"
+                fi
+              done
+            done
           else
             NOTES="$(awk '
               /^(```|~~~)/ { fence = !fence }
@@ -387,6 +402,13 @@ jobs:
               *"[$SERVER_VERSION]"*) : ;;
               *) echo "::warning::Top released CHANGELOG section ($TOP) does not mention [$SERVER_VERSION] — did the version-bump PR run scripts/release/cut-changelog.mjs?" ;;
             esac
+            # The same for entries nobody collected: this release may ship what
+            # they describe, and its notes do not say so. Only their number: a
+            # file name is text of its author.
+            LEFT="$(find changelog.d -name '*.md' ! -name README.md | wc -l)"
+            if [ "$LEFT" -gt 0 ]; then
+              echo "::warning::$LEFT file(s) left in changelog.d/ are not in these notes — did the version-bump PR run scripts/release/collect-changelog.mjs?"
+            fi
           fi
           # Run-unique heredoc delimiter so free-form CHANGELOG content can
           # never collide with it and truncate/corrupt $GITHUB_OUTPUT.

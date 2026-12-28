@@ -407,8 +407,13 @@ def test_the_server_exits_on_its_tasks_environment_when_started_hosted(monkeypat
 
 
 def test_every_renamed_setting_is_documented_in_changelog():
-    """Every retired server setting in RENAMED_SETTINGS (and its RR_* replacement) is named in CHANGELOG.md."""
-    changelog = (Path(__file__).resolve().parents[5] / 'CHANGELOG.md').read_text(encoding='utf-8')
+    """Every retired server setting in RENAMED_SETTINGS (and its RR_* replacement) is named in the changelog.
+
+    An entry waits in changelog.d/ until a version bump moves it into CHANGELOG.md.
+    """
+    root = Path(__file__).resolve().parents[5]
+    files = [root / 'CHANGELOG.md', *(root / 'changelog.d').glob('*.md')]
+    changelog = '\n'.join(file.read_text(encoding='utf-8') for file in files)
     for old, new in RENAMED_SETTINGS.items():
-        assert re.search(rf'\b{re.escape(old)}\b', changelog), f'{old} missing from CHANGELOG.md'
-        assert re.search(rf'\b{re.escape(new)}\b', changelog), f'{new} missing from CHANGELOG.md'
+        assert re.search(rf'\b{re.escape(old)}\b', changelog), f'{old} missing from CHANGELOG.md and changelog.d/'
+        assert re.search(rf'\b{re.escape(new)}\b', changelog), f'{new} missing from CHANGELOG.md and changelog.d/'
