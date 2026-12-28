@@ -1,6 +1,6 @@
 /**
- * Tests for when the builder configures a C++ node again, through its own action
- * with a stand-in cmake.
+ * Tests for when the builder configures a C++ node and the engine again, through
+ * their own actions with a stand-in cmake.
  *
  * Run:
  *     node --test scripts/lib/configure.test.js
@@ -16,6 +16,8 @@ const path = require('node:path');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-configure-'));
 require('./paths').setOverlayRoot(root);
 const { makeNodeModule } = require('../../nodes/scripts/node-build');
+const engine = require('../../packages/server/scripts/tasks')[1];
+const vcpkg = require('../../packages/vcpkg/scripts/tasks');
 
 const LOG = path.join(root, 'configures.log');
 
@@ -86,3 +88,13 @@ for (const fails of ['configure', 'generate']) {
 		assert.deepStrictEqual(await run(node, `${fails}:compile`, 'Release'), []);
 	});
 }
+
+test('the engine is configured again after a configure for another build failed', options, async () => {
+	fs.mkdirSync(await vcpkg.getVcpkgInstalledDir(), { recursive: true });
+	await run(engine, 'engine:configure', 'Release');
+	assert.deepStrictEqual(await run(engine, 'engine:configure', 'Release'), []);
+	for (const fails of ['configure', 'generate']) {
+		await run(engine, 'engine:configure', 'RelWithDebInfo', { fails });
+		assert.deepStrictEqual(await run(engine, 'engine:configure', 'Release'), ['empty cache']);
+	}
+});

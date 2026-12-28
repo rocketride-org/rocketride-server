@@ -528,9 +528,8 @@ async function isConfigured(cmakeConfig) {
 	// Check whether CMAKE_BUILD_TYPE has been changed
 	if (cmakeConfig && (await getState('server.buildType')) !== cmakeConfig) return false;
 
-	// Check CMakeCache.txt exists
-	const cmakeCache = path.join(BUILD_ROOT, 'CMakeCache.txt');
-	if (!(await exists(cmakeCache))) return false;
+	// The state is of the last configure that succeeded; a later one may have failed
+	if (!(await exists(path.join(BUILD_ROOT, cmake.CONFIGURED_FILE)))) return false;
 
 	// Check vcpkg packages are installed (manifest or classic path)
 	const vcpkgInstalled = await vcpkg.getVcpkgInstalledDir();
@@ -1096,7 +1095,7 @@ function makeConfigureServerAction(options = {}) {
 			}
 
 			const env = vcpkg.getVcpkgEnv(await getBuildBaseEnv(task));
-			await execCommand(cmakeArgs[0], cmakeArgs.slice(1), { task, env, verbose: options.verbose });
+			await cmake.configure(BUILD_ROOT, cmakeArgs.slice(1), { task, env, verbose: options.verbose });
 
 			await updateServerState({
 				configured: true,
