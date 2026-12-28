@@ -183,7 +183,7 @@ class FilesMixin(PipedriveToolsBase):
         ),
         description=(
             'Download a file. Returns base64 content by default, or decoded text with as_text="1". '
-            'Capped at 10 MiB; larger files raise with their size.'
+            'Capped at 10 MiB; a larger file raises.'
         ),
     )
     def file_download(self, args):
@@ -192,12 +192,12 @@ class FilesMixin(PipedriveToolsBase):
         as_text = '' if args.get('as_text') is None else str(args['as_text'])
         if as_text not in ('', '0', '1'):
             raise ValueError(f'file_download: "as_text" must be "1" (text) or "0" (base64), not {args["as_text"]!r}')
-        content = self._call('GET', f'/files/{file_id}/download', raw=True)
+        content = self._call('GET', f'/files/{file_id}/download', raw=True, max_bytes=_MAX_DOWNLOAD)
         if not isinstance(content, (bytes, bytearray)):
             return {'file_id': file_id, 'content': content}
         if len(content) > _MAX_DOWNLOAD:
             raise ValueError(
-                f'file_download: file {file_id} is {len(content)} bytes, over the {_MAX_DOWNLOAD}-byte (10 MiB) cap. '
+                f'file_download: file {file_id} is over the {_MAX_DOWNLOAD}-byte (10 MiB) cap; the rest was not read. '
                 'Retrieve this file out of band.'
             )
         if as_text == '1':

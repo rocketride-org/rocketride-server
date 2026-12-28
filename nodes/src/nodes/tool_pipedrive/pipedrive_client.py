@@ -249,6 +249,19 @@ def _raise_pipedrive_error(resp: requests.Response) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _read_at_most(resp: requests.Response, limit: int) -> bytes:
+    """The first ``limit`` bytes of a streamed body; the rest is not read and the connection is closed."""
+    body = bytearray()
+    try:
+        for chunk in resp.iter_content(chunk_size=64 * 1024):
+            body += chunk
+            if len(body) >= limit:
+                break
+    finally:
+        resp.close()
+    return bytes(body[:limit])
+
+
 def call_envelope(
     token: str,
     method: str,
@@ -261,6 +274,7 @@ def call_envelope(
     files: dict | None = None,
     form: dict | None = None,
     raw: bool = False,
+    max_bytes: int | None = None,
     timeout: int = DEFAULT_TIMEOUT,
 ) -> Any:
     """Make an authenticated Pipedrive API call and return the full response envelope.
@@ -268,7 +282,8 @@ def call_envelope(
     The request goes through session, the HTTP session the node's IGlobal
     opened at start.
     Returns the parsed ``{"success": ..., "data": ..., "additional_data": ...}`` dict.
-    With ``raw=True`` the undecoded response body is returned instead (file downloads).
+    With ``raw=True`` the undecoded response body is returned instead (file downloads); with ``max_bytes`` too,
+    the body is streamed and the read stops one byte past ``max_bytes``, so a larger body is never held whole.
     Raises :class:`PipedriveAPIError` with a human-readable message on HTTP errors.
     """
     auth_headers, auth_params = _auth(token)
@@ -290,6 +305,7 @@ def call_envelope(
                 data=form,
                 files=files,
                 timeout=timeout,
+                stream=max_bytes is not None,
             )
         except requests.RequestException as exc:
             # Never let this exception near the message. On the personal-token path
@@ -307,7 +323,7 @@ def call_envelope(
             _raise_pipedrive_error(resp)
 
         if raw:
-            return resp.content
+            return resp.content if max_bytes is None else _read_at_most(resp, max_bytes + 1)
 
         if resp.status_code == 204 or not (resp.content or b'').strip():
             return {'success': True, 'data': {}}

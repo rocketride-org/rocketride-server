@@ -160,6 +160,9 @@ def _resp(status=200, *, json_data=None, headers=None, text='', content=b'{}', o
     resp.headers = headers or {}
     resp.text = text
     resp.content = content
+    resp.iter_content.side_effect = lambda chunk_size=1: (
+        content[i : i + chunk_size] for i in range(0, len(content), chunk_size)
+    )
     resp.reason = 'reason'
     if json_data is None:
         resp.json.side_effect = ValueError('no json')
@@ -785,6 +788,25 @@ class TestFileDownloadCap:
         mock_request.return_value = _resp(content=b'x' * (10 * 1024 * 1024 + 1))
         with pytest.raises(ValueError, match='10 MiB'):
             _instance().file_download({'file_id': 7})
+
+    @patch.object(requests.Session, 'request')
+    def test_file_download_stops_reading_past_the_cap(self, mock_request):
+        """The body is streamed and the read stops one chunk past 10 MiB; the rest never reaches memory."""
+        read = []
+
+        def chunks(chunk_size=1):
+            for _ in range(400):  # 25 MiB in 64 KiB chunks
+                read.append(chunk_size)
+                yield b'x' * chunk_size
+
+        resp = _resp()
+        resp.iter_content.side_effect = chunks
+        mock_request.return_value = resp
+        with pytest.raises(ValueError, match='10 MiB'):
+            _instance().file_download({'file_id': 7})
+        assert mock_request.call_args[1]['stream'] is True
+        assert len(read) == 161 and sum(read) == 161 * 64 * 1024
+        resp.close.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
