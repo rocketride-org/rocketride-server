@@ -64,12 +64,21 @@ def _turn_input(question: Question) -> list:
 _JSON_BREAK = re.compile(r'\\(?:[nrtfb]|u00[01][0-9a-fA-F]|u007[fF]|u202[89])')
 
 
+#: What a number or a boolean is set between when values are read as one text. Every pattern allows at most one
+#: space, dash or dot between the digit groups it joins and none allows a comma, so separate numbers never read as
+#: one (``[120, 45, 2024]`` is no SSN), while a number that is itself private data still matches on its own
+_APART = ','
+
+
 def _argument_text(value) -> list:
-    """Return every piece of text in a tool call's parsed arguments: keys, strings and scalar values.
+    """Return every piece of text in parsed JSON (a tool call's arguments, a JSON item): keys, strings and scalars.
 
     The values are read as they are, not as their JSON text: JSON writes a control
     character as an escape (a form feed as backslash-f), which would sit against the
-    next character and hide the word boundary the patterns need.
+    next character and hide the word boundary the patterns need. Strings and keys stay
+    plain, so a caller that joins the parts reads data split over two strings whole. A
+    number or a boolean is set apart (``_APART`` on each side), so it is read by itself
+    and never joined to its neighbours; a null gives nothing.
     """
     if isinstance(value, dict):
         parts = []
@@ -81,7 +90,9 @@ def _argument_text(value) -> list:
         return [part for item in value for part in _argument_text(item)]
     if value is None:
         return []
-    return [value if isinstance(value, str) else str(value)]
+    if isinstance(value, str):
+        return [value]
+    return [f'{_APART}{value}{_APART}']
 
 
 def _item_input(items: list) -> list:
@@ -158,16 +169,20 @@ def _turn_output(answer: Answer) -> str:
 
 
 def _structured_output(answer: Answer) -> str:
-    """Return what an answer sends beside its text, as one text: its JSON items, then its tool calls' arguments.
+    """Return what an answer sends beside its text, as one text: JSON items, reasoning, then tool-call arguments.
 
     Each JSON item is read by its keys and values (``_item_input``, as a question's JSON
     items are read), every one of them: ``getText`` gives the text items and, only when
-    there is none, the first JSON item, yet the whole answer leaves the node. Media is
-    not text and is not read.
+    there is none, the first JSON item, yet the whole answer leaves the node. A reasoning
+    item is read by its text, which the Return node writes out with the answer. Media is
+    not text and is not read; neither are an item of a type this version does not know,
+    a tool result, or a tool call's name and id.
     """
     if answer is None:
         return ''
-    parts = _item_input([item for item in answer.items() if is_json_item(item)])
+    items = answer.items()
+    parts = _item_input([item for item in items if is_json_item(item)])
+    parts.extend(item.value.text for item in items if is_reasoning_item(item) and item.value.text)
     calls = _turn_output(answer)
     if calls:
         parts.append(calls)
@@ -285,8 +300,11 @@ class IInstance(IInstanceBase):
         items, or its first JSON item when it has none: what the grounding and
         format rules judge), with any collected source documents as context,
         and the leak rules (content safety and PII, ``tool_call`` mode) on what
-        else leaves with it: every JSON item, by its keys and values, and the
-        arguments of its tool calls. Then applies the configured policy to the
+        else leaves with it: every JSON item, by its keys and values, its
+        reasoning's text and the arguments of its tool calls, read together
+        with the text, so data split between the text and an item is read
+        whole. A rule the text alone already broke is named once, by the
+        text's check. Then applies the configured policy to the
         answer whole: one offending item blocks it in ``block`` mode and is
         logged in ``warn`` mode, as offending text is; there is no mode that
         rewrites an answer. Images, audio and video are not checked: an answer
@@ -308,9 +326,13 @@ class IInstance(IInstanceBase):
         if text.strip():
             context = {'source_documents': self.source_documents}
             results.append((len(text), engine.evaluate(text, mode='output', context=context)))
+        broken_by_text = {violation['rule'] for _, result in results for violation in result['violations']}
         structured = _structured_output(answer)
         if structured.strip():
-            results.append((len(structured), engine.evaluate(structured, mode='tool_call')))
+            leaving = f'{text}\n{structured}' if text.strip() else structured
+            result = engine.evaluate(leaving, mode='tool_call')
+            result['violations'] = [v for v in result['violations'] if v['rule'] not in broken_by_text]
+            results.append((len(leaving), result))
 
         # With nothing to check, both are empty and the answer goes on as-is
         violations = [(checked, violation) for checked, result in results for violation in result['violations']]

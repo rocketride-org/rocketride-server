@@ -980,14 +980,68 @@ class TestIInstanceLifecycle:
                 {'type': 'text', 'value': 'The records.'},
                 {'type': 'json', 'value': {'records': [{'note': 'ok'}, {'holder': {'ssn': '123-45-6789'}}]}},
             ],
-            # A line break JSON would write as backslash-n, against the digits
-            [{'type': 'json', 'value': {'ok': 1}}, {'type': 'json', 'value': {'note': 'Records:\n123-45-6789'}}],
+            # The only item, a line break in it: getText read it as JSON text, which writes the break as backslash-n
+            # against the digits, so no word boundary stood before them
+            [{'type': 'json', 'value': {'note': 'Records:\n123-45-6789'}}],
+            # A number that is itself private data, read on its own
+            [{'type': 'text', 'value': 'The holder.'}, {'type': 'json', 'value': {'id': 123456789}}],
+            # Private data split over two string values: strings are read joined
+            [{'type': 'text', 'value': 'The parts.'}, {'type': 'json', 'value': ['123-45', '6789']}],
+            # Failing first: private data split between the text and a JSON item, each checked apart
+            [{'type': 'text', 'value': 'The SSN is 123-45'}, {'type': 'json', 'value': ['6789']}],
+            # Failing first: the reasoning's text leaves with the answer (the Return node writes it out)
+            [
+                {'type': 'reasoning', 'value': {'text': 'The SSN on file is 123-45-6789.'}},
+                {'type': 'text', 'value': 'Done.'},
+            ],
         ],
-        ids=['text-then-json', 'json-then-json', 'json-key', 'nested-json', 'escaped-break'],
+        ids=[
+            'text-then-json',
+            'json-then-json',
+            'json-key',
+            'nested-json',
+            'escaped-break-in-the-first-json',
+            'a-number-that-is-an-ssn',
+            'split-over-two-strings',
+            'split-between-text-and-json',
+            'reasoning',
+        ],
     )
     def test_private_data_in_any_json_item_blocks_the_whole_answer(self, items):
-        """Every JSON item leaves with the answer, so each is read by its keys and values; one blocks it all."""
+        """Every JSON item and reasoning leaves with the answer, so each is read; one blocks it all."""
         assert self._block_items(items) == []
+
+    @pytest.mark.parametrize(
+        'table',
+        [[120, 45, 2024], [[100, 200, 3000]], {'year': 2024, 'rows': [[123, 45, 6789], [3.5, True, None]]}],
+        ids=['ssn-shaped-row', 'phone-shaped-row', 'table'],
+    )
+    def test_a_json_table_of_numbers_beside_text_passes(self, table):
+        """Failing first: separate numbers were joined by line breaks, which the patterns cross, into an SSN or a phone."""
+        items = [{'type': 'text', 'value': 'Here is the chart.'}, {'type': 'json', 'value': table}]
+        assert len(self._block_items(items)) == 1
+
+    @pytest.mark.parametrize(
+        'value, matches',
+        [
+            ([120, 45, 2024], False),
+            ([[100, 200, 3000]], False),
+            ({'id': 123456789}, True),
+            (['123-45', '6789'], True),
+        ],
+        ids=['ssn-shaped-row', 'phone-shaped-row', 'a-number-that-is-an-ssn', 'split-over-two-strings'],
+    )
+    def test_a_questions_json_item_is_read_by_the_same_rule(self, value, matches):
+        """The question side reads JSON through the same reader, its parts joined by spaces as writeQuestions joins them.
+
+        The input mode runs no PII rule, so this reads the text the reader gives with the PII check directly.
+        """
+        from ai.common.schema import JsonItem
+
+        IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
+        item_input = IInstance.writeQuestions.__globals__['_item_input']
+        text = ' '.join(item_input([JsonItem(value=value)]))
+        assert EngineClass({'enable_pii_detection': True}).check_pii_leak(text)['passed'] is not matches
 
     def test_an_answer_of_harmless_text_json_and_media_passes_whole(self):
         """The mutation pair of the cases above: nothing private anywhere, so the answer goes on as it came."""
@@ -1047,11 +1101,28 @@ class TestIInstanceLifecycle:
         inst.writeAnswers(answer)
 
         assert forwarded == [answer]
-        # The JSON item is read as its key and its value, joined by a line break
-        assert lines == [
-            f'Guardrails output warning: pii_leak (high), checked {len("ssn" + chr(10) + "123-45-6789"):,} chars, ssn 1'
-        ]
+        # The JSON item is read as its key and its value, after the text, each joined by a line break
+        checked = len('Here are the details.\nssn\n123-45-6789')
+        assert lines == [f'Guardrails output warning: pii_leak (high), checked {checked:,} chars, ssn 1']
         assert '123-45-6789' not in lines[0]
+
+    def test_a_rule_the_answers_text_breaks_is_logged_once(self, monkeypatch):
+        """Failing first: a JSON-only answer's first item is its text too, and both checks logged its violation."""
+        from ai.common.schema import Answer
+
+        IInstance, EngineClass, _, _, _ = self._load_iinstance_class()
+        inst = IInstance()
+        inst.engine = EngineClass({'policy_mode': 'warn', 'enable_pii_detection': True})
+        inst.source_documents = []
+        inst.instance = types.SimpleNamespace(writeAnswers=lambda a: None)
+        lines = []
+        monkeypatch.setitem(IInstance.writeAnswers.__globals__, 'warning', lambda msg, *a, **kw: lines.append(msg))
+        answer = Answer()
+        answer.setItems([{'type': 'json', 'value': {'ssn': '123-45-6789'}}])
+
+        inst.writeAnswers(answer)
+
+        assert len(lines) == 1 and 'pii_leak (high)' in lines[0]
 
     def test_a_text_item_of_the_question_is_checked_as_its_questions_are(self):
         """A question whose words ride in its items is checked on them; its image is not."""
