@@ -132,10 +132,10 @@ async function getBuildBaseEnv(task) {
 	const env = { ...process.env, ...(overlay || {}) };
 	if (hasTools) env.PATH = [toolsBin, env.PATH].filter(Boolean).join(path.delimiter);
 	// System-clang case (no tarball overlay): point vcpkg's compiler detection at
-	// clang, not the distro default cc (gcc).
+	// the clang on PATH, which builds the engine, whatever CC and CXX the shell has.
 	if (isLinux() && !overlay) {
-		env.CC = env.CC || 'clang';
-		env.CXX = env.CXX || 'clang++';
+		env.CC = 'clang';
+		env.CXX = 'clang++';
 	}
 	if (!llvmOverlayLogged && (overlay || hasTools)) {
 		const bits = [];

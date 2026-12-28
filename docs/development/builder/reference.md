@@ -357,6 +357,9 @@ Ubuntu, and macOS**:
      bundles its own libc++) is unpacked into
      **`~/toolchains/llvm-18`** — **user-local, no root, system compiler untouched**.
      The builder points the build at it via `PATH`/`CC`/`CXX`/`LD_LIBRARY_PATH`.
+- **One compiler on Linux** — vcpkg takes the compiler from `CC` and `CXX`, the
+  engine and the C++ nodes take `clang` and `clang++` from `PATH`. With a system
+  clang the builder sets `CC=clang` and `CXX=clang++`, whatever the shell has.
 - **`dump_syms`** (crash-symbol generator) is fetched into `~/toolchains/bin`
   (root-free, checked against a pinned sha256) and added to the build `PATH`.
 - To move to another LLVM or `dump_syms` release, change the version and its

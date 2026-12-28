@@ -1,0 +1,1 @@
+- **builder**: on Linux with a system clang, vcpkg, the engine and the C++ nodes are built by the `clang` in `PATH`, whatever `CC` and `CXX` the shell has (#4680)

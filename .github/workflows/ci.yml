@@ -556,6 +556,8 @@ jobs:
       - run: node --test scripts/lib/pytest-targets.test.js
       # The engine's python3 port is held to the vcpkg checkout's version
       - run: node --test packages/vcpkg/scripts/tasks.test.js
+      # vcpkg and the engine are built by one compiler
+      - run: node --test scripts/lib/toolchain.test.js
       # Reading nm and readelf for the Linux engine's post-build checks
       - run: node --test packages/server/scripts/runtime-libs.test.js
       # The engine's copy of JsonCpp matches the checksums in the README beside it
