@@ -610,3 +610,174 @@ async def test_a_question_naming_a_tmp_the_file_api_lets_its_caller_is_read(file
     assert answer.error is None and answer.getText() == 'Seen.'
     assert len(chat.sent) == 1
     await node_doors.release_engine(engine)
+
+
+# ==== A key limited to endpoints: only the media of its own request ==============
+
+#: Alice's key limited to one endpoint, as the server records its holder: Alice, with the key's endpoints.
+KEYED = AccountInfo(
+    userId='alice',
+    organization={
+        'id': 'org-1',
+        'name': 'org-1',
+        'permissions': [],
+        'teams': [{'id': 'team-dev', 'name': 'Development', 'permissions': ['task.data']}],
+    },
+    endpoints=['acme.monitor.webhook'],
+)
+
+#: The sentence such a caller is refused with, after the command.
+SAME_REQUEST_ONLY = (
+    'a key limited to endpoints can name in .tmp only the media sent or made in the same request: '
+    'send the file with the question, or use the link it was given'
+)
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Every .tmp store the door built, by its owner: a refusal made before the store is reached builds none."""
+    built = []
+    real = Store.node_tmp_file_store
+
+    def spy(owner, conn_id):
+        built.append(owner)
+        return real(owner, conn_id)
+
+    monkeypatch.setattr(Store, 'node_tmp_file_store', staticmethod(spy))
+    return built
+
+
+def _naming(path):
+    """Every operation of the door that names an existing file or a folder of .tmp by `path`."""
+    return (
+        ('fs_stat', {'path': path}),
+        ('fs_open', {'path': path, 'mode': 'r'}),
+        ('fs_get_json', {'path': path}),
+        ('fs_geturl', {'path': path, 'expires_in': 60}),
+        ('fs_delete', {'path': path}),
+        ('fs_rename', {'old_path': path, 'new_path': 'taken.png'}),
+        ('fs_list_dir', {'path': ''}),
+    )
+
+
+@pytest.mark.parametrize('path', ['owner.png', '@me/owner.png', 'nothing-here.png'], ids=['owner', 'me', 'absent'])
+async def test_a_keyed_caller_names_none_of_the_owners_tmp_and_the_store_is_never_reached(files, opened, path):
+    # Failing first: Alice's endpoint key read, linked and deleted what Alice herself stored in her .tmp
+    await _client().write('.tmp/owner.png', b'private')
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    for command, arguments in _naming(path):
+        with pytest.raises(RuntimeError) as denied:
+            await _ask(engine, command, correlationId='c1', **arguments, **TMP)
+        # The same sentence whether the file is there or not: no answer tells what the owner holds
+        assert str(denied.value) == f'{command}: {SAME_REQUEST_ONLY}'
+    assert opened == [] and _on_disk(files) == ['users/alice/files/.tmp/owner.png']
+    await node_doors.release_engine(engine)
+
+
+async def test_a_keyed_caller_names_none_of_what_another_request_of_the_same_key_stored(files):
+    # Failing first: the key's second request read the file its first request stored
+    engine = _Engine({'c1': (TEAM_PUB, KEYED), 'c2': (TEAM_PUB, KEYED)})
+    await _write(engine, 'c1', 'first.png', b'first', **TMP)
+    with pytest.raises(RuntimeError) as denied:
+        await _ask(engine, 'fs_stat', correlationId='c2', path='first.png', **TMP)
+    assert str(denied.value) == f'fs_stat: {SAME_REQUEST_ONLY}'
+    await node_doors.release_engine(engine)
+
+
+async def test_a_keyed_callers_request_names_the_media_it_made_and_it_ends_with_the_request(files, monkeypatch):
+    # What a media node or a Return node stores is read, stat'd, linked and renamed in the same request
+    monkeypatch.setenv('RR_BASE_URL', 'https://rr.example')
+    monkeypatch.setenv('RR_SIGNING_KEY', 'test-signing-key-of-thirty-two-bytes')
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    await _write(engine, 'c1', '2026-12/made.png', b'made', **TMP)
+    assert await _read(engine, 'c1', '2026-12/made.png', **TMP) == b'made'
+    assert (await _ask(engine, 'fs_stat', correlationId='c1', path='@me/2026-12/made.png', **TMP))[0]['size'] == 4
+    url = (await _ask(engine, 'fs_geturl', correlationId='c1', path='2026-12/made.png', expires_in=60, **TMP))[0]
+    assert url['url'].startswith('https://rr.example/task/fetch?token=')
+    await _ask(engine, 'fs_rename', correlationId='c1', old_path='2026-12/made.png', new_path='kept.png', **TMP)
+    assert await _read(engine, 'c1', 'kept.png', **TMP) == b'made'
+    await _ask(engine, 'fs_put_json', correlationId='c1', path='run.json', value={'n': 1}, **TMP)
+    assert (await _ask(engine, 'fs_get_json', correlationId='c1', path='run.json', **TMP))[0] == {'value': {'n': 1}}
+    # Stored where every file of the owner's is: nothing moves, and the owner reads it
+    assert _on_disk(files) == ['users/alice/files/.tmp/kept.png', 'users/alice/files/.tmp/run.json']
+    assert await _client().read('.tmp/kept.png') == b'made'
+
+    # The request ended: a later request of the key on the same binding id names nothing it made
+    await node_doors.release_binding(engine, 'c1')
+    with pytest.raises(RuntimeError, match=f'fs_stat: {SAME_REQUEST_ONLY}'):
+        await _ask(engine, 'fs_stat', correlationId='c1', path='kept.png', **TMP)
+    await node_doors.release_engine(engine)
+
+
+async def test_an_owner_with_no_endpoint_limit_names_any_file_of_their_tmp(files):
+    await _client().write('.tmp/owner.png', b'private')
+    engine = _Engine({'c1': (TEAM_PUB, ALICE)})
+    assert await _read(engine, 'c1', 'owner.png', **TMP) == b'private'
+    listed = (await _ask(engine, 'fs_list_dir', correlationId='c1', **TMP))[0]
+    assert [entry['name'] for entry in listed['entries']] == ['owner.png']
+    await node_doors.release_engine(engine)
+
+
+async def test_a_keyed_caller_is_held_to_the_org_and_team_rule_too(files, saas_rule, uploads):
+    await uploads()
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    with pytest.raises(RuntimeError) as denied:
+        await _ask(engine, 'fs_stat', correlationId='c1', path='@org/in.png', **TMP)
+    assert str(denied.value) == f'fs_stat: @org: {ORG_REFUSED}'
+    await node_doors.release_engine(engine)
+
+
+async def _store_inline(engine, cid, question):
+    """Store a question's inline media as the questions lane does (``question_of``), through the real dispatch."""
+    from ai.modules.data.question_media import question_of
+
+    loop = asyncio.get_running_loop()
+
+    def send(command, arguments, payload):
+        return asyncio.run_coroutine_threadsafe(_ask(engine, command, payload, **arguments), loop).result()
+
+    setNodeChannel(send)
+    try:
+        return await asyncio.to_thread(
+            question_of, question.model_dump_json().encode(), {'correlationId': cid, 'userId': 'alice'}
+        )
+    finally:
+        setNodeChannel(None)
+
+
+async def test_a_keyed_callers_inline_image_is_stored_and_read_by_the_model_in_its_request(files):
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    sent = Question()
+    sent.addQuestion('What is it?')
+    sent.addItem(ImageItem(value=MediaValue(mimeType='image/png', data='iVBORw0KGgo=')))
+
+    stored = await _store_inline(engine, 'c1', sent)
+
+    (item,) = stored.items
+    assert item.value.data is None and item.value.path.startswith('.tmp/')
+    answer, chat = await _ask_model(engine, item.value.path)
+    assert answer.error is None and answer.getText() == 'Seen.' and len(chat.sent) == 1
+    await node_doors.release_engine(engine)
+
+
+async def test_media_a_keyed_callers_run_made_is_read_by_a_later_node_of_that_run(files):
+    # A media node stores its output through the unscoped .tmp door (the media router), and the model node after it
+    # in the same run reads it by the path it was given
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    await _write(engine, 'c1', '2026-12/made.png', b'\x89PNG', **TMP)
+    answer, chat = await _ask_model(engine, '.tmp/2026-12/made.png')
+    assert answer.error is None and answer.getText() == 'Seen.' and len(chat.sent) == 1
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize('path', ['.tmp/owner.png', '@me/.tmp/owner.png', '.tmp/nothing-here.png'])
+async def test_a_keyed_callers_question_naming_the_owners_tmp_is_answered_with_the_refusal(files, opened, path):
+    # Failing first: the model node read Alice's own file into the key holder's question
+    await _client().write('.tmp/owner.png', b'private')
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    answer, chat = await _ask_model(engine, path)
+    assert chat.sent == [] and answer.error is not None and opened == []
+    assert answer.error.code == 'invalid_request'
+    assert f"the image item '{path}' cannot be read" in answer.error.message
+    assert SAME_REQUEST_ONLY in answer.error.message
+    await node_doors.release_engine(engine)

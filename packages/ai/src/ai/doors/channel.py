@@ -67,7 +67,9 @@ it (``ai.doors.authorize``), and audited there; the unscoped door and
   names, so a request with a caller reaches it only as that caller's file
   API does (``file_store.resolve_scope``: ``task.store`` in the team,
   ``org.admin`` in the org); a run with no caller keeps its rung's reach.
-  A path may begin with a
+  A caller holding a key limited to endpoints (its owner's ``.tmp``, no file
+  API) names in ``.tmp`` only what its own request wrote there, until the
+  binding ends (``_same_request_only``). A path may begin with a
   scope word (``@team/x``) on the
   unscoped door; every other root, ``..`` and every escape is refused here
   and again by the file store. Handles belong to (engine, control, binding):
@@ -158,6 +160,29 @@ _opening: Dict[str, int] = {}
 # The handle owner of each binding, by engine and correlationId: a file handle belongs to the BINDING that opened
 # it, and closes when that binding ends (release_binding, from TaskEngine.end_binding) (Doors Audit DA-6)
 _binding_conns: Dict[int, Dict[str, str]] = {}
+
+# The .tmp files each binding of a key limited to endpoints wrote, by engine and correlationId, as (scope owner,
+# path inside .tmp): the only .tmp paths that binding may name (_same_request_only). Dropped when the binding ends
+# (release_binding) and with its engine (release_engine)
+_request_media: Dict[int, Dict[str, Set[Tuple[str, str]]]] = {}
+
+#: The path arguments that name a file or folder the request writes: a key limited to endpoints may name a new one,
+#: and its request may then name it again (``fs_open`` only in mode ``w``)
+_WRITES = frozenset(
+    {
+        ('fs_open', 'path'),
+        ('fs_put_json', 'path'),
+        ('fs_create_json', 'path'),
+        ('fs_mkdir', 'path'),
+        ('fs_rename', 'new_path'),
+    }
+)
+
+#: The refusal of any other .tmp path to a key limited to endpoints: one sentence whether the file is there or not
+SAME_REQUEST_REFUSAL = (
+    '{command}: a key limited to endpoints can name in .tmp only the media sent or made in the same request: '
+    'send the file with the question, or use the link it was given'
+)
 
 
 def _binding_conn(task: 'TaskEngine', control: 'TaskControl', correlation_id: str) -> str:
@@ -376,6 +401,56 @@ def _tmp_as_file_api(caller: 'AccountInfo', scope: DoorScope, word: str, command
             f"{command}: {word}: the {owner.kind}'s {TMP} is reached only as this caller's file API reaches it "
             f'(with {needs})'
         ) from None
+
+
+def _same_request_only(
+    engine_id: int,
+    binding: str,
+    arguments: Dict[str, Any],
+    command: str,
+    scope: DoorScope,
+    names: List[str],
+    rests: List[str],
+) -> None:
+    """
+    Hold a key limited to endpoints to the ``.tmp`` files its own request wrote, and record what it writes.
+
+    Such a key is its owner's (its caller is the owner, with ``endpoints``), so
+    its ``.tmp`` is the owner's, and it may not use the file API. Its request
+    may write in ``.tmp`` (its inline media, stored by ``question_media``, and
+    what its media nodes and Return nodes make, all through this door) and
+    then name what it wrote, by path, until the binding ends. Every other path
+    (the owner's files, another request's, another key's) is refused before
+    any store is opened, in one sentence whether the file is there or not, and
+    so is a listing. Nothing is stored elsewhere: a file stays in the owner's
+    ``.tmp``, and a link it was given still fetches.
+
+    Args:
+        engine_id: The engine the request came from.
+        binding: The request's binding (``correlationId``).
+        arguments: The request; ``mode`` is read for ``fs_open``.
+        command: The command.
+        scope: The scope the request resolved to.
+        names: The path arguments the command takes, in order.
+        rests: Each path inside ``.tmp``, in the same order.
+
+    Raises:
+        ChannelRefused: A listing, or a path this request did not write.
+    """
+    # Step 1: which paths the request writes; a listing names what it did not write
+    record = _request_media.get(engine_id, {}).get(binding, set())
+    writes = [
+        (command, name) in _WRITES and (command != 'fs_open' or arguments.get('mode', 'r') == 'w') for name in names
+    ]
+    if command == 'fs_list_dir' or any(
+        not write and (scope.owner, rest) not in record for write, rest in zip(writes, rests)
+    ):
+        raise ChannelRefused(SAME_REQUEST_REFUSAL.format(command=command))
+
+    # Step 2: what it writes, it may name again in this request
+    written = [(scope.owner, rest) for write, rest in zip(writes, rests) if write]
+    if written:
+        _request_media.setdefault(engine_id, {}).setdefault(binding, set()).update(written)
 
 
 def _ttl(control: 'TaskControl', arguments: Dict[str, Any], command: str) -> float:
@@ -735,6 +810,12 @@ async def _files(
     if now_owner is None or now_owner.key != control.key:
         raise ChannelRefused(_ended_refusal(command))
 
+    # A key limited to endpoints names in .tmp only what its own request wrote there, decided with no await since
+    # the binding was found live, so the record it adds to is dropped by that binding's end and no other
+    if paths and folder == TMP and caller is not None and caller.endpoints is not None:
+        names = [name for name, _ in paths]
+        _same_request_only(task.engine_id, correlation_id, arguments, command, scope, names, rests)
+
     # Step 5: the store over that scope's folder. Handles belong to (engine,
     # control, binding): FileStore authorizes a handle by its connection id, so
     # a handle opened in one binding is never usable from another, of the same
@@ -1016,6 +1097,7 @@ async def release_engine(task: 'TaskEngine') -> None:
         task: The engine that ended.
     """
     _binding_conns.pop(task.engine_id, None)
+    _request_media.pop(task.engine_id, None)
     for conn_id in _engine_conns.pop(task.engine_id, set()):
         await Store.instance().close_all_handles(conn_id, discard=True)
 
@@ -1029,12 +1111,20 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
     binding on the same control can read or write through it. A write handle
     still open was abandoned before its own ``fs_close`` (the call ended in an
     exception, a cancel or a timeout), so it is discarded, never committed,
-    and the file keeps its old content, as at the engine's end.
+    and the file keeps its old content, as at the engine's end. What a key
+    limited to endpoints wrote in ``.tmp`` in this binding is no longer its to
+    name (``_same_request_only``).
 
     Args:
         task: The engine the binding was on.
         correlation_id: The binding.
     """
+    # What the binding wrote in .tmp it names no more: the request ended (_same_request_only)
+    engine_media = _request_media.get(task.engine_id)
+    if engine_media is not None:
+        engine_media.pop(str(correlation_id or ''), None)
+        if not engine_media:
+            del _request_media[task.engine_id]
     conn_id = _binding_conns.get(task.engine_id, {}).pop(str(correlation_id or ''), None)
     if conn_id is None:
         return
