@@ -366,6 +366,11 @@ class TestListMessagesSearchEscaping:
             'Q3 sales eq target',
             'contains (budget forecast)',
             'notes/any (open items)',
+            'facture le 12',
+            'rapport le 12',
+            'Q3 eq true',
+            'notes/any(n: n eq 1)',
+            'contains(budget) plan',
         ],
     )
     def test_words_like_le_or_ne_are_searched_not_filtered(self, query):
@@ -375,6 +380,14 @@ class TestListMessagesSearchEscaping:
             url = urllib.parse.unquote_plus(u.call_args[0][0].full_url)
             assert f'$search="{query}"' in url
             assert '$filter' not in url
+
+    def test_a_long_run_of_quote_pairs_in_an_open_call_is_searched_at_once(self):
+        # Each '' could end one literal and start the next: without a single reading this takes hours.
+        query = 'contains(subject,' + "''" * 40 + ' x'
+        inst = _instance(tier='readonly')
+        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
+            inst.outlook_mail_list_messages({'query': query})
+            assert '$filter' not in urllib.parse.unquote_plus(u.call_args[0][0].full_url)
 
     @pytest.mark.parametrize(
         'query',
@@ -390,6 +403,9 @@ class TestListMessagesSearchEscaping:
             '((isRead eq false))',
             '((isRead eq false) or (hasAttachments eq true))',
             '(not (isRead eq false))',
+            'IsRead eq false',
+            "flag/flagStatus eq 'flagged'",
+            "contains(subject,'Q3 (draft)') and isRead eq false",
         ],
     )
     def test_filter_expressions_are_sent_as_filter(self, query):
@@ -399,13 +415,6 @@ class TestListMessagesSearchEscaping:
             url = urllib.parse.unquote_plus(u.call_args[0][0].full_url)
             assert f'$filter={query}' in url
             assert '$search' not in url
-
-    def test_comparison_shaped_search_is_sent_as_filter_as_the_readme_says(self):
-        # Documented limit: word + operator + number reads as a filter.
-        inst = _instance(tier='readonly')
-        with mock.patch.object(gc, '_urlopen', return_value=_resp({'value': []})) as u:
-            inst.outlook_mail_list_messages({'query': 'rapport le 12'})
-            assert '$filter=rapport le 12' in urllib.parse.unquote_plus(u.call_args[0][0].full_url)
 
 
 class TestAddAttachmentSizeGuard:

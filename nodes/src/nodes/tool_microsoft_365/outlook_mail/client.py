@@ -49,14 +49,15 @@ BODY_TEXT_CAP = 50000
 
 # A query that starts as an OData filter is passed through as a raw $filter
 # (e.g. "isRead eq false" or "startswith(subject,'Invoice')"); anything else is
-# a $search term. Any mix of leading "(" and "not" is skipped; a comparison needs a
+# a $search term. Any mix of leading "(" and "not" is skipped; a comparison needs a message
 # property, an operator and a literal then the end, ")" or and/or ("facture le 3 mars" is a search).
-# A function or any/all takes its "(" with no space, as OData writes it ("contains (budget)" is a search).
+# A function or any/all takes its "(" with no space, as OData writes it ("contains (budget)" is a search);
+# a function call is then followed by the same tail ("contains(budget) plan" is a search).
 _ODATA_FILTER_RE = _re.compile(
     r"""^\s*(?:\(\s*|not\b\s*)*(?:
-        (?:startswith|endswith|contains)\(
-      | [A-Za-z_]\w*(?:/\w+)*/(?:any|all)\(
-      | [A-Za-z_]\w*(?:/\w+)*\s+(?:eq|ne|gt|lt|ge|le)\s+
+        (?:startswith|endswith|contains)\((?:[^()']|'(?:[^']|'')*'(?!'))*\)\s*(?:$|\)|(?:and|or)\s)
+      | (?P<collection>[A-Za-z_]\w*)(?:/\w+)*/(?:any|all)\(
+      | (?P<property>[A-Za-z_]\w*)(?:/\w+)*\s+(?:eq|ne|gt|lt|ge|le)\s+
         (?:'(?:[^']|'')*'|true|false|null|-?\d[\w:.+-]*)
         \s*(?:$|\)|(?:and|or)\s)
     )""",
@@ -64,9 +65,29 @@ _ODATA_FILTER_RE = _re.compile(
 )
 
 
+# The Graph message resource's properties and relationships: a filter on messages starts with one of
+# them, so "facture le 12" (a word, an operator, a number) is a search.
+_MESSAGE_PROPERTIES = frozenset(
+    name.lower()
+    for name in (
+        'attachments bccRecipients body bodyPreview categories ccRecipients changeKey conversationId '
+        'conversationIndex createdDateTime extensions flag from hasAttachments id importance '
+        'inferenceClassification internetMessageHeaders internetMessageId isDeliveryReceiptRequested isDraft '
+        'isRead isReadReceiptRequested lastModifiedDateTime multiValueExtendedProperties parentFolderId '
+        'receivedDateTime replyTo sender sentDateTime singleValueExtendedProperties subject toRecipients '
+        'uniqueBody webLink'
+    ).split()
+)
+
+
 def looks_like_odata_filter(query: str) -> bool:
     """True when ``query`` reads as a raw OData filter expression rather than free-text search."""
-    return _ODATA_FILTER_RE.match(query) is not None
+    match = _ODATA_FILTER_RE.match(query)
+    if match is None:
+        return False
+    name = match.group('property') or match.group('collection')
+    # A filter function (startswith, contains, ...) names no property first
+    return name is None or name.lower() in _MESSAGE_PROPERTIES
 
 
 # ---------------------------------------------------------------------------

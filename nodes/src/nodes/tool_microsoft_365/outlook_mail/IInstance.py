@@ -185,7 +185,9 @@ class IInstance(MicrosoftToolInstanceBase):
                     'type': 'string',
                     'description': (
                         'Free-text search (e.g. "invoice from:alice"), or an OData filter expression '
-                        '(e.g. "isRead eq false") — detected automatically. Empty lists the most recent messages.'
+                        '(e.g. "isRead eq false") — detected automatically: a filter starts with a message property '
+                        '(isRead, receivedDateTime, from, subject, ...) or a filter function. Empty lists the most '
+                        'recent messages.'
                     ),
                 },
                 'top': {'type': 'integer', 'description': f'Max messages to return (1-{MAX_TOP}, default 25)'},
