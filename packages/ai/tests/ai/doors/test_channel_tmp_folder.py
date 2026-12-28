@@ -34,17 +34,22 @@ lives an hour at most. A request naming no folder still lands in
 """
 
 import asyncio
+import logging
 import shutil
 import tempfile
 import time
 from pathlib import Path
 
 import pytest
+from azure.core.exceptions import HttpResponseError, ServiceResponseError
+from botocore.exceptions import BotoCoreError, ClientError, EndpointConnectionError
 
 import ai.account
 from ai.account.models import AccountInfo, RequestContext
 from ai.account.store import StorageError, Store
+from ai.account.store_providers.azure import AzureBlobStore
 from ai.account.store_providers.filesystem import FilesystemStore
+from ai.account.store_providers.s3 import S3Store
 from ai.common.chat import ChatBase
 from ai.common.llm_base import LLMBase
 from ai.common.schema import ImageItem, MediaValue, Question, TextItem
@@ -815,8 +820,33 @@ async def test_a_write_left_open_at_the_requests_end_leaves_nothing(files, end):
     await node_doors.release_engine(engine)
 
 
+#: How a store's delete fails: the store's own error, or S3's transport error as its delete re-raises it once its
+#: retries run out (botocore's, raw: no StorageError around it)
+_DELETE_FAILURES = ('store', 's3-transport')
+
+
+def _delete_failure(kind):
+    """The error a refused delete raises, of ``kind`` (``_DELETE_FAILURES``)."""
+    if kind == 'store':
+        return StorageError('the disk refused')
+    return EndpointConnectionError(endpoint_url=f'https://{BUCKET}.s3.amazonaws.com/p/users/alice/files/.tmp/x.png')
+
+
+async def _end(engine, end):
+    """End binding c1, or the engine; what escaped the end, as text ('' when nothing did)."""
+    try:
+        if end == 'binding':
+            await node_doors.release_binding(engine, 'c1')
+        else:
+            await node_doors.release_engine(engine)
+    except (StorageError, BotoCoreError) as escaped:
+        return f'{type(escaped).__name__}: {escaped}'
+    return ''
+
+
+@pytest.mark.parametrize('failure', _DELETE_FAILURES)
 @pytest.mark.parametrize('end', ['binding', 'engine'])
-async def test_a_claim_that_cannot_be_removed_leaves_the_others_removed(files, monkeypatch, end):
+async def test_a_claim_that_cannot_be_removed_leaves_the_others_removed(files, monkeypatch, end, failure):
     # Failing first: the first claim whose removal failed stopped the end, and every later claim stayed
     engine = _Engine({'c1': (TEAM_PUB, KEYED)})
     for name in ('stuck.png', 'second.png', 'third.png'):
@@ -826,22 +856,21 @@ async def test_a_claim_that_cannot_be_removed_leaves_the_others_removed(files, m
 
     async def refusing(filename, expected_version=None):
         if filename.endswith('/stuck.png'):
-            raise StorageError('the disk refused')
+            raise _delete_failure(failure)
         return await real(filename, expected_version=expected_version)
 
     monkeypatch.setattr(backend, 'delete_file', refusing)
-    if end == 'binding':
-        await node_doors.release_binding(engine, 'c1')
-    else:
-        await node_doors.release_engine(engine)
-    # The one that failed stays (nothing in the server holds it any more); every other goes, and the binding's
-    # handle owner is forgotten as at any end
+    escaped = await _end(engine, end)
+    # The one that failed stays (nothing in the server holds it any more); every other goes, the binding's handle
+    # owner is forgotten as at any end, and nothing escapes the end
     assert _stored(files) == ['users/alice/files/.tmp/stuck.png']
     assert engine.engine_id not in node_doors._engine_conns
+    assert escaped == ''
     await node_doors.release_engine(engine)
 
 
-async def test_a_claim_a_discard_could_not_remove_goes_at_the_requests_end(files, monkeypatch):
+@pytest.mark.parametrize('failure', _DELETE_FAILURES)
+async def test_a_claim_a_discard_could_not_remove_goes_at_the_requests_end(files, monkeypatch, failure):
     # Failing first: the discard answered the store's error and dropped the claim, so nothing removed it later
     engine = _Engine({'c1': (TEAM_PUB, KEYED)})
     handle = (await _ask(engine, 'fs_open', correlationId='c1', path='new.png', mode='w', **TMP))[0]['handle']
@@ -852,14 +881,18 @@ async def test_a_claim_a_discard_could_not_remove_goes_at_the_requests_end(files
     async def refusing_once(filename, expected_version=None):
         if not refused:
             refused.append(filename)
-            raise StorageError('the disk refused')
+            raise _delete_failure(failure)
         return await real(filename, expected_version=expected_version)
 
     monkeypatch.setattr(backend, 'delete_file', refusing_once)
-    # The discard itself is done: the placeholder is the door's to remove, at the binding's end
-    await _ask(engine, 'fs_discard', correlationId='c1', handle=handle, **TMP)
+    # The discard itself is done, and says so: the placeholder is the door's to remove, at the binding's end
+    try:
+        answered = (await _ask(engine, 'fs_discard', correlationId='c1', handle=handle, **TMP))[0]
+    except RuntimeError as refusal:
+        answered = str(refusal)
+    assert answered == {}
     assert _stored(files) == ['users/alice/files/.tmp/new.png']
-    await node_doors.release_binding(engine, 'c1')
+    assert await _end(engine, 'binding') == ''
     assert _stored(files) == []
     await node_doors.release_engine(engine)
 
@@ -896,6 +929,38 @@ async def test_a_claim_is_removed_when_the_binding_ends_during_the_open(files, m
     monkeypatch.setattr(backend, 'open_write', ending)
     said = await _refused(engine, 'fs_open', path='new.png', mode='w')
     assert said == 'fs_open: the call this open belongs to has ended, and its file is not kept open'
+    assert _stored(files) == []
+    await node_doors.release_engine(engine)
+
+
+async def test_an_open_cancelled_while_it_closes_for_an_ended_call_leaves_nothing(files, monkeypatch):
+    # Failing first: the binding ended during the open, and the cancel (the channel's deadline) came while the
+    # open closed the handle it had made: the claim's placeholder stayed, in no record. The handles are closed
+    # before the cancel comes, as close_all_handles finishes its teardown whatever happens
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    backend = files._store
+    real_open, real_close = backend.open_write, files.close_all_handles
+    ended, closed, go_on = [], asyncio.Event(), asyncio.Event()
+
+    async def ending(filename):
+        await node_doors.release_binding(engine, 'c1')
+        ended.append(filename)
+        return await real_open(filename)
+
+    async def closing(connection_id, *, discard=False):
+        await real_close(connection_id, discard=discard)
+        if ended:
+            closed.set()
+            await go_on.wait()
+
+    monkeypatch.setattr(backend, 'open_write', ending)
+    monkeypatch.setattr(files, 'close_all_handles', closing)
+    opening = asyncio.ensure_future(_ask(engine, 'fs_open', correlationId='c1', path='new.png', mode='w', **TMP))
+    await closed.wait()
+    opening.cancel()
+    go_on.set()
+    with pytest.raises(asyncio.CancelledError):
+        await opening
     assert _stored(files) == []
     await node_doors.release_engine(engine)
 
@@ -1156,4 +1221,142 @@ async def test_a_store_failure_names_the_nodes_path_and_never_the_servers(files,
         else:
             # The system's reason follows, in its own words and with no path
             assert len(said) > len(begins), said
+    await node_doors.release_engine(engine)
+
+
+# ---- The cloud stores: the provider's code, never its text -------------------------
+
+#: The bucket, the storage account and the container of the cloud stores below: none may reach a node
+BUCKET, ACCOUNT, CONTAINER = 'secret-bucket', 'secretacct', 'secret-container'
+
+
+class _S3Refusing:
+    """An S3 client every call of which S3 refuses, as botocore raises it: AccessDenied, its message naming the ARN."""
+
+    def __getattr__(self, operation):
+        def refuse(*args, **kwargs):
+            key = kwargs.get('Key', '')
+            raise ClientError(
+                {
+                    'Error': {'Code': 'AccessDenied', 'Message': f'not authorized on arn:aws:s3:::{BUCKET}/{key}'},
+                    'ResponseMetadata': {'HTTPStatusCode': 403},
+                },
+                operation,
+            )
+
+        return refuse
+
+
+class _AzureRefusing:
+    """An Azure blob service whose every blob request fails with ``error`` (made per request from the blob's URL)."""
+
+    def __init__(self, error):
+        self._error = error
+
+    def get_blob_client(self, container, blob):
+        error = self._error
+
+        class _Blob:
+            def __getattr__(self, operation):
+                def refuse(*args, **kwargs):
+                    raise error(f'https://{ACCOUNT}.blob.core.windows.net/{container}/{blob}')
+
+                return refuse
+
+        return _Blob()
+
+
+def _azure_denied(url):
+    """An authorization failure as azure-storage-blob raises it: the SDK's error, its code set after it is made."""
+    error = HttpResponseError(message=f'This request is not authorized to perform this operation. {url}')
+    error.error_code = 'AuthorizationPermissionMismatch'
+    return error
+
+
+def _azure_lost(url):
+    """A transport failure as azure-core raises it: no answer came back, the host in its text."""
+    return ServiceResponseError(f"HTTPSConnectionPool(host='{ACCOUNT}.blob.core.windows.net', port=443): {url}")
+
+
+def _cloud(kind):
+    """The cloud store ``kind`` names, with a client that fails every request; and the reason a node is told."""
+    if kind == 's3-denied':
+        s3 = S3Store(f's3://{BUCKET}/p')
+        s3._s3_client = _S3Refusing()
+        return Store(s3), 'AccessDenied'
+    azure = AzureBlobStore(
+        f'azureblob://{CONTAINER}/p', f'{{"connection_string":"DefaultEndpointsProtocol=https;AccountName={ACCOUNT}"}}'
+    )
+    if kind == 'azure-denied':
+        azure._blob_service_client = _AzureRefusing(_azure_denied)
+        return Store(azure), 'AuthorizationPermissionMismatch'
+    azure._blob_service_client = _AzureRefusing(_azure_lost)
+    return Store(azure), 'ServiceResponseError'
+
+
+#: Requests each cloud store fails on: (command, arguments). A transport failure is asked only of a create, which
+#: the stores never replay (an idempotent request would be retried with its backoff first)
+_CLOUD_REQUESTS = {
+    's3-denied': (
+        ('fs_put_json', {'path': 'run.json', 'value': 1}),
+        ('fs_get_json', {'path': 'run.json'}),
+        ('fs_create_json', {'path': 'once.json', 'value': 1}),
+    ),
+    'azure-denied': (
+        ('fs_put_json', {'path': 'run.json', 'value': 1}),
+        ('fs_get_json', {'path': 'run.json'}),
+        ('fs_create_json', {'path': 'once.json', 'value': 1}),
+    ),
+    'azure-lost': (('fs_create_json', {'path': 'once.json', 'value': 1}),),
+}
+
+
+def _names_nothing_of_the_cloud(said):
+    """Whether a refusal names none of the bucket, account, container, host, key or provider text."""
+    return not any(word in said for word in (BUCKET, ACCOUNT, CONTAINER, 'users/', 'arn:', 'blob.core', 'S3', 'Azure'))
+
+
+@pytest.mark.parametrize('kind', ['s3-denied', 'azure-denied', 'azure-lost'])
+async def test_a_cloud_store_failure_names_the_nodes_path_and_the_providers_code_only(monkeypatch, kind):
+    # Failing first: the provider's error came back whole: S3's message with the bucket's ARN and the key, Azure's
+    # with the account's host
+    store, reason = _cloud(kind)
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    engine = _Engine({'c1': (TEAM_PUB, ALICE)})
+    for command, arguments in _CLOUD_REQUESTS[kind]:
+        with pytest.raises(RuntimeError) as failed:
+            await _ask(engine, command, correlationId='c1', **arguments, **TMP)
+        said = str(failed.value)
+        assert said == f'{command}: {arguments["path"]}: {reason}'
+        assert _names_nothing_of_the_cloud(said), said
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize('kind', ['s3-denied', 'azure-denied', 'azure-lost'])
+@pytest.mark.parametrize('command', ['fs_open', 'fs_put_json', 'fs_create_json'])
+async def test_a_keyed_create_a_cloud_store_fails_answers_the_one_sentence(monkeypatch, kind, command):
+    # Failing first: a keyed create the provider failed answered the provider's text, not the sentence the
+    # filesystem store's failure gives
+    store, _ = _cloud(kind)
+    monkeypatch.setattr(Store, 'instance', classmethod(lambda cls: store))
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    arguments = {'mode': 'w'} if command == 'fs_open' else {'value': 1}
+    assert await _refused(engine, command, path='new.json', **arguments) == f'{command}: {SAME_REQUEST_ONLY}'
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize('caller', ['keyed', 'unscoped'])
+async def test_a_failure_of_the_store_is_logged_once_as_a_warning_with_its_cause(files, owner_file, caplog, caller):
+    # Failing first: the cause (the store's own words) was logged at DEBUG only, which is off by default, so a full
+    # disk answered "you cannot name this" with nothing in the log
+    await owner_file()
+    engine = _Engine({'c1': (TEAM_PUB, KEYED if caller == 'keyed' else ALICE)})
+    with caplog.at_level(logging.WARNING, logger='ai.doors.channel'):
+        with pytest.raises(RuntimeError):
+            await _ask(engine, 'fs_put_json', correlationId='c1', path='owner.png/x', value=1, **TMP)
+    warned = [record for record in caplog.records if record.name == 'ai.doors.channel']
+    assert len(warned) == 1 and warned[0].levelno == logging.WARNING
+    text = warned[0].getMessage()
+    # The store's own words: the server's log may name the store key and the disk
+    assert 'fs_put_json' in text and 'owner.png/x' in text and 'Failed to ' in text, text
     await node_doors.release_engine(engine)

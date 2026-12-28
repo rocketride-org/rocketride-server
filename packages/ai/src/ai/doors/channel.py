@@ -72,7 +72,10 @@ it (``ai.doors.authorize``), and audited there; the unscoped door and
   deleted or renamed away, writes there only where no file is yet (a name it
   cannot take answers one sentence, whatever stopped it), and holds nothing
   once the binding ends (``_same_request_only``). A store's error reaches a
-  node naming the node's own path, never the server's (``_store_refusal``).
+  node naming the node's own path, never the server's, on the filesystem, S3
+  and Azure stores alike: a backend's failure is told by its short reason
+  (``_store_refusal``), never by the backend's text, which the server's log
+  keeps.
   A path may begin with a
   scope word (``@team/x``) on the
   unscoped door; every other root, ``..`` and every escape is refused here
@@ -225,27 +228,85 @@ def _binding_conn(task: 'TaskEngine', control: 'TaskControl', correlation_id: st
     return conn_id
 
 
-def _os_failure(error: BaseException) -> Optional[OSError]:
+def _cloud_errors() -> Tuple[type, ...]:
     """
-    The failure of the server's file system a store error was raised from, if it was raised from one.
+    The base error types of the cloud stores' SDKs that are installed: botocore's (S3) and azure-core's (Azure).
 
-    A store backend wraps the operating system's error (``raise StorageError(...) from e``), and that error's text
-    names the file's path on the server's disk (``OSError.filename``), as the wrapper's names the file's key in the
-    store. An ``OSError`` raised as it is counts when it names a path.
+    ``ClientError`` (S3 answered with an error code) and ``BotoCoreError``
+    (botocore's own failures: a connection, a timeout, an endpoint) share no
+    base but ``Exception``; ``AzureError`` is every azure-core error
+    (``HttpResponseError`` with the service's code, and the transport's
+    ``ServiceRequestError`` / ``ServiceResponseError``). Each SDK is optional,
+    so each is imported here, when an error is read, as the stores import
+    them; one that is not installed (or a name that is not its exception
+    class) adds nothing.
+
+    Returns:
+        The types, possibly none.
+    """
+    found: List[type] = []
+    try:
+        from botocore.exceptions import BotoCoreError, ClientError
+
+        found += [BotoCoreError, ClientError]
+    except ImportError:
+        pass
+    try:
+        from azure.core.exceptions import AzureError
+
+        found.append(AzureError)
+    except ImportError:
+        pass
+    return tuple(kind for kind in found if isinstance(kind, type) and issubclass(kind, BaseException))
+
+
+def _cleanup_errors() -> Tuple[type, ...]:
+    """
+    What a removal the door makes for itself (a claim's placeholder) may raise from the store, and survives.
+
+    The store's errors (``_NODE_ERRORS``), and the transport errors a cloud
+    store re-raises as they are once its retries run out (the built-in
+    ``ConnectionError`` and ``TimeoutError``, and the SDKs' own,
+    ``_cloud_errors``): S3's delete lets botocore's through raw.
+    """
+    return _NODE_ERRORS + (ConnectionError, TimeoutError) + _cloud_errors()
+
+
+def _backend_failure(error: BaseException) -> Optional[str]:
+    """
+    The reason a store backend failed, when the store error was raised from its failure: a short word, never its text.
+
+    Each backend wraps its own failure (``raise StorageError(...) from e``),
+    and both texts name the server's side: the wrapper names the file's key
+    in the store; an ``OSError`` names the path on the server's disk; S3's
+    ``ClientError`` names the bucket (an ``AccessDenied`` message carries its
+    ARN); an Azure error the account's host. The reason is the operating
+    system's (``OSError.strerror``), or the service's error code (S3's
+    ``Error.Code``, Azure's ``error_code``), or else the failure's type. The
+    errors are known by their types (``_cloud_errors``), never by their text.
+    An ``OSError`` raised as it is counts when it names a path; any other
+    error raised as it is, with no backend failure behind it, is the file
+    store's own words.
 
     Args:
         error: What the store raised.
 
     Returns:
-        The ``OSError``, or None for an error the file store phrased itself.
+        The reason, or None for an error the file store phrased itself.
     """
-    if isinstance(error, OSError) and error.filename is not None:
-        return error
-    cause = error.__cause__
-    while cause is not None:
-        if isinstance(cause, OSError):
-            return cause
-        cause = cause.__cause__
+    cloud = _cloud_errors()
+    failure: Optional[BaseException] = error
+    if isinstance(error, OSError) and error.filename is None:
+        failure = error.__cause__
+    while failure is not None:
+        if isinstance(failure, OSError) and not isinstance(failure, cloud):
+            return failure.strerror or type(failure).__name__
+        if cloud and isinstance(failure, cloud):
+            response = getattr(failure, 'response', None)
+            code = (response.get('Error') or {}).get('Code') if isinstance(response, dict) else None
+            code = code or getattr(failure, 'error_code', None)
+            return code if isinstance(code, str) and code else type(failure).__name__
+        failure = failure.__cause__
     return None
 
 
@@ -256,13 +317,13 @@ def _store_refusal(command: str, error: Exception, *paths: Any) -> ChannelRefuse
     The file store phrases its own refusals with the path the node named (a
     write lock, a version, a value, a destination already there), and those go
     to the node as they are. Two kinds are the backend's own words and name
-    the server's paths instead: a missing file (``StorageNotFoundError``, the
-    file's key in the store) and a failure of the server's file system (an
-    ``OSError`` it was raised from, whose text names the path on the server's
-    disk). Those are answered with the node's path and, for a failure, the
-    system's reason (``OSError.strerror``, which names no path); the store's
-    own text goes to the server's log. Another binding's handle is named as
-    such.
+    the server's side instead: a missing file (``StorageNotFoundError``, the
+    file's key in the store) and a failure of the backend (the server's file
+    system, S3 or Azure: ``_backend_failure``, whose text names the disk
+    path, the bucket or the host). Those are answered with the node's path
+    and, for a failure, its short reason (the system's ``strerror``, or the
+    service's error code); the store's own text goes to the server's log, as
+    one warning. Another binding's handle is named as such.
 
     Args:
         command: The command, named first.
@@ -279,11 +340,11 @@ def _store_refusal(command: str, error: Exception, *paths: Any) -> ChannelRefuse
         )
     if isinstance(error, StorageNotFoundError):
         return ChannelRefused(f'{command}: File not found: {named[0]}' if named else f'{command}: File not found')
-    failure = _os_failure(error)
-    if failure is not None:
-        _log.debug('files door: %s: %s', command, error)
+    reason = _backend_failure(error)
+    if reason is not None:
         where = ' to '.join(named) if named else "this handle's file"
-        return ChannelRefused(f'{command}: {where}: {failure.strerror or type(failure).__name__}')
+        _log.warning('files door: %s %s failed: %s', command, where, error)
+        return ChannelRefused(f'{command}: {where}: {reason}')
     return ChannelRefused(f'{command}: {error}')
 
 
@@ -563,13 +624,15 @@ def _create_refusal(command: str, error: Exception, path: Any) -> ChannelRefused
     The answer to a create of a key limited to endpoints, at a name new to its request, that did not create.
 
     A file already there (``VersionMismatchError``), a write of that name open
-    now (``PathInUseError``) and a failure of the server's file system (a name
-    inside an existing file is one: a folder cannot be made where a file is)
-    each tell something of what the owner holds, so each answers the one
-    sentence a read of a name not its own answers. A failure of the disk
-    itself answers it too: the door cannot tell it from a file in the way,
-    and the server's log has the store's words. Any other error (the value,
-    the handle limit) depends on the request alone and is answered as it is.
+    now (``PathInUseError``) and a failure of the backend (a name inside an
+    existing file is one on the filesystem store: a folder cannot be made
+    where a file is) each tell something of what the owner holds, so each
+    answers the one sentence a read of a name not its own answers. Any other
+    failure of the backend answers it too (a full disk, S3's or Azure's
+    refusal or transport failure, ``_backend_failure``): the door cannot tell
+    it from a file in the way, so the server's log has it, as one warning
+    with the store's own words. Any other error (the value, the handle limit)
+    depends on the request alone and is answered as it is.
 
     Args:
         command: The creating command.
@@ -579,8 +642,10 @@ def _create_refusal(command: str, error: Exception, path: Any) -> ChannelRefused
     Returns:
         The refusal to raise.
     """
-    if isinstance(error, (VersionMismatchError, PathInUseError)) or _os_failure(error) is not None:
-        _log.debug('files door: %s: a create at a new name did not create: %s', command, error)
+    if isinstance(error, (VersionMismatchError, PathInUseError)):
+        return ChannelRefused(SAME_REQUEST_REFUSAL.format(command=command))
+    if _backend_failure(error) is not None:
+        _log.warning('files door: %s %s failed (a keyed create, answered as refused): %s', command, path, error)
         return ChannelRefused(SAME_REQUEST_REFUSAL.format(command=command))
     return _store_refusal(command, error, path)
 
@@ -626,8 +691,9 @@ async def _remove_created(creating: 'asyncio.Future[Any]', store: 'FileStore', p
     """
     try:
         created = await creating
-    except _NODE_ERRORS:
-        # Refused (a file was there) or failed: nothing of this request's is at the name
+    except _cleanup_errors():
+        # Refused (a file was there) or failed: nothing of this request's is at the name (an Azure create that
+        # failed in transit may have been stored: the door cannot know, and leaves it)
         return
     # create_json answers False when a file was already there; every other create answers what it wrote
     if created is not False:
@@ -660,10 +726,12 @@ async def _remove_claim(store: 'FileStore', path: str, when: str) -> bool:
     """
     Remove what is at a claimed name whose write was not committed: the placeholder, or what a failed commit left.
 
-    Never raises for the store: a removal that fails is logged and answered
-    False, so one failure never stops the removal of another claim, or the
-    rest of a binding's end. A file already gone counts as removed. The
-    removal runs to its end even when its caller is cancelled meanwhile.
+    Never raises for the store: a removal that fails (a store error, or a
+    cloud store's transport error it re-raises as it is, ``_cleanup_errors``)
+    is logged and answered False, so one failure never stops the removal of
+    another claim, or the rest of a binding's end. A file already gone counts
+    as removed. The removal runs to its end even when its caller is cancelled
+    meanwhile.
 
     Args:
         store: The store of the claim's scope.
@@ -677,8 +745,8 @@ async def _remove_claim(store: 'FileStore', path: str, when: str) -> bool:
         await run_to_end(store.delete(path))
     except StorageNotFoundError:
         return True
-    except _NODE_ERRORS as error:
-        _log.warning('files door: %s left a claimed name in .tmp in place (%s)', when, type(error).__name__)
+    except _cleanup_errors() as error:
+        _log.warning('files door: %s left the claimed name %s in .tmp in place: %s', when, path, error)
         return False
     return True
 
@@ -1156,12 +1224,16 @@ async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
         # Step 3: a binding that ended while the backend opened the file (release_binding ran before the handle
         # existed, so it could not close it): the handle closes now, as at the binding's end (a write handle is
         # discarded, so the file keeps its old content, and a claimed name goes), and the node is told
+        # A claimed name goes even when the request is cancelled while the handles close (close_all_handles
+        # finishes its teardown, then raises the cancel): no record holds it any more
         if conn_id is None or _binding_conns.get(task.engine_id, {}).get(binding) != conn_id:
-            if conn_id is not None:
-                await Store.instance().close_all_handles(conn_id, discard=True)
-                closed = True
-            if new:
-                await _remove_claim(store, path, 'an open whose call ended')
+            try:
+                if conn_id is not None:
+                    await Store.instance().close_all_handles(conn_id, discard=True)
+                    closed = True
+            finally:
+                if new:
+                    await _remove_claim(store, path, 'an open whose call ended')
             raise ChannelRefused(_ended_refusal('fs_open'))
         # The claimed name is the request's once its write is committed (fs_close)
         if new:
