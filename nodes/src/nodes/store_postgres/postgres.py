@@ -57,7 +57,7 @@ SQL_QUERIES = {
     'delete_by_object_ids': 'DELETE FROM {collection} WHERE objectId = ANY(%s)',
     'mark_deleted': 'UPDATE {collection} SET isDeleted = TRUE WHERE objectId = ANY(%s)',
     'mark_active': 'UPDATE {collection} SET isDeleted = FALSE WHERE objectId = ANY(%s)',
-    'render_document': 'SELECT content, chunkId FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s ORDER BY chunkId',
+    'render_document': 'SELECT content, chunkId FROM {collection} WHERE objectId = %s AND chunkId >= %s AND chunkId < %s ORDER BY chunkId, id',
 }
 
 
@@ -597,7 +597,8 @@ class Store(PgVectorStoreBase):
             for content, chunkId in results:
                 index = chunkId - offset
                 if index >= 0:
-                    text[index] = content
+                    # As the vector door renders: NULL content is '', and of a repeated chunkId the highest id wins
+                    text[index] = content or ''
                     if index > lastIndex:
                         lastIndex = index
 
