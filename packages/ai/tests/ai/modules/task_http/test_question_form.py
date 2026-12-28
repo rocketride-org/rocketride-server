@@ -51,6 +51,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from starlette.datastructures import Headers, UploadFile
+from starlette.requests import ClientDisconnect
 
 from ai.modules.data import question_media
 from ai.modules.data.data_conn import DataConn, DataConnPipe
@@ -622,6 +623,118 @@ async def test_other_callers_are_served_while_a_question_part_is_parsed(monkeypa
     results, _ = await asyncio.wait_for(asyncio.gather(proc._processMultipart(request), other_caller()), 120)
 
     assert served == [0, 1, 2, 'released', 'parsed'] and results.objects['q']['status'] == 'OK'
+
+
+def _asking(text):
+    """The parts of a form whose question part asks ``text``, with one image."""
+    question = json.dumps({'questions': [{'text': text}]}).encode('utf-8')
+    return [('q', FormField(question, QUESTION_TYPE)), ('photo', _upload(b'picture', 'photo.png', 'image/png'))]
+
+
+def _held_parses(monkeypatch, order, hold, release):
+    """
+    Parse each question part as the door does, noting in ``order`` when each parse starts and ends.
+
+    The parse of the question that asks ``hold`` waits for ``release``; the guard is for a hang, and its
+    expiry fails that parse (and so the test). Returns the event set once that parse has started.
+    """
+    parse = task_data_mod.Question.model_validate_json
+    started = threading.Event()
+
+    def held(cls, data):
+        text = json.loads(data)['questions'][0]['text']
+        order.append(f'{text} starts')
+        if text == hold:
+            started.set()
+            if not release.wait(60):
+                raise AssertionError(f'the parse of {text!r} was never released')
+        order.append(f'{text} ends')
+        return parse(data)
+
+    monkeypatch.setattr(task_data_mod.Question, 'model_validate_json', classmethod(held))
+    return started
+
+
+class _Leaving(_Request):
+    """A request whose caller goes away once ``leave`` is set."""
+
+    def __init__(self, leave, **kwargs):
+        """Describe the request, and when its caller leaves."""
+        super().__init__(**kwargs)
+        self._leave = leave
+
+    async def receive(self):
+        """The disconnect, once the caller has left."""
+        await self._leave.wait()
+        return {'type': 'http.disconnect'}
+
+
+@pytest.mark.asyncio
+async def test_past_its_parse_slots_a_question_part_waits_for_one_while_other_callers_are_served(monkeypatch):
+    """With one slot, the second form's parse starts only once the first's has ended; the loop serves others meanwhile."""
+    monkeypatch.setattr(task_data_mod, 'QUESTION_PARSE_SLOTS', 1)
+    order, release = [], threading.Event()
+    started = _held_parses(monkeypatch, order, 'one', release)
+    first = RequestProcessing(_client([_Pipe()]), 'acme.vision.chat')
+    second = RequestProcessing(_client([_Pipe()]), 'acme.vision.chat')
+
+    async def other_caller():
+        """Run three steps on the loop while the first parse holds the slot, then let it end."""
+        assert await asyncio.to_thread(started.wait, 60), 'the first parse never started'
+        for step in range(3):
+            order.append(f'served {step}')
+            await asyncio.sleep(0)
+        order.append('released')
+        release.set()
+
+    one, two, _ = await asyncio.wait_for(
+        asyncio.gather(
+            first._processMultipart(_Request(fields=_asking('one'))),
+            second._processMultipart(_Request(fields=_asking('two'))),
+            other_caller(),
+        ),
+        120,
+    )
+
+    assert order == ['one starts', 'served 0', 'served 1', 'served 2', 'released', 'one ends', 'two starts', 'two ends']
+    assert one.objects['q']['status'] == two.objects['q']['status'] == 'OK'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('how', ['cancelled', 'disconnected'])
+async def test_a_request_that_stops_waiting_for_a_parse_slot_takes_none(monkeypatch, how):
+    """A waiter cancelled, or whose caller leaves, is never parsed and leaves the slot to the next request."""
+    monkeypatch.setattr(task_data_mod, 'QUESTION_PARSE_SLOTS', 1)
+    order, release, leave = [], threading.Event(), asyncio.Event()
+    started = _held_parses(monkeypatch, order, 'one', release)
+    first = asyncio.ensure_future(
+        RequestProcessing(_client([_Pipe()]), 'acme.vision.chat')._processMultipart(_Request(fields=_asking('one')))
+    )
+    assert await asyncio.to_thread(started.wait, 60), 'the first parse never started'
+    second = asyncio.ensure_future(
+        RequestProcessing(_client([_Pipe()]), 'acme.vision.chat')._processMultipart(
+            _Leaving(leave, fields=_asking('two'))
+        )
+    )
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert not second.done()  # waiting for the slot the first holds
+
+    if how == 'cancelled':
+        second.cancel()
+    else:
+        leave.set()
+    (stopped,) = await asyncio.gather(second, return_exceptions=True)
+    release.set()
+    third = RequestProcessing(_client([_Pipe()]), 'acme.vision.chat')._processMultipart(
+        _Request(fields=_asking('three'))
+    )
+    # A slot the second kept would leave the third waiting: the guard's expiry fails the test
+    one, three = await asyncio.wait_for(asyncio.gather(first, third), 120)
+
+    assert isinstance(stopped, asyncio.CancelledError if how == 'cancelled' else ClientDisconnect)
+    assert order == ['one starts', 'one ends', 'three starts', 'three ends']
+    assert one.objects['q']['status'] == three.objects['q']['status'] == 'OK'
 
 
 @pytest.mark.asyncio

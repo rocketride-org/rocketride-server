@@ -2,9 +2,10 @@ import asyncio
 import contextlib
 import re
 import uuid
+import weakref
 from email.message import Message
 from email.utils import collapse_rfc2231_value
-from typing import Any, AsyncIterator, Dict, List, Mapping, Union, Optional, Coroutine, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, Union, Optional, Coroutine, Set, Tuple
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
@@ -71,6 +72,22 @@ ATTACHMENT_MAX_BYTES = CONST_HTTP_KEPT_MAX_BYTES
 # read: its media goes as file parts of the form, so the question is text, and it is parsed before anything
 # runs. Provisional: the number is the product owner's to change
 QUESTION_PART_MAX_BYTES = 4 * 1024 * 1024
+
+# The most question parts parsed, or serialized, in worker threads at once; a request past them waits its turn
+# without holding a thread. Provisional: the number is the product owner's to change
+QUESTION_PARSE_SLOTS = 4
+
+# The parse slots of each running event loop: an asyncio semaphore serves only the loop it first waits on
+_PARSE_SLOTS: 'weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]' = weakref.WeakKeyDictionary()
+
+
+def _parse_slots() -> asyncio.Semaphore:
+    """The running loop's question parse slots, ``QUESTION_PARSE_SLOTS`` of them, made on its first use."""
+    loop = asyncio.get_running_loop()
+    slots = _PARSE_SLOTS.get(loop)
+    if slots is None:
+        slots = _PARSE_SLOTS[loop] = asyncio.Semaphore(QUESTION_PARSE_SLOTS)
+    return slots
 
 
 def _error_envelope(e: Exception) -> Dict[str, Any]:
@@ -190,6 +207,8 @@ class RequestProcessing:
         # (see _abort), because nobody is left to receive what they produce
         self._pipes: Set[Any] = set()
         self._abandoned = False
+        # Set with _abandoned, so a wait for a parse slot ends when the caller goes
+        self._gone = asyncio.Event()
 
         # The opens the server refused (OPEN_REFUSED_CODES): when every object
         # of the request is among them, the request itself is refused
@@ -215,8 +234,9 @@ class RequestProcessing:
         is cancelled as it opens (see ``_pipe``).
         """
         # Step 1: remember that the caller has gone, so a pipe whose open is
-        # still in flight is cancelled the moment it opens
+        # still in flight is cancelled the moment it opens, and a wait for a parse slot ends
         self._abandoned = True
+        self._gone.set()
 
         # Step 2: cancel every pipe open now. A pipe whose close finished in the
         # meantime, or whose engine close pass has begun (its close answers its
@@ -658,6 +678,48 @@ class RequestProcessing:
             return False
         return self._getMimeType(content_type).startswith(QUESTION_MIMETYPE)
 
+    async def _in_parse_slot(self, work: Callable[..., Any], *args: Any) -> Any:
+        """
+        Run ``work(*args)`` in a worker thread once one of the loop's question parse slots is free.
+
+        At most ``QUESTION_PARSE_SLOTS`` parses or serializations of a question part
+        hold a thread at once. The wait does not block the loop, and a request that
+        stops waiting (its caller gone, ``_abort``, or its task cancelled) takes no slot.
+
+        Args:
+            work: The parse or serialization.
+            args: Its arguments.
+
+        Returns:
+            What ``work`` returns.
+
+        Raises:
+            ClientDisconnect: The caller went away before a slot was free.
+        """
+        slots = _parse_slots()
+        acquired = asyncio.ensure_future(slots.acquire())
+        gone = asyncio.ensure_future(self._gone.wait())
+
+        def give_up() -> None:
+            """Leave the queue: a pending wait is cancelled (the semaphore keeps its slot), a slot already given is given back."""
+            gone.cancel()
+            if not acquired.cancel() and not acquired.cancelled():
+                slots.release()
+
+        try:
+            await asyncio.wait({acquired, gone}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            give_up()
+            raise
+        if self._abandoned:
+            give_up()
+            raise ClientDisconnect()
+        gone.cancel()
+        try:
+            return await asyncio.to_thread(work, *args)
+        finally:
+            slots.release()
+
     async def _question_part_bytes(self, unique_key: str, value: Any) -> bytes:
         """
         The question part's JSON: a field's bytes, or a file part read whole, at most ``QUESTION_PART_MAX_BYTES``.
@@ -840,9 +902,13 @@ class RequestProcessing:
         # Step 1: the question, parsed before anything is stored
         content = await self._question_part_bytes(question_key, question_part)
         try:
-            # In a worker thread: parsing a part near its limit takes about half a second, which on the
-            # event loop would hold up every other caller (the parser lets the lock go as it runs)
-            question = await asyncio.to_thread(Question.model_validate_json, content)
+            # In a worker thread, a few at once: parsing a part near its limit takes about half a second, which
+            # on the event loop would hold up every other caller (the parser lets the lock go as it runs). The
+            # form has been read whole, so a caller who leaves while it waits for a slot leaves the queue
+            async with self._abort_on_disconnect(request):
+                question = await self._in_parse_slot(Question.model_validate_json, content)
+        except ClientDisconnect:
+            raise
         except Exception as e:
             raise TaskError(
                 TaskError.INVALID_ARGUMENT,
@@ -897,7 +963,7 @@ class RequestProcessing:
 
                 # Step 6: the question, with its files, as one object on one pipe
                 filename = f'{question_key}-{str(uuid.uuid4())}'
-                body = (await asyncio.to_thread(question.model_dump_json)).encode('utf-8')
+                body = (await self._in_parse_slot(question.model_dump_json)).encode('utf-8')
                 unique_key, result, obj = await self._send_bytes(body, mime_type, filename, question_key)
         except BaseException:
             await self._remove_attachments(stored)
