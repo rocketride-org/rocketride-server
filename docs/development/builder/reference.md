@@ -384,7 +384,14 @@ export ASAN_OPTIONS="halt_on_error=0:detect_leaks=0:detect_odr_violation=1:detec
 Neither build checks LibBacktrace (built outside vcpkg), assembly code
 (libcrypto, libffi, boost_context), prebuilt programs and packages (`gn`, the
 JVM, Python wheels) or libc++ itself, so a read of the unused capacity of a
-`std::string` is not caught. CI does not run `SanitizeFull` yet.
+`std::string` is not caught.
+
+CI runs this build and these tests once a week, in the night from Saturday to
+Sunday (`.github/workflows/sanitize-full.yml`), and on manual runs. To run it on
+a pull request with no merge conflict, add the `ci:sanitize-full` label; for
+another run after a push, remove the label and add it again. It blocks no merge.
+
+---
 
 ## Compiler toolchain (C++ engine)
 

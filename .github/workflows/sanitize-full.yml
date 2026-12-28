@@ -1,0 +1,40 @@
+name: Sanitizers (full)
+
+# The Sanitizers job of ci.yml with the vcpkg libraries built with ASan too
+# (`--cmake-config=SanitizeFull`), once a week. ASan then checks the code inside
+# the libraries, and container-overflow, which the Sanitize build leaves out.
+# A workflow of its own, not a job in ci.yml: a label starts it, and ci.yml does
+# not run on labels (its comment on `labeled` says why). It is not part of CI OK
+# and blocks no merge.
+#
+# On a pull request with no merge conflict, adding the ci:sanitize-full label
+# starts one run. A push does not start another, because a run takes hours:
+# remove the label and add it again.
+
+on:
+  schedule:
+    - cron: '23 1 * * 0' # Weekly, in the night from Saturday to Sunday, 1:23 UTC
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+# Adding the label again cancels the older run of the same pull request; another
+# label has another group, so it cancels nothing. A weekly or manual run has a
+# group of its own (its run id), so nothing cancels it.
+concurrency:
+  group: sanitize-full-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  sanitize:
+    name: Sanitizers (ASan + UBSan, vcpkg with ASan)
+    if: github.event_name != 'pull_request' || github.event.label.name == 'ci:sanitize-full'
+    uses: ./.github/workflows/_sanitize.yaml
+    with:
+      cmake-config: SanitizeFull
+    permissions:
+      contents: read
+      packages: write
