@@ -773,7 +773,8 @@ class IInstance(IInstanceBase):
 
         The entry is the item model's media value form, ``{mimeType, path, url, urlExpires}``, plus
         ``metadata`` exactly as :meth:`_emit_media` adds it. ``path`` is the caller's own path for the file
-        (``.tmp/<id><ext>``), which lasts; ``url`` is a GET link valid for the configured time, and
+        (``.tmp/<id><ext>``), which lasts (a caller holding a key limited to endpoints can name it by that path
+        only within the same request); ``url`` is a GET link valid for the configured time, and
         ``urlExpires`` when it stops working (UTC). A link the store cannot give (a local store with no base
         URL) leaves both out, with a warning: the path alone still names the file and reads it, though that
         store mints no link from it either.

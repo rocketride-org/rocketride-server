@@ -629,7 +629,7 @@ KEYED = AccountInfo(
 #: The sentence such a caller is refused with, after the command.
 SAME_REQUEST_ONLY = (
     'a key limited to endpoints can name in .tmp only the media sent or made in the same request: '
-    'send the file with the question, or use the link it was given'
+    'send the file with the question'
 )
 
 
@@ -684,8 +684,9 @@ async def test_a_keyed_caller_names_none_of_what_another_request_of_the_same_key
     await node_doors.release_engine(engine)
 
 
-async def test_a_keyed_callers_request_names_the_media_it_made_and_it_ends_with_the_request(files, monkeypatch):
-    # What a media node or a Return node stores is read, stat'd, linked and renamed in the same request
+async def test_a_keyed_callers_request_names_the_media_it_made(files, monkeypatch):
+    # What a media node or a Return node stores (a fresh name, committed) is read, stat'd, linked and renamed onto
+    # another file of its own in the same request
     monkeypatch.setenv('RR_BASE_URL', 'https://rr.example')
     monkeypatch.setenv('RR_SIGNING_KEY', 'test-signing-key-of-thirty-two-bytes')
     engine = _Engine({'c1': (TEAM_PUB, KEYED)})
@@ -694,18 +695,164 @@ async def test_a_keyed_callers_request_names_the_media_it_made_and_it_ends_with_
     assert (await _ask(engine, 'fs_stat', correlationId='c1', path='@me/2026-12/made.png', **TMP))[0]['size'] == 4
     url = (await _ask(engine, 'fs_geturl', correlationId='c1', path='2026-12/made.png', expires_in=60, **TMP))[0]
     assert url['url'].startswith('https://rr.example/task/fetch?token=')
-    await _ask(engine, 'fs_rename', correlationId='c1', old_path='2026-12/made.png', new_path='kept.png', **TMP)
+    await _write(engine, 'c1', 'kept.png', b'first', **TMP)
+    await _ask(
+        engine, 'fs_rename', correlationId='c1', old_path='2026-12/made.png', new_path='kept.png', overwrite=True, **TMP
+    )
     assert await _read(engine, 'c1', 'kept.png', **TMP) == b'made'
     await _ask(engine, 'fs_put_json', correlationId='c1', path='run.json', value={'n': 1}, **TMP)
     assert (await _ask(engine, 'fs_get_json', correlationId='c1', path='run.json', **TMP))[0] == {'value': {'n': 1}}
+    assert (await _ask(engine, 'fs_create_json', correlationId='c1', path='once.json', value=1, **TMP))[0] == {
+        'created': True
+    }
+    # Its own file again: created answers as for any caller
+    assert (await _ask(engine, 'fs_create_json', correlationId='c1', path='once.json', value=2, **TMP))[0] == {
+        'created': False
+    }
     # Stored where every file of the owner's is: nothing moves, and the owner reads it
-    assert _on_disk(files) == ['users/alice/files/.tmp/kept.png', 'users/alice/files/.tmp/run.json']
+    assert _stored(files) == [
+        'users/alice/files/.tmp/kept.png',
+        'users/alice/files/.tmp/once.json',
+        'users/alice/files/.tmp/run.json',
+    ]
     assert await _client().read('.tmp/kept.png') == b'made'
+    await node_doors.release_engine(engine)
 
-    # The request ended: a later request of the key on the same binding id names nothing it made
-    await node_doors.release_binding(engine, 'c1')
-    with pytest.raises(RuntimeError, match=f'fs_stat: {SAME_REQUEST_ONLY}'):
+
+@pytest.mark.parametrize('end', ['binding', 'engine'])
+async def test_a_keyed_requests_record_is_dropped_when_it_ends(files, end):
+    # The stand-in engine keeps c1 live after the release (production drops the binding first, end_binding, and the
+    # door then refuses as ended): what this shows is only that the record of what c1 wrote is dropped
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    await _write(engine, 'c1', 'kept.png', b'made', **TMP)
+    if end == 'binding':
+        await node_doors.release_binding(engine, 'c1')
+    else:
+        await node_doors.release_engine(engine)
+    with pytest.raises(RuntimeError) as denied:
         await _ask(engine, 'fs_stat', correlationId='c1', path='kept.png', **TMP)
+    assert str(denied.value) == f'fs_stat: {SAME_REQUEST_ONLY}'
+    await node_doors.release_engine(engine)
+
+
+# ---- A write gives a keyed request nothing of the owner's ------------------------
+
+
+def _stored(files):
+    """Every file stored under a person's, a team's or an org's tree; the filesystem store's own locks are not."""
+    return [path for path in _on_disk(files) if path.startswith(('users/', 'teams/', 'orgs/'))]
+
+
+async def _refused(engine, command, **arguments):
+    """Ask in binding c1 and return the refusal's text, failing when the door answers instead."""
+    with pytest.raises(RuntimeError) as denied:
+        await _ask(engine, command, correlationId='c1', **arguments, **TMP)
+    return str(denied.value)
+
+
+async def _owners_file_is_unread_and_unchanged(engine, files):
+    """The owner's file cannot be read by the request, and still holds its bytes."""
+    for command, arguments in (('fs_open', {'path': 'owner.png', 'mode': 'r'}), ('fs_stat', {'path': 'owner.png'})):
+        assert await _refused(engine, command, **arguments) == f'{command}: {SAME_REQUEST_ONLY}'
+    assert await _client().read('.tmp/owner.png') == b'private'
+
+
+@pytest.fixture
+def owner_file(files):
+    """The owner's own file, stored with the file API: ``.tmp/owner.png``."""
+
+    async def store():
+        await _client().write('.tmp/owner.png', b'private')
+
+    return store
+
+
+async def test_create_json_onto_the_owners_file_is_refused_and_grants_no_read(files, owner_file):
+    # Failing first: created:false, and then fs_open read the owner's bytes
+    await owner_file()
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    said = await _refused(engine, 'fs_create_json', path='owner.png', value=1)
+    assert said == f'fs_create_json: {SAME_REQUEST_ONLY}'
+    await _owners_file_is_unread_and_unchanged(engine, files)
+    await node_doors.release_engine(engine)
+
+
+async def test_a_write_onto_the_owners_file_is_refused_and_the_file_is_unchanged(files, owner_file):
+    # Failing first: open w then close replaced the owner's file, and the request then read it
+    await owner_file()
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    assert await _refused(engine, 'fs_open', path='owner.png', mode='w') == f'fs_open: {SAME_REQUEST_ONLY}'
+    assert await _refused(engine, 'fs_put_json', path='owner.png', value=1) == f'fs_put_json: {SAME_REQUEST_ONLY}'
+    await _owners_file_is_unread_and_unchanged(engine, files)
+    await node_doors.release_engine(engine)
+
+
+async def test_a_discarded_write_grants_no_read_and_leaves_nothing(files):
+    # Failing first: the path was the request's own from the open, so after the discard it could be named
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    handle = (await _ask(engine, 'fs_open', correlationId='c1', path='new.png', mode='w', **TMP))[0]['handle']
+    await _ask(engine, 'fs_write', b'half', correlationId='c1', handle=handle, **TMP)
+    # Not the request's own while its write is open: only a committed write makes it so
+    assert await _refused(engine, 'fs_stat', path='new.png') == f'fs_stat: {SAME_REQUEST_ONLY}'
+    await _ask(engine, 'fs_discard', correlationId='c1', handle=handle, **TMP)
+    assert await _refused(engine, 'fs_stat', path='new.png') == f'fs_stat: {SAME_REQUEST_ONLY}'
+    assert _stored(files) == []
+    await node_doors.release_engine(engine)
+
+
+async def test_a_write_left_open_at_the_requests_end_leaves_nothing(files):
+    # The binding ends with the write still open: it is discarded and its name was never the request's
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    handle = (await _ask(engine, 'fs_open', correlationId='c1', path='new.png', mode='w', **TMP))[0]['handle']
+    await _ask(engine, 'fs_write', b'half', correlationId='c1', handle=handle, **TMP)
+    await node_doors.release_binding(engine, 'c1')
+    assert _stored(files) == []
+    await node_doors.release_engine(engine)
+
+
+async def test_put_json_with_no_value_onto_the_owners_file_grants_no_read(files, owner_file):
+    # Failing first: the refused write had already made the path the request's own
+    await owner_file()
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    assert await _refused(engine, 'fs_put_json', path='owner.png') == 'fs_put_json: requires a "value"'
+    await _owners_file_is_unread_and_unchanged(engine, files)
+    await node_doors.release_engine(engine)
+
+
+async def test_mkdir_is_refused_and_grants_no_read(files, owner_file):
+    # Failing first: mkdir wrote owner.png/.dirmarker and made owner.png the request's own
+    await owner_file()
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    for path in ('owner.png', 'sub'):
+        assert await _refused(engine, 'fs_mkdir', path=path) == f'fs_mkdir: {SAME_REQUEST_ONLY}'
+    await _owners_file_is_unread_and_unchanged(engine, files)
+    assert _on_disk(files) == ['users/alice/files/.tmp/owner.png']
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize('overwrite', [False, True], ids=['refused-by-the-store', 'overwrite'])
+async def test_a_rename_onto_a_name_not_its_own_is_refused_and_grants_no_read(files, owner_file, overwrite):
+    # Failing first: the store refused the rename (or replaced the owner's file), and owner.png was the request's own
+    await owner_file()
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    await _write(engine, 'c1', 'mine.png', b'mine', **TMP)
+    for new_path in ('owner.png', 'elsewhere.png'):
+        said = await _refused(engine, 'fs_rename', old_path='mine.png', new_path=new_path, overwrite=overwrite)
+        assert said == f'fs_rename: {SAME_REQUEST_ONLY}'
+    await _owners_file_is_unread_and_unchanged(engine, files)
+    assert await _read(engine, 'c1', 'mine.png', **TMP) == b'mine'
+    await node_doors.release_engine(engine)
+
+
+@pytest.mark.parametrize('command', ['fs_create_json', 'fs_put_json', 'fs_open'])
+async def test_a_write_onto_a_name_not_its_own_answers_as_a_read_of_it(files, owner_file, command):
+    # Failing first: create_json answered created:false for the owner's file, an answer no read gives
+    await owner_file()
+    engine = _Engine({'c1': (TEAM_PUB, KEYED)})
+    arguments = {'mode': 'w'} if command == 'fs_open' else {'value': 1}
+    written = await _refused(engine, command, path='owner.png', **arguments)
+    read = await _refused(engine, 'fs_stat', path='owner.png')
+    assert written.split(': ', 1)[1] == read.split(': ', 1)[1] == SAME_REQUEST_ONLY
     await node_doors.release_engine(engine)
 
 

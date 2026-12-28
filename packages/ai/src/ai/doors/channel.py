@@ -68,8 +68,9 @@ it (``ai.doors.authorize``), and audited there; the unscoped door and
   API does (``file_store.resolve_scope``: ``task.store`` in the team,
   ``org.admin`` in the org); a run with no caller keeps its rung's reach.
   A caller holding a key limited to endpoints (its owner's ``.tmp``, no file
-  API) names in ``.tmp`` only what its own request wrote there, until the
-  binding ends (``_same_request_only``). A path may begin with a
+  API) names in ``.tmp`` only what its own request created there, writes
+  there only where no file is yet, and holds nothing once the binding ends
+  (``_same_request_only``). A path may begin with a
   scope word (``@team/x``) on the
   unscoped door; every other root, ``..`` and every escape is refused here
   and again by the file store. Handles belong to (engine, control, binding):
@@ -92,7 +93,7 @@ from ai.account.file_store import NODE_FOLDERS, NODE_STORAGE, TMP, normalize_pat
 from ai.account.models import RequestContext
 from ai.account.roots import KIND_ORG, KIND_USER
 from ai.account.state_store import StateError, encode_value, state_key, state_scope, state_store
-from ai.account.store import StorageError, Store
+from ai.account.store import StorageError, Store, VersionMismatchError
 from ai.constants import (
     CONST_CHANNEL_CHUNK,
     CONST_STATE_MAX_KEYS_PER_SCOPE,
@@ -161,27 +162,25 @@ _opening: Dict[str, int] = {}
 # it, and closes when that binding ends (release_binding, from TaskEngine.end_binding) (Doors Audit DA-6)
 _binding_conns: Dict[int, Dict[str, str]] = {}
 
-# The .tmp files each binding of a key limited to endpoints wrote, by engine and correlationId, as (scope owner,
-# path inside .tmp): the only .tmp paths that binding may name (_same_request_only). Dropped when the binding ends
-# (release_binding) and with its engine (release_engine)
+# The .tmp files each binding of a key limited to endpoints created there, by engine and correlationId, as (scope
+# owner, path inside .tmp): the only .tmp paths that binding may name (_same_request_only). A path joins only once
+# the store call that created it succeeded (_own); dropped when the binding ends (release_binding) and with its
+# engine (release_engine)
 _request_media: Dict[int, Dict[str, Set[Tuple[str, str]]]] = {}
 
-#: The path arguments that name a file or folder the request writes: a key limited to endpoints may name a new one,
-#: and its request may then name it again (``fs_open`` only in mode ``w``)
-_WRITES = frozenset(
-    {
-        ('fs_open', 'path'),
-        ('fs_put_json', 'path'),
-        ('fs_create_json', 'path'),
-        ('fs_mkdir', 'path'),
-        ('fs_rename', 'new_path'),
-    }
-)
+# The new names such a binding holds open for writing, by engine, correlationId and write handle, as (scope owner,
+# path inside .tmp): each was claimed at its open by an exclusive create (_claim) and joins _request_media only when
+# its write is committed (fs_close); a discard, or the binding's end with the write still open, removes the claim
+_claimed: Dict[int, Dict[str, Dict[str, Tuple[str, str]]]] = {}
+
+#: The commands that create the file their ``path`` names: such a binding may create a file at a name where none is,
+#: and only by the store's exclusive create (``fs_open`` only in mode ``w``)
+_CREATES = frozenset({'fs_open', 'fs_put_json', 'fs_create_json'})
 
 #: The refusal of any other .tmp path to a key limited to endpoints: one sentence whether the file is there or not
 SAME_REQUEST_REFUSAL = (
     '{command}: a key limited to endpoints can name in .tmp only the media sent or made in the same request: '
-    'send the file with the question, or use the link it was given'
+    'send the file with the question'
 )
 
 
@@ -409,21 +408,23 @@ def _same_request_only(
     arguments: Dict[str, Any],
     command: str,
     scope: DoorScope,
-    names: List[str],
     rests: List[str],
-) -> None:
+) -> Optional[Tuple[str, str]]:
     """
-    Hold a key limited to endpoints to the ``.tmp`` files its own request wrote, and record what it writes.
+    Hold a key limited to endpoints to the ``.tmp`` files its own request created, and say what it may create.
 
     Such a key is its owner's (its caller is the owner, with ``endpoints``), so
     its ``.tmp`` is the owner's, and it may not use the file API. Its request
-    may write in ``.tmp`` (its inline media, stored by ``question_media``, and
-    what its media nodes and Return nodes make, all through this door) and
-    then name what it wrote, by path, until the binding ends. Every other path
-    (the owner's files, another request's, another key's) is refused before
-    any store is opened, in one sentence whether the file is there or not, and
-    so is a listing. Nothing is stored elsewhere: a file stays in the owner's
-    ``.tmp``, and a link it was given still fetches.
+    may create files in ``.tmp`` at names where none is (its inline media,
+    stored by ``question_media``, and what its media nodes and Return nodes
+    make, all through this door, each at a fresh name) and then name them, by
+    path, until the binding ends. Every other path (the owner's files,
+    another request's, another key's) is refused before any store is opened,
+    in one sentence whether the file is there or not, and so is a listing, a
+    folder (no shipped writer makes one) and a rename onto a name not its own
+    (the store's rename has no exclusive form). A path is the request's own
+    only once the store created it (``_own``). Nothing is stored elsewhere: a
+    file stays in the owner's ``.tmp``, and a link it was given still fetches.
 
     Args:
         engine_id: The engine the request came from.
@@ -431,26 +432,82 @@ def _same_request_only(
         arguments: The request; ``mode`` is read for ``fs_open``.
         command: The command.
         scope: The scope the request resolved to.
-        names: The path arguments the command takes, in order.
-        rests: Each path inside ``.tmp``, in the same order.
+        rests: Each path inside ``.tmp``, in the order the command takes them.
+
+    Returns:
+        The path a creating command names when it is not yet the request's own: the handler creates it only
+        where no file is, by the store's exclusive create, and makes it the request's own once that succeeded.
+        None when every path is already the request's own.
 
     Raises:
-        ChannelRefused: A listing, or a path this request did not write.
+        ChannelRefused: A listing, a folder, or a path this request did not create and may not create.
     """
-    # Step 1: which paths the request writes; a listing names what it did not write
-    record = _request_media.get(engine_id, {}).get(binding, set())
-    writes = [
-        (command, name) in _WRITES and (command != 'fs_open' or arguments.get('mode', 'r') == 'w') for name in names
-    ]
-    if command == 'fs_list_dir' or any(
-        not write and (scope.owner, rest) not in record for write, rest in zip(writes, rests)
-    ):
+    # Step 1: a listing and a folder name what the request did not create
+    if command in ('fs_list_dir', 'fs_mkdir'):
         raise ChannelRefused(SAME_REQUEST_REFUSAL.format(command=command))
 
-    # Step 2: what it writes, it may name again in this request
-    written = [(scope.owner, rest) for write, rest in zip(writes, rests) if write]
-    if written:
-        _request_media.setdefault(engine_id, {}).setdefault(binding, set()).update(written)
+    # Step 2: every path the request's own, but the one a creating command names
+    record = _request_media.get(engine_id, {}).get(binding, set())
+    keys = [(scope.owner, rest) for rest in rests]
+    creates = command in _CREATES and (command != 'fs_open' or arguments.get('mode', 'r') == 'w')
+    new = [key for key in keys if key not in record]
+    if not new:
+        return None
+    if not creates:
+        raise ChannelRefused(SAME_REQUEST_REFUSAL.format(command=command))
+    return new[0]
+
+
+def _own(task: 'TaskEngine', binding: str, key: Tuple[str, str]) -> None:
+    """
+    Make a path the request's own, after the store call that created it succeeded.
+
+    Added only while the binding is live: one that ended while the store worked was already forgotten by its end
+    (``release_binding``), and nothing may be added after that.
+
+    Args:
+        task: The engine the request came from.
+        binding: The request's binding (``correlationId``).
+        key: ``(scope owner, path inside .tmp)``.
+    """
+    if task.binding_control(binding) is not None:
+        _request_media.setdefault(task.engine_id, {}).setdefault(binding, set()).add(key)
+
+
+async def _claim(store: 'FileStore', path: str) -> None:
+    """
+    Claim a new name for a write handle of a key limited to endpoints, only where no file is, atomically.
+
+    The handle API (``open_write``) has no exclusive form: its commit replaces
+    whatever is at the path. So the name is first created by the store's
+    exclusive create (``put_json`` with ``if_version=None``, the backend's
+    create-if-absent), which the write's commit then replaces. A file already
+    there, the owner's or anyone's, is refused in the words a read of it is.
+
+    Args:
+        store: The store of the request's scope.
+        path: The path inside ``.tmp``.
+
+    Raises:
+        ChannelRefused: A file is already at the path.
+        StorageError: The store could not create it.
+    """
+    try:
+        await store.put_json(path, None, if_version=None)
+    except VersionMismatchError:
+        raise ChannelRefused(SAME_REQUEST_REFUSAL.format(command='fs_open')) from None
+
+
+async def _unclaim(conn_id: str, claim: Tuple[str, str]) -> None:
+    """
+    Remove a claimed name whose write was not committed (discarded, or left open at the binding's end).
+
+    Args:
+        conn_id: The binding's handle owner.
+        claim: ``(scope owner, path inside .tmp)``.
+    """
+    owner, path = claim
+    await Store.node_tmp_file_store(owner, conn_id).delete(path)
 
 
 def _ttl(control: 'TaskControl', arguments: Dict[str, Any], command: str) -> float:
@@ -722,7 +779,11 @@ def _path(
 
 
 async def _files(
-    task: 'TaskEngine', arguments: Dict[str, Any], command: str, *paths: Tuple[str, bool]
+    task: 'TaskEngine',
+    arguments: Dict[str, Any],
+    command: str,
+    *paths: Tuple[str, bool],
+    new: Optional[List[Tuple[str, str]]] = None,
 ) -> Tuple['FileStore', List[str]]:
     """
     The file store of the request's scope, and its paths inside that scope's ``.node-storage`` or ``.tmp``.
@@ -738,6 +799,9 @@ async def _files(
         arguments: The request.
         command: The command, named in a refusal.
         paths: ``(argument name, required)`` of each path the command takes.
+        new: For a command that creates a file, a list given empty: for a key limited to endpoints it receives the
+            ``(scope owner, path)`` the command may create only where no file is (``_same_request_only``); a
+            command that passes none is refused such a path.
 
     Returns:
         ``(store, rests)``: an engine-context FileStore rooted at the scope's
@@ -810,11 +874,14 @@ async def _files(
     if now_owner is None or now_owner.key != control.key:
         raise ChannelRefused(_ended_refusal(command))
 
-    # A key limited to endpoints names in .tmp only what its own request wrote there, decided with no await since
-    # the binding was found live, so the record it adds to is dropped by that binding's end and no other
+    # A key limited to endpoints names in .tmp only what its own request created there; a new name it may create
+    # is handed to the handler (`new`), which creates it exclusively and makes it the request's own after
     if paths and folder == TMP and caller is not None and caller.endpoints is not None:
-        names = [name for name, _ in paths]
-        _same_request_only(task.engine_id, correlation_id, arguments, command, scope, names, rests)
+        claim = _same_request_only(task.engine_id, correlation_id, arguments, command, scope, rests)
+        if claim is not None:
+            if new is None:
+                raise ChannelRefused(SAME_REQUEST_REFUSAL.format(command=command))
+            new.append(claim)
 
     # Step 5: the store over that scope's folder. Handles belong to (engine,
     # control, binding): FileStore authorizes a handle by its connection id, so
@@ -832,7 +899,8 @@ async def _files(
 async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Open a file for reading (``{handle, size}``) or writing (``{handle}``)."""
     # Step 1: the scope's store and the path inside its folder, and the handle owner of this binding
-    store, (path,) = await _files(task, arguments, 'fs_open', ('path', True))
+    new: List[Tuple[str, str]] = []
+    store, (path,) = await _files(task, arguments, 'fs_open', ('path', True), new=new)
     binding = str(arguments.get('correlationId') or '')
     conn_id = _binding_conns.get(task.engine_id, {}).get(binding)
 
@@ -842,10 +910,18 @@ async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
         _opening[conn_id] = _opening.get(conn_id, 0) + 1
     closed = False
     try:
-        # Step 2: a write handle, or a read handle with the file's size
+        # Step 2: a write handle, or a read handle with the file's size. A new name of a key limited to endpoints
+        # is claimed first, where no file is, by the store's exclusive create: the handle API has no exclusive form
         try:
             if arguments.get('mode', 'r') == 'w':
-                body: Dict[str, Any] = {'handle': await store.open_write(path)}
+                if new:
+                    await _claim(store, path)
+                try:
+                    body: Dict[str, Any] = {'handle': await store.open_write(path)}
+                except BaseException:
+                    if new:
+                        await store.delete(path)
+                    raise
             else:
                 body = await store.open_read(path)
         except _NODE_ERRORS as e:
@@ -853,12 +929,17 @@ async def _fs_open(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional
 
         # Step 3: a binding that ended while the backend opened the file (release_binding ran before the handle
         # existed, so it could not close it): the handle closes now, as at the binding's end (a write handle is
-        # discarded, so the file keeps its old content), and the node is told
+        # discarded, so the file keeps its old content, and a claimed name goes), and the node is told
         if conn_id is None or _binding_conns.get(task.engine_id, {}).get(binding) != conn_id:
             if conn_id is not None:
                 await Store.instance().close_all_handles(conn_id, discard=True)
                 closed = True
+            if new:
+                await store.delete(path)
             raise ChannelRefused(_ended_refusal('fs_open'))
+        # The claimed name is the request's once its write is committed (fs_close)
+        if new:
+            _claimed.setdefault(task.engine_id, {}).setdefault(binding, {})[body['handle']] = new[0]
         return ChannelReply(body=body)
     finally:
         if conn_id is not None:
@@ -928,13 +1009,23 @@ async def _fs_close(task: 'TaskEngine', arguments: Dict[str, Any], data: Optiona
     handle = str(arguments.get('handle') or '')
 
     # Step 2: commit a write handle, release a read handle
+    binding = str(arguments.get('correlationId') or '')
     try:
         if arguments.get('mode', 'r') == 'w':
             await store.close_write(handle)
         else:
             await store.close_read(handle)
     except _NODE_ERRORS as e:
+        # A claimed name whose commit failed is not the request's: the write never happened as asked
+        if arguments.get('mode', 'r') == 'w':
+            _claimed.get(task.engine_id, {}).get(binding, {}).pop(handle, None)
         raise ChannelRefused(f'fs_close: {_handle_refusal(e)}') from None
+
+    # Step 3: a name a key limited to endpoints claimed is its request's own now that its write is committed
+    if arguments.get('mode', 'r') == 'w':
+        claim = _claimed.get(task.engine_id, {}).get(binding, {}).pop(handle, None)
+        if claim is not None:
+            _own(task, binding, claim)
     return ChannelReply(body={})
 
 
@@ -949,12 +1040,23 @@ async def _fs_discard(task: 'TaskEngine', arguments: Dict[str, Any], data: Optio
     """
     # Step 1: the store the handle is looked up in
     store, _ = await _files(task, arguments, 'fs_discard')
+    handle = str(arguments.get('handle') or '')
 
     # Step 2: drop the write, release the handle and its write lock
     try:
-        await store.discard_write(str(arguments.get('handle') or ''))
+        await store.discard_write(handle)
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_discard: {_handle_refusal(e)}') from None
+
+    # Step 3: a name a key limited to endpoints claimed for this write goes with it: no file was there before
+    binding = str(arguments.get('correlationId') or '')
+    claim = _claimed.get(task.engine_id, {}).get(binding, {}).pop(handle, None)
+    conn_id = _binding_conns.get(task.engine_id, {}).get(binding)
+    if claim is not None and conn_id is not None:
+        try:
+            await _unclaim(conn_id, claim)
+        except _NODE_ERRORS as e:
+            raise ChannelRefused(f'fs_discard: {e}') from None
     return ChannelReply(body={})
 
 
@@ -1041,22 +1143,32 @@ async def _fs_geturl(task: 'TaskEngine', arguments: Dict[str, Any], data: Option
 async def _fs_put_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Write a JSON document in one operation: ``{bytesWritten}``."""
     # Step 1: the scope's store, the path and the document
-    store, (path,) = await _files(task, arguments, 'fs_put_json', ('path', True))
+    new: List[Tuple[str, str]] = []
+    store, (path,) = await _files(task, arguments, 'fs_put_json', ('path', True), new=new)
     if 'value' not in arguments:
         raise ChannelRefused('fs_put_json: requires a "value"')
 
-    # Step 2: one backend write
+    # Step 2: one backend write; a new name of a key limited to endpoints only where no file is (if_version None),
+    # refused in the words a read of it is, and its request's own once written
     try:
-        written = await store.put_json(path, arguments['value'])
+        if new:
+            written = await store.put_json(path, arguments['value'], if_version=None)
+        else:
+            written = await store.put_json(path, arguments['value'])
+    except VersionMismatchError:
+        raise ChannelRefused(SAME_REQUEST_REFUSAL.format(command='fs_put_json')) from None
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_put_json: {e}') from None
+    if new:
+        _own(task, str(arguments.get('correlationId') or ''), new[0])
     return ChannelReply(body={'bytesWritten': written})
 
 
 async def _fs_create_json(task: 'TaskEngine', arguments: Dict[str, Any], data: Optional[bytes]) -> ChannelReply:
     """Create a JSON document only when no file is at the path, atomically: ``{created}``."""
     # Step 1: the scope's store and the document, refused as fs_put_json refuses them
-    store, (path,) = await _files(task, arguments, 'fs_create_json', ('path', True))
+    new: List[Tuple[str, str]] = []
+    store, (path,) = await _files(task, arguments, 'fs_create_json', ('path', True), new=new)
     if 'value' not in arguments:
         raise ChannelRefused('fs_create_json: requires a "value"')
 
@@ -1065,6 +1177,13 @@ async def _fs_create_json(task: 'TaskEngine', arguments: Dict[str, Any], data: O
         created = await store.create_json(path, arguments['value'])
     except _NODE_ERRORS as e:
         raise ChannelRefused(f'fs_create_json: {e}') from None
+
+    # Step 3: a new name of a key limited to endpoints is its request's own only when this call created it; a file
+    # already there is refused in the words a read of it is, so the answer tells nothing of what the owner holds
+    if new:
+        if not created:
+            raise ChannelRefused(SAME_REQUEST_REFUSAL.format(command='fs_create_json'))
+        _own(task, str(arguments.get('correlationId') or ''), new[0])
     return ChannelReply(body={'created': created})
 
 
@@ -1096,10 +1215,18 @@ async def release_engine(task: 'TaskEngine') -> None:
     Args:
         task: The engine that ended.
     """
-    _binding_conns.pop(task.engine_id, None)
+    conns = _binding_conns.pop(task.engine_id, None) or {}
     _request_media.pop(task.engine_id, None)
+    claimed = _claimed.pop(task.engine_id, None) or {}
     for conn_id in _engine_conns.pop(task.engine_id, set()):
         await Store.instance().close_all_handles(conn_id, discard=True)
+    # The names claimed for writes the engine's end discarded go too: no file was there before
+    for binding, claims in claimed.items():
+        conn_id = conns.get(binding)
+        if conn_id is None:
+            continue
+        for claim in claims.values():
+            await _unclaim(conn_id, claim)
 
 
 async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
@@ -1112,8 +1239,9 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
     still open was abandoned before its own ``fs_close`` (the call ended in an
     exception, a cancel or a timeout), so it is discarded, never committed,
     and the file keeps its old content, as at the engine's end. What a key
-    limited to endpoints wrote in ``.tmp`` in this binding is no longer its to
-    name (``_same_request_only``).
+    limited to endpoints created in ``.tmp`` in this binding is no longer its
+    to name (``_same_request_only``), and a name it claimed for a write still
+    open goes with that write (``_claim``).
 
     Args:
         task: The engine the binding was on.
@@ -1125,6 +1253,10 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
         engine_media.pop(str(correlation_id or ''), None)
         if not engine_media:
             del _request_media[task.engine_id]
+    engine_claims = _claimed.get(task.engine_id)
+    claims = engine_claims.pop(str(correlation_id or ''), {}) if engine_claims is not None else {}
+    if engine_claims is not None and not engine_claims:
+        del _claimed[task.engine_id]
     conn_id = _binding_conns.get(task.engine_id, {}).pop(str(correlation_id or ''), None)
     if conn_id is None:
         return
@@ -1133,6 +1265,9 @@ async def release_binding(task: 'TaskEngine', correlation_id: str) -> None:
     # release_engine is the backstop for whatever this misses (#3754). With none in flight, the owner's handles
     # are all closed here and it leaves the engine's set
     await Store.instance().close_all_handles(conn_id, discard=True)
+    # A name claimed for a write this end discarded goes too: no file was there before
+    for claim in claims.values():
+        await _unclaim(conn_id, claim)
     if not _opening.get(conn_id):
         _forget_conn(task.engine_id, conn_id)
 
