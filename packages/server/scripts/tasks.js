@@ -532,7 +532,7 @@ async function isConfigured(cmakeConfig) {
 	if (!(await exists(path.join(BUILD_ROOT, cmake.CONFIGURED_FILE)))) return false;
 
 	// Check vcpkg packages are installed (manifest or classic path)
-	const vcpkgInstalled = await vcpkg.getVcpkgInstalledDir();
+	const vcpkgInstalled = await vcpkg.getVcpkgInstalledDir({ cmakeConfig });
 	if (!(await exists(vcpkgInstalled))) return false;
 
 	return true;

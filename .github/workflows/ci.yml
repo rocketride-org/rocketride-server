@@ -556,7 +556,7 @@ jobs:
       - run: node --test scripts/lib/registerApp.test.js
       # Each pytest target's arguments, and ai:run-pytest's slow phase
       - run: node --test scripts/lib/pytest-targets.test.js
-      # The engine's python3 port is held to the vcpkg checkout's version
+      # The engine's python3 port is held to the vcpkg checkout's version, and only SanitizeFull has a triplet of its own
       - run: node --test packages/vcpkg/scripts/tasks.test.js
       # vcpkg and the engine are built by one compiler
       - run: node --test scripts/lib/toolchain.test.js

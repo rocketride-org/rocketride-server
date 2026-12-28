@@ -69,7 +69,10 @@ const VCPKG_REPO = 'https://github.com/microsoft/vcpkg.git';
 // Helpers
 // =============================================================================
 
+/** The triplet of the libraries that the engine links: by build type, else the platform's. */
 function getVcpkgTriplet(options = {}) {
+	// Its libraries have ASan too; scripts/build.js allows it on Linux only
+	if (options.cmakeConfig === 'SanitizeFull') return 'x64-linux-clang-rocketride-asan';
 	const arch = options.arch || os.arch();
 	if (isWindows()) return 'x64-windows-msvc-rocketride';
 	if (isLinux()) return 'x64-linux-clang-rocketride';
@@ -157,6 +160,7 @@ function getVcpkgEnv(baseEnv = process.env) {
  *   overlayPorts    - the consumer's overlay ports directory
  *   overlayTriplets - the consumer's overlay triplets directory
  *   arch            - target architecture, for the triplet
+ *   cmakeConfig     - build type, for the triplet
  *   manifest        - the directory of the vcpkg.json to install from
  */
 function getVcpkgCmakeArgs(options = {}) {
@@ -164,6 +168,8 @@ function getVcpkgCmakeArgs(options = {}) {
 	const args = [
 		`-DCMAKE_TOOLCHAIN_FILE=${path.join(VCPKG_DIR, 'scripts', 'buildsystems', 'vcpkg.cmake')}`,
 		`-DVCPKG_TARGET_TRIPLET=${triplet}`,
+		// The same one also with ASan: python3 checks the modules it has built with
+		// the host's Python, and a Python without ASan cannot load them
 		`-DVCPKG_HOST_TRIPLET=${triplet}`,
 		`-DVCPKG_MANIFEST_DIR=${options.manifest}`,
 		`-DVCPKG_INSTALLED_DIR=${VCPKG_INSTALLED_ROOT}`,

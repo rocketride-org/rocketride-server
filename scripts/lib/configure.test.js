@@ -89,6 +89,13 @@ for (const fails of ['configure', 'generate']) {
 	});
 }
 
+test('a SanitizeFull engine is configured once, with the libraries of its own triplet', options, async () => {
+	fs.rmSync(await vcpkg.getVcpkgInstalledDir(), { recursive: true, force: true });
+	fs.mkdirSync(await vcpkg.getVcpkgInstalledDir({ cmakeConfig: 'SanitizeFull' }), { recursive: true });
+	assert.deepStrictEqual(await run(engine, 'engine:configure', 'SanitizeFull'), ['empty cache']);
+	assert.deepStrictEqual(await run(engine, 'engine:configure', 'SanitizeFull'), []);
+});
+
 test('the engine is configured again after a configure for another build failed', options, async () => {
 	fs.mkdirSync(await vcpkg.getVcpkgInstalledDir(), { recursive: true });
 	await run(engine, 'engine:configure', 'Release');
