@@ -55,37 +55,57 @@ jobs:
       - name: Create the back-merge branch
         if: steps.check.outputs.behind != '0'
         id: branch
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           BRANCH="chore/backmerge-main-$(git rev-parse --short origin/main)"
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
 
-          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Branch $BRANCH already exists — a back-merge is already in flight."
+          # Ask for the pull request, not for the branch: a run that pushed the
+          # branch and then failed to open the pull request must be able to finish
+          # the job when it is run again. A closed one counts too: a human said no.
+          PR=$(gh pr list --state all --head "$BRANCH" --json url --jq '.[0].url // ""')
+          if [ -n "$PR" ]; then
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            echo "The back-merge of this release already has a pull request: $PR"
             exit 0
           fi
-          echo "exists=false" >> "$GITHUB_OUTPUT"
+          echo "open=true" >> "$GITHUB_OUTPUT"
+
+          # Without a pull request, a branch that already has commits is a back-merge
+          # someone started, or one whose pull request failed: open it as it is.
+          if git rev-parse --verify --quiet "origin/$BRANCH" >/dev/null &&
+            [ "$(git rev-list --count "origin/develop..origin/$BRANCH")" -gt 0 ]; then
+            if git merge-tree --write-tree origin/develop "origin/$BRANCH" >/dev/null; then
+              echo "conflicts=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "conflicts=true" >> "$GITHUB_OUTPUT"
+            fi
+            exit 0
+          fi
 
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH" origin/develop
 
           # A conflict here is expected and fine: past releases were squashed into
-          # main, so the branches share little history. Push the branch anyway and
-          # let the PR carry the conflict markers to a human.
+          # main, so the branches share little history. The branch is then main
+          # itself, and the pull request shows the conflict to a human. It cannot
+          # be a copy of develop: GitHub opens no pull request without a commit in it.
           if git merge --no-edit origin/main; then
             echo "conflicts=false" >> "$GITHUB_OUTPUT"
           else
             echo "conflicts=true" >> "$GITHUB_OUTPUT"
             git merge --abort
-            git checkout -b "$BRANCH" origin/develop 2>/dev/null || true
+            git checkout -B "$BRANCH" origin/main
           fi
 
-          git push -u origin "$BRANCH"
+          # Forced: a branch that is there by now holds no commit of its own.
+          git push --force -u origin "$BRANCH"
 
       - name: Open the pull request
-        if: steps.check.outputs.behind != '0' && steps.branch.outputs.exists == 'false'
+        if: steps.check.outputs.behind != '0' && steps.branch.outputs.open == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ steps.branch.outputs.branch }}
@@ -104,9 +124,10 @@ jobs:
             echo "\`vscode-v1.2.0-prerelease\` came out after stable \`v1.3.0\`."
             if [ "$CONFLICTS" = "true" ]; then
               echo
-              echo "> **The automatic merge conflicted**, so this branch is a plain copy of"
-              echo "> \`develop\`. Merge \`main\` into it by hand. Conflicts are expected:"
-              echo "> releases are squashed into \`main\`, so the branches share little history."
+              echo "> **The automatic merge conflicted**, so this branch is \`main\` as released."
+              echo "> Merge \`develop\` into it by hand and keep what \`develop\` lacks: usually the"
+              echo "> version numbers and the changelog section. Conflicts are expected: releases"
+              echo "> are squashed into \`main\`, so the branches share little history."
             fi
             echo
             echo "_Opened automatically by \`release-backmerge\` after a successful release._"
@@ -116,4 +137,4 @@ jobs:
             --base develop --head "$BRANCH" \
             --title "chore: back-merge main into develop after release" \
             --body-file /tmp/backmerge-body.md \
-            --label "release" || true
+            --label "release"
