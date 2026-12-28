@@ -3,6 +3,7 @@
 
 # Patch files MUST use LF line endings (critical for vcpkg)
 *.patch text eol=lf
+*.diff text eol=lf
 
 # Shell scripts should use LF
 *.sh text eol=lf
