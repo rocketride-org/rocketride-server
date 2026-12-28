@@ -11,13 +11,16 @@
  * chrome, where a 26px button overflows the node card). Every colour is drawn
  * from a `--rr-*` token so the button tracks
  * light and dark themes automatically. The disabled state composes
- * `commonStyles.buttonDisabled` (dimmed + non-interactive).
+ * `commonStyles.buttonDisabled` (dimmed + non-interactive). With a
+ * `disabledReason` the disabled button stays focusable: it is marked
+ * `aria-disabled`, ignores activation, and describes the reason to assistive
+ * tech (and as its tooltip).
  *
  * At most one `primary` Button should appear per view (it is the page's single
  * call to action); `danger` is reserved for destructive actions.
  */
 
-import React, { CSSProperties, ReactNode } from 'react';
+import React, { CSSProperties, ReactNode, useId } from 'react';
 import { commonStyles } from '../../themes/styles';
 
 // =============================================================================
@@ -43,6 +46,14 @@ export interface IButtonProps extends React.AriaAttributes {
 	mini?: boolean;
 	/** Disable the button — dimmed and non-interactive. */
 	disabled?: boolean;
+	/**
+	 * Why the button is disabled. Only read while `disabled` is set: the
+	 * button then stays focusable (`aria-disabled` instead of the native
+	 * `disabled` attribute), ignores clicks, Enter and Space, and announces
+	 * the reason as its description. It is also the tooltip unless `title`
+	 * is given.
+	 */
+	disabledReason?: string;
 	/** Click handler; it receives the mouse event (a handler that takes none is fine). */
 	onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void;
 	/** A press of a mouse button other than the main one (the middle button opens in a new tab). */
@@ -189,7 +200,17 @@ const styles = {
 		...commonStyles.buttonDisabled,
 		pointerEvents: 'none',
 	} as CSSProperties,
+
+	// Disabled-with-a-reason modifier — dimmed but still hoverable, so the
+	// tooltip shows and the focus ring draws.
+	disabledWithReason: {
+		...commonStyles.buttonDisabled,
+		cursor: 'not-allowed',
+	} as CSSProperties,
 };
+
+/** The click of a button disabled with a reason: nothing, a submit or reset of its form included. */
+const ignoreClick = (event: React.MouseEvent<HTMLButtonElement>): void => event.preventDefault();
 
 /** Lookup of the per-variant colour treatment. */
 const VARIANT_STYLES: Record<ButtonVariant, CSSProperties> = {
@@ -210,7 +231,9 @@ const VARIANT_STYLES: Record<ButtonVariant, CSSProperties> = {
  * @param props - {@link IButtonProps}.
  * @returns The button element.
  */
-export const Button = React.forwardRef<HTMLButtonElement, IButtonProps>(function Button({ variant = 'primary', small, mini, disabled, onClick, onAuxClick, onMouseDown, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap, iconOnly, type = 'button', ...attributes }, ref): React.ReactElement {
+export const Button = React.forwardRef<HTMLButtonElement, IButtonProps>(function Button({ variant = 'primary', small, mini, disabled, disabledReason, onClick, onAuxClick, onMouseDown, children, title, pressed, ariaExpanded, ariaHasPopup, ariaLabel, wrap, iconOnly, type = 'button', ...attributes }, ref): React.ReactElement {
+	const reasonId = useId();
+	const reason = disabled && disabledReason ? disabledReason : undefined;
 	// The size's height: the floor of a wrapping button and the width of an icon-only one
 	const height = mini ? styles.mini.height : small ? styles.small.height : styles.base.height;
 	// Compose base + variant colour + optional size (mini wins over small) +
@@ -223,27 +246,36 @@ export const Button = React.forwardRef<HTMLButtonElement, IButtonProps>(function
 		...(mini ? styles.mini : null),
 		...(wrap ? { ...styles.wrap, minHeight: height } : null),
 		...(iconOnly ? { ...styles.iconOnly, width: height, flex: 'none' } : null),
-		...(disabled ? styles.disabled : null),
+		...(disabled ? (reason ? styles.disabledWithReason : styles.disabled) : null),
 	};
 
-	// The named props win over the same attribute passed by its aria-* name
+	// The named props win over the same attribute passed by its aria-* name.
+	// The `hidden` reason span stays out of the button's name; aria-describedby
+	// still reads hidden text it points at.
 	return (
 		<button
 			{...attributes}
 			ref={ref}
 			type={type}
 			style={style}
-			onClick={onClick}
-			onAuxClick={onAuxClick}
-			onMouseDown={onMouseDown}
-			disabled={disabled}
-			title={title}
+			onClick={reason ? ignoreClick : onClick}
+			onAuxClick={reason ? undefined : onAuxClick}
+			onMouseDown={reason ? undefined : onMouseDown}
+			disabled={reason ? undefined : disabled}
+			aria-disabled={reason ? true : attributes['aria-disabled']}
+			aria-describedby={reason ? [attributes['aria-describedby'], reasonId].filter(Boolean).join(' ') : attributes['aria-describedby']}
+			title={title ?? reason}
 			aria-pressed={pressed ?? attributes['aria-pressed']}
 			aria-expanded={ariaExpanded ?? attributes['aria-expanded']}
 			aria-haspopup={ariaHasPopup ?? attributes['aria-haspopup']}
 			aria-label={ariaLabel ?? attributes['aria-label']}
 		>
 			{children}
+			{reason && (
+				<span id={reasonId} hidden>
+					{reason}
+				</span>
+			)}
 		</button>
 	);
 });

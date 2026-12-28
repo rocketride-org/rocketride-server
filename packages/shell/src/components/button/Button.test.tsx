@@ -7,8 +7,9 @@
  * node:test suite for Button's element-level props: the ref reaches the
  * `<button>`; `aria-*`, `data-*`, `id`, `title`, `type` and `form` land on
  * it; the named aria props still win; `onAuxClick` and `onMouseDown` are
- * wired; an icon-only button is square; and a Button given none of these
- * renders as it always has. Run via `./builder shell:test`.
+ * wired; an icon-only button is square; a Button given none of these
+ * renders as it always has; and one disabled with a reason stays focusable
+ * and ignores activation. Run via `./builder shell:test`.
  *
  * Markup comes from react-dom/server; the ref and the handlers from a mount
  * into the stand-in document (util/testDom), since node has no DOM.
@@ -123,5 +124,62 @@ describe('Button', () => {
 		const tag = tagOf(<Button>Go</Button>);
 		assert.ok(tag.startsWith('<button type="button" style="'), tag);
 		assert.doesNotMatch(tag, /width:|aria-|data-|\bid=|\bform=/);
+	});
+
+	it('disabled without a reason keeps the native disabled button', () => {
+		const tag = tagOf(<Button disabled>Run</Button>);
+		assert.match(tag, /<button type="button"[^>]* disabled=""/);
+		assert.match(tag, /pointer-events:none/);
+		assert.doesNotMatch(tag, /aria-disabled|aria-describedby/);
+	});
+
+	it('a disabled reason keeps the button focusable, ignores activation and describes why', async () => {
+		const heard: string[] = [];
+		const element = (
+			<Button disabled disabledReason="Connect first" type="submit" aria-describedby="hint" onClick={() => heard.push('click')} onAuxClick={() => heard.push('aux')} onMouseDown={() => heard.push('down')}>
+				Run
+			</Button>
+		);
+		const html = renderToStaticMarkup(element);
+		const tag = tagOf(element);
+		assert.doesNotMatch(tag, / disabled=""|pointer-events:none/);
+		assert.match(tag, /aria-disabled="true"/);
+		assert.match(tag, /title="Connect first"/);
+		const describedBy = tag.match(/aria-describedby="hint ([^"]+)"/)?.[1];
+		assert.ok(describedBy, tag);
+		assert.ok(html.includes(`<span id="${describedBy}" hidden="">Connect first</span>`), html);
+
+		const { button, unmount } = await mount(element);
+		const props = propsOf(button);
+		let prevented = false;
+		props.onClick?.({ preventDefault: () => void (prevented = true) });
+		props.onAuxClick?.({});
+		props.onMouseDown?.({});
+		assert.deepEqual(heard, []);
+		assert.equal(prevented, true, 'it does not submit its form either');
+		await unmount();
+
+		assert.match(
+			tagOf(
+				<Button disabled disabledReason="Connect first" title="Run the query">
+					Run
+				</Button>
+			),
+			/title="Run the query"/
+		);
+	});
+
+	it('a reason on an enabled button changes nothing', async () => {
+		let clicks = 0;
+		const element = (
+			<Button disabledReason="Connect first" onClick={() => clicks++}>
+				Run
+			</Button>
+		);
+		assert.doesNotMatch(renderToStaticMarkup(element), /aria-disabled|aria-describedby|Connect first|disabled=""/);
+		const { button, unmount } = await mount(element);
+		button.click();
+		assert.equal(clicks, 1);
+		await unmount();
 	});
 });
