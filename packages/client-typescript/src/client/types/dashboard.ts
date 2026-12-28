@@ -465,6 +465,13 @@ export interface DashboardEngineMap {
 	controls: EngineMapControl[];
 	engines: EngineMapEngine[];
 	globalSets: EngineMapGlobalSet[];
+	/**
+	 * Present, and true, on the empty map sent when the subscriber's
+	 * permission lapsed while the subscription stands: the map is empty
+	 * because they may not see it, not because nothing is running. The whole
+	 * map follows, without this field, when the permission returns.
+	 */
+	lapsed?: true;
 }
 
 /** What changed since the last event: whole rows to replace by id, and the ids of rows that left. */

@@ -584,6 +584,10 @@ open, and the IGlobal sets inside each engine. It is pushed, never polled:
 
 - Subscribing answers with one event whose `action` is `engine_map`: the whole
   map (`controls`, `engines`, `globalSets`) and `seq: 0`.
+- If your `task.monitor` permission lapses while you are subscribed, you are
+  sent one empty `engine_map` carrying `lapsed: true`: the map is empty because
+  you may not see it, not because nothing is running. Nothing more is sent
+  until the permission returns, and then the whole map, without `lapsed`.
 - After that, at most once a second, `engine_map_update` events carry the rows
   that changed, each one whole, and `removed` (the ids of the rows that left),
   with the next `seq`.

@@ -24,7 +24,7 @@
 // FROZEN rocketride SDK contract — floor v2.0 — never edit by hand
 // =============================================================================
 // Floor key:     2.0 (MAJOR.MINOR of packages/client-typescript/package.json)
-// Source commit: 4985ce965b88d716b65c060a513144e0dca01ff0
+// Source commit: 2afb9f026c9675dac8f9b27d2d4635a8fdc01137
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder client-typescript:freeze
 //
@@ -4685,6 +4685,13 @@ export interface DashboardEngineMap {
     controls: EngineMapControl[];
     engines: EngineMapEngine[];
     globalSets: EngineMapGlobalSet[];
+    /**
+     * Present, and true, on the empty map sent when the subscriber's
+     * permission lapsed while the subscription stands: the map is empty
+     * because they may not see it, not because nothing is running. The whole
+     * map follows, without this field, when the permission returns.
+     */
+    lapsed?: true;
 }
 /** What changed since the last event: whole rows to replace by id, and the ids of rows that left. */
 export interface DashboardEngineMapUpdate {

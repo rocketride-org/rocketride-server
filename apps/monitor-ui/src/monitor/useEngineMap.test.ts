@@ -27,7 +27,7 @@ import assert from 'node:assert/strict';
 import { afterEach, mock, test } from 'node:test';
 import { ConnectionManager } from 'shell';
 
-import { MapSubscriptionRefs, accountKey, engineMapSnapshot, retainEngineMap, setEngineMapConnected, watchAccount } from './useEngineMap';
+import { MapSubscriptionRefs, NO_PERMISSION, accountKey, engineMapSnapshot, retainEngineMap, setEngineMapConnected, watchAccount } from './useEngineMap';
 import type { IAccountEvents, IAccountIdentity, IMapSubscriptionAnswer, MapSubscriber } from './useEngineMap';
 
 // =============================================================================
@@ -324,6 +324,13 @@ async function deliverSnapshot(engineId: string): Promise<void> {
 	await delivered();
 }
 
+/** Deliver the empty map the server sends a subscriber whose permission lapsed. */
+async function deliverLapsedSnapshot(): Promise<void> {
+	const body = { action: 'engine_map', timestamp: 1_800_000_000, seq: 0, controls: [], engines: [], globalSets: [], lapsed: true };
+	ConnectionManager.getInstance().emit('shell:event', { event: { type: 'event', seq: 1, event: 'apaevt_dashboard', body } });
+	await delivered();
+}
+
 /** The engine ids on the map the hook would draw. */
 function enginesShown(): string[] {
 	return Object.keys(engineMapSnapshot().state.engines);
@@ -386,4 +393,20 @@ test('an account change while the feed is stopped empties the map and does not s
 	assert.deepEqual(enginesShown(), []);
 	assert.equal(client.adds.length, 1, 'no subscription while no one is mounted');
 	assert.equal(client.removes, 1);
+});
+
+test('a permission that lapses while the feed runs: the map is cleared with the reason, and comes back without it', async () => {
+	const client = await startFeed(A);
+	client.adds[0].resolve();
+	await settle();
+	await deliverSnapshot('engine-a');
+	assert.equal(engineMapSnapshot().error, null);
+
+	await deliverLapsedSnapshot();
+	assert.deepEqual(enginesShown(), [], 'the cleared map is drawn');
+	assert.equal(engineMapSnapshot().error, NO_PERMISSION, 'empty because the permission lapsed, not because nothing runs');
+
+	await deliverSnapshot('engine-a');
+	assert.deepEqual(enginesShown(), ['engine-a'], 'the map came back with the permission');
+	assert.equal(engineMapSnapshot().error, null);
 });

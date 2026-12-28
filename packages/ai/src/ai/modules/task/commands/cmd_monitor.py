@@ -951,8 +951,12 @@ class MonitorCommands(DAPConn):
         # only the first: asking again is how a client gets a new snapshot (an
         # update it lost, a second view sharing the connection's one
         # subscription). A subscription to one run that names every type
-        # ('all') carries the bit too, and is sent no map
-        if wildcard and curr & EVENT_TYPE.DASHBOARD:
+        # ('all') carries the bit too, and is sent no map. Neither is a key
+        # scoped to endpoints: it receives no server event (``engine_map_scope``),
+        # and its scope cannot change within the session, so the feed would
+        # keep a viewer it never sends to
+        endpoint_scoped = getattr(getattr(self, '_account_info', None), 'endpoints', None) is not None
+        if wildcard and curr & EVENT_TYPE.DASHBOARD and not endpoint_scoped:
             still_the_session()
             try:
                 await feed_of(self._server).attach(self)

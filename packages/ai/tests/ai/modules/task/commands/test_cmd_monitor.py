@@ -1783,3 +1783,27 @@ async def test_the_engine_map_is_not_sent_without_task_monitor_nor_to_an_endpoin
     scoped = _make_conn(account_info=scoped_account, server=_map_server())
     await _subscribe_dashboard(scoped)
     scoped.send_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_endpoints_key_is_not_kept_as_a_viewer_and_a_lapsed_permission_is():
+    """A key scoped to endpoints can never be sent the map, so the feed keeps no viewer for it; a permission can return."""
+    from ai.modules.task.engine_map import feed_of
+
+    scoped_account = _account_info()
+    scoped_account.endpoints = [ADDRESS]
+    scoped = _make_conn(account_info=scoped_account, server=_map_server())
+    lapsed = _make_conn(account_info=_account_info(), server=_map_server())
+    lapsed.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
+
+    viewers = []
+    for conn in (scoped, lapsed):
+        conn._server._connections[conn.get_connection_id()] = conn
+        conn._monitors['*'] = EVENT_TYPE.DASHBOARD
+        try:
+            await MonitorCommands._send_updates(conn, None, EVENT_TYPE.NONE, EVENT_TYPE.DASHBOARD, wildcard=True)
+            viewers.append(feed_of(conn._server).viewers)
+        finally:
+            feed_of(conn._server).stop()
+
+    assert viewers == [0, 1]

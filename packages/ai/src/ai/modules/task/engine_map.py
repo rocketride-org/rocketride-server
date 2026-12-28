@@ -530,7 +530,12 @@ def build_engine_map(controls: Iterable[Any], connections: Iterable[Any], operat
 
 class _Slot:
     """
-    One connection's turn to be delivered to, shared by the connection's successive viewers.
+    One connection's turn to be delivered to, kept by the feed for as long as the connection is open.
+
+    Every viewer of the connection takes the same slot, a viewer that
+    replaced another and one that subscribed after its viewer was forgotten
+    alike: a delivery to a forgotten viewer may still be under way, and the
+    next subscription's snapshot goes out after it.
 
     Its deliveries go out one at a time, in order. A subscription's snapshot
     waits for the turn (``take``); a tick's delivery never waits: it takes the
@@ -595,8 +600,8 @@ class _Viewer:
     Attributes:
         conn: The connection.
         epoch: The ``_session_epoch`` of the session that subscribed.
-        slot: The connection's turn to be delivered to, so its snapshot and its updates go out one at a time, in
-            order. A viewer that replaces another of the same connection takes over its slot.
+        slot: The connection's turn to be delivered to (``EngineMapFeed._slot_of``), so its snapshots and its updates
+            go out one at a time, in order, whichever of its viewers they belong to.
         sent: The rows this viewer last delivered, which its next update is compared with. A viewer that replaced
             another starts with none; whether the client still holds rows is the slot's (``_Slot.holds_rows``).
         seq: The ``seq`` of the last event the client was sent.
@@ -648,20 +653,36 @@ class EngineMapFeed:
     A viewer whose session changed or whose subscription was dropped is
     forgotten: the connection subscribes again for more. One whose permission
     lapsed while its subscription stands is kept: its client's map is cleared
-    (an empty snapshot), it is sent nothing while the lapse lasts, and it is
-    sent the whole map when the permission returns.
+    (an empty snapshot marked ``lapsed``, so the client can say why it is
+    empty), it is sent nothing while the lapse lasts, and it is sent the
+    whole map, unmarked, when the permission returns.
     """
 
     def __init__(self, server: Any) -> None:
         """A feed of ``server`` with no viewer and no timer."""
         self._server = server
         self._viewers: Dict[int, _Viewer] = {}
+        # Each open connection's turn, by connection id: kept past its viewer, dropped once the connection is gone
+        self._slots: Dict[int, _Slot] = {}
         self._timer: Optional[asyncio.Task] = None
 
     @property
     def viewers(self) -> int:
         """How many connections are being fed."""
         return len(self._viewers)
+
+    def _slot_of(self, conn_id: int) -> _Slot:
+        """The connection's turn to be delivered to, made the first time the connection subscribes."""
+        slot = self._slots.get(conn_id)
+        if slot is None:
+            slot = self._slots[conn_id] = _Slot()
+        return slot
+
+    def _drop_closed_slots(self) -> None:
+        """Forget the turn of every connection that is gone and has no delivery under way."""
+        for conn_id, slot in list(self._slots.items()):
+            if conn_id not in self._viewers and conn_id not in self._server._connections and not slot.busy:
+                del self._slots[conn_id]
 
     async def attach(self, conn: Any) -> None:
         """
@@ -670,14 +691,15 @@ class EngineMapFeed:
         A connection attached before is started again from a new snapshot:
         the new viewer is registered at once, so an update still queued for
         the one it replaces finds that viewer gone and is not sent, and the
-        snapshot waits for any delivery to the old one already under way.
+        snapshot waits for any delivery to the connection already under way,
+        to the viewer it replaces or to one forgotten before it.
 
         Args:
             conn: The subscribing connection (a ``MonitorCommands``).
         """
         conn_id = conn.get_connection_id()
-        previous = self._viewers.get(conn_id)
-        slot = previous.slot if previous is not None else _Slot()
+        self._drop_closed_slots()
+        slot = self._slot_of(conn_id)
         viewer = _Viewer(conn, getattr(conn, '_session_epoch', 0), slot)
         self._viewers[conn_id] = viewer
         try:
@@ -705,6 +727,7 @@ class EngineMapFeed:
     def stop(self) -> None:
         """Forget every viewer and end the timer (the server is shutting down, or a test is over)."""
         self._viewers.clear()
+        self._slots.clear()
         if self._timer is not None and not self._timer.done():
             self._timer.cancel()
         self._timer = None
@@ -741,6 +764,7 @@ class EngineMapFeed:
         for conn_id, viewer in list(self._viewers.items()):
             if not self._still_subscribed(conn_id, viewer):
                 del self._viewers[conn_id]
+        self._drop_closed_slots()
         if not self._viewers:
             return
 
@@ -810,6 +834,9 @@ class EngineMapFeed:
             if viewer.pending or scope is None:
                 body: Dict[str, Any] = {'action': 'engine_map', 'timestamp': time.time(), 'seq': viewer.seq}
                 body.update({kind: list(rows[kind].values()) for kind in _KINDS})
+                if scope is None:
+                    # The map is empty because the viewer may not see it, not because nothing runs: the client says so
+                    body['lapsed'] = True
             else:
                 body = {'removed': {}}
                 changed = False

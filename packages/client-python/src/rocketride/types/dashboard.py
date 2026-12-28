@@ -37,7 +37,7 @@ Usage:
 """
 
 from typing import Any, Dict, List, Literal, Optional, Union
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 
 
 class DASHBOARD_OVERVIEW(TypedDict):
@@ -411,6 +411,10 @@ class DASHBOARD_EVENT_ENGINE_MAP(_DASHBOARD_EVENT_BASE):
     controls: List[ENGINE_MAP_CONTROL]
     engines: List[ENGINE_MAP_ENGINE]
     globalSets: List[ENGINE_MAP_GLOBAL_SET]
+    # Present, and True, on the empty map sent when the subscriber's permission lapsed while the subscription
+    # stands: empty because they may not see it, not because nothing is running. The whole map follows, without
+    # this key, when the permission returns
+    lapsed: NotRequired[Literal[True]]
 
 
 class DASHBOARD_EVENT_ENGINE_MAP_UPDATE(_DASHBOARD_EVENT_BASE):

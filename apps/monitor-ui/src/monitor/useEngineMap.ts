@@ -57,6 +57,9 @@ const MAP_TYPES = ['dashboard'];
 /** The most engine and IGlobal changes kept for the Activity page (the Overview's hour chart knows a full list has lost its oldest). */
 export const MAX_CHANGES = 200;
 
+/** What the pages say when the map may not be seen: the subscription was refused, or the permission lapsed. */
+export const NO_PERMISSION = 'You do not have permission to view tasks and engines (task.monitor).';
+
 /** How often the view is rebuilt for the passing of time alone (ms): "draining too long" turns true by itself. */
 const CLOCK_TICK_MS = 30000;
 
@@ -265,7 +268,7 @@ function _subscribe(): void {
 		refused: (err) => {
 			const message = err instanceof Error ? err.message : String(err);
 			console.log(`[monitor] engine map subscription refused: ${message}`);
-			_error = /permission|denied|task\.monitor/i.test(message) ? 'You do not have permission to view tasks and engines (task.monitor).' : message;
+			_error = /permission|denied|task\.monitor/i.test(message) ? NO_PERMISSION : message;
 			_emit();
 		},
 	});
@@ -333,6 +336,9 @@ function _onEvent(raw: unknown): void {
 	const changes = _changesOf(_state, message.body);
 	if (changes.length > 0) _changes = [...changes, ..._changes].slice(0, MAX_CHANGES);
 	_state = applied.state;
+	// A snapshot says whether the map may be seen: one marked lapsed is empty because the permission went away
+	// while the subscription stands, and the next one, unmarked, is the map coming back with the permission
+	if (message.body.action === 'engine_map') _error = message.body.lapsed ? NO_PERMISSION : null;
 	_emit();
 }
 

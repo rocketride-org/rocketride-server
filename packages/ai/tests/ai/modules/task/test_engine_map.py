@@ -590,7 +590,71 @@ async def test_a_viewer_whose_permission_lapsed_is_cleared_kept_and_sent_the_who
     ]
     cleared = _bodies(conn)[1]
     assert (cleared['engines'], cleared['globalSets']) == ([], [])
+    # Only the cleared map is marked: the client tells "you may not see this" from "nothing is running"
+    assert ['lapsed' in body for body in _bodies(conn)] == [False, True, False]
+    assert cleared['lapsed'] is True
     assert _bodies(conn)[2]['controls'][0]['stats']['total'] == control.stats.totalCount
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_made_after_its_viewer_was_forgotten_mid_send_goes_out_after_that_send():
+    """The turn is the connection's: a snapshot asked for while an update to a forgotten viewer is being sent waits for it."""
+    engine = _engine('shape-hash:user-1')
+    control = _control(1, engine)
+    conn = _viewer(1)
+    gate, started, delivered = asyncio.Event(), [], []
+    gate.set()
+
+    async def send_event(event, body):
+        started.append(body['action'])
+        await gate.wait()
+        delivered.append(body['action'])
+
+    conn.send_event = send_event
+    feed = EngineMapFeed(_server([control], [conn]))
+    try:
+        await feed.attach(conn)
+        control.stats.totalCount += 1
+        gate.clear()
+        tick = asyncio.create_task(feed.tick())
+        for _ in range(_LOOP_TURNS):
+            await asyncio.sleep(0)
+        # The update's send is under way. The client drops its subscription and subscribes again
+        feed.detach(conn)
+        again = asyncio.create_task(feed.attach(conn))
+        for _ in range(_LOOP_TURNS):
+            await asyncio.sleep(0)
+        started_while_the_update_was_out = list(started)
+        gate.set()
+        await tick
+        await again
+    finally:
+        feed.stop()
+
+    assert started_while_the_update_was_out == ['engine_map', 'engine_map_update']
+    assert delivered == ['engine_map', 'engine_map_update', 'engine_map']
+
+
+@pytest.mark.asyncio
+async def test_the_turn_of_a_connection_that_closed_is_forgotten():
+    """A connection's turn is kept while it is open, with or without a viewer, and dropped once it is gone."""
+    control = _control(1, _engine('shape-hash:user-1'))
+    stays, leaves = _viewer(1), _viewer(2)
+    server = _server([control], [stays, leaves])
+    feed = EngineMapFeed(server)
+    try:
+        await feed.attach(stays)
+        await feed.attach(leaves)
+        feed.detach(leaves)
+        await feed.tick()
+        kept_while_open = sorted(feed._slots)
+        del server._connections[leaves.get_connection_id()]
+        await feed.tick()
+        kept_once_closed = sorted(feed._slots)
+    finally:
+        feed.stop()
+
+    assert (kept_while_open, kept_once_closed) == ([1, 2], [1])
 
 
 @pytest.mark.asyncio
