@@ -387,7 +387,8 @@ def delete_args(job: str, selector: str) -> List[str]:
     Returns:
         The command and its arguments.
     """
-    # kubectl takes no name beside a label selector, but a field selector for it
+    # kubectl takes no name beside a label selector, but a field selector for it. It lists by both, then deletes by name:
+    # a Job put in the place of the listed one in between goes too
     return [
         'delete',
         'job',
@@ -2122,7 +2123,7 @@ class K8sLauncher(Launcher):
 
     async def _delete(self, job: str, selector: str, timeout: float = CONST_CLI_TIMEOUT) -> bool:
         """
-        Delete the Job of a name that also matches a label selector, its pod with it; another's of that name stays.
+        Delete the Job of a name that also matches a label selector, its pod with it (``delete_args``).
 
         Args:
             job: The Job's name.

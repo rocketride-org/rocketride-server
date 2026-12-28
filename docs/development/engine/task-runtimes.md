@@ -488,10 +488,12 @@ made it, for that sweep.
 
 When a task ends or its start fails, the engine deletes the task's Job by its
 name and the label `rocketride.launch` together, so another run's Job of the
-same name stays. The label is on the Job alone and holds a random value for each
-start. The engine knows it before the create, so it also finds a Job whose
-create never answered. The sweep at startup goes by `rocketride.eas` instead:
-the launch values of an earlier run went with it.
+same name is not picked. `kubectl` lists by both and then deletes by the name:
+only a Job put in the place of the listed one in between is still hit. The label
+is on the Job alone and holds a random value for each start. The engine knows it
+before the create, so it also finds a Job whose create never answered. The sweep
+at startup goes by `rocketride.eas` instead: the launch values of an earlier run
+went with it.
 
 The task's pod is the first one whose `controller-uid` label holds the uid that
 `kubectl create` printed for the Job. Kubernetes puts that label and `job-name`
