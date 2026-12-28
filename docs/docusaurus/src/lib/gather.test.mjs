@@ -5,6 +5,7 @@ import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Buffer } from 'node:buffer';
 
 const require = createRequire(import.meta.url);
 const { pageDescription, nodeDescription, stampLastUpdate, stampSourcePath, pngSize, sizeExampleImages, gather, assertNoUnexpectedPlaceholders, EXPECTED_PLACEHOLDERS, withProviderIds, rewriteExampleRefs } = require('../../scripts/lib/gather.js');
