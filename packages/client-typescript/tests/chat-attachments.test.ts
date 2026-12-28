@@ -120,9 +120,7 @@ function bytes(count: number) {
 }
 
 /** The shared fixture's string-file cases (`answer_items.json`, `stringFile`), as the Python suite reads them. */
-const STRING_FILE: { rule: string; cases: Array<{ name: string; item: { type: string; value: Record<string, unknown> } }> } = JSON.parse(
-	readFileSync(join(__dirname, '../../client-python/tests/fixtures/answer_items.json'), 'utf8'),
-).stringFile;
+const STRING_FILE: { rule: string; cases: Array<{ name: string; item: { type: string; value: Record<string, unknown> } }> } = JSON.parse(readFileSync(join(__dirname, '../../client-python/tests/fixtures/answer_items.json'), 'utf8')).stringFile;
 
 /** A folder of this run's own, for the local files the cases read or must not read. */
 const LOCAL_DIR = mkdtempSync(join(tmpdir(), 'rr-attach-'));
@@ -410,7 +408,7 @@ describe('attachments are uploaded and sent by path', () => {
 
 	describe.each(['items', 'history'])('a string file in a wire object (%s)', (where) => {
 		it.each(STRING_FILE.cases)('is refused and nothing is read: $name', async ({ item }) => {
-			// Failing first: the object's string file was opened with fs/promises and its bytes uploaded to .tmp
+			// The object's string file is never opened with fs/promises, and nothing is uploaded to .tmp
 			const { client, sent } = scripted();
 			const opened = recordOpens(client);
 			const path = secretFile();
@@ -426,7 +424,7 @@ describe('attachments are uploaded and sent by path', () => {
 	});
 
 	it('refuses a string file put in a history entry, and sends nothing', async () => {
-		// Failing first: addHistory keeps an entry as given, so its item's path reached the upload
+		// addHistory keeps an entry as given, so the string file is caught when the question is sent
 		const { client, sent } = scripted();
 		const opened = recordOpens(client);
 		const question = new Question();
@@ -453,7 +451,9 @@ describe('attachments are uploaded and sent by path', () => {
 
 		await client.chat({ token: STAMPS.token, question });
 
-		const writes = storeCalls(sent).filter((call) => call.subcommand === 'fs_write').map((call) => Buffer.from(call.data as Uint8Array));
+		const writes = storeCalls(sent)
+			.filter((call) => call.subcommand === 'fs_write')
+			.map((call) => Buffer.from(call.data as Uint8Array));
 		expect(Buffer.concat(writes).equals(Buffer.from(payload))).toBe(true);
 		expect(question.items[0].value).toEqual({ mimeType: 'image/png', path: expect.stringMatching(/^\.tmp\/[0-9a-f]{32}\.png$/) });
 	});

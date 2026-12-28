@@ -64,7 +64,8 @@ def test_a_failed_answer_fails_the_tool_call():
         _extract()(result, 'answers')
 
 
-def test_a_string_entry_still_reads_as_text_and_no_answer_is_empty():
-    """An older engine's string entry is its text; no answer at all is ''."""
-    assert _extract()({'answers': ['plain']}, 'answers') == 'plain'
+def test_an_older_engines_string_entry_fails_the_call_and_no_answer_is_empty():
+    """An older engine's string entry is not an answer of this release: the tool call fails; no answer at all is ''."""
+    with pytest.raises(ValueError, match='not an answer of this release'):
+        _extract()({'answers': ['plain']}, 'answers')
     assert _extract()({'answers': []}, 'answers') == ''

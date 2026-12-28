@@ -344,7 +344,7 @@ class FakePipe:
         if self.data == b'fail':
             # The engine answers a close normally for an object the pipeline failed, with the error on the body
             return {'error': {'message': 'parse: bad input'}, 'traceId': 't-1'}
-        return {'answers': [self.data.decode().upper()]}
+        return {'answers': [_items_answer({'type': 'text', 'value': self.data.decode().upper()})]}
 
     async def cancel(self):
         self.cancelled = True
@@ -389,7 +389,7 @@ class PipeSDK(FakeSDK):
 
     async def send(self, token, data, **kwargs):
         self.ran.append(('send', token))
-        return {'answers': [data.upper()]}
+        return {'answers': [_items_answer({'type': 'text', 'value': data.upper()})]}
 
     async def tool(self, *, tool, address=None, token=None, **kwargs):
         self.ran.append(('tool', address or token))
@@ -404,7 +404,7 @@ def _pipe(args):
 
 
 def _said(*texts):
-    """The ``answers`` an MCP result carries for answers that are each one string: each read as one text item."""
+    """The ``answers`` an MCP result carries for answers that are each one text item."""
     return [{'answer': [{'type': 'text', 'value': text}], 'stopReason': 'end_turn'} for text in texts]
 
 
@@ -1397,18 +1397,17 @@ async def test_an_answers_items_come_back_in_order_with_media_by_link_and_never_
 
 
 @pytest.mark.asyncio
-async def test_an_answer_from_an_older_engine_still_reads_through_the_one_reader():
+async def test_an_answer_from_an_older_engine_is_said_to_be_unreadable_never_read_as_one():
+    # Failing first: each was read as an answer (text, a JSON object, a JSON list) and sent on as one
     sdk = AnsweringSDK({'answers': ['plain text', {'total': 5}, [1, 2]], 'objectId': 'o-1'})
     async with Client(_server(sdk)) as client:
         sent = await client.call_tool('execute_write', _function('send', {'token': INLINE, 'data': 'x'}))
 
     result = _payload(sent)['result']
-    assert not sent.is_error and result['objectId'] == 'o-1'
-    assert result['answers'] == [
-        *_said('plain text'),
-        {'answer': [{'type': 'json', 'value': {'total': 5}}], 'stopReason': 'end_turn'},
-        {'answer': [{'type': 'json', 'value': [1, 2]}], 'stopReason': 'end_turn'},
-    ]
+    assert result['objectId'] == 'o-1'
+    unreadable = {'answer': [], 'unreadable': 'This answer entry is not in a form this server can read.'}
+    assert result['answers'] == [unreadable, unreadable, unreadable]
+    assert 'plain text' not in sent.model_dump_json()
     assert [block.type for block in sent.content if block.type == 'resource_link'] == []
 
 

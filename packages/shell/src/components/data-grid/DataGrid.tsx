@@ -68,7 +68,7 @@ import type { GridColumnDefinition, HeaderFilterMode, IColumnFormat, IExportColu
 import { FilterStrip } from './FilterStrip';
 import type { IGridFilterDef } from './FilterStrip';
 import type { IDataGridPersistence } from './persistence';
-import { writeMeasuredLayout } from './persistence';
+import { copyLayout, writeMeasuredLayout } from './persistence';
 import { createMessageGridPersistence } from './gridConfigChannel';
 
 // One lazy shared message adapter backs every grid that supplies only a
@@ -1554,7 +1554,12 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 						// targeted the raw tableId — so Clear could never empty the
 						// sort Tabulator then restored. Ignore Tabulator's id and
 						// key EVERYTHING by the raw tableId.
-						persistenceReaderFunc: (_id: string, type: string) => persistenceRef.current?.read(tableId!, type) ?? false,
+						// A copy: Tabulator puts its live Column objects into the sort it is
+						// handed. In the stored value they would be saved with the next write,
+						// which hangs the page walking them.
+						persistenceReaderFunc: (_id: string, type: string) => {
+							return copyLayout(persistenceRef.current?.read(tableId!, type) ?? false);
+						},
 						// Through writeMeasuredLayout: a column layout measured while
 						// the grid is hidden (no width) is never saved.
 						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => {

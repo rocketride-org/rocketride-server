@@ -13,7 +13,7 @@
  */
 
 import React, { useState, type CSSProperties } from 'react';
-import { Button, LabelValue, MarkdownRenderer, MediaView, commonStyles } from 'shell';
+import { Banner, Button, LabelValue, MarkdownRenderer, MediaView, commonStyles } from 'shell';
 import { JsonTree } from 'shared/components/json-tree/JsonTree';
 import { isRecord } from 'shared/utils/jsonRecord';
 import { laneMediaName } from 'shared/utils/laneMedia';
@@ -147,7 +147,8 @@ const LaneMedia: React.FC<{ lane: string; item: unknown; caption?: string }> = (
 /**
  * One `answers` or `json` entry's pieces in order (lanePieces): a field
  * table for a record, markdown for text, the shell's MediaView for media,
- * and a failed answer's error.
+ * a failed answer's error, and one notice line for an answer an earlier
+ * version saved.
  *
  * @param props - The lane type, the entry and the view.
  * @returns The entry.
@@ -165,6 +166,12 @@ const AnswerEntry: React.FC<{ type: string; entry: unknown; simple: boolean }> =
 						<div key={i} style={styles.error}>
 							{piece.message}
 						</div>
+					);
+				case 'notice':
+					return (
+						<Banner key={i} variant="info">
+							{piece.text}
+						</Banner>
 					);
 				default:
 					return <MarkdownRenderer key={i} content={piece.text} untrusted />;

@@ -2,72 +2,34 @@
 // Shared answer rendering — used by render_answer and render_invoke (LLM Ask output)
 // =============================================================================
 //
-// An answer is read through the SDK's one reader (Answer.fromEntry),
-// so every form a trace carries draws the same: today's items form, the turn form,
-// an older Answer's dump, a bare string or JSON value. Its items are drawn in the
-// model's order (text, JSON, media, tool calls, tool results, reasoning), then its
-// error and its tokens. A media item never shows its inline bytes: `data` is
-// replaced by its size, and the preview draws from the item's link or stored file only.
+// An answer is read through the SDK's one reader (Answer.fromEntry), which knows
+// the two forms this release writes: the items form and the turn entry. Its items
+// are drawn in the model's order (text, JSON, media, tool calls, tool results,
+// reasoning), then its error and its tokens. A media item never shows its inline
+// bytes: `data` is replaced by its size, and the preview draws from the item's link
+// or stored file only. An answer the reader refuses (one a trace kept from an
+// earlier version) is one notice line, never drawn as if it were the answer.
 
 import { ReactElement } from 'react';
-import { Answer, isJsonItem, isKnownItem, isMediaItem, isReasoningItem, isTextItem, isToolCallItem, isToolResultItem, joinTextItems } from 'rocketride';
+import { isJsonItem, isKnownItem, isMediaItem, isReasoningItem, isTextItem, isToolCallItem, isToolResultItem, joinTextItems } from 'rocketride';
 import type { Item, MediaItem } from 'rocketride';
-import { MediaView, formatBytes } from 'shell';
+import { Banner, MediaView, formatBytes } from 'shell';
 import { RS } from './styles';
 import { JsonTree } from 'shared/components/json-tree';
 import { base64Bytes } from 'shared/utils/laneMedia';
+import { EARLIER_ANSWER_NOTICE, readSavedAnswer } from 'shared/utils/savedAnswer';
 
-/**
- * An answer as a trace carries it: an Answer's dump (`model_dump()`), or any
- * other form the SDK's reader reads (see {@link readTraceAnswer}).
- */
+/** An answer as a trace carries it: an Answer's dump (`model_dump()`), read by {@link readSavedAnswer}. */
 export type AnswerFields = unknown;
 
 /** The label each media item type is drawn under. */
 const MEDIA_LABELS: Record<MediaItem['type'], string> = { image: 'Image', audio: 'Audio', video: 'Video' };
 
-/**
- * An answer as the trace reads it, or null when the reader refuses it (it is
- * then drawn as its JSON, without inline bytes).
- *
- * @param a - The answer as the trace carries it.
- * @returns The Answer, or null.
- */
-export function readTraceAnswer(a: AnswerFields): Answer | null {
-	if (a === undefined || a === null) return null;
-	try {
-		return Answer.fromEntry(a);
-	} catch {
-		// Not an answer the reader knows: the caller draws it as its JSON instead, so nothing is hidden
-		return null;
-	}
-}
-
-/**
- * A value with every inline media payload replaced by its size, for a JSON
- * view: any object holding a string `mimeType` and a string `data` keeps its
- * other fields and gets `data: "<size> inline"`.
- *
- * @param value - Any JSON value.
- * @returns The value without inline bytes.
- */
-export function withoutInlineBytes(value: unknown): unknown {
-	if (Array.isArray(value)) return value.map(withoutInlineBytes);
-	if (value === null || typeof value !== 'object') return value;
-	const out: Record<string, unknown> = {};
-	// Parsed JSON: an object, read by its keys
-	const rec = value as Record<string, unknown>;
-	const inline = typeof rec.mimeType === 'string' && typeof rec.data === 'string' ? rec.data : undefined;
-	for (const [key, field] of Object.entries(rec)) {
-		out[key] = inline !== undefined && key === 'data' ? `${formatBytes(base64Bytes(inline))} inline` : withoutInlineBytes(field);
-	}
-	return out;
-}
-
 /** Short summary string for the collapsed row — first line of the answer, its error, or its media. */
 export function summaryAnswerFields(a: AnswerFields): string {
-	const answer = readTraceAnswer(a);
-	if (!answer) return '';
+	if (a === undefined || a === null) return '';
+	const answer = readSavedAnswer(a);
+	if (!answer) return EARLIER_ANSWER_NOTICE;
 	if (answer.error) return `Error: ${answer.error.message}`;
 	const text = answer.getText();
 	if (text) return text.length > 60 ? text.slice(0, 60) + '…' : text;
@@ -159,19 +121,10 @@ function renderItem(item: Item, key: number): ReactElement | null {
 /** Render an Answer payload using the shared format. */
 export function renderAnswerFields(a: AnswerFields): ReactElement | null {
 	if (a === undefined || a === null) return null;
-	const answer = readTraceAnswer(a);
+	const answer = readSavedAnswer(a);
 
-	// step: an entry the reader refuses is drawn as its JSON, with no inline bytes in the tree
-	if (!answer) {
-		return (
-			<div style={RS.section}>
-				<div style={RS.label}>Answer</div>
-				<div style={RS.sectionContent}>
-					<JsonTree data={withoutInlineBytes(a)} defaultExpanded={1} />
-				</div>
-			</div>
-		);
-	}
+	// step: an entry the reader refuses is one notice line, not the entry drawn as if it were the answer
+	if (!answer) return <Banner variant="info">{EARLIER_ANSWER_NOTICE}</Banner>;
 
 	// Only the scalar totals render here. Each model call carries its own usage on
 	// its own invoke row, so repeating the whole breakdown under the answer is noise

@@ -14,11 +14,12 @@ import { TurnController, type ChatRequest } from '../turns/turnController';
 
 /**
  * One `answers` entry as the chat shows it, read through the SDK's one reader
- * (every form a server writes): a failed answer as its error; an answer that
- * holds only text as that text; one that holds JSON or media as its items,
+ * (the two forms this release writes): a failed answer as its error; an answer
+ * that holds only text as that text; one that holds JSON or media as its items,
  * which the bubble draws in order. Tool calls, tool results and reasoning are
- * not shown. An entry the reader refuses, or an answer with nothing to show,
- * gives nothing.
+ * not shown. An entry the reader refuses (only a server of an earlier version
+ * writes one) is logged and gives nothing, as does an answer with nothing to
+ * show; a result with nothing to show says "No valid response received".
  *
  * @param entry - The entry as returned.
  * @param key - The result field it came from.
@@ -30,7 +31,7 @@ function answerResult(entry: unknown, key: string): TextResult | null {
 	try {
 		const answer = Answer.fromEntry(entry);
 		if (answer.error) return { text: answer.error.message, key, isError: true };
-		// step: read out inside the guard too: the reader takes a turn form's message unchecked, so reading it can throw
+		// step: read out inside the guard too, so one entry the readers cannot draw never hides the rest
 		text = answer.getText();
 		items = answer.items().filter((item) => isTextItem(item) || isJsonItem(item) || isMediaItem(item));
 	} catch (err) {

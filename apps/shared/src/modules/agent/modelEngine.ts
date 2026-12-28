@@ -83,6 +83,27 @@ function mediaKindOf(name: string, summary: ServiceSummary): MediaKind | undefin
 	return MEDIA_KINDS.find((kind) => out.includes(kind) && summary.classType?.includes(kind));
 }
 
+/** The lanes that carry media in: a node that gives media out of these only passes on or transforms what it was given (a source, a resizer, the parser of an object's raw data). */
+const MEDIA_IN_LANES: ReadonlySet<string> = new Set<string>([...MEDIA_KINDS, 'tags', '_source']);
+
+/**
+ * Whether a node may make media that costs, for the generation cap (approval.ts MEDIA_CAP), from what its catalog
+ * entry declares: it gives an image, audio or video lane out of a lane that carries no media (text, documents,
+ * questions, answers). That holds for generate_media's nodes and the speech nodes alike, and not for one that turns
+ * media it is given into other media. A node with no catalog entry counts. So does a node outside RocketRide's own
+ * namespace (OWN_PREFIX): a provider is `<developerId>.<name>`, so such a node is one a developer uploaded, and its
+ * lanes are only its own word for what its code calls. An upload under the platform's namespace (a standalone
+ * server's own developer id is `rocketride`) cannot be told from a platform node by its entry, so it is judged by its
+ * lanes. It is not generate_media's node choice, which stays mediaKindOf.
+ *
+ * @param provider - The node's provider, as a pipeline component names it.
+ * @param summary - The node's entry in the services list, as getServices serves it; undefined when the list has none.
+ */
+export function makesMedia(provider: string, summary: Pick<ServiceSummary, 'lanes'> | undefined): boolean {
+	if (!summary || !provider.startsWith(OWN_PREFIX)) return true;
+	return Object.entries(summary.lanes ?? {}).some(([from, out]) => !MEDIA_IN_LANES.has(from) && out.some((lane) => MEDIA_KINDS.some((kind) => kind === lane)));
+}
+
 /** The names of the nodes among the engine's service summaries whose full definitions are read: the providers' and the media nodes'. */
 function definedNodesOf(services: Readonly<Record<string, ServiceSummary>>): string[] {
 	return Object.entries(services).flatMap(([name, summary]) => (providerCredentialOf(name, summary) || mediaKindOf(name, summary) ? [name] : []));
@@ -531,7 +552,7 @@ function billedWith(failure: ModelFailure, tokens: Tokens | undefined): ModelFai
 
 /**
  * Reads what a pipeline answered into what the session acts on, or throws the failure it stands
- * for. The last answer is read by the SDK's one reader, whatever form the engine wrote it in, as
+ * for. The last answer is read by the SDK's one reader, in either form this release writes, as
  * items. A failure is the Answer's `error`, never its text. A turn answers with its items (text, tool
  * calls, reasoning); a node without native tool calling refuses before any provider call. The counts
  * are the answer's own, or the result's `tokens` key, where the response node sums them; every billed

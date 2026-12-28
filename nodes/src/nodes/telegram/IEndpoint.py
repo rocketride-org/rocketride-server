@@ -68,7 +68,7 @@ def _first_answer_text(results: Dict[str, Any]) -> str:
         The answer's text; '' when there is no answer or it failed.
 
     Raises:
-        ValueError: The answers entry is not an answer in any form.
+        ValueError: The answers entry is not an answer of this release.
     """
     answers = results.get('answers', [])
     if not answers:

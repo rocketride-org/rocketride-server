@@ -57,7 +57,7 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, ContextManager, Dict, Iterable, List, Optional, Set, Tuple
 
 from ai.web.metrics import _metrics  # the engine's own reference, never the public name
 from ai.common.model_pins import IMAGE_MODELS  # the one list; a model server's guard reads it too
@@ -108,6 +108,24 @@ _INFERENCE_MB_PER_MEGAPIXEL = 3072.0
 
 # How often a cancellable wait (a download, the model server's reply) checks ``is_cancelled``, in seconds
 CANCEL_POLL_S = 0.25
+
+#: How long a request's figures stay open for the reply of an image it cancelled on the model server, in
+#: seconds, counted from the cancel. The model server answers an inference request within 300 seconds of
+#: taking it (its own limit: its inference handler waits 300 seconds for the request's batch), and a reply
+#: after that limit says it timed out and carries no GPU time; the 30 seconds more are the request's and the
+#: reply's way between the engine and the server. The cancel comes after the send, so the bound ends after
+#: any reply that can carry GPU time. Past it the figures are sent without that image's GPU time (which then
+#: reaches the engine's totals only), and a warning says so.
+ABANDONED_IMAGE_HOLD_S = 330.0
+
+#: How many images one caller may have abandoned on the model server (cancelled while the server still draws
+#: them) before the caller's next image request waits, unsent, for one of them to finish or reach
+#: ``ABANDONED_IMAGE_HOLD_S``. A cancel loop then costs the server's GPU one image at a time, not one per cancel.
+ABANDONED_IMAGES_PER_CALLER = 1
+
+#: What a request waiting for its caller's abandoned image says (``generate``'s ``waiting``). Not "yours":
+#: callers who share one identity (every sender behind one owner's endpoint key) share the count
+WAITING_FOR_ABANDONED = 'Waiting for an earlier cancelled image to finish'
 
 #: The phases of a model's load that ``on_load`` hears, in order. ``downloading``: the files ``load`` reads
 #: that the Hugging Face cache lacks are fetched; ``done`` and ``total`` are bytes, the total the Hub lists
@@ -360,6 +378,25 @@ def _pipeline_files(sizes: Dict[str, int], components: Set[str], variant: Option
     return sorted(files)
 
 
+def _start_timer(seconds: float, expire: Callable[[], None]) -> threading.Timer:
+    """
+    Call ``expire`` once ``seconds`` have passed, on a daemon thread of its own, unless it is cancelled first.
+
+    The thread runs in a copy of the caller's context, as every thread of this package does.
+
+    Args:
+        seconds: The delay.
+        expire: What runs when it ends.
+
+    Returns:
+        The started timer; ``cancel()`` stops it.
+    """
+    timer = threading.Timer(seconds, contextvars.copy_context().run, args=(expire,))
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
 def _wait_cancellable(work: Callable[[], Any], is_cancelled: Callable[[], bool], cancelled: str) -> Any:
     """
     Run ``work`` on a worker thread and wait for it, polling ``is_cancelled`` every ``CANCEL_POLL_S``.
@@ -367,7 +404,9 @@ def _wait_cancellable(work: Callable[[], Any], is_cancelled: Callable[[], bool],
     A blocking call that has no cancel of its own (a model server's reply, a file download) cannot be
     stopped from outside, so on a cancel the wait is abandoned at once: the worker ends on its own and
     its result or error is dropped. The worker is a step of the request this call works for, so the
-    time it books (the GPU time ``ModelClient`` reads from a reply) lands there.
+    time it books (the GPU time ``ModelClient`` reads from a reply) lands there while the request's
+    figures are open; a late reply after a cancel is booked there only because ``_send_cancellable``
+    holds them open for it (:class:`_SentImage`).
 
     Args:
         work: The blocking call.
@@ -405,6 +444,180 @@ def _wait_cancellable(work: Callable[[], Any], is_cancelled: Callable[[], bool],
     if error[0] is not None:
         raise error[0]
     return result[0]
+
+
+def _billed_caller(owner: Any) -> Optional[Tuple[str, str]]:
+    """
+    Who an image is drawn for, as billing names them: the org and user of the caller bound to ``owner``.
+
+    The engine binds a caller to a node instance once, before the node runs
+    (``IInstanceBase.caller``). The abandoned-image count is the platform's,
+    kept by that caller, so it is read here from the instance's binding: a
+    node hands over itself and reads no identity. Only a node instance is
+    taken; any other object, one that merely carries a caller of its
+    maker's choosing, is refused.
+
+    Args:
+        owner: The node instance the image is drawn for, or None.
+
+    Returns:
+        ``(orgId, userId)``, or None for a call with no instance: every such call is one caller.
+        A binding with no caller reads as the engine's NO_CALLER, so those share one count too.
+
+    Raises:
+        TypeError: ``owner`` is not a node instance.
+    """
+    if owner is None:
+        return None
+    # Read when a node asks, not as this module loads: the model server loads the loader from here without rocketlib
+    from rocketlib import IInstanceBase
+
+    if not isinstance(owner, IInstanceBase):
+        raise TypeError('generate(owner=...) takes the node instance the image is drawn for')
+    caller = owner.caller
+    return (caller.orgId, caller.userId)
+
+
+class _SentImage:
+    """
+    One image sent to the model server from a worker: the hold on its request's figures, and, once
+    cancelled, its place among its caller's abandoned images.
+
+    The hold is the one ``rocketlib.process`` takes for a child process (``_hold_trace_open``): the
+    request's close waits for its release, so the GPU time the reply brings is booked to the request
+    (the worker is the request's step) before its figures are sent closed. It is released when the
+    worker ends, reply or error, or when ``ABANDONED_IMAGE_HOLD_S`` passes after a cancel, whichever
+    comes first, and only once.
+    """
+
+    def __init__(self, registry: '_AbandonedImages', caller: Optional[Tuple[str, str]], request: Optional[int]) -> None:
+        """
+        Hold the request's figures open (nothing to hold outside a request).
+
+        Args:
+            registry: The abandoned images it joins if it is cancelled.
+            caller: Who it is for (``generate``'s ``caller``).
+            request: The trace id of the request it is drawn for, or None.
+        """
+        self._registry = registry
+        self.caller = caller
+        self._request = request
+        self._lock = threading.Lock()
+        self._ended = False
+        self._abandoned = False
+        self._timer: Optional[threading.Timer] = None
+        #: Set once it has ended: its reply came, its worker failed, or its bound was reached
+        self.done = threading.Event()
+        if request is not None:
+            _metrics._hold_trace_open(request)
+
+    def abandon(self) -> None:
+        """The request was cancelled while the server draws it: it joins its caller's abandoned images until it ends."""
+        with self._lock:
+            if self._ended:
+                return
+            self._abandoned = True
+            self._registry._add(self)
+            self._timer = _start_timer(ABANDONED_IMAGE_HOLD_S, self.expire)
+
+    def end(self) -> bool:
+        """
+        It ended: release the request's figures, then leave its caller's abandoned images. Only the first call counts.
+
+        Returns:
+            True for the call that ended it.
+        """
+        with self._lock:
+            if self._ended:
+                return False
+            self._ended = True
+            abandoned, timer = self._abandoned, self._timer
+        if timer is not None:
+            timer.cancel()
+        # The figures first: the caller's next image is sent only after this one's are released
+        if self._request is not None:
+            _metrics._release_trace_hold(self._request)
+        if abandoned:
+            self._registry._remove(self)
+        self.done.set()
+        return True
+
+    def expire(self) -> None:
+        """The bound was reached with no reply: the request's figures are sent without this image's GPU time."""
+        if self.end():
+            logger.warning(
+                f'A cancelled image had no reply from the model server within {ABANDONED_IMAGE_HOLD_S:.0f} seconds: '
+                "its request's figures are sent without its GPU time, which reaches the engine's totals only"
+            )
+
+
+class _AbandonedImages:
+    """
+    The images each caller has abandoned on the model server and the server still draws, by caller.
+
+    A caller's next image waits, unsent, while the caller has ``ABANDONED_IMAGES_PER_CALLER`` of them.
+    """
+
+    def __init__(self) -> None:
+        """No caller has abandoned an image yet."""
+        self._lock = threading.Lock()
+        self._by_caller: Dict[Optional[Tuple[str, str]], List[_SentImage]] = {}
+
+    def _add(self, image: _SentImage) -> None:
+        """Count an abandoned image against its caller."""
+        with self._lock:
+            self._by_caller.setdefault(image.caller, []).append(image)
+
+    def _remove(self, image: _SentImage) -> None:
+        """An abandoned image ended: its caller no longer has it."""
+        with self._lock:
+            images = self._by_caller.get(image.caller, [])
+            if image in images:
+                images.remove(image)
+            if not images:
+                self._by_caller.pop(image.caller, None)
+
+    def _blocking(self, caller: Optional[Tuple[str, str]]) -> Optional[_SentImage]:
+        """The caller's oldest abandoned image while the caller has as many as allowed, else None."""
+        with self._lock:
+            images = self._by_caller.get(caller, [])
+            return images[0] if len(images) >= ABANDONED_IMAGES_PER_CALLER else None
+
+    def wait_turn(
+        self,
+        caller: Optional[Tuple[str, str]],
+        is_cancelled: Optional[Callable[[], bool]],
+        waiting: Optional[Callable[[str], ContextManager[Any]]],
+    ) -> None:
+        """
+        Return once the caller may send an image: it has fewer abandoned images than allowed.
+
+        No lock is held while it waits; the wait polls ``is_cancelled`` every ``CANCEL_POLL_S``, and
+        each abandoned image ends at the latest with its bound.
+
+        Args:
+            caller: Who the next image is for.
+            is_cancelled: Polled while waiting; None waits until the caller's turn.
+            waiting: Given ``WAITING_FOR_ABANDONED`` once, when there is a wait; the wait runs inside the
+                context it returns.
+
+        Raises:
+            ImageGenerationCancelled: is_cancelled returned True while waiting; nothing was sent.
+        """
+        blocking = self._blocking(caller)
+        if blocking is None:
+            return
+        with waiting(WAITING_FOR_ABANDONED) if waiting is not None else contextlib.nullcontext():
+            while blocking is not None:
+                if not blocking.done.wait(CANCEL_POLL_S) and is_cancelled is not None and is_cancelled():
+                    raise ImageGenerationCancelled(
+                        'Image generation was cancelled while it waited for an earlier cancelled image to finish'
+                    )
+                blocking = self._blocking(caller)
+
+
+#: Every caller's abandoned images on this engine: facades of different controls share the caller's count
+_ABANDONED = _AbandonedImages()
 
 
 def _missing_files(hub: Any, model_name: str, revision: str, variant: Optional[str]) -> List[Tuple[str, int]]:
@@ -497,8 +710,8 @@ class ImageGeneratorLoader(BaseLoader):
         os.path.join(os.path.dirname(__file__), 'requirements_image_generation.txt'),
     ]
     _DEFAULTS: dict = {}
-    # One image takes several GB beyond the weights; inference runs a call's prompts one after another
-    MAX_BATCH_SIZE = 2
+    # One image takes several GB beyond the weights, and prompts are drawn one after another: a shared call saves nothing
+    MAX_BATCH_SIZE = 1
 
     @staticmethod
     def prepare(
@@ -594,9 +807,9 @@ class ImageGeneratorLoader(BaseLoader):
         from ai.common.utils.cuda_utils import pick_torch_device, pick_torch_dtype
 
         # Step 2: the device, with the whole footprint: the weights and one image at the largest size
-        # allowed. That is also the peak of a batch of MAX_BATCH_SIZE, and of several batches sent to
-        # one copy at once: inference draws a call's prompts one after another, under the bundle's
-        # lock, so a copy never holds two images' working memory
+        # allowed. That is also the peak of several calls sent to one copy at once: inference draws
+        # its prompts one after another, under the bundle's lock, so a copy never holds two images'
+        # working memory
         weights_gb = _WEIGHTS_GB[model_name]
         memory_gb = round(weights_gb + ImageGeneratorLoader.inference_cost_mb({'pixels': MAX_PIXELS}) / 1024.0, 2)
         if allocate_gpu:
@@ -896,6 +1109,8 @@ class ImageGenerator:
         seed: Optional[int] = None,
         on_step: Optional[Callable[[int, int], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
+        owner: Any = None,
+        waiting: Optional[Callable[[str], ContextManager[Any]]] = None,
     ) -> bytes:
         """Draw one image for a prompt.
 
@@ -910,15 +1125,28 @@ class ImageGenerator:
             on_step: Called (step, total) after each denoising step. Local mode only:
                 under a model server it is never called (see ``reports_steps``).
             is_cancelled: Polled while the image is made; True stops it. Locally the
-                run stops at the next step. Under a model server the wait is
-                abandoned: the server finishes that image and its reply is dropped.
+                run stops at the next step, and nothing runs on. Under a model server
+                the wait is abandoned: the server finishes that image, its reply is
+                dropped, and its GPU time is still booked to this request, whose
+                figures wait for it up to ``ABANDONED_IMAGE_HOLD_S``. The image is then
+                the caller's abandoned one until it ends.
+            owner: The node instance the image is drawn for. Who it is for is read here, from
+                the caller the engine bound to it, as billing names them (``_billed_caller``):
+                a node hands over its binding, never an identity it read itself.
+                Under a model server, an image of a caller with
+                ``ABANDONED_IMAGES_PER_CALLER`` abandoned images waits, unsent, until
+                one of them ends. None: every call without one is one caller.
+            waiting: Under a model server, called with ``WAITING_FOR_ABANDONED`` when
+                the image must wait for the caller's abandoned one; the wait runs inside
+                the context it returns (a status that says so). None says nothing.
 
         Returns:
             The PNG file's bytes.
 
         Raises:
             ValueError: A parameter outside its bounds, or no image came back.
-            ImageGenerationCancelled: is_cancelled returned True.
+            ImageGenerationCancelled: is_cancelled returned True, also while the image
+                waited for the caller's abandoned one (nothing was sent then).
         """
         prompt = _check_text('prompt', prompt)
         params = resolve_parameters(negative_prompt, width, height, steps, guidance_scale, seed)
@@ -927,7 +1155,7 @@ class ImageGenerator:
         _metrics._count_engine('gpu_inference_count', 1)
 
         if self._proxy_mode:
-            rows = self._generate_remote(prompt, params, is_cancelled)
+            rows = self._generate_remote(prompt, params, is_cancelled, _billed_caller(owner), waiting)
         else:
             rows = self._generate_local(prompt, params, on_step, is_cancelled)
         if not rows or not rows[0].get('image_base64'):
@@ -935,14 +1163,24 @@ class ImageGenerator:
         return base64.b64decode(rows[0]['image_base64'])
 
     def _generate_remote(
-        self, prompt: str, params: Dict[str, Any], is_cancelled: Optional[Callable[[], bool]]
+        self,
+        prompt: str,
+        params: Dict[str, Any],
+        is_cancelled: Optional[Callable[[], bool]],
+        caller: Optional[Tuple[str, str]],
+        waiting: Optional[Callable[[str], ContextManager[Any]]],
     ) -> List[Dict[str, Any]]:
         """Run one generation on the model server; ``ModelClient`` books the server's GPU time.
+
+        The image is sent only once its caller has fewer than ``ABANDONED_IMAGES_PER_CALLER``
+        abandoned images (``_AbandonedImages.wait_turn``).
 
         Args:
             prompt: The checked prompt.
             params: The checked parameters (``resolve_parameters``).
             is_cancelled: Polled while waiting; True abandons the wait.
+            caller: Who the image is for (``generate``).
+            waiting: Says a wait for the caller's abandoned image (``generate``).
 
         Returns:
             The reply's result rows.
@@ -950,6 +1188,7 @@ class ImageGenerator:
         Raises:
             ImageGenerationCancelled: is_cancelled returned True while waiting.
         """
+        _ABANDONED.wait_turn(caller, is_cancelled, waiting)
         # The callables stay here: only data goes on the wire, and the server drops None values
         arguments = {
             'inputs': [prompt],
@@ -959,18 +1198,24 @@ class ImageGenerator:
         if is_cancelled is None:
             body = self._client.send_command('rrext_ms_inference', arguments)
         else:
-            body = self._send_cancellable(arguments, is_cancelled)
+            body = self._send_cancellable(arguments, is_cancelled, caller)
         return body.get('result') or []
 
-    def _send_cancellable(self, arguments: Dict[str, Any], is_cancelled: Callable[[], bool]) -> Dict[str, Any]:
+    def _send_cancellable(
+        self, arguments: Dict[str, Any], is_cancelled: Callable[[], bool], caller: Optional[Tuple[str, str]]
+    ) -> Dict[str, Any]:
         """Send the inference request from a worker and poll ``is_cancelled`` while it runs.
 
         The model-server protocol has no cancel: on a cancel the wait is abandoned,
-        the worker receives the server's reply when it comes and drops it.
+        the worker receives the server's reply when it comes and drops it. The
+        request's figures are held open until then (:class:`_SentImage`), so the
+        reply's GPU time is booked to the request that asked for the image, and the
+        image counts as its caller's abandoned one until it ends.
 
         Args:
             arguments: The ``rrext_ms_inference`` arguments.
             is_cancelled: Polled every ``CANCEL_POLL_S``.
+            caller: Who the image is for (``generate``).
 
         Returns:
             The reply body.
@@ -978,11 +1223,27 @@ class ImageGenerator:
         Raises:
             ImageGenerationCancelled: is_cancelled returned True before the reply came.
         """
-        body = _wait_cancellable(
-            lambda: self._client.send_command('rrext_ms_inference', arguments),
-            is_cancelled,
-            'Image generation was cancelled while the model server worked on it',
-        )
+        image = _SentImage(_ABANDONED, caller, _metrics._current())
+
+        def send() -> Any:
+            """The request, on the worker; its end (after ``ModelClient`` booked the reply) releases the hold."""
+            try:
+                return self._client.send_command('rrext_ms_inference', arguments)
+            finally:
+                image.end()
+
+        try:
+            body = _wait_cancellable(
+                send, is_cancelled, 'Image generation was cancelled while the model server worked on it'
+            )
+        except ImageGenerationCancelled:
+            # The worker runs on until the reply comes: the image is the caller's abandoned one until then
+            image.abandon()
+            raise
+        except BaseException:
+            # A failed reply already ended the image on the worker; a worker that never started did not
+            image.end()
+            raise
         return body or {}
 
     def _generate_local(

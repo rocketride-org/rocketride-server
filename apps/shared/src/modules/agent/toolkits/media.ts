@@ -40,8 +40,9 @@
  *   is asked or sent), and a model only when the user named one
  * - the act, `generate_media` on `[what, node title, model, description, connection line or null]`: a
  *   generation spends the user's provider credit and writes a file, so it asks unless granted (approval.ts),
- *   and past GENERATIONS_UNASKED_PER_TURN calls in one turn it asks even under Auto or the grant; a model the call
- *   names runs only on the node the person chose for the kind (mediaFor)
+ *   and past GENERATIONS_UNASKED_PER_TURN generations in one turn it asks even under Auto or the grant (the count
+ *   takes in requests into a run that may make media, too); a model the call names runs only on the node the
+ *   person chose for the kind (mediaFor)
  * - the node's status events, shown as the turn's progress while it generates, and the run's stop, which
  *   cancels the call and the node's generation with it
  * - what goes back: the model reads each item's stored path and type and a one-line note; the chat shows
@@ -52,13 +53,13 @@
  *   is in its context and the transcript; file_url links nothing but files under the caller's own .tmp.
  */
 
-import type { Answer, MediaItem } from 'rocketride';
+import type { Answer, MediaItem, RocketRideClient } from 'rocketride';
 
 import { MEDIA_KINDS, MEDIA_MODEL_NOUNS, MEDIA_NOUNS, MEDIA_TITLES, mediaReady, type MediaKind, type MediaOffer, type MediaSettings } from '../model';
-import { mediaFor, sendMedia, type MediaTarget } from '../modelEngine';
+import { makesMedia, mediaFor, sendMedia, type MediaTarget } from '../modelEngine';
 import { AgentTool, AgentToolkit, RefusedError, type ToolStep } from '../tools';
 import type { NeedsInputRequest } from '../turn';
-import { brief, findSecrets, textArg, type ClientGetter } from './common';
+import { brief, findSecrets, isJsonObject, textArg, type ClientGetter } from './common';
 
 // =============================================================================
 // CONSTANTS
@@ -74,10 +75,12 @@ export const MEDIA_ROW = 'media';
 export const GENERATE_MEDIA_TIMEOUT_MS = 30 * 60_000;
 
 /**
- * The most generate_media calls Auto or the media grant lets through with no card in one turn (one run's
- * approvals): past it each call asks, so text the model read cannot spend the person's credit without end.
- * It counts calls, not items: one call can return several items (a provider may answer one question with
- * more than one image), and how many it returns is not known before it runs.
+ * The most generations Auto or the media grant lets through with no card in one turn (one run's approvals), one
+ * count for all of them: generate_media calls, requests (chat, send, tool, a submit by token) into a run whose
+ * pipeline may make media, and submits that start such a pipeline with data (approval.ts MEDIA_CAP). Past it each
+ * asks, so text the model read cannot spend the person's credit without end. It counts calls, not items: one call
+ * can return several items (a provider may answer one question with more than one image), and how many it returns
+ * is not known before it runs.
  */
 export const GENERATIONS_UNASKED_PER_TURN = 4;
 
@@ -253,6 +256,41 @@ export class MediaToolkit extends AgentToolkit {
 // =============================================================================
 // HELPERS
 // =============================================================================
+
+/**
+ * A pipeline as the client sends it: every `{ "pipeline": { ... } }` wrapper taken off. The agent's read of a
+ * file takes one off (common.ts unwrap) and the client's send another, so a file wrapped twice still runs; this
+ * takes off all of them, so what is read here is never less than what runs.
+ *
+ * @param pipeline - The pipeline as a run call carries it.
+ */
+export function sentPipeline(pipeline: unknown): unknown {
+	let at = pipeline;
+	while (isJsonObject(at) && isJsonObject(at.pipeline)) at = at.pipeline;
+	return at;
+}
+
+/**
+ * The media nodes a pipeline holds, by title, in its order: each component whose node may make media that costs,
+ * as its entry in the engine's services list declares (modelEngine.ts makesMedia), that the list has no entry for,
+ * or that a developer uploaded outside RocketRide's own namespace, whatever it declares. A tool_pipe's inline
+ * sub-pipeline is wired on the same canvas, so its nodes are among the components; nothing outside the document is
+ * read. A pipeline with no component holds none, and the list is not read for it.
+ *
+ * @param pipeline - The pipeline as a run call carries it; read as the client sends it (sentPipeline).
+ * @throws When the services list cannot be read.
+ */
+export async function readPipelineMedia(client: Pick<RocketRideClient, 'getServices'>, pipeline: unknown): Promise<string[]> {
+	const sent = sentPipeline(pipeline);
+	const components = isJsonObject(sent) && Array.isArray(sent.components) ? sent.components.filter(isJsonObject) : [];
+	if (components.length === 0) return [];
+	const { services } = await client.getServices();
+	return components.flatMap((component) => {
+		if (typeof component.provider !== 'string') return [];
+		const summary = Object.hasOwn(services, component.provider) ? services[component.provider] : undefined;
+		return makesMedia(component.provider, summary) ? [summary?.title || component.provider] : [];
+	});
+}
 
 /**
  * The kind argument.

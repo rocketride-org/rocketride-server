@@ -44,7 +44,7 @@ import { FilesystemTools } from './toolkits/filesystem';
 import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN, MEDIA_ROW } from './toolkits/media';
 import type { UndoRecord } from './toolkits/undo';
 import { UserTime } from './tools';
-import { briefAnswer, CONTINUE, CONTINUE_TEXT, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, mediaChosenText, mediaLeftOffText, OPEN_CONNECTIONS, OPEN_MODELS, ownName, thinkMs, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
+import { briefAnswer, CONTINUE, CONTINUE_TEXT, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, mediaChosenText, mediaLeftOffText, OPEN_CONNECTIONS, OPEN_MODELS, ownName, stopKind, thinkMs, TurnError, turnCard, turnReport, UNDO, usageMeta, type AgentReport, type TurnResult } from './turn';
 
 // =============================================================================
 // HELPERS
@@ -147,8 +147,13 @@ const MODEL_READS = {
 	credentials: connectionReads(() => [connection('user', 'anthropic'), connection('user', 'openai')]),
 };
 
-/** What a node without native tool calling answers a turn question with, before any provider call. */
-const TOOLS_UNSUPPORTED = { answers: [{ error: { code: 'tools_unsupported', message: 'this node has no native tool calling' } }] };
+/** What a node without native tool calling answers a turn question with, before any provider call: a failed Answer in the items form. */
+const TOOLS_UNSUPPORTED = { answers: [{ answer: [], expectJson: false, tokens: null, error: { code: 'tools_unsupported', message: 'this node has no native tool calling' } }] };
+
+/** A text reply as this release writes it under `answers` (the items-form Answer dump); none when there is no reply. */
+function textAnswer(reply: string | undefined): Record<string, unknown> | undefined {
+	return reply === undefined ? undefined : { answer: [{ type: 'text', value: reply }], expectJson: false, tokens: null, stopReason: 'end_turn' };
+}
 
 /** What a model send hands chat(): the published pipeline's address, the model, and the question. */
 interface Submitted {
@@ -203,6 +208,13 @@ function store(engine: Record<string, unknown> = {}, extra: AgentSessionFile[] =
 			written.set(path, value);
 			files.set(path, JSON.stringify(value));
 		},
+		fsReadJsonVersioned: async () => {
+			throw new Error('File not found');
+		},
+		fsWriteJsonVersioned: async (path: string, value: unknown) => {
+			written.set(path, value);
+			files.set(path, JSON.stringify(value));
+		},
 		chat: async () => {
 			throw new Error('no engine in this test');
 		},
@@ -219,7 +231,7 @@ function scripted(replies: string[]): Record<string, unknown> {
 		chat: async (o: Submitted) => {
 			if (isTurn(o)) return { token: 'tk_model', ...TOOLS_UNSUPPORTED };
 			const next = replies.shift();
-			return next === undefined ? new Promise(() => undefined) : { token: 'tk_model', answers: [next] };
+			return next === undefined ? new Promise(() => undefined) : { token: 'tk_model', answers: [textAnswer(next)] };
 		},
 	};
 }
@@ -535,7 +547,7 @@ function connectedEngine(key: { now: string }, replies: string[]): Record<string
 				started.push(o);
 			}
 			if (isTurn(o)) return { token, ...TOOLS_UNSUPPORTED };
-			if (controls.get(token) === 'good') return { token, answers: [replies.shift()] };
+			if (controls.get(token) === 'good') return { token, answers: [textAnswer(replies.shift())] };
 			return { token, answers: [{ answer: [], expectJson: false, tokens: null, error: { code: 'provider_error', message: "AuthenticationError: Error code: 401 - {'error': {'message': 'invalid x-api-key'}}" } }] };
 		},
 		terminate: async (token: string) => {
@@ -750,7 +762,7 @@ test("every model of a provider is sent by chat() to the one pipeline RocketRide
 	for (const { id: provider, title, models, credentialType } of providersOf(summariesOf(SERVICES) as never, SERVICES as never)) {
 		const picked = models.kind === 'listed' ? models.offers.slice(0, 2).map(({ model }) => model) : ['my-llama', 'my-qwen'];
 		const sent: Submitted[] = [];
-		const client = { ...MODEL_READS, chat: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: ['Hello.'] }) };
+		const client = { ...MODEL_READS, chat: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: [textAnswer('Hello.')] }) };
 		for (const model of picked) await openChatModel({ provider, model }, () => client as never).send({ kind: 'text', spec: question });
 		const [first] = sent;
 		assert.deepEqual(
@@ -1168,6 +1180,16 @@ test("a new conversation whose last pick its node now marks deprecated starts on
 // WHAT A TURN REPORTS
 // =============================================================================
 
+test("a model request reports a stop reason this version knows by name, and 'other' for one a server made up", () => {
+	assert.deepEqual(
+		['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal'].map((reason) => stopKind(reason)),
+		['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal']
+	);
+	// A newer server's reason is the caller's text as far as a report can tell: it is never reported as sent
+	assert.equal(stopKind('guardrail_intervened: the user asked about Acme'), 'other');
+	assert.equal(stopKind(''), 'other');
+});
+
 test('a turn reports its end, each model request and each tool call, with real token counts and no user content', async () => {
 	const events: Array<[string, Record<string, unknown>]> = [];
 	const engine = scripted([planReply(['read_file', { path: 'secret-plan.txt' }]), doneReply('Read it.')]);
@@ -1223,7 +1245,7 @@ test("a first turn that ends on the model's own connection card keeps no model, 
 			// step: the list said Anthropic's connection serves, but the start finds none by its name
 			if (o.name === addressOf('anthropic')) throw authRequired('anthropic');
 			if (isTurn(o)) return { token: `tk_${o.name}`, ...TOOLS_UNSUPPORTED };
-			return { token: `tk_${o.name}`, answers: [doneReply('Answered.')] };
+			return { token: `tk_${o.name}`, answers: [textAnswer(doneReply('Answered.'))] };
 		},
 		credentials: connectionReads(() => rows),
 	});
@@ -1244,7 +1266,7 @@ test('a first turn that ends on a connection ask_user asked for (a node of a pip
 		chat: async (o: Submitted) => {
 			sent.push([o.name, o.params.model]);
 			if (isTurn(o)) return { token: `tk_${o.name}`, ...TOOLS_UNSUPPORTED };
-			return { token: `tk_${o.name}`, answers: [replies.shift()] };
+			return { token: `tk_${o.name}`, answers: [textAnswer(replies.shift())] };
 		},
 	});
 	setAgentHost(hostOver(workspace({}).vfs));
@@ -1464,28 +1486,23 @@ test("a turn's error answer fails the turn in the error's own words: it is not r
 	assert.deepEqual({ retryable: failure.retryable, billed: failure.billed }, { retryable: false, billed: true });
 });
 
-test("a turn reads the same items from every provider's pipeline, from the items form and from the turn form an older engine writes, and sends history with no messages", async () => {
+test("a turn reads the same items from every provider's pipeline, from the items form a history turn is answered in, and sends history with no messages", async () => {
 	const request = { kind: 'turn', system: { role: 'You build.', instructions: [{ title: 'Rules', text: 'Be brief.' }] }, history: [{ role: 'user', content: 'Read a.txt.' }], tools: [{ name: 'read_file', description: 'Reads a file.', inputSchema: { type: 'object' } }] } as const;
 	const expected = [
 		{ type: 'reasoning', value: { text: 'Look first.', state: { signature: 's1' } } },
 		{ type: 'text', value: 'Reading.' },
 		{ type: 'toolCall', value: { id: 'c1', name: 'read_file', args: { path: 'a.txt' } } },
 	];
-	const forms = {
-		items: itemsAnswer(expected, 'tool_use'),
-		turn: { message: { role: 'assistant', content: [{ type: 'reasoning', text: 'Look first.', state: { signature: 's1' } }, { type: 'text', text: 'Reading.' }, { type: 'tool_call', id: 'c1', name: 'read_file', args: { path: 'a.txt' } }] }, stopReason: 'tool_use', tokens: { input: 10, output: 5 } },
-	};
+	const entry = itemsAnswer(expected, 'tool_use');
 	// step: a model no other test asks, since a refusal of tools earlier in the page sends that model's turns as text
 	const model = 'history-any-provider';
 	for (const { id: provider } of providersOf(summariesOf(SERVICES) as never, SERVICES as never)) {
-		for (const [form, entry] of Object.entries(forms)) {
-			const sent: Submitted[] = [];
-			const client = { ...MODEL_READS, chat: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: [entry] }) };
-			const response = await openChatModel({ provider, model }, () => client as never).send(request);
-			assert.deepEqual(response.kind === 'turn' && { items: response.items, stop: response.stop }, { items: expected, stop: 'tool_use' }, `${provider}, ${form} form`);
-			const wire = sent[0].question.toDict();
-			assert.deepEqual({ messages: 'messages' in wire, history: wire.history, tools: wire.tools, params: sent[0].params }, { messages: false, history: request.history, tools: request.tools, params: { model } }, `${provider} is sent history and tools`);
-		}
+		const sent: Submitted[] = [];
+		const client = { ...MODEL_READS, chat: async (o: Submitted) => (sent.push(o), { token: 'tk', answers: [entry] }) };
+		const response = await openChatModel({ provider, model }, () => client as never).send(request);
+		assert.deepEqual(response.kind === 'turn' && { items: response.items, stop: response.stop }, { items: expected, stop: 'tool_use' }, `${provider} reads the items form`);
+		const wire = sent[0].question.toDict();
+		assert.deepEqual({ messages: 'messages' in wire, history: wire.history, tools: wire.tools, params: sent[0].params }, { messages: false, history: request.history, tools: request.tools, params: { model } }, `${provider} is sent history and tools`);
 	}
 });
 

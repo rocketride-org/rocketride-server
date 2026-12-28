@@ -2,8 +2,8 @@
 """A pipeline's answers as a tool result carries them: items in order, media by link, never by bytes.
 
 Every entry under a pipeline result's ``answers`` key is read through the SDK's one reader,
-``Answer.fromEntry``, whatever form the engine wrote it in (the items form, a string or a JSON value
-from an older engine, the turn form), and becomes ``{answer: [items], stopReason, error, tokens}``
+``Answer.fromEntry``, in either form the engine writes (the items form, the turn form; any other entry
+is said to be unreadable), and becomes ``{answer: [items], stopReason, error, tokens}``
 holding only what a tool result may carry (``linked_result``):
 
 - a ``text`` item as its text, a ``json`` item as its value;

@@ -24,12 +24,12 @@ const result = (answers: unknown[]): PIPELINE_RESULT => ({ name: 'result', path:
 const bot = (extra: Partial<ChatMessage>): ChatMessage => ({ id: 1, sender: 'bot', text: '', timestamp: '09:00', ...extra });
 
 describe('extractTextFromResult', () => {
-	it('reads the items form and every older form through the one reader', () => {
+	it('reads the two forms this release writes through the one reader, and skips what an earlier version wrote', (t) => {
+		t.mock.method(console, 'log', () => undefined);
 		const items = extractTextFromResult(result([{ answer: [{ type: 'text', value: 'New form.' }], expectJson: false, tokens: null, stopReason: 'end_turn' }]));
 		assert.deepEqual(items, [{ text: 'New form.', key: 'answers' }]);
-		assert.deepEqual(extractTextFromResult(result(['Old string.'])), [{ text: 'Old string.', key: 'answers' }]);
-		assert.deepEqual(extractTextFromResult(result([{ answer: 'Old dump.', expectJson: false, tokens: null }])), [{ text: 'Old dump.', key: 'answers' }]);
 		assert.deepEqual(extractTextFromResult(result([{ message: { role: 'assistant', content: 'Turn form.' }, stopReason: 'end_turn' }])), [{ text: 'Turn form.', key: 'answers' }]);
+		assert.deepEqual(extractTextFromResult(result(['Old string.', { answer: 'Old dump.', expectJson: false, tokens: null }])), []);
 	});
 
 	it('keeps an answer that holds media as its items, in order, with its plain text', () => {
@@ -45,7 +45,8 @@ describe('extractTextFromResult', () => {
 
 	it('skips an answer that fails as it is read out (a turn with no content) and shows the entries after it', (t) => {
 		t.mock.method(console, 'log', () => undefined);
-		assert.deepEqual(extractTextFromResult(result([{ message: { role: 'assistant' } }, 'Still here.'])), [{ text: 'Still here.', key: 'answers' }]);
+		const after = { answer: [{ type: 'text', value: 'Still here.' }], expectJson: false, tokens: null };
+		assert.deepEqual(extractTextFromResult(result([{ message: { role: 'assistant' } }, after])), [{ text: 'Still here.', key: 'answers' }]);
 	});
 });
 

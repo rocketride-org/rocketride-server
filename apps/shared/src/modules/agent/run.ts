@@ -54,7 +54,7 @@ import { findApp, InventoryToolkit, readApps } from './toolkits/inventory';
 import { GENERATE_MEDIA_TIMEOUT_MS, GENERATE_MEDIA_TOOL, MediaToolkit } from './toolkits/media';
 import { NodeToolkit } from './toolkits/nodeTools';
 import { validateNote, validateSaved, type SaveValidation } from './toolkits/pipelineValidate';
-import { byToken, fileOf, NOT_ALLOWED, RocketRideClientToolkit, RUN_METHODS, RunLedger, sentTo } from './toolkits/rocketrideClient';
+import { byToken, fileOf, NOT_ALLOWED, requestRun, RocketRideClientToolkit, RUN_METHODS, RunLedger } from './toolkits/rocketrideClient';
 import { TRACE_MARK } from './toolkits/runTrace';
 import { SampleToolkit } from './toolkits/sample';
 import { screenNotes } from './toolkits/screenNotes';
@@ -358,10 +358,17 @@ export class CheckRecord implements FinishRule {
 		for (const run of this.runs) if (run.path === path) run.path = undefined;
 	}
 
-	/** The pipeline file a run call is about: the one it starts, or the one the run it sends to was started from. */
+	/**
+	 * The pipeline file a run call is about: the one the run it sends a request to was started from (requestRun: a
+	 * send, a chat, a submit by token), or the one it starts. A tool call runs one node's tool, not the pipeline, so it
+	 * is about none.
+	 */
 	private pipelineOf(method: unknown, params: unknown): string | undefined {
-		if (RUN_METHODS.has(String(method))) return fileOf(Array.isArray(params) ? params[0] : undefined);
-		return this.runs.find((run) => run.token === sentTo(method, params))?.path;
+		const name = String(method);
+		const given: readonly unknown[] = Array.isArray(params) ? params : [];
+		const into = name === 'tool' ? undefined : requestRun(name, given);
+		if (into) return this.runs.find((run) => run.token === into.token)?.path;
+		return RUN_METHODS.has(name) ? fileOf(given[0]) : undefined;
 	}
 
 	/** The record of a pipeline's test run, made on first use. */

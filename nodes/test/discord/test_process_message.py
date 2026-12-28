@@ -768,7 +768,9 @@ class TestMetadataAndEvents:
         module = sys.modules['_discord_node.IEndpoint']
         endpoint, _pipe = self._pipeline_endpoint()
         entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
+        entry.response.toDict.return_value = {
+            'answers': [{'answer': [{'type': 'text', 'value': 'ok'}], 'expectJson': False, 'tokens': None}]
+        }
         with mock.patch.object(module, 'getObject', return_value=entry):
             assert endpoint._run_text_pipeline('hello', 44, 55, {}) == 'ok'  # no rocketlib.engine: still ingests
 
@@ -1236,7 +1238,9 @@ class TestThreadHistoryContext:
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
+        entry.response.toDict.return_value = {
+            'answers': [{'answer': [{'type': 'text', 'value': 'ok'}], 'expectJson': False, 'tokens': None}]
+        }
 
         with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline(
@@ -2646,7 +2650,7 @@ class TestNonAnswerRetry:
         # The real text pass, with only the engine object faked: the failure is recorded where the node records it
         endpoint._run_text_pipeline = mock.Mock(side_effect=IEndpoint._run_text_pipeline.__get__(endpoint))
         responses = [
-            {'answers': ['Thought: one']},
+            {'answers': [{'answer': [{'type': 'text', 'value': 'Thought: one'}], 'expectJson': False, 'tokens': None}]},
             {
                 'answers': [
                     {
@@ -2660,7 +2664,7 @@ class TestNonAnswerRetry:
                     }
                 ]
             },
-            {'answers': ['never asked']},
+            {'answers': [{'answer': [{'type': 'text', 'value': 'never asked'}], 'expectJson': False, 'tokens': None}]},
         ]
         entries = []
         for response in responses:
@@ -2741,7 +2745,9 @@ class TestNonAnswerRetry:
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
+        entry.response.toDict.return_value = {
+            'answers': [{'answer': [{'type': 'text', 'value': 'ok'}], 'expectJson': False, 'tokens': None}]
+        }
 
         with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline('q', 44, 55, {'correlationId': '55'})

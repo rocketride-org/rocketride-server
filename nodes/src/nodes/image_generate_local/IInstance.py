@@ -36,7 +36,8 @@ events say which of the two is happening, with the bytes of the download, so a
 long first call never looks hung.
 """
 
-from typing import Any, Dict
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator
 
 from rocketlib.config import ConfigView
 
@@ -82,6 +83,21 @@ def say_load(job: MediaJob, progress: LoadProgress) -> None:
         job.status('loading', f'Loading the image model {where}')
     elif progress.phase == LOAD_REMOTE:
         job.status('loading', 'Loading the image model on the model server')
+
+
+@contextmanager
+def say_wait(job: MediaJob, message: str) -> Iterator[None]:
+    """
+    Say a wait before the image is sent, as ``queued``, and the generation again the moment it ends.
+
+    Args:
+        job: This call's job.
+        message: What the wait is for (the facade's ``WAITING_FOR_ABANDONED``).
+    """
+    with job.working(message, status='queued'):
+        yield
+    # The block put the outer status back: say it now, not at the next interval
+    job.emit()
 
 
 class IInstance(MediaBase):
@@ -142,7 +158,8 @@ class IInstance(MediaBase):
         and a cancel is seen throughout: the facade ends a download's wait at
         once, stops at the next step locally, or abandons the model server's
         reply, and the base turns its ``ImageGenerationCancelled`` into the one
-        cancel.
+        cancel. Under a model server an image of a caller whose cancelled image
+        the server still draws waits for it first, said as ``queued``.
 
         Args:
             question: The question; its text is the prompt.
@@ -170,12 +187,16 @@ class IInstance(MediaBase):
                 )
 
         with job.working('Generating the image'):
-            # The facade takes its own inference lock: never hold generator.lock around this call
+            # The facade takes its own inference lock: never hold generator.lock around this call. It reads
+            # who the image is for from this binding: under a model server it counts the caller's cancelled
+            # images still drawn, and a wait for one is said as queued
             png = generator.generate(
                 prompt,
                 **params,
                 on_step=job.progress if generator.reports_steps else None,
                 is_cancelled=job.is_cancelled,
+                owner=self,
+                waiting=lambda message: say_wait(job, message),
             )
 
         yield MediaPart(

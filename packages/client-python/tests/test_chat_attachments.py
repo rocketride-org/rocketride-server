@@ -407,7 +407,7 @@ def _opened_paths(monkeypatch):
 @pytest.mark.parametrize('where', ['items', 'history'])
 @pytest.mark.parametrize('case', STRING_FILE['cases'], ids=lambda case: case['name'])
 def test_resolve_attachments_refuses_a_string_file_in_a_wire_dict_and_reads_nothing(case, where, tmp_path, monkeypatch):
-    # Failing first: the dict's string file was opened and its bytes uploaded to .tmp
+    # The dict's string file is never opened, and nothing is uploaded to .tmp
     local = tmp_path / 'secret.txt'
     local.write_bytes(b'not for upload')
     item = copy.deepcopy(case['item'])
@@ -424,7 +424,7 @@ def test_resolve_attachments_refuses_a_string_file_in_a_wire_dict_and_reads_noth
 
 
 def test_a_string_file_set_on_a_built_value_is_refused_when_sent(tmp_path, monkeypatch):
-    # Failing first: a model value changed after it was built reached the upload with its string path
+    # A model value changed after it was built is checked again when sent, so its string path never reaches the upload
     local = tmp_path / 'secret.txt'
     local.write_bytes(b'not for upload')
     question = _plain_question()

@@ -138,9 +138,7 @@ export function tmpFileName(mimeType: string | null | undefined, fileName = ''):
  */
 export function checkLocalFile(file: unknown): Exclude<UploadSource, string> {
 	if (typeof file === 'string') {
-		throw new Error(
-			"a media item's file cannot be a string: pass the local file as a Blob or File, its bytes or a stream of its bytes (in Node, fs.createReadStream(path)), or name a stored file in path",
-		);
+		throw new Error("a media item's file cannot be a string: pass the local file as a Blob or File, its bytes or a stream of its bytes (in Node, fs.createReadStream(path)), or name a stored file in path");
 	}
 	// Taken as the caller gave it: the upload (fsUpload) refuses a value that is none of the UploadSource kinds
 	return file as Exclude<UploadSource, string>;

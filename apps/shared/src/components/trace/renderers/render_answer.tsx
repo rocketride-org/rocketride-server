@@ -13,7 +13,7 @@ interface AnswerData {
 	answers: AnswerFields;
 }
 
-/** True for `{answers: <an answer in any form the SDK reader reads>}`: an Answer's dump, a string, a JSON value. */
+/** True for a trace step holding `answers` (an Answer's dump; one the reader refuses is drawn as the earlier-version notice). */
 export function isAnswer(data: unknown): data is AnswerData {
 	if (!data || typeof data !== 'object') return false;
 	const d = data as Record<string, unknown>;

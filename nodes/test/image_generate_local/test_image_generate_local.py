@@ -30,7 +30,7 @@ import sys
 import threading
 import zlib
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence
 
 import pytest
 
@@ -45,6 +45,8 @@ from ai.common.models.vision.image_generation import (
     LOAD_DOWNLOADING,
     LOAD_LOADING,
     LOAD_REMOTE,
+    WAITING_FOR_ABANDONED,
+    _billed_caller,
     LoadProgress,
 )
 
@@ -113,8 +115,10 @@ class FakeGenerator:
         seed: Optional[int] = None,
         on_step: Optional[Callable[[int, int], None]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
+        owner: Any = None,
+        waiting: Optional[Callable[[str], ContextManager[Any]]] = None,
     ) -> bytes:
-        """Run the steps, then return the PNG."""
+        """Wait for the caller's abandoned image when the factory says there is one, run the steps, return the PNG."""
         self.calls.append(
             {
                 'prompt': prompt,
@@ -125,8 +129,13 @@ class FakeGenerator:
                 'guidance_scale': guidance_scale,
                 'seed': seed,
                 'on_step': on_step,
+                'owner': owner,
             }
         )
+        if self._factory.abandoned_wait is not None and waiting is not None:
+            # As the real facade does under a model server: the wait runs inside the node's context
+            with waiting(WAITING_FOR_ABANDONED):
+                self._factory.abandoned_wait()
         for step in range(1, steps + 1):
             # The time one denoising step takes, on the clock the node's jobs read
             self._factory.clock.sleep(1.0)
@@ -171,6 +180,8 @@ class Factory:
         self.clock = FakeClock()
         self.after_step: Optional[Callable[[int], None]] = None
         self.after_phase: Optional[Callable[[LoadProgress], None]] = None
+        # Set: each image first waits for the caller's abandoned one, which is this call's run
+        self.abandoned_wait: Optional[Callable[[], None]] = None
         self.building: Optional[threading.Event] = None
         self.release: Optional[threading.Event] = None
 
@@ -386,6 +397,26 @@ def test_under_a_model_server_no_step_callback_is_passed(monkeypatch):
     node.writeQuestions(question())
 
     assert built.made[0].calls[0]['on_step'] is None
+    assert node.instance.answers[0].error is None
+
+
+def test_the_node_hands_the_facade_its_binding_and_says_a_wait_for_the_callers_cancelled_image(monkeypatch):
+    """The facade gets the node's binding, from which it reads the caller as billing names it; its wait is said as queued."""
+    built = Factory(reports_steps=False)
+    monkeypatch.setattr(global_module, 'ImageGenerator', built)
+    node = _node(_global(), built)
+    node._caller = {'orgId': 'org-1', 'userId': 'user-1', 'teamId': 'team-1', 'correlationId': 'c-1'}
+    built.abandoned_wait = lambda: None
+
+    node.writeQuestions(question())
+
+    # The node hands over itself, never an identity it read: the platform reads who the image is for
+    assert built.made[0].calls[0]['owner'] is node
+    assert _billed_caller(node) == ('org-1', 'user-1')
+    waited = f'{WAITING_FOR_ABANDONED}.'
+    assert _in_order(_said(node), ['Generating the image.', waited, 'Generating the image.', 'The image is ready.'])
+    events = [data for kind, data in node.instance.events if kind == STATUS_EVENT]
+    assert {e['status'] for e in events if e['message'] == waited} == {'queued'}
     assert node.instance.answers[0].error is None
 
 

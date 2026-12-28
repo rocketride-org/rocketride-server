@@ -3,7 +3,7 @@ The OSS per-user desktop list (plan 9.1, B41): ``ai/account/desktop.py``
 and the account-layer behaviour built on it.
 
 - ``FileDesktopBackend`` — one JSON document per user in the raw store:
-  round trip, missing/corrupt reads as "never written", id validation.
+  round trip, missing reads as "never written", unreadable raises, id validation.
 - ``AccountBase.desktop_app_ids`` / ``decorate_desktop`` — the first read
   seeds the inventory; later reads keep what the user chose.
 - ``handle_app`` desktop writes — change the list, push the account.
@@ -31,7 +31,7 @@ import pytest
 from ai.account import manifest_push
 from ai.account.base import AccountBase, InventoryUnavailableError
 from ai.account.deployment_backend import FileDeploymentBackend
-from ai.account.desktop import DESKTOP_FORMAT_VERSION, FileDesktopBackend
+from ai.account.desktop import DESKTOP_FORMAT_VERSION, FileDesktopBackend, UnreadableDesktopError
 from ai.account.store_providers.memory import MemoryStore
 
 
@@ -196,16 +196,40 @@ async def test_backend_document_path_and_shape():
     }
 
 
+#: Documents that are there but are not a desktop this version reads.
+_UNREADABLE = [
+    'not json{',
+    '',
+    'null',
+    '[]',
+    '{"version": 2, "apps": ["rocketride.sql"], "folders": {}}',
+    '{"version": "1", "apps": []}',
+    '{"version": 1, "apps": ["rocketride.sql", 5]}',
+]
+
+
 @pytest.mark.asyncio
-async def test_backend_corrupt_or_newer_document_reads_as_never_written():
-    store = MemoryStore()
-    backend = FileDesktopBackend(store)
-    await store.write_file(FileDesktopBackend.path('local', 'local'), 'not json')
-    assert await backend.read('local', 'local') is None
-    await store.write_file(FileDesktopBackend.path('local', 'local'), '{"version": 99, "apps": []}')
-    assert await backend.read('local', 'local') is None
-    await store.write_file(FileDesktopBackend.path('local', 'local'), '{"version": 1, "apps": [1]}')
-    assert await backend.read('local', 'local') is None
+@pytest.mark.parametrize('text', _UNREADABLE)
+async def test_an_unreadable_document_is_never_written_over(text, pushes):
+    """Reads list the apps with nothing on the desktop, changes are refused with the reason, and the file stays as it is."""
+    acct = _Account()
+    backend = acct._desktop_backend()
+    path = FileDesktopBackend.path('local', 'local')
+    await backend._store.write_file(path, text)
+
+    with pytest.raises(UnreadableDesktopError):
+        await backend.read('local', 'local')
+    listed = await acct.handle_app(_conn(), _req('list'))
+    assert [(a['appStatus'], a['onDesktop']) for a in listed['body']['apps']] == [('free', False), ('free', False)]
+    public = await acct.handle_public(_conn(), {'command': 'rrext_public_catalog', 'arguments': {}})
+    assert [a['onDesktop'] for a in public['body']['apps']] == [False, False]
+    for sub in ('desktop_add', 'desktop_remove'):
+        refused = await acct.handle_app(_conn(), _req(sub, appId='rocketride.sql'))
+        assert refused['success'] is False
+        assert 'could not be read' in refused['message'] and path in refused['message']
+
+    assert await backend._store.read_file(path) == text
+    assert pushes == []
 
 
 @pytest.mark.parametrize('bad', ['', '..', '../x', 'a/b', '.hidden', 'a\\b', 'x' * 129])

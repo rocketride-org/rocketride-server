@@ -23,8 +23,8 @@
 // =============================================================================
 // FROZEN shell-api contract — ShellApiV1 — never edit by hand
 // =============================================================================
-// Generated:     2026-12-28T19:05:02.850Z
-// Source commit: e6670d5ff4df686a452b92f776af4437fc92ac10
+// Generated:     2026-12-28T22:42:43.619Z
+// Source commit: b5c0cc7419060a4028daea709f089d3e44b0658b
 // Generator:     dts-bundle-generator@9.5.1
 // Produced by:   ./builder shell:freeze
 // =============================================================================
@@ -1622,8 +1622,9 @@ export interface PIPELINE_RESULT {
      * - Fields with type "answers": one entry per AI answer. Never read an entry as a string:
      *   read each with `Answer.fromEntry(entry)` (or `answerItems(entry)` for its items). This
      *   server writes an Answer's dump, its content a list of items
-     *   (`{ answer: [{ type: 'text', value: '...' }], stopReason: 'end_turn', ... }`); an older
-     *   one writes a string, a JSON value or a turn object, which the reader also reads.
+     *   (`{ answer: [{ type: 'text', value: '...' }], expectJson: false, stopReason: 'end_turn', ... }`),
+     *   or for a turn-mode Question the turn entry `{ message, stopReason, ... }`; the reader
+     *   refuses anything else, such as the string or JSON value an earlier version wrote.
      * - Other types: depends on pipeline configuration
      *
      * Common field names: "text", "output", "content", "data", "result", "answers"
@@ -6464,8 +6465,9 @@ export declare function createSequelize(opts: CreateSequelizeOptions): Sequelize
  * The server reaps a pipe that receives no call for 60 seconds and rolls its
  * transaction back. The SDK sends no keepalive: keep a transaction's
  * statements together, and do not hold one open across a wait for a person.
- * After a reap the next call on the transaction fails with the server's
- * error, and nothing of it is committed but what no rollback undoes (above).
+ * After a reap the next statement or commit fails with the code
+ * `PIPE_RECLAIMED` and the transaction has ended: nothing of it is committed
+ * but what no rollback undoes (above), and `rollback()` answers `ok: true`.
  */
 export interface DatabaseTransaction {
     /** Whether the transaction still takes statements (no commit, rollback or close yet). */
@@ -6508,7 +6510,10 @@ export interface DatabaseTransaction {
      * transaction has ended. A refusal carries the PipeException `code`
      * `TRANSACTION_NOT_COMMITTED` only when the transaction wrote nothing (no
      * statement or insert batch ran in it, savepoint statements aside), so
-     * nothing of it can be in the database. Every other failure (any other
+     * nothing of it can be in the database. The code `PIPE_RECLAIMED` says the
+     * pipe was reaped idle before the commit, which never ran (on MySQL a
+     * DDL statement in the transaction had already committed the work before
+     * it). Every other failure (any other
      * refusal, the database failing the COMMIT, an answer that never came)
      * leaves the outcome unknown: some or all of it may have been committed.
      */
@@ -6519,7 +6524,7 @@ export interface DatabaseTransaction {
      * Roll back and close the pipe. Once the transaction has ended it never
      * rejects, so a rollback in a `catch` never replaces the error it handles:
      * `ok: true` only when it certainly ended without a commit (rolled back,
-     * closed, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
+     * closed, reaped idle, or a commit refused with `TRANSACTION_NOT_COMMITTED`), answered
      * once the pipe has closed when another rollback or close is still under
      * way; `ok: false` when it committed or when a commit's outcome is unknown
      * (any other commit failure, or an answer that never came or has not come
@@ -6894,6 +6899,48 @@ export declare class DatabaseApi {
         sequelizeOptions?: import("sequelize").Options;
     }): import("sequelize").Sequelize;
 }
+/**
+ * Whether a path's file name is `.npmrc`, the one file a pack is refused for
+ * by its content.
+ *
+ * Read as `isEnvFile` reads a name (any case, either reading of the name,
+ * without leading whitespace or trailing dots and whitespace), and by its 8.3
+ * short name (`NPMRC~1`). The name alone refuses nothing: an `.npmrc` is
+ * refused only when `npmrcHoldsToken` finds a registry credential in it.
+ * Mirrors the Python SDK's and the server's `is_npmrc_file`.
+ *
+ * @param path - A file path, relative or absolute, with `/` or `\` separators.
+ * @returns True when the file name is `.npmrc`.
+ */
+export declare function isNpmrcFile(path: string): boolean;
+/**
+ * Whether an `.npmrc`'s content holds a registry credential, which refuses
+ * the pack carrying it.
+ *
+ * The content is read as npm reads it (UTF-8, ini 2.0.0's `decode`): lines
+ * split at `\r` and `\n`; a key is the text before a line's first `=`, the
+ * value the text after it; each is trimmed of every whitespace JavaScript's
+ * `trim` drops (tab, form feed, vertical tab, NBSP, U+FEFF, the other Unicode
+ * spaces), unquoted from a matching pair of `"` or `'` (then JSON-parsed when
+ * it parses, and used as `String()` gives it: `'["_authToken"]'` is the key
+ * `_authToken`), and otherwise cut at an inline `;` or `#` comment; a key
+ * ending `[]` is an array key. A credential is a key whose last
+ * `:`-separated segment is `_authToken`, `_auth` or `_password` (any case),
+ * bare or under a registry scope (`//registry.npmjs.org/:_authToken=...`),
+ * quoted or not. A value that is exactly an environment reference after that
+ * reading (`${NPM_TOKEN}`, `"${NPM_TOKEN}"`, `'${NPM_TOKEN}'`) holds no secret
+ * and is not one; `${NPM_TOKEN}x`, `$NPM_TOKEN` and a literal value are. A
+ * commented-out credential ships in the file all the same, so a comment line
+ * is read without its markers, and every piece of a line between unescaped
+ * comment markers is read as a line too, however many markers stand before
+ * it (one pass, linear in the line's length). An `.npmrc` without one is
+ * plain registry config and packs. Mirrors the Python SDK's and the server's
+ * `npmrc_holds_token`.
+ *
+ * @param content - The file's bytes.
+ * @returns True when a line sets one of the credential keys.
+ */
+export declare function npmrcHoldsToken(content: Uint8Array): boolean;
 /** The result of {@link scaffoldPipe}. */
 export interface CreatedPipe {
     /** Workspace-relative POSIX path of the created folder. */
@@ -9987,14 +10034,47 @@ export interface UserMessage {
     role: "user";
     content: string | Array<TextBlock | ToolResultBlock>;
 }
-/** A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. */
+/**
+ * A content block of an assistant turn of a type this version does not know. Kept as it came, every
+ * field, so the message sent back with `addMessage` does not lose it (the Python SDK keeps it alike);
+ * `items()` gives it as an UnknownItem of type `block` holding the block, and `getText()` and
+ * `toolCalls` skip it.
+ */
+export interface UnknownBlock {
+    type: string;
+    [key: string]: unknown;
+}
+/**
+ * A model turn: text, tool calls and reasoning. Append it to `Question.messages` as is. A block of a
+ * type this version does not know is kept as an UnknownBlock, so the turn goes back as it came.
+ * Because of that open member TypeScript cannot narrow a block on `type` alone: use the checks
+ * (`isTextBlock(block)`, `isToolCallBlock(block)`, `isReasoningBlock(block)`).
+ */
 export interface AssistantMessage {
     role: "assistant";
-    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock>;
+    content: string | Array<TextBlock | ToolCallBlock | ReasoningBlock | UnknownBlock>;
 }
+/** True for a text block. */
+export declare function isTextBlock(block: {
+    type: string;
+}): block is TextBlock;
+/** True for a tool call block. */
+export declare function isToolCallBlock(block: {
+    type: string;
+}): block is ToolCallBlock;
+/** True for a reasoning block. */
+export declare function isReasoningBlock(block: {
+    type: string;
+}): block is ReasoningBlock;
 /** One turn of a turn-mode conversation. */
 export type Message = UserMessage | AssistantMessage;
-export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal";
+/**
+ * Why the model stopped. The five named here are today's; a newer server may add one, and a client
+ * keeps a reason it does not know as it came (an addition stays within protocol 2), so compare
+ * with the values named, never switch on them as the only ones. `string & {}` keeps the names
+ * offered by the editor while any other string is taken.
+ */
+export type StopReason = "end_turn" | "tool_use" | "max_tokens" | "stop_sequence" | "refusal" | (string & {});
 /**
  * How generated media comes back: stored in the caller's file storage (`download`, the
  * default) or as base64 in the answer (`inline`, honoured only under 16 MiB).
@@ -10012,12 +10092,16 @@ export type MediaReturn = "download" | "inline";
  * A value the node's connection does not allow (a model it does not list) is an
  * `invalid_request` whose `reason` is `not_allowed`: it is refused before any provider
  * call, and `message` is the server's sentence naming the connection.
+ *
+ * `code` and `reason` take any string beside the values named: a newer server may add a code or a
+ * reason, and a client keeps one it does not know as it came (an addition stays within protocol 2).
+ * Treat an unknown code as a failure, as any error is.
  */
 export interface AnswerError {
-    code: "tools_unsupported" | "invalid_request" | "provider_error";
+    code: "tools_unsupported" | "invalid_request" | "provider_error" | (string & {});
     message: string;
     /** Why, where the code alone does not say: `not_allowed` for a value the connection does not allow. */
-    reason?: "not_allowed";
+    reason?: "not_allowed" | (string & {});
 }
 /**
  * An image, audio or video file inside an item.
@@ -10239,7 +10323,7 @@ export interface QuestionText {
  * images, audio, video, tool calls and reasoning. A text answer is one text item; a JSON answer
  * is one JSON item. `stopReason` says why the model stopped; `error` is set when the call failed,
  * and the Answer then has no content. Read one from a result with `Answer.fromResult` or
- * `Answer.fromEntry`, which read every form a server writes.
+ * `Answer.fromEntry`, which read the two forms this release writes and refuse anything else.
  */
 export declare class Answer {
     /** Set only for a turn-mode Question: the model's turn. */
@@ -10255,22 +10339,29 @@ export declare class Answer {
     tokens?: Record<string, unknown>;
     constructor(expectJson?: boolean);
     /**
-     * Read one entry under a result's `answers` key, in any form a server writes it:
+     * Read one entry under a result's `answers` key, in one of the two forms this release writes:
      *
-     * - the items form, an Answer's dump: `{ answer: [items], stopReason, error, tokens }`;
-     * - a string (a text answer from an older server): one text item;
-     * - a JSON object or list (a JSON answer from an older server): one JSON item;
-     * - the turn form, `{ message, stopReason, error, tokens }`: `message` is set as before, and
-     *   `items()` gives its content as items;
-     * - an older Answer's whole dump, where `answer` is a string, a JSON value or null.
+     * - the items form, an Answer's dump: `{ answer: [items], expectJson, tokens, stopReason?, error? }`;
+     * - the turn form, for a turn-mode Question: `{ message, stopReason?, error?, tokens? }`;
+     *   `message` is set, and `items()` gives its content as items.
      *
-     * A JSON object is read as a JSON answer unless it is one of the object forms above.
-     * Throws if the entry is not a string, an object or a list, or an item is malformed.
+     * An entry holding `answer` and `expectJson` is the items form, and its `answer` must be a list
+     * of `{ type, ... }` items (a `message` beside them is read too); otherwise an entry holding a
+     * `message` object is the turn form, which reads `message`, `stopReason`, `error` and `tokens`
+     * alone. Anything else is refused, naming what it is: a string, a list, any other object (the
+     * answers an earlier version wrote or saved). A key this version does not know is ignored
+     * (inside `error` and a known content block too), and a value it does not know is kept as it
+     * came: an item or a content block of an unknown type (an UnknownItem, an UnknownBlock sent back
+     * with the message), and a `stopReason`, `error.code` or `error.reason`. A value of the wrong kind
+     * (a `stopReason` that is no string, a block that is no object with a string `type`, a block an
+     * assistant turn does not hold) and a `message` with no content are refused; a `message` with
+     * no `role` is the assistant's.
+     * Throws if the entry is neither form, or an item or the message is malformed.
      */
     static fromEntry(entry: unknown): Answer;
     /**
      * Read the answer a `client.chat()` call returned: the last entry under `key`, read with
-     * `fromEntry`, so every form a server writes is read. Throws if there is no entry.
+     * `fromEntry`. Throws if there is no entry, or as `fromEntry` does.
      */
     static fromResult(result: PIPELINE_RESULT, key?: string): Answer;
     /**
@@ -10280,8 +10371,9 @@ export declare class Answer {
     get toolCalls(): ToolCallBlock[];
     /**
      * The answer's items, in the order the model issued them. For a turn-mode answer (`message`
-     * set), the message's content as items: text, toolCall and reasoning. Items of a type this
-     * version does not know are kept; skip them. The list is a copy.
+     * set), the message's content as items: text, toolCall and reasoning, and a block of a type
+     * this version does not know as an UnknownItem of type `block` holding the block as it came.
+     * Items of a type this version does not know are kept; skip them. The list is a copy.
      */
     items(): Item[];
     /** The image, audio and video items, in order. */
@@ -10333,7 +10425,7 @@ export declare class Answer {
     isJson(): boolean;
 }
 /**
- * The items of one answer entry, in any form a server writes it: the same as
+ * The items of one answer entry, in either form this release writes: the same as
  * `Answer.fromEntry(entry).items()`; see there for the forms read. Throws as `fromEntry` does.
  */
 export declare function answerItems(entry: unknown): Item[];
@@ -10771,6 +10863,51 @@ export declare function resolveTeamArg(input: string, _teams: DeployTeamRef[]): 
  * @returns The basename without its `.pipe` extension.
  */
 export declare function pipelineNameFromPath(filePath: string): string;
+/**
+ * The app-folder-relative path the server will look for when a manifest declares an icon or
+ * readme, or why it would look for none.
+ *
+ * Asked of the declaration as the manifest wrote it, before anything is resolved: the pack carries
+ * it as written, and the server validates it again (`_safe_asset_rel`) and SKIPS an asset it
+ * refuses without a word, so the app publishes without the icon its manifest promises. Resolving
+ * first hid two of these: `missing/../icon.png` collapses into a file that does exist, and an
+ * absolute path pointing INSIDE the folder resolves to itself.
+ *
+ * @param declared - The path as the manifest wrote it, with or without a leading `./`.
+ * @returns The path as the server reads it, or the reason as a fragment that follows the asset name.
+ */
+export declare function appAssetPath(declared: string): {
+    rel: string;
+    why?: undefined;
+} | {
+    rel?: undefined;
+    why: string;
+};
+/**
+ * Why what stands at a declared asset's path is not an asset.
+ *
+ * @param declared - The path as the manifest wrote it.
+ * @param rel - The path `appAssetPath` read from it.
+ * @param kind - What is there: null for nothing, 'other' for neither a file nor a folder.
+ * @returns The reason as a fragment that follows the asset name, or undefined for a file.
+ */
+export declare function appAssetProblem(declared: string, rel: string, kind: "file" | "dir" | "other" | null): string | undefined;
+/**
+ * One `appManifest.include` entry as the packer reads it, and what is wrong with it.
+ *
+ * Normalization and validation travel together on purpose. They were split once -- preflight
+ * repeated the normalization and left the validation behind -- and the result ACCEPTED an entry
+ * the pack refuses: an entry of a single backslash normalizes to nothing, so both of preflight's
+ * checks then asked about the workspace root itself and passed. A preflight that approves what the
+ * deploy will reject is worse than one that is merely strict.
+ *
+ * @param item - The entry exactly as the manifest spells it.
+ * @returns The normalized entry, and `problem` naming why it is unusable, or null when it is fine.
+ */
+export declare function readIncludeEntry(item: string): {
+    entry: string;
+    problem: string | null;
+};
 interface ShellConnectionState {
     /**
      * The realm's RocketRideClient, or `null` while the realm has none yet.

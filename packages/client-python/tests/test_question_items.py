@@ -102,8 +102,8 @@ def test_an_error_answer_round_trips_with_no_content():
     assert answer.model_dump() == FIXTURE['errorAnswer']
 
 
-@pytest.mark.parametrize('case', FIXTURE['legacy'], ids=lambda case: case['name'])
-def test_the_reader_reads_every_older_form(case):
+@pytest.mark.parametrize('case', FIXTURE['written'], ids=lambda case: case['name'])
+def test_the_reader_reads_the_forms_this_release_writes(case):
     answer = Answer.fromEntry(case['entry'])
 
     assert _dump(answer.items()) == case['items']
@@ -111,12 +111,73 @@ def test_the_reader_reads_every_older_form(case):
     assert answer.stopReason == case['stopReason']
     if 'text' in case:
         assert answer.getText() == case['text']
-    if case['items'] and case['items'][0]['type'] == 'json':
-        assert answer.isJson() and answer.getJson() == case['items'][0]['value']
+
+
+@pytest.mark.parametrize('case', FIXTURE['notAnswers']['cases'], ids=lambda case: case['name'])
+def test_the_reader_refuses_every_other_entry_naming_what_it_found(case):
+    with pytest.raises(ValueError, match=FIXTURE['notAnswers']['rule']) as refused:
+        Answer.fromEntry(case['entry'])
+    assert case['found'] in str(refused.value)
+    with pytest.raises(ValueError, match=FIXTURE['notAnswers']['rule']):
+        answer_items(case['entry'])
+
+
+@pytest.mark.parametrize('case', FIXTURE['forward'], ids=lambda case: case['name'])
+def test_the_reader_ignores_what_a_newer_server_adds(case):
+    # A key this version does not know is ignored; a value it does not know is kept as it came
+    answer = Answer.fromEntry(case['entry'])
+
+    assert _dump(answer.items()) == case['items']
+    assert _dump(answer_items(case['entry'])) == case['items']
+    assert answer.stopReason == case['stopReason']
+    assert (answer.error.model_dump(exclude_none=True) if answer.error else None) == case['error']
+    if 'text' in case:
+        assert answer.getText() == case['text']
+    if 'message' in case:
+        assert answer.message is not None and answer.message.model_dump() == case['message']
+
+
+@pytest.mark.parametrize('case', FIXTURE['forwardRefused'], ids=lambda case: case['name'])
+def test_the_reader_refuses_an_entry_that_is_malformed_not_merely_newer(case):
+    # A value of the wrong kind, or a message with no content, is refused in the TypeScript SDK's own sentence
+    with pytest.raises(ValueError) as refused:
+        Answer.fromEntry(case['entry'])
+    assert str(refused.value) == case['message']
+
+
+def test_a_block_this_version_does_not_know_is_sent_back_as_it_came():
+    case = next(
+        case
+        for case in FIXTURE['forward']
+        if case['name'] == 'a turn message with a block type this version does not know'
+    )
+    answer = Answer.fromEntry(case['entry'])
+    assert answer.message is not None
+    question = Question()
+    question.addMessage(UserMessage(content='Look.'))
+    question.addMessage(answer.message)
+
+    assert question.model_dump()['messages'] == [{'role': 'user', 'content': 'Look.'}, case['message']]
+
+    # Its items, then the one added: the block stays among them
+    answer.addItem(TextItem(value='more'))
+    assert _dump(answer.items()) == [*case['items'], {'type': 'text', 'value': 'more'}]
+
+
+def test_a_question_whose_assistant_turn_holds_a_block_this_version_does_not_know_round_trips():
+    question = Question.model_validate(FIXTURE['sentBack']['question'])
+
+    assert question.model_dump()['messages'] == FIXTURE['sentBack']['question']['messages']
+
+
+@pytest.mark.parametrize('case', FIXTURE['sentBack']['refused'], ids=lambda case: case['name'])
+def test_a_malformed_question_message_is_refused(case):
+    with pytest.raises(ValueError, match=case['rule']):
+        Question.model_validate({'messages': case['messages']})
 
 
 def test_the_turn_form_is_read_as_before():
-    case = next(case for case in FIXTURE['legacy'] if case['name'] == 'the turn form')
+    case = next(case for case in FIXTURE['written'] if case['name'] == 'the turn form')
     answer = Answer.fromResult({'answers': [case['entry']]})
 
     assert answer.message is not None
@@ -150,12 +211,6 @@ def test_setting_or_adding_items_on_a_turn_answer_makes_the_items_its_content():
     assert kept.message is not None and kept.getText() == 'old'
 
 
-@pytest.mark.parametrize('entry', [None, 5, True])
-def test_the_reader_refuses_an_entry_that_is_no_answer(entry):
-    with pytest.raises(ValueError, match='an answer entry must be'):
-        Answer.fromEntry(entry)
-
-
 @pytest.mark.parametrize('case', FIXTURE['invalid'], ids=lambda case: case['rule'])
 def test_a_malformed_item_is_refused(case):
     with pytest.raises(ValueError, match=case['rule']):
@@ -164,7 +219,13 @@ def test_a_malformed_item_is_refused(case):
 
 def test_a_malformed_item_in_an_answer_entry_is_refused():
     with pytest.raises(ValueError, match='a media item needs a path, a url, data or a file'):
-        Answer.fromEntry({'answer': [{'type': 'image', 'value': {'mimeType': 'image/png'}}], 'stopReason': 'end_turn'})
+        Answer.fromEntry(
+            {
+                'answer': [{'type': 'image', 'value': {'mimeType': 'image/png'}}],
+                'expectJson': False,
+                'stopReason': 'end_turn',
+            }
+        )
 
 
 def test_set_answer_wraps_text_and_json_as_one_item():
@@ -290,7 +351,10 @@ def test_a_file_key_from_the_wire_is_ignored():
         'items': [{'type': 'video', 'value': {'mimeType': 'video/mp4', 'url': 'https://x/v.mp4', 'file': 'C:/v.mp4'}}]
     }
     assert Question.model_validate(wire).items[0].value.file is None
-    entry = {'answer': [{'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': 'UklGRg==', 'file': 'a.wav'}}]}
+    entry = {
+        'answer': [{'type': 'audio', 'value': {'mimeType': 'audio/wav', 'data': 'UklGRg==', 'file': 'a.wav'}}],
+        'expectJson': False,
+    }
     assert Answer.fromEntry(entry).media()[0].value.file is None
     with pytest.raises(ValueError, match='a media item needs a path, a url, data or a file'):
         Question.model_validate({'items': [{'type': 'image', 'value': {'mimeType': 'image/png', 'file': 'x.png'}}]})
@@ -314,7 +378,7 @@ def _with_string_file(case, local) -> dict:
 
 @pytest.mark.parametrize('case', FIXTURE['stringFile']['cases'], ids=lambda case: case['name'])
 def test_a_string_file_is_refused_wherever_an_item_is_added(case, tmp_path):
-    # Failing first: a dict's string file was kept, so chat() would read and upload that local path
+    # A string file is never kept as a local path for chat() to read and upload
     local = tmp_path / 'secret.txt'
     local.write_bytes(b'not for upload')
     rule = FIXTURE['stringFile']['rule']

@@ -178,6 +178,27 @@ class VersionMismatchError(StorageError):
         super().__init__(msg)
 
 
+class PathInUseError(StorageError):
+    """
+    A write refused because another writer holds the path in this process (``File already open for writing``).
+
+    The file store's single-process write lock (``FileStore._write_locks``): a
+    handle open for writing, or a whole-file write in flight. Nothing was
+    written. Its own type so a caller that must not tell what another writer
+    is doing (the files door, for a key limited to endpoints) can answer it in
+    its own words; the message is the one every caller has always read.
+    """
+
+
+class HandleLimitError(StorageError):
+    """
+    An open refused because its connection already holds ``MAX_HANDLES_PER_CONNECTION`` handles.
+
+    Nothing was opened. Its own type so a caller can answer it without the
+    connection's id, which the message names for the server's log.
+    """
+
+
 #: The most one start-up check of the store may take, in seconds. A store that has not answered by then is
 #: refused as unreachable, and the refusal names this limit, so an operator can tell a slow store from a wrong one.
 PROBE_TIMEOUT_SECONDS = 15

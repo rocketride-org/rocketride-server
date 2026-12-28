@@ -25,8 +25,8 @@
 A pipeline's answers as a tool result carries them: items in order, media by link, never by bytes.
 
 Every entry under a pipeline result's ``answers`` key is read through the SDK's one reader,
-``Answer.fromEntry``, whatever form the server wrote it in (the items form, a string or a JSON
-value from an older server, the turn form):
+``Answer.fromEntry``, in either form the server writes (the items form, the turn form; any other
+entry is said to be unreadable):
 
 - ``linked_result`` gives the result with each answer as ``{answer: [items], stopReason, error,
   tokens}``: a ``text`` item as its text, a ``json`` item as its value, an ``image``, ``audio`` or
