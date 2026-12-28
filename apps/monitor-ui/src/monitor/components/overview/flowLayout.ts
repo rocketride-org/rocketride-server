@@ -201,7 +201,7 @@ export function layoutFlow(view: IEngineMapView, measuredWidth: number): IFlowLa
 		if (id) drawnOn.set(id, (drawnOn.get(id) ?? 0) + 1);
 	}
 
-	// Step 2: agents, every one by name however many there are (most tasks first, as the view lists them): the
+	// Step 2: agents, every one by name however many there are (most tasks first; ties are ordered in step 3b): the
 	// chart grows a label line for each, and the page scrolls it when it is taller than its frame
 	const agents = view.agents;
 	const agentColumn: IFlowNode[] = agents.map((agent) => node({ id: `a:${agent.address}`, kind: 'agent', column: 0, agent }));
@@ -221,6 +221,30 @@ export function layoutFlow(view: IEngineMapView, measuredWidth: number): IFlowLa
 	}
 	const engineNodeOf = new Map<string, IFlowNode>();
 	for (const item of engineColumn) for (const engine of item.engines ?? []) engineNodeOf.set(engine.engine.id, item);
+
+	// Step 3b: agents with the same number of tasks are listed engine by engine (the engine most of their tasks
+	// are drawn on, in the engine column's order), so their bands run side by side instead of crossing
+	const engineRow = new Map<IFlowNode, number>(engineColumn.map((item, index) => [item, index]));
+	const rowOf = (agent: IAgentView): number => {
+		const tally = new Map<number, number>();
+		for (const task of agent.tasks) {
+			const id = engineOf.get(task) ?? null;
+			const item = id ? engineNodeOf.get(id) : engineColumn.find((other) => other.kind === 'none');
+			const row = item ? (engineRow.get(item) ?? engineColumn.length) : engineColumn.length;
+			tally.set(row, (tally.get(row) ?? 0) + 1);
+		}
+		let best = engineColumn.length;
+		let most = 0;
+		for (const [row, count] of tally) {
+			if (count > most || (count === most && row < best)) {
+				best = row;
+				most = count;
+			}
+		}
+		return best;
+	};
+	const agentRow = new Map<IFlowNode, number>(agentColumn.map((item) => [item, item.agent ? rowOf(item.agent) : engineColumn.length]));
+	agentColumn.sort((a, b) => (b.agent?.tasks.length ?? 0) - (a.agent?.tasks.length ?? 0) || (agentRow.get(a) ?? 0) - (agentRow.get(b) ?? 0) || (a.agent?.address ?? '').localeCompare(b.agent?.address ?? ''));
 
 	// Step 4: states, in their listed order
 	const stateNodes = new Map<TaskCellState, IFlowNode>(FLOW_STATES.map((state) => [state, node({ id: `s:${state}`, kind: 'state', column: 2, state })]));

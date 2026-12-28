@@ -15,11 +15,11 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { EMPTY_ENGINE_MAP, applyEngineMapEvent, buildEngineMapView } from '../../engineMap/model';
-import type { EngineMapControl, IEngineMapView } from '../../engineMap/model';
+import type { EngineMapControl, EngineMapEngine, IEngineMapView } from '../../engineMap/model';
 import { LINE_H, layoutFlow } from './flowLayout';
 
-/** A running task of the pipe at `address`, on no engine. */
-function control(controlId: string, address: string): EngineMapControl {
+/** A running task of the pipe at `address`, on the engine `engineId` (none when null). */
+function control(controlId: string, address: string, engineId: string | null = null): EngineMapControl {
 	return {
 		controlId,
 		name: address,
@@ -47,7 +47,7 @@ function control(controlId: string, address: string): EngineMapControl {
 		lastActivity: 0,
 		ttl: 0,
 		requestsInFlight: 0,
-		engineId: null,
+		engineId,
 		globalKey: '',
 		draining: [],
 		stats: { total: 0, completed: 0, failed: 0, completedSize: 0, failedSize: 0, failedStreak: 0 },
@@ -105,5 +105,31 @@ test('layoutFlow: agents are listed with the most tasks first, and a small one i
 	assert.equal(
 		agents.reduce((sum, item) => sum + item.count, 0),
 		34
+	);
+});
+
+test('layoutFlow: agents with the same number of tasks are listed engine by engine, so their bands do not cross', () => {
+	// Six pipes with one task each: four on engine e1, two on e2, interleaved by address
+	const engineOfPipe = ['e2', 'e1', 'e1', 'e2', 'e1', 'e1'];
+	const controls = engineOfPipe.map((engineId, pipe) => control(`c${pipe}`, `acme.pipe_${pipe}.webhook_1`, engineId));
+	const engines: EngineMapEngine[] = ['e1', 'e2'].map((id) => ({ id, kind: 'shared', shape: ['rocketride.webhook'], state: 'running', startTime: 0 }));
+	const applied = applyEngineMapEvent(EMPTY_ENGINE_MAP, { action: 'engine_map', timestamp: 1_800_000_000, seq: 0, controls, engines, globalSets: [] });
+	const layout = layoutFlow(buildEngineMapView(applied.state, 1_800_000_000), 1200);
+	assert.ok(layout);
+
+	// The engine with more tasks is drawn first, and its agents are listed first, each group by address
+	assert.deepEqual(
+		layout.columns[1].map((item) => item.engines?.[0]?.engine.id),
+		['e1', 'e2']
+	);
+	assert.deepEqual(
+		layout.columns[0].map((item) => item.agent?.address),
+		[1, 2, 4, 5, 0, 3].map((pipe) => `acme.pipe_${pipe}.webhook_1`)
+	);
+	// No band from an agent crosses another: down the agent column, the engine ends never go back up
+	const ends = layout.columns[0].map((item) => layout.links.find((row) => row.source === item)?.z0 ?? 0);
+	assert.deepEqual(
+		ends,
+		[...ends].sort((a, b) => a - b)
 	);
 });
