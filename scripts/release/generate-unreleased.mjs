@@ -30,8 +30,10 @@
  * all five packages across 445 commits of real work. Release notes that depend on
  * discipline are release notes that end up empty.
  *
- * Run this immediately BEFORE `cut-changelog.mjs` in the version-bump PR:
+ * Run this in the version-bump PR, after the entries of changelog.d/ are
+ * collected and immediately BEFORE `cut-changelog.mjs`:
  *
+ *   node scripts/release/collect-changelog.mjs
  *   node scripts/release/generate-unreleased.mjs origin/main origin/stage
  *   node scripts/release/cut-changelog.mjs
  *
