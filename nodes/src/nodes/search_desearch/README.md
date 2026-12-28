@@ -57,7 +57,9 @@ A failed request fails the node. The message leaves out the key and the response
 - **402**: `Desearch insufficient balance`
 - **429**: `Desearch rate limit exceeded`
 - Any other status except 200, redirects included: `Desearch request failed`
-- No answer within 30 seconds: `Desearch request timed out`
+- If a single HTTP operation times out, the node reports `Desearch request timed out`.
+
+The 30-second timeout applies separately to each wait for a connection from the pool, each connection attempt and each read or write of a data chunk. The full search can take longer. The timeout excludes result URL checks.
 
 ### URL safety
 
