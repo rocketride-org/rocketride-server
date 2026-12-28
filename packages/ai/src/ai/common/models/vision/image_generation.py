@@ -123,8 +123,9 @@ ABANDONED_IMAGE_HOLD_S = 330.0
 #: ``ABANDONED_IMAGE_HOLD_S``. A cancel loop then costs the server's GPU one image at a time, not one per cancel.
 ABANDONED_IMAGES_PER_CALLER = 1
 
-#: What a request waiting for its caller's abandoned image says (``generate``'s ``waiting``)
-WAITING_FOR_ABANDONED = 'Waiting for a cancelled image of yours to finish'
+#: What a request waiting for its caller's abandoned image says (``generate``'s ``waiting``). Not "yours":
+#: callers who share one identity (every sender behind one owner's endpoint key) share the count
+WAITING_FOR_ABANDONED = 'Waiting for an earlier cancelled image to finish'
 
 #: The phases of a model's load that ``on_load`` hears, in order. ``downloading``: the files ``load`` reads
 #: that the Hugging Face cache lacks are fetched; ``done`` and ``total`` are bytes, the total the Hub lists
@@ -578,7 +579,7 @@ class _AbandonedImages:
             while blocking is not None:
                 if not blocking.done.wait(CANCEL_POLL_S) and is_cancelled is not None and is_cancelled():
                     raise ImageGenerationCancelled(
-                        'Image generation was cancelled while it waited for a cancelled image of yours to finish'
+                        'Image generation was cancelled while it waited for an earlier cancelled image to finish'
                     )
                 blocking = self._blocking(caller)
 

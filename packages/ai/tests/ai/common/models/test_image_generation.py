@@ -466,6 +466,7 @@ class _HeldServer:
         self.threads = {}
         self.in_flight = {}
         self.release = {}
+        self.fail = set()
         self.on_send = None
 
     def hold(self, prompt):
@@ -493,6 +494,9 @@ class _HeldServer:
                 if prompt in server.release:
                     server.in_flight[prompt].set()
                     assert server.release[prompt].wait(10), 'the test never released the reply'
+                if prompt in server.fail:
+                    # As ModelClient raises a reply with success false: before any perf is booked
+                    raise RuntimeError('Command failed: CUDA out of memory')
                 server.metrics._add_engine_time({'gpu_compute': GPU_MS, 'gpu_memory': GPU_MEMORY})
                 return {
                     'result': [{'image_base64': base64.b64encode(_png()).decode('ascii'), 'mime_type': 'image/png'}]
@@ -621,6 +625,31 @@ def test_a_cancelled_image_never_answered_holds_its_request_until_the_bound_then
     assert metrics._timers['gpu_compute'] == GPU_MS
 
 
+def test_a_cancelled_image_whose_late_reply_is_a_failure_releases_its_request_once(held):
+    """The server fails the image after the cancel: the hold goes once, the request is sent closed once, no GPU."""
+    metrics, server = held.metrics, held.server
+    caller = ('org-1', 'user-failed')
+    server.fail.add('a lynx')
+    _cancel_on_the_server(held, 9, 'a lynx', caller)
+
+    metrics._close_trace(9)
+    snapshots = [_written(metrics)]
+    assert snapshots[0]['traces']['9']['closed'] is False
+    server.release['a lynx'].set()
+    server.threads['a lynx'].join(10)
+    snapshots += [_written(metrics), _written(metrics)]
+
+    closed = [snapshot['traces']['9'] for snapshot in snapshots if snapshot['traces'].get('9', {}).get('closed')]
+    assert len(closed) == 1
+    assert 'gpu_compute' not in closed[0]['timers'] and 'gpu_compute' not in metrics._timers
+    [bound] = held.timers.started
+    assert bound.finished.is_set(), 'the failure ended the bound'
+    # Released once: a second end (the bound reached late) changes nothing, and the caller is free again
+    bound.function()
+    assert '9' not in _written(metrics)['traces']
+    assert held.generator.generate('a lynx again', caller=caller)[:4] == _PNG_MAGIC
+
+
 class _Waiting:
     """Stands in for the node's ``waiting``: records the sentence and when its context is entered and left."""
 
@@ -699,7 +728,7 @@ def test_a_cancel_while_waiting_for_the_callers_cancelled_image_sends_nothing(he
 
     assert not thread.is_alive()
     assert len(raised) == 1 and isinstance(raised[0], ImageGenerationCancelled)
-    assert 'cancelled image of yours' in str(raised[0])
+    assert 'earlier cancelled image' in str(raised[0])
     assert server.sent == ['a fox']
 
 

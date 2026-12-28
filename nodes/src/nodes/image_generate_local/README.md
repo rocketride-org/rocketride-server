@@ -81,7 +81,7 @@ A cancel during the download ends the request at once, as cancelled: the file be
 
 What a cancel during generation costs. Locally the run stops at the next step, and the request is charged the GPU time it used up to there. Under a model server the image cannot be stopped: the server draws it to the end and the reply is dropped, but its GPU time and memory, as the server reports them, are charged to the cancelled request as if it had finished. The request's figures wait for that reply for up to 330 seconds (the server's 300-second limit, and the way back); past that they are sent without it, and the engine logs a warning.
 
-One cancelled image per caller. Under a model server each caller (an organization's user) may have one cancelled image that the server is still drawing. The caller's next image waits, unsent, until that one is done, or its 330 seconds have passed, and says so with the status `queued`: "Waiting for a cancelled image of yours to finish." A cancel during that wait ends the request with nothing sent. Other callers' images are not held back.
+One cancelled image per caller. Under a model server each caller (an organization's user) may have one cancelled image that the server is still drawing. The caller's next image waits, unsent, until that one is done, or its 330 seconds have passed, and says so with the status `queued`: "Waiting for an earlier cancelled image to finish." A cancel during that wait ends the request with nothing sent. Other callers' images are not held back. Callers who share one identity share the count: every sender through one owner's endpoint key counts as that owner, so one sender's cancelled image can make another sender's image wait.
 
 ### Errors
 
