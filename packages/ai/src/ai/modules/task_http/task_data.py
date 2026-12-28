@@ -30,6 +30,7 @@ from rocketride.mixins.chat import (
 from .body import (
     BodyTooLarge,
     FormField,
+    _amount,
     body_of,
     is_gzip,
     pieces_of,
@@ -661,8 +662,10 @@ class RequestProcessing:
         """
         The question part's JSON: a field's bytes, or a file part read whole, at most ``QUESTION_PART_MAX_BYTES``.
 
-        The size is the one the form parser counted as the part arrived, so a part
-        over the limit is refused before a byte of it is read into memory.
+        A field (a part without a filename) is held to 1 MiB by the form parser,
+        which refuses a larger one with ``400``. A file part's size is the one the
+        form parser counted as it arrived, so one over the limit is refused before
+        a byte of it is read into memory.
 
         Args:
             unique_key: The part's key, for the refusal.
@@ -672,16 +675,14 @@ class RequestProcessing:
             Its bytes.
 
         Raises:
-            BodyTooLarge: A part larger than ``QUESTION_PART_MAX_BYTES``.
+            BodyTooLarge: A file part larger than ``QUESTION_PART_MAX_BYTES``.
         """
+        if isinstance(value, FormField):
+            return value.content
         too_large = BodyTooLarge(
-            f'The question part "{unique_key}" may be at most {QUESTION_PART_MAX_BYTES // (1024 * 1024)} MiB: '
+            f'The question part "{unique_key}" may be at most {_amount(QUESTION_PART_MAX_BYTES)}: '
             'send its images, audio and video as file parts of the form, not inside the question'
         )
-        if isinstance(value, FormField):
-            if len(value.content) > QUESTION_PART_MAX_BYTES:
-                raise too_large
-            return value.content
         if (value.size or 0) > QUESTION_PART_MAX_BYTES:
             raise too_large
         # Read to one byte past the limit, for a part whose size was not counted

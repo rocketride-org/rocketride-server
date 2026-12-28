@@ -529,15 +529,28 @@ def _parses(monkeypatch):
     return parses
 
 
+def _dumps(monkeypatch):
+    """Record each serialization of a question (the thread it ran on), and serialize it as the door does."""
+    dumps = []
+    dump = task_data_mod.Question.model_dump_json
+
+    def recorded(self, *args, **kwargs):
+        dumps.append(threading.get_ident())
+        return dump(self, *args, **kwargs)
+
+    monkeypatch.setattr(task_data_mod.Question, 'model_dump_json', recorded)
+    return dumps
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize('with_filename', [True, False], ids=['file part', 'field'])
-async def test_a_question_part_over_its_limit_answers_413_and_nothing_is_parsed_read_or_stored(
-    monkeypatch, with_filename
-):
-    """A question part one byte over 4 MiB: refused from its size, before a byte of it is read; nothing runs."""
+async def test_a_question_part_over_its_limit_answers_413_and_nothing_is_parsed_read_or_stored(monkeypatch):
+    """
+    A question file part one byte over 4 MiB: refused from its size, before a byte of it is read; nothing runs.
+
+    A question part without a filename (a field) never gets here: the form parser refuses a field past 1 MiB (400).
+    """
     parses = _parses(monkeypatch)
-    content = _question_of_size(QUESTION_PART_LIMIT + 1)
-    part = _upload(content, 'q.json', QUESTION_TYPE) if with_filename else FormField(content, QUESTION_TYPE)
+    part = _upload(_question_of_size(QUESTION_PART_LIMIT + 1), 'q.json', QUESTION_TYPE)
     client = _client()
     proc = RequestProcessing(client, 'acme.vision.chat')
     request = _Request(fields=[('q', part), ('photo', _upload(b'picture', 'photo.png', 'image/png'))])
@@ -552,13 +565,12 @@ async def test_a_question_part_over_its_limit_answers_413_and_nothing_is_parsed_
     assert parses == [] and client.files == {}
     client.fs_open.assert_not_awaited()
     client.pipe.assert_not_awaited()
-    if with_filename:
-        assert part.file.tell() == 0  # not a byte of the part was read
+    assert part.file.tell() == 0  # not a byte of the part was read
 
 
 @pytest.mark.asyncio
-async def test_a_question_part_at_its_limit_is_parsed_off_the_event_loop_and_runs():
-    """A question part of exactly 4 MiB is parsed, in a worker thread, and runs with its file."""
+async def test_a_question_part_at_its_limit_is_parsed_and_serialized_off_the_event_loop_and_runs():
+    """A question part of exactly 4 MiB is parsed, and its question with the file serialized, in worker threads."""
     pipe = _Pipe()
     client = _client([pipe])
     proc = RequestProcessing(client, 'acme.vision.chat')
@@ -570,11 +582,12 @@ async def test_a_question_part_at_its_limit_is_parsed_off_the_event_loop_and_run
     )
     loop_thread = threading.get_ident()
     with pytest.MonkeyPatch.context() as patch:
-        parses = _parses(patch)
-        results = await asyncio.wait_for(proc._processMultipart(request), 30)
+        parses, dumps = _parses(patch), _dumps(patch)
+        results = await asyncio.wait_for(proc._processMultipart(request), 120)
 
     assert results.objects['q']['status'] == 'OK'
     assert len(parses) == 1 and parses[0] != loop_thread
+    assert len(dumps) == 1 and dumps[0] != loop_thread
     assert len(_sent_question(pipe)['items']) == 1
 
 
@@ -586,8 +599,10 @@ async def test_other_callers_are_served_while_a_question_part_is_parsed(monkeypa
 
     def slow(cls, data):
         started.set()
-        # Released by the other caller when the loop is free; on the loop itself it cannot be, and the wait runs out
-        release.wait(5)
+        # Released only by the other caller, which runs only while the loop is free. The guard is for a hang: its
+        # expiry fails the parse (and so the test), never lets it go on
+        if not release.wait(60):
+            raise AssertionError('the parse was never released: it held the event loop')
         served.append('parsed')
         return parse(data)
 
@@ -597,14 +612,14 @@ async def test_other_callers_are_served_while_a_question_part_is_parsed(monkeypa
 
     async def other_caller():
         """Run three steps on the loop while the parse holds its worker, then let the parse end."""
-        await asyncio.to_thread(started.wait, 10)
+        assert await asyncio.to_thread(started.wait, 60), 'the parse never started'
         for step in range(3):
             served.append(step)
             await asyncio.sleep(0)
         served.append('released')
         release.set()
 
-    results, _ = await asyncio.wait_for(asyncio.gather(proc._processMultipart(request), other_caller()), 10)
+    results, _ = await asyncio.wait_for(asyncio.gather(proc._processMultipart(request), other_caller()), 120)
 
     assert served == [0, 1, 2, 'released', 'parsed'] and results.objects['q']['status'] == 'OK'
 
