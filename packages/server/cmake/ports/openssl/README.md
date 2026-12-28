@@ -11,6 +11,7 @@ https://github.com/microsoft/vcpkg/pull/54897. No vcpkg release has that change
 yet: the newest one, 2026.10.16, has 3.6.5.
 
 Drop this port when the pinned vcpkg release has OpenSSL 3.5.10 or a later
-3.5.x. Until then an OpenSSL security release has to be brought in here: copy
-`ports/openssl` from upstream over this folder and update the commit and the
-version above.
+3.5.x. The builder stops and says so as soon as vcpkg's own is no longer 3.6
+(`opensslPortDrift` in `packages/vcpkg/scripts/tasks.js`). Until then an OpenSSL
+security release has to be brought in here: copy `ports/openssl` from upstream
+over this folder and update the commit and the version above.

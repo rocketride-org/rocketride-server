@@ -22,7 +22,7 @@
 // =============================================================================
 
 /**
- * Tests for the check that holds the engine's python3 port to the vcpkg checkout's version.
+ * Tests for the check that holds the engine's own python3 and openssl ports to the vcpkg checkout.
  *
  * Run:
  *     node --test packages/vcpkg/scripts/tasks.test.js
@@ -30,7 +30,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
 
-const { pythonPortDrift } = require('./tasks');
+const { pythonPortDrift, opensslPortDrift } = require('./tasks');
 
 test('the same version and port-version is no drift', () => {
 	const same = { version: '3.12.13', 'port-version': 1 };
@@ -58,4 +58,26 @@ test('a vcpkg checkout without the port is drift', () => {
 
 test('an engine with no port of its own has nothing to hold', () => {
 	assert.strictEqual(pythonPortDrift(null, { version: '3.12.14' }), null);
+});
+
+test('the openssl port is needed while vcpkg has the 3.6 series', () => {
+	assert.strictEqual(opensslPortDrift({ version: '3.5.10' }, { version: '3.6.3' }), null);
+	assert.strictEqual(opensslPortDrift({ version: '3.5.10' }, { version: '3.6.5', 'port-version': 1 }), null);
+});
+
+test('a vcpkg checkout with another OpenSSL series stops the build, and the message names both', () => {
+	// The same version as ours, a later one of our series, and series whose number only resembles 3.6
+	for (const version of ['3.5.10', '3.5.11', '3.60.1', '4.1.0', '13.6.1']) {
+		const drift = opensslPortDrift({ version: '3.5.10' }, { version });
+		assert.ok(drift?.includes(`vcpkg's own is ${version}.`), `${version}: ${drift}`);
+		assert.match(drift, /ports\/openssl\) is 3\.5\.10,/);
+	}
+});
+
+test('a vcpkg checkout without the openssl port stops the build', () => {
+	assert.match(opensslPortDrift({ version: '3.5.10' }, null), /not in the checkout/);
+});
+
+test('an engine with no openssl port of its own builds with any OpenSSL vcpkg has', () => {
+	assert.strictEqual(opensslPortDrift(null, { version: '3.5.11' }), null);
 });
