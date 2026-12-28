@@ -85,7 +85,8 @@ const REQUEST_METHODS = new Set(['chat', 'send', 'tool']);
  * @returns The role, or undefined for any other call.
  */
 export function runRole(method: unknown, params: unknown): 'start' | 'request' | undefined {
-	const text = String(method);
+	// step: spelled as the toolkit reads it (textArg trims, methodName takes `client.` off), so "use " is a start too
+	const text = String(method).trim();
 	const name = text.startsWith('client.') ? text.slice('client.'.length) : text;
 	const first: unknown = Array.isArray(params) ? params[0] : undefined;
 	if (REQUEST_METHODS.has(name) || (name === 'submit' && isJsonObject(first) && first.token !== undefined)) return 'request';

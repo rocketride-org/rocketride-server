@@ -954,11 +954,23 @@ function landsOn(act: ToolAct): (record: RunRecord) => boolean {
 	}
 	if (!isJsonObject(o) || isJsonObject(o.app)) return () => true;
 	const pipeline = sentPipeline(o.pipeline);
-	if (!isJsonObject(pipeline) || pipeline.project_id === undefined) return () => false;
-	if (typeof pipeline.project_id !== 'string') return () => true;
-	const project = pipeline.project_id;
-	const source = o.source ?? pipeline.source;
+	const project = landingProject(act.name, o, pipeline);
+	if (project === undefined) return () => false;
+	if (typeof project !== 'string') return () => true;
+	const source = o.source ?? (isJsonObject(pipeline) ? pipeline.source : undefined);
 	return (record) => record.projectId === project && (source === undefined || record.source === source);
+}
+
+/**
+ * The project a use or submit lands on, as the server takes it: a use's `token`, which it runs the pipeline as
+ * (task_server use: the token replaces the pipeline's `project_id`), else the pipeline's own `project_id`. A
+ * submit's `token` names a running control instead, so it is never read here.
+ *
+ * @param pipeline - The pipeline the call sends, read as the client sends it (sentPipeline).
+ */
+function landingProject(name: string, o: Record<string, unknown>, pipeline: unknown): unknown {
+	if (name === 'use' && o.token !== undefined) return o.token;
+	return isJsonObject(pipeline) ? pipeline.project_id : undefined;
 }
 
 /**
@@ -1273,12 +1285,15 @@ export class Approvals {
 		}
 		// step: a tool that runs an app's code in a preview signed in as the user needs that folder's boot approval first
 		await this.bootApproved(act);
+		// step: the mark is read before the decision, which takes the media rule only from a run marked then: a start
+		// that marks the run while a card waits leaves a decision that did not count it (afterStarts decides it again)
+		const into = requestRun(act.name, act.params);
+		const counted = into !== undefined && this.o.runs?.owned(into)?.media === true;
 		const { go } = await this.decide(act, run);
 		// step: the calls of one wave are approved in no fixed order, so a request into this conversation's run is decided
 		// by what a start of the same turn puts on that run, not by which was approved first (afterStarts, asStart)
-		const into = requestRun(act.name, act.params);
 		const record = into && this.o.runs?.owned(into);
-		if (into && record) return this.afterStarts(act, run, go, into, record.media === true);
+		if (into && record) return this.afterStarts(act, run, go, into, counted);
 		if (!into && PIPELINE_RUNS.has(act.name)) return this.asStart(act, go);
 		// step: a deploy the agent makes marks the app as its own, so no grant covers running its code later in the session
 		if (act.name === DEPLOY_APP) {
@@ -1697,7 +1712,8 @@ export class Approvals {
 	 * Only the caller's own runs count: the server lands the call only on a run whose caller is the caller, so
 	 * another person's run the task list shows (an admin sees them) is passed over. A run a team or an org owns
 	 * still counts, since its row doesn't say whose call it serves. The pipeline's project and source are read as
-	 * the client sends it (sentPipeline), so a file wrapped twice is matched as the run it lands on.
+	 * the client sends it (sentPipeline), so a file wrapped twice is matched as the run it lands on, and a use's
+	 * `token` is its project, as the server takes it (landingProject).
 	 *
 	 * @returns The act it is rated as, and the run's token; undefined for any other call, and for a call that starts a run or lands on this conversation's.
 	 * @throws When the live runs can't be read in time.
@@ -1706,13 +1722,15 @@ export class Approvals {
 		const [o] = act.params;
 		// step: read as the client sends it, every wrapper off (sentPipeline), as the mark and landsOn read it
 		const pipeline = isJsonObject(o) ? sentPipeline(o.pipeline) : undefined;
-		if ((act.name !== 'submit' && act.name !== 'use') || !isJsonObject(o) || !isJsonObject(pipeline) || pipeline.project_id === undefined) return undefined;
+		if ((act.name !== 'submit' && act.name !== 'use') || !isJsonObject(o) || !isJsonObject(pipeline)) return undefined;
+		const project = landingProject(act.name, o, pipeline);
+		if (project === undefined) return undefined;
 		if (act.name === 'use' && o.useExisting === true) return undefined;
 		const source = o.source ?? pipeline.source;
 		const tasks = await capped(() => requireClient(this.o.client).getTasks(), null, this.o.signal);
 		if (!tasks) throw new Error(`Not done: the live pipeline runs couldn't be read, so it is unknown whether ${act.name} would reach a run this conversation did not start. Try again.`);
 		const me = this.o.client()?.getAccountInfo()?.userId;
-		const live = tasks.filter((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === pipeline.project_id && (source === undefined || t.source === source) && !anotherPersonsRun(t, me));
+		const live = tasks.filter((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === project && (source === undefined || t.source === source) && !anotherPersonsRun(t, me));
 		for (const t of live) {
 			const run = byToken(t.token);
 			if (this.o.runs?.owned(run) && (await this.moved(run)) === null) continue;
@@ -1758,22 +1776,23 @@ export class Approvals {
 
 	/**
 	 * Wraps a let-through request into a run this conversation started (send, chat, tool, a submit by token). While a
-	 * start of this turn that may land on that run is running, the request waits for it, then is decided again,
-	 * from inside the call, against the record the start left, when that record now says the run makes media and the
-	 * first decision did not count it. The loop approves a request only once every start of its wave began
-	 * (wave/loop.ts runWave), so the order the model planned them in does not matter. A Stop during the wait ends it,
-	 * and the request is not sent.
+	 * start of this turn that may land on that run is running, the request waits for it. It is then decided again,
+	 * from inside the call, when the record now says the run makes media and the first decision did not count it: a
+	 * start that ended while that decision's card waited is caught so too. The loop approves a request only once every
+	 * start of its wave began (wave/loop.ts runWave), so the order the model planned them in does not matter. A Stop
+	 * during the wait ends it, and the request is not sent.
 	 *
-	 * @param counted - Whether the first decision took the media rule (the run's record was marked then).
+	 * @param counted - Whether the run's record was marked before the first decision, so that it took the media rule.
 	 */
 	private afterStarts(act: ToolAct, run: () => Promise<string>, go: () => Promise<string>, target: RunTarget, counted: boolean): () => Promise<string> {
 		return async () => {
 			const now = this.o.runs?.owned(target);
 			const landing = now ? [...this.starting].filter((start) => start.lands(now)).map((start) => start.settled) : [];
-			if (landing.length === 0) return go();
-			// step: a Stop while it waits ends the wait, and the request is not sent
-			const waited = await untilStopped(Promise.all(landing), this.o.signal);
-			if (waited === 'stopped' || this.o.signal.aborted) throw new RefusedError(afterStop(act.name));
+			if (landing.length > 0) {
+				// step: a Stop while it waits ends the wait, and the request is not sent
+				const waited = await untilStopped(Promise.all(landing), this.o.signal);
+				if (waited === 'stopped' || this.o.signal.aborted) throw new RefusedError(afterStop(act.name));
+			}
 			if (counted || !this.o.runs?.owned(target)?.media) return go();
 			return (await this.decide(act, run, undefined, true)).go();
 		};

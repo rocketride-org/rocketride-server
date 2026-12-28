@@ -71,7 +71,7 @@ import { validateNote, validateSaved } from './pipelineValidate';
 import { TRACE_MARK, requestTrace, tracedWires } from './runTrace';
 import { NODE_TEMPLATES } from './nodeTemplates.generated';
 import { NodeToolkit } from './nodeTools';
-import { RocketRideClientToolkit, RunLedger } from './rocketrideClient';
+import { RocketRideClientToolkit, RunLedger, runRole } from './rocketrideClient';
 import { ShowViewToolkit } from './showView';
 
 /** An in-memory IWorkspaceFileSystem. Each write or delete counts one version of its path, as the staged view's do; a test that sets `files` directly changes content without a version, the way another browser tab would. */
@@ -307,8 +307,8 @@ function scriptedClient(answers: Record<string, unknown>): { client: RocketRideC
 	return { client: root as unknown as RocketRideClient, calls };
 }
 
-/** A chat ask that answers each card in turn from `answers`; past the end, 'deny'. */
-function fakeAsk(answers: ChatAskAnswer[]): { ask: (card: ChatAskCard) => ChatAsking; cards: ChatAskCard[] } {
+/** A chat ask that answers each card in turn from `answers` (an answer still to come is a promise); past the end, 'deny'. */
+function fakeAsk(answers: Array<ChatAskAnswer | Promise<ChatAskAnswer>>): { ask: (card: ChatAskCard) => ChatAsking; cards: ChatAskCard[] } {
 	const cards: ChatAskCard[] = [];
 	const ask = (card: ChatAskCard): ChatAsking => {
 		cards.push(card);
@@ -2223,12 +2223,14 @@ const CAP_SENTENCE = new RegExp(`This turn already generated ${GENERATIONS_UNASK
  * through these approvals, as the media tool's call is. `script` adds or replaces client methods; `runs` is
  * what getTaskStatus reads; `signal` is the turn's Stop.
  */
-function mediaRunFixture(mode: ApprovalPrefs['mode'], grants: Grant[], answers: ChatAskAnswer[] = [], vfs = new MemoryWorkspace({ ...CHAT_PIPE, 'pipelines/gen.pipe': MEDIA_PIPE }), script: Record<string, unknown> = {}, signal = new AbortController().signal) {
+function mediaRunFixture(mode: ApprovalPrefs['mode'], grants: Grant[], answers: Array<ChatAskAnswer | Promise<ChatAskAnswer>> = [], vfs = new MemoryWorkspace({ ...CHAT_PIPE, 'pipelines/gen.pipe': MEDIA_PIPE }), script: Record<string, unknown> = {}, signal = new AbortController().signal) {
 	const runs = new Map<string, RunStatus>();
 	const { client, calls } = scriptedClient({
 		getServices: { services: MEDIA_CATALOG },
-		use: (o: { pipeline?: { project_id?: string; source?: string } }) => {
-			const mine = o.pipeline?.project_id === undefined || o.pipeline.project_id === 'p1';
+		use: (o: { token?: string; pipeline?: { project_id?: string; source?: string } }) => {
+			// step: the server takes a use's `token` as the pipeline's project id
+			const project = o.token ?? o.pipeline?.project_id;
+			const mine = project === undefined || project === 'p1';
 			const [token, status] = mine ? [MINE, MINE_RUN] : [MEDIA_RUN, MEDIA_RUN_STATUS];
 			const landed = runs.has(token);
 			// step: the run's status names the source of the pipeline it runs, as the server's does
@@ -2519,6 +2521,68 @@ test("a request into the conversation's own run does not wait behind a submit by
 	assert.equal(reached('chat', MINE), 1, 'the chat reached its run while the submit by name was still out');
 	release();
 	await Promise.all([submitted, chatted]);
+});
+
+test("a use that passes `token` lands where the server lands it, on the conversation's run of that project: a request into that run waits for it and is decided by the mark it leaves; under the media grant and in Auto", async () => {
+	for (const [label, mode, grants] of UNASKED_MEDIA) {
+		const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': pipeOf('p1', 'rocketride.response_answers'), 'pipelines/gen.pipe': pipeOf('p-gen', 'rocketride.image_generate_openai') });
+		const { tool, asked, generate, reached, ledger, approvals } = mediaRunFixture(mode, grants, [], vfs);
+		await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+		for (let i = 0; i < GENERATIONS_UNASKED_PER_TURN; i++) await generate();
+		// step: gen.pipe is of project p-gen, but `token: 'p1'` makes the server run it as project p1, on the conversation's run
+		const useStep = await tool.tool.prepare({ method: 'use', params: [{ filepath: 'pipelines/gen.pipe', token: 'p1' }] });
+		const chatStep = await tool.tool.prepare({ method: 'chat', params: [{ token: MINE, question: 'A fox.' }] });
+		assert.ok(useStep.act && chatStep.act, 'both calls name their act');
+		const goUse = await approvals.approve(useStep.act, () => useStep.run());
+		const goChat = await approvals.approve(chatStep.act, () => chatStep.run());
+		const started = goUse();
+		await assert.rejects(goChat(), /declined/, `${label}: the chat asks once the run makes media`);
+		await started;
+		assert.equal(ledger.records.find((r) => r.token === MINE)?.media, true, `${label}: the use landed on the conversation's run and marked it`);
+		assert.match(asked.cards[0]?.detail ?? '', CAP_SENTENCE, `${label}: with the capped card`);
+		assert.equal(reached('chat', MINE), 0, `${label}: the chat did not reach the run`);
+	}
+});
+
+test('a planned method is read as the toolkit reads it, spaces and the client. prefix taken off, so the wave order holds "use " and " chat" as it holds use and chat; a submit by name is neither a start nor a request', () => {
+	assert.equal(runRole('use ', [{ filepath: 'pipelines/chat.pipe' }]), 'start');
+	assert.equal(runRole(' chat', [{ token: MINE, question: 'Hello.' }]), 'request');
+	assert.equal(runRole(' client.send ', [MINE, 'Hello.']), 'request');
+	assert.equal(runRole('submit', [{ filepath: 'pipelines/chat.pipe', data: 'hello' }]), 'start');
+	assert.equal(runRole('submit', [{ name: 'acme.digest', data: 'hello' }]), undefined);
+});
+
+test("a request whose plain card waits while a start of its turn marks its run is decided again after the click: a click on a card that did not count it carries no request past the cap", async () => {
+	let click = (): void => undefined;
+	const clicked = new Promise<ChatAskAnswer>((resolve) => (click = () => resolve('approve')));
+	let statusFails = false;
+	const vfs = new MemoryWorkspace({ 'pipelines/chat.pipe': pipeOf('p1', 'rocketride.response_answers') });
+	const { tool, asked, generate, reached, ledger, approvals } = mediaRunFixture('ask', ['mediaGenerations'], [clicked], vfs, {
+		// step: a status that cannot be read makes the run no longer read as the recorded one, so a chat asks with its plain card
+		getTaskStatus: () => (statusFails ? Promise.reject(new Error('status unavailable')) : { ...MINE_RUN, source: 'webhook_1', completed: false, state: 2 }),
+	});
+	await tool.execute({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	for (let i = 0; i < GENERATIONS_UNASKED_PER_TURN; i++) await generate();
+	await vfs.write('pipelines/chat.pipe', pipeOf('p1', 'rocketride.image_generate_openai'));
+	const useStep = await tool.tool.prepare({ method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] });
+	const chatStep = await tool.tool.prepare({ method: 'chat', params: [{ token: MINE, question: 'A fox.' }] });
+	assert.ok(useStep.act && chatStep.act, 'both calls name their act');
+	const goUse = await approvals.approve(useStep.act, () => useStep.run());
+	statusFails = true;
+	const approving = approvals.approve(chatStep.act, () => chatStep.run());
+	// step: event-loop turns, not time, until the card is up: the scripted client answers in promise jobs alone
+	for (let turn = 0; turn < 100 && asked.cards.length === 0; turn++) await new Promise((resolve) => setImmediate(resolve));
+	assert.equal(asked.cards.length, 1, 'the chat waits on its plain card');
+	assert.doesNotMatch(asked.cards[0].detail ?? '', /can generate media/, 'a card that does not count it');
+	// step: the start runs and marks the run while the card waits (its status read fails too: the mark still comes from what it sent)
+	await goUse();
+	assert.equal(ledger.records.find((r) => r.token === MINE)?.media, true);
+	click();
+	const goChat = await approving;
+	await assert.rejects(goChat(), /declined/, 'decided again, the chat asks with the capped card, and a no runs nothing');
+	assert.equal(asked.cards.length, 2);
+	assert.match(asked.cards[1].detail ?? '', CAP_SENTENCE);
+	assert.equal(reached('chat', MINE), 0, 'the chat did not reach the run');
 });
 
 test("the ledger marks a run from the pipeline the call sent, or the run's own when it sent none, and fails closed: a services list or pipeline it cannot read marks it; a restart with another pipeline marks it again or clears the mark", async () => {
@@ -2827,6 +2891,26 @@ test("a use of a pipe file wrapped twice is read as the client sends it: on a li
 		},
 	});
 	const use = { method: 'use', params: [{ filepath: 'pipelines/chat.pipe' }] };
+	await assert.rejects(toolIn('auto').execute(use), /did not start the pipeline run Support bot .*whether to restart it/, 'Auto refuses it');
+	await assert.rejects(toolIn('ask').execute(use), /The user declined: Restart the pipeline run Support bot/, 'Ask shows the restart card');
+	assert.equal(asked.cards.length, 1);
+	assert.equal(calls.filter(([method]) => method === 'use').length, 0, 'nothing reached the run it did not start');
+});
+
+test("a use that passes `token` is matched by that token as its project, as the server lands it: on a live run of that project the conversation didn't start, it asks to restart that run and Auto refuses", async () => {
+	const USERS = controlId('05e70008');
+	const live = new Map<string, RunStatus>([[USERS, { project_id: 'p-users', source: 'chat_1', startTime: 7, name: 'Support bot' }]]);
+	const { calls, asked, toolIn } = ownRunFixture({
+		grants: ['runRestarts'],
+		runs: live,
+		// step: the file is of project p1; the server runs it as project p-users, the token's, and restarts the user's run in place
+		vfs: new MemoryWorkspace(P1_PIPE),
+		script: {
+			use: (o: { token?: string }) => (o.token === 'p-users' ? { token: USERS, resolved: '@me', reused: true, converged: 'none' } : { token: MINE, converged: 'started' }),
+			getTasks: tasksOf(live),
+		},
+	});
+	const use = { method: 'use', params: [{ filepath: 'pipelines/chat.pipe', token: 'p-users' }] };
 	await assert.rejects(toolIn('auto').execute(use), /did not start the pipeline run Support bot .*whether to restart it/, 'Auto refuses it');
 	await assert.rejects(toolIn('ask').execute(use), /The user declined: Restart the pipeline run Support bot/, 'Ask shows the restart card');
 	assert.equal(asked.cards.length, 1);
