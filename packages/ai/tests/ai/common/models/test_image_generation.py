@@ -586,6 +586,7 @@ def test_a_cancelled_images_gpu_time_is_on_its_own_request_and_its_figures_are_s
     snapshots = [_written(metrics)]
     server.release['a fox'].set()
     server.threads['a fox'].join(10)
+    assert not server.threads['a fox'].is_alive(), 'the worker never ended'
     snapshots += [_written(metrics), _written(metrics)]
 
     closed = [snapshot['traces']['7'] for snapshot in snapshots if snapshot['traces'].get('7', {}).get('closed')]
@@ -620,6 +621,7 @@ def test_a_cancelled_image_never_answered_holds_its_request_until_the_bound_then
     # The reply comes after all: the engine's total takes it, the request is not sent again
     server.release['a heron'].set()
     server.threads['a heron'].join(10)
+    assert not server.threads['a heron'].is_alive(), 'the worker never ended'
     third = _written(metrics)
     assert '8' not in third['traces']
     assert metrics._timers['gpu_compute'] == GPU_MS
@@ -637,6 +639,7 @@ def test_a_cancelled_image_whose_late_reply_is_a_failure_releases_its_request_on
     assert snapshots[0]['traces']['9']['closed'] is False
     server.release['a lynx'].set()
     server.threads['a lynx'].join(10)
+    assert not server.threads['a lynx'].is_alive(), 'the worker never ended'
     snapshots += [_written(metrics), _written(metrics)]
 
     closed = [snapshot['traces']['9'] for snapshot in snapshots if snapshot['traces'].get('9', {}).get('closed')]
