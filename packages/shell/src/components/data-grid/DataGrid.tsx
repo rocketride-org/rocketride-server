@@ -68,6 +68,7 @@ import type { GridColumnDefinition, HeaderFilterMode, IColumnFormat, IExportColu
 import { FilterStrip } from './FilterStrip';
 import type { IGridFilterDef } from './FilterStrip';
 import type { IDataGridPersistence } from './persistence';
+import { writeMeasuredLayout } from './persistence';
 import { createMessageGridPersistence } from './gridConfigChannel';
 
 // One lazy shared message adapter backs every grid that supplies only a
@@ -1554,16 +1555,10 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 						// sort Tabulator then restored. Ignore Tabulator's id and
 						// key EVERYTHING by the raw tableId.
 						persistenceReaderFunc: (_id: string, type: string) => persistenceRef.current?.read(tableId!, type) ?? false,
-						// Tabulator saves the column widths after EVERY layout, not
-						// only after a user's resize. A grid laid out inside a
-						// display:none panel measures 0 wide and crushes every
-						// column to its minimum; saved, that became the user's
-						// layout, and the reveal redraw could not heal it (a saved
-						// width is a fixed width). Widths measured with no width
-						// to measure are never saved; the reveal's layout is.
+						// Through writeMeasuredLayout: a column layout measured while
+						// the grid is hidden (no width) is never saved.
 						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => {
-							if (type === 'columns' && (containerRef.current?.clientWidth ?? 0) === 0) return;
-							persistenceRef.current?.write(tableId!, type, blob);
+							if (persistenceRef.current) writeMeasuredLayout(persistenceRef.current, tableId!, type, blob, containerRef.current?.clientWidth ?? 0);
 						},
 					}
 				: {}),
