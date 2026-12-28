@@ -616,7 +616,7 @@ export class DataPipe {
 					}
 					const errMsg = err instanceof Error ? err.message : String(err);
 					const msg = `Failed to subscribe to SSE events for this data pipe.\n\n${errMsg}`;
-					throw new PipeException({ message: msg });
+					throw new PipeException({ ...(err instanceof DAPException ? err.dapResult : {}), message: msg });
 				}
 			}
 			if ((ssePipeSessions.get(this._client) ?? 0) === pipeSession) {

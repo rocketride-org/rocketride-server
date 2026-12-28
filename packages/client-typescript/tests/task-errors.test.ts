@@ -450,6 +450,21 @@ describe('every refused command keeps the server code', () => {
 		expect((await refusedBy(() => client.setEvents('tk', ['summary']))).message).toBe('Event subscription failed: refused');
 	});
 
+	it("a pipe's open() whose SSE subscription is refused", async () => {
+		const client = refusingClient();
+		let opened = false;
+		(client as unknown as Record<string, unknown>).request = async () => {
+			if (opened) return refusal;
+			opened = true;
+			return { success: true, body: { pipeId: 1, traceId: 'tr' } };
+		};
+		const pipe = new DataPipe(client, 'tk', {}, 'text/plain', undefined, async () => undefined);
+		const caught = await pipe.open().catch((e: unknown) => e);
+		expect(caught).toBeInstanceOf(PipeException);
+		expect((caught as PipeException).code).toBe('TASK_NOT_REGISTERED');
+		expect((caught as PipeException).message).toBe('Failed to subscribe to SSE events for this data pipe.\n\nEvent subscription failed: refused');
+	});
+
 	it('fsRead()', async () => {
 		expect((await refusedBy(() => refusingClient().fsRead('h1'))).message).toBe('refused');
 	});
