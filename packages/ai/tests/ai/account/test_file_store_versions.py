@@ -851,9 +851,10 @@ async def test_lock_directory_stays_bounded_across_many_unique_file_deletes():
 #: process; the default method on Linux and macOS fails the test and then waits for the stuck worker for ever)
 _STUCK_RUN_SECONDS = 600
 
-#: How long one batch of store operations may run before the test says it hung. A catcher for a real deadlock,
-#: never a measure of speed: a loaded machine took over a minute for 200 writes that each take a lock file. Half
-#: of ``_STUCK_RUN_SECONDS``, so the guard says "deadlock" while pytest's limit has yet to end the run
+#: How long the batches of store operations of one test may run, all together, before the test says one hung.
+#: A catcher for a real deadlock, never a measure of speed: a loaded machine took over a minute for 200 writes
+#: that each take a lock file. Half of ``_STUCK_RUN_SECONDS``, and one allowance for the whole test instead of
+#: one per batch, so the guard says "deadlock" while pytest's limit has yet to end the run, whichever batch hung
 _HANG_GUARD_SECONDS = 300.0
 
 
@@ -862,13 +863,19 @@ def _say_hung(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
 
-async def _to_the_end(operations, what: str) -> list:
+def _hung_at() -> float:
+    """The loop time at which a test's batches, begun now, are said to be hung."""
+    return asyncio.get_running_loop().time() + _HANG_GUARD_SECONDS
+
+
+async def _to_the_end(operations, what: str, hung_at: float) -> list:
     """Run store operations at once and answer their results; a batch that does not end is named a deadlock.
 
     An operation that fails ends the wait at once with its own error; the others are asked to stop and
     are not waited for.
 
-    A batch still out at ``_HANG_GUARD_SECONDS`` is said to be hung at once (``_say_hung``), and then
+    A batch still out at ``hung_at`` (``_hung_at``, taken once before a test's first batch, so later
+    batches have what the earlier ones left) is said to be hung at once (``_say_hung``), and then
     waited for to its end, never cancelled: a store operation takes a cancel only once its worker has
     ended (``run_to_end``), so cancelling would not end it, and a test that returned while a worker is
     stuck would leave a run that cannot end (Python joins its worker threads as it exits). Operations
@@ -877,14 +884,15 @@ async def _to_the_end(operations, what: str) -> list:
     "deadlock" line and the stack of every stuck worker.
     """
     tasks = [asyncio.ensure_future(operation) for operation in operations]
-    done, pending = await asyncio.wait(tasks, timeout=_HANG_GUARD_SECONDS, return_when=asyncio.FIRST_EXCEPTION)
+    left = max(0.0, hung_at - asyncio.get_running_loop().time())
+    done, pending = await asyncio.wait(tasks, timeout=left, return_when=asyncio.FIRST_EXCEPTION)
     failed = next((task for task in tasks if task in done and task.exception() is not None), None)
     if failed is not None:
         for task in pending:
             task.cancel()
         raise failed.exception()
     if pending:
-        message = f'deadlock: {what} did not end in {_HANG_GUARD_SECONDS:g} seconds'
+        message = f"deadlock: {what} did not end in the {_HANG_GUARD_SECONDS:g} seconds the test's batches have"
         _say_hung(message)
         await asyncio.wait(pending)
         # Whatever they ended with is read, so none is reported as never retrieved; the batch failed as a whole
@@ -913,33 +921,45 @@ def _every_stripe_is_free(root: str) -> int:
     return len(stripes)
 
 
-async def _stuck_as_a_store_operation(release: threading.Event) -> None:
-    """An operation whose worker thread is stuck until released, and that takes a cancel only once it has ended."""
-    await run_to_end(asyncio.to_thread(release.wait))
+async def _stuck_as_a_store_operation(release: threading.Event, entered: threading.Event) -> None:
+    """An operation whose worker thread says it began, is stuck until released, and takes a cancel only once it has ended."""
+
+    def stuck() -> None:
+        entered.set()
+        release.wait()
+
+    await run_to_end(asyncio.to_thread(stuck))
 
 
 @pytest.mark.asyncio
 async def test_a_batch_whose_worker_is_stuck_is_said_to_be_a_deadlock_while_it_is_still_stuck(monkeypatch):
     """The guard speaks while the worker is stuck, not once it has ended: a store operation defers its cancel.
 
-    The worker is released by the guard's own words, so the order is the test's and no clock's: it is
-    stuck until the guard has spoken, and the batch then ends and fails as the deadlock it was called.
+    The order is the test's and no clock's. The worker is in its thread before the batch is watched, the
+    batch has none of its allowance left (as a late batch has once the earlier ones spent it), so the
+    guard speaks at once, and the worker is released by the guard's own words: it is stuck until the guard
+    has spoken, and the batch then ends and fails as the deadlock it was called.
     """
     release = threading.Event()
+    entered = threading.Event()
     said = []
 
     def say(message: str) -> None:
-        said.append((message, release.is_set()))
+        said.append((message, entered.is_set(), release.is_set()))
         release.set()
 
-    monkeypatch.setattr(sys.modules[__name__], '_HANG_GUARD_SECONDS', 0.05)
     monkeypatch.setattr(sys.modules[__name__], '_say_hung', say)
+    operation = asyncio.ensure_future(_stuck_as_a_store_operation(release, entered))
     try:
-        with pytest.raises(AssertionError, match='deadlock: the writes did not end in 0.05 seconds'):
-            await _to_the_end([_stuck_as_a_store_operation(release)], 'the writes')
-        assert said == [('deadlock: the writes did not end in 0.05 seconds', False)]
+        # A hang guard, not a measure: the wait ends as soon as the worker has begun
+        assert await asyncio.to_thread(entered.wait, 60), 'the stuck worker never began'
+        expected = "deadlock: the writes did not end in the 300 seconds the test's batches have"
+        with pytest.raises(AssertionError, match=expected):
+            await _to_the_end([operation], 'the writes', asyncio.get_running_loop().time())
+        assert said == [(expected, True, False)]
     finally:
         release.set()
+        await asyncio.wait([operation])
 
 
 def test_the_guard_speaks_before_pytests_limit_ends_the_run():
@@ -951,14 +971,14 @@ def test_the_guard_speaks_before_pytests_limit_ends_the_run():
 async def test_an_operation_that_fails_ends_the_batch_at_once_with_its_own_error():
     """A failure is the store's own error, raised while another operation of the batch is still out."""
     release = threading.Event()
-    stuck = asyncio.ensure_future(_stuck_as_a_store_operation(release))
+    stuck = asyncio.ensure_future(_stuck_as_a_store_operation(release, threading.Event()))
 
     async def refused() -> None:
         raise VersionMismatchError('the file is at another version')
 
     try:
         with pytest.raises(VersionMismatchError):
-            await _to_the_end([stuck, refused()], 'the writes')
+            await _to_the_end([stuck, refused()], 'the writes', _hung_at())
         assert not stuck.done()
     finally:
         release.set()
@@ -985,16 +1005,17 @@ async def test_concurrent_striped_locked_operations_do_not_deadlock(monkeypatch)
         paths = [f'batch/f{i:04d}.json' for i in range(filesystem._LOCK_STRIPES + 72)]
         stripes_used = {istore._lock_path(istore._get_full_path(path)) for path in paths}
         assert len(stripes_used) < len(paths)
+        hung_at = _hung_at()
 
         versions = await _to_the_end(
-            (istore.write_file_atomic(path, f'{{"i":{i}}}') for i, path in enumerate(paths)), 'the writes'
+            (istore.write_file_atomic(path, f'{{"i":{i}}}') for i, path in enumerate(paths)), 'the writes', hung_at
         )
         assert len(versions) == len(paths) and all(isinstance(version, str) and version for version in versions)
 
-        contents = await _to_the_end((istore.read_file(path) for path in paths), 'the reads')
+        contents = await _to_the_end((istore.read_file(path) for path in paths), 'the reads', hung_at)
         assert contents == [f'{{"i":{i}}}' for i in range(len(paths))]
 
-        await _to_the_end((istore.delete_file(path) for path in paths), 'the deletes')
+        await _to_the_end((istore.delete_file(path) for path in paths), 'the deletes', hung_at)
         assert [path for path in paths if istore._get_full_path(path).exists()] == []
         assert _every_stripe_is_free(root) == len(stripes_used)
 
@@ -1018,6 +1039,7 @@ async def test_concurrent_striped_locked_operations_do_not_deadlock(monkeypatch)
                 istore.write_file_atomic(p2, '{"n":22}', expected_version=v2),
             ),
             'the two conditional writes on one stripe',
+            hung_at,
         )
         assert moved[0] != v1 and moved[1] != v2
         assert await istore.read_file(p1) == '{"n":11}'
