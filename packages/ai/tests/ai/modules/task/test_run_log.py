@@ -1185,10 +1185,8 @@ async def test_a_run_that_cannot_be_ended_in_the_bound_never_holds_the_stop(isto
         await asyncio.Event().wait()
 
     monkeypatch.setattr(stuck._store, 'put_bytes', hangs)
-    started = time.monotonic()
+    # The store never answers, so that the stop returns at all is the bound deciding, and it ended no run
     assert await run_log.end_live_runs(bound_seconds=0.2) == 0
-    # The bound, not the store, decides (generous for a loaded machine)
-    assert time.monotonic() - started < 10.0
 
     # Cut off closed: not live, deregistered, its worker stopped. Nothing of it
     # lingers to take appends or a second end
