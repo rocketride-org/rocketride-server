@@ -76,6 +76,9 @@ _ENGINE_RELEASES: Set['asyncio.Task'] = set()
 #: (``TaskServer`` sends it when the last control using the key ends)
 SERVER_ONLY_SUBCOMMANDS = frozenset({'release'})
 
+#: Pipes a control remembers after their engine gave their slot to a later open (``TaskControl.handed_on``)
+MAX_HANDED_ON = 256
+
 #: How long a pipe stays in flight on the frames of its stream that went to the engine as events, when
 #: nothing ends that sooner. An event has no answer, so the engine's work on it is in flight until an
 #: acknowledged write sent after it is answered, or the pipe ends; a sender that sends neither is
@@ -386,7 +389,12 @@ class DataCommands(DAPConn):
             else:
                 require_trace = getattr(self, '_protocol', 1) >= 2
                 frame = self._attached_binding(
-                    control, pipe_id, arguments.get('traceId'), caller, require_trace=require_trace
+                    control,
+                    pipe_id,
+                    arguments.get('traceId'),
+                    caller,
+                    require_trace=require_trace,
+                    answered=subcommand != 'write_stream',
                 )
 
             # Step 3: forward with the caller stamped, as activity of this
@@ -745,6 +753,7 @@ class DataCommands(DAPConn):
         caller: Tuple[str, str, str],
         *,
         require_trace: bool = False,
+        answered: bool = False,
     ) -> '_Frame':
         """
         The binding a write/close/cancel/tool frame names, from the control's open-pipe record.
@@ -784,6 +793,11 @@ class DataCommands(DAPConn):
             pipe_id: The slot the frame names.
             trace_id: The ``traceId`` the frame names, or None.
             caller: Who the frame is from (``caller_stamp.caller_identity``).
+            require_trace: Whether a frame naming no tree is refused when the open answered with one
+                (protocol 2 connections).
+            answered: Whether the engine answers the frame. One naming a pipe whose slot was handed on then
+                goes to that pipe's engine, which refuses it under its own request id and knows why the pipe
+                ended (``PIPE_RECLAIMED`` for one it reaped idle).
 
         Returns:
             The frame on the recorded engine, under the open's request id.
@@ -794,6 +808,12 @@ class DataCommands(DAPConn):
                 was opened as, or (for a frame naming no tree) is open on more
                 than one engine.
         """
+        # Step 0: a pipe that ended when its engine gave the slot out again: the engine says how it ended. The
+        # frame carries that pipe's request id, so the engine never runs it in the binding on the slot now
+        gone = control.handed_on.get(str(trace_id)) if answered and trace_id is not None else None
+        if gone is not None and gone.opener == caller:
+            return _Frame(engine=gone.engine, correlation_id=gone.correlation_id, record=gone)
+
         # Step 1: the slot's records the caller opened, on the caller's control. Another caller's are left out
         # before anything below looks at the slot, so each answer is the one it would be without them
         records = [record for record in control.open_pipes.get(pipe_id) or [] if record.opener == caller]
@@ -984,6 +1004,10 @@ class DataCommands(DAPConn):
         # slot's pipes on other engines stay
         for ended in [record for record in control.open_pipes.get(slot, []) if record.engine is frame.engine]:
             self._retire(control, ended, False)
+            if ended.trace_id:
+                control.handed_on[ended.trace_id] = ended
+                if len(control.handed_on) > MAX_HANDED_ON:
+                    del control.handed_on[next(iter(control.handed_on))]
 
         # Step 3: the new pipe's record, its count, and its request tree claimed for the control
         control.open_pipes.setdefault(slot, []).append(

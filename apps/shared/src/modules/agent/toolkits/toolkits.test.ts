@@ -60,7 +60,7 @@ import { AppToolkit } from './appTools';
 import { AppUseToolkit, USE_APP_TOOL } from './appUse';
 import { AskUserToolkit } from './askUser';
 import { SampleToolkit, deleteSamples } from './sample';
-import { isJsonObject, redactText, type ChoiceFn, type JsonObject } from './common';
+import { isJsonObject, redactSecrets, redactText, type ChoiceFn, type JsonObject } from './common';
 import { AGENT_ORIGIN, agentMarkedUnder, FilesystemTools, markAgentPath, markBuildWrite, onBootCard } from './filesystem';
 import { FindModelToolkit } from './findModel';
 import { InventoryToolkit } from './inventory';
@@ -671,6 +671,37 @@ test('rocketride_client results hide secrets but keep a control id, the handle a
 	assert.equal(redactText('{"token": "tk_run_0001"}'), '{"token": "[redacted]"}', 'a tk_ value is no longer kept: only a control id is a handle');
 });
 
+test('redactText hides a secret field in JSON written inside a JSON string, at any depth, and the text stays JSON', () => {
+	const fields = { password: 'PW-1', apikey: 'say "hi" \\ there', note: 'kept', auth: { client_secret: 12345, max_token: '4096' }, last: 'kept too' };
+	const hidden = { password: '[redacted]', apikey: '[redacted]', note: 'kept', auth: { client_secret: '[redacted]', max_token: '4096' }, last: 'kept too' };
+	let text = JSON.stringify(fields);
+	let expected = JSON.stringify(hidden);
+	for (let depth = 0; depth <= 3; depth++) {
+		assert.equal(redactText(text), expected, `depth ${depth}`);
+		assert.equal(redactText(expected), expected, `depth ${depth}, already redacted`);
+		// one string deeper, as an answer that quotes the question holds it
+		text = JSON.stringify({ q: `typed: ${text}` });
+		expected = JSON.stringify({ q: `typed: ${expected}` });
+	}
+	assert.equal(redactText('{\\"password\\": \\"${NAME}\\"}'), '{\\"password\\": \\"${NAME}\\"}', 'a placeholder stays');
+});
+
+test('redactText hides a nested secret field whose colon has a line break or a tab around it, at any depth', () => {
+	const body = '{\n\t"password"\t:\n  "PW-1",\r\n "note": "kept"}';
+	let text = body;
+	let expected = body.replace('PW-1', '[redacted]');
+	for (let depth = 0; depth <= 3; depth++) {
+		assert.equal(redactText(text), expected, `depth ${depth}`);
+		text = JSON.stringify({ q: text });
+		expected = JSON.stringify({ q: expected });
+	}
+});
+
+test('redactSecrets keeps a number under a token name, a count, and hides one under any other secret name', () => {
+	const params = { max_token: 4096, password: 1234, auth_token: 'tk-1', client_secret: { max_token: 7 }, token: [1, { password: 2 }] };
+	assert.deepEqual(redactSecrets(params), { max_token: 4096, password: '[redacted]', auth_token: '[redacted]', client_secret: { max_token: '[redacted]' }, token: [1, { password: '[redacted]' }] });
+});
+
 test('rocketride_client returns a large result whole, as JSON, and cuts only a runaway one past 1,000,000 characters', async () => {
 	const tasks = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `task ${i}`, note: 'a scheduled summary of the morning mail' }));
 	const large = await clientTool(scriptedClient({ getTasks: tasks(2_000) }).client).execute({ method: 'getTasks' });
@@ -1198,6 +1229,11 @@ function fakeStore(): { files: Map<string, unknown>; modelCalls: string[] } {
 			if (!files.has(path)) throw new Error(`File not found: ${path}`);
 			return files.get(path);
 		},
+		fsReadJsonVersioned: async (path: string) => {
+			if (!files.has(path)) throw new Error(`File not found: ${path}`);
+			return { value: files.get(path) };
+		},
+		fsWriteJsonVersioned: async (path: string, value: unknown) => void files.set(path, value),
 		chat: model('chat'),
 		use: model('use'),
 	});
@@ -2612,7 +2648,11 @@ test('use_app hides secrets before it cuts, and its view keeps the errors, then 
 });
 
 test('a use_app call that runs out of time ends as a result: the page sees its deadline abort', async () => {
-	const page = fakePage((_actions, signal) => new Promise((resolve) => signal.addEventListener('abort', () => resolve({ outcomes: [], outline: [], problems: [{ kind: 'not_ready', text: 'ran out of time' }] }), { once: true })));
+	const page = fakePage(async (_actions, signal) => {
+		// step: on a slow machine the 20 ms are over before the page is used, and no abort event follows
+		if (!signal.aborted) await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+		return { outcomes: [], outline: [], problems: [{ kind: 'not_ready', text: 'ran out of time' }] };
+	});
 	const use = toolOf(appUseFor(hostFor(new MemoryWorkspace(DAYBOOK), { openAppPage: opener(page).open }), { callLimitMs: 20 }).toolkit, USE_APP_TOOL);
 	assert.match(await use.execute({ app: 'daybook-ui' }), /ran out of time/);
 	assert.ok(page.uses[0].signal.aborted);
@@ -4200,6 +4240,10 @@ test('check_node stops on a .env and on a key, token or password in any file', a
 	const ordinary = ['api_key_param = "subscription-key"', 'credentials_type = "weather_api"', 'secret_id = "arn:aws:secretsmanager:us-east-1:123456789012:secret:db-a1B2c3"', 'private_key_format = "PKCS8-PEM"', 'password_field = "passwordInput"', 'unk_token = "[UNKNOWN]"', 'DB = f"postgres://{user}:{password}@{host}/db"'];
 	assert.match(await checkWith('helper.py', ordinary.join('\n')), /can be published as acme\.dict \(7 files[\s\S]*- S7 helper\.py:1: /);
 	assert.match(await checkWith('__proto__', 'x'), /\(7 files/);
+
+	// step: a requirement is read as the server reads it: a variable could name any source, and a # inside a word is no comment
+	for (const line of ['${INDEX}', 'torch==${VERSION}', 'pkg#/tmp/x', 'pkg @ https://x.test/a.whl  # ours']) await assert.rejects(checkWith('requirements.txt', `${line}\n`), /is not a package name/, line);
+	assert.match(await checkWith('requirements.txt', '# see https://x.test/\ntorch==2.3.1 # from a/b\n'), /passes the local checks/);
 });
 
 test('every starter passes check_node as created, and what the checker finds is advice that does not stop a publish', async () => {
@@ -4246,7 +4290,7 @@ test("the upload rules check_node repeats are still the server's", () => {
 	const sentences = [...ours.matchAll(/refuse\('((?:[^'\\]|\\.)+)'/g)].map((m) => m[1]);
 	assert.ok(sentences.length > 0);
 	for (const sentence of sentences) assert.ok(server.includes(sentence), `node_deploy.py no longer says: ${sentence}`);
-	for (const rule of ['MAX_PYTHON_SOURCE_BYTES = 1024 * 1024', "'IInstance.py', 'IInstance/__init__.py'", "'IGlobal', 'IEndpoint', 'IValidator'", String.raw`^\s*[-.~]|[/\\@]|\bfile:`, String.raw`(requirement[^/]*|overrides)\.txt`, String.raw`services.*\.json`, '[a-z][a-z0-9_]*']) assert.ok(ours.includes(rule) && server.includes(rule), `not in both files: ${rule}`);
+	for (const rule of ['MAX_PYTHON_SOURCE_BYTES = 1024 * 1024', "'IInstance.py', 'IInstance/__init__.py'", "'IGlobal', 'IEndpoint', 'IValidator'", String.raw`^\s*[-.~]|[/\\@]|\$\{|\bfile:`, String.raw`(?:^|[ \t])#.*`, String.raw`(requirement[^/]*|overrides)\.txt`, String.raw`services.*\.json`, '[a-z][a-z0-9_]*']) assert.ok(ours.includes(rule) && server.includes(rule), `not in both files: ${rule}`);
 	assert.ok(ours.includes('NODES_CONTRACT = 2;') && /^CONST_NODES_CONTRACT = 2$/m.test(read('packages/ai/src/ai/constants.py')));
 	const guard = read('packages/ai/src/ai/account/app_deploy.py');
 	assert.ok(ours.includes('MAX_ZIP_BYTES = 50 * 1024 * 1024;') && /^_ZIP_MAX_ZIPPED = 50 \* 1024 \* 1024\b/m.test(guard));

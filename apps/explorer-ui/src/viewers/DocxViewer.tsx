@@ -24,15 +24,16 @@
 // DOCX VIEWER — renders Word documents using docx-preview
 // =============================================================================
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { renderAsync } from 'docx-preview';
+import { DOCX_SANDBOX, renderDocx } from './docxSafe';
 import { viewerStyles } from './styles';
 
 const styles = {
-	container: {
+	frame: {
 		flex: 1,
-		overflow: 'auto',
+		width: '100%',
+		border: 'none',
 		// Literal: the white paper of a Word page; docx-preview paints the document's own (dark) text on it
 		backgroundColor: '#fff',
 	} as CSSProperties,
@@ -46,26 +47,20 @@ interface Props {
 }
 
 export const DocxViewer: React.FC<Props> = ({ content, loadError }) => {
-	const containerRef = useRef<HTMLDivElement>(null);
+	const [page, setPage] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 
 	useEffect(() => {
 		setError(null);
-		if (containerRef.current) containerRef.current.innerHTML = '';
-		if (!containerRef.current || !content) return;
+		setPage(null);
+		if (!content) return;
 		let cancelled = false;
 
 		(async () => {
 			try {
 				const response = await fetch(content);
-				const data = await response.arrayBuffer();
-				if (cancelled || !containerRef.current) return;
-				containerRef.current.innerHTML = '';
-				await renderAsync(data, containerRef.current, undefined, {
-					inWrapper: true,
-					ignoreWidth: false,
-					ignoreHeight: true,
-				});
+				const rendered = await renderDocx(await response.arrayBuffer());
+				if (!cancelled) setPage(rendered);
 			} catch {
 				if (!cancelled) setError('Failed to render document.');
 			}
@@ -77,6 +72,6 @@ export const DocxViewer: React.FC<Props> = ({ content, loadError }) => {
 	// Upstream load failure wins over any local render error and over "Loading...".
 	if (loadError) return <div style={viewerStyles.message}>{loadError}</div>;
 	if (error) return <div style={viewerStyles.message}>{error}</div>;
-	if (!content) return <div style={viewerStyles.message}>Loading document...</div>;
-	return <div ref={containerRef} style={styles.container} />;
+	if (!content || page === null) return <div style={viewerStyles.message}>Loading document...</div>;
+	return <iframe title="Document" sandbox={DOCX_SANDBOX} srcDoc={page} style={styles.frame} />;
 };
