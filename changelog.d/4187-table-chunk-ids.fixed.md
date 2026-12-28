@@ -1,0 +1,1 @@
+- **preprocessor_langchain, preprocessor_code**: the chunks of each table now carry that table's own `tableId` (0, 1, 2, …), so a `tableIds` filter finds the right table. Every table chunk was written with `tableId` 0: the id was set on the metadata only after the chunks had copied it, and every text chunk reset the count to 0 (#4187)

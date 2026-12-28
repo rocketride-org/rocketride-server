@@ -536,7 +536,7 @@ class IEndpoint(IEndpointBase):
             return JSONResponse({'ok': False}, status_code=status_codes.not_found)
 
         secret = request.headers.get('X-Telegram-Bot-Api-Secret-Token', '')
-        if secret != self._webhook_secret:
+        if not secrets.compare_digest(secret.encode(), self._webhook_secret.encode()):
             return JSONResponse({'ok': False}, status_code=status_codes.forbidden)
 
         try:

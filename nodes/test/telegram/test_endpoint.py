@@ -521,6 +521,29 @@ def test_every_bot_api_call_of_the_start_is_bounded_and_together_fit_the_start_w
     assert len(calls) * API_TIMEOUT < START_TIMEOUT
 
 
+@pytest.mark.parametrize('sent, status', [('s3cret', 200), ('s3creX', 403), ('', 403)])
+def test_the_webhook_secret_is_compared_in_constant_time(sent, status):
+    import secrets
+
+    from telegram.IEndpoint import IEndpoint
+
+    ep = _make_endpoint(mode='webhook')
+    ep._mode = 'webhook'
+    ep._webhook_secret = 's3cret'
+    ep._inflight = set()
+    ep._handle_update = MagicMock(side_effect=lambda update: _make_awaitable(None))
+    request = MagicMock(headers={'X-Telegram-Bot-Api-Secret-Token': sent})
+    request.json = MagicMock(side_effect=lambda: _make_awaitable({'update_id': 1}))
+
+    async def call():
+        return await IEndpoint._webhook_handler(ep, request)
+
+    with patch('telegram.IEndpoint.secrets.compare_digest', wraps=secrets.compare_digest) as compare:
+        response = asyncio.run(call())
+    assert response.status_code == status
+    compare.assert_called_once_with(sent.encode(), b's3cret')
+
+
 @pytest.mark.parametrize(
     'reply, status, said',
     [
