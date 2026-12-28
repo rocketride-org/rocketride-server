@@ -1124,6 +1124,9 @@ class TaskControl:
     # of its spec and one a restart moved it off): every record is kept until
     # its pipe ends, and a frame resolves to the one its tree names
     open_pipes: Dict[int, List[OpenPipe]] = field(default_factory=dict)
+    # The pipes that ended when their engine gave their slot to a later open, by traceId, newest last (capped):
+    # a late frame of one is answered by that engine, which knows whether it reaped the pipe idle
+    handed_on: Dict[str, OpenPipe] = field(default_factory=dict, repr=False, compare=False)
     stats: ControlStats = field(default_factory=ControlStats)
 
     # The resolved config views of the components the parameters map targets,
