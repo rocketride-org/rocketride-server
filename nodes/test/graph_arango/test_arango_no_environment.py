@@ -320,8 +320,8 @@ def test_a_ping_the_server_refuses_names_the_setting_to_fix_not_the_endpoint(
     assert str(raised.value).startswith(sentence), str(raised.value)
     assert 'could not be reached' not in str(raised.value)
     # The log names the kind, the status and ArangoDB's error number, and no host
-    kinds = {f'ServerConnectionError (HTTP {ping_status}, error {_PING_ERRORS[ping_status]})', older_kind}
-    assert len(logged) == 1 and logged[0].removeprefix('ArangoDB connection failed: ') in kinds, logged
+    kinds = [f'ServerConnectionError (HTTP {ping_status}, error {_PING_ERRORS[ping_status]})', older_kind]
+    assert logged in [[f'ArangoDB connection failed: {kind}'] for kind in kinds if kind]
     assert glb.client is None
 
 
