@@ -55,6 +55,7 @@ def rail(monkeypatch):
         deployments_deploy=AsyncMock(return_value=dep),
         deployments_get=AsyncMock(return_value=dep),
         deployments_versions=AsyncMock(return_value=[{'version': 1, 'state': 'private', **HAS_README}]),
+        deployments_history=AsyncMock(return_value={'rows': []}),
         deployments_artifact=AsyncMock(
             return_value={'schema': 2, 'project_id': 'proj-1', 'components': [{'id': 's1'}]}
         ),
