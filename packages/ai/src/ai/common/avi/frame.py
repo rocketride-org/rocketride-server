@@ -329,6 +329,9 @@ class VideoFrameExtractor(AVIReader):
             except Exception as exc:
                 if first_error is None:
                     first_error = exc
+                else:
+                    # Only the first error is raised, so the others are logged here
+                    warning(f'[{self._name}]: frame {frame_number} failed as well: {exc}')
 
         if first_error is not None:
             raise first_error

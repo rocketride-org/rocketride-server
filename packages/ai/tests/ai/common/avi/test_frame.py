@@ -722,10 +722,26 @@ def test_frames_behind_a_failed_frame_in_the_same_read_are_sent(monkeypatch):
 
     assert consumer.attempts == [(png, n, float(n)) for n, png in enumerate(pngs)]
     assert consumer.ended, 'the end-of-stream marker still reaches the callback'
-    assert warnings == [], 'no frame was left waiting for a showinfo entry'
+    assert not any('showinfo' in w for w in warnings), 'no frame was left waiting for a showinfo entry'
     assert extractor._buffer == bytearray()
     with pytest.raises(RuntimeError, match='frame 1'):
         extractor.stop()  # the first error is the one kept
+
+
+def test_a_second_failed_frame_in_the_same_read_is_logged(monkeypatch):
+    """Only the first error of a pass is raised, so a later one goes to the log."""
+    warnings = []
+    monkeypatch.setattr(F, 'warning', warnings.append)
+    consumer = _FailingConsumer(fails=lambda attempt: True)
+    extractor = _failing_extractor(consumer)
+    extractor.onInfo(_info(1, 1.0))
+    extractor.onInfo(_info(2, 2.0))
+    extractor._buffer = bytearray()
+
+    with pytest.raises(RuntimeError, match='frame 1'):
+        extractor.onData(_png(width=1) + _png(width=2))
+
+    assert len(warnings) == 1 and 'frame 2 failed as well' in warnings[0]
 
 
 def test_the_end_marker_is_sent_when_the_final_flush_fails(monkeypatch):
