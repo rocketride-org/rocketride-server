@@ -129,3 +129,23 @@ def test_a_corrupt_usage_count_never_costs_the_answer():
 
     assert chat._chat('q') == 'answer'
     assert _counters() == {}
+
+
+def test_the_providers_finish_reason_is_the_answers_stop_reason():
+    """A reply cut off at its output window ('length') comes back as one text item with stopReason max_tokens."""
+    from ai.common.schema import Question
+
+    chat = _make_chat('cut off', None)
+    result = _Result('cut off', None)
+    result.response_metadata = {'finish_reason': 'length'}
+    llm = chat._llm_for()
+    llm.invoke = lambda prompt, **_kwargs: result
+    # The shared path counts the prompt's tokens with the model's tokenizer
+    llm.get_num_tokens = lambda value: len(value.split())
+    question = Question()
+    question.addQuestion('q')
+
+    answer = chat.chat(question)
+
+    assert [(item.type, item.value) for item in answer.items()] == [('text', 'cut off')]
+    assert answer.stopReason == 'max_tokens'

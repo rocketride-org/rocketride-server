@@ -131,7 +131,7 @@ function couldNotRead(file: AnswerFile): string {
 const FileLaneView: React.FC<{ lane: FileLane; simple: boolean; agentName: string }> = ({ lane, simple, agentName }) => {
 	// ── Records: one table, a row per file ────────────────────────────────
 	// step: only when every file sent exactly one record; a file with more goes to the sections, so no record is hidden
-	const records = lane.type === 'answers' || lane.type === 'json' ? lane.perFile.map((p) => (p.lane?.items.length === 1 ? firstRecord(p.lane.items) : null)) : [];
+	const records = lane.type === 'answers' || lane.type === 'json' ? lane.perFile.map((p) => (p.lane?.items.length === 1 ? firstRecord(p.lane.items, lane.type) : null)) : [];
 	const tabular = records.length > 0 && records.some((r) => r !== null) && lane.perFile.every((p, i) => records[i] !== null || !p.lane);
 	if (tabular) {
 		// step: the columns are the first record's keys, later keys appended

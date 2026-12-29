@@ -373,7 +373,9 @@ def _build_wave_question(
           Scalar values (numbers, names, computed results) come from scratch — write them
           directly. Bulk or tabular data that was never loaded into scratch must be
           referenced with {{memory.ref:key:format}} or {{memory.ref:key:format:path}} —
-          the system will fetch, extract, and format it before delivering the answer.""",
+          the system will fetch, extract, and format it before delivering the answer.
+          When an Answer Format instruction is given, answer is that JSON array itself
+          (not a string holding it); memory refs go inside its text items.""",
     )
 
     # ------------------------------------------------------------------
@@ -660,14 +662,7 @@ def plan(
             + '; '.join(problems)
             + '. Reply with exactly one of the two shapes in Response Format.',
         )
-        try:
-            reply = agent_base.call_llm_json(context, wave_prompt)
-        except Exception as exc:
-            # The first reply's notes are all this round produced. They go with the
-            # error, so the driver can still answer from them.
-            if safe_str(first_scratch or '').strip():
-                exc.wave_scratch = first_scratch
-            raise
+        reply = agent_base.call_llm_json(context, wave_prompt)
         debug(f'plan: retry result {_reply_shape(reply)}')
         result, problems = normalize_plan(reply)
         if first_scratch and not safe_str(result.get('scratch', '')).strip():
