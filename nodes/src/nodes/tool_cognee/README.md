@@ -93,11 +93,11 @@ Simultaneous writes may overlap. The node provides no transaction, serialization
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `cognee.allow_dataset_override` | `boolean` | **Allow dataset override**<br/>Allow agents to select a dataset per call. Leave off when several agents should share one operator-controlled memory scope. | `false` |
-| `cognee.dataset` | `string` | **Dataset**<br/>Default Cognee dataset used by all agent tools. Tool calls stay in this operator-controlled scope unless per-call overrides are enabled. | `"main"` |
-| `cognee.request_timeout` | `integer` | **Request timeout (s)**<br/>Maximum seconds to wait for one Cognee request. | `120` |
-| `cognee.search_type` | `string` | **Default recall strategy**<br/>How recall retrieves memory. Graph completion decomposition is the semantic default; the agent can override it per call. | `"GRAPH_COMPLETION_DECOMPOSITION"` |
-| `cognee.top_k` | `integer` | **Recall results (top_k)**<br/>Maximum number of results recall retrieves per query. | `15` |
+| `dataset` | `string` | **Dataset**<br/>Default Cognee dataset used by all agent tools. Tool calls stay in this operator-controlled scope unless per-call overrides are enabled. | `"main"` |
+| `allow_dataset_override` | `boolean` | **Allow dataset override**<br/>Allow agents to select a dataset per call. Leave off when several agents should share one operator-controlled memory scope. | `false` |
+| `search_type` | `string` | **Default recall strategy**<br/>How recall retrieves memory. Graph completion decomposition is the semantic default; the agent can override it per call. | `"GRAPH_COMPLETION_DECOMPOSITION"` |
+| `top_k` | `integer` | **Recall results (top_k)**<br/>Maximum number of results recall retrieves per query. | `15` |
+| `request_timeout` | `integer` | **Request timeout (s)**<br/>Maximum seconds to wait for one Cognee request. | `120` |
 
 ## Dependencies
 

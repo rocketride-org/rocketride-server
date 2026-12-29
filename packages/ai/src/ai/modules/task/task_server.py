@@ -118,6 +118,7 @@ from ai.constants import (
     CONST_ENGINE_IDLE_TTL,
     CONST_ENGINE_RESTART_BACKOFF,
     CONST_ENGINE_RESTART_MAX_PER_HOUR,
+    CONST_SHUTDOWN_REASON,
     CONST_TTL_CHECK,
     CONST_DATA_PIPE_TIMEOUT,
     CONST_TTL_MIN_SLEEP,
@@ -1498,6 +1499,7 @@ class TaskServer(DAPBase):
         self._restart_tasks: Set[asyncio.Task] = set()  # Pending automatic listener restarts
         self._release_tasks: Set[asyncio.Task] = set()  # Background work: IGlobal releases, hold bookkeeping
         self._ttl_stops: Set[asyncio.Task] = set()  # TTL stops still running (_ttl_stop)
+        self._start_stops: Set[asyncio.Task] = set()  # Stops of starts still running (stop_starts)
         self._connections: Dict[int, TaskConn] = {}  # Active client connections
         self._connection_id = 0  # Monotonic connection identifier generator
         self._unauthed_by_ip: Dict[str, int] = {}  # Count of unauthenticated connections per client IP
@@ -2033,6 +2035,55 @@ class TaskServer(DAPBase):
             or getattr(uvicorn_server, 'force_exit', False) is True
         )
 
+    def stop_starts(self) -> List[asyncio.Task]:
+        """
+        Stop every engine that has not confirmed running, and restart no listener (the server's stop begins).
+
+        The web server waits for the open calls before it runs the shutdown
+        hook, and a call that starts a run waits for that run: a pod may stay
+        Pending for the whole start timeout. The stops run in the background;
+        each start then ends, rolled back, and its call with it. No start
+        follows them: ``_acquire_engine`` builds nothing while the server
+        stops. Engines that run are left to the shutdown hook.
+
+        Returns:
+            The stops of starts still running, whoever asked for them (``_stop_engine_now``). ``shutdown`` does not
+            cancel them: a stop cut short can leave the Job or the container behind.
+        """
+        for engine in list(self._engines.values()):
+            if engine.state is EngineState.STARTING:
+                self._keep_start_stop(engine, self._stop_start(engine))
+        self.stop_listener_restarts()
+        return list(self._start_stops)
+
+    def _keep_start_stop(self, engine: TaskEngine, work: Awaitable[None]) -> None:
+        """
+        Run the stop of a start in the background, where the server's exit waits for it and ``shutdown`` leaves it.
+
+        Args:
+            engine: The engine that was starting.
+            work: What ends with that start.
+        """
+        stop = self._in_background(work, f'Stopping the start of engine "{engine.engine_key}"')
+        self._release_tasks.discard(stop)
+        self._start_stops.add(stop)
+        stop.add_done_callback(self._start_stops.discard)
+
+    async def _stop_start(self, engine: TaskEngine) -> None:
+        """
+        Stop an engine that is starting, as the server stops, and wait until its teardown is through.
+
+        Args:
+            engine: The engine to stop. One that confirmed running since the sweep is left to the shutdown hook, and
+                one that another stop took since then is only waited for.
+        """
+        if engine.state is EngineState.RUNNING:
+            return
+        if engine.state is EngineState.STARTING:
+            await self._stop_engine_now(engine, CONST_SHUTDOWN_REASON)
+        # The stop returns part-way through the teardown, before the run log is closed; a forced exit waits for this
+        await engine.wait_terminated()
+
     def stop_listener_restarts(self) -> None:
         """
         Schedule no more automatic listener restarts, and cancel the pending ones (the stop begins).
@@ -2043,7 +2094,8 @@ class TaskServer(DAPBase):
         """
         self._restarts_stopped = True
         for task in list(getattr(self, '_restart_tasks', ())):
-            if not task.done():
+            # Once: this runs more than once in a stop, and a second cancel would cut the restart's teardown short
+            if not task.done() and not task.cancelling():
                 task.cancel()
 
     async def shutdown(self, seal_deadline: Optional[float] = None) -> None:
@@ -5394,8 +5446,11 @@ class TaskServer(DAPBase):
 
         Args:
             engine: The engine to stop.
-            reason: Why ('user', 'ttl', 'ops', 'unpublished').
+            reason: Why ('user', 'ttl', 'ops', 'unpublished', 'shutdown').
         """
+        if engine.state is EngineState.STARTING:
+            # A server stop meanwhile waits until the start is undone and its run log closed (stop_starts)
+            self._keep_start_stop(engine, engine.wait_terminated())
         self._engines_stopping.add(engine)
         self._drop_engine(engine)
         await engine.stop_task(reason, graceful=graceful)
@@ -7717,7 +7772,8 @@ class TaskServer(DAPBase):
                 TASK_INVALID_ARGUMENT (``field='token'``) when the caller's
                 control runs an app's own pipe and the request differs; the
                 refusals of ``_put_in_place`` when the caller's control is put
-                in place (TASK_STOPPED, TASK_ENGINE_UNAVAILABLE)
+                in place (TASK_STOPPED, TASK_ENGINE_UNAVAILABLE); those of the
+                start gate (``_acquire_engine``: TASK_ENGINE_UNAVAILABLE)
             TaskPermissionDenied: The caller's control was removed while the
                 request was checked against it
             ValueError: If launch type is invalid, or a deployment run is
@@ -9318,7 +9374,8 @@ class TaskServer(DAPBase):
         ``ensure_engine`` (a dormant control's next request) both come here,
         so a restart and a fresh start of the same key are one start. A key
         whose engine a stop left running a self-driven source starts nothing
-        meanwhile (``_require_not_left_running``).
+        meanwhile (``_require_not_left_running``), and a server that is
+        stopping builds no engine.
 
         Args:
             key: The engine key.
@@ -9334,7 +9391,8 @@ class TaskServer(DAPBase):
             The engine the hold is on.
 
         Raises:
-            TaskError: TASK_ENGINE_UNAVAILABLE (reason ``stopping``) from ``_require_not_left_running``.
+            TaskError: TASK_ENGINE_UNAVAILABLE: reason ``stopping`` from ``_require_not_left_running``, reason
+                ``shutdown`` when an engine would be built while the server stops.
             Exception: Whatever ``before_build`` raises; nothing is built or held.
         """
         # Step 1: one gate per key, removed when its last user leaves
@@ -9356,6 +9414,9 @@ class TaskServer(DAPBase):
             # Step 3: hold it, building one when none is live
             started = engine is None
             if started:
+                # No await from here to STARTING, so stop_starts sees every engine this lets through
+                if self.is_stopping():
+                    raise TaskError.server_stopping(address=address, engineKey=key)
                 engine = build()
             hold(engine)
 
@@ -9389,9 +9450,9 @@ class TaskServer(DAPBase):
         requests (through this or any other holder of the stopped engine)
         attach to the one new engine. Startup is paid once; there is no error
         and no re-resolve, except while an engine of the key that a stop left
-        running still runs a self-driven source: the gate refuses
-        (``TASK_ENGINE_UNAVAILABLE``, reason ``stopping``) and the control
-        stays dormant for its next request.
+        running still runs a self-driven source, or while the server stops:
+        the gate refuses (``TASK_ENGINE_UNAVAILABLE``, reason ``stopping`` or
+        ``shutdown``) and the control stays dormant for its next request.
 
         An engine that is running, or that stopped for any other reason (an
         operator's stop, a terminate, a natural completion, a failure before
@@ -9421,7 +9482,8 @@ class TaskServer(DAPBase):
 
         Raises:
             TaskError: TASK_ENGINE_UNAVAILABLE when the control was removed,
-                or restarted onto another engine, while this request waited.
+                or restarted onto another engine, while this request waited,
+                and from the start gate (``_acquire_engine``).
             OutOfCreditsError: The engine would be built and the control's
                 paying org may not spend.
         """

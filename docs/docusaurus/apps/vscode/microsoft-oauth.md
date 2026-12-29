@@ -1,5 +1,6 @@
 ---
 title: Microsoft Account Sign-In
+description: "How the Login with Microsoft button works for nodes that call Microsoft 365 services such as Excel, Word, OneDrive and Outlook."
 sidebar_position: 6
 ---
 

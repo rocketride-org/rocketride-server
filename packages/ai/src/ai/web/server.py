@@ -74,9 +74,9 @@ import rocketlib
 from rocketlib import debug, warning
 from rocketride import CONST_WS_PING_INTERVAL, CONST_WS_PING_TIMEOUT
 from ai.constants import (
-    CONST_DEFAULT_WEB_PORT,
     CONST_DEFAULT_WEB_HOST,
-    CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT,
+    CONST_DEFAULT_WEB_PORT,
+    CONST_WEB_STOP_TIMEOUT_SECONDS,
     CONST_WEB_WS_MAX_SIZE,
 )
 from ai.web import exception, error, Result
@@ -307,6 +307,45 @@ def _build_bound_port_publisher(server: uvicorn.Server, on_bound: Callable[[], A
     return startup_then_publish
 
 
+def _build_stop_notifier(server: uvicorn.Server, on_stopping: Callable[[], List[asyncio.Future]]):
+    """
+    Wrap uvicorn's ``shutdown`` so ``on_stopping`` runs before it.
+
+    uvicorn's shutdown waits for the open calls, up to its bound, and only then
+    runs the lifespan's shutdown hook, so whatever an open call itself waits for
+    has to be ended before that wait: the hook would come too late.
+
+    After a second Ctrl+C uvicorn waits for no hook, and once its shutdown returns
+    the event loop cancels every task it still has. What ``on_stopping`` began is
+    waited for here first, up to ``CONST_WEB_STOP_TIMEOUT_SECONDS`` from the start of the stop.
+
+    Args:
+        server: The uvicorn server whose ``shutdown`` is wrapped.
+        on_stopping: Called once, on the event loop, before uvicorn's own shutdown;
+            returns the work it began.
+
+    Returns:
+        The replacement for ``server.shutdown``.
+    """
+    shutdown = server.shutdown
+
+    async def notify_then_shutdown(*args, **kwargs):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CONST_WEB_STOP_TIMEOUT_SECONDS
+        begun = on_stopping()
+        await shutdown(*args, **kwargs)
+        if begun:
+            _, unfinished = await asyncio.wait(begun, timeout=max(0, deadline - loop.time()))
+            if unfinished:
+                warning(
+                    f'The server exits before {len(unfinished)} of its stop steps ended '
+                    f'({CONST_WEB_STOP_TIMEOUT_SECONDS} s): a task that was starting may have left its container, '
+                    'Job or process behind'
+                )
+
+    return notify_then_shutdown
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     """
@@ -451,6 +490,7 @@ class WebServer:
         self._user_startup = kwargs.get('on_startup', None)
         self._lifespan_started = False
         self._on_bound_callbacks: List[Callable[[], Any]] = []
+        self._on_stopping_callbacks: List[Callable[[], Optional[List[asyncio.Future]]]] = []
 
         # Define our callbacks to gather status information
         self._statusCallbacks: List[Callable[[Dict[str, any]], None]] = []
@@ -741,7 +781,8 @@ class WebServer:
             ws_max_size=CONST_WEB_WS_MAX_SIZE,
             ws_ping_interval=CONST_WS_PING_INTERVAL,
             ws_ping_timeout=CONST_WS_PING_TIMEOUT,
-            timeout_graceful_shutdown=CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT,
+            # Past it uvicorn cancels the calls still open and runs the shutdown hook
+            timeout_graceful_shutdown=CONST_WEB_STOP_TIMEOUT_SECONDS,
         )
 
         # Keep OAuth codes, ``?auth=`` credentials and signed fetch tokens out
@@ -788,6 +829,9 @@ class WebServer:
         # sockets exist, not when the first HTTP task route asks for it
         server.startup = _build_bound_port_publisher(server, self._on_server_bound)
 
+        # Tell the modules that the stop begins while the calls are still open
+        server.shutdown = _build_stop_notifier(server, self._on_server_stopping)
+
         return server
 
     def on_bound(self, callback: Callable[[], Any]) -> None:
@@ -801,6 +845,28 @@ class WebServer:
                 callback()
             except Exception as exc:
                 warning(f'Post-bind callback failed: {exc}')
+
+    def on_stopping(self, callback: Callable[[], Optional[List[asyncio.Future]]]) -> None:
+        """
+        Register a callback to run when the server's stop begins, before Uvicorn waits for the open calls.
+
+        It runs on the event loop and ends, or starts to end, what an open call
+        waits for. The tasks it returns are not cancelled by a forced exit:
+        the server waits for them before it exits, for at most
+        ``CONST_WEB_STOP_TIMEOUT_SECONDS`` from the start of the stop. The
+        shutdown hook runs once the calls have ended or were cancelled at
+        that same bound.
+        """
+        self._on_stopping_callbacks.append(callback)
+
+    def _on_server_stopping(self) -> List[asyncio.Future]:
+        begun: List[asyncio.Future] = []
+        for callback in list(self._on_stopping_callbacks):
+            try:
+                begun.extend(callback() or ())
+            except Exception as exc:
+                warning(f'Stop callback failed: {exc}')
+        return begun
 
     async def _on_startup(self):
         """

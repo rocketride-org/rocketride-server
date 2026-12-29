@@ -51,7 +51,7 @@ from enum import Enum
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlencode
 
-from ai.constants import CONST_TASK_CANCELLED_CODE
+from ai.constants import CONST_SHUTDOWN_REASON, CONST_TASK_CANCELLED_CODE
 
 #: The cloud app the link opens, with Settings at the Agent Connections
 #: group (a built-in group of the shell's Settings, listed in every app).
@@ -185,12 +185,14 @@ class TaskError(RuntimeError):
       on its rung, ``reason='stopping'`` while an engine of the same pipeline
       still runs a self-driven source after a stop its runtime did not take,
       ``reason='concurrency_limit'`` (with ``limit``) while the paying org
-      already has as many controls as its limit on active controls allows.
+      already has as many controls as its limit on active controls allows,
+      ``reason='shutdown'`` while the server stops (call it once it is back).
       It also says that the engine stopped before it took a request (nothing
       of it ran: send it again), and, with ``mayHaveRun`` true, that the
       run was withdrawn (unpublished, disabled, a consent revoked, its
       publisher gone, its team or organization deleted) while a pipe of the
-      caller's was open on it
+      caller's was open on it, or that the server's stop ended a run whose
+      source works by itself (a listener, a scan) as it started
     - TASK_ENGINE_START_FAILED: an engine never confirmed running (plan 3.8,
       7.2): no event from the subprocess for ``CONST_MAX_READY_TIME``, a
       spec that cannot be keyed; ``engineKey``
@@ -268,7 +270,7 @@ class TaskError(RuntimeError):
         # (``parameters.resolve_call_params``, ``TaskControl.check_params``)
         PARAM_REJECTED: ('errors',),
         # True when an engine may have had the request: it may have run in part, and cost money.
-        # ENGINE_UNAVAILABLE also says why the engine is down (``reason='crash'``)
+        # ENGINE_UNAVAILABLE also says why the engine is down (``reason='crash'``, ``reason='shutdown'`` while the server stops)
         STOPPED: ('mayHaveRun',),
         ENGINE_UNAVAILABLE: ('reason', 'mayHaveRun'),
     }
@@ -290,6 +292,30 @@ class TaskError(RuntimeError):
             url = connections_url()
             if url:
                 self.authUrl = url
+
+    @classmethod
+    def server_stopping(cls, *, may_have_run: bool = False, **fields: Any) -> 'TaskError':
+        """
+        The refusal of a start while the server stops, and the end of a start that its stop cut short.
+
+        Args:
+            may_have_run: True when the run's own source may have done some of its work by then.
+            fields: The extra fields (``address``, ``engineKey``).
+        """
+        if may_have_run:
+            return cls(
+                cls.ENGINE_UNAVAILABLE,
+                'The server is stopping and ended this run as it started; it may have run in part',
+                reason=CONST_SHUTDOWN_REASON,
+                mayHaveRun=True,
+                **fields,
+            )
+        return cls(
+            cls.ENGINE_UNAVAILABLE,
+            'The server is stopping and starts no more runs; call again once it is back',
+            reason=CONST_SHUTDOWN_REASON,
+            **fields,
+        )
 
     def wire_fields(self) -> Dict[str, Any]:
         """

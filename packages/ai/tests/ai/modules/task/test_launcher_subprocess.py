@@ -49,7 +49,7 @@ from ai.modules.task.launcher import LaunchSpec, SubprocessLauncher
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.subprocess import file_checksum
 
-from .test_task_engine import _stop_while_starting
+from .test_task_engine import _fields_of_a_start_the_server_cut, _stop_while_starting
 
 
 def _spec(**overrides) -> LaunchSpec:
@@ -524,6 +524,22 @@ async def test_a_stop_while_the_child_starts_cancels_the_start_and_gives_back_wh
     assert os.listdir(tmp_path) == ['envs']
     assert os.listdir(tmp_path / 'envs') == []
     server.release_port.assert_called_once_with(20007)
+
+
+@pytest.mark.parametrize('at, fields', [('write_task_file', {}), ('create_subprocess_exec', {'mayHaveRun': True})])
+async def test_a_start_the_server_cut_says_whether_the_child_was_made(at, fields, monkeypatch, tmp_path):
+    """The child runs before the call that makes it comes back (#4532)."""
+    reached = asyncio.Event()
+
+    async def held(*args, **kwargs):
+        """The step the stop comes in."""
+        reached.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(spawn if at == 'write_task_file' else spawn.asyncio, at, held)
+    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setattr(SubprocessLauncher, 'task_data_path', str(tmp_path))
+    assert await _fields_of_a_start_the_server_cut(SubprocessLauncher(_server()), reached, monkeypatch) == fields
 
 
 async def test_a_task_file_that_cannot_be_written_is_removed(monkeypatch, tmp_path):

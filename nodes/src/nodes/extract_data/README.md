@@ -48,11 +48,10 @@ The node calls `preventDefault` for each intermediate LLM answer, so downstream 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `extract.column` | `string` | **Column**<br/>Name of column | `"column"` |
-| `extract.defval` | `string` | **Default Value** | `""` |
-| `extract.fields` | `array` |  |  |
-| `extract.profile` | `string` |  | `"default"` |
-| `extract.type` | `string` | **Type** | `"text"` |
+| `fields` | `array` | **Fields**<br/>The columns to extract from each record. |  |
+| `fields[].column` | `string` | **Column**<br/>Name of column | `"column"` |
+| `fields[].type` | `string` | **Type** | `"text"` |
+| `fields[].defval` | `string` | **Default Value** | `""` |
 
 ## Source
 

@@ -104,6 +104,8 @@ CONST_DEFAULT_MAX_THREADS = 64  # default thread pool size for task execution
 CONST_ISOLATED_ARG = '--isolated'
 CONST_CANCEL_WAIT_TIMEOUT_SECONDS = 5  # seconds to wait for graceful task cancellation
 CONST_STOP_WAIT_TIMEOUT = 30.0  # seconds TaskEngine.stop_task waits after its signals; then it lets go of the task
+# The reason of a run the server's own stop ended, and of the TASK_ENGINE_UNAVAILABLE that refuses a start meanwhile
+CONST_SHUTDOWN_REASON = 'shutdown'
 CONST_STATUS_UPDATE_FREQ = 1.0  # seconds between status broadcast updates
 CONST_MAX_READY_TIME = 5 * 60  # seconds to wait for task to become ready
 CONST_READY_POLL_INTERVAL = 0.250  # seconds between readiness checks
@@ -223,7 +225,9 @@ CONST_AUTH_MAX_ATTEMPTS_PER_CONN = 5  # max rrext_account_authenticate calls per
 CONST_DEFAULT_WEB_PORT = 5565  # default web server port
 CONST_DEFAULT_WEB_HOST = 'localhost'  # default bind address (localhost only; use 0.0.0.0 in Docker/K8s)
 CONST_WEB_WS_MAX_SIZE = 250 * 1024 * 1024  # maximum WebSocket message size in bytes (250MB)
-CONST_WEB_GRACEFUL_SHUTDOWN_TIMEOUT = 10  # seconds uvicorn waits for in-flight tasks before cancelling on shutdown
+# Seconds a stopping server waits for its open calls, then cancels them. With CONST_LOG_STOP_SEAL_SECONDS it stays
+# under the 30 s Kubernetes gives a pod by default (terminationGracePeriodSeconds)
+CONST_WEB_STOP_TIMEOUT_SECONDS = 15
 
 # =============================================================================
 # Data Connection Configuration
