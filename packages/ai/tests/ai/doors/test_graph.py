@@ -297,7 +297,7 @@ def test_info_connects_directly_with_a_libpq_url_and_reports_the_version(connect
 
 def test_the_hosted_servers_tls_arguments_reach_the_driver(connect, monkeypatch):
     made = connect()
-    tls = {'sslmode': 'verify-full', 'sslrootcert': 'system'}
+    tls = {'sslmode': 'verify-full', 'sslrootcert': '/tmp/roots.pem'}
     monkeypatch.setattr(graph, 'pg_connect_args', lambda host: tls if host == 'db.example' else {})
     GraphBackend(TARGET).call('info', {}, None)
     assert made[0].kwargs == {'connect_timeout': graph.CONNECT_TIMEOUT, **tls}

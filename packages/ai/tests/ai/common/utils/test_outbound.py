@@ -694,6 +694,35 @@ def test_a_machine_store_kept_as_a_directory_is_the_system_base_of_the_file_text
     assert on_system.endswith(roots_pem(extra_pem=own, public=False))
 
 
+def test_a_machine_store_kept_as_a_file_and_a_directory_is_read_as_both(tmp_path, monkeypatch, ca):
+    """As OpenSSL reads it: SSL_CERT_FILE naming one CA leaves the directory's roots trusted beside it."""
+    _, _, own = ca
+    in_file, in_both, in_directory = _roots(tmp_path, 'file', 'both', 'directory')
+    bundle, store = tmp_path / 'corporate.pem', tmp_path / 'certs'
+    bundle.write_text('# A comment of its own\n' + in_file + in_both, encoding='ascii')
+    store.mkdir()
+    (store / '0a1b2c3d.0').write_text(in_both, encoding='ascii')
+    (store / '9f8e7d6c.0').write_text(in_directory, encoding='ascii')
+    paths = types.SimpleNamespace(cafile=str(bundle), capath=str(store), openssl_cafile=None, openssl_capath=str(store))
+    found = [_der(block) for block in outbound._CERTIFICATE.findall(_system_text(monkeypatch, paths, own))]
+    assert sorted(found) == sorted([_der(in_file), _der(in_both), _der(in_directory), _der(own)])
+
+
+def test_a_windows_root_openssl_cannot_read_is_left_out(tmp_path, monkeypatch):
+    """One such certificate in the file makes libpq refuse every server."""
+    (root,) = _roots(tmp_path, 'one')
+    store = [(_der(root), 'x509_asn', True), (b'\x30\x03not a certificate', 'x509_asn', True)]
+    monkeypatch.setattr(outbound.ssl, 'enum_certificates', lambda name: store, raising=False)
+    outbound._system_roots_pem.cache_clear()
+    try:
+        with monkeypatch.context() as on_windows:
+            on_windows.setattr(outbound.os, 'name', 'nt')
+            text = outbound._system_roots_pem()
+    finally:
+        outbound._system_roots_pem.cache_clear()
+    assert [_der(block) for block in outbound._CERTIFICATE.findall(text)] == [_der(root)]
+
+
 def test_a_store_directory_that_cannot_be_listed_is_passed_over(tmp_path, monkeypatch, ca):
     """A directory that is there but refuses its listing gives nothing; the next one is still read."""
     _, _, own = ca

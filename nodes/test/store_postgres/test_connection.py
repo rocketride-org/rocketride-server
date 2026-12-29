@@ -38,13 +38,14 @@ TLS_FILE = Path(__file__).parents[3] / 'packages' / 'ai' / 'src' / 'ai' / 'commo
 #: The package the node's modules are loaded under, so their relative imports resolve to the stubs.
 PACKAGE = '_store_postgres_under_test'
 
-#: A connection as the server serves it, by short field names.
+#: A connection as the server serves it, by short field names. Not verify-full, which with no root
+#: certificate writes the machine's roots to a file that a test without endGlobal would leave behind.
 FIELDS = {
     'host': 'db.example',
     'port': 5432,
     'user': 'vectors',
     'password': 'the-password',
-    'sslmode': 'verify-full',
+    'sslmode': 'require',
 }
 
 
@@ -194,7 +195,7 @@ def test_a_session_is_opened_with_the_connections_own_fields():
         # The host and the port go as the lists libpq takes, one entry each for this connection
         assert (sent['host'], sent['port']) == (FIELDS['host'], str(FIELDS['port']))
         assert (sent['user'], sent['password']) == (FIELDS['user'], FIELDS['password'])
-        assert sent['sslmode'] == 'verify-full'
+        assert sent['sslmode'] == 'require'
         assert sent['dbname'] == 'sales'
         # Reads hold no transaction between calls, and the vector type is registered on the session
         assert session.autocommit is True
@@ -229,7 +230,9 @@ def test_the_connections_certificates_become_files_the_login_names():
     """A certificate is read from a file by libpq, so a verify-full connection's own root reaches it as one."""
     pem = '-----BEGIN CERTIFICATE-----\nMIIBmTCCAUOgAwIBAgIUP\n-----END CERTIFICATE-----\n'
     with pytest.MonkeyPatch.context() as monkeypatch:
-        iglobal, psycopg2, _register, _driver = _begun(monkeypatch, fields={**FIELDS, 'sslrootcert': pem})
+        iglobal, psycopg2, _register, _driver = _begun(
+            monkeypatch, fields={**FIELDS, 'sslmode': 'verify-full', 'sslrootcert': pem}
+        )
         iglobal.client.connect()
 
         sent = psycopg2.connect.call_args.kwargs

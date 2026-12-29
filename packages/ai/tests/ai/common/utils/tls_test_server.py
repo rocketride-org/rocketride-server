@@ -193,6 +193,50 @@ def serve_slow_handshake() -> SlowHandshakeServer:
     return SlowHandshakeServer()
 
 
+class PostgresTlsServer:
+    """
+    A server on 127.0.0.1 that answers libpq's request for TLS, does one handshake with its certificate and hangs up.
+
+    ``handshakes`` says, once the ``with`` block is left, whether the client went through with it.
+    """
+
+    def __init__(self, cert: str, key: str) -> None:
+        """Start listening; ``cert`` and ``key`` are the server's own."""
+        self.handshakes: list = []
+        self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self._context.load_cert_chain(cert, key)
+        self._listener = socket.create_server(('127.0.0.1', 0))
+        # Bounded: a client that never comes, or stops half way, does not hold the test
+        self._listener.settimeout(30)
+        self.port = self._listener.getsockname()[1]
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        try:
+            conn, _ = self._listener.accept()
+        except OSError:
+            return
+        with conn:
+            conn.settimeout(30)
+            try:
+                conn.recv(8)  # SSLRequest: a length and a code, eight bytes
+                conn.sendall(b'S')
+                with self._context.wrap_socket(conn, server_side=True) as secured:
+                    # TLS 1.3 ends the server's half before the client has judged the certificate: read what it says
+                    secured.recv(1)
+                self.handshakes.append(True)
+            except OSError:
+                self.handshakes.append(False)
+
+    def __enter__(self) -> 'PostgresTlsServer':
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self._thread.join(35)
+        self._listener.close()
+
+
 # ---- An https:// proxy, for the urllib tunnel's tests --------------------------------------------------------------
 
 

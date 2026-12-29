@@ -47,7 +47,7 @@ azure-storage-blob
 # SQLAlchemy imports a dialect's driver when an engine is created, and the
 # terminators' tests drive real PyMySQL logins. Pinned as the nodes pin them
 # (db_postgres, db_mysql), whose own requirements install them at run time.
-psycopg2-binary==2.9.12
+psycopg2-binary==2.9.13
 pymysql>=1.2.0
 # R10's binding is checked against each client-side driver's own quoting
 # (tests/database/test_db_connection_binds.py imports all three at collection,

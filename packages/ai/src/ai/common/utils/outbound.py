@@ -771,8 +771,8 @@ def connection_roots_pem(
     connection's CA and the operator's alone.
 
     Such a client trusts what the file holds INSTEAD of its own roots, so the base is in the text: certifi's
-    bundle, or the machine's store as PEM (read from OpenSSL's default file, or on Windows from the ROOT
-    store). The caller writes the text to a file of its own, as it removes it later.
+    bundle, or the machine's store as PEM (read from OpenSSL's default file and directory, or on Windows from the
+    ROOT store). The caller writes the text to a file of its own, as it removes it later.
 
     Args:
         ca_pem: As :func:`connection_context`.
@@ -800,17 +800,26 @@ def connection_roots_pem(
 @functools.lru_cache(maxsize=1)
 def _system_roots_pem() -> str:
     """
-    The machine's trusted roots as PEM text, read once per process: OpenSSL's default file, or on Windows the
-    ROOT store (which is not a file). Empty when neither can be read.
+    The machine's trusted roots as PEM text, read once per process: OpenSSL's default file and directory, or on
+    Windows the ROOT store (which is neither). Empty when none can be read.
     """
     if os.name == 'nt':
         pems = [
             ssl.DER_cert_to_PEM_cert(der)
             for der, encoding, trust in ssl.enum_certificates('ROOT')  # type: ignore[attr-defined]
-            if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust)
+            if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust) and _is_readable(der)
         ]
         return ''.join(pems)
     return _store_roots_pem(ssl.get_default_verify_paths())
+
+
+def _is_readable(der: bytes) -> bool:
+    """Whether OpenSSL reads this certificate: a client refuses a whole file for one it cannot read."""
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=der)
+    except ssl.SSLError:
+        return False
+    return True
 
 
 #: A certificate's name in an OpenSSL store directory: its subject hash and a sequence number (a CRL's ends in .rN).
@@ -820,17 +829,21 @@ _HASHED_NAME = re.compile(r'[0-9a-f]{8}\.[0-9]+')
 
 def _store_roots_pem(paths: Any) -> str:
     """
-    The roots of OpenSSL's default store as PEM text: its file, or the certificates of its directory (Debian and
-    Ubuntu keep the store as a directory, one root per file under its subject hash); each root once. Empty when
-    neither holds one or can be read.
+    The roots of OpenSSL's default store as PEM text: its file, then the certificates of its directory (Debian and
+    Ubuntu keep the store as a directory, one root per file under its subject hash) that the file does not hold,
+    each root once. Both, as OpenSSL reads them: ``SSL_CERT_FILE`` alone moves the file and leaves the directory.
+    Empty when neither holds one or can be read.
 
     Args:
         paths: ``ssl.get_default_verify_paths()``.
     """
+    in_file = ''
     for candidate in (paths.cafile, paths.openssl_cafile):
         if candidate and os.path.isfile(candidate):
             with open(candidate, 'r', encoding='ascii', errors='replace') as f:
-                return f.read()
+                in_file = f.read()
+            break
+    known = {block.replace('\r\n', '\n') for block in _CERTIFICATE.findall(in_file)}
     for directory in (paths.capath, paths.openssl_capath):
         if not directory or not os.path.isdir(directory):
             continue
@@ -849,8 +862,8 @@ def _store_roots_pem(paths: Any) -> str:
             for block in _CERTIFICATE.findall(text):
                 roots.setdefault(block.replace('\r\n', '\n'), None)
         if roots:
-            return '\n'.join(roots) + '\n'
-    return ''
+            return '\n'.join([in_file.rstrip(), *(root for root in roots if root not in known)]).strip() + '\n'
+    return in_file
 
 
 def _bundle_path() -> str:
