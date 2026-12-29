@@ -15,6 +15,7 @@
 
 import type { ShellApiShape } from './api';
 import type { ShellApiV0 } from '../contract/versions/v0';
+import type { ShellApiV1 } from '../contract/versions/v1';
 import type { CredentialScope as Frozen_CredentialScope } from '../contract/versions/v0';
 import type { CredentialScope as Current_CredentialScope } from './api';
 import type { CredentialStatus as Frozen_CredentialStatus } from '../contract/versions/v0';
@@ -1187,10 +1188,30 @@ import type { ITaskStatus as Frozen_ITaskStatus } from '../contract/versions/v0'
 import type { ITaskStatus as Current_ITaskStatus } from './api';
 import type { IFlowData as Frozen_IFlowData } from '../contract/versions/v0';
 import type { IFlowData as Current_IFlowData } from './api';
+import type { EngineMapOpenPipe as Frozen_EngineMapOpenPipe } from '../contract/versions/v1';
+import type { EngineMapOpenPipe as Current_EngineMapOpenPipe } from './api';
+import type { EngineMapDrain as Frozen_EngineMapDrain } from '../contract/versions/v1';
+import type { EngineMapDrain as Current_EngineMapDrain } from './api';
+import type { EngineMapStats as Frozen_EngineMapStats } from '../contract/versions/v1';
+import type { EngineMapStats as Current_EngineMapStats } from './api';
+import type { EngineMapControl as Frozen_EngineMapControl } from '../contract/versions/v1';
+import type { EngineMapControl as Current_EngineMapControl } from './api';
+import type { EngineMapEngine as Frozen_EngineMapEngine } from '../contract/versions/v1';
+import type { EngineMapEngine as Current_EngineMapEngine } from './api';
+import type { EngineMapGlobalSet as Frozen_EngineMapGlobalSet } from '../contract/versions/v1';
+import type { EngineMapGlobalSet as Current_EngineMapGlobalSet } from './api';
+import type { DashboardEngineMap as Frozen_DashboardEngineMap } from '../contract/versions/v1';
+import type { DashboardEngineMap as Current_DashboardEngineMap } from './api';
+import type { DashboardEngineMapUpdate as Frozen_DashboardEngineMapUpdate } from '../contract/versions/v1';
+import type { DashboardEngineMapUpdate as Current_DashboardEngineMapUpdate } from './api';
+import type { DashboardEngineMapEvent as Frozen_DashboardEngineMapEvent } from '../contract/versions/v1';
+import type { DashboardEngineMapEvent as Current_DashboardEngineMapEvent } from './api';
 
 // VALUE floors — the live surface must still satisfy every frozen version.
 const _floor_v0: ShellApiV0 = {} as ShellApiShape;
 void _floor_v0;
+const _floor_v1: ShellApiV1 = {} as ShellApiShape;
+void _floor_v1;
 
 // TYPE floors — each frozen exported type must still be satisfied.
 // Generic floors are emitted APPLIED (<any, …> at the frozen arity):
@@ -2367,3 +2388,21 @@ const _t_ITaskStatus: Frozen_ITaskStatus = {} as Current_ITaskStatus;
 void _t_ITaskStatus;
 const _t_IFlowData: Frozen_IFlowData = {} as Current_IFlowData;
 void _t_IFlowData;
+const _t_EngineMapOpenPipe: Frozen_EngineMapOpenPipe = {} as Current_EngineMapOpenPipe;
+void _t_EngineMapOpenPipe;
+const _t_EngineMapDrain: Frozen_EngineMapDrain = {} as Current_EngineMapDrain;
+void _t_EngineMapDrain;
+const _t_EngineMapStats: Frozen_EngineMapStats = {} as Current_EngineMapStats;
+void _t_EngineMapStats;
+const _t_EngineMapControl: Frozen_EngineMapControl = {} as Current_EngineMapControl;
+void _t_EngineMapControl;
+const _t_EngineMapEngine: Frozen_EngineMapEngine = {} as Current_EngineMapEngine;
+void _t_EngineMapEngine;
+const _t_EngineMapGlobalSet: Frozen_EngineMapGlobalSet = {} as Current_EngineMapGlobalSet;
+void _t_EngineMapGlobalSet;
+const _t_DashboardEngineMap: Frozen_DashboardEngineMap = {} as Current_DashboardEngineMap;
+void _t_DashboardEngineMap;
+const _t_DashboardEngineMapUpdate: Frozen_DashboardEngineMapUpdate = {} as Current_DashboardEngineMapUpdate;
+void _t_DashboardEngineMapUpdate;
+const _t_DashboardEngineMapEvent: Frozen_DashboardEngineMapEvent = {} as Current_DashboardEngineMapEvent;
+void _t_DashboardEngineMapEvent;
