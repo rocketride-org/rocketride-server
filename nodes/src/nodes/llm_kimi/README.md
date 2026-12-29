@@ -94,7 +94,7 @@ are not available in this text-only node.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string (selector)` | **Model**<br/>Kimi (Moonshot) LLM model<br/>One of: `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3`, `kimi-k2.7-code`, `kimi-k2.6`, `kimi-k2.5`, `kimi-k2-thinking`, `kimi-latest`, `moonshot-v1-8k`, `moonshot-v1-32k`, `moonshot-v1-128k`, `custom` | `"kimi-k3.1-pro"` |
+| `model` | `string (selector)` | **Model**<br/>Kimi (Moonshot) LLM model<br/>One of: `kimi-k3.2-flash`, `kimi-pro-latest`, `kimi-k3.1-pro`, `kimi-k3.1-pro-highspeed`, `kimi-k3`, `kimi-k2.7-code`, `kimi-k2.6`, `kimi-k2.5`, `kimi-k2-thinking`, `kimi-latest`, `moonshot-v1-8k`, `moonshot-v1-32k`, `moonshot-v1-128k`, `custom` | `"kimi-k3.1-pro"` |
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total context length of the model in tokens | `262144` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `16384` |

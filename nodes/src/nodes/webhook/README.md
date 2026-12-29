@@ -62,15 +62,11 @@ The endpoint registers its target with the shared web server initialized by `ai.
 
 ### Chat (`services.chat.json`)
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `Pipe.source.parameters` |  |  |  |
+_No configuration fields._
 
 ### Dropper (`services.dropper.json`)
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `Pipe.source.parameters` |  |  |  |
+_No configuration fields._
 
 ### Tools (`services.tools.json`)
 

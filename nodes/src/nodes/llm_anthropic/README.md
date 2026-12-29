@@ -171,7 +171,7 @@ tested in Agent Connections.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `model` | `string (selector)` | **Model**<br/>LLM model<br/>One of: `claude-fable-5-2`, `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `claude-opus-5`, `claude-sonnet-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-opus-4-6`, `claude-opus-4-5`, `claude-haiku-4-5`, `claude-sonnet-4-5`, `claude-opus-4-1`, `custom` | `"claude-sonnet-5-5"` |
+| `model` | `string (selector)` | **Model**<br/>LLM model<br/>One of: `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-fable-5-2`, `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-1`, `claude-opus-5`, `claude-sonnet-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-opus-4-6`, `claude-opus-4-5`, `claude-haiku-4-5`, `claude-sonnet-4-5`, `claude-opus-4-1`, `custom` | `"claude-sonnet-5-5"` |
 | `custom.customModel` | `string` | **Model id**<br/>Model id exactly as the provider names it |  |
 | `custom.modelTotalTokens` | `number` | **Tokens**<br/>Total Tokens | `200000` |
 | `custom.modelOutputTokens` | `integer` | **Output Tokens**<br/>Most tokens the model may write in one reply (at least 1,024). Leave it empty to keep the node's default. Reasoning models count their thinking against this limit: set it well above the reply you expect, or they can spend it all thinking and return nothing. It cannot exceed Tokens; a larger value is lowered to it. | `128000` |

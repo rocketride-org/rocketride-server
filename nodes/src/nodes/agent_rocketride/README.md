@@ -90,13 +90,12 @@ Results are stored under keys such as `wave-0.r0`, and only their structure is c
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `agent_description` | `string` | **Agent description**<br/>What does this agent do? Describe its purpose and capabilities, this helps parent agents select and invoke it correctly. | `""` |
-| `agent_rocketride.profile` | `string` | **Profile** | `"default"` |
-| `instructions` | `array` | **Instructions**<br/>Additional instructions to guide the agent's planning and responses. |  |
+| `instructions` | `array<string>` | **Instructions**<br/>Additional instructions to guide the agent's planning and responses. |  |
 | `max_waves` | `integer` | **Max Waves**<br/>Maximum number of planning iterations before the synthesis fallback fires. | `10` |
 | `require_tool_call` | `boolean` | **Require tool call**<br/>Require the agent to invoke at least one tool before answering. When on, a run that answers without calling any tool fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default. | `false` |
 | `tool_timeout` | `integer` | **Tool time limit (seconds)**<br/>Longest one tool call may run, counted from when it starts. A call that runs longer is reported to the agent as timed out, and the agent goes on without it. Raise it for tools that are meant to run long, such as a Python script with a long timeout or another agent called as a tool. 0 means no limit. | `300` |
-| `verify_args` | `string` | **Check arguments**<br/>The exact arguments of the check, as a JSON object (e.g. {"command": "npm test"}). Set this when the check tool can also change things, such as a command runner: then only this exact call counts as a check, and any other call to that tool counts as a change. Leave empty when the check tool only checks. | `""` |
 | `verify_tool` | `string` | **Check tool**<br/>Name of a connected tool that checks the work, such as a compiler or test runner (e.g. workspace.compile). When set, the agent must call it after its last change and fix what it reports before it may finish. Leave empty when no such tool is connected. | `""` |
+| `verify_args` | `string` | **Check arguments**<br/>The exact arguments of the check, as a JSON object (e.g. {"command": "npm test"}). Set this when the check tool can also change things, such as a command runner: then only this exact call counts as a check, and any other call to that tool counts as a change. Leave empty when the check tool only checks. | `""` |
 
 ## Dependencies
 

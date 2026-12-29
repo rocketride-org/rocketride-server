@@ -179,6 +179,8 @@ This node filters nothing, so **a caller must not rely on any key being absent**
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `laneName` | `string` | **Identifier key within result** | `"audio"` |
+| `returnBy` | `string (selector)` | **Return the audio**<br/>By value puts the audio's bytes in the result as base64. By reference stores it in the caller's .tmp folder as it arrives and returns its path, with a link when the store can give one (a local store with no base URL cannot: the result then holds the path alone); a caller with no .tmp folder is refused by reference. Chosen by value, audio of 16 MiB or more is returned by reference all the same, unless the caller has no .tmp folder to store it in: then it stays by value up to 64 MiB, and the request fails past that.<br/>One of: `value`, `reference` | `"value"` |
+| `reference.linkValidity` | `integer` | **Link valid for**<br/>How long the returned link opens the file. The file stays after the link expires; its path mints a new link. | `300` |
 
 ### Return Documents (`services.documents.json`)
 
@@ -186,19 +188,27 @@ This node filters nothing, so **a caller must not rely on any key being absent**
 |---|---|---|---|
 | `laneName` | `string` | **Identifier key within result** | `"documents"` |
 
+### Return Fingerprint (`services.hash.json`)
+
+| Field | Type | Description | Default |
+|---|---|---|---|
+| `laneName` | `string` | **Identifier key within result** | `"hash"` |
+
 ### Return Image (`services.image.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `laneName` | `string` | **Identifier key within result** | `"image"` |
+| `returnBy` | `string (selector)` | **Return the image**<br/>By value puts the image's bytes in the result as base64. By reference stores it in the caller's .tmp folder as it arrives and returns its path, with a link when the store can give one (a local store with no base URL cannot: the result then holds the path alone); a caller with no .tmp folder is refused by reference. Chosen by value, an image of 16 MiB or more is returned by reference all the same, unless the caller has no .tmp folder to store it in: then it stays by value up to 64 MiB, and the request fails past that.<br/>One of: `value`, `reference` | `"value"` |
+| `reference.linkValidity` | `integer` | **Link valid for**<br/>How long the returned link opens the file. The file stays after the link expires; its path mints a new link. | `300` |
 
 ### HTTP Results (`services.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `laneId` | `string` | **Lane name** |  |
-| `laneName` | `string` | **Result key** |  |
 | `lanes` | `array` | **Lanes**<br/>Each lane maps pipeline data to a custom JSON key in the response. Select the data type (text, documents, answers, etc.) for Lane Name, and enter a custom JSON key name (1-32 characters) for Result Key. |  |
+| `lanes[].laneId` | `string` | **Lane name** |  |
+| `lanes[].laneName` | `string` | **Result key** |  |
 
 ### Return JSON (`services.json.json`)
 
@@ -229,6 +239,8 @@ This node filters nothing, so **a caller must not rely on any key being absent**
 | Field | Type | Description | Default |
 |---|---|---|---|
 | `laneName` | `string` | **Identifier key within result** | `"video"` |
+| `returnBy` | `string (selector)` | **Return the video**<br/>By value puts the video's bytes in the result as base64. By reference stores it in the caller's .tmp folder as it arrives and returns its path, with a link when the store can give one (a local store with no base URL cannot: the result then holds the path alone); a caller with no .tmp folder is refused by reference. Chosen by value, a video of 16 MiB or more is returned by reference all the same, unless the caller has no .tmp folder to store it in: then it stays by value up to 64 MiB, and the request fails past that.<br/>One of: `value`, `reference` | `"value"` |
+| `reference.linkValidity` | `integer` | **Link valid for**<br/>How long the returned link opens the file. The file stays after the link expires; its path mints a new link. | `300` |
 
 ## Source
 

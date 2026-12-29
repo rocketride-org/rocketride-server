@@ -97,10 +97,9 @@ The script's own values change as before, with these differences: an in-place op
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `tool_python.allowedModules` | `array` | **Additional Allowed Modules**<br/>Modules the agent is allowed to import, in addition to the built-in defaults (math, json, re, collections, datetime, etc.). |  |
-| `tool_python.moduleName` | `string` | **Module name** | `""` |
-| `tool_python.serverName` | `string` | **Server name**<br/>Not used: agents call the tool as <node id>.execute. | `"python"` |
-| `tool_python.timeout` | `integer` | **Execution timeout (seconds)**<br/>Maximum seconds a script may run before it is killed. Useful for long-running operations like network scans. Default is 20s, max is 1200s. | `20` |
+| `timeout` | `integer` | **Execution timeout (seconds)**<br/>Maximum seconds a script may run before it is killed. Leave unset for the sandbox default (20s); max is 1200s. |  |
+| `allowedModules` | `array<object>` | **Additional Allowed Modules**<br/>Modules the agent is allowed to import, in addition to the built-in defaults (math, json, re, collections, datetime, etc.). This setting has no effect on RocketRide Cloud, where only the built-in defaults can be imported. |  |
+| `allowedModules[].moduleName` | `string` | **Module name** | `""` |
 
 ## Source
 

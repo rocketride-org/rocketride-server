@@ -49,7 +49,8 @@ Objects already marked failed upstream are not written. The node writes only non
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `local_text_output.exclude` | `string` | **exclude**<br/>Which paths to exclude from the output path, if not required put N/A. e.g Users/Downloads/ or N/A | `"N/A"` |
+| `storePath` | `string` | **Store path**<br/>This path defines the exact specific folder in the filesystem.<br/><br/>Format for Windows : C:\foldername (for local filesystem) or \\file.core.net\foldername (for shared folders)<br/><br/>Format for Linux : /file.core.net/foldername<br/><br/>Format for AWS/S3 : bucketname/foldername<br/>Format for Azure blob : containername/foldername<br/>Format for SharePoint: sitename/drivename/foldername<br/>Format for onedrive: account/foldername |  |
+| `exclude` | `string` | **Exclude prefix**<br/>Which paths to exclude from the output path, if not required put N/A. e.g Users/Downloads/ or N/A | `"N/A"` |
 
 ## Source
 

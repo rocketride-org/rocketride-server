@@ -96,36 +96,23 @@ sequential `chunkId` per object; table documents also receive a `tableId`.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `langchain.splitter.character.separator` | `string` | **Split separator** | `"\"\\n\""` |
-| `langchain.splitter.character.splitter` | `string` | **Splitter class (set by profile)**<br/>Fixed to CharacterTextSplitter by the 'Character Text Splitter' profile and cannot be changed here. To use a different splitter, change the 'Text splitter' selector above to the matching profile. Editing this to another class fails validation with 'must be equal to constant'. | const: `"CharacterTextSplitter"` |
-| `langchain.splitter.custom.splitter` | `string` | **Splitter class (set by profile)**<br/>Fixed to RecursiveCharacterTextSplitter by the 'Custom' text-splitter profile and cannot be changed here; the custom profile currently behaves like default. To use a different splitter, change the 'Text splitter' selector above to the matching profile. Editing this to another class fails validation with 'must be equal to constant'. | const: `"RecursiveCharacterTextSplitter"` |
-| `langchain.splitter.default.splitter` | `string` | **Splitter class (set by profile)**<br/>Fixed to RecursiveCharacterTextSplitter by the 'Default' text-splitter profile and cannot be changed here. To use a different splitter, change the 'Text splitter' selector above to the matching profile (for example Markdown for MarkdownTextSplitter). Editing this to another class fails validation with 'must be equal to constant'. | const: `"RecursiveCharacterTextSplitter"` |
-| `langchain.splitter.latex.splitter` | `string` | **Splitter class (set by profile)**<br/>Fixed to LatexTextSplitter by the 'Latex Text Splitter' profile and cannot be changed here. To use a different splitter, change the 'Text splitter' selector above to the matching profile. Editing this to another class fails validation with 'must be equal to constant'. | const: `"LatexTextSplitter"` |
-| `langchain.splitter.markdown.splitter` | `string` | **Splitter class (set by profile)**<br/>Fixed to MarkdownTextSplitter by the 'Markdown Text Splitter' profile and cannot be changed here. To use MarkdownTextSplitter, select 'Markdown Text Splitter' in the 'Text splitter' selector above rather than editing this field. Editing this to another class fails validation with 'must be equal to constant'. | const: `"MarkdownTextSplitter"` |
-| `langchain.splitter.mode` | `string` | **Split by** | `"strlen"` |
-| `langchain.splitter.nltk.splitter` | `string` | **Splitter class (set by profile)**<br/>Fixed to NLTKTextSplitter by the 'NLTK Text Splitter' profile and cannot be changed here. To use a different splitter, change the 'Text splitter' selector above to the matching profile. Editing this to another class fails validation with 'must be equal to constant'. | const: `"NLTKTextSplitter"` |
-| `langchain.splitter.profile` | `string` | **Text splitter**<br/>Selects the splitter profile. Each profile locks one LangChain splitter class and shows only that splitter's options, so the splitter class is not chosen independently of the profile. Pick the profile that matches your content: Markdown for .md, Latex for LaTeX, Character/NLTK/Spacy as needed. Editing a profile's splitter field to a different class fails schema validation with a 'must be equal to constant' error; change this selector instead. | `"default"` |
-| `langchain.splitter.recursive.separators` | `string` | **Split separators** | `"'\\n\\n', '\\n', ' ', ''"` |
-| `langchain.splitter.recursive.splitter` | `string` | **Splitter class (set by profile)**<br/>Fixed to RecursiveCharacterTextSplitter by the 'Recursive Character Text Splitter' profile and cannot be changed here. To use a different splitter, change the 'Text splitter' selector above to the matching profile. Editing this to another class fails validation with 'must be equal to constant'. | const: `"RecursiveCharacterTextSplitter"` |
-| `langchain.splitter.spacy.model` | `string` | **Model** | `"en_core_web_sm"` |
-| `langchain.splitter.spacy.splitter` | `string` | **Splitter class (set by profile)**<br/>Fixed to SpacyTextSplitter by the 'Spacy Text Splitter' profile and cannot be changed here. To use a different splitter, change the 'Text splitter' selector above to the matching profile. Editing this to another class fails validation with 'must be equal to constant'. | const: `"SpacyTextSplitter"` |
-| `langchain.splitter.strlen` | `number` | **String length** | `512` |
-| `langchain.splitter.tokens` | `number` | **Number of tokens** | `512` |
+| `splitter` | `string (selector)` | **Text splitter**<br/>The LangChain splitter class. Pick the one that matches your content: Markdown for .md, Latex for LaTeX, Character/NLTK/Spacy as needed.<br/>One of: `RecursiveCharacterTextSplitter`, `CharacterTextSplitter`, `MarkdownTextSplitter`, `LatexTextSplitter`, `NLTKTextSplitter`, `SpacyTextSplitter` | `"RecursiveCharacterTextSplitter"` |
+| `mode` | `string` | **Split by**<br/>Measure chunks in characters or in estimated tokens | `"strlen"` |
+| `strlen` | `integer` | **String length**<br/>Chunk size in characters, used when splitting by string length | `512` |
+| `tokens` | `integer` | **Number of tokens**<br/>Chunk size in estimated tokens, used when splitting by tokens | `512` |
+| `RecursiveCharacterTextSplitter.separators` | `string` | **Split separators**<br/>Quoted, comma-separated list of separators tried in order; empty keeps LangChain's defaults | `"'\\n\\n', '\\n', ' ', ''"` |
+| `CharacterTextSplitter.separator` | `string` | **Split separator**<br/>One quoted separator; empty keeps LangChain's default | `"\"\\n\""` |
+| `SpacyTextSplitter.model` | `string` | **Model** | `"en_core_web_sm"` |
 
 ## Dependencies
 
 - `langchain`
 - `langchain-text-splitters`
 - `langchain-core`
-- `accelerate`
-- `transformers`
-- `tokenizers`
-- `huggingface-hub`
 - `pyyaml`
 - `filelock`
 - `regex`
 - `tqdm`
-- `safetensors`
 
 ## Source
 

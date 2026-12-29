@@ -150,7 +150,7 @@ source ─────────→ questions ──────────�
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `instructions` | `array` | **Instructions**<br/>Multiple instructions to add to questions before sending to LLM |  |
+| `instructions` | `array<string>` | **Instructions**<br/>Multiple instructions to add to questions before sending to LLM | `["Please provide a detailed and helpful response to the following question:"]` |
 
 ## Source
 
