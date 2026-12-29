@@ -749,6 +749,42 @@ def test_the_end_marker_is_sent_when_the_final_flush_fails(monkeypatch):
     assert consumer.ended, 'the end marker must still reach the callback'
 
 
+def test_a_frame_that_fails_in_the_final_flush_fails_the_video(monkeypatch):
+    """The end-of-stream callback's error is kept for `stop()`, as a chunk's is.
+
+    The last frame's showinfo entry arrives only once ffmpeg's output has ended, so the
+    frame goes out in the final flush. Its error ended the reader's data thread, `stop()`
+    returned normally, and the video completed without the frame and without an error.
+    """
+    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0.01)
+    monkeypatch.setattr(F, 'warning', lambda message: None)
+    errors = []
+    monkeypatch.setattr(R, 'rocketlib_error', errors.append)
+    png = _png()
+    consumer = _FailingConsumer(fails=lambda attempt: True)
+    extractor = _failing_extractor(consumer)
+
+    class LateEntry(_ChunkedStdout):
+        """An output whose frame's showinfo entry comes with its end."""
+
+        def read(self, _size=-1):
+            """Return the next chunk; at the end, queue the entry first."""
+            data = super().read(_size)
+            if not data:
+                extractor.onInfo(_info(4, 4.0))
+            return data
+
+    extractor.start()
+    extractor.stdout = LateEntry([png])
+    extractor._data_process()
+
+    assert consumer.attempts == [(png, 4, 4.0)]
+    assert consumer.ended, 'the end marker must still reach the callback'
+    assert len(errors) == 1, 'the reader logs the failure'
+    with pytest.raises(RuntimeError, match='frame 4'):
+        extractor.stop()
+
+
 def _end_marker_failing_consumer(fail_frames):
     """A frame callback whose end marker raises, and whose frames raise when asked to."""
     seen = {'frames': [], 'ended': 0}
