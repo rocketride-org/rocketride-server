@@ -17,7 +17,7 @@ import { Check, CircleHelp, Minus, Plug, Undo2, X } from 'lucide-react';
 import { Button, Disclosure } from 'shell';
 import type { ChatCard, ChatCardAction, ChatMessage } from 'shell';
 
-import { CHECKED, checkLine, CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, OPEN_UPLOAD, UNDO } from '../../modules/agent/turn';
+import { CHECKED, checkLine, CONTINUE, CONTINUE_TEXT, OPEN_CONNECTIONS, OPEN_MODELS, OPEN_UPLOAD, UNDO } from '../../modules/agent/turn';
 import type { AgentSession } from '../../modules/agent/agent';
 import type { NeedsInputRequest, TurnCheck, TurnFile, TurnRecord } from '../../modules/agent/turn';
 
@@ -112,7 +112,7 @@ export function proseWithoutChecks(text: string): string | null {
 }
 
 /** The kinds of request this file draws its own card for; any other falls back to the stock card. */
-const DRAWN_REQUESTS = new Set(['question', 'connection', 'sample']);
+const DRAWN_REQUESTS = new Set(['question', 'connection', 'sample', 'media']);
 
 /** Whether the transcript draws this turn's checks as lines (so its prose drops the code's "Checked: …" paragraph). */
 export function drawsChecks(message: ChatMessage, turn: TurnRecord | undefined): boolean {
@@ -310,7 +310,16 @@ export function turnOutcome({ message, turn, undo, onAction }: TurnOutcomeProps)
 						</div>
 					</AskCard>
 				);
-			} else if (asked.kind === 'sample') {
+			} else if (asked.kind === 'media') {
+			// The model panel opens by itself when the request arrives; Choose a model opens it again, Leave … off answers it
+			body = (
+				<AskCard label="Needs you" icon={<CircleHelp size={ICON} aria-hidden="true" style={styles.glyph('var(--rr-text-primary)')} />} title={message.text.includes(asked.question) ? 'Choose a model' : asked.question}>
+					<div style={styles.askButtons}>
+						<ActionButtons actions={own} press={press} primary={OPEN_MODELS} />
+					</div>
+				</AskCard>
+			);
+		} else if (asked.kind === 'sample') {
 				body = (
 					<AskCard label="Needs a sample" icon={<CircleHelp size={ICON} aria-hidden="true" style={styles.glyph('var(--rr-text-primary)')} />} title={message.text.includes(asked.question) ? 'Upload a real file to test with' : asked.question}>
 						<div style={styles.askButtons}>

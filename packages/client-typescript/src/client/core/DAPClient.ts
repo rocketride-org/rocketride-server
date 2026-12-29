@@ -159,6 +159,22 @@ export class DAPClient extends DAPBase {
 	}
 
 	/**
+	 * Stop waiting for one request: its promise is rejected with `reason`, and its answer, should it
+	 * still come, is ignored. For a call that has ended without that request's own answer (a cancelled
+	 * call), so nothing of it stays pending.
+	 *
+	 * @param seq - The request's sequence number
+	 * @param reason - What the request's promise is rejected with
+	 */
+	protected _dropRequest(seq: number, reason: Error): void {
+		const request = this._pendingRequests.get(seq);
+		if (request === undefined) return;
+		if (request.timer) clearTimeout(request.timer);
+		this._pendingRequests.delete(seq);
+		request.reject(reason);
+	}
+
+	/**
 	 * Reject exactly the requests registered against an invalidated transport
 	 * epoch. Requests on a replacement transport remain untouched.
 	 */

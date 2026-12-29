@@ -668,12 +668,17 @@ async def test_oss_desktop_writes_do_not_deadlock_on_the_inventory_walk(monkeypa
     """desktop_add/remove gate on get_apps_for_user, which on OSS decorates
     through desktop_app_ids and takes the per-user lock itself: the walk
     must run outside the write's lock or both verbs hang.
+
+    The waits are for that hang alone: a minute, where two seconds also failed a slow machine.
     """
+    hang_guard = 60
     acct = _oss_account(monkeypatch, {'pins': [{'id': 'rocketride.playground'}, {'id': 'rocketride.sql'}]})
-    added = await asyncio.wait_for(acct.handle_app(_conn(), _req('desktop_add', appId='rocketride.sql')), timeout=2)
+    added = await asyncio.wait_for(
+        acct.handle_app(_conn(), _req('desktop_add', appId='rocketride.sql')), timeout=hang_guard
+    )
     assert added['body'] == {'added': True, 'appId': 'rocketride.sql'}
     removed = await asyncio.wait_for(
-        acct.handle_app(_conn(), _req('desktop_remove', appId='rocketride.playground')), timeout=2
+        acct.handle_app(_conn(), _req('desktop_remove', appId='rocketride.playground')), timeout=hang_guard
     )
     assert removed['body'] == {'removed': True, 'appId': 'rocketride.playground'}
     assert await acct._desktop_backend().read('local', 'local') == ['rocketride.sql']

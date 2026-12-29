@@ -159,7 +159,8 @@
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
 						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "fixedTemperature", "type": "constant", "default": true }
+						{ "name": "fixedTemperature", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"kimi-k3.1-pro-highspeed": {
@@ -177,7 +178,8 @@
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1048576 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 943718 },
 						{ "name": "reasoning", "type": "constant", "default": true },
-						{ "name": "fixedTemperature", "type": "constant", "default": true }
+						{ "name": "fixedTemperature", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"kimi-k2.7-code": {

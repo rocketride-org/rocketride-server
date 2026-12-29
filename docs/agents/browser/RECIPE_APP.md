@@ -11,6 +11,7 @@ When the request says pull, read, detect, score, answer or draft, that step is t
 ## Call the pipeline from the screen
 
 ```tsx
+import { Answer } from 'rocketride';
 import { AppLayout, useShellConnection, useWorkspace } from 'shell';
 import readPhoto from '../pipelines/read-photo.pipe';
 
@@ -21,13 +22,15 @@ async function read(file: File) {
 	const { token } = await client.use({ pipeline: readPhoto as never, useExisting: true, ttl: 900 });
 	const bytes = new Uint8Array(await file.arrayBuffer());
 	const result = (await client.send(token, bytes, { name: file.name }, file.type || 'image/jpeg')) as Record<string, unknown> | undefined;
-	const rows = (result?.answers as unknown[][] | undefined)?.[0];
-	if (result?.error || !rows?.length) throw new Error('The photo could not be read.');
-	return result?.answers; // extract_data gives [[{ field: value }]]
+	const entries = result?.answers as unknown[] | undefined;
+	const answer = entries?.length ? Answer.fromEntry(entries[0]) : null;
+	const rows = answer?.getJson();
+	if (result?.error || !answer || answer.error || !Array.isArray(rows) || !rows.length) throw new Error('The photo could not be read.');
+	return rows; // extract_data answers with one JSON item: [{ field: value }]
 }
 ```
 
-- For a chat source: `const q = new Question(); q.addQuestion(text); const r = await client.chat({ token, question: q }); r.answers?.[0]` (`import { Question } from 'rocketride'`).
+- For a chat source: `const q = new Question(); q.addQuestion(text); const r = await client.chat({ token, question: q }); Answer.fromResult(r).getText()` (`import { Answer, Question } from 'rocketride'`; check `.error` first).
 - No API reference needed: `send(token, text)` sends text; the reply has one array per response node, under its `laneName` (`result.text?.[0]`, then JSON.parse if it is JSON); `terminate(token)` stops a run.
 - Show progress, the error and a Retry. Always let people correct what the AI read before it is saved, and leave a field empty when it isn't on the photo.
 

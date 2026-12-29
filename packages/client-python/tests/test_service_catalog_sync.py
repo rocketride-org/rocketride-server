@@ -1031,11 +1031,10 @@ async def test_a_pipe_in_place_of_the_sync_record_is_not_read_and_does_not_hold_
 
     thread = threading.Thread(target=writer, daemon=True)
     thread.start()
-    started = time.monotonic()
 
     error = await _sync_error(root, _listing(a='ha'), FakeServer({'a': _definition('a')}).get_service)
 
-    assert time.monotonic() - started < 1.0
+    # A sync that opened the pipe to read it would have let the writer in (and waited its 1.5 s): it never did
     assert not opened_for_reading.is_set()
     assert error is None
 

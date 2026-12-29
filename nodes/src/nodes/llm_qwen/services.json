@@ -168,7 +168,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3.8-max-0902": {
@@ -208,7 +209,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3.7-flash": {
@@ -224,7 +226,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 131072 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3.7-max": {
@@ -251,7 +254,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3.6-35b-a3b": {
@@ -260,7 +264,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 262144 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3.6-max-preview": {
@@ -278,7 +283,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3.5-122b-a10b": {
@@ -287,7 +293,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 262144 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3.5-27b": {
@@ -296,7 +303,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 262144 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 81920 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3.5-35b-a3b": {
@@ -305,7 +313,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 262144 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 81920 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3.5-397b-a17b": {
@@ -314,7 +323,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 262144 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 65536 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"qwen3-coder-next": {

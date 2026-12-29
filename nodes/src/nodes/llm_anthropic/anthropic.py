@@ -48,6 +48,10 @@ from langchain_anthropic import ChatAnthropic
 #: The Anthropic API, named here so the engine's environment (ANTHROPIC_API_URL, ANTHROPIC_BASE_URL) cannot send the key elsewhere
 ANTHROPIC_API = 'https://api.anthropic.com'
 
+#: The most bytes of one image sent inline: "The maximum size per image is: 10 MB (base64-encoded)
+#: on the Claude API" (platform.claude.com/docs/en/build-with-claude/vision), so 3/4 of that before base64
+IMAGE_INPUT_MAX_BYTES = 7_500_000
+
 
 def _estimate_token_ids(text: str) -> list:
     """Estimate token ids at ~4 chars/token."""
@@ -168,3 +172,16 @@ class Chat(ChatBase):
         are bound onto the request, never onto the client.
         """
         return {**self.call_kwargs(), **self.thinking_kwargs()}
+
+    def media_input_limit(self, kind: str) -> int:
+        """
+        Return the most bytes one media item of `kind` may hold: the Claude API's image limit for an image.
+
+        Args:
+            kind: ``image``, ``audio`` or ``video``; Claude models take images only (their
+                branches' ``mediaInput``), so no other kind reaches a request.
+
+        Returns:
+            ``IMAGE_INPUT_MAX_BYTES`` for an image, the shared default otherwise.
+        """
+        return IMAGE_INPUT_MAX_BYTES if kind == 'image' else super().media_input_limit(kind)

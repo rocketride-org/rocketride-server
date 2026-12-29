@@ -35,6 +35,7 @@ from ai.modules.task.task_engine import TaskEngine
 
 from . import test_event_routing as routing
 from .test_event_routing import _data_conn, _frame, _pipeline, _server, _start
+from .test_task_engine_sharing import frame_written
 from .test_run_log import OWNER, make_stamp, output_event
 
 catalog = routing.catalog
@@ -160,7 +161,8 @@ async def run(catalog, engines, monkeypatch, tmp_path):
         this = Run(control, _data_conn(server, control), writer, server.broadcast_task_event)
         this.disk, this.spool, this.server = disk, tmp_path, server
 
-        async def send(engine, request):
+        async def send(engine, request, *, on_send=None):
+            frame_written(on_send)
             caller = request['arguments']['_caller']
             if caller['traceLevel'].lower() != 'none':
                 await this.emit(caller['traceId'])

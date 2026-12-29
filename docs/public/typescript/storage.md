@@ -131,7 +131,11 @@ means EOF.
 direct browser access (`expiresIn` in seconds, default 3600). Cloud backends
 (S3/Azure) return a presigned/SAS URL; the local filesystem backend returns a
 JWT-signed `/task/fetch` URL. Served **inline** by default — right for
-`<img>`/`<video>`/`<audio>` sources:
+`<img>`/`<video>`/`<audio>` sources. A `/task/fetch` URL serves inline only a PDF,
+plain text, or an image, audio or video file other than SVG; any other type (HTML,
+SVG, XML and JavaScript among them, which would run on the engine's origin) is
+served as a download of its stored name, and every answer carries
+`X-Content-Type-Options: nosniff`:
 
 ```typescript
 const streamUrl = await client.fsGetUrl('uploads/video.mp4', 600);

@@ -16,7 +16,7 @@ each is sent as both ``title`` and ``annotations.title``, since hosts read eithe
 """
 
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional
+from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 import mcp.types as types
 from pydantic import BaseModel
@@ -87,11 +87,14 @@ class Outcome:
         payload: ``{ok: true, ...}``, or the error envelope.
         untrusted: The payload carries text someone else may have written.
         more: How to get the rest of a result too long to send whole.
+        stored: The paths of the files stored in the caller's ``.tmp`` for this result
+            (``answers.store_held``): their links come first in the result's links.
     """
 
     payload: Dict[str, Any]
     untrusted: bool = False
     more: str = ''
+    stored: Tuple[str, ...] = ()
 
 
 class Tool(NamedTuple):

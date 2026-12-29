@@ -16,8 +16,9 @@
  *  - MEASURED (`options.popupRef` set): the popup element itself is measured,
  *    so the returned coordinates are FINAL — no caller transform. The popup
  *    flips to the other side when the preferred side lacks room, clamps into
- *    the viewport, aligns per `options.align`, and re-measures on scroll and
- *    resize while open. Render the popup even while this returns null
+ *    the viewport, aligns per `options.align`, and re-measures on scroll,
+ *    on window resize and when the popup's own size changes while open.
+ *    Render the popup even while this returns null
  *    (position it fixed and visibility:hidden) so there is a box to measure;
  *    the measurement runs pre-paint, so the hidden frame never flashes.
  */
@@ -83,9 +84,18 @@ export function useFixedPopupPosition(triggerRef: React.RefObject<HTMLElement | 
 		// scroll sees every scrollable ancestor, not just the window
 		window.addEventListener('scroll', measure, true);
 		window.addEventListener('resize', measure);
+		// step: a popup whose content arrives or changes after it opened (a list
+		// that loads, a tab that swaps its rows) changes size without any scroll
+		// or window resize; placing it again keeps it on its side of the trigger
+		// and inside the viewport. Moving the box does not resize it, so this
+		// settles after one pass. Absent where there is no layout (tests).
+		const popup = popupRef.current;
+		const sized = popup && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+		if (popup) sized?.observe(popup);
 		return () => {
 			window.removeEventListener('scroll', measure, true);
 			window.removeEventListener('resize', measure);
+			sized?.disconnect();
 		};
 	}, [isOpen, measure, popupRef]);
 

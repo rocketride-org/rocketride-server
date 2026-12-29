@@ -1186,10 +1186,10 @@ def test_readers_hold_a_files_lock_together_and_a_writer_waits_for_them(tmp_path
     first, second, writer = _open_lock(lock), _open_lock(lock), _open_lock(lock)
     granted = []
     try:
-        started = time.monotonic()
+        # Both are granted while the first is still held: a second reader that had to wait for the first would
+        # be refused by the lock's own bounded wait
         filesystem._lock_blocking(first, shared=True)
         filesystem._lock_blocking(second, shared=True)
-        assert time.monotonic() - started < 1.0, 'the second reader did not wait for the first'
 
         def write() -> None:
             filesystem._lock_blocking(writer, shared=False)
@@ -1333,15 +1333,23 @@ async def test_cancelling_acquire_lock_waits_for_worker_without_warning(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.full
 async def test_many_reads_of_one_file_at_once_all_answer_promptly():
-    """Readers do not queue behind each other: 64 reads of one file at once finish well inside one lock wait."""
+    """Readers do not queue behind a reader: 64 reads of one file all answer while another reader holds its lock.
+
+    The test holds the file's lock as a reader for the whole batch. A read that needed the lock to itself
+    would wait for it and be refused by the lock's own bounded wait, so every answer is the proof; no clock.
+    """
     root = tempfile.mkdtemp()
     try:
         istore = FilesystemStore(f'filesystem://{root}')
         await istore.write_object('m.json', b'{"n": 1}')
-        started = time.monotonic()
-        answers = await asyncio.gather(*(istore.read_file('m.json') for _ in range(64)))
+        reader = _open_lock(str(istore._lock_path(istore._get_full_path('m.json'))))
+        try:
+            filesystem._lock_blocking(reader, shared=True)
+            answers = await asyncio.gather(*(istore.read_file('m.json') for _ in range(64)))
+            filesystem._unlock_blocking(reader)
+        finally:
+            os.close(reader)
         assert answers == ['{"n": 1}'] * 64
-        assert time.monotonic() - started < 5.0
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

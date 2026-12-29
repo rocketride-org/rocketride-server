@@ -784,6 +784,8 @@ class TaskConn(
                             'code': error_code,
                         },
                     },
+                    # Whose sign-in failed is nobody's account: an operator's event
+                    operator=True,
                 )
 
                 # Send an error message

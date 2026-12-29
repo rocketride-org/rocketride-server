@@ -41,7 +41,7 @@ import { test } from 'node:test';
 import React from 'react';
 import { CONNECTIONS_LANDING_SECTION } from 'rocketride';
 
-import { SidebarMenu } from '../components/sidebar-menu/SidebarMenu';
+import { SettingsNav } from '../components/settings/SettingsNav';
 import { find, shallow } from '../util/testShallow';
 import type { SettingsPageProps } from './SettingsProvider';
 
@@ -93,7 +93,7 @@ async function opened(initialSectionId: string): Promise<string> {
 		extraSections: [rich('general', 'General', 5), rich('billing', 'Billing', 6)],
 		initialSectionId,
 	});
-	const nav = find(page.render(), (element) => element.type === SidebarMenu);
+	const nav = find(page.render(), (element) => element.type === SettingsNav);
 	assert.ok(nav, 'no nav');
 	return (nav.props as { activeId: string }).activeId;
 }

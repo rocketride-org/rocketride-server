@@ -724,6 +724,8 @@ class ControlStats:
         failedCount: Bindings closed failed.
         completedSize: Bytes written through bindings that completed.
         failedSize: Bytes written through bindings that failed.
+        failedStreak: Bindings that failed since the last one that completed: the
+            monitor reads a control as failing from it (``engine_map``).
     """
 
     totalCount: int = 0
@@ -731,6 +733,19 @@ class ControlStats:
     failedCount: int = 0
     completedSize: int = 0
     failedSize: int = 0
+    failedStreak: int = 0
+
+    def completed(self, size: int = 0) -> None:
+        """One binding closed without failure, having written ``size`` bytes."""
+        self.completedCount += 1
+        self.completedSize += size
+        self.failedStreak = 0
+
+    def failed(self, size: int = 0) -> None:
+        """One binding closed failed, having written ``size`` bytes."""
+        self.failedCount += 1
+        self.failedSize += size
+        self.failedStreak += 1
 
     @property
     def in_flight(self) -> int:
@@ -850,11 +865,14 @@ class Drain:
         index_map: Author id <-> stack index of the pipeline they opened
             under: their flow events name components as that pipeline did,
             whatever the control's new pipeline calls its stack indexes.
+        since: When the drain began (``time.time()``): the monitor shows how
+            long requests have been finishing there.
     """
 
     engine: 'TaskEngine'
     global_key: str
     index_map: Optional[IndexMap] = field(default=None, compare=False)
+    since: float = field(default_factory=time.time, compare=False)
 
 
 # ==== The control ==============================================================

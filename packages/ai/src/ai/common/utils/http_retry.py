@@ -63,6 +63,16 @@ def _is_retryable_httpx(exc: BaseException) -> bool:
     return False
 
 
+def is_transient_http_error(exc: BaseException) -> bool:
+    """
+    Whether a failed ``requests`` or ``httpx`` call is worth another attempt: the rule this module retries by.
+
+    A transport failure (a timeout, a refused or dropped connection) or a 429 / 5xx response counts;
+    anything else is the server's answer.
+    """
+    return _is_retryable(exc) or _is_retryable_httpx(exc)
+
+
 def _retrying(
     max_attempts: int,
     base_delay: float,
