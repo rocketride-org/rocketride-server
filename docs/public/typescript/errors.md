@@ -96,8 +96,10 @@ context (mirroring Python's `dap_result`), plus two fields:
   the request, and the message says what to do: send it again when its
   engine stopped before taking it; after an operator stopped the engine,
   call again by address on a new pipe; at the organization's limit of
-  active runs, stop one or wait, then start again; with `mayHaveRun: true` the run was withdrawn
-  while your pipe was open on it, the request may have run in part, and
+  active runs, stop one or wait, then start again; while the server is stopping,
+  call again once it is back; with `mayHaveRun: true` the run was withdrawn
+  while your pipe was open on it, or the server's stop ended the run of a
+  scan or listener source as it started: it may have run in part, and
   whether to send it again is your call),
   `TASK_PERMISSION_DENIED` (the address or control id names something you may
   not reach: a control id not yours or gone, a team or org root that is not
