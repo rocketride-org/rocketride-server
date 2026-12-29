@@ -116,6 +116,23 @@ ANSWERED = {
         1,
         'Deal 42 is won.',
     ),
+    'array_of_names_and_args_after_the_sentinel': (
+        'FINAL>>> [{"name":"web","args":["--port","80"]}]',
+        1,
+        '[{"name":"web","args":["--port","80"]}]',
+    ),
+    'link_and_a_call_example_after_the_sentinel': (
+        'FINAL>>> [https://a.com](https://a.com) shows it:\n{"type":"tool_call","name":"crm.get_deal","args":{}}',
+        1,
+        '[https://a.com](https://a.com) shows it:\n{"type":"tool_call","name":"crm.get_deal","args":{}}',
+    ),
+}
+
+# Text before a tool call that leaves a bracket open, or seems to.
+BRACKETS = {
+    'link': 'See [https://a.com](https://a.com) first.',
+    'range': 'The range is [0, 1).',
+    'glob': 'Checking [src/*] now.',
 }
 
 # Replies with no answer to deliver: (reply, what the error says about it).
@@ -511,6 +528,20 @@ def test_a_tool_call_wrapped_in_an_array_still_runs(run):
     assert result.invocations == [('crm.get_deal', {'deal_id': 42})]
     assert result.content == 'Deal 42 is won.'
     assert result.stop_reason is None
+
+
+@pytest.mark.parametrize('case', BRACKETS)
+def test_a_tool_call_after_a_bracket_in_prose_runs(run, case):
+    result = run(
+        BRACKETS[case] + '\n{"type":"tool_call","name":"crm.get_deal","args":{"deal_id":42}}',
+        '{"type":"final","content":"Deal 42 is won."}',
+        tools=(GET_DEAL,),
+    )
+
+    assert result.invocations == [('crm.get_deal', {'deal_id': 42})]
+    assert result.content == 'Deal 42 is won.'
+    assert result.stop_reason is None
+    assert len(result.prompts) == 2
 
 
 def test_multiple_array_calls_retry_then_run_sequentially(run):

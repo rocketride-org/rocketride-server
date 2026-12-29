@@ -82,9 +82,19 @@ _STRINGS_BEFORE_A_KEY = 3
 #: What the walk over an object stops at: a string, the quote of a string that never ends, a brace or a bracket.
 _TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|["{}\[\]]', re.S)
 
-#: Container boundaries, ignoring quoted strings and comments inside a container.
-_CONTAINER_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|//|/\*|[{}\[\]]', re.S)
+#: An object that opens with a quote, whatever stands before the quote. The match ends after it.
+_QUOTE_FIRST = re.compile(r'\{[^"{}\[\]]*"')
+
+#: Container boundaries: a string, the quote of a string that never ends, a comment, a brace or a bracket.
+#: The ``//`` of a URL, or right after a bracket as in ``[//]: #``, opens no comment.
+_CONTAINER_TOKEN = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"|(?<![:\[])//|/\*|["{}\[\]]', re.S)
+
+#: The same for text in which no string ends any more.
+_CONTAINER_TOKEN_NO_STRINGS = re.compile(r'(?<![:\[])//|/\*|[{}\[\]]')
 _LINE_BREAK = re.compile(r'[\r\n]')
+
+#: What JSON has between its strings, brackets and comments. Anything else is prose or code.
+_JSON_BETWEEN = re.compile(r'(?:[\s,:\d.+-]|(?<=\d)[eE]|true|false|null|NaN|Infinity)*')
 
 #: What follows a key: its colon, and its value when that is a string. Group 1 is the value, as written.
 _MEMBER_VALUE = re.compile(r'\s*:(?:\s*"([^"\\]*(?:\\.[^"\\]*)*)")?', re.S)
@@ -354,6 +364,8 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
     """
     first, read_to, looked_to, word_before = text.find('{'), 0, 0, False
     final_end = 0
+    same_to = 0
+    same: Tuple[Dict[str, Optional[str]], Optional[int], bool] = ({}, None, False)
     fences, fenced = _closed_fences(text), (0, 0)
     mentions: Optional[Tuple[List[int], List[str], List[int], List[int]]] = None
     for opening in _OBJECT_OPENING.finditer(text):
@@ -373,7 +385,17 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             if final_end <= fenced[0] <= at < fenced[1]:
                 read_to = fenced[1]
                 continue
-        members, end, stray = _own_members(text, at)
+        quote = _QUOTE_FIRST.match(text, at)
+        if quote and quote.end() < same_to:
+            # Its first quote is an escaped one, inside a string already read from an earlier brace, so
+            # its own string ends where that one does and the rest reads the same. Escaped JSON is full of these.
+            members, end, stray = same
+        else:
+            members, end, stray = _own_members(text, at)
+            if quote and not members:
+                string = _TOKEN.match(text, quote.end() - 1)
+                same_to = string.end() if string.end() > quote.end() else len(text) + 1
+                same = members, end, stray
         miswritten = None if 'type' in members else _MISWRITTEN_TYPE.match(text, at)
         if miswritten:
             yield miswritten.group(1), None, at
@@ -654,28 +676,56 @@ def _looks_like_envelope(raw: Any) -> bool:
     return isinstance(raw, str) and bool(_ENVELOPE_OPEN.match(raw) or _LOOSE_FINAL_OPEN.match(_without_fence(raw)))
 
 
-def _containers_before(text: str, at: int) -> List[int]:
-    """Open object/array positions before a candidate, without reading quoted examples as structure."""
+def _containers_before(text: str, at: int) -> Tuple[List[int], int]:
+    """
+    Where the braces and brackets open that are not closed before a candidate, and how many of them hold prose.
+
+    The outermost comes first, and so do the ones that hold prose. A bracket that holds only JSON and
+    comments so far may be the array the candidate is in. One that holds anything else is text, as in
+    ``[0, 1)`` or a colour code, and so is every bracket around it.
+    """
     stack: List[int] = []
-    read = 0
-    while token := _CONTAINER_TOKEN.search(text, read, at):
+    read = prose = 0
+    tokens = _CONTAINER_TOKEN
+    comment_end = text.rfind('*/', 0, at)
+    while True:
+        token = tokens.search(text, read, at)
+        if len(stack) > prose and not _JSON_BETWEEN.fullmatch(text, read, token.start() if token else at):
+            prose = len(stack)
+        if token is None:
+            return stack, prose
         written = token.group()
         read = token.end()
-        if written.startswith('/'):
-            # Outside a container this may be a URL in a prose preamble, not a comment.
+        if written == '"':
+            # A string that never ends has only escaped quotes after it, so none of those opens one that does.
+            tokens = _CONTAINER_TOKEN_NO_STRINGS
+            prose = len(stack)
+        elif written == '//':
+            # Outside a container this may be a path in a prose preamble, not a comment.
             if stack:
-                if written == '//':
-                    closing = _LINE_BREAK.search(text, read, at)
-                    read = closing.end() if closing else at
-                else:
-                    end = text.find('*/', read, at)
-                    read = end + 2 if end >= 0 else at
+                closing = _LINE_BREAK.search(text, read, at)
+                read = closing.end() if closing else at
+        elif written == '/*':
+            if stack and comment_end >= read:
+                read = text.find('*/', read) + 2
+            else:
+                # No comment, or one with no end: a glob such as src/* hides no closing.
+                prose = len(stack)
         elif written in ('{', '['):
             stack.append(token.start())
-        elif written in ('}', ']') and stack:
-            if text[stack[-1]] == ('{' if written == '}' else '['):
-                stack.pop()
-    return stack
+        elif written in ('}', ']') and stack and text[stack[-1]] == ('{' if written == '}' else '['):
+            stack.pop()
+            prose = min(prose, len(stack))
+
+
+def _another_call_follows(text: str, at: int) -> bool:
+    """Whether a call stands at `at`, with a comma after it and another call later on, in a sentence or not."""
+    try:
+        call, end = json.JSONDecoder().raw_decode(text, at)
+    except (ValueError, RecursionError):
+        return False
+    rest = text[end:].lstrip()
+    return call.get('type') in _TOOL_CALL_KINDS and rest.startswith(',') and bool(_mentions(rest)[0])
 
 
 def _call_array(raw: str) -> Optional[Tuple[Dict[str, Any], int]]:
@@ -690,10 +740,15 @@ def _call_array(raw: str) -> Optional[Tuple[Dict[str, Any], int]]:
         if candidate is None:
             return None
         at = candidate[2]
-    containers = _containers_before(raw, at)
-    if not containers or any(raw[start] == '{' for start in containers):
+    containers, prose = _containers_before(raw, at)
+    if any(raw[start] == '{' for start in containers):
         return None
-    start = containers[0]
+    if len(containers) == prose:
+        # The brackets before the call are prose. Yet with a comma and another call after it, one of them may
+        # open a list of calls, with a label or a stray quote in it: do not run the first and drop the rest.
+        listed = raw.find('[', 0, at) >= 0 and _another_call_follows(raw, at)
+        return ({'type': 'tool_calls', 'calls': None}, len(raw)) if listed else None
+    start = containers[prose]
     try:
         entries, end = json.JSONDecoder().raw_decode(raw, start)
     except (ValueError, RecursionError):
@@ -710,6 +765,45 @@ def _call_array(raw: str) -> Optional[Tuple[Dict[str, Any], int]]:
     return {'type': 'tool_calls', 'calls': calls}, end
 
 
+def _says_it_is_a_call(text: str, at: int) -> bool:
+    """
+    Whether the object that opens at `at` has a tool call's type, its own, whole or broken.
+
+    Also when that key's colon or quotes are miswritten (``_MISWRITTEN_TYPE``) or it is written as
+    JavaScript or Python writes one (``_TYPE_FIRST``).
+    """
+    loose = _TYPE_FIRST.match(text, at)
+    return bool(
+        _own_members(text, at)[0].get('type') in _TOOL_CALL_KINDS
+        or _MISWRITTEN_TYPE.match(text, at)
+        or (loose and (loose.group(1) or loose.group(2) or loose.group(3)) in _TOOL_CALL_KINDS)
+    )
+
+
+def _is_a_call_array(text: str) -> bool:
+    """
+    Whether a text is an array of tool calls and no more, optionally inside a markdown fence, whole, cut off or broken.
+
+    A call says so by its type. An array of other JSON is an answer, also when its objects have a
+    ``name`` and ``args``, and so is prose that opens with a bracket and shows a call further on.
+    """
+    opening = _ARRAY_FIRST.match(text)
+    if not opening:
+        return False
+    at = next((at for _kind, _parsed, at in _envelopes(text) if _says_it_is_a_call(text, at)), None)
+    if at is None:
+        return False
+    start = opening.end() - 1
+    containers, prose = _containers_before(text, at)
+    if prose or containers[:1] != [start] or any(text[pos] == '{' for pos in containers):
+        return False
+    try:
+        _entries, end = json.JSONDecoder().raw_decode(text, start)
+    except (ValueError, RecursionError):
+        return True
+    return not text[end:].strip()
+
+
 def _batch_problem(entries: Any) -> Optional[str]:
     """Validate every call before any of a parallel batch can run; report only its index."""
     if not isinstance(entries, list) or not entries:
@@ -719,9 +813,10 @@ def _batch_problem(entries: Any) -> Optional[str]:
             not isinstance(entry, dict)
             or not isinstance(entry.get('name'), str)
             or not entry['name'].strip()
-            or entry.get('type', 'tool_call') != 'tool_call'
+            # The list already says these are calls, so only the type of another envelope speaks against it.
+            or entry.get('type') in ('tool_calls', 'final')
         ):
-            return f'has an invalid call at index {index}; each entry must name a tool.'
+            return f'has an invalid call at index {index}; each entry must be a tool call that names its tool.'
     return None
 
 
@@ -799,8 +894,7 @@ def _sentinel_answer(text: str) -> Optional[str]:
     inside = _inside_fence(whole)
     candidate = whole if inside is None else inside
     # Only text that opens with the calls is a misplaced batch. Prose that ends in an example of one is the answer.
-    array = _call_array(candidate) if _ARRAY_FIRST.match(candidate) else None
-    if array is not None and not candidate[array[1] :].strip():
+    if _is_a_call_array(candidate):
         return None
     try:
         obj = json.loads(candidate)
@@ -814,21 +908,11 @@ def _sentinel_answer(text: str) -> Optional[str]:
     unparsed = not isinstance(_extract_first_json_object(text), dict)
     broken = _looks_like_envelope(text) and unparsed
     # A tool call that was cut off or does not parse is retried like a whole one. Only text that
-    # opens with an object whose own "type" is a tool call's counts, also when that key's colon or
-    # quotes are miswritten (``_MISWRITTEN_TYPE``) or it is written as JavaScript or Python writes
-    # one (``_TYPE_FIRST``): JSON that parses, a broken object of another type, and prose that
-    # names a tool call are still the answer as written.
+    # opens with an object that says it is one counts (``_says_it_is_a_call``): JSON that parses, a
+    # broken object of another type, and prose that names a tool call are still the answer as written.
     opening = _OBJECT_FIRST.match(text) if unparsed else None
-    if opening:
-        at = opening.end() - 1
-        loose = _TYPE_FIRST.match(text, at)
-        own = _own_members(text, at)[0].get('type')
-        if (
-            own in _TOOL_CALL_KINDS
-            or _MISWRITTEN_TYPE.match(text, at)
-            or (loose and (loose.group(1) or loose.group(2) or loose.group(3)) in _TOOL_CALL_KINDS)
-        ):
-            return None
+    if opening and _says_it_is_a_call(text, opening.end() - 1):
+        return None
     return _salvage_final_content(whole) if broken and _attempted_kind(text) == 'final' else text
 
 
@@ -921,7 +1005,7 @@ def parse_reply(raw: Any, *, allow_parallel: bool = False) -> Optional[ParsedRep
             line = max(raw.rfind('\n', 0, at), raw.rfind('\r', 0, at)) + 1
             # Only a new line can introduce a later envelope. A template's extra
             # brace does not authorize a nested call, nor does a mixed sentinel reply.
-            if not raw[line:at].strip() and not any(raw[pos] == '{' for pos in _containers_before(raw, at)):
+            if not raw[line:at].strip() and not any(raw[pos] == '{' for pos in _containers_before(raw, at)[0]):
                 obj = parsed
     if not isinstance(obj, dict):
         salvaged = _salvage_final_content(raw)

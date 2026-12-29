@@ -1637,6 +1637,9 @@ def test_parallel_retry_preserves_the_drivers_protocol():
             4000,
             id='objects_after_closings',
         ),
+        pytest.param(lambda n: 'x [' + '\\"a' * n + '\n' + TOOL_CALL, 4000, id='escaped_quotes_before_a_call'),
+        pytest.param(lambda n: '{\\"id\\":\\"7\\"},' * n, 4000, id='escaped_json_with_no_plain_quote'),
+        pytest.param(lambda n: '{\\"id\\":\\"7\\"},' * n + '\n' + TOOL_CALL, 4000, id='escaped_json_before_a_call'),
     ],
 )
 def test_a_long_reply_is_read_in_linear_time(make_reply, count):

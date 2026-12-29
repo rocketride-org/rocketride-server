@@ -225,3 +225,111 @@ def test_a_preamble_cannot_bypass_complete_call_array_validation(prefix, paralle
     single = protocol.parse_reply(prefix + json.dumps([CALLS[0]]), allow_parallel=parallel)
     assert [call['name'] for call in single.tool_calls] == ['crm.get']
     assert protocol.parse_reply(prefix + ARRAY[:-1], allow_parallel=parallel) is None
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize(
+    'prose',
+    [
+        'See [https://a.com](https://a.com) first.\n',
+        'Source: [https://a.com/api]\n',
+        'Plan [see https://a.com/x]: ',
+        'The range is [0, 1).\n',
+        'Checking [src/*] now.\n',
+        '[//]: # (a comment)\n',
+        '\x1b[32mcalling\x1b[0m\n',
+        'Steps: [a, b\n',
+        'It said [{\\"id\\":\\"7\\"},\n',
+        'Files {src/*} and {https://a.com/b}.\n',
+    ],
+)
+def test_a_bracket_in_prose_is_not_the_array_around_a_call(prose, parallel):
+    """A link, a range, a glob or a colour code before a call leaves a bracket open, or seems to."""
+    call = json.dumps(CALLS[0])
+    result = protocol.parse_reply(prose + call, allow_parallel=parallel)
+    assert [(entry['name'], entry['args']) for entry in result.tool_calls] == [('crm.get', {'id': 1})]
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize(
+    'opening',
+    ['[https://a.com](https://a.com) shows it', '[0, 1) is the range', '[src/*] holds it', '[1] and [0, 1) show it'],
+)
+@pytest.mark.parametrize('example', ['{}', '```json\n{}\n```', '```json\n{}\n```\n\nSend it as is.', '[{}]'])
+@pytest.mark.parametrize('call', [json.dumps(CALLS[0]), '{"name":"web","args":["--port","80"]}'])
+def test_an_answer_that_opens_with_a_bracket_and_shows_a_call_is_delivered(opening, example, call, parallel):
+    answer = opening + ':\n\n' + example.format(call)
+    assert protocol.parse_reply('FINAL>>> ' + answer, allow_parallel=parallel).content == answer
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize('wrapper', ['{}', '```json\n{}\n```'])
+@pytest.mark.parametrize(
+    'array',
+    [
+        '[{"name":"web","args":["--port","80"]}]',
+        '[{"name":"web","args":["--port","80"]},{"name":"db","args":[]}]',
+        '[{"name":"web","args":["--port","80"]},',
+    ],
+    ids=['one', 'two', 'cut_off'],
+)
+def test_an_array_of_objects_with_a_name_and_args_is_an_answer_after_the_marker(array, wrapper, parallel):
+    """As the same object with no array around it is. Only a tool call's type makes a misplaced batch of it."""
+    answer = wrapper.format(array)
+    assert protocol.parse_reply('FINAL>>> ' + answer, allow_parallel=parallel).content == answer
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+def test_guard_an_array_with_a_call_inside_one_of_its_objects_is_an_answer(parallel):
+    """Guard: only the array's own entries make it a batch."""
+    answer = json.dumps([{'example': CALLS[0]}])
+    assert protocol.parse_reply('FINAL>>> ' + answer, allow_parallel=parallel).content == answer
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize(
+    'raw',
+    [
+        '5" pipe:\n["x", ' + ARRAY[1:],
+        '5" pipe:\n[\n{"x":1},\n' + ARRAY[1:],
+        '5" pipe:\n[\n// one ] of two\n{"x":1},\n' + ARRAY[1:],
+    ],
+)
+def test_a_stray_quote_does_not_let_the_first_call_of_an_array_run_alone(raw, parallel):
+    assert protocol.parse_reply(raw, allow_parallel=parallel) is None
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize(
+    'raw',
+    [
+        '[Call 1: ' + json.dumps(CALLS[0]) + ', Call 2: ' + json.dumps(CALLS[1]) + ']',
+        "['x', " + ARRAY[1:],
+        '[// first\n' + ARRAY[1:],
+        '[ // first\n' + ARRAY[1:],
+        '[\n{"note": oops},\n' + ARRAY[1:],
+        'The range is [0, 1).\n["x", ' + ARRAY[1:-1],
+        'See [https://a.com](https://a.com).\n' + ARRAY[:-1],
+    ],
+)
+def test_guard_a_list_of_calls_that_is_not_json_never_runs_in_part(raw, parallel):
+    """Guard for the rule above: telling a bracket in prose from an array must not let one call of several run."""
+    assert protocol.parse_reply(raw, allow_parallel=parallel) is None
+    whole = protocol.parse_reply('The range is [0, 1).\n' + ARRAY, allow_parallel=parallel)
+    assert whole is None or len(whole.tool_calls) == 2
+
+
+@pytest.mark.parametrize('kind', ['function', None])
+def test_a_batch_entry_with_a_type_of_its_own_runs(kind):
+    """The list already says its entries are calls. Models copy ``"type":"function"`` from other tool formats."""
+    calls = [{'type': kind, 'name': 'crm.get', 'args': {'id': 1}}, {'name': 'crm.list', 'args': {}}]
+    result = protocol.parse_reply(json.dumps({'type': 'tool_calls', 'calls': calls}), allow_parallel=True)
+    assert [(call['name'], call['args']) for call in result.tool_calls] == [('crm.get', {'id': 1}), ('crm.list', {})]
+
+
+@pytest.mark.parametrize('kind', ['final', 'tool_calls'])
+def test_the_message_about_a_named_entry_of_another_envelope_type_is_true(kind):
+    raw = json.dumps({'type': 'tool_calls', 'calls': [CALLS[0], {'type': kind, 'name': 'crm.list', 'args': {}}]})
+    assert protocol.parse_reply(raw, allow_parallel=True) is None
+    problem, _excerpt, _remedy = protocol._diagnose(raw, allow_parallel=True)
+    assert problem == 'has an invalid call at index 1; each entry must be a tool call that names its tool.'

@@ -197,9 +197,13 @@ complete parallel batch, including in a fence or after a
 preamble. Every entry in that array or a `tool_calls` list is validated before
 any call runs. An invalid entry retries the whole batch with its zero-based index
 in the diagnostic; a missing or blank tool name, a non-string name, a non-object
-entry, or another envelope type is invalid. Empty `tool_calls` lists and truncated
+entry, or another envelope type is invalid. Any other `type` on an entry of a
+`tool_calls` list, such as `function`, is ignored. Empty `tool_calls` lists and truncated
 call arrays are refused. Ordinary arrays containing no call envelopes
-remain answer data. `agent_langchain` accepts only a single-call array and retries
+remain answer data after `FINAL>>>`, also when their objects have a `name` and
+`args`. A bracket that a link, a range such as `[0, 1)` or a glob such as `[src/*]`
+leaves in the text before a call is not an array around it, and the call runs.
+`agent_langchain` accepts only a single-call array and retries
 multi-call arrays. Preamble citations such as `Note [1].` do not bypass whole-array
 validation. Non-string `final` content is serialized as JSON; numeric overflow
 or non-finite values are retried instead of emitting `Infinity` or `NaN`. Tool

@@ -111,6 +111,8 @@ A single call wrapped in a JSON array is accepted. An array with multiple calls
 is retried with the single-call hint; no first call is dispatched while the rest
 are discarded. DeepAgent can accept the whole array as a parallel batch.
 Preamble citations such as `Note [1].` do not bypass whole-array validation.
+A bracket that a link, a range such as `[0, 1)` or a glob such as `[src/*]`
+leaves in the text before a call is not an array around it, and the call runs.
 
 - A `final` envelope whose content was not escaped correctly (an inner `"`, a
   literal line break) is recovered when the envelope opens the reply and the
@@ -124,8 +126,8 @@ Preamble citations such as `Note [1].` do not bypass whole-array validation.
   inside the answer.
 - A valid envelope can follow a preamble containing braces or ordinary JSON.
   When the first object is not an envelope, a standalone envelope on a later
-  line is read. Nested objects, including calls inside unclosed wrappers with
-  comments, and quoted examples are not dispatched. Replies
+  line is read. Nested objects, including calls after a brace that never closes,
+  whatever stands between them, and quoted examples are not dispatched. Replies
   mixing this fallback with `FINAL>>>` are retried instead of guessing.
 - A `content` that is not a string (a JSON object, array, number or boolean) is
   delivered as JSON text. One that holds a number JSON cannot write back
@@ -139,8 +141,9 @@ Preamble citations such as `Note [1].` do not bypass whole-array validation.
   that was cut off there is retried. A whole tool-call envelope, including one
   with malformed JSON, after the marker, with or without a fence, is retried
   with instructions to omit the
-  marker; it is never presented as the answer. A space, tab, LF, CRLF or bare
-  CR separates the marker from its answer, and only one separator is removed.
+  marker; it is never presented as the answer. An array of such envelopes is
+  retried too. An array of other objects is an answer, also when they have a
+  `name` and `args`. A space, tab, LF, CRLF or bare CR separates the marker from its answer, and only one separator is removed.
   LF, CRLF and bare CR also start a new marker line.
 - A tool call, the first line included, is not replaced by a `FINAL>>>` line
   after it: the line is a claim about work not yet done. The reply is then
@@ -158,8 +161,9 @@ Preamble citations such as `Note [1].` do not bypass whole-array validation.
   answer. Punctuation, a brace, a closing, a markup tag or a comment around a
   call is no word. A tool call wrapped inside another object that parses is not read.
 - A valid `final` followed by a pending tool call, whole or broken, is retried.
-  Its claim is withheld until the model sends the call and that work runs. A
-  broken `final` after the valid one is set aside: it neither replaces the
+  The call in the rejected reply is not run and its claim is not delivered; the
+  next reply is read on its own, so a valid `final` there is delivered even when
+  the call was not sent again. A broken `final` after the valid one is set aside: it neither replaces the
   answer nor hides a tool call that follows it. A quoted, valid
   call example after the final is still ordinary trailing prose. A new, closed
   markdown code block after that final also quotes examples, including malformed
