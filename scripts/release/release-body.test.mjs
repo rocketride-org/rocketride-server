@@ -120,8 +120,13 @@ describe('the "Set release body" step', { skip }, () => {
 	const bytes = (text) => Buffer.byteLength(text);
 	const brief = (entry) => `${entry.slice(0, entry.indexOf('**: ') + 2)} …`;
 
-	// Bold headings with a "**" that does not end them, with ticks that are no code, and over three lines
-	const HEADS = ['a ** b (`**`, ``a**b``, ``a`**``)', '(\\` and ``)', '(one\n  two\n  three)'];
+	// Bold headings with a "**" that does not end them, with ticks that are no code, and over several lines,
+	// none of which begins something new
+	const HEADS = [
+		'a ** b **c** (**d** `**`, ``a**b``, ``a`**``)',
+		'(\\` and ``)',
+		'(one\n  2. two\n  #3 three\n      - four\n  ```x``` five)',
+	];
 
 	// Code that holds what looks like an entry
 	const CODE = [
@@ -143,6 +148,8 @@ describe('the "Set release body" step', { skip }, () => {
 			const entry = [
 				`- **scope ${n} ${HEADS[n % HEADS.length]}**: ${'text — 𝄞 `c` 100%s \\n & '.repeat(20)}`,
 				'  - **inner**: more',
+				'',
+				'  and ``d``',
 				'',
 				...CODE[n % CODE.length],
 			].join('\n');
@@ -212,6 +219,30 @@ describe('the "Set release body" step', { skip }, () => {
 		const shown = ['### Fixed', '- **big** …', middle[0], middle[1], '- **middle 3** …', plain, '- **b**: c'];
 		assert.match(notes, /^> These notes are shortened: 4 of 6 entries are complete, /);
 		assert.ok(notes.endsWith(`\n\n${shown.join('\n')}`));
+	});
+
+	it('takes no bold word of a later paragraph for the end of the heading', () => {
+		const next = [
+			'',
+			'- ',
+			'1. ',
+			'> ',
+			'# ',
+			'| ',
+			'<div>',
+			'---\n  ',
+			'===\n  ',
+			'***\n  ',
+			'~~~\n  ',
+			'```sh\n  ',
+		];
+		const entries = next.map((start) => `- **not closed\n  ${start}${start ? '' : '\n  '}a **word** b`);
+		const section = `### Fixed\n- **big**: ${'x'.repeat(130_000)}\n${entries.join('\n')}`;
+		const { notes } = release(false, null, changelogOf(false, section));
+		assert.ok(notes.endsWith(`\n\n### Fixed\n- **big** …\n${entries.join('\n')}`));
+		const long = entries.map((entry) => `${entry}${'x'.repeat(130_000)}`);
+		const shortened = release(false, null, changelogOf(false, `### Fixed\n${long.join('\n')}`)).notes;
+		assert.match(shortened, /shortened: 0 of 12 entries are complete, .* heading, and 12 are left out\./);
 	});
 
 	it('gives the others the room of what cannot be shown', () => {

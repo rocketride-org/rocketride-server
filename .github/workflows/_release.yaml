@@ -425,12 +425,14 @@ jobs:
               FULL+=" and [changelog.d]($URL/tree/$TAG_NAME/changelog.d)"
             fi
             NOTES="$(printf '%s\n' "$NOTES" | LC_ALL=C awk -v limit="$LIMIT" -v full_text="$FULL" '
-              # The bold start of an entry, "- **scope (what)**". A "**" inside
-              # `code` or after a blank does not end it.
-              function bold(text,   start, mark, end) {
+              # The bold start of an entry, "- **scope (what)**", as GitHub reads it:
+              # a "**" inside `code` is text, and one in front of a word, as in
+              # "a **b** c", opens a bold part of its own.
+              function bold(text,   start, mark, end, before, open) {
                 if (text !~ /^[-*] \*\*/) return ""
                 start = substr(text, 1, 4)
                 text = substr(text, 5)
+                open = 1
                 while (match(text, /\\.|`+|\*\*+/)) {
                   mark = substr(text, RSTART, RLENGTH)
                   start = start substr(text, 1, RSTART + RLENGTH - 1)
@@ -440,7 +442,11 @@ jobs:
                     start = start substr(text, 1, end)
                     text = substr(text, end + 1)
                   }
-                  else if (mark ~ /^\*/ && substr(start, length(start) - length(mark), 1) !~ /[ \t\n]/) return start
+                  if (mark !~ /^\*/) continue
+                  before = substr(start, length(start) - length(mark), 1)
+                  if (before ~ /[ \t\n]/) open += text ~ /^[^ \t\n]/
+                  else if (before ~ /[[:punct:]]/ && text ~ /^[^[:punct:] \t\n]/) open++
+                  else if (!--open) return start
                 }
                 return ""
               }
@@ -485,10 +491,7 @@ jobs:
                   entries++
                   # Its first paragraph
                   text = line[first[i]]
-                  for (k = first[i] + 1; k < first[i + 1]; k++) {
-                    if (line[k] ~ /^[ \t]*($|[-*+>] |#+ |[0-9]+[.)] |```|~~~)/) break
-                    text = text "\n" line[k]
-                  }
+                  for (k = first[i] + 1; k < first[i + 1] && line[k] ~ /[^ \t]/; k++) text = text "\n" line[k]
                   brief[i] = bold(text)
                   if (brief[i] != "") brief[i] = brief[i] " …"
                 }
