@@ -99,6 +99,9 @@ export interface ISelectMenuProps {
 // STYLES
 // =============================================================================
 
+/** The widest the list is: the page, less the 8px AnchoredPopup keeps it off each edge. */
+const PAGE_WIDTH = 'calc(100vw - 16px)';
+
 const styles = {
 	// The trigger: the form's input look, laid out as text then chevron.
 	trigger: {
@@ -148,9 +151,10 @@ const styles = {
 		...commonStyles.popupMenu,
 		maxHeight: 320,
 		overflowY: 'auto',
-		// As wide as its longest row, within the page (AnchoredPopup keeps it 8px off each edge)
+		// As wide as its longest row, within the page. The least width the component adds is held to the same
+		// limit: a minimum wider than the page would win over maxWidth.
 		width: 'max-content',
-		maxWidth: 'calc(100vw - 16px)',
+		maxWidth: PAGE_WIDTH,
 	} as CSSProperties,
 
 	// One row: its choosable body, then its action.
@@ -267,7 +271,7 @@ export function SelectMenu({ id, value, placeholder, options, onSelect, footer =
 	const listRef = useRef<HTMLDivElement | null>(null);
 	const typed = useRef({ text: '', at: 0 });
 	const [open, setOpen] = useState(false);
-	// The trigger's width when the list opened: the least the list is, so it never looks narrower than its field
+	// The trigger's width while the list is open: the least the list is, so it never looks narrower than its field
 	const [least, setLeast] = useState(0);
 	// The row the keyboard marks, by its index in options (-1: none)
 	const [marked, setActive] = useState(-1);
@@ -291,6 +295,16 @@ export function SelectMenu({ id, value, placeholder, options, onSelect, footer =
 		const frame = requestAnimationFrame(() => listRef.current?.focus());
 		return () => cancelAnimationFrame(frame);
 	}, [shown]);
+
+	// The least width follows the trigger while the list is open (a page that is resized narrows its fields).
+	// Absent where there is no layout (tests): the width measured as the list opened stands.
+	useEffect(() => {
+		const trigger = anchorRef.current;
+		if (!open || !trigger || typeof ResizeObserver === 'undefined') return undefined;
+		const sized = new ResizeObserver(() => setLeast(trigger.offsetWidth));
+		sized.observe(trigger);
+		return () => sized.disconnect();
+	}, [open]);
 
 	// The marked row stays in sight as the keys move it through a long list
 	useEffect(() => {
@@ -503,7 +517,7 @@ export function SelectMenu({ id, value, placeholder, options, onSelect, footer =
 					<BxChevronDown size={16} />
 				</span>
 			</button>
-			<AnchoredPopup anchorRef={anchorRef} open={shown} onClose={close} style={{ ...styles.menu, minWidth: least }}>
+			<AnchoredPopup anchorRef={anchorRef} open={shown} onClose={close} style={{ ...styles.menu, minWidth: `min(${least}px, ${PAGE_WIDTH})` }}>
 				<div ref={boxRef} onKeyDown={handleListKey}>
 					<div ref={listRef} id={listId} role="listbox" tabIndex={-1} aria-label={ariaLabel} aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined} style={styles.list}>
 						{renderRows()}

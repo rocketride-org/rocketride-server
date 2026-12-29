@@ -209,6 +209,11 @@ test('invalid sets aria-invalid on the trigger; valid leaves it off', () => {
 test('clicking the trigger opens the list and clicking it again closes it', () => {
 	const { view, tree } = draw();
 	assert.equal(isOpen(tree), false);
+	// The trigger as laid out, 240px wide: a shallow render attaches no element, so the test stands one in
+	propsOf(
+		find(tree, (element) => element.type === AnchoredPopup),
+		'popup'
+	).anchorRef.current = { offsetWidth: 240 };
 	const opened = clickTrigger(view, tree);
 	assert.equal(isOpen(opened), true);
 	assert.equal(propsOf(find(opened, isTrigger), 'trigger')['aria-expanded'], true);
@@ -216,12 +221,13 @@ test('clicking the trigger opens the list and clicking it again closes it', () =
 		find(opened, (element) => element.type === AnchoredPopup),
 		'popup'
 	);
-	// The list is as wide as its longest row and never narrower than the trigger: it is not held to the trigger's width
+	// The list is as wide as its longest row and never narrower than the trigger: it is not held to the trigger's
+	// width, and its least width is the trigger's as measured, within the page
 	assert.equal(popup.matchAnchorWidth, undefined);
 	const menu = popup.style as React.CSSProperties;
 	assert.equal(menu.width, 'max-content');
 	assert.equal(menu.maxWidth, 'calc(100vw - 16px)');
-	assert.equal(typeof menu.minWidth, 'number');
+	assert.equal(menu.minWidth, 'min(240px, calc(100vw - 16px))');
 	assert.ok(
 		find(opened, (element) => (element.props as AnyProps).role === 'listbox'),
 		'no listbox'

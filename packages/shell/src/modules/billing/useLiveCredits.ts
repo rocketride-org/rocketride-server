@@ -77,6 +77,43 @@ export function oneAtATime(read: () => Promise<void>): () => void {
 }
 
 /**
+ * One read of the balances, with the sign-in reply it began under. The reply
+ * is taken before the read goes out: a reply that arrives while the read is
+ * out is newer than what the read brings back, and must not be taken for the
+ * one the read followed.
+ *
+ * @param reply - The newest sign-in reply's balances, as a ref.
+ * @param read - The read.
+ * @returns The balances read, and the reply they are newer than.
+ */
+export async function readUnder<T, B>(reply: { readonly current: T }, read: () => Promise<B>): Promise<{ since: T; balance: B }> {
+	const since = reply.current;
+	return { since, balance: await read() };
+}
+
+/**
+ * Subscribes to the org's billing events, best effort as in the account
+ * pages: without the subscription the sign-in reply's balances stand.
+ *
+ * The client counts subscriptions, and one it refused holds no count. So the
+ * subscription is given up only once it was taken, also when the page is
+ * left before the server answered: giving up one that was refused would take
+ * the count of another listener of the same events.
+ *
+ * @param client - The connected client.
+ * @returns The function that gives the subscription up.
+ */
+export function followBilling(client: Pick<ICreditsClient, 'addMonitor' | 'removeMonitor'>): () => void {
+	const taken = client.addMonitor({ token: '*' }, ['billing']).then(
+		() => true,
+		() => false
+	);
+	return () => {
+		void taken.then((held) => (held ? client.removeMonitor({ token: '*' }, ['billing']).catch(() => {}) : undefined));
+	};
+}
+
+/**
  * The org's balances: the sign-in reply's, then the ones read after each
  * credit or debit. A new sign-in reply (a reconnect, another org) is newer
  * than anything read before it and replaces it.
@@ -97,21 +134,20 @@ export function useLiveCredits(client: ICreditsClient | null, orgId: string, cre
 		let open = true;
 		const refresh = oneAtATime(async () => {
 			try {
-				const balance = await client.billing.getCreditBalance(orgId);
-				if (open) setRead({ orgId, since: reply.current, balance });
+				const { since, balance } = await readUnder(reply, () => client.billing.getCreditBalance(orgId));
+				if (open) setRead({ orgId, since, balance });
 			} catch {
 				// The balances shown stand; the next credit or debit reads again
 			}
 		});
-		// Best effort, as in the account pages: without the subscription the sign-in reply's balances stand
-		client.addMonitor({ token: '*' }, ['billing']).catch(() => {});
+		const unfollow = followBilling(client);
 		const unsubscribe = ConnectionManager.getInstance().on('shell:event', ({ event }) => {
 			if (event?.event === BILLING_UPDATE_EVENT) refresh();
 		});
 		return () => {
 			open = false;
 			unsubscribe();
-			client.removeMonitor({ token: '*' }, ['billing']).catch(() => {});
+			unfollow();
 		};
 	}, [client, orgId]);
 
