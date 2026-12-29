@@ -93,9 +93,7 @@ def _build_stubs() -> dict:
     mod_agent = types.ModuleType('ai.common.agent')
 
     class AgentBase:
-        def model_context_length(self, context):
-            # The real adapter asks the model node; these tests set the answer per case.
-            return getattr(self, 'context_length', None)
+        pass
 
     class AgentContext:
         pass
@@ -150,8 +148,14 @@ def _stubbed_crewai():
 class _Recorder(crewai_base.CrewBase):
     """Minimal CrewBase whose call_llm records what the adapter forwarded."""
 
+    context_length = None
+
     def __init__(self):
         self.calls = []
+
+    def model_context_length(self, context):
+        # The real adapter asks the model node; these tests set the answer per case.
+        return self.context_length
 
     def call_llm(self, context, messages, role=None, stop_words=None):
         self.calls.append({'context': context, 'messages': messages, 'role': role, 'stop_words': stop_words})

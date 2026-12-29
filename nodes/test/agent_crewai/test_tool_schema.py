@@ -773,7 +773,7 @@ class TestNestedSchema:
         """Both sets of fields apply: showing only one would hide the other from the model."""
         guest = {'$ref': '#/$defs/Guest', 'properties': {'tag': {'type': 'string'}}, 'required': ['tag']}
         schema = {'type': 'object', 'required': ['guest'], 'properties': {'guest': guest}, '$defs': {'Guest': _GUEST}}
-        assert 'properties' not in _shown(schema, 'guest')
+        assert not {'properties', 'allOf'} & _shown(schema, 'guest').keys()
 
     def test_references_that_double_at_each_step_are_not_expanded(self):
         defs = {
