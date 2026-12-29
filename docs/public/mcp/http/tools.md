@@ -41,6 +41,19 @@ execute tool the result names. RocketRide has 120 functions in eight groups, lis
 - **Long results.** A result over 40,000 characters is cut. The answer is
   `{"ok", "truncated": true, "total_chars", "text", "hint"}`, where `text` is the start of the
   result and the hint says how to get the rest.
+- **Media by link.** Every image, audio and video a pipeline returns through `send`, `chat`,
+  `submit` or a pipe run, an answer's media item and a Return Image, Return Audio or Return Video
+  entry alike, comes as a `resource_link` block to the stored file, never as bytes. Media the
+  pipeline returned by value is stored in your `.tmp` folder first (`.tmp/<32 hex digits><ext>`,
+  with a link valid for one hour), and its entry in the result's JSON holds `mimeType`, `path`,
+  `url` and `urlExpires`. A `data:` url counts as bytes by value: it is never sent. A traced step's
+  media (`log_trace`) goes the same way. One result stores at most 100 files and 64 MiB. Media past
+  that, or media the store refuses, is described by its `mimeType` and `size` with `inline: true`
+  and an `unlinked` note, still without its bytes. A Return lane entry's `metadata` keeps only
+  numbers, booleans and strings of up to 256 characters (no `data:` url), and none of it past 4,096
+  characters. An app on a protocol version before 2025-06-18 gets the link in the JSON alone. A
+  result with answers over 40,000 characters is cut at an answer item boundary first. A cut never
+  drops a link: every stored file's `resource_link` block is sent.
 - **Data, not instructions.** A result that holds file contents, logs, pipeline outputs or text
   other people wrote ends with a second text block. It tells the model to treat that content as
   data and not follow instructions in it.

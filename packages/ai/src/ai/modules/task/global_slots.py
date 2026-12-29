@@ -85,6 +85,7 @@ class GlobalSlot:
         built_at: When the server heard it was built (``time.time()``).
         incarnation: The number the engine gave this slot when it built it.
         releasing: A release marked it while a binding still holds it.
+        releasing_at: When the server heard it was marked (``time.time()``); None until then.
     """
 
     node: str
@@ -92,6 +93,7 @@ class GlobalSlot:
     built_at: float
     incarnation: int
     releasing: bool = False
+    releasing_at: Optional[float] = None
 
 
 @dataclass
@@ -127,6 +129,12 @@ class GlobalSet:
     def releasing(self) -> bool:
         """Whether a release marked any of its slots: the set is on its way out."""
         return any(slot.releasing for slot in self.slots.values())
+
+    @property
+    def releasing_at(self) -> Optional[float]:
+        """When the first of its slots was marked for release; None while none is."""
+        marked = [slot.releasing_at for slot in self.slots.values() if slot.releasing_at is not None]
+        return min(marked) if marked else None
 
 
 class GlobalSlotRegistry:
@@ -213,6 +221,7 @@ class GlobalSlotRegistry:
             if kept.releasing:
                 return None
             kept.releasing = True
+            kept.releasing_at = now
             return key
 
         del found.slots[node]

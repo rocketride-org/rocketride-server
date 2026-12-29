@@ -17,6 +17,7 @@
 ## Checklist
 
 - [ ] Commit messages follow [conventional commits](https://www.conventionalcommits.org/)
+- [ ] Changelog entry added as a file in `changelog.d/` (see `changelog.d/README.md`), if users notice the change
 - [ ] No secrets or credentials included
 - [ ] Wiki updated (if applicable)
 - [ ] Breaking changes documented (if applicable)

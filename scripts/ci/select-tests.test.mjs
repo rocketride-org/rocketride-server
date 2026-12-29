@@ -237,6 +237,7 @@ describe('select: up the tree', () => {
 		const s = pick('packages/client-typescript/src/client/client.ts');
 		assert.deepEqual(s.targets, [
 			'explorer-ui:test',
+			'monitor-ui:test',
 			'playground-ui:test',
 			'rocket-ui:test',
 			'shared:test',
@@ -251,6 +252,7 @@ describe('select: up the tree', () => {
 	it('runs shared and the apps that import it for an apps/shared change', () => {
 		assert.deepEqual(pick('apps/shared/src/index.ts').targets, [
 			'explorer-ui:test',
+			'monitor-ui:test',
 			'playground-ui:test',
 			'rocket-ui:test',
 			'shared:test',

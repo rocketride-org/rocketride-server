@@ -29,7 +29,7 @@ type AudioData = AudioStreamData | AudioMetaData | MediaResultData;
 export function isAudio(data: unknown): data is AudioData {
 	if (!data || typeof data !== 'object') return false;
 	const d = data as Record<string, unknown>;
-	// Final-result media entry: {mime_type, audio|path, metadata?}
+	// Final-result media entry: {mimeType, audio|path, ...} (by value or by reference)
 	if (isMediaResult(data, 'audio')) return true;
 	// Stream format
 	if (typeof d.action === 'number') return true;

@@ -36,6 +36,8 @@
  * version put in front of anyone but the user (Approvals.rated). Either runs terminate/restart
  * without a card only on a run this conversation started, rechecked right before
  * the call; on any other run Auto refuses and a grant still shows the card.
+ * An entry with a cap (`unasked`: generate_media) goes through Auto or its grant
+ * with no card only that many times per run; past it each call shows its card.
  * send, chat and tool are free on such a run only after the same recheck. The
  * checked client (`Approvals.client`) refuses an ask method the running call did
  * not announce, so a tool that forgets stays fail closed. This checks the agent's
@@ -51,14 +53,15 @@ import type { ChatAskAnswer, ChatAskCard, ChatAsking } from 'shell';
 
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
 import { cleanName, usedConnection, whoseOf } from '../connections';
-import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type Grant } from '../host';
+import { grantsFrom, type ApprovalPrefs, type ApprovalSettings, type BootApproval, type Grant } from '../host';
 import { RefusedError, type ToolAct, type UserTime } from '../tools';
 import type { RunRecord } from '../turn';
 import { brief, isJsonObject, messageOf, requireClient, type ClientGetter } from './common';
-import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, isBuildWrite, markAgentPath } from './filesystem';
+import { AGENT_ORIGIN, agentMarkedUnder, beforeBootCard, buildWritesUnder, FILE_URL_TOOL, isBuildWrite, markAgentPath } from './filesystem';
 import { readApps } from './inventory';
+import { GENERATE_MEDIA_TOOL, GENERATIONS_UNASKED_PER_TURN, readPipelineMedia, sentPipeline } from './media';
 import { moduleOf } from './nodePackage';
-import { byToken, restartTarget, type RunOwnership, type RunTarget } from './rocketrideClient';
+import { byToken, optionsRun, requestRun, restartTarget, toolRun, type RunOwnership, type RunTarget } from './rocketrideClient';
 
 // =============================================================================
 // TYPES
@@ -105,6 +108,8 @@ interface Names {
 	 * that no connection of the name is available to the person. None when they cannot be read.
 	 */
 	connectionsOf(pipeline: unknown): Promise<string[]>;
+	/** The media nodes a pipeline holds, by title (media.ts readPipelineMedia); null when the engine's node list cannot be read in time. */
+	mediaIn(pipeline: unknown): Promise<string[] | null>;
 }
 
 /** What a card shows before the shell adds its buttons: `calls` lists what the run will use, one line each, under the detail. */
@@ -132,6 +137,18 @@ interface AskRule {
 	readonly target?: (params: readonly unknown[]) => RunTarget;
 	/** True for an ask the user answers every time: neither Auto nor any grant lets it through. */
 	readonly always?: true;
+	/**
+	 * The cap these acts are counted against: the most of them (calls, whatever each returns) Auto or the grant lets through with no
+	 * card in one run (one turn), and the sentence the card adds past it: from then on each one shows its card, with no "Always
+	 * allow" (Approvals.letThrough). Every act whose rule names the same cap shares its one count.
+	 */
+	readonly unasked?: UnaskedCap;
+}
+
+/** A cap on the acts Auto or a grant lets through with no card in one run (AskRule.unasked). */
+interface UnaskedCap {
+	readonly max: number;
+	readonly past: string;
 }
 
 /** How the list rates one name. */
@@ -186,6 +203,7 @@ const ALWAYS_LABELS: Readonly<Record<Grant, string>> = {
 	templateDeletes: 'Always allow deleting pipeline templates',
 	logSaves: 'Always allow saving run logs',
 	sqlQueries: 'Always allow running SQL on pipeline databases',
+	mediaGenerations: 'Always allow generating images, audio and video',
 };
 
 /** The act that runs an app's code in a preview signed in as the user (Approvals.bootApproved). No tool names it; its params are [appId, folder]. */
@@ -304,7 +322,7 @@ function never(why: string): NeverRule {
 	return { tier: 'never', why };
 }
 
-function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target' | 'always'> = {}): AskRule {
+function ask(card: CardBuilder, extra: Pick<AskRule, 'grant' | 'freeWhen' | 'target' | 'always' | 'unasked'> = {}): AskRule {
 	return { tier: 'ask', card, ...extra };
 }
 
@@ -363,14 +381,18 @@ const CLIENT_POLICY: ClientPolicy = {
 	// A submit by name runs whatever the address resolves to: a card in Ask, refused in Auto.
 	// A use or submit of a file that lands on a live run this conversation did not start is rated as that run's restart or that send (Approvals.foreignRun)
 	use: FREE,
-	submit: ask(async ([o], n) => ({ title: `Run the pipeline ${await n.run(submitRun([o]))}`, detail: isJsonObject(o) && o.data !== undefined ? `With ${quoted(o.data)}` : undefined }), {
-		target: submitRun,
-		freeWhen: ([o]) => !isJsonObject(o) || o.name === undefined,
-	}),
-	send: onRun(
-		([token]) => byToken(token),
-		([, data], run) => ({ title: `Send data to the pipeline run ${run}`, detail: quoted(data) })
+	// A submit by token sends its data into that run, as send does, so it is rated as send is: free on a run this conversation started, a card naming the run on any other
+	submit: ask(
+		async ([o], n) => {
+			if (isJsonObject(o) && o.token !== undefined) return sendCard([o.token, o.data], await n.run(byToken(o.token)));
+			return { title: `Run the pipeline ${await n.run(submitRun([o]))}`, detail: isJsonObject(o) && o.data !== undefined ? `With ${quoted(o.data)}` : undefined };
+		},
+		{
+			target: submitRun,
+			freeWhen: ([o], runs) => !isJsonObject(o) || (o.name === undefined && (o.token === undefined || runs?.owned(byToken(o.token)) !== undefined)),
+		}
 	),
+	send: onRun(([token]) => byToken(token), sendCard),
 	sendFiles: never(NOT_JSON),
 	pipe: never(NOT_JSON),
 	chat: onRun(optionsRun, ([o], run) => ({ title: `Ask the pipeline run ${run} a question`, detail: quoted(questionOf(o)) })),
@@ -430,6 +452,9 @@ const CLIENT_POLICY: ClientPolicy = {
 	fsReadJsonVersioned: never(FILES),
 	fsWriteJson: never(FILES),
 	fsWriteJsonVersioned: never(FILES),
+	fsUpload: never(FILES),
+	// step: it uploads a question's attachments to the store, so it is an fs write like the rest
+	resolveAttachments: never(FILES),
 
 	// Apps: versions, review, publishing
 	listDeployments: FREE,
@@ -575,8 +600,43 @@ const CLIENT_POLICY: ClientPolicy = {
 /** The list by plain name, for lookups at run time. */
 const CLIENT_RULES: Readonly<Record<string, Rule>> = CLIENT_POLICY;
 
+/**
+ * The cap on generations in one turn (media.ts GENERATIONS_UNASKED_PER_TURN), and the sentence a card adds past it.
+ * generate_media is counted against it, and so is every request sent into a run whose pipeline makes media
+ * (RunRecord.media), and a submit that starts such a pipeline with data (Approvals.withMedia): one count for all of them.
+ */
+const MEDIA_CAP: UnaskedCap = { max: GENERATIONS_UNASKED_PER_TURN, past: `This turn already generated ${GENERATIONS_UNASKED_PER_TURN} times without asking, the most it does before asking each time.` };
+
+/**
+ * Whether a run's pipeline may make media, as a read of it says: it holds a node that may (`media`), it holds none
+ * (`none`), or it could not be read, so it counts as making media (`unread`).
+ */
+type MediaRead = 'media' | 'none' | 'unread';
+
+/**
+ * What a card of a request into a run that counts as making media adds. A record's mark (RunRecord.media) does not
+ * say whether a node or a failed read set it, so its sentence says only that the run may make media.
+ */
+const MEDIA_NOTES: Readonly<Record<Exclude<MediaRead, 'none'>, string>> = {
+	media: "The run's pipeline may generate media and spend your provider credit.",
+	unread: "The run's pipeline could not be read, so this counts as generating media.",
+};
+
+/**
+ * What the card of a run of a pipeline that holds nodes that may make media adds: the nodes by title, or that its
+ * node list could not be read. A node may be named for what its catalog entry declares, or only for having no entry
+ * or sitting outside RocketRide's own namespace (modelEngine.ts makesMedia), so the sentence says "may".
+ */
+function holdsMedia(nodes: readonly string[] | null): string {
+	if (nodes === null) return "The engine's node list could not be read, so this run counts as generating media.";
+	return `It holds ${[...new Set(nodes)].join(', ')}, which may generate media and spend your provider credit.`;
+}
+
 /** The tool acts: tools rated by their own name, not by a client method (delete_file skips the client; deploy_app's deploy.add is free). Their params are their target. */
 const TOOL_LIST: Readonly<Record<string, Rule>> = {
+	// params are [path] (filesystem.ts), always a file under the caller's own .tmp, where the media tools store what they make (prepareUrl
+	// refuses any other path): such a file holds nothing of the workspace and no secret of it, and a link changes nothing, so it is free, with no grant
+	[FILE_URL_TOOL]: FREE,
 	// the turn's Undo puts a deleted file back, but a turn that deletes a folder can't be undone (undo.ts), so a folder has no grant
 	delete_file: ask(async ([path]) => ({ title: `Delete ${text(path)}`, detail: "The turn's Undo can put it back." }), { grant: 'fileDeletes' }),
 	delete_folder: ask(async ([path]) => ({ title: `Delete the folder ${text(path)} and everything in it`, detail: 'There is no undo.' })),
@@ -599,6 +659,15 @@ const TOOL_LIST: Readonly<Record<string, Rule>> = {
 		grant: 'appUse',
 		freeWhen: ([, , ...kinds]) => kinds.every((kind) => kind === 'wait_for'),
 	}),
+	// params are [what ("an image"), node title, model, description, connection line or null for a node that takes none] (media.ts): a generation
+	// spends the user's provider credit and writes a file to their storage, so it asks unless granted, and past a few in one turn it asks anyway
+	[GENERATE_MEDIA_TOOL]: ask(
+		async ([what, node, model, description, connection]) => ({
+			title: `Generate ${text(what)} with ${text(node)} (${text(model)})`,
+			detail: `${quoted(description)} ${connection === null ? 'The engine runs the model.' : `It runs on your connection ${text(connection)}, and the provider may charge for it.`} The file is kept in your storage under .tmp.`,
+		}),
+		{ grant: 'mediaGenerations', unasked: MEDIA_CAP }
+	),
 };
 
 /** What a name the list lacks gets: ask, with a plain card. */
@@ -626,6 +695,18 @@ interface CodeAsk {
 	readonly card: CardBuilder;
 	/** The grant that covers it, when the code is not the agent's (Approvals.rated takes it away when it is). */
 	readonly grant?: Grant;
+}
+
+/** What Approvals.decide is given beside the act. */
+interface DecideOptions {
+	/** The code ask of the use or submit a foreign restart or send stands for (approve), put on top of the act's rule. */
+	readonly code?: CodeAsk;
+	/** Asked from inside a running call (confirmBoot, afterStarts): the card's wait holds the tool clocks (userTime). */
+	readonly inTool?: boolean;
+	/** The pipeline the use or submit sends, for the foreign restart or send that stands for it: its card's media note is read from it. */
+	readonly sent?: unknown;
+	/** The run's mark as approve() read it, for a request into this conversation's run; unset, the record is read when the act is rated. */
+	readonly marked?: boolean;
 }
 
 /**
@@ -863,19 +944,92 @@ function field(options: unknown, name: string): string {
 	return text(isJsonObject(options) ? options[name] : undefined);
 }
 
-/** The run chat({ token, ... }) names. */
-function optionsRun([o]: readonly unknown[]): RunTarget {
-	return byToken(isJsonObject(o) ? o.token : undefined);
+/**
+ * Which of this conversation's runs a start may put its pipeline on. A restart: the run its token names, else its
+ * project and source. A use or submit with a pipeline: a live run of the pipeline's project and source, as the server
+ * lands one (Approvals.foreignRun), read as the client sends it (sentPipeline). An app's pipe by reference sends no
+ * pipeline to say, so it may land on any of them. A submit by name sends none and puts none on a run, and a
+ * pipeline with no `project_id` is refused by the server, so neither lands on one.
+ */
+function landsOn(act: ToolAct): (record: RunRecord) => boolean {
+	const [o] = act.params;
+	if (act.name === 'restart') {
+		const target = restartTarget(o);
+		return (record) => (target.token ? record.token === target.token : record.projectId === target.projectId && (target.source === undefined || record.source === target.source));
+	}
+	if (!isJsonObject(o) || isJsonObject(o.app)) return () => true;
+	const pipeline = sentPipeline(o.pipeline);
+	const project = landingProject(act.name, o, pipeline);
+	if (project === undefined) return () => false;
+	if (typeof project !== 'string') return () => true;
+	const source = o.source ?? (isJsonObject(pipeline) ? pipeline.source : undefined);
+	return (record) => record.projectId === project && (source === undefined || record.source === source);
 }
 
-/** The run tool({ address, token }) acts on: the client sends `address ?? token`, so an address beside a token wins. */
-function toolRun([o]: readonly unknown[]): RunTarget {
-	return byToken(isJsonObject(o) ? (o.address ?? o.token) : undefined);
+/**
+ * The project a use or submit lands on, as the server takes it: a use's `token`, which it runs the pipeline as
+ * (task_server use: the token replaces the pipeline's `project_id`), else the pipeline's own `project_id`. A
+ * submit's `token` names a running control instead, so it is never read here.
+ *
+ * @param pipeline - The pipeline the call sends, read as the client sends it (sentPipeline).
+ */
+function landingProject(name: string, o: Record<string, unknown>, pipeline: unknown): unknown {
+	if (name === 'use' && o.token !== undefined) return o.token;
+	return isJsonObject(pipeline) ? pipeline.project_id : undefined;
 }
 
-/** The pipeline submit({ name }) names: an address the server resolves. */
+/**
+ * The rule of a request into a run that may make media (RunRecord.media, or a run another conversation or person
+ * started whose pipeline holds a node that may, or cannot be read): generate_media's grant and cap, the run as its
+ * target (so Auto and the grant let it through only on this conversation's run, rechecked; any other run asks in
+ * Ask and is refused in Auto), and the call's own card, which names the run and says why it counts (MEDIA_NOTES).
+ *
+ * @param read - Why the run counts: a node that may make media, or a pipeline that could not be read.
+ */
+function mediaRequestRule(name: string, read: Exclude<MediaRead, 'none'>): AskRule {
+	const own = listedRule(name, false);
+	const card = own !== FREE && own.tier === 'ask' ? own.card : unlisted(name).card;
+	return ask(
+		async (params, n) => {
+			const base = await card(params, n);
+			return { ...base, detail: [base.detail, MEDIA_NOTES[read]].filter(Boolean).join(' ') };
+		},
+		{ grant: 'mediaGenerations', target: (params) => requestRun(name, params) ?? {}, unasked: MEDIA_CAP }
+	);
+}
+
+/**
+ * A pipeline run's rule (use, submit, restart) once its pipeline holds media nodes, or could not be read to say it
+ * holds none: a card it shows says so, and a submit that sends data with the pipeline it starts is a request into
+ * it, so it counts against MEDIA_CAP, under generate_media's grant when nothing else asks for it.
+ *
+ * @param nodes - The media nodes it holds, by title; null when the engine's node list could not be read.
+ * @param sends - Whether the call sends data into the run it starts (a submit with data).
+ */
+function startsMedia(rule: Rule, nodes: readonly string[] | null, sends: boolean): Rule {
+	const note = holdsMedia(nodes);
+	if (rule === FREE) {
+		if (!sends) return FREE;
+		return ask(async ([o]) => ({ title: `Run the pipeline ${field(o, 'filepath')}`, detail: [isJsonObject(o) ? `With ${quoted(o.data)}` : undefined, note].filter(Boolean).join(' ') }), { grant: 'mediaGenerations', unasked: MEDIA_CAP });
+	}
+	if (rule.tier === 'never') return rule;
+	const own = rule.card;
+	const card: CardBuilder = async (params, n) => {
+		const base = await own(params, n);
+		return { ...base, detail: [base.detail, note].filter(Boolean).join(' ') };
+	};
+	return { ...rule, card, ...(sends ? { unasked: MEDIA_CAP } : {}) };
+}
+
+/** The run a submit names: the running pipeline its token names, else the address its name gives, which the server resolves. */
 function submitRun([o]: readonly unknown[]): RunTarget {
+	if (isJsonObject(o) && o.token !== undefined) return byToken(o.token);
 	return { address: isJsonObject(o) && typeof o.name === 'string' && o.name ? o.name : undefined };
+}
+
+/** The card of data sent into a run (send, and a submit by token): `[token, data]`, and the run's name. */
+function sendCard([, data]: readonly unknown[], run: string): Card {
+	return { title: `Send data to the pipeline run ${run}`, detail: quoted(data) };
 }
 
 /** chat's question as card text: the text of each question it asks. */
@@ -976,10 +1130,11 @@ function capped<T>(lookup: () => Promise<T>, fallback: T, signal: AbortSignal, l
  * The connections a pipeline will use, one line per node whose config names one and whose service takes one:
  * the name, the type's label, and whose the connection the name finds is for the person
  * (`Sales DB · MySQL (the organization's)`), or that no connection of the name is available to them. Reads
- * nothing for a pipeline whose nodes name none.
+ * nothing for a pipeline whose nodes name none. The pipeline is read as the client sends it (sentPipeline).
  */
 async function connectionLines(client: RocketRideClient, pipeline: unknown): Promise<string[]> {
-	const components = isJsonObject(pipeline) && Array.isArray(pipeline.components) ? pipeline.components.filter(isJsonObject) : [];
+	const sent = sentPipeline(pipeline);
+	const components = isJsonObject(sent) && Array.isArray(sent.components) ? sent.components.filter(isJsonObject) : [];
 	const naming = components.flatMap((component) => {
 		const name = cleanName(isJsonObject(component.config) ? component.config.connection : undefined);
 		return name && typeof component.provider === 'string' ? [{ provider: component.provider, name }] : [];
@@ -1027,6 +1182,7 @@ function cardNames(client: ClientGetter, vfs: IWorkspaceFileSystem, signal: Abor
 		connectionName: (credentialId) => capped(async () => (await requireClient(client).credentials.get(text(credentialId))).name, text(credentialId), signal),
 		connectionType: (type) => capped(() => typeLabel(text(type)), text(type), signal),
 		connectionsOf: (pipeline) => capped(() => connectionLines(requireClient(client), pipeline), [], signal),
+		mediaIn: (pipeline) => capped<string[] | null>(() => readPipelineMedia(requireClient(client), pipeline), null, signal),
 		app: (appId, folder) =>
 			capped(
 				async () => {
@@ -1084,12 +1240,18 @@ export class Approvals {
 	 * call; there is never more than one unused pass per running run.
 	 */
 	private readonly passes = new Map<unknown, { running: number; left: number }>();
-	/** The app folders whose code was let run in a preview this turn, each with its stamp then; any change under one ends it (bootApproved). */
+	/** The app folders whose code the user's answer to the boot card let run in a preview this turn, each with its stamp then; any change under one ends it (bootApproved). */
 	private readonly booted = new Map<string, FolderStamp>();
 	/** The boot approvals still waiting, by folder, so two calls on one app share one card. */
-	private readonly booting = new Map<string, Promise<void>>();
+	private readonly booting = new Map<string, Promise<BootApproval>>();
 	/** The checked view of each client object, so identity holds within a run. */
 	private readonly views = new WeakMap<object, object>();
+	/** How many capped acts Auto or a grant let through with no card in this run, by the cap they count against (AskRule.unasked). */
+	private readonly unaskedCounts = new Map<UnaskedCap, number>();
+	/** Whether each run this conversation did not start may make media, by token, as read once in this run (foreignMedia). */
+	private readonly foreignReads = new Map<string, Promise<MediaRead>>();
+	/** The pipeline runs (use, submit, restart) let through and still running, each with the record it may land on (approve). */
+	private readonly starting = new Set<{ readonly lands: (record: RunRecord) => boolean; readonly settled: Promise<unknown> }>();
 	private readonly names: Names;
 
 	constructor(private readonly o: ApprovalsOptions) {
@@ -1103,20 +1265,27 @@ export class Approvals {
 	/**
 	 * Lets a prepared call start, or refuses it. The loop calls it with the
 	 * call's clock stopped. While a card waits, every settings change decides
-	 * it again, so switching to Auto, or turning its grant on, approves it.
+	 * it again, so switching to Auto, or turning its grant on, approves it; a
+	 * capped act's card that such a change takes past the cap is redrawn as a
+	 * card past it instead (no Always allow, and the reason it asks).
 	 *
-	 * @returns The work to start: `run` itself for a free act, or `run` holding a pass for an asked one.
-	 * @throws The refusal the model reads: blocked, declined, or not answered.
+	 * @returns The work to start: `run` itself for a free act, or `run` holding a pass for an asked one, wrapped for
+	 *   what must happen as it runs: a run another call lands on is adopted for it, a start is tracked while it runs
+	 *   (asStart), and a request into this conversation's run waits for such a start and may be decided again from
+	 *   inside the work (afterStarts).
+	 * @throws The refusal the model reads: blocked, declined, or not answered. The returned work can throw them too,
+	 *   when it is decided again, and once the turn is stopped.
 	 */
 	async approve(act: ToolAct, run: () => Promise<string>): Promise<() => Promise<string>> {
 		// step: a use or submit that lands on a live run it did not start is asked as that run's restart or send, but
 		// the call is still the use or submit, which puts its pipeline on that run: so the code ask of the call (an
-		// agent-written file) rides on the card, built from the call's params. Once let through, the call's reply
-		// records the run as one this conversation acts on (RunOwnership.adopt)
+		// agent-written file) rides on the card, built from the call's params, and the card's media note is read from
+		// the pipeline it sends. Once let through, the call's reply records the run as one this conversation acts on
+		// (RunOwnership.adopt)
 		const foreign = await this.foreignRun(act);
 		if (foreign) {
 			const code = runsCode(act.name, act.params, this.o.vfs);
-			const go = await this.decide(foreign.act, run, code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined);
+			const { go } = await this.decide(foreign.act, run, { code: code ? { ...code, card: (_params, n) => code.card(act.params, n) } : undefined, sent: foreign.sent });
 			return async () => {
 				const release = this.o.runs?.adopt(foreign.token);
 				try {
@@ -1128,7 +1297,16 @@ export class Approvals {
 		}
 		// step: a tool that runs an app's code in a preview signed in as the user needs that folder's boot approval first
 		await this.bootApproved(act);
-		const go = await this.decide(act, run);
+		// step: the run's mark is read once, here, and the decision takes the media rule from this reading alone, so the
+		// two agree: a start that marks the run while the decision waits leaves one that did not count it, and
+		// afterStarts decides that one again
+		const into = requestRun(act.name, act.params);
+		const counted = into !== undefined && this.o.runs?.owned(into)?.media === true;
+		const { go } = await this.decide(act, run, { marked: counted });
+		// step: the calls of one wave are approved in no fixed order, so a request into this conversation's run is decided
+		// by what a start of the same turn puts on that run, not by which was approved first (afterStarts, asStart)
+		if (into && this.o.runs?.owned(into)) return this.afterStarts(act, run, go, into, counted);
+		if (!into && PIPELINE_RUNS.has(act.name)) return this.asStart(act, go);
 		// step: a deploy the agent makes marks the app as its own, so no grant covers running its code later in the session
 		if (act.name === DEPLOY_APP) {
 			return () => {
@@ -1155,33 +1333,41 @@ export class Approvals {
 	 * @param tool - The tool that builds (check_app, use_app), whose boot rule applies.
 	 * @param appId - The app's manifest id, for the card.
 	 * @param folder - The app folder's workspace path (apps/<folder>).
+	 * @returns How the approval was given (BootApproval): a card the user answered, the settings with no card, or
+	 *   nothing to ask. An approval the settings gave holds only while they still give it (bootApproved).
 	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
 	 */
-	confirmBoot(tool: string, appId: string, folder: string): Promise<void> {
+	confirmBoot(tool: string, appId: string, folder: string): Promise<BootApproval> {
 		return this.bootApproved({ name: tool, params: [appId, folder] }, true);
 	}
 
 	/**
 	 * approve() past the foreign send and the boot: the card, or Auto or the grant.
 	 *
-	 * @param code - The code ask of the submit a foreign send stands for (approve), put on top of the act's rule.
-	 * @param inTool - Asked from inside a running tool (confirmBoot): the card's wait holds the tool clocks (userTime).
+	 * @param o - What the act carries beside itself (DecideOptions).
+	 * @returns The work to start (`go`), and how the ask was let through (`source`): `free` for a free act,
+	 *   `settings` when Auto or the grant let it through or approved its card, `asked` when the user answered it.
 	 */
-	private async decide(act: ToolAct, run: () => Promise<string>, code?: CodeAsk, inTool = false): Promise<() => Promise<string>> {
-		const rated = await this.rated(act);
+	private async decide(act: ToolAct, run: () => Promise<string>, o: DecideOptions = {}): Promise<{ go: () => Promise<string>; source: BootApproval }> {
+		const { code, inTool = false } = o;
+		const rated = await this.rated(act, o);
 		const rule = code ? onTopOf(rated, code) : rated;
-		if (rule === FREE) return run;
+		if (rule === FREE) return { go: run, source: 'free' };
 		if (rule.tier === 'never') throw new Error(blocked(act.name, rule.why));
-		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks
+		// step: Auto, or a grant, lets an ask through; on a pipeline run only when this conversation started it. Auto refuses any other run; a grant asks.
+		// A request into the conversation's own run that Auto did not let through is past its cap (mediaRequestRule): it asks, in Auto too
 		const target = rule.target?.(act.params);
 		const own = (): RunRecord | undefined => (target ? this.o.runs?.owned(target) : undefined);
-		const unasked = (): (() => Promise<string>) | null => this.letThrough(rule, act, run);
+		const unasked = (): { go: () => Promise<string>; source: BootApproval } | null => {
+			const go = this.letThrough(rule, act, run);
+			return go ? { go, source: 'settings' } : null;
+		};
 		const refuseForeign = async (): Promise<never> => {
 			throw new Error(notOwned(act.name, await this.names.run(target ?? {})));
 		};
 		const now = unasked();
 		if (now) return now;
-		if (target && this.prefs().mode === 'auto') return refuseForeign();
+		if (target && this.prefs().mode === 'auto' && !own()) return refuseForeign();
 
 		const built = await rule.card(act.params, this.names);
 		const card = target ? { ...built, detail: [built.detail, await this.startedBy(target)].filter(Boolean).join(' ') } : built;
@@ -1189,7 +1375,7 @@ export class Approvals {
 		// the settings may have changed while the names were looked up
 		const later = unasked();
 		if (later) return later;
-		if (target && this.prefs().mode === 'auto') return refuseForeign();
+		if (target && this.prefs().mode === 'auto' && !own()) return refuseForeign();
 		if (!this.o.ask) throw new Error(noChat(card.title));
 		// step: a build waiting on this boot card resolves what it will read first (onBootCard), so the card covers it; the
 		// wait is bounded, and past it the card shows and the build resolves after the approval instead
@@ -1202,17 +1388,36 @@ export class Approvals {
 			if (prepared) return prepared;
 		}
 
+		// step: past its cap for the run the card says so and offers no Always allow: neither Auto nor the grant is why it asks
+		const cappedCard = rule.unasked ? { ...card, detail: [card.detail, rule.unasked.past].filter(Boolean).join(' ') } : card;
+		let pastCap = this.pastCap(rule);
+		const told = pastCap ? cappedCard : card;
 		// without settings an Always click would save nothing; on a run this conversation did not start the grant would not cover the next one
-		const asking = this.o.ask(rule.grant && this.o.settings && (!target || own()) ? { ...card, alwaysLabel: ALWAYS_LABELS[rule.grant] } : card);
-		// a switch to Auto, or the grant turned on, decides again: it approves the card, except for a run this conversation did not start, whose card waits for the user
+		const asking = this.o.ask(rule.grant && this.o.settings && (!target || own()) && !pastCap ? { ...told, alwaysLabel: ALWAYS_LABELS[rule.grant] } : told);
+		// a switch to Auto, or the grant turned on, decides again: it approves the card, except for a run this conversation did not start, whose card waits for the user,
+		// and except past the cap, where only the user's click does
 		let viaSettings: RunRecord | null = null;
+		let approvedBySettings = false;
 		const off = this.o.settings?.subscribe(() => {
+			if (approvedBySettings) return;
+			if (this.pastCap(rule)) {
+				// step: the cap filled while the card waited (the same change approved the cards raised before it, whose
+				// listeners ran first): from now on it asks as a card past the cap does, so it is redrawn as one, once
+				if (!pastCap) {
+					pastCap = true;
+					asking.update?.(cappedCard);
+				}
+				return;
+			}
 			if (!allowed(rule, this.prefs())) return;
 			if (target) {
 				const record = own();
 				if (!record) return;
 				viaSettings = record;
 			}
+			// step: a card the settings approve is let through with no click, so it counts toward the cap
+			approvedBySettings = true;
+			this.countUnasked(rule);
 			asking.approve();
 		});
 		let answer: ChatAskAnswer;
@@ -1228,20 +1433,37 @@ export class Approvals {
 		// a click that raced Stop runs nothing
 		if (answer === 'stopped' || this.o.signal.aborted) throw new Error(notAnswered(card.title));
 		// the user's own click runs as asked; an approval by Auto or the grant rechecks the run first
-		return this.withPass(act, viaSettings && target ? this.rechecked(act.name, target, viaSettings, run) : run);
+		return { go: this.withPass(act, viaSettings && target ? this.rechecked(act.name, target, viaSettings, run) : run), source: approvedBySettings ? 'settings' : 'asked' };
 	}
 
 	/**
 	 * The run an ask starts with no card, when Auto or its grant lets it through: on a pipeline run only
-	 * one this conversation started, rechecked right before the call. Null when it needs a card (or, in
-	 * Auto, is refused for a run this conversation did not start).
+	 * one this conversation started, rechecked right before the call, and for a capped act (AskRule.unasked)
+	 * only while this run let fewer through than its cap. Null when it needs a card (or, in Auto, is refused
+	 * for a run this conversation did not start). Synchronous from the check to the count, so calls of one
+	 * wave that arrive together cannot pass the cap between them.
 	 */
 	private letThrough(rule: AskRule, act: ToolAct, run: () => Promise<string>): (() => Promise<string>) | null {
-		if (!allowed(rule, this.prefs())) return null;
+		if (!allowed(rule, this.prefs()) || this.pastCap(rule)) return null;
 		const target = rule.target?.(act.params);
-		if (!target) return this.withPass(act, run);
+		if (!target) {
+			this.countUnasked(rule);
+			return this.withPass(act, run);
+		}
 		const record = this.o.runs?.owned(target);
-		return record ? this.withPass(act, this.rechecked(act.name, target, record, run)) : null;
+		if (!record) return null;
+		this.countUnasked(rule);
+		return this.withPass(act, this.rechecked(act.name, target, record, run));
+	}
+
+	/** Whether this run already let through as many acts with no card as the rule's cap allows (AskRule.unasked), counting every act of that cap; never for an uncapped one. */
+	private pastCap(rule: AskRule): boolean {
+		return rule.unasked !== undefined && (this.unaskedCounts.get(rule.unasked) ?? 0) >= rule.unasked.max;
+	}
+
+	/** Counts one capped act let through with no card (Auto, the grant, or a settings change that approved its card), against its rule's cap. */
+	private countUnasked(rule: AskRule): void {
+		if (rule.unasked) this.unaskedCounts.set(rule.unasked, (this.unaskedCounts.get(rule.unasked) ?? 0) + 1);
 	}
 
 	/**
@@ -1255,21 +1477,26 @@ export class Approvals {
 	 * against it again, so a change while it waits asks again before this call returns, for the call that
 	 * asked and every call that shared its card.
 	 *
+	 * Only a card the user answered is held so. One the settings let through (Auto, the grant, or a change of them
+	 * that approved the card) is not kept: every call decides it again, so it holds only while the settings still
+	 * give it, and after a switch to Ask the next call shows the card.
+	 *
 	 * @param inTool - Asked from inside a running tool (confirmBoot): waiting on a card holds the tool clocks.
+	 * @returns How the approval was given (BootApproval); `free` for a tool that runs no app code, or the user's own code.
 	 * @throws The refusal approve() throws for the boot: declined, not answered, or no chat to ask in.
 	 */
-	private async bootApproved(act: ToolAct, inTool = false): Promise<void> {
-		if (!BOOT_TOOLS.has(act.name)) return;
+	private async bootApproved(act: ToolAct, inTool = false): Promise<BootApproval> {
+		if (!BOOT_TOOLS.has(act.name)) return 'free';
 		const [appId, folder] = act.params;
 		if (typeof folder !== 'string' || !normPath(folder)) throw new Error(`${act.name} names no app folder, so it can't ask to run the app's code.`);
 		const key = normPath(folder);
 		const held = this.booted.get(key);
-		if (held && !changedSince(this.o.vfs, key, held)) return;
+		if (held && !changedSince(this.o.vfs, key, held)) return 'asked';
 		// step: the user's own builder runs their own code as it always does; only the agent's code asks there
-		if (OPENS_USER_VIEW.has(act.name) && !(await this.agentMade({ name: BOOT_ACT, params: [appId, key] }))) return;
+		if (OPENS_USER_VIEW.has(act.name) && !(await this.agentMade({ name: BOOT_ACT, params: [appId, key] }))) return 'free';
 		// step: the check above may have waited; an approval that landed meanwhile still holds
 		const now = this.booted.get(key);
-		if (now && !changedSince(this.o.vfs, key, now)) return;
+		if (now && !changedSince(this.o.vfs, key, now)) return 'asked';
 		this.booted.delete(key);
 		// step: a card already waiting for the folder is shared, but it approves the folder as it was when it
 		// was asked: once it is answered, each caller (the one that asked it too) checks the folder again, so
@@ -1280,16 +1507,20 @@ export class Approvals {
 			return this.bootApproved(act, inTool);
 		}
 		const stamp = folderStamp(this.o.vfs, key);
-		const done = this.decide({ name: BOOT_ACT, params: [appId, key] }, async () => '', undefined, inTool)
-			.then(() => {
-				this.booted.set(key, stamp);
+		const done = this.decide({ name: BOOT_ACT, params: [appId, key] }, async () => '', { inTool })
+			.then(({ source }) => {
+				// step: only the user's answer is held for the turn; the settings' approval is decided again at every call
+				if (source === 'asked') this.booted.set(key, stamp);
+				return source;
 			})
 			.finally(() => {
 				if (this.booting.get(key) === done) this.booting.delete(key);
 			});
 		this.booting.set(key, done);
-		await done;
-		return this.bootApproved(act, inTool);
+		const source = await done;
+		// step: an answered card is checked against the folder again (a change while it waited asks again); the
+		// settings' approval was decided now and is kept by no one, so it is returned as given
+		return source === 'asked' ? this.bootApproved(act, inTool) : source;
 	}
 
 	/** Marks an app the agent deployed (deploy_app's act names its manifest id), for the rest of the session. */
@@ -1355,13 +1586,79 @@ export class Approvals {
 		}
 	}
 
+	/** rate() for the approve step (ratedAsListed), with what a pipeline that makes media adds (withMedia). */
+	private async rated(act: ToolAct, o: DecideOptions = {}): Promise<Rule> {
+		return this.withMedia(act, await this.ratedAsListed(act), o);
+	}
+
+	/**
+	 * A call's rule once media is in it. A request into a run of this conversation's whose pipeline makes media
+	 * (RunRecord.media, as approve() read it: send, chat, tool, a submit by token) is a generation: generate_media's
+	 * grant and cap (mediaRequestRule), on that run alone. A run of a pipeline (use, submit, restart) that holds a
+	 * media node, or whose node list could not be read, says so on the card it shows, and a submit that sends data
+	 * with it counts as a generation too (startsMedia). The pipeline is the one the call sends, and so it is for the
+	 * foreign restart or send a landing use or submit is rated as (`o.sent`). An app's pipe by reference sends none,
+	 * so its card says nothing of it; the run it starts is marked from the pipeline its control holds (RunLedger). A
+	 * submit by name sends none either and starts no run of this conversation's: it asks in Ask, and Auto refuses it.
+	 */
+	private async withMedia(act: ToolAct, rule: Rule, o: DecideOptions): Promise<Rule> {
+		if (rule !== FREE && rule.tier === 'never') return rule;
+		const into = requestRun(act.name, act.params);
+		if (into) {
+			const record = this.o.runs?.owned(into);
+			if (record) return (o.marked ?? record.media === true) ? mediaRequestRule(act.name, 'media') : rule;
+			if (rule === FREE) return rule;
+			// step: a run this conversation did not start has no record to say: the pipeline sent onto it is read, else its own (foreignMedia)
+			const read = o.sent !== undefined ? await this.mediaOf(o.sent) : await this.foreignMedia(into);
+			return read === 'none' ? rule : mediaRequestRule(act.name, read);
+		}
+		const [first] = act.params;
+		const pipeline = o.sent ?? (isJsonObject(first) ? first.pipeline : undefined);
+		if (!PIPELINE_RUNS.has(act.name) || !isJsonObject(pipeline)) return rule;
+		// step: a free run that sends nothing shows no card and is counted at none, so its nodes need no read
+		const sends = act.name === 'submit' && isJsonObject(first) && first.data !== undefined;
+		if (rule === FREE && !sends) return rule;
+		const nodes = await this.names.mediaIn(pipeline);
+		return nodes !== null && nodes.length === 0 ? rule : startsMedia(rule, nodes, sends);
+	}
+
+	/** Whether a pipeline a call sends may make media (Names.mediaIn), as MediaRead says it. */
+	private async mediaOf(pipeline: unknown): Promise<MediaRead> {
+		const nodes = await this.names.mediaIn(pipeline);
+		return nodes === null ? 'unread' : nodes.length > 0 ? 'media' : 'none';
+	}
+
+	/**
+	 * Whether a run this conversation did not start may make media: its control's own pipeline, read once per
+	 * run in this turn and kept nowhere else, holds a node that may (readPipelineMedia). The server reads a run's
+	 * pipeline only for a caller who may see the run (getTaskPipeline), so another person's run, another org's
+	 * published pipe, a read that fails or takes too long, and a target with no token all count as making media.
+	 */
+	private foreignMedia(target: RunTarget): Promise<MediaRead> {
+		const { token } = target;
+		if (!token) return Promise.resolve('unread');
+		let read = this.foreignReads.get(token);
+		if (!read) {
+			read = capped<MediaRead>(
+				async () => {
+					const client = requireClient(this.o.client);
+					return (await readPipelineMedia(client, await client.getTaskPipeline(token))).length > 0 ? 'media' : 'none';
+				},
+				'unread',
+				this.o.signal
+			);
+			this.foreignReads.set(token, read);
+		}
+		return read;
+	}
+
 	/**
 	 * rate() for the approve step. A grant never covers running the code of an app the agent wrote or
 	 * deployed (agentMade): booting it, clicking in it (use_app), or running its pipe by reference. A
 	 * call that a matching run record made free gets its listed ask back when the run's control is gone
 	 * or the workspace switched scope (RunLedger.recheck), so Ask shows the card and Auto refuses.
 	 */
-	private async rated(act: ToolAct): Promise<Rule> {
+	private async ratedAsListed(act: ToolAct): Promise<Rule> {
 		const rule = rate(act.name, act.params, true, this.o.runs, this.o.vfs);
 		if (rule !== FREE && rule.tier === 'ask' && rule.grant && (act.name === BOOT_ACT || act.name === USE_APP || PIPELINE_RUNS.has(act.name)) && (await this.agentMade(act))) return agentCodeRule(rule);
 		// step: a deploy of a folder whose app id another folder also claims ships this folder as that app's next version, so it asks with no grant
@@ -1434,26 +1731,32 @@ export class Approvals {
 	 * configuration counts too. A use with `useExisting` attaches to the run as it runs, so it is not one.
 	 * Only the caller's own runs count: the server lands the call only on a run whose caller is the caller, so
 	 * another person's run the task list shows (an admin sees them) is passed over. A run a team or an org owns
-	 * still counts, since its row doesn't say whose call it serves.
+	 * still counts, since its row doesn't say whose call it serves. The pipeline's project and source are read as
+	 * the client sends it (sentPipeline), so a file wrapped twice is matched as the run it lands on, and a use's
+	 * `token` is its project, as the server takes it (landingProject).
 	 *
-	 * @returns The act it is rated as, and the run's token; undefined for any other call, and for a call that starts a run or lands on this conversation's.
+	 * @returns The act it is rated as, the run's token, and the pipeline the call sends (its card's media note is read
+	 *   from it); undefined for any other call, and for a call that starts a run or lands on this conversation's.
 	 * @throws When the live runs can't be read in time.
 	 */
-	private async foreignRun(act: ToolAct): Promise<{ act: ToolAct; token: string } | undefined> {
+	private async foreignRun(act: ToolAct): Promise<{ act: ToolAct; token: string; sent: unknown } | undefined> {
 		const [o] = act.params;
-		if ((act.name !== 'submit' && act.name !== 'use') || !isJsonObject(o) || !isJsonObject(o.pipeline) || o.pipeline.project_id === undefined) return undefined;
+		// step: read as the client sends it, every wrapper off (sentPipeline), as the mark and landsOn read it
+		const pipeline = isJsonObject(o) ? sentPipeline(o.pipeline) : undefined;
+		if ((act.name !== 'submit' && act.name !== 'use') || !isJsonObject(o) || !isJsonObject(pipeline)) return undefined;
+		const project = landingProject(act.name, o, pipeline);
+		if (project === undefined) return undefined;
 		if (act.name === 'use' && o.useExisting === true) return undefined;
-		const { pipeline } = o;
 		const source = o.source ?? pipeline.source;
 		const tasks = await capped(() => requireClient(this.o.client).getTasks(), null, this.o.signal);
 		if (!tasks) throw new Error(`Not done: the live pipeline runs couldn't be read, so it is unknown whether ${act.name} would reach a run this conversation did not start. Try again.`);
 		const me = this.o.client()?.getAccountInfo()?.userId;
-		const live = tasks.filter((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === pipeline.project_id && (source === undefined || t.source === source) && !anotherPersonsRun(t, me));
+		const live = tasks.filter((t) => isJsonObject(t.pipeline) && t.pipeline.project_id === project && (source === undefined || t.source === source) && !anotherPersonsRun(t, me));
 		for (const t of live) {
 			const run = byToken(t.token);
 			if (this.o.runs?.owned(run) && (await this.moved(run)) === null) continue;
 			// a row with no token still asks: it names no run a reply could be adopted for
-			return { act: act.name === 'use' ? { name: 'restart', params: [{ token: t.token }] } : { name: 'send', params: [t.token, o.data] }, token: run.token ?? '' };
+			return { act: act.name === 'use' ? { name: 'restart', params: [{ token: t.token }] } : { name: 'send', params: [t.token, o.data] }, token: run.token ?? '', sent: o.pipeline };
 		}
 		return undefined;
 	}
@@ -1471,6 +1774,49 @@ export class Approvals {
 
 	private prefs(): ApprovalPrefs {
 		return this.o.settings?.read() ?? DEFAULT_PREFS;
+	}
+
+	/**
+	 * Wraps a let-through start (use, submit, restart) so that while it runs, a request of this turn into a run of
+	 * this conversation's it may land on waits for it (afterStarts). It is registered as it begins, before any
+	 * await, so a request that runs after it began always sees it.
+	 */
+	private asStart(act: ToolAct, go: () => Promise<string>): () => Promise<string> {
+		const lands = landsOn(act);
+		return async () => {
+			const running = go();
+			const start = { lands, settled: running.catch(() => undefined) };
+			this.starting.add(start);
+			try {
+				return await running;
+			} finally {
+				this.starting.delete(start);
+			}
+		};
+	}
+
+	/**
+	 * Wraps a let-through request into a run this conversation started (send, chat, tool, a submit by token). While a
+	 * start of this turn that may land on that run is running, the request waits for it. It is then decided again,
+	 * from inside the call, when the record now says the run makes media and the first decision did not count it: a
+	 * start that ended while that decision's card waited is caught so too. The loop approves a request only once every
+	 * start of its wave began (wave/loop.ts runWave), so the order the model planned them in does not matter. A Stop
+	 * during the wait ends it, and the request is not sent.
+	 *
+	 * @param counted - Whether the run's record was marked before the first decision, so that it took the media rule.
+	 */
+	private afterStarts(act: ToolAct, run: () => Promise<string>, go: () => Promise<string>, target: RunTarget, counted: boolean): () => Promise<string> {
+		return async () => {
+			const now = this.o.runs?.owned(target);
+			const landing = now ? [...this.starting].filter((start) => start.lands(now)).map((start) => start.settled) : [];
+			if (landing.length > 0) {
+				// step: a Stop while it waits ends the wait, and the request is not sent
+				const waited = await untilStopped(Promise.all(landing), this.o.signal);
+				if (waited === 'stopped' || this.o.signal.aborted) throw new RefusedError(afterStop(act.name));
+			}
+			if (counted || !this.o.runs?.owned(target)?.media) return go();
+			return (await this.decide(act, run, { inTool: true })).go();
+		};
 	}
 
 	/**
@@ -1585,8 +1931,8 @@ function passKey(name: string, params: readonly unknown[]): unknown {
 	return `${name}(${JSON.stringify(params)})`;
 }
 
-/** Settles as the card does, or with 'stopped' once the run is stopped, whichever is first. */
-function untilStopped(answer: Promise<ChatAskAnswer>, signal: AbortSignal): Promise<ChatAskAnswer> {
+/** Settles as `answer` does (a card's answer, or a wait), or with 'stopped' once the run is stopped, whichever is first. */
+function untilStopped<T>(answer: Promise<T>, signal: AbortSignal): Promise<T | 'stopped'> {
 	if (signal.aborted) return Promise.resolve('stopped');
 	return new Promise((resolve) => {
 		const stop = (): void => resolve('stopped');

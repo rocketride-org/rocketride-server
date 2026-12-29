@@ -30,30 +30,29 @@ mapping when that is None). There is no save-time probe of the key or the
 API, so the first call says what went wrong instead, by a fixed
 classification: a refused key, a model that does not exist, a service that
 could not be reached (timed out, TLS refused, unreachable), a rate limit, or
-any other answer, named by its HTTP status when it has one. Every answer but
-a 401 carries the provider's own words, sanitized (``sanitize_provider_message``:
-no URL, host or key, one bounded line), so the caller learns why.
+any other answer, named by its HTTP status when it has one. The sentence is
+an ``ExplainedError``, so it reaches the caller as the answer's error message:
+it carries none of the provider's words, which can hold request ids,
+organization names or an echo of the key. They are in the run log
+(``ChatBase._with_retries`` writes them, sanitized, before it asks
+``map_exception``).
 """
 
 from __future__ import annotations
 
 from typing import Optional
 
-# The provider-message reader and the TLS check stay where every node already finds them; this module adds the
-# sentences
-from ai.common.egress_chat import CONNECTION_FIX, _caused_by_tls, _provider_message, sanitize_provider_message
+# The TLS check stays where every node already finds it; this module adds the sentences
+from ai.common.egress_chat import CONNECTION_FIX, caused_by_tls
+from ai.common.util import ExplainedError
 
-#: What an answer's sentence ends with when the provider gave no words of its own.
+#: Where a sentence sends the person for the provider's own words.
 _SEE_THE_LOG = 'the run log holds its message'
-
-#: The statuses whose sentence never carries the provider's words: a 401 only says the key is wrong, and its body
-#: (OpenAI's names a masked key) is the likeliest to echo it.
-_NO_PROVIDER_TEXT = frozenset({401})
 
 
 def first_use_error(
     error: Exception, node: str, service: str, model_fix: str = "check the node's Model"
-) -> Optional[Exception]:
+) -> Optional[ExplainedError]:
     """
     Name what went wrong on an OpenAI-SDK call in one sentence, and where to fix it.
 
@@ -64,13 +63,11 @@ def first_use_error(
     error of the SDK's with no status (an error event inside a stream, an
     answer the SDK could not read).
 
-    Every answer but a 401 carries the provider's own message, sanitized: a
-    403's or a missing model's sentence adds it in parentheses, a rate
-    limit's replaces "try again later" with it, and any other answer's
-    follows its status, or points to the run log when the provider gave
-    none. A 401's sentence never does: it only says the key is wrong, and its
-    body is the likeliest to echo the key. No sentence names a host, URL or
-    key.
+    Each sentence is built from that classification alone: the node, the
+    service, the HTTP status and where to fix it. None carries the provider's
+    message (a 401's body echoes the key, any other can hold request ids or
+    organization names): a 403, a rate limit and any other answer point to
+    the run log for it. No sentence names a host, URL or key.
 
     The provider's raw error is not chained to the sentence (no
     ``__cause__``, and its context suppressed, as ``raise ... from None``
@@ -90,8 +87,8 @@ def first_use_error(
         model_fix: Where to fix a model the service does not have.
 
     Returns:
-        A ``ValueError`` with the sentence; None for an error that is not the
-        openai SDK's.
+        An ``ExplainedError`` (``provider_error``) with the sentence; None for
+        an error that is not the openai SDK's.
     """
     # Imported here, so this module stays importable without the openai SDK
     from openai import (
@@ -105,35 +102,36 @@ def first_use_error(
         RateLimitError,
     )
 
-    answered = isinstance(error, APIStatusError)
-    said = _provider_message(error) if answered and error.status_code not in _NO_PROVIDER_TEXT else None
-    # A 403 keeps the refused-key lead (the connection is where the key, its plan and its region are chosen),
-    # with the provider's words saying which of them it was
-    if isinstance(error, (AuthenticationError, PermissionDeniedError)):
-        message = f'{node}: {service} refused the key: {CONNECTION_FIX}' + (f' ({said})' if said else '')
+    if isinstance(error, AuthenticationError):
+        message = f'{node}: {service} refused the key: {CONNECTION_FIX}'
+    # A 403 keeps the refused-key lead: the connection is where the key, its plan and its region are chosen
+    elif isinstance(error, PermissionDeniedError):
+        message = f'{node}: {service} refused the key (HTTP 403): {CONNECTION_FIX}; {_SEE_THE_LOG}'
     elif isinstance(error, NotFoundError):
-        message = f'{node}: the model does not exist at {service}: {model_fix}' + (f' ({said})' if said else '')
+        message = f'{node}: the model does not exist at {service}: {model_fix}'
     # A timeout is a connection error too, so it is told apart first
     elif isinstance(error, APITimeoutError):
         message = f'{node}: could not reach {service} (timed out): {CONNECTION_FIX}'
     elif isinstance(error, APIConnectionError):
-        reason = 'TLS refused' if _caused_by_tls(error) else 'unreachable'
+        reason = 'TLS refused' if caused_by_tls(error) else 'unreachable'
         message = f'{node}: could not reach {service} ({reason}): {CONNECTION_FIX}'
-    # Some providers answer 429 for an exhausted balance or quota, which waiting does not cure: their words
-    # replace the advice when they give any
+    # Some providers answer 429 for an exhausted balance or quota, which waiting does not cure: the advice
+    # names both
     elif isinstance(error, RateLimitError):
-        message = f'{node}: {service} is limiting requests (rate limit): {said or "try again later"}'
-    # Any other answer, a 4xx or a 5xx: its status, then the provider's words, or where they are
+        message = (
+            f'{node}: {service} is limiting requests (rate limit): try again later, or check the '
+            f"account's quota and balance; {_SEE_THE_LOG}"
+        )
+    # Any other answer, a 4xx or a 5xx: its status
     elif isinstance(error, APIStatusError):
-        message = f'{node}: {service} answered with an error (HTTP {error.status_code}): {said or _SEE_THE_LOG}'
-    # An error of the SDK's with no status: its own text is the provider's (or names the request), so it is
-    # sanitized like every other answer's words
+        message = f'{node}: {service} answered with an error (HTTP {error.status_code}): {_SEE_THE_LOG}'
+    # An error of the SDK's with no status (an error event inside a stream, a body it could not read)
     elif isinstance(error, APIError):
-        message = f'{node}: {service} answered with an error: {sanitize_provider_message(str(error)) or _SEE_THE_LOG}'
+        message = f'{node}: {service} answered with an error: {_SEE_THE_LOG}'
     else:
         return None
 
-    mapped = ValueError(message)
+    mapped = ExplainedError(message)
     # Raised by ChatBase as `raise self.map_exception(e)`, inside the handler of the raw error: as `from None`,
     # so no traceback of the sentence prints the raw text
     mapped.__cause__ = None

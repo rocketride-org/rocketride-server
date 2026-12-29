@@ -27,22 +27,12 @@
 import type { ShellApiV0 } from './versions/v0';
 import type { ShellApiV1 } from './versions/v1';
 import type { ShellApiV2 } from './versions/v2';
-import type { ShellApiV3 } from './versions/v3';
-import type { ShellApiV4 } from './versions/v4';
-import type { ShellApiV5 } from './versions/v5';
-import type { ShellApiV6 } from './versions/v6';
-import type { ShellApiV7 } from './versions/v7';
 
 /** Registry mapping each frozen shell API version number to its type snapshot. */
 export interface ShellApiVersions {
 	0: ShellApiV0;
 	1: ShellApiV1;
 	2: ShellApiV2;
-	3: ShellApiV3;
-	4: ShellApiV4;
-	5: ShellApiV5;
-	6: ShellApiV6;
-	7: ShellApiV7;
 }
 
 /**
@@ -54,6 +44,6 @@ export interface ShellApiVersions {
  * contract-check.generated.ts, which assert the live surface still satisfies
  * EACH frozen version separately.
  */
-export type ShellApiLatest = ShellApiVersions[7];
+export type ShellApiLatest = ShellApiVersions[2];
 
 export type * from './latest';

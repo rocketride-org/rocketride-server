@@ -3,16 +3,17 @@
 # Copyright (c) 2026 Aparavi Software AG
 # =============================================================================
 
-"""The Accessibility Describe node shows a provider's error text only sanitized: no key, no URL, no token.
+"""The Accessibility Describe node fails a call with its own sentence; the provider's text reaches only the log.
 
-The node formats its own errors (``_format_user_error``): a known case gets a
-fixed sentence, any other carries the provider's text, which reaches the
-caller and the log. That text can name a masked key and a URL with a token in
-its query, so the node runs it through ``sanitize_provider_message`` first,
-and raises its error unchained, so no traceback shows the provider's raw one.
-These tests answer the node's real request with a 403 that google-genai raises
-as it does for the API, and make the client's construction fail with
-provider-like text, and read the error and its whole traceback.
+The node words its own errors (``_format_user_error``): the provider's text only
+chooses the sentence, an ``ExplainedError``, which is the whole error the run
+shows. The text can name a masked key, a project and a URL with a token in its
+query, so it is written to the run log through ``sanitize_provider_message`` and
+nowhere else, and the sentence is raised unchained, so no traceback shows the
+provider's raw error. These tests answer the node's real request with what the
+Gemini API answers (a refused key, a rate limit, a 403 no sentence covers), raised
+by google-genai as it is for the API, and make the client's construction fail
+with provider-like text, and read the error, its whole traceback and the log.
 """
 
 import importlib
@@ -28,6 +29,8 @@ import httpx
 import pytest
 
 from ai.common.schema import Question
+from ai.common.util import ExplainedError
+from nodes.core import gemini_http
 from rocketlib.testing.credentials import StandInServer
 
 pytest.importorskip('google.genai')
@@ -51,6 +54,28 @@ REFUSAL = {
             f'https://console.developers.google.com/apis/library?project=123456789&token={TOKEN} and retry.'
         ),
         'status': 'PERMISSION_DENIED',
+    }
+}
+
+#: A refused key, as the Gemini API answers one: a 400 whose detail names the reason API_KEY_INVALID.
+REFUSED_KEY = {
+    'error': {
+        'code': 400,
+        'message': f'API key not valid for key sk-{MASKED}. Please pass a valid API key.',
+        'status': 'INVALID_ARGUMENT',
+        'details': [{'@type': 'type.googleapis.com/google.rpc.ErrorInfo', 'reason': 'API_KEY_INVALID'}],
+    }
+}
+
+#: A rate limit, as the Gemini API answers one, naming a URL with a token in its query.
+RATE_LIMITED = {
+    'error': {
+        'code': 429,
+        'message': (
+            'Resource has been exhausted (e.g. check quota). Request more at '
+            f'https://console.developers.google.com/iam-admin/quotas?project=123456789&token={TOKEN} and retry.'
+        ),
+        'status': 'RESOURCE_EXHAUSTED',
     }
 }
 
@@ -92,19 +117,21 @@ def _iglobal(package):
     return glb
 
 
-def _refused_call(monkeypatch):
-    """The error the node raises when the API answers its request with the 403."""
+def _failed_call(monkeypatch, status, body):
+    """The error the node raises when the API answers its request with ``status`` and ``body``; its module's warnings."""
     monkeypatch.delenv('GOOGLE_GENAI_HTTP_CLIENT', raising=False)
 
-    def refuse(request):
-        return httpx.Response(403, headers={'content-type': 'application/json'}, content=json.dumps(REFUSAL).encode())
+    def answer(request):
+        return httpx.Response(status, headers={'content-type': 'application/json'}, content=json.dumps(body).encode())
 
     package = _package(monkeypatch)
     module = importlib.import_module(f'{package}.accessibility_vision')
+    warned: list[str] = []
+    monkeypatch.setattr(module, 'warning', lambda message, *a, **kw: warned.append(str(message)))
     # The node's own options, with the mock transport added to the client the SDK builds from them
-    options = dict(module.HTTP_OPTIONS)
-    options['client_args'] = {**options['client_args'], 'transport': httpx.MockTransport(refuse)}
-    monkeypatch.setattr(module, 'HTTP_OPTIONS', options)
+    options = dict(gemini_http.HTTP_OPTIONS)
+    options['client_args'] = {**options['client_args'], 'transport': httpx.MockTransport(answer)}
+    monkeypatch.setattr(gemini_http, 'HTTP_OPTIONS', options)
     glb = _iglobal(package)
 
     glb.beginGlobal()
@@ -112,25 +139,49 @@ def _refused_call(monkeypatch):
         question = Question()
         question.addContext('data:image/png;base64,AAAA')
         question.addQuestion('Describe the scene.')
-        with pytest.raises(module.AccessibilityVisionError) as raised:
+        with pytest.raises(ExplainedError) as raised:
             glb.chat.chat(question, system_prompt='Describe the scene for a blind person.')
     finally:
         glb.endGlobal()
-    return raised.value
+    return raised.value, warned
 
 
-def test_a_provider_error_reaches_the_caller_sanitized(monkeypatch):
-    """The 403's own words reach the error, with no masked key, URL or token in them."""
-    said = str(_refused_call(monkeypatch))
+@pytest.mark.parametrize(
+    'status, body, words, sentence',
+    [
+        (
+            400,
+            REFUSED_KEY,
+            'API key not valid',
+            "Authentication failed. Please check the Gemini API key of the node's Google connection.",
+        ),
+        (
+            429,
+            RATE_LIMITED,
+            'Resource has been exhausted',
+            'Rate limit exceeded. Please wait a moment before trying again.',
+        ),
+        (403, REFUSAL, 'Permission denied on project', 'Google AI error: the run log holds its message.'),
+    ],
+)
+def test_a_failed_call_is_the_nodes_sentence_and_its_words_are_in_the_log_alone_sanitized(
+    monkeypatch, status, body, words, sentence
+):
+    """A refused key, a rate limit and a 403 no sentence covers fail as the node words them; the log holds the rest."""
+    error, warned = _failed_call(monkeypatch, status, body)
 
-    # The fallback sentence, carrying the provider's own words: no fixed sentence took this one
-    assert said.startswith('Google AI error: ') and 'Permission denied on project' in said, said
-    assert _shown(said) == [], said
+    assert (error.code, str(error)) == ('provider_error', sentence)
+    assert [part for part in (words, '123456789') if part in str(error)] == [], str(error)
+    assert _shown(str(error)) == [], str(error)
+    # The provider's words are in the run log alone, sanitized: its sentence is there, the key, URL and token are not
+    (logged,) = [line for line in warned if 'the call failed' in line]
+    assert words in logged, logged
+    assert _shown(logged) == [], logged
 
 
 def test_a_provider_error_is_raised_unchained_so_no_traceback_shows_the_raw_one(monkeypatch):
     """The SDK's raw error is not the node error's cause or context: its traceback names no key, URL or token."""
-    error = _refused_call(monkeypatch)
+    error, _ = _failed_call(monkeypatch, 403, REFUSAL)
 
     assert error.__cause__ is None and error.__suppress_context__ is True
     assert _shown(_traceback(error)) == [], _traceback(error)
