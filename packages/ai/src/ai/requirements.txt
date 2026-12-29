@@ -32,3 +32,9 @@ pyjwt
 
 # The OSS keyring file's AES-GCM (ai/credentials/credentials_file.py)
 cryptography
+
+# The OS trust store each process entry point switches to as it starts (ai/common/ssl), and certifi's
+# bundle, its fallback. Here, so `import ai` (and the image build) installs them: the switch itself
+# installs nothing.
+truststore
+certifi

@@ -84,8 +84,7 @@ On the `audio` lane, for each clip it speaks:
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `audio_tts.kokoro_voice` | `string` | **Voice**<br/>Kokoro voice. The language is derived automatically from the voice prefix (af_/am_ → American, bf_/bm_ → British, ef_/em_ → Spanish, etc.). | `"af_heart"` |
-| `audio_tts.profile` | `string` | **TTS profile** | `"kokoro"` |
+| `kokoro_voice` | `string` | **Voice**<br/>Kokoro voice. The language is derived automatically from the voice prefix (af_/am_ → American, bf_/bm_ → British, ef_/em_ → Spanish, etc.). | `"af_heart"` |
 
 ## Dependencies
 

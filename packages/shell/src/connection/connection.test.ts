@@ -591,18 +591,36 @@ test('a callback that completes the sign-in raises auth:complete once, with is_n
 	}
 });
 
+/**
+ * Runs `body` with `Date.now` standing at `at`: a duration read from it is exact, whatever the machine's speed.
+ *
+ * @param at - What `Date.now` answers while `body` runs.
+ * @param body - The work.
+ * @returns What `body` returns.
+ */
+async function withClockAt<T>(at: number, body: () => Promise<T>): Promise<T> {
+	const real = Date.now;
+	Date.now = () => at;
+	try {
+		return await body();
+	} finally {
+		Date.now = real;
+	}
+}
+
 test('auth:complete carries the round trip since startOAuth as duration_ms, and the stamp is gone once read', async () => {
-	const page = callbackPage([[AUTH_START_STAMP, String(Date.now() - 41_000)]]);
-	await withGlobals(page.globals, async () => {
-		resetTelemetryHostForTests();
-		const { manager } = callbackManager();
-		await manager.bootstrap();
-		const [complete] = peekQueuedCaptures();
-		const duration = complete.props.duration_ms;
-		assert.equal(typeof duration, 'number');
-		assert.ok(Number(duration) >= 41_000 && Number(duration) < 51_000, `about 41 s, got ${String(duration)}`);
-		assert.equal(page.session.data.has(AUTH_START_STAMP), false, 'read once and removed, so a later completion cannot reuse it');
-	});
+	const now = Date.now();
+	const page = callbackPage([[AUTH_START_STAMP, String(now - 41_000)]]);
+	await withClockAt(now, () =>
+		withGlobals(page.globals, async () => {
+			resetTelemetryHostForTests();
+			const { manager } = callbackManager();
+			await manager.bootstrap();
+			const [complete] = peekQueuedCaptures();
+			assert.equal(complete.props.duration_ms, 41_000);
+			assert.equal(page.session.data.has(AUTH_START_STAMP), false, 'read once and removed, so a later completion cannot reuse it');
+		})
+	);
 });
 
 test('auth:complete reports no duration for a stamp that is not this round trip', async () => {

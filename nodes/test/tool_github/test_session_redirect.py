@@ -111,6 +111,10 @@ def _session_answering(https_answers):
         'http://elsewhere.example/upload?sig=redirect-secret',
         # requests requotes a Location before it follows it, which makes this scheme http: read the same way
         '%68ttp://elsewhere.example/upload?sig=redirect-secret',
+        # requests drops a control character or a space that leads a Location before it reads the scheme, so these
+        # are http URLs to it; requoted first they would read as a path on the same https server
+        '\x01http://elsewhere.example/upload?sig=redirect-secret',
+        ' http://elsewhere.example/upload?sig=redirect-secret',
     ],
 )
 @pytest.mark.parametrize('own_session', [False, True])
@@ -164,6 +168,98 @@ def test_a_redirect_from_https_to_https_is_still_followed():
         'https://ghe.example.com/api/v3/x',
     ]
     assert plain.sent == []
+
+
+def _http_session(answers):
+    """A plain session on an http connection: its http transport answers from ``answers``, its https one records only."""
+    session = requests.Session()
+    plain, secure = _Answers(answers), _Answers([])
+    session.mount('https://', secure)
+    session.mount('http://', plain)
+    return session, plain, secure
+
+
+@pytest.mark.parametrize(
+    'location',
+    [
+        # Another server over http: what an http answer, changed on the way, could name inside the engine's network
+        'http://internal.example:8080/admin?token=redirect-secret',
+        # The same host on another port is another server
+        'http://ghe.example.com:9200/_search',
+        # https elsewhere, and https on the same host: an http connection stays on the server it names
+        'https://elsewhere.example/upload',
+        'https://ghe.example.com/api/v3/moved',
+        # A control character or a space in the Location: requests drops a leading one (and a tab or a line break
+        # anywhere) before it reads the host, so each of these names another server to it, while requoted first
+        # it reads as a path on the connection's own. A URL holds none of them, so the redirect is refused
+        '\x01http://internal.example:8080/admin?token=redirect-secret',
+        '\x00http://internal.example:8080/admin?token=redirect-secret',
+        '\x1fhttp://internal.example:8080/admin?token=redirect-secret',
+        ' http://internal.example:8080/admin?token=redirect-secret',
+        'ht\ttp://internal.example:8080/admin?token=redirect-secret',
+        '/\t/internal.example:8080/admin?token=redirect-secret',
+    ],
+    ids=[
+        'another-host',
+        'another-port',
+        'https-elsewhere',
+        'https-same-host',
+        'leading-control-01',
+        'leading-nul',
+        'leading-control-1f',
+        'leading-space',
+        'tab-in-the-scheme',
+        'tab-between-the-slashes',
+    ],
+)
+@pytest.mark.parametrize(
+    ('method', 'path', 'body'),
+    [
+        ('GET', '/repos/acme/app/languages', None),
+        ('PUT', '/repos/acme/app/contents/a.txt', {'content': 'file-content'}),
+    ],
+    ids=['read', 'write-with-a-body'],
+)
+def test_an_http_request_is_redirected_only_to_the_server_that_answered(location, method, path, body):
+    """Red while an http redirect was followed anywhere: the read returned the other server's answer, the write sent it the body.
+
+    An http answer can be changed by anyone on the network path, so it may not choose the next server. The
+    first request is the only one sent, to the connection's server; nothing reaches the redirect's target.
+    """
+    with scoped_stubs():
+        from tool_github import github_client
+
+        session, plain, secure = _http_session([(307, location)])
+        api = github_client.Api.of('http://ghe.example.com/api/v3')
+        with pytest.raises(github_client.RedirectRefused) as refused:
+            github_client._send('ghs_token_for_this_test', method, path, session, api=api, json=body, timeout=5)
+
+    assert [(sent_method, url) for sent_method, url, _body in plain.sent] == [
+        (method, f'http://ghe.example.com/api/v3{path}')
+    ]
+    assert secure.sent == [], 'the request was sent to the https target'
+    message = str(refused.value)
+    assert 'redirect-secret' not in message and 'http' not in message and 'ghs_token' not in message
+
+
+def test_an_http_request_is_still_redirected_on_its_own_server():
+    """A relative Location and an absolute one naming the same scheme, host and port stay on the connection's server."""
+    with scoped_stubs():
+        from tool_github import github_client
+
+        session, plain, secure = _http_session(
+            [(307, '/api/v3/moved'), (308, 'http://GHE.example.com:80/api/v3/again')]
+        )
+        api = github_client.Api.of('http://ghe.example.com/api/v3')
+        response = github_client._send('ghs_token', 'POST', '/repos/acme/app/issues', session, api=api, json={'a': 1})
+
+    assert response.status_code == 200
+    assert [url for _method, url, _body in plain.sent] == [
+        'http://ghe.example.com/api/v3/repos/acme/app/issues',
+        'http://ghe.example.com/api/v3/moved',
+        'http://GHE.example.com:80/api/v3/again',
+    ]
+    assert secure.sent == []
 
 
 def test_a_refused_redirect_is_the_fixed_transport_failure_of_a_write():

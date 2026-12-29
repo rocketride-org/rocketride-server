@@ -29,15 +29,17 @@
  * complete-and-buildable bar (all green = a personal @me/@team publish
  * just works); 'store' rows are the ADDITIONAL public-submission bar the
  * STORE tab gates its Submit button on. Hosts supply only their IO
- * (fileExists over native fs or the store VFS, the dependency probe) —
- * the check semantics live here so the two hosts can never drift.
+ * (fileKind over native fs or the store VFS, the dependency probe) —
+ * the check semantics live here so the two hosts can never drift. The web
+ * Deploy runs checkAppSource itself and refuses what it fails, so
+ * Requirements never passes an app Deploy refuses, or the reverse.
  *
  * No dist/ check by design: deployment packs SOURCE and the server builds
  * the bundle itself, so a local build is never read or uploaded.
  */
 
 import type { CompatVerdict } from './compatProbe';
-import { appSlugOf } from 'rocketride';
+import { appAssetPath, appAssetProblem, appSlugOf, readIncludeEntry } from 'rocketride';
 import type { ListingDraft, PreflightCheck } from './types';
 
 // =============================================================================
@@ -46,10 +48,16 @@ import type { ListingDraft, PreflightCheck } from './types';
 
 /** The host IO the checks run against. */
 export interface PreflightIO {
-	/** Whether an APP-FOLDER-relative file exists. */
-	fileExists: (rel: string) => Promise<boolean>;
+	/** What stands at an APP-FOLDER-relative path; null for nothing. */
+	fileKind: (rel: string) => Promise<'file' | 'dir' | null>;
+	/** Whether the host's deploy pack carries an existing app file (omit = not asked). */
+	packs?: (rel: string) => Promise<boolean>;
+	/** Why the pack would refuse a file it holds (a .env, a credential), naming it; null when it would not (omit = not asked). */
+	packRefusal?: () => Promise<string | null>;
 	/** Whether a WORKSPACE-relative include entry exists (omit = skip rows). */
 	includeExists?: (entry: string) => Promise<boolean>;
+	/** The host's deploy packs the app folder only, so an include entry is left out. */
+	skipsIncludes?: boolean;
 	/** Declared runtime dependencies (package.json), platform names included
 	 * (they are filtered here). Omit = skip dependency rows. */
 	dependencies?: Record<string, string>;
@@ -65,6 +73,61 @@ const PLATFORM_DEPENDENCIES = new Set(['react', 'react-dom', 'shell', 'rocketrid
 // =============================================================================
 
 /**
+ * The icon's or readme's row: a DECLARED path the deploy would not carry is a
+ * fail naming the reason (the manifest lies); undeclared is only a warn.
+ */
+async function assetRow(id: 'icon' | 'readme', label: string, declared: string, undeclared: string, io: PreflightIO): Promise<PreflightCheck> {
+	if (!declared) return { id, state: 'warn', label, note: undeclared, tier: 'package' };
+	const { rel, why } = appAssetPath(declared);
+	let problem = why;
+	if (rel !== undefined) {
+		problem = appAssetProblem(declared, rel, await io.fileKind(rel));
+		if (!problem && io.packs && !(await io.packs(rel))) problem = 'exists but the deploy leaves it out';
+	}
+	return problem ? { id, state: 'fail', label, note: `${declared} ${problem}.`, tier: 'package' } : { id, state: 'pass', label, note: declared, tier: 'package' };
+}
+
+/**
+ * The checks on the app's own source: what a deploy needs, read from the
+ * manifest and the files alone.
+ *
+ * @param listing - The listing projection.
+ * @param io - The host IO.
+ * @returns The package-tier rows; a deploy refuses an app that fails one.
+ */
+export async function checkAppSource(listing: ListingDraft, io: PreflightIO): Promise<PreflightCheck[]> {
+	const checks: PreflightCheck[] = [];
+	checks.push(/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(appSlugOf(listing.appId)) ? { id: 'appid', state: 'pass', label: 'App slug', note: appSlugOf(listing.appId), tier: 'package' } : { id: 'appid', state: 'fail', label: 'App slug', note: `"${listing.appId}" is not an app slug: a letter, then letters, digits, _ or - (for example "reports")`, tier: 'package' });
+	checks.push(listing.name ? { id: 'name', state: 'pass', label: 'Display name', note: listing.name, tier: 'package' } : { id: 'name', state: 'fail', label: 'Display name', note: 'appManifest.name is required.', tier: 'package' });
+
+	checks.push(await assetRow('icon', 'Icon', listing.icon ?? '', 'No icon declared, so tiles show a generic glyph.', io));
+	checks.push(await assetRow('readme', 'README', listing.readme ?? '', 'No README declared. Recommended so users know what the app does.', io));
+
+	// Include paths are WORKSPACE-relative; an unusable or missing one fails
+	// the deploy pack, so it fails here first, by name.
+	const includeEntries = listing.include ?? [];
+	if (includeEntries.length > 0 && io.includeExists) {
+		const row = { id: 'include', label: 'Include paths', tier: 'package' } as const;
+		const read = includeEntries.map((item) => ({ item, ...readIncludeEntry(item) }));
+		const unusable = read.find((r) => r.problem !== null);
+		const missing: string[] = [];
+		if (!unusable) {
+			for (const { item, entry } of read) {
+				if (!(await io.includeExists(entry))) missing.push(item);
+			}
+		}
+		if (unusable) checks.push({ ...row, state: 'fail', note: unusable.problem! });
+		else if (missing.length > 0) checks.push({ ...row, state: 'fail', note: `Missing in the workspace: ${missing.join(', ')}` });
+		else if (io.skipsIncludes) checks.push({ ...row, state: 'warn', note: `Deploy here packs only the app folder and leaves out ${includeEntries.join(', ')}. Deploy from VS Code or with "rocketride app deploy" to include it.` });
+		else checks.push({ ...row, state: 'pass', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve` });
+	}
+
+	const refused = await io.packRefusal?.();
+	if (refused) checks.push({ id: 'env-files', state: 'fail', label: 'Secret files', note: refused, tier: 'package' });
+	return checks;
+}
+
+/**
  * Runs the tiered readiness checks.
  *
  * @param listing - The listing projection (null = no manifest at all).
@@ -72,39 +135,12 @@ const PLATFORM_DEPENDENCIES = new Set(['react', 'react-dom', 'shell', 'rocketrid
  * @returns The check rows, package tier first.
  */
 export async function runListingPreflight(listing: ListingDraft | null, io: PreflightIO): Promise<PreflightCheck[]> {
-	const checks: PreflightCheck[] = [];
 	if (!listing) {
-		checks.push({ id: 'manifest', state: 'fail', label: 'App manifest', note: 'No package.json appManifest found for this app.', tier: 'package' });
-		return checks;
+		return [{ id: 'manifest', state: 'fail', label: 'App manifest', note: 'No package.json appManifest found for this app.', tier: 'package' }];
 	}
 
 	// ── package tier — the personal-publish bar ──────────────────────────
-	checks.push(/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(appSlugOf(listing.appId)) ? { id: 'appid', state: 'pass', label: 'App slug', note: appSlugOf(listing.appId), tier: 'package' } : { id: 'appid', state: 'fail', label: 'App slug', note: `"${listing.appId}" is not an app slug: a letter, then letters, digits, _ or - (for example "reports")`, tier: 'package' });
-	checks.push(listing.name ? { id: 'name', state: 'pass', label: 'Display name', note: listing.name, tier: 'package' } : { id: 'name', state: 'fail', label: 'Display name', note: 'appManifest.name is required.', tier: 'package' });
-
-	// Icon/readme: a DECLARED path that does not resolve is a fail (the
-	// manifest lies); undeclared is only a warn.
-	if (listing.icon) {
-		checks.push((await io.fileExists(listing.icon)) ? { id: 'icon', state: 'pass', label: 'Icon', note: listing.icon, tier: 'package' } : { id: 'icon', state: 'fail', label: 'Icon', note: `${listing.icon} does not exist in the app folder.`, tier: 'package' });
-	} else {
-		checks.push({ id: 'icon', state: 'warn', label: 'Icon', note: 'No icon declared, so tiles show a generic glyph.', tier: 'package' });
-	}
-	if (listing.readme) {
-		checks.push((await io.fileExists(listing.readme)) ? { id: 'readme', state: 'pass', label: 'README', note: listing.readme, tier: 'package' } : { id: 'readme', state: 'fail', label: 'README', note: `${listing.readme} does not exist in the app folder.`, tier: 'package' });
-	} else {
-		checks.push({ id: 'readme', state: 'warn', label: 'README', note: 'No README declared. Recommended so users know what the app does.', tier: 'package' });
-	}
-
-	// Include paths are WORKSPACE-relative; a missing one fails the deploy
-	// pack, so it fails here first, by name.
-	const includeEntries = listing.include ?? [];
-	if (includeEntries.length > 0 && io.includeExists) {
-		const missing: string[] = [];
-		for (const entry of includeEntries) {
-			if (!(await io.includeExists(entry))) missing.push(entry);
-		}
-		checks.push(missing.length === 0 ? { id: 'include', state: 'pass', label: 'Include paths', note: `${includeEntries.length} path${includeEntries.length === 1 ? '' : 's'} resolve`, tier: 'package' } : { id: 'include', state: 'fail', label: 'Include paths', note: `Missing in the workspace: ${missing.join(', ')}`, tier: 'package' });
-	}
+	const checks = await checkAppSource(listing, io);
 
 	// The typecheck waiver is always VISIBLE, never silent — a deploy that
 	// skips verification should read as a choice.

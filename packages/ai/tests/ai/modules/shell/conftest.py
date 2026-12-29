@@ -26,6 +26,10 @@ import asyncio
 
 import pytest
 
+#: How long a crawler request of a test waits for its snapshot and its data: a catcher for a read that never
+#: ends, never a measure of speed. Half of pytest's own limit on a test (pyproject.toml), so it ends first
+_HANG_GUARD_SECONDS = 300.0
+
 
 @pytest.fixture(autouse=True)
 def _public_pages_state(monkeypatch):
@@ -44,6 +48,12 @@ def _public_pages_state(monkeypatch):
     storage-warning and storage-failure memories and the snapshot reads in
     flight start empty, with their production budgets, and the store read
     slots start free.
+
+    The two real-time waits of a crawler request, for the snapshot and for the
+    bound data, are ``_HANG_GUARD_SECONDS`` instead of the product's 5 seconds:
+    a test's reads are in memory, so 5 seconds measured only the machine, and
+    a stalled runner turned a rendered snapshot into the shell document. A
+    test of a wait that runs out sets its own.
     """
     import ai.modules.shell.data_sources as ds
     import ai.modules.shell.pages as pages
@@ -70,6 +80,8 @@ def _public_pages_state(monkeypatch):
         pages, '_storage_failures', pages._FifoCache(pages._STORAGE_FAILURES_MAX, pages._STORAGE_FAILURES_MAX)
     )
     monkeypatch.setattr(pages, '_snapshot_reads', {})
+    monkeypatch.setattr(pages, '_SNAPSHOT_READ_SECONDS', _HANG_GUARD_SECONDS)
+    monkeypatch.setattr(pages, '_DATA_SECONDS', _HANG_GUARD_SECONDS)
     # A semaphore binds to the event loop it first waits on; TestClient runs each request on a fresh one.
     monkeypatch.setattr(pages, '_snapshot_read_slots', asyncio.Semaphore(pages._SNAPSHOT_READ_SLOTS))
     monkeypatch.setattr(pages, '_documents', {})

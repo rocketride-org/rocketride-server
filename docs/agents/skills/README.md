@@ -1,3 +1,7 @@
+---
+description: "What the RocketRide agent skills are: hand-written direction sets that tell an assistant how to drive one connector or workflow, and how they are kept."
+---
+
 # Skills
 
 RocketRide agent skills — hand-curated direction sets that tell an assistant how

@@ -250,6 +250,8 @@ The first known answer wins. **Unknown counts as no**: a model too new for OpenR
 
 A new vision model is then smoke-tested with a small PNG attached (`vision_openai_compat` / `vision_gemini`), so a model that rejects image input is skipped instead of reaching a pipeline.
 
+A model that a vision node shares with its text sibling has one context window in both nodes (`nodes/test/test_model_windows_agree.py`). So `llm_vision_openai`, `llm_vision_gemini` and `llm_vision_mistral` carry the same `token_limit_overrides` as their text siblings, and `test_new_providers.py` checks that each pair's lists match.
+
 ---
 
 ## Output

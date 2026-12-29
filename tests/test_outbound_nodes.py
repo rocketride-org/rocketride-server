@@ -118,6 +118,93 @@ def test_a_node_takes_it_directly_through_a_helper_or_through_a_shared_module(tm
     assert NODES.outbound_nodes(root) == ['direct', 'helper', 'module', 'shared', 'twice']
 
 
+def test_a_node_takes_it_from_a_shared_module_only_through_a_name_whose_code_reaches_the_helpers(tmp_path):
+    # The media router builds a client in one function: a node importing its link helpers builds none
+    router = """
+        LINK_SECONDS = 300
+
+        def link_expiry(seconds):
+            return seconds
+
+        def _open_url(url):
+            from ai.common.utils.outbound import httpx_kwargs
+            return httpx_kwargs()
+
+        def route(part):
+            return _open_url(part)
+
+        ROUTES = {'url': route}
+    """
+    root = _tree(
+        tmp_path,
+        {
+            'packages/ai/src/ai/common/media/router.py': router,
+            'nodes/src/nodes/links/IInstance.py': 'from ai.common.media.router import LINK_SECONDS, link_expiry\n',
+            'nodes/src/nodes/fetches/IInstance.py': 'from ai.common.media.router import route\n',
+            'nodes/src/nodes/table/IInstance.py': 'from ai.common.media.router import ROUTES\n',
+            'nodes/src/nodes/whole/IInstance.py': 'import ai.common.media.router\n',
+            'nodes/src/nodes/package/IInstance.py': 'from ai.common.media import router\n',
+            'nodes/src/nodes/deferred/IInstance.py': 'def go():\n    from ai.common.media.router import _open_url\n',
+        },
+    )
+    assert NODES.outbound_nodes(root) == ['deferred', 'fetches', 'package', 'table', 'whole']
+
+
+_OPENS = """
+    LINK_SECONDS = 300
+
+    def _open_url(url):
+        from ai.common.utils.outbound import httpx_kwargs
+        return httpx_kwargs()
+"""
+
+
+@pytest.mark.parametrize(
+    'runs_at_load',
+    [
+        "READY = _open_url('example')\n",
+        "class Opened:\n    ready = _open_url('example')\n",
+        "def handler(url=_open_url('example')):\n    return url\n",
+        '@_open_url\ndef decorated():\n    return 1\n',
+    ],
+    ids=['an assignment that calls it', 'a class body', 'a default', 'a decorator'],
+)
+def test_a_carrier_called_as_the_shared_module_loads_carries_it_through_every_name(tmp_path, runs_at_load):
+    # Importing any name loads the module, and loading it runs the call
+    root = _tree(
+        tmp_path,
+        {
+            'packages/ai/src/ai/common/media/router.py': textwrap.dedent(_OPENS) + runs_at_load,
+            'nodes/src/nodes/links/IInstance.py': 'from ai.common.media.router import LINK_SECONDS\n',
+        },
+    )
+    assert NODES.outbound_nodes(root) == ['links']
+
+
+def test_a_wildcard_import_from_a_module_that_carries_it_takes_it(tmp_path):
+    root = _tree(
+        tmp_path,
+        {
+            'packages/ai/src/ai/common/media/router.py': _OPENS
+            + '\n    def route(part):\n        return _open_url(part)\n',
+            'nodes/src/nodes/star/IInstance.py': 'from ai.common.media.router import *\n',
+            'nodes/src/nodes/links/IInstance.py': 'from ai.common.media.router import LINK_SECONDS\n',
+        },
+    )
+    assert NODES.outbound_nodes(root) == ['star']
+
+
+def test_a_shared_module_that_imports_the_helpers_as_it_loads_carries_them_through_every_name(tmp_path):
+    root = _tree(
+        tmp_path,
+        {
+            'packages/ai/src/ai/common/net.py': 'from ai.common.utils.outbound import httpx_kwargs\n\nLIMIT = 3\n',
+            'nodes/src/nodes/limit/IInstance.py': 'from ai.common.net import LIMIT\n',
+        },
+    )
+    assert NODES.outbound_nodes(root) == ['limit']
+
+
 def test_a_node_whose_clients_take_neither_setting_is_not_listed_though_it_imports_the_helpers(tmp_path):
     # The Git tool imports the helpers for a check before libgit2, which takes neither setting; a node that takes
     # the CA only (the HTTP Request tool's DNS-pinned session) is listed, and the page names it as CA-only

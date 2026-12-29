@@ -338,9 +338,9 @@ jobs:
           fi
 
       - name: Set release body
-        id: release_body
         env:
           SERVER_VERSION: ${{ inputs.server_version }}
+          TAG_NAME: ${{ matrix.tag_name }}
         run: |
           # Source GitHub Release notes from CHANGELOG.md so releases show the
           # curated, human-written change list. The "Create GitHub release"
@@ -348,8 +348,9 @@ jobs:
           # ENTIRE published notes — no appended, squashed stage->main merge-PR
           # list (which is all GitHub's auto-notes would add under squash-merge).
           #
-          #   Prerelease (nightly): emit the current [Unreleased] section — the
-          #     "what's cooking on stage" view a prerelease should expose.
+          #   Prerelease (nightly): emit the current [Unreleased] section, then
+          #     the entries that wait in changelog.d/ — the "what's cooking"
+          #     view a prerelease should expose.
           #   Stable: emit the most recent *released* section (the first "## ["
           #     that is NOT [Unreleased]). The version-bump PR archives
           #     [Unreleased] into that dated, versioned section via
@@ -367,6 +368,22 @@ jobs:
               c == 1              { print }
               c == 2              { exit }
             ' CHANGELOG.md | sed '1d')"
+            # Then the entries that wait in changelog.d/ for the version-bump PR,
+            # by the section in their file names. They are read as plain text:
+            # this job holds tokens that can write, so it runs no script of the
+            # checkout.
+            SECTIONS="$(printf '%s\n' changelog.d/*.md |
+              sed -nE 's#^changelog\.d/[0-9]+-[a-z0-9-]+\.([a-z]+)\.md$#\1#p' | sort -u)"
+            for SECTION in $SECTIONS; do
+              NOTES+=$'\n\n'"### $(echo "${SECTION:0:1}" | tr '[:lower:]' '[:upper:]')${SECTION:1}"
+              for FILE in changelog.d/[0-9]*".$SECTION.md"; do
+                if [ -f "$FILE" ] && [ ! -L "$FILE" ]; then
+                  # Without a byte order mark and with Unix line ends, as
+                  # scripts/release/collect-changelog.mjs reads it
+                  NOTES+=$'\n'"$(LC_ALL=C sed '1s/^\xEF\xBB\xBF//; s/\r$//; s/\r/\n/g' "$FILE")"
+                fi
+              done
+            done
           else
             NOTES="$(awk '
               /^(```|~~~)/ { fence = !fence }
@@ -387,12 +404,141 @@ jobs:
               *"[$SERVER_VERSION]"*) : ;;
               *) echo "::warning::Top released CHANGELOG section ($TOP) does not mention [$SERVER_VERSION] — did the version-bump PR run scripts/release/cut-changelog.mjs?" ;;
             esac
+            # The same for entries nobody collected: this release may ship what
+            # they describe, and its notes do not say so. Only their number: a
+            # file name is text of its author.
+            LEFT="$(find changelog.d -name '*.md' ! -name README.md | wc -l)"
+            if [ "$LEFT" -gt 0 ]; then
+              echo "::warning::$LEFT file(s) left in changelog.d/ are not in these notes — did the version-bump PR run scripts/release/collect-changelog.mjs?"
+            fi
           fi
-          # Run-unique heredoc delimiter so free-form CHANGELOG content can
-          # never collide with it and truncate/corrupt $GITHUB_OUTPUT.
-          DELIM="RR_RELEASE_BODY_${GITHUB_RUN_ID:-0}_${GITHUB_RUN_ATTEMPT:-0}_${RANDOM}${RANDOM}"
-          {
-            echo "body<<${DELIM}"
+          # GitHub takes at most 125,000 characters, and the action cuts the rest
+          # without a word. In longer notes an entry stays whole as long as it
+          # fits, and the others show their bold heading, so none goes missing
+          # unseen. The limit counts bytes, never fewer than characters, and
+          # leaves room for the prerelease line.
+          LIMIT=124000
+          if [ "$(printf '%s' "$NOTES" | wc -c)" -gt "$LIMIT" ]; then
+            URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+            FULL="[CHANGELOG.md]($URL/blob/$TAG_NAME/CHANGELOG.md)"
+            if [ "${{ inputs.prerelease }}" = "true" ]; then
+              FULL+=" and [changelog.d]($URL/tree/$TAG_NAME/changelog.d)"
+            fi
+            NOTES="$(printf '%s\n' "$NOTES" | LC_ALL=C awk -v limit="$LIMIT" -v full_text="$FULL" '
+              # The bold start of an entry, "- **scope (what)**", as GitHub reads it:
+              # a "**" inside `code` is text, and one in front of a word, as in
+              # "a **b** c", opens a bold part of its own.
+              function bold(text,   start, mark, end, before, pairs, open) {
+                if (text !~ /^[-*] \*\*/) return ""
+                start = substr(text, 1, 4)
+                text = substr(text, 5)
+                open = 1
+                while (match(text, /\\.|`+|\*\*+/)) {
+                  mark = substr(text, RSTART, RLENGTH)
+                  start = start substr(text, 1, RSTART + RLENGTH - 1)
+                  text = substr(text, RSTART + RLENGTH)
+                  if (mark ~ /^`/) {
+                    end = code_end(text, RLENGTH)
+                    start = start substr(text, 1, end)
+                    text = substr(text, end + 1)
+                  }
+                  if (mark !~ /^\*/) continue
+                  before = substr(start, length(start) - length(mark), 1)
+                  pairs = int(length(mark) / 2)
+                  if (before ~ /[ \t\n]/) { if (text ~ /^[^ \t\n]/) open += pairs }
+                  else if (before ~ /[[:punct:]]/ && text ~ /^[^[:punct:] \t\n]/) open += pairs
+                  else if ((open -= pairs) <= 0) return start
+                }
+                return ""
+              }
+              # Where code begun by this many ticks ends: at as many of them, or
+              # nowhere, and then the ticks are plain text
+              function code_end(text, ticks,   at) {
+                for (at = 0; match(text, /`+/); text = substr(text, RSTART + RLENGTH)) {
+                  at += RSTART + RLENGTH - 1
+                  if (RLENGTH == ticks) return at
+                }
+                return 0
+              }
+              # Whether this line of an entry is no more part of the paragraph above
+              # it: a blank line, or one that begins a new block. Six spaces or more
+              # in, or with a number other than 1, a line begins nothing.
+              function ends_paragraph(text,   marks) {
+                if (match(text, /^ *\t/) && RLENGTH < 5) text = "    " substr(text, RLENGTH + 1)
+                match(text, /^ */)
+                if (RLENGTH > 5 || text ~ /^ *\t/) return text !~ /[^ \t]/
+                text = substr(text, RLENGTH + 1)
+                marks = text
+                gsub(/[ \t]/, "", marks)
+                return marks == "" || text ~ /^(([-+*]|1[.)])[ \t]+[^ \t]|##?#?#?#?#?([ \t]|$)|>|```+[^`]*$|~~~)/ ||
+                       marks ~ /^(---+|\*\*\*+|___+)$/ ||
+                       text ~ /^(=+|\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?)[ \t]*$/ ||
+                       tolower(text) ~ /^<(!--|(pre|\/?(blockquote|details|div|h[1-6r]|ol|p|summary|table|ul))([ \t]|\/?>|$))/
+              }
+              # Code outside of an entry may hold what looks like an entry. It ends
+              # at a fence of the same kind, at least as long as the first. A fence
+              # two spaces in is part of the entry above it, and ends with that entry.
+              function track_fence(text,   mark, rest) {
+                if (match(text, /^ +/) && RLENGTH < (fence == "" && in_entry ? 2 : 4)) text = substr(text, RLENGTH + 1)
+                if (!match(text, /^(```+|~~~+)/)) return
+                mark = substr(text, 1, RLENGTH)
+                rest = substr(text, RLENGTH + 1)
+                if (fence != "") { if (index(mark, fence) == 1 && rest !~ /[^ \t]/) fence = "" }
+                else if (mark ~ /^~/ || rest !~ /`/) { fence = mark; in_entry = 0 }
+              }
+              # A block is a heading or an entry with every line that follows it;
+              # block 0 is the text above the first one
+              BEGIN { n = 0; first[0] = 1 }
+              fence == "" && /^(#+|[-*]) / { first[++n] = NR; in_entry = is_entry[n] = !/^#/ }
+              # A line that is not indented, after a blank one, ends the entry too
+              blank && first[n] != NR && /^[^ \t]/ { in_entry = 0 }
+              {
+                blank = !/[^ \t]/
+                line[NR] = $0
+                size[n] += length($0) + 1
+                if ((n == 0 || NR > first[n]) && !blank) has_text[n] = 1
+                track_fence($0)
+              }
+              END {
+                first[n + 1] = NR + 1
+                for (i = 0; i <= n; i++) {
+                  brief[i] = (i > 0 ? "\n" line[first[i]] : "") (has_text[i] ? "\n\n…" : "")
+                  if (!is_entry[i]) continue
+                  entries++
+                  # Its first paragraph
+                  text = line[first[i]]
+                  for (k = first[i] + 1; k < first[i + 1] && !ends_paragraph(line[k]); k++) text = text "\n" line[k]
+                  brief[i] = bold(text)
+                  if (brief[i] != "") brief[i] = brief[i] " …"
+                }
+                # The headings come first, then the entries without one, then the
+                # rest of every block that still fits, from the top
+                room = limit - 600                  # the line above the notes
+                for (pass = 1; pass <= 3; pass++) {
+                  for (i = 0; i <= n; i++) {
+                    if (whole[i] || (pass == 3 ? !taken[i] : (brief[i] == "") != (pass == 2))) continue
+                    need = (pass == 1 ? length(brief[i]) + 1 : size[i]) - taken[i]
+                    if (need > room) continue
+                    room -= need
+                    taken[i] += need
+                    whole[i] = pass > 1
+                  }
+                }
+                for (i = 0; i <= n; i++) if (is_entry[i]) { if (whole[i]) complete++; else if (!taken[i]) left_out++ }
+                printf "> These notes are shortened: %d of %d entries are complete, " \
+                       "the others show only their heading%s. The full text is in %s.\n\n", \
+                       complete, entries, left_out ? ", and " left_out " are left out" : "", full_text
+                for (i = 0; i <= n; i++) {
+                  if (whole[i]) for (k = first[i]; k < first[i + 1]; k++) print line[k]
+                  else if (taken[i]) print brief[i]
+                }
+              }
+            ')"
+          fi
+          # A file, not a step output: the action gets its inputs as environment
+          # variables, and Linux starts no program with one longer than 128 KB.
+          # Not in release-assets/, whose files are all attached to the release.
+          BODY="$(
             if [ "${{ inputs.prerelease }}" = "true" ]; then
               echo "_Automated prerelease from \`${{ github.ref_name }}\` — **${{ matrix.name }}** v${{ matrix.version }}._"
               echo ""
@@ -402,8 +548,8 @@ jobs:
             else
               echo "**${{ matrix.name }}** v${{ matrix.version }}"
             fi
-            echo "${DELIM}"
-          } >> "$GITHUB_OUTPUT"
+          )"
+          printf '%s' "$BODY" > "$RUNNER_TEMP/release-notes.md"
 
       - name: Create GitHub release
         if: inputs.prerelease || steps.tag_check.outputs.exists == 'false'
@@ -413,11 +559,11 @@ jobs:
           name: RocketRide ${{ matrix.name }} v${{ matrix.version }}${{ inputs.prerelease && ' (prerelease)' || '' }}
           prerelease: ${{ inputs.prerelease }}
           # Keep OFF. softprops/action-gh-release APPENDS GitHub's auto-notes
-          # to `body` when this is true — under squash-merge stage->main that
+          # to the notes when this is true — under squash-merge stage->main that
           # is just the one batched merge PR, which is exactly the noise the
           # curated CHANGELOG body (Set release body step) replaces.
           generate_release_notes: false
-          body: ${{ steps.release_body.outputs.body }}
+          body_path: ${{ runner.temp }}/release-notes.md
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

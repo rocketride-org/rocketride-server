@@ -129,12 +129,42 @@ async def test_send_server_event_dispatches_when_subscribed():
 
 
 @pytest.mark.asyncio
-async def test_a_retained_dashboard_subscription_is_masked_once_the_operator_permission_lapses():
-    """DASHBOARD, like OPS, is checked at DELIVERY: the subscription outlives the permission, the stream does not (B31)."""
+async def test_a_retained_subscription_is_masked_once_its_permission_lapses():
+    """DASHBOARD and OPS are checked at DELIVERY: the subscription outlives the permission, the stream does not (B31)."""
     conn = _make_conn(monitors={'*': EVENT_TYPE.DASHBOARD | EVENT_TYPE.OPS}, account_info=_account_info())
+    conn.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
     await MonitorCommands.send_server_event(conn, EVENT_TYPE.DASHBOARD, {'event': 'evt', 'body': {}})
     await MonitorCommands.send_server_event(conn, EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': {}})
     conn.send_event.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_task_monitor_receives_the_dashboard_stream_but_nothing_that_is_an_operators():
+    """DASHBOARD needs task.monitor; OPS, and a dashboard event about the platform, need sys.admin."""
+    conn = _make_conn(monitors={'*': EVENT_TYPE.DASHBOARD | EVENT_TYPE.OPS}, account_info=_account_info())
+
+    await MonitorCommands.send_server_event(conn, EVENT_TYPE.OPS, {'event': 'apaevt_ops', 'body': {}})
+    await MonitorCommands.send_server_event(
+        conn, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'action': 'auth_failed'}}, operator=True
+    )
+    conn.send_event.assert_not_called()
+
+    await MonitorCommands.send_server_event(
+        conn, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'action': 'connection_added'}}
+    )
+    conn.send_event.assert_awaited_once_with('apaevt_dashboard', body={'action': 'connection_added'})
+
+
+@pytest.mark.asyncio
+async def test_an_operator_receives_a_dashboard_event_about_the_platform():
+    """A failed sign-in is told to operators."""
+    conn = _make_conn(monitors={'*': EVENT_TYPE.DASHBOARD}, account_info=_account_info(sys_permissions=('sys.admin',)))
+
+    await MonitorCommands.send_server_event(
+        conn, EVENT_TYPE.DASHBOARD, {'event': 'apaevt_dashboard', 'body': {'action': 'auth_failed'}}, operator=True
+    )
+
+    conn.send_event.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1231,10 +1261,23 @@ async def test_ops_on_a_control_is_refused_with_the_permission_code():
 
 
 @pytest.mark.asyncio
-async def test_non_admin_wildcard_all_refusal_mentions_dashboard_and_alternative():
+async def test_model_on_a_control_is_refused_with_the_permission_code():
+    """MODEL is the model server's, no run's: on a control it is refused as OPS is, naming itself."""
     from ai.modules.task.types import TaskPermissionDenied
 
     conn = _make_conn(account_info=_account_info())
+    conn.get_token_slot = MagicMock(return_value=KEY)
+
+    with pytest.raises(TaskPermissionDenied, match='MODEL is subscribed on the wildcard'):
+        await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['model']}})
+
+
+@pytest.mark.asyncio
+async def test_wildcard_all_refusal_without_task_monitor_mentions_dashboard_and_alternative():
+    from ai.modules.task.types import TaskPermissionDenied
+
+    conn = _make_conn(account_info=_account_info())
+    conn.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
     conn.get_token_slot = MagicMock(return_value='*')
 
     for args in ({'types': ['ALL']}, {'types': 1023}, {'types': 255}, {'listenType': 1023}):
@@ -1247,7 +1290,27 @@ async def test_non_admin_wildcard_all_refusal_mentions_dashboard_and_alternative
 
     with pytest.raises(TaskPermissionDenied) as raised:
         await MonitorCommands.on_rrext_monitor(conn, {'arguments': {'types': ['OPS']}})
-    assert str(raised.value) == 'OPS and DASHBOARD subscriptions require sys.admin'
+    assert str(raised.value) == 'OPS and MODEL subscriptions require sys.admin'
+
+
+@pytest.mark.asyncio
+async def test_a_wildcard_dashboard_subscription_needs_task_monitor_and_no_more():
+    """A credential with task.monitor subscribes the dashboard; one without it is refused and nothing is registered."""
+    from ai.modules.task.engine_map import feed_of
+
+    admitted = _make_conn(account_info=_account_info(), server=_map_server())
+    admitted._server.broadcast_server_event = AsyncMock()
+    try:
+        await MonitorCommands.set_monitor(admitted, token='*', type=EVENT_TYPE.DASHBOARD)
+    finally:
+        feed_of(admitted._server).stop()
+    assert admitted._monitors == {'*': EVENT_TYPE.DASHBOARD}
+
+    refused = _make_conn(account_info=_account_info(), server=_map_server())
+    refused.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
+    with pytest.raises(PermissionError, match='DASHBOARD subscriptions require task.monitor'):
+        await MonitorCommands.set_monitor(refused, token='*', type=EVENT_TYPE.DASHBOARD)
+    assert refused._monitors == {}
 
 
 @pytest.mark.asyncio
@@ -1502,3 +1565,161 @@ async def test_pipe_scoped_monitor_delivers_flow_and_sse_for_matching_pipe_only(
 
     delivered = [call.args[0] for call in conn.send_event.await_args_list]
     assert delivered == ['apaevt_flow', 'apaevt_sse']
+
+
+# ---------------------------------------------------------------------------
+# _send_updates — DASHBOARD catch-up: the engine map
+# ---------------------------------------------------------------------------
+
+
+#: Another user's own run, which user-1 does not see
+OTHER_KEY = '=control/9999abcd9999abcd9999abcd9999abcd'
+
+
+def _map_server():
+    """A server with user-1's own run and another user's own run, neither holding an engine, and no connection."""
+    own = TaskControl(
+        id=ADDRESS, control_id=KEY, key=KEY, address=ADDRESS, userId='user-1', owner_kind='user', source='src-1'
+    )
+    other = TaskControl(
+        id='acme.proj-2.src-1',
+        control_id=OTHER_KEY,
+        key=OTHER_KEY,
+        address='acme.proj-2.src-1',
+        userId='user-2',
+        owner_kind='user',
+        source='src-1',
+    )
+    server = MagicMock()
+    server._task_control = {KEY: own, OTHER_KEY: other}
+    server._connections = {}
+    return server
+
+
+async def _subscribe_dashboard(conn, prev=EVENT_TYPE.NONE):
+    """
+    Run the catch-up of a DASHBOARD subscription on ``conn``, then end the feed's timer.
+
+    The connection is set up as ``set_monitor`` leaves it before its catch-up: open on its server, with the
+    wildcard subscription registered (the feed judges the snapshot by both).
+    """
+    from ai.modules.task.engine_map import feed_of
+
+    conn._server._connections[conn.get_connection_id()] = conn
+    conn._monitors['*'] = EVENT_TYPE.DASHBOARD
+    try:
+        await MonitorCommands._send_updates(conn, None, prev, EVENT_TYPE.DASHBOARD, wildcard=True)
+    finally:
+        feed_of(conn._server).stop()
+
+
+@pytest.mark.asyncio
+async def test_subscribing_to_dashboard_sends_an_operator_the_whole_engine_map():
+    """The first DASHBOARD subscription answers with every control, engine and IGlobal set in one event."""
+    conn = _make_conn(account_info=_account_info(sys_permissions=('sys.admin',)), server=_map_server())
+
+    await _subscribe_dashboard(conn)
+
+    conn.send_event.assert_awaited_once()
+    assert conn.send_event.await_args.args == ('apaevt_dashboard',)
+    body = conn.send_event.await_args.kwargs['body']
+    assert (body['action'], body['seq']) == ('engine_map', 0)
+    assert [row['controlId'] for row in body['controls']] == [KEY, OTHER_KEY]
+    assert body['controls'][0]['engineId'] is None
+    assert (body['engines'], body['globalSets']) == ([], [])
+
+
+@pytest.mark.asyncio
+async def test_subscribing_to_dashboard_again_sends_a_new_snapshot():
+    """Asking again is how a client gets a new snapshot: a subscription already held is answered too."""
+    conn = _make_conn(account_info=_account_info(sys_permissions=('sys.admin',)), server=_map_server())
+
+    await _subscribe_dashboard(conn, prev=EVENT_TYPE.DASHBOARD)
+
+    conn.send_event.assert_awaited_once()
+    assert conn.send_event.await_args.kwargs['body']['action'] == 'engine_map'
+
+
+@pytest.mark.asyncio
+async def test_a_subscription_to_one_run_that_names_every_type_is_sent_no_map():
+    """'all' on one run carries the DASHBOARD bit, but the map is the wildcard subscription's."""
+    conn = _make_conn(account_info=_account_info(sys_permissions=('sys.admin',)), server=_map_server())
+
+    await MonitorCommands._send_updates(conn, None, EVENT_TYPE.NONE, EVENT_TYPE.DASHBOARD)
+
+    conn.send_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_task_monitor_is_sent_the_map_of_the_runs_it_sees_and_no_other():
+    """Without sys.admin the map holds the runs ``run_view`` shows the caller: their own, not another user's."""
+    conn = _make_conn(account_info=_account_info(), server=_map_server())
+
+    await _subscribe_dashboard(conn)
+
+    body = conn.send_event.await_args.kwargs['body']
+    assert [row['controlId'] for row in body['controls']] == [KEY]
+    assert OTHER_KEY not in str(body)
+
+
+def test_the_one_person_of_a_standalone_server_is_sent_shared_engine_figures_and_a_cloud_viewer_is_not():
+    """The figures flag follows the session's edition tag; what each viewer sees (their own runs) is the same."""
+    server = _map_server()
+    controls = list(server._task_control.values())
+
+    cloud_account = _account_info()
+    cloud_account.capabilities = ['saas']
+    cloud = _make_conn(account_info=cloud_account, server=server)
+
+    standalone_account = _account_info()
+    standalone_account.capabilities = ['oss']
+    standalone = _make_conn(account_info=standalone_account, server=server)
+
+    untagged = _make_conn(account_info=_account_info(), server=server)
+
+    assert MonitorCommands.engine_map_scope(cloud, controls) == ({KEY}, False)
+    assert MonitorCommands.engine_map_scope(standalone, controls) == ({KEY}, True)
+    # A session with no edition tag is never taken for a standalone one
+    assert MonitorCommands.engine_map_scope(untagged, controls) == ({KEY}, False)
+
+
+@pytest.mark.asyncio
+async def test_the_engine_map_is_not_sent_without_task_monitor_nor_to_an_endpoints_key():
+    """No task.monitor: an empty map that says so. A key scoped to endpoints (which receives no server event): nothing."""
+    without = _make_conn(account_info=_account_info(), server=_map_server())
+    without.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
+    await _subscribe_dashboard(without)
+    without.send_event.assert_awaited_once()
+    body = without.send_event.await_args.kwargs['body']
+    assert (body['action'], body['lapsed']) == ('engine_map', True)
+    assert (body['controls'], body['engines'], body['globalSets']) == ([], [], [])
+
+    scoped_account = _account_info()
+    scoped_account.endpoints = [ADDRESS]
+    scoped = _make_conn(account_info=scoped_account, server=_map_server())
+    await _subscribe_dashboard(scoped)
+    scoped.send_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_endpoints_key_is_not_kept_as_a_viewer_and_a_lapsed_permission_is():
+    """A key scoped to endpoints can never be sent the map, so the feed keeps no viewer for it; a permission can return."""
+    from ai.modules.task.engine_map import feed_of
+
+    scoped_account = _account_info()
+    scoped_account.endpoints = [ADDRESS]
+    scoped = _make_conn(account_info=scoped_account, server=_map_server())
+    lapsed = _make_conn(account_info=_account_info(), server=_map_server())
+    lapsed.verify_permission = MagicMock(side_effect=PermissionError('no task.monitor'))
+
+    viewers = []
+    for conn in (scoped, lapsed):
+        conn._server._connections[conn.get_connection_id()] = conn
+        conn._monitors['*'] = EVENT_TYPE.DASHBOARD
+        try:
+            await MonitorCommands._send_updates(conn, None, EVENT_TYPE.NONE, EVENT_TYPE.DASHBOARD, wildcard=True)
+            viewers.append(feed_of(conn._server).viewers)
+        finally:
+            feed_of(conn._server).stop()
+
+    assert viewers == [0, 1]

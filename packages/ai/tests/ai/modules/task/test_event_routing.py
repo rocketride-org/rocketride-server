@@ -49,7 +49,7 @@ from ai.modules.task.task_server import TaskServer
 from ai.modules.task.trace_owner import TraceOwners
 
 from . import test_task_engine_sharing as sharing
-from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start
+from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start, frame_written
 
 catalog = sharing.catalog
 engines = sharing.engines
@@ -715,6 +715,30 @@ async def test_ops_is_masked_at_delivery_for_a_non_operator():
     conn.send_event.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_model_is_masked_at_delivery_for_a_non_operator():
+    """MODEL is the model server's, every tenant's: a retained subscription delivers it to sys.admin only."""
+    conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
+    conn._monitors = {'*': EVENT_TYPE.MODEL | EVENT_TYPE.SUMMARY}
+    conn._account_info = AccountInfo(userId='u', sysPermissions=[])
+    conn.send_event = AsyncMock()
+
+    await conn.send_server_event(EVENT_TYPE.MODEL, {'event': 'apaevt_model', 'body': {'action': 'stats'}})
+    conn.send_event.assert_not_awaited()
+
+    conn._account_info = AccountInfo(userId='u', sysPermissions=['sys.admin'])
+    await conn.send_server_event(EVENT_TYPE.MODEL, {'event': 'apaevt_model', 'body': {'action': 'stats'}})
+    conn.send_event.assert_awaited_once_with('apaevt_model', body={'action': 'stats'})
+
+
+def test_all_does_not_include_model():
+    """An existing ALL subscriber is sent no model server event: an operator names MODEL."""
+    assert not EVENT_TYPE.ALL & EVENT_TYPE.MODEL
+    assert EVENT_TYPE.MODEL.value == 1 << 11
+    assert EVENT_TYPE['MODEL'] is EVENT_TYPE.MODEL
+
+
 # =============================================================================
 # THE DATA PATH CLAIMS AND RELEASES TREES
 # =============================================================================
@@ -725,7 +749,8 @@ def engine_log(monkeypatch):
     """An engine whose open answers tree 7 on slot 1."""
     sent = []
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         sent.append(request['arguments'])
         if request['arguments'].get('subcommand') == 'open':
             return {'body': {'pipeId': 1, 'traceId': '1.1.7'}}
@@ -794,8 +819,9 @@ async def test_a_one_frame_requests_tree_is_its_controls_before_the_frame_goes_o
     conn = _data_conn(ts, control)
     during = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
         """The engine: the tree runs under the number the server's ``_caller`` named."""
+        frame_written(on_send)
         arguments = request['arguments']
         tree = self.trace_ref(arguments['_caller']['traceId'])
         owner = ts.trace_owners.owner(tree)
@@ -846,7 +872,8 @@ async def test_a_one_frame_request_that_ran_under_another_id_than_the_one_claime
     conn = _data_conn(ts, control)
     seen = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         seen['claimed'] = self.trace_ref(request['arguments']['_caller']['traceId'])
         return {'body': {'objects': 1, 'traceId': '1.999.1'}}
 
@@ -869,7 +896,9 @@ async def test_a_one_frame_request_the_engine_fails_counts_failed_and_releases_i
     conn = _data_conn(ts, control)
     seen = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        # Written, and the engine failed it
+        frame_written(on_send)
         seen['tree'] = self.trace_ref(request['arguments']['_caller']['traceId'])
         raise RuntimeError('gone')
 

@@ -11,7 +11,7 @@ reaches ``LangChainAdapter``, the capture point that meters every other provider
 The usage read therefore lives in the override, and these tests pin it.
 
 The node is built with ``__new__`` so the tests never touch the engine ``Config`` /
-``genai.Client`` plumbing: only the ``_chat`` seam is under test.
+``genai.Client`` plumbing (no client is built): only the ``_chat`` seam is under test.
 
 Run with::
 
@@ -20,13 +20,13 @@ Run with::
 
 import importlib.util
 import os
-import sys
-import types
 from typing import Any, Optional
 
 import pytest
 
 from ai.web.metrics.metrics import metrics
+
+pytest.importorskip('google.genai')
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _MOD_PATH = os.path.join(_HERE, '..', '..', 'src', 'nodes', 'llm_gemini', 'gemini.py')
@@ -35,26 +35,11 @@ _MODEL = 'gemini-3-pro'
 
 
 def _load_node_module():
-    """Load gemini.py standalone, stubbing the google-genai client."""
-    saved = sys.modules.get('google.genai')
-    saved_pkg = sys.modules.get('google')
-    stub = types.ModuleType('google.genai')
-    stub.Client = type('Client', (), {'__init__': lambda self, **kw: None})
-    pkg = types.ModuleType('google')
-    pkg.genai = stub
-    sys.modules['google'] = pkg
-    sys.modules['google.genai'] = stub
-    try:
-        spec = importlib.util.spec_from_file_location('_llm_gemini_node', _MOD_PATH)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod
-    finally:
-        for name, saved_mod in (('google', saved_pkg), ('google.genai', saved)):
-            if saved_mod is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = saved_mod
+    """Load gemini.py standalone, under a name of this test's own."""
+    spec = importlib.util.spec_from_file_location('_llm_gemini_node', _MOD_PATH)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 _node = _load_node_module()

@@ -58,6 +58,23 @@ describe('buildIndex', () => {
 		assert.ok(index.indexOf('## Get Started') < index.indexOf('## Concepts'));
 	});
 
+	it('names the hosted MCP command, the rr_ key, the client variable and the address before the first section', async () => {
+		const index = await readFile(path.join(staticDir, 'llms.txt'), 'utf8');
+		const header = index.slice(0, index.indexOf('\n## '));
+		assert.match(header, /^Connect:$/m);
+		assert.match(header, /claude mcp add --transport http rocketride --scope user https:\/\/api\.rocketride\.ai\/mcp/);
+		assert.match(header, /Authorization: Bearer rr_/);
+		assert.match(header, /`ROCKETRIDE_APIKEY` is the client variable/);
+		assert.match(header, /reads its own key from `RR_APIKEY`/);
+		assert.match(header, /https:\/\/api\.rocketride\.ai`/);
+		const full = await readFile(path.join(staticDir, 'llms-full.txt'), 'utf8');
+		const fullHeader = full.slice(0, full.indexOf('\n---\n'));
+		assert.match(fullHeader, /^Connect:$/m);
+		assert.match(fullHeader, /claude mcp add --transport http rocketride --scope user https:\/\/api\.rocketride\.ai\/mcp/);
+		assert.match(fullHeader, /Authorization: Bearer rr_/);
+		assert.match(fullHeader, /`ROCKETRIDE_APIKEY` is the client variable/);
+	});
+
 	it('keeps every llms-start.txt id in the spine', () => {
 		// A renamed page would otherwise vanish from the bundle without notice.
 		// examples/agent-templates arrives with PR #3821; delete it from PENDING once that lands.
