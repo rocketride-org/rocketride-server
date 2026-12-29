@@ -169,19 +169,40 @@ def test_comments_cannot_authorize_calls_nested_in_an_object_wrapper(parallel, c
     assert [call['name'] for call in result.tool_calls] == ['crm.get']
 
 
+FINAL_THEN_A_BROKEN_FINAL = '{"type":"final","content":"Done."}\n{"type":"final","content":"bad "quote" here"}'
+
+
 @pytest.mark.parametrize('parallel', [False, True])
-@pytest.mark.parametrize('tail', ['', '\n' + json.dumps(CALLS[0]), '\nFINAL>>> Claimed.'])
-def test_a_broken_envelope_after_a_valid_final_does_not_hide_pending_work(parallel, tail):
-    first = '{"type":"final","content":"Done."}'
-    broken = '{"type":"final","content":"bad "quote" here"}'
-    raw = first + '\n' + broken + tail
+def test_a_broken_final_after_a_valid_final_does_not_hide_pending_work(parallel):
+    raw = FINAL_THEN_A_BROKEN_FINAL + '\n' + json.dumps(CALLS[0])
     assert protocol.parse_reply(raw, allow_parallel=parallel) is None
     ask, feedback = scripted(raw)
     with pytest.raises(ValueError, match='after 3 attempts'):
         protocol.run_model_turn(ask, allow_parallel=parallel)
     assert len(feedback) == 3
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize(
+    'tail', ['', '\nFINAL>>> Claimed.', '\n```json\n' + json.dumps(CALLS[0]) + '\n```'], ids=['end', 'marker', 'fenced']
+)
+def test_a_broken_final_after_a_valid_final_with_no_work_after_it_keeps_the_answer(parallel, tail):
+    """The first envelope is the turn, for both adapters."""
+    raw = FINAL_THEN_A_BROKEN_FINAL + tail
+    assert protocol.parse_reply(raw, allow_parallel=parallel).content == 'Done.'
+    first, broken = FINAL_THEN_A_BROKEN_FINAL.split('\n')
     quoted = first + '\n```json\n' + broken + '\n' + json.dumps(CALLS[0]) + '\n```'
     assert protocol.parse_reply(quoted, allow_parallel=parallel).content == 'Done.'
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize('calls', [ARRAY, json.dumps([CALLS[0]]), ARRAY[:-1]], ids=['two', 'one', 'cut_off'])
+def test_an_answer_that_ends_in_an_example_call_array_is_delivered_after_the_marker(parallel, calls):
+    """As an answer that ends in one example call is. Only text that opens with the array is a misplaced batch."""
+    answer = 'Send the calls like this:\n' + calls
+    assert protocol.parse_reply('FINAL>>> ' + answer, allow_parallel=parallel).content == answer
+    for opens_with_it in (calls, '```json\n' + calls, '```json\n' + calls + '\n```'):
+        assert protocol.parse_reply('FINAL>>> ' + opens_with_it, allow_parallel=parallel) is None
 
 
 @pytest.mark.parametrize(

@@ -172,8 +172,10 @@ inside another object that parses is not read. A marker inside or after a broken
 `final` envelope is ambiguous and the reply is retried. A `final` envelope kept after the
 marker is unwrapped; a truncated one is retried. A whole tool-call envelope
 after the marker, including one with malformed JSON, is retried with guidance to
-omit the marker. A valid `final` followed by pending tool work or a broken
-envelope is also retried instead of delivering its claim. A new closed markdown
+omit the marker. A valid `final` followed by pending tool work, whole or broken,
+is also retried instead of delivering its claim. A broken `final` after the valid
+one is set aside: it neither replaces the answer nor hides a tool call that
+follows it. A new closed markdown
 block after a parsed final quotes examples,
 including malformed calls, and does not prevent delivery of that final. Calls
 outside that block, in the final's own fence, or in an unclosed block remain

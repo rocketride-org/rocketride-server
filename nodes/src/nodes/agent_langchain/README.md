@@ -157,9 +157,10 @@ Preamble citations such as `Note [1].` do not bypass whole-array validation.
   after it on its line. It is prose, and a `FINAL>>>` line after it is the
   answer. Punctuation, a brace, a closing, a markup tag or a comment around a
   call is no word. A tool call wrapped inside another object that parses is not read.
-- A valid `final` followed by a pending tool call or a broken envelope is retried.
-  Its claim is withheld until the model sends a valid reply and any pending work
-  runs. A quoted, valid
+- A valid `final` followed by a pending tool call, whole or broken, is retried.
+  Its claim is withheld until the model sends the call and that work runs. A
+  broken `final` after the valid one is set aside: it neither replaces the
+  answer nor hides a tool call that follows it. A quoted, valid
   call example after the final is still ordinary trailing prose. A new, closed
   markdown code block after that final also quotes examples, including malformed
   calls. An unfenced trailing call, a call in the same fence as the final, or a
