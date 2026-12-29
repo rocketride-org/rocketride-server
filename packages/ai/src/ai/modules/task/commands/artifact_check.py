@@ -63,8 +63,8 @@ MAX_READS = 2
 LATE_AFTER_SECONDS = 10.0
 
 #: What :func:`look_at_rung` saw of a rung: its deployment (None for one that serves nothing), and the history
-#: line of the last request that moved or removed it
-RungLook = Tuple[Optional[Dict[str, Any]], Optional[int]]
+#: line of the last request that moved or removed it, as read before the deployment and again after it
+RungLook = Tuple[Optional[Dict[str, Any]], Optional[int], Optional[int]]
 
 #: The history actions that move a rung's pointer or take it away. Disabling, enabling and schedules are none.
 MOVES = ['deploy', 'rollback', 'remove']
@@ -140,7 +140,9 @@ async def look_at_rung(account: Any, org_id: str, team_id: str, project_id: str)
     back to the version it served, and one deployed and removed again, both read as moved, although what the rung
     serves reads the same before and after.
 
-    The line is read first: a move that lands between the two reads is then one the later look sees as new.
+    The line is read before the deployment and again after it, as no one read gives both. A move that lands
+    during a look is then told from the look itself: the earlier look answers for the line it read first, the
+    later look for the line it read last (:func:`require_not_overtaken`), and such a move lies between the two.
 
     Args:
         account: The account singleton.
@@ -150,14 +152,18 @@ async def look_at_rung(account: Any, org_id: str, team_id: str, project_id: str)
 
     Returns:
         The rung's deployment (``deployments_get``), None for one that serves nothing; and the ``seq`` of its last
-        move, None for a rung that was never deployed to.
+        move as read before the deployment and as read after it, each None for a rung never deployed to.
     """
-    moves = await account.deployments_history(
-        org_id, project_id, team_id, {'filters': {'action': MOVES}, 'page': 1, 'page_size': 1}
-    )
-    last_move = next((row.get('seq') for row in moves['rows']), None)
+
+    async def last_move() -> Optional[int]:
+        moves = await account.deployments_history(
+            org_id, project_id, team_id, {'filters': {'action': MOVES}, 'page': 1, 'page_size': 1}
+        )
+        return next((row.get('seq') for row in moves['rows']), None)
+
+    first = await last_move()
     deployment = await account.deployments_get(org_id, team_id, project_id)
-    return deployment or None, last_move
+    return deployment or None, first, await last_move()
 
 
 def require_not_overtaken(
@@ -184,14 +190,12 @@ def require_not_overtaken(
     Raises:
         ValueError: The rung was moved to another version, or removed.
     """
-
-    def move(look: RungLook) -> Any:
-        # The version too: a look whose history line is not the newest yet still tells a rung at another version
-        deployment, last_move = look
-        return (deployment.get('version') if deployment else None), last_move
-
-    serves, _last_move = now
-    if move(now) == move(before) or (serves or {}).get('version') == version:
+    # The oldest line the earlier look read against the newest the later look read: a move made during either
+    # look lies between them. The version too: it tells a rung at another version whatever the history answers
+    served, first_line, _last = before
+    serves, _first, last_line = now
+    same_version = (served or {}).get('version') == (serves or {}).get('version')
+    if (same_version and first_line == last_line) or (serves or {}).get('version') == version:
         return
     stands = f'it is at version {serves["version"]} now' if serves else 'it was removed'
     left = (

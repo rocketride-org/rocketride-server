@@ -368,6 +368,42 @@ async def test_a_rollback_made_at_the_same_clock_reading_as_the_deploy_it_return
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('look', ['first', 'last'])
+async def test_a_redeploy_of_the_served_version_during_a_look_still_refuses_the_slow_deploy(
+    look,
+    account_stub,  # noqa: F811
+    tmp_path,
+):
+    """A look reads the history and the deployment one after the other; a move may land between the two reads."""
+    backend = FileDeploymentBackend(FilesystemStore(f'filesystem://{tmp_path}'))
+    actor = {'userId': 'user-1', 'display': 'A', 'email': 'a@example.com'}
+    for number in (1, 2):
+        await backend.publish('org-1', 'acme.p', {**ONE_SOURCE, 'description': str(number)}, actor)
+        await backend.set_artifact_state('org-1', 'acme.p', number, 'ready', actor)
+    account_stub.review_ladder = False
+    account_stub.deployments_versions, account_stub.deployments_artifact = backend.versions, backend.artifact
+    account_stub.deployments_deploy, account_stub.deployments_history = backend.deploy, backend.history
+    account_stub.deployments_get = backend.get
+    conn, place = _make_conn(_account_info()), {'projectId': 'p', 'teamId': '=team/team-1'}
+    await conn._deploy_deploy({}, {**place, 'version': 1})
+    asked = []
+
+    async def history(org_id, project_id, team_id=None, list_args=None):
+        # A look asks for the last move twice. The other request lands right after the first of the two answers
+        rows = await backend.history(org_id, project_id, team_id, list_args)
+        if (list_args or {}).get('filters') == {'action': artifact_check.MOVES}:
+            asked.append(len(asked))
+            if asked[-1] == {'first': 0, 'last': 2}[look]:
+                await backend.deploy('org-1', '=team/team-1', 'acme.p', 1, actor)
+        return rows
+
+    account_stub.deployments_history = history
+    with pytest.raises(ValueError, match='it is at version 1 now, and this request changed nothing'):
+        await conn._deploy_deploy({}, {**place, 'version': 2})
+    assert (await backend.get('org-1', '=team/team-1', 'acme.p'))['version'] == 1
+
+
+@pytest.mark.asyncio
 async def test_a_removal_while_the_readme_is_read_is_not_undone(account_stub, tmp_path, monkeypatch):  # noqa: F811
     """The README is read from the store too, so the deploy's last look at its place comes after it."""
     backend = FileDeploymentBackend(FilesystemStore(f'filesystem://{tmp_path}'))
