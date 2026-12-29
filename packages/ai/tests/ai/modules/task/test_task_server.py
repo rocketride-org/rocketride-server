@@ -36,7 +36,7 @@ from rocketride import EVENT_TYPE
 from ai.modules.task import task_server as task_server_module
 from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
 from ai.modules.task.task_control import DeploymentRef, TaskControl
-from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
+from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer, _RejoinReleases
 from ai.modules.task.types import EngineState, TaskError
 from tests.loop_sleep import break_after, patch_module_sleep
 from ai.modules.task.trace_owner import TraceOwners
@@ -63,7 +63,8 @@ def _make_server(*, config=None, web_server=None):
     ts = TaskServer.__new__(TaskServer)
     ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
-    ts._engines = EngineRegistry()
+    ts._rejoin_releases = _RejoinReleases(ts._release_control_globals)
+    ts._engines = EngineRegistry(on_unregister=ts._rejoin_releases.forget_engine)
     ts._engine_unavailable = {}
     ts.trace_owners = TraceOwners()
     ts._deployment_revoked = {}

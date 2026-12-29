@@ -1,0 +1,12 @@
+- **engine (shared engines)**: a shared engine that changes shape releases its retired globals before a control rejoins it; a stopping control is no longer reused by `use()` or a twin; late events go to the control's new engine; a control with an open pipe is not reaped early; a status read on a private engine with several holders shows only the caller's control; a request in flight when its control stops is answered `TASK_STOPPED`.
+- **engine (recovery)**: the server sweeps task files left by a crash on startup, bounds its shutdown wait, blocks listener restarts once it is exiting, and reports a timeout while attaching as a task error. A task engine runs in its own process group, and its child processes end with it. Fatal console output is shown when an engine exits during startup. An engine that crashed is reported `TASK_ENGINE_UNAVAILABLE` (`reason: crash`) instead of being restarted silently.
+- **engine (CPU)**: a task's first CPU reading after it is ready covers only the time since it became ready.
+- **apps (builds)**: `build.log` is written before the build status is stamped, an interrupted build is retried at most `_MAX_ATTEMPTS` times after a restart, and `dist/` requirement files are checked by digest.
+- **profiling**: a profiling session on an engine belongs to the control that started it: only that control stops it, and the session ends when the control drops its hold on the engine.
+- **run logs**: the active segment's descriptor is kept in step on open and seal, a segment that vanishes during a read raises `FileNotFoundError`, a chapter with no live writer is closed with its last `endTime`, and a failed run-log write is logged as a warning.
+- **apps (auth)**: concurrent app lookups during sign-in share one walk.
+- **traces**: a trace the server dispatched whose owner is gone is never routed to another holder.
+- **stores**: the S3 and Azure probe SDK timeouts are longer than the probe's own timeout.
+- **llm_openai_api**: a failed call names what went wrong (refused key, unknown model, unreachable service, rate limit or HTTP status) and where to fix it.
+- **client-typescript**: a persistent connection refused as unauthenticated closes its transport, so the next connect starts clean.
+- **tool_n8n**: a response read stops at a total time limit, and a synchronous call whose workflow has no Respond node fails instead of hanging.
