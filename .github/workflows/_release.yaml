@@ -425,42 +425,56 @@ jobs:
               FULL+=" and [changelog.d]($URL/tree/$TAG_NAME/changelog.d)"
             fi
             NOTES="$(printf '%s\n' "$NOTES" | LC_ALL=C awk -v limit="$LIMIT" -v full_text="$FULL" '
-              # The bold start of an entry, "- **scope (what)**"; a "**" inside
-              # `code` does not end it, and code ends at as many ticks as began it
-              function bold(entry,   part, count, i, start, text, code, ticks) {
-                count = split(entry, part, /\*\*/)
-                if (part[1] !~ /^[-*] $/) return ""
-                start = part[1]
-                for (i = 2; i < count; i++) {
-                  start = start "**" part[i]
-                  for (text = part[i]; match(text, /`+/); text = substr(text, RSTART + RLENGTH)) {
-                    ticks = substr(text, RSTART, RLENGTH)
-                    if (code == "") code = ticks
-                    else if (code == ticks) code = ""
+              # The bold start of an entry, "- **scope (what)**". A "**" inside
+              # `code` or after a blank does not end it.
+              function bold(text,   start, mark, end) {
+                if (text !~ /^[-*] \*\*/) return ""
+                start = substr(text, 1, 4)
+                text = substr(text, 5)
+                while (match(text, /\\.|`+|\*\*+/)) {
+                  mark = substr(text, RSTART, RLENGTH)
+                  start = start substr(text, 1, RSTART + RLENGTH - 1)
+                  text = substr(text, RSTART + RLENGTH)
+                  if (mark ~ /^`/) {
+                    end = code_end(text, RLENGTH)
+                    start = start substr(text, 1, end)
+                    text = substr(text, end + 1)
                   }
-                  if (code == "" && part[i] !~ /[ \t]$/) return start "**"
+                  else if (mark ~ /^\*/ && substr(start, length(start) - length(mark), 1) !~ /[ \t\n]/) return start
                 }
                 return ""
+              }
+              # Where code begun by this many ticks ends: at as many of them, or
+              # nowhere, and then the ticks are plain text
+              function code_end(text, ticks,   at) {
+                for (at = 0; match(text, /`+/); text = substr(text, RSTART + RLENGTH)) {
+                  at += RSTART + RLENGTH - 1
+                  if (RLENGTH == ticks) return at
+                }
+                return 0
               }
               # Code outside of an entry may hold what looks like an entry. It ends
               # at a fence of the same kind, at least as long as the first. A fence
               # two spaces in is part of the entry above it, and ends with that entry.
               function track_fence(text,   mark, rest) {
-                if (match(text, /^ +/) && RLENGTH < (fence == "" && is_entry[n] ? 2 : 4)) text = substr(text, RLENGTH + 1)
+                if (match(text, /^ +/) && RLENGTH < (fence == "" && in_entry ? 2 : 4)) text = substr(text, RLENGTH + 1)
                 if (!match(text, /^(```+|~~~+)/)) return
                 mark = substr(text, 1, RLENGTH)
                 rest = substr(text, RLENGTH + 1)
-                if (fence == "") { if (mark ~ /^~/ || rest !~ /`/) fence = mark }
-                else if (index(mark, fence) == 1 && rest !~ /[^ \t]/) fence = ""
+                if (fence != "") { if (index(mark, fence) == 1 && rest !~ /[^ \t]/) fence = "" }
+                else if (mark ~ /^~/ || rest !~ /`/) { fence = mark; in_entry = 0 }
               }
               # A block is a heading or an entry with every line that follows it;
               # block 0 is the text above the first one
               BEGIN { n = 0; first[0] = 1 }
-              fence == "" && /^(#+|[-*]) / { first[++n] = NR; is_entry[n] = !/^#/ }
+              fence == "" && /^(#+|[-*]) / { first[++n] = NR; in_entry = is_entry[n] = !/^#/ }
+              # A line that is not indented, after a blank one, ends the entry too
+              blank && first[n] != NR && /^[^ \t]/ { in_entry = 0 }
               {
+                blank = !/[^ \t]/
                 line[NR] = $0
                 size[n] += length($0) + 1
-                if ((n == 0 || NR > first[n]) && /[^ \t]/) has_text[n] = 1
+                if ((n == 0 || NR > first[n]) && !blank) has_text[n] = 1
                 track_fence($0)
               }
               END {
@@ -469,8 +483,13 @@ jobs:
                   brief[i] = (i > 0 ? "\n" line[first[i]] : "") (has_text[i] ? "\n\n…" : "")
                   if (!is_entry[i]) continue
                   entries++
-                  k = first[i]
-                  brief[i] = bold(line[k] (k + 1 < first[i + 1] ? "\n" line[k + 1] : ""))
+                  # Its first paragraph
+                  text = line[first[i]]
+                  for (k = first[i] + 1; k < first[i + 1]; k++) {
+                    if (line[k] ~ /^[ \t]*($|[-*+>] |#+ |[0-9]+[.)] |```|~~~)/) break
+                    text = text "\n" line[k]
+                  }
+                  brief[i] = bold(text)
                   if (brief[i] != "") brief[i] = brief[i] " …"
                 }
                 # The headings come first, then the entries without one, then the

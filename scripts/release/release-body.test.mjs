@@ -120,6 +120,9 @@ describe('the "Set release body" step', { skip }, () => {
 	const bytes = (text) => Buffer.byteLength(text);
 	const brief = (entry) => `${entry.slice(0, entry.indexOf('**: ') + 2)} …`;
 
+	// Bold headings with a "**" that does not end them, with ticks that are no code, and over three lines
+	const HEADS = ['a ** b (`**`, ``a**b``, ``a`**``)', '(\\` and ``)', '(one\n  two\n  three)'];
+
 	// Code that holds what looks like an entry
 	const CODE = [
 		['  ```sh', '  - no entry', '  ```'],
@@ -129,6 +132,8 @@ describe('the "Set release body" step', { skip }, () => {
 		['```sh', '- no entry', '  ```', '```inline``` code'],
 		[' ```', '- no entry', ' ```'],
 		['   ```', '   ends with its entry'],
+		['not indented', '', '  ```', '- no entry', '  ```'],
+		[' ```', '- no entry', ' ```', '  ```', '- no entry', '  ```'],
 	];
 
 	/** A text and entries of all shapes with more than `size` bytes together, half of them under each heading. */
@@ -136,7 +141,7 @@ describe('the "Set release body" step', { skip }, () => {
 		const entries = [];
 		for (let n = 1, sum = 0; sum <= size; n++) {
 			const entry = [
-				`- **scope ${n} ** 2 (\`**\`, \`\`a**b\`\`, \`\`a\`**\`\`)**: ${'text — 𝄞 100%s \\n & '.repeat(20)}`,
+				`- **scope ${n} ${HEADS[n % HEADS.length]}**: ${'text — 𝄞 `c` 100%s \\n & '.repeat(20)}`,
 				'  - **inner**: more',
 				'',
 				...CODE[n % CODE.length],
@@ -200,7 +205,7 @@ describe('the "Set release body" step', { skip }, () => {
 
 	it('keeps an entry without a bold heading whole, and the others beside one that is too long', () => {
 		const long = (size) => 'x'.repeat(size);
-		const plain = `- plain text\n  ${long(5_000)}`;
+		const plain = `- **not closed\n  - **inner**: ${long(5_000)}`;
 		const middle = [1, 2, 3].map((n) => `- **middle ${n}**: ${long(40_000)}`);
 		const section = ['### Fixed', `- **big**: ${long(130_000)}`, ...middle, plain, '- **b**: c'].join('\n');
 		const { notes } = release(false, null, changelogOf(false, section));
