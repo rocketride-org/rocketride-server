@@ -23,6 +23,9 @@
 
 #include <pybind11/embed.h>
 
+#include <chrono>
+#include <future>
+#include <string>
 #include <thread>
 
 #include "test.h"
@@ -162,8 +165,8 @@ builtins.__import__ = _rr_refuse
 }
 
 TEST_CASE("python::an error keeps its location after the next exception") {
-    // Same-length names: a location that views the shared exception
-    // buffers would read the second name in place of the first
+    // Same-length names: a location that views memory the next exception
+    // reuses would read the second name in place of the first
     const auto first = callPython(localfcn()->Error {
         py::exec("def first_fn():\n    raise ValueError('a')\nfirst_fn()\n");
         return {};
@@ -175,6 +178,79 @@ TEST_CASE("python::an error keeps its location after the next exception") {
 
     REQUIRE(first.location().function() == "first_fn");
     REQUIRE(second.location().function() == "other_fn");
+}
+
+TEST_CASE("python::an error never takes its location from another thread") {
+    // The first error's traceback gives no location, and while it is read a
+    // second thread goes through a Python error of its own from start to end
+    bool raises = false;
+    SECTION("the traceback cannot be read") { raises = true; }
+    SECTION("the traceback is empty") { raises = false; }
+
+    const auto raise = [](const std::string &name) {
+        return callPython(localfcn()->Error {
+            py::exec("def " + name + "():\n    raise ValueError('" + name +
+                     "')\n" + name + "()\n");
+            return {};
+        });
+    };
+
+    // Written and read on this thread only
+    Error second;
+    bool finished = false;
+
+    py::object extractTb;
+    util::Guard restorePython{
+        [&] {
+            engine::python::LockPython lock;
+            auto traceback = py::module_::import("traceback");
+            extractTb = traceback.attr("extract_tb");
+            traceback.attr("extract_tb") = py::cpp_function(
+                [&, extractTb, firstThread = std::this_thread::get_id()](
+                    py::args args, py::kwargs kwargs) -> py::object {
+                    if (std::this_thread::get_id() != firstThread)
+                        return extractTb(*args, **kwargs);
+                    {
+                        engine::python::UnlockPython unlock;
+                        std::packaged_task<Error()> task(
+                            [raise] { return raise("other_fn"); });
+                        auto result = task.get_future();
+                        std::thread thread(std::move(task));
+
+                        // Bounded: a thread stuck without the GIL fails the
+                        // run instead of hanging it
+                        finished = result.wait_for(std::chrono::seconds(60)) ==
+                                   std::future_status::ready;
+                        if (finished) {
+                            thread.join();
+                            second = result.get();
+                        } else
+                            thread.detach();
+                    }
+                    if (raises)
+                        throw py::value_error("the traceback cannot be read");
+                    return py::list();
+                });
+        },
+        [&] {
+            engine::python::LockPython lock;
+            if (extractTb)
+                py::module_::import("traceback").attr("extract_tb") = extractTb;
+            extractTb = {};
+        }};
+
+    const auto first = raise("first_fn");
+
+    REQUIRE(finished);
+    REQUIRE(second.message() == "other_fn");
+    REQUIRE(second.location().fileName() == "<string>");
+    REQUIRE(second.location().function() == "other_fn");
+    REQUIRE(second.location().line() > 0);
+
+    REQUIRE(first.message() == "first_fn");
+    CHECK(first.location().fileName() == "<Unknown>");
+    CHECK(first.location().function() == "<Unknown>");
+    CHECK(first.location().line() == -1);
 }
 
 TEST_CASE("python::an exception that cannot be read is still reported") {
