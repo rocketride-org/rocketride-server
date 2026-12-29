@@ -20,9 +20,10 @@ import { Button, commonStyles } from 'shell';
 import type { AgentStartModel, MediaSettingsStore } from 'shared/modules/agent/host';
 import type { ModelChoice } from 'shared/modules/agent/model';
 import type { ModelSetup } from 'shared/modules/agent/modelEngine';
-import { CONNECTING, codingStart, fixButtonText, focusFirstIn } from 'shared/tools/agent/ModelPanel';
+import { codingStart, fixButtonText, focusFirstIn } from 'shared/tools/agent/ModelPanel';
 import { ModelTray } from 'shared/tools/agent/ModelTray';
 import { modelTitle } from 'shared/tools/agent/PickerParts';
+import { CONNECTING } from 'shared/tools/agent/ProviderKeyRow';
 
 // =============================================================================
 // TEXT

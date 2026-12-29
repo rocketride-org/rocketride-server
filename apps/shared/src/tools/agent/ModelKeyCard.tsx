@@ -25,23 +25,27 @@
 // =============================================================================
 //
 // The assistant shows it on its first screen while no model connection can
-// serve, and in the bubble of a turn that asked for a key. The providers are
-// the engine's (keyProviders), one button each. For a provider whose
+// serve, and in the bubble of a turn that asked for a key. It draws the row
+// the model panel draws (ProviderKeyRow): the provider menu, the key field
+// and Connect, so a key is added the same way wherever it is asked for. The
+// providers are the engine's (keyProviders), one per connection type, in the
+// menu's order under its headings. For a provider whose
 // connection is nothing but its key (the shell's keyFieldOf), the card asks
 // for the key alone and adds the person's own connection under the type's
 // standard name in one press (addKeyConnection); any other provider, or one
 // the person already has a connection of, opens the connection screen. Enter
-// in the paste field adds the key as Add key does; a card in a turn's bubble
+// in the paste field adds the key as Connect does; a card in a turn's bubble
 // puts the focus in its paste field. The key lives in this card's state until
 // it is added, and is never shown back.
 // =============================================================================
 
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { addKeyConnection, Banner, Button, Card, InputField, keyFieldOf, ToggleGroup, useConnections } from 'shell';
+import { addKeyConnection, Banner, Button, Card, keyFieldOf, useConnections } from 'shell';
 import type { ProviderOffer } from '../../modules/agent/model';
 import { messageOf, redactText } from '../../modules/agent/toolkits/common';
 import { keyProviders, startingProvider } from './modelKey';
+import { KeyField, ProviderKeyRow, providersInMenuOrder, RowMenu } from './ProviderKeyRow';
 
 // =============================================================================
 // TEXT
@@ -61,8 +65,6 @@ const styles: Record<string, CSSProperties> = {
 	body: { display: 'flex', flexDirection: 'column', gap: 10, textAlign: 'left' },
 	title: { fontSize: 14, fontWeight: 600, color: 'var(--rr-text-primary)' },
 	lede: { fontSize: 12, lineHeight: 1.45, color: 'var(--rr-text-secondary)' },
-	row: { display: 'flex', gap: 8, alignItems: 'center' },
-	input: { flex: 1, minWidth: 0 },
 	muted: { fontSize: 12, color: 'var(--rr-text-secondary)' },
 };
 
@@ -92,13 +94,14 @@ export interface IModelKeyCardProps {
 }
 
 /**
- * The model key card: a button per provider, one paste field and one button.
+ * The model key card: its title, what becomes of the key, and the row that connects a provider.
  *
  * @param props - {@link IModelKeyCardProps}.
  * @returns The card.
  */
 export const ModelKeyCard: React.FC<IModelKeyCardProps> = ({ title, offers, service, disabled = false, onAdded, onOpenConnection, focusKey = false }) => {
 	const { types } = useConnections();
+	const keyId = useId();
 	const [picked, setPicked] = useState<string | null>(null);
 	const [key, setKey] = useState('');
 	const [busy, setBusy] = useState(false);
@@ -138,29 +141,15 @@ export const ModelKeyCard: React.FC<IModelKeyCardProps> = ({ title, offers, serv
 				<div style={styles.lede}>{KEY_LEDE}</div>
 				{!offers && <div style={styles.muted}>Reading the providers…</div>}
 				{current && (
-					<>
-						<ToggleGroup wrap options={providers.map((offer) => ({ id: offer.id, label: offer.typeLabel }))} value={current.id} onChange={pick} disabled={busy || disabled} aria-label="Your key's provider" />
+					<ProviderKeyRow menu={<RowMenu label="Your key's provider" entries={providersInMenuOrder(providers).map(({ provider, group }) => ({ id: provider.id, label: provider.typeLabel, ...(group ? { group } : {}) }))} value={current.id} disabled={busy || disabled} onChoose={pick} />}>
 						{keyOnly ? (
-							<form
-								style={styles.row}
-								onSubmit={(event) => {
-									event.preventDefault();
-									void add();
-								}}
-							>
-								<InputField style={styles.input} type="password" autoComplete="off" spellCheck={false} autoFocus={focusKey} placeholder={`Paste your ${label} API key`} aria-label={`${label} API key`} value={key} disabled={busy || disabled} onChange={(event) => setKey(event.target.value)} />
-								<Button variant="primary" small disabled={busy || disabled || !key.trim()} onClick={() => void add()}>
-									{busy ? 'Adding…' : 'Add key'}
-								</Button>
-							</form>
+							<KeyField id={keyId} provider={label} value={key} busy={busy} disabled={disabled} autoFocus={focusKey} onChange={setKey} onConnect={() => void add()} />
 						) : (
-							<div style={styles.row}>
-								<Button variant="secondary" small disabled={disabled} onClick={() => onOpenConnection(current)}>
-									{current.connection ? `Open your ${label} connection…` : `Add your ${label} connection…`}
-								</Button>
-							</div>
+							<Button variant="secondary" disabled={disabled} onClick={() => onOpenConnection(current)}>
+								{current.connection ? `Open your ${label} connection…` : `Add your ${label} connection…`}
+							</Button>
 						)}
-					</>
+					</ProviderKeyRow>
 				)}
 				{error && <Banner variant="error">{error}</Banner>}
 			</div>
