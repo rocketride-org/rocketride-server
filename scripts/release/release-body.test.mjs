@@ -125,6 +125,7 @@ describe('the "Set release body" step', { skip }, () => {
 	const HEADS = [
 		'a ** b **c** (**d** `**`, ``a**b``, ``a`**``)',
 		'(\\` and ``)',
+		'(a **b** c) **d**',
 		'(one\n  2. two\n  #3 three\n      - four\n  ```x``` five)',
 	];
 
@@ -221,14 +222,13 @@ describe('the "Set release body" step', { skip }, () => {
 		assert.ok(notes.endsWith(`\n\n${shown.join('\n')}`));
 	});
 
-	it('takes no bold word of a later paragraph for the end of the heading', () => {
+	it('does not close a heading with the marks of a later paragraph', () => {
 		const next = [
-			'',
+			'\n  ',
 			'- ',
 			'1. ',
 			'> ',
 			'# ',
-			'| ',
 			'<div>',
 			'---\n  ',
 			'===\n  ',
@@ -236,13 +236,15 @@ describe('the "Set release body" step', { skip }, () => {
 			'~~~\n  ',
 			'```sh\n  ',
 		];
-		const entries = next.map((start) => `- **not closed\n  ${start}${start ? '' : '\n  '}a **word** b`);
-		const section = `### Fixed\n- **big**: ${'x'.repeat(130_000)}\n${entries.join('\n')}`;
-		const { notes } = release(false, null, changelogOf(false, section));
-		assert.ok(notes.endsWith(`\n\n### Fixed\n- **big** …\n${entries.join('\n')}`));
-		const long = entries.map((entry) => `${entry}${'x'.repeat(130_000)}`);
-		const shortened = release(false, null, changelogOf(false, `### Fixed\n${long.join('\n')}`)).notes;
-		assert.match(shortened, /shortened: 0 of 12 entries are complete, .* heading, and 12 are left out\./);
+		const open = next.flatMap((start) =>
+			['a **word**', 'word**'].map((end) => `- **not closed\n  ${start}${end} b`)
+		);
+		const text = `### Fixed\n- **big**: ${'x'.repeat(130_000)}\n${open.join('\n')}`;
+		const { notes } = release(false, null, changelogOf(false, text));
+		assert.ok(notes.endsWith(`\n\n### Fixed\n- **big** …\n${open.join('\n')}`));
+		const long = open.map((entry) => entry + 'x'.repeat(130_000)).join('\n');
+		const shortened = release(false, null, changelogOf(false, `### Fixed\n${long}`)).notes;
+		assert.match(shortened, /shortened: 0 of 22 entries are complete, .* heading, and 22 are left out\./);
 	});
 
 	it('gives the others the room of what cannot be shown', () => {

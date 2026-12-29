@@ -428,7 +428,7 @@ jobs:
               # The bold start of an entry, "- **scope (what)**", as GitHub reads it:
               # a "**" inside `code` is text, and one in front of a word, as in
               # "a **b** c", opens a bold part of its own.
-              function bold(text,   start, mark, end, before, open) {
+              function bold(text,   start, mark, end, before, pairs, open) {
                 if (text !~ /^[-*] \*\*/) return ""
                 start = substr(text, 1, 4)
                 text = substr(text, 5)
@@ -444,9 +444,10 @@ jobs:
                   }
                   if (mark !~ /^\*/) continue
                   before = substr(start, length(start) - length(mark), 1)
-                  if (before ~ /[ \t\n]/) open += text ~ /^[^ \t\n]/
-                  else if (before ~ /[[:punct:]]/ && text ~ /^[^[:punct:] \t\n]/) open++
-                  else if (!--open) return start
+                  pairs = int(length(mark) / 2)
+                  if (before ~ /[ \t\n]/) { if (text ~ /^[^ \t\n]/) open += pairs }
+                  else if (before ~ /[[:punct:]]/ && text ~ /^[^[:punct:] \t\n]/) open += pairs
+                  else if ((open -= pairs) <= 0) return start
                 }
                 return ""
               }
@@ -458,6 +459,17 @@ jobs:
                   if (RLENGTH == ticks) return at
                 }
                 return 0
+              }
+              # Whether this line of an entry is no more part of the paragraph above
+              # it. Six spaces or more in, or a number other than 1, begin nothing.
+              function ends_paragraph(text) {
+                if (text !~ /[^ \t]/) return 1
+                if (match(text, /^ +/)) {
+                  if (RLENGTH > 5) return 0
+                  text = substr(text, RLENGTH + 1)
+                }
+                return text ~ /^(([-+*]|1[.)])[ \t]+[^ \t]|#+([ \t]|$)|>|```+[^`]*$|~~~)/ ||
+                       text ~ /^(=+|-+|\*\*\*+|___+)[ \t]*$/ || text ~ /^<(!--|(details|div|p|pre|table)[ >])/
               }
               # Code outside of an entry may hold what looks like an entry. It ends
               # at a fence of the same kind, at least as long as the first. A fence
@@ -491,7 +503,7 @@ jobs:
                   entries++
                   # Its first paragraph
                   text = line[first[i]]
-                  for (k = first[i] + 1; k < first[i + 1] && line[k] ~ /[^ \t]/; k++) text = text "\n" line[k]
+                  for (k = first[i] + 1; k < first[i + 1] && !ends_paragraph(line[k]); k++) text = text "\n" line[k]
                   brief[i] = bold(text)
                   if (brief[i] != "") brief[i] = brief[i] " …"
                 }
