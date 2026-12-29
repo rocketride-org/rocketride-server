@@ -123,7 +123,9 @@ so setting one leaves the others alone. `vad_threshold` and
 A transcription that fails inside Whisper, for example CUDA out of memory,
 fails the object with `Whisper inference failed: <cause>` instead of passing
 it on with an empty transcript. This holds in-process and with
-`--modelserver`: any deployed model server returns the error. A recording
+`--modelserver`: any deployed model server returns the error. A long
+recording is transcribed in windows, and one failed window fails the whole
+object, although the text of the other windows is still sent on. A recording
 with no speech still completes with empty text.
 
 ### Segmentation and documents
