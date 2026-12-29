@@ -32,7 +32,7 @@ With a model server configured, captioning runs there. Otherwise it runs locally
 
 ### Failures and local timeouts
 
-The node runs captioning only when the `text` lane has a listener. If the image cannot be decoded or captioning fails, including a model-server error, the object fails with an error that names the cause, and no caption is written for that image.
+The node runs captioning only when the `text` lane has a listener. If the image cannot be decoded or captioning fails, including a model-server error, the object fails with an error that names the cause, and no caption is written for that image. For an image that cannot be decoded the cause reads `Image must not be None`.
 
 Without a model server, captioning runs one image at a time per loaded model, which every caption node that uses the same model shares. An image whose caption takes longer than 60 seconds fails. The model call itself cannot be interrupted, so the next image waits up to another 60 seconds for it to finish before its own caption starts, and then has its own 60 seconds; after a timeout, one image can hold the device lock for up to about 120 seconds. Time an image spends waiting for the device lock behind other images is not counted in either limit. A model call that never returns makes each later image fail after that wait, for as long as that copy of the model stays loaded.
 
