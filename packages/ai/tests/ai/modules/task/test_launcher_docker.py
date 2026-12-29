@@ -73,7 +73,13 @@ from ai.modules.task.types import EngineState
 from tests.loop_sleep import instantly, patch_module_sleep
 
 from .test_launch_line import EGRESS, _secrets_in, _Stdin
-from .test_task_engine import _HeldCommand, _MadeLate, _stop_while_rolling_back, _stop_while_starting
+from .test_task_engine import (
+    _fields_of_a_start_the_server_cut,
+    _HeldCommand,
+    _MadeLate,
+    _stop_while_rolling_back,
+    _stop_while_starting,
+)
 
 LINUX_ENGINE = {'OSType': 'linux', 'OperatingSystem': 'Ubuntu 22.04.4 LTS'}
 DOCKER_DESKTOP = {'OSType': 'linux', 'OperatingSystem': 'Docker Desktop (containerized)'}
@@ -2066,6 +2072,31 @@ async def test_a_stop_while_the_container_starts_cancels_the_start_and_removes_i
     cli.run = run
     await _stop_while_starting(_launcher(cli), reached, monkeypatch)
     assert cli.calls[-1].args == ['rm', '-f', 'c0ffee']
+
+
+@pytest.mark.parametrize(
+    'at, fields',
+    [('cp', {}), ('start', {'mayHaveRun': True}), ('State', {'mayHaveRun': True}), ('Networks', {'mayHaveRun': True})],
+    ids=['the task file is copied', 'docker start runs', 'its state is read', 'its address is read'],
+)
+async def test_a_start_the_server_cut_says_whether_the_container_was_started(at, fields, monkeypatch):
+    """From docker start on the container works, while the start still waits for its state and address (#4532)."""
+    cli = FakeCli()
+    reached = asyncio.Event()
+
+    def held(command):
+        """The fake CLI's method, never coming back from the step under test."""
+
+        async def run(args, **kwargs):
+            if args[0] == at or (args[0] == 'inspect' and at in ' '.join(args)):
+                reached.set()
+                await asyncio.Event().wait()
+            return await command(args, **kwargs)
+
+        return run
+
+    cli.run, cli.attach = held(cli.run), held(cli.attach)
+    assert await _fields_of_a_start_the_server_cut(_launcher(cli), reached, monkeypatch) == fields
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,6 @@
 ---
 title: Human Approval and Review Loops
-description: What works today for approvals and review loops, and what does not. The pause lives in your application; inside a run, a `verify_tool` check can hold an agent's `done` answer until the check passes after its last change, but the agent still answers at `max_waves`.
+description: "Approvals and review loops in RocketRide today: the pause lives in your application, and a verify_tool check can hold an agent's done answer."
 ---
 
 # Human approval and review loops
@@ -8,7 +8,9 @@ description: What works today for approvals and review loops, and what does not.
 RocketRide does not pause a run and wait for a person inside the pipeline.
 There is no approval node, no pause and resume, and no checkpoint. The pause
 lives in your application, which keeps the decision outside the model and the
-audit trail in your own system. Four patterns work today.
+audit trail in your own system. Four patterns work today, and
+[Loops, state and approval](#loops-state-and-approval) puts a review loop and
+a person's approval together in one runnable pipeline.
 
 ## 1. Propose, approve, execute
 
@@ -182,6 +184,97 @@ each agent's `max_waves`. `booking.pipe` there is told to return a booking
 record only when the message contains `CONFIRMED: yes`. That is an instruction
 to the model, not an approval step: the run does not pause to ask a person, and
 anyone who can send the message can type the phrase.
+
+## Loops, state and approval
+
+This section puts the three together in one runnable example: a loop that
+drafts, critiques and revises inside a run, state that your code carries from
+one run to the next, and a person who approves the result or sends it back.
+
+### The loop: draft, critique, revise
+
+The pipeline is
+[`review-loop.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/agent-templates/review-loop.pipe)
+from [Agent Templates](/examples/agent-templates). An editor agent calls a
+writer agent for a draft, a reviewer agent for a critique, and the writer again
+to revise, until the reviewer replies `ACCEPT` or three reviews have run. The
+writer and the reviewer are `agent_rocketride` nodes wired to the editor as
+tools, and all three share one model node and one memory node.
+
+The three-review stop is an instruction to the editor. The limit the engine
+enforces is each agent's `max_waves`: at that limit an agent ends with a
+best-effort answer and the stop reason `max_waves`.
+
+### The state: what lasts and where
+
+| State | Where it lives | How long |
+| --- | --- | --- |
+| Drafts and reviews inside one run | The agents' keyed memory in `memory_1` | Until the run ends: each run stores its keys under its own prefix and clears them at the end |
+| The draft, the feedback and the decision between runs | Your code, or the system it writes to | As long as you keep it |
+| A conversation across questions | Your code: send the earlier turns with each question | As long as you keep it |
+
+Nothing in the pipeline keeps a draft for the next run. `memory_internal` is
+scratch space for one instance, and `memory_persistent` stores nothing yet
+because a question cannot carry its `session_id`. So the approval step below
+keeps the draft and the feedback itself and puts them in the next question.
+
+### The approval: a person decides between runs
+
+This script runs the loop, shows the result to a person, and either stops on
+approval or starts the next round with the person's feedback in the question.
+Download `review-loop.pipe` from the link above and save it next to the script:
+
+```python
+import asyncio
+import uuid
+
+from rocketride import Question, RocketRideClient
+
+BRIEF = (
+    'Write a 40-word product blurb for a reusable water bottle. It must mention that it keeps drinks cold for 24 hours.'
+)
+
+
+async def run_loop(client, text):
+    # A run id of its own, so terminate() never stops another copy's run of this pipe
+    task = await client.use(filepath='review-loop.pipe', token=f'review-loop-{uuid.uuid4().hex[:8]}')
+    try:
+        question = Question()
+        question.addQuestion(text)
+        result = await client.chat(token=task['token'], question=question)
+        return result['answers'][0]
+    finally:
+        await client.terminate(task['token'])
+
+
+async def main():
+    async with RocketRideClient() as client:
+        text = BRIEF
+        for round_number in range(1, 4):
+            draft = await run_loop(client, text)
+            print(f'--- Round {round_number} ---')
+            print(draft)
+            feedback = input('Press Enter to approve, or type what to change: ').strip()
+            if not feedback:
+                print('Approved.')
+                return
+            text = f'Brief: {BRIEF}\nPrevious draft: {draft}\nA person asked for these changes: {feedback}'
+        print('Stopped after 3 rounds without approval.')
+
+
+asyncio.run(main())
+```
+
+Each round is a new run, so the script stops the pipeline before it waits for
+the person. A pipeline left running through a slow decision can stop on its
+idle `ttl`. The next round starts from what the script kept, the brief, the
+last draft and the feedback, which is the only state that crosses rounds.
+
+The model key is a connection, as in the first example: `llm_1` names an
+Anthropic connection called `Anthropic`. Add one by that name in Settings >
+Agent Connections if you, your home team and your workspace have none, then
+validate the pipeline (`rocketride validate review-loop.pipe`) before the first
+run.
 
 ## What is not built in
 

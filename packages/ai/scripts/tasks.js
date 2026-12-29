@@ -40,8 +40,8 @@ const {
 	pytestRanNothing,
 	withoutXdistArgs,
 	syncDir,
+	syncFile,
 	formatSyncStats,
-	copyFile,
 	DIST_ROOT,
 	NODE_SOURCES_DIR,
 } = require('../../../scripts/lib');
@@ -109,7 +109,8 @@ function makeSyncAiAction() {
 					'modules/mcp/apps/vite.config.ts',
 				],
 			});
-			await copyFile(OPERATIONS_SRC, OPERATIONS_DEST);
+			// server:package packs only the files a sync listed; a plain copy would stay out of the archive
+			await syncFile(OPERATIONS_SRC, OPERATIONS_DEST, { package: true }, stats);
 			task.output = formatSyncStats(stats);
 		},
 	};

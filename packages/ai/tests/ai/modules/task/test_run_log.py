@@ -2445,6 +2445,9 @@ class _Stub:
     def stop_listener_restarts(self) -> None:
         pass
 
+    def stop_starts(self) -> list:
+        return []
+
     async def listen(self, *args, **kwargs) -> None:
         pass
 
@@ -2452,7 +2455,7 @@ class _Stub:
         pass
 
 
-def _task_module_stop(tmp_path, monkeypatch):
+def _task_module_stop(tmp_path, monkeypatch, on_stopping=lambda callback: None):
     """The task module initialized on a stand-in server, its spool root ``tmp_path``; returns the server's stop hook."""
     import types
 
@@ -2470,9 +2473,25 @@ def _task_module_stop(tmp_path, monkeypatch):
         app=types.SimpleNamespace(state=types.SimpleNamespace()),
         add_socket=lambda *args, **kwargs: None,
         add_route=lambda *args, **kwargs: None,
+        on_stopping=on_stopping,
     )
     task_module.initModule(server, {})
     return server._user_shutdown
+
+
+@pytest.mark.asyncio
+async def test_the_task_module_stops_the_starts_when_the_servers_stop_begins(tmp_path, monkeypatch):
+    """The hook waits for the open calls first, so the starts they wait for are stopped before it (#4532).
+
+    The hook stops them too: a server that never began to serve runs the hook alone.
+    """
+    calls, begun, registered = [], [object()], []
+    monkeypatch.setattr(_Stub, 'stop_starts', lambda self: calls.append('stop_starts') or begun)
+    stop = _task_module_stop(tmp_path, monkeypatch, on_stopping=registered.append)
+    (stopping,) = registered
+    assert stopping() is begun and calls == ['stop_starts']
+    await stop()
+    assert calls == ['stop_starts'] * 2
 
 
 @pytest.mark.asyncio

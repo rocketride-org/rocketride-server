@@ -1,3 +1,7 @@
+---
+description: "Agent guide to the rocketride command line: every workspace, validate, task and store command, and which flags only the Python or TypeScript CLI has."
+---
+
 # RocketRide — The `rocketride` command line
 
 The `rocketride` command is installed with the SDK in either language

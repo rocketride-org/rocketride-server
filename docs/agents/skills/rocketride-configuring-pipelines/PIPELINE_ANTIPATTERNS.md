@@ -1,3 +1,7 @@
+---
+description: "Observed mistakes when configuring RocketRide nodes and assembling a .pipe file, as a checklist to run before validate()."
+---
+
 # Pipeline Anti-Patterns & Checklist
 
 **Load this when:** configuring a node or assembling the `.pipe` — run the 9-point checklist as a

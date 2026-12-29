@@ -2044,6 +2044,7 @@ class DockerLauncher(Launcher):
                 ['cp', '-', f'{container_id}:{CONST_CONTAINER_DATA_PATH}'],
                 stdin=task_tar(spec.task_file, *owner, files=staged),
             )
+            spec.hand_over()
             process = await self._cli.attach(['start', '-a', '-i', container_id])
             # Why the last inspect failed, if it did: kept here so a timeout can still say
             last_inspect = _LastInspect()

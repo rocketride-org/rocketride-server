@@ -148,6 +148,14 @@ def _spec(**overrides) -> LaunchSpec:
     return LaunchSpec(**values)
 
 
+@pytest.mark.parametrize('line, told', [(None, 1), (b'{"v": 1}\n', 0)], ids=['no line due', 'a line due'])
+def test_a_task_that_still_waits_for_its_line_is_not_handed_over(line, told):
+    """It does no work before the line, which goes out only as the start returns (#4532)."""
+    said = []
+    _spec(launch_line=line, on_hand_over=lambda: said.append(1)).hand_over()
+    assert len(said) == told
+
+
 def test_the_flag_is_on_the_command_line_exactly_when_a_line_is_due_and_the_line_never_is():
     """``--launch-line`` with a line, none without; no byte of the line in argv or in the spec's repr.
 

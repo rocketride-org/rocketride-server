@@ -2429,6 +2429,8 @@ class K8sLauncher(Launcher):
                 raise K8sError(f'kubectl create failed (exit {created.returncode}): {detail}')
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
+            # Until its start stream comes the pod only waits for it
+            spec.hand_over()
             await self._send(process, payload, spec.scrub)
             try:
                 if pod.vanished:

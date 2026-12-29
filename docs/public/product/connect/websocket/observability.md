@@ -1,5 +1,6 @@
 ---
 title: WebSocket Events
+description: "Live RocketRide observability over the engine WebSocket: task lifecycle, periodic status, resource metrics and per-component flow traces."
 ---
 
 # WebSocket Events

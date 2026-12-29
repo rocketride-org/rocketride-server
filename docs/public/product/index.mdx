@@ -27,6 +27,17 @@ RocketRide is an open source AI meta-harness with an enterprise-grade runtime bu
 
 </div>
 
+<span className="rr-kicker">Start here</span>
+## Connect your coding agent
+
+RocketRide Cloud serves a hosted MCP server at `https://api.rocketride.ai/mcp`. In Claude Code, run `/mcp` first: if your claude.ai account already has the RocketRide connector, it is listed there, so use it. Otherwise add the server, then run `/mcp` to sign in:
+
+```bash
+claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
+```
+
+For an API key, Codex, Cursor or a local engine, see [Connect a coding agent](/quickstart/coding-agents).
+
 <span className="rr-kicker">01 · Build</span>
 ## Build your first agent
 
@@ -52,6 +63,8 @@ New to RocketRide? Start here: run a working pipeline and pick up the core conce
     Install the VS Code extension, deploy a local runtime, and assemble a pipeline visually in minutes.
   </Card>
 </CardGrid>
+
+Need a review loop or a person's sign-off? [Human approval and review loops](/guides/human-in-the-loop) has a runnable draft, critique and revise pipeline, and [Agent Templates](/examples/agent-templates) has seven agent templates to start from.
 
 <span className="rr-kicker">02 · Run</span>
 ## Choose how you run RocketRide

@@ -1,3 +1,7 @@
+---
+description: "What must pass before a pull request can merge, and how to reproduce each CI check on your own machine."
+---
+
 # CI Gates
 
 What has to pass before a PR can merge, and how to reproduce each check on your
