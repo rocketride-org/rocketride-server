@@ -127,6 +127,21 @@ test('a read is newer than the sign-in reply it began under, not than one that a
 	assert.deepEqual(await reading, { since: 'first reply', balance: 90 });
 });
 
+test('the balances are read once when the subscription is answered, taken or refused', async () => {
+	const taken = heldClient();
+	let reads = 0;
+	followBilling(taken.client, () => void reads++);
+	await settled();
+	assert.equal(reads, 0, 'not before the answer');
+	await taken.take();
+	assert.equal(reads, 1);
+
+	const refused = heldClient();
+	followBilling(refused.client, () => void reads++);
+	await refused.refuse();
+	assert.equal(reads, 2);
+});
+
 test('a subscription that was taken is given up when the page is left', async () => {
 	const held = heldClient();
 	const unfollow = followBilling(held.client);

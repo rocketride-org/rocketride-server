@@ -93,7 +93,8 @@ export async function readUnder<T, B>(reply: { readonly current: T }, read: () =
 
 /**
  * Subscribes to the org's billing events, best effort as in the account
- * pages: without the subscription the sign-in reply's balances stand.
+ * pages: without the subscription the balances are read once, when it was
+ * refused, and stand from then on.
  *
  * The client counts subscriptions, and one it refused holds no count. So the
  * subscription is given up only once it was taken, also when the page is
@@ -101,13 +102,15 @@ export async function readUnder<T, B>(reply: { readonly current: T }, read: () =
  * the count of another listener of the same events.
  *
  * @param client - The connected client.
+ * @param answered - Called once the server answered the subscription, taken or refused.
  * @returns The function that gives the subscription up.
  */
-export function followBilling(client: Pick<ICreditsClient, 'addMonitor' | 'removeMonitor'>): () => void {
+export function followBilling(client: Pick<ICreditsClient, 'addMonitor' | 'removeMonitor'>, answered?: () => void): () => void {
 	const taken = client.addMonitor({ token: '*' }, ['billing']).then(
 		() => true,
 		() => false
 	);
+	if (answered) void taken.then(() => answered());
 	return () => {
 		void taken.then((held) => (held ? client.removeMonitor({ token: '*' }, ['billing']).catch(() => {}) : undefined));
 	};
@@ -142,10 +145,13 @@ export function useLiveCredits(client: ICreditsClient | null, orgId: string, cre
 				// The balances shown stand; the next credit or debit reads again
 			}
 		});
-		const unfollow = followBilling(client);
 		const unsubscribe = ConnectionManager.getInstance().on('shell:event', ({ event }) => {
 			if (event?.event === BILLING_UPDATE_EVENT) refresh();
 		});
+		// One read once the subscription is answered: the sign-in reply may be older than the balance (the plan
+		// box drawn again after a credit or debit starts from that reply), and a credit or debit between the
+		// reply and the subscription sent no event here. From then on each event reads again.
+		const unfollow = followBilling(client, refresh);
 		return () => {
 			open = false;
 			unsubscribe();
