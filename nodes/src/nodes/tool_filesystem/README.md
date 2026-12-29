@@ -143,7 +143,15 @@ was. `skip` compares against an existing **file** — a directory sharing the na
 not by itself cause a skip.
 
 **What it emits**: on the `json` lane, one `{path, url?}` object per persisted file —
-`path` is the store-relative path; `url` is a time-limited signed download URL, only
+`path` is where the caller's own `fs_*` calls (the SDK's, MCP's `fs_read`) find the
+file as given: the `.node-storage` folder, then the path the sink wrote, e.g.
+`.node-storage/output/report.md` (`@Alpha/.node-storage/out/report.md` for a target
+directory that begins with a scope word). Name a team as `@<team name>/` or
+`=team/<team id>/`: `@team/` writes to the caller's default team, but callers' paths
+no longer take `@team`, so `fs_*` refuses the path reported for it. A run with no caller writes in its rung's
+files, so there the path is relative to that team's or org's files. To hand the file
+to the File Store Source or the File System tool, which work inside `.node-storage`,
+drop the `.node-storage/` segment. `url` is a time-limited signed download URL, only
 present when **Emit download URL** (`emitUrl`) is on. Plain JSON, no Doc/chunkId
 metadata. The signed URL is minted server-side via the store's `get_url` (no agent
 `task.store` permission needed); **URL expiry (seconds)** (`urlExpiresIn`, default
@@ -234,33 +242,32 @@ pytest nodes/test/tool_filesystem/ -v
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `Pipe.source.parameters` |  |  |  |
-| `filesystem.path` | `string` | **Path**<br/>File or folder to process, relative to the .node-storage folder. A folder processes every file directly inside it. | `""` |
-| `filesystem.recursive` | `boolean` | **Recursive**<br/>When the path is a folder, also process all files in its subfolders. | `false` |
+| `parameters.path` | `string` | **Path**<br/>File or folder to process, relative to the .node-storage folder. A folder processes every file directly inside it. |  |
+| `parameters.recursive` | `boolean` | **Recursive**<br/>When the path is a folder, also process all files in its subfolders. | `false` |
 
 ### File Store (`services.store.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `filesystem.emitUrl` | `boolean` | **Emit download URL**<br/>Also include a time-limited signed download URL in the emitted JSON reference. | `false` |
-| `filesystem.onConflict` | `string` | **When the file already exists**<br/>What the sink does when the target path is already taken. 'Replace' is destructive in a way that is easy to miss: names come from the source object's BASENAME, so two inputs from different folders that share a filename resolve to the same target and the second silently replaces the first. Leave it on 'Write under a new name' unless you are deliberately re-running into the same directory. | `"unique"` |
-| `filesystem.pathWhitelist` | `array` | **Path Whitelist**<br/>Regex patterns applied to the relative path of every write using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths inside the .node-storage folder are allowed. |  |
-| `filesystem.targetDir` | `string` | **Target directory**<br/>Base directory (relative to the .node-storage folder) that lane-written files are placed under. | `"output/"` |
-| `filesystem.urlExpiresIn` | `integer` | **URL expiry (seconds)**<br/>TTL for the signed URL when 'Emit download URL' is on. Max 3600. | `3600` |
-| `filesystem.whitelistPattern` | `string` | **Path Pattern (regex)** | `""` |
+| `targetDir` | `string` | **Target directory**<br/>Base directory (relative to the .node-storage folder) that lane-written files are placed under. To write to a team's folder, begin it with @&lt;team name&gt;/ or =team/&lt;team id&gt;/, not @team/: the path reported for @team/ is one the caller's fs_* calls refuse. | `"output/"` |
+| `onConflict` | `string` | **When the file already exists**<br/>What the sink does when the target path is already taken. 'Replace' is destructive in a way that is easy to miss: names come from the source object's BASENAME, so two inputs from different folders that share a filename resolve to the same target and the second silently replaces the first. Leave it on 'Write under a new name' unless you are deliberately re-running into the same directory. | `"unique"` |
+| `emitUrl` | `boolean` | **Emit download URL**<br/>Also include a time-limited signed download URL in the emitted JSON reference. | `false` |
+| `urlExpiresIn` | `integer` | **URL expiry (seconds)**<br/>TTL for the signed URL when 'Emit download URL' is on. Max 3600. | `3600` |
+| `pathWhitelist` | `array<object>` | **Path Whitelist**<br/>Regex patterns applied to the relative path of every write using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths inside the .node-storage folder are allowed. |  |
+| `pathWhitelist[].whitelistPattern` | `string` | **Path Pattern (regex)** | `""` |
 
 ### File System (`services.tool.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `filesystem.allowDelete` | `boolean` | **Delete files**<br/>Destructive: enable only when the agent is trusted to delete files in the .node-storage folder, which every node of the caller shares. | `false` |
-| `filesystem.allowList` | `boolean` | **List directories** | `true` |
-| `filesystem.allowMkdir` | `boolean` | **Create directories** | `true` |
-| `filesystem.allowRead` | `boolean` | **Read files** | `true` |
-| `filesystem.allowStat` | `boolean` | **Stat (metadata)** | `true` |
-| `filesystem.allowWrite` | `boolean` | **Write files** | `true` |
-| `filesystem.pathWhitelist` | `array` | **Path Whitelist**<br/>Regex patterns applied to the relative path of every operation using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths inside the .node-storage folder (the caller's own, or for a run with no caller the rung's) are allowed. |  |
-| `filesystem.whitelistPattern` | `string` | **Path Pattern (regex)** | `""` |
+| `allowRead` | `boolean` | **Read files** | `true` |
+| `allowWrite` | `boolean` | **Write files** | `true` |
+| `allowList` | `boolean` | **List directories** | `true` |
+| `allowMkdir` | `boolean` | **Create directories** | `true` |
+| `allowStat` | `boolean` | **Stat (metadata)** | `true` |
+| `allowDelete` | `boolean` | **Delete files**<br/>Destructive: enable only when the agent is trusted to delete files in the .node-storage folder, which every node of the caller shares. | `false` |
+| `pathWhitelist` | `array<object>` | **Path Whitelist**<br/>Regex patterns applied to the relative path of every operation using re.search semantics: a partial match anywhere in the path is enough, so a pattern like 'secret' will also match 'notsecret/file.txt'. Anchor with ^ and $ if you need a full-path match (e.g. '^docs/.*$'). If non-empty, a path must match at least one pattern. If empty, all paths inside the .node-storage folder (the caller's own, or for a run with no caller the rung's) are allowed. |  |
+| `pathWhitelist[].whitelistPattern` | `string` | **Path Pattern (regex)** | `""` |
 
 ## Source
 

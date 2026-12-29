@@ -49,7 +49,7 @@ from ai.modules.task.task_server import TaskServer
 from ai.modules.task.trace_owner import TraceOwners
 
 from . import test_task_engine_sharing as sharing
-from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start
+from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start, frame_written
 
 catalog = sharing.catalog
 engines = sharing.engines
@@ -120,6 +120,45 @@ def test_a_tree_never_changes_hands_and_a_gone_control_takes_its_trees():
     assert owners.owner('1.1.7') is None and owners.owner('1.1.8', now=5.0) is None and len(owners) == 0
 
 
+def test_trace_owners_sweep_expires_monotonic_prefix_rerelease_and_out_of_order():
+    """sweep() retires expired entries in order, moves re-released ids to tail, and handles out-of-order timestamps."""
+    owners = TraceOwners()
+    # Claim and release 1.1.1 at t=100, 1.1.2 at t=101, then re-release 1.1.1 at t=103
+    owners.claim('1.1.1', 'ctrl-a', 1)
+    owners.release('1.1.1', now=100.0)
+    owners.claim('1.1.2', 'ctrl-a', 1)
+    owners.release('1.1.2', now=101.0)
+    owners.claim('1.1.1', 'ctrl-a', 1)
+    owners.release('1.1.1', now=103.0)
+
+    # At t = 101.0 + grace: 1.1.2 must be swept, while re-released 1.1.1 stays alive
+    t_expire_2 = 101.0 + CONST_BINDING_GRACE_SECONDS
+    owners.sweep(now=t_expire_2)
+    assert '1.1.2' not in owners._released
+    assert owners.owner('1.1.1', now=t_expire_2) is not None
+
+    # Out-of-order synthetic timestamp still sweeps accurately and restores ordered mode when drained
+    owners.claim('1.1.3', 'ctrl-a', 1)
+    owners.release('1.1.3', now=102.0)  # earlier than 103.0
+    assert owners._released_ordered is False
+    owners.sweep(now=102.0 + CONST_BINDING_GRACE_SECONDS)
+    assert '1.1.3' not in owners._released
+    assert '1.1.1' in owners._released
+    owners.sweep(now=103.0 + CONST_BINDING_GRACE_SECONDS)
+    assert not owners._released
+    assert owners._released_ordered is True
+
+    # Sustained steady-state expiration across 2x grace window keeps released set bounded
+    for i in range(40):
+        tid = f'2.1.{i}'
+        owners.claim(tid, 'ctrl-a', 1)
+        owners.release(tid, now=200.0 + i * (CONST_BINDING_GRACE_SECONDS / 10.0))
+    assert len(owners._released) <= 11
+    # Bulk burst expiration drains cleanly
+    owners.sweep(now=200.0 + 10.0 * CONST_BINDING_GRACE_SECONDS)
+    assert not owners._released
+
+
 # =============================================================================
 # ROUTING BY TRACE ID
 # =============================================================================
@@ -161,6 +200,31 @@ async def test_a_late_event_within_the_grace_still_reaches_its_owner_stamped_lat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('shared', [True, False])
+async def test_a_late_event_within_grace_reaches_owner_after_move_off_engine(catalog, engines, shared):
+    """After a move drops A's hold on the old engine, A's late event still routes to A only (R04-C04-07-b1)."""
+    ts = _server()
+    a, b = await _two_holders(ts, shared=shared)
+    old_engine = a.task
+    task_events, ops = _capture(ts)
+    _unlogged(old_engine)
+    ref = old_engine.trace_ref(7)
+    ts.trace_owners.claim(ref, a.key, 11)
+    ts.trace_owners.release(ref)
+    old_engine.release(a.key)
+    assert a.key not in old_engine.holds and b.key in old_engine.holds
+
+    await old_engine._forward_task_event(EVENT_TYPE.SSE, {'event': 'apaevt_sse', 'body': {'traceId': 7, 'type': 'x'}})
+
+    ops.assert_not_awaited()
+    task_events.assert_awaited_once()
+    kwargs = task_events.await_args.kwargs
+    assert kwargs['key'] == a.key and kwargs['opener'] == 11
+    assert kwargs['event']['body']['controlId'] == a.key and kwargs['event']['body']['late'] is True
+    assert old_engine._event_masking_keys({'traceId': 7}) == [a.key]
+
+
+@pytest.mark.asyncio
 async def test_an_event_of_a_released_tree_goes_to_ops_on_a_shared_engine_never_to_the_next_holder(catalog, engines):
     ts = _server()
     a, _b = await _two_holders(ts, shared=True)
@@ -195,6 +259,40 @@ async def test_on_a_private_engine_an_unowned_binding_is_the_owners(catalog, eng
     ops.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_a_forgotten_controls_in_flight_tree_never_leaks_to_another_holder_on_private_engine(catalog, engines):
+    """Terminating control A mid-request routes A's remaining events to ops, never to control B on the same private engine."""
+    ts = _server()
+    a, b = await _two_holders(ts, shared=False)
+    assert not a.task.shared and a.task is b.task
+    engine = a.task
+    task_events, ops = _capture(ts)
+    _unlogged(engine)
+
+    # 1. Server-numbered trace whose owner is forgotten (and released from holds): stays out of B even past grace.
+    n = engine.next_trace()
+    wire = engine.trace_ref(n)
+    ts.trace_owners.claim(wire, a.key, 11)
+    ts.trace_owners.forget_control(a.key, now=1.0)
+    engine.release(a.key)
+    await engine._forward_task_event(EVENT_TYPE.FLOW, {'event': 'apaevt_flow', 'body': {'traceId': n, 'op': 'leave'}})
+    task_events.assert_not_awaited()
+    assert ops.await_count == 1
+
+    # 2. Directly claimed trace (outside next_trace) whose owner was forgotten: also routes to ops, not B.
+    ts.trace_owners.claim(engine.trace_ref(99), a.key, 11)
+    ts.trace_owners.forget_control(a.key)
+    await engine._forward_task_event(EVENT_TYPE.SSE, {'event': 'apaevt_sse', 'body': {'traceId': 99, 'type': 'x'}})
+    task_events.assert_not_awaited()
+    assert ops.await_count == 2
+
+    # 3. Known owner that no longer holds this engine: also routes to ops, never falls back to B.
+    ts.trace_owners.claim(engine.trace_ref(100), a.key, 11)
+    await engine._forward_task_event(EVENT_TYPE.SSE, {'event': 'apaevt_sse', 'body': {'traceId': 100, 'type': 'x'}})
+    task_events.assert_not_awaited()
+    assert ops.await_count == 3
+
+
 # =============================================================================
 # ENGINE-LEVEL OUTPUT
 # =============================================================================
@@ -213,6 +311,63 @@ async def test_engine_level_output_of_a_shared_engine_is_ops_only(catalog, engin
 
     task_events.assert_not_awaited()
     assert [c.args[1]['body']['kind'] for c in ops.await_args_list] == ['apaevt_status_error', 'output']
+
+
+@pytest.mark.asyncio
+async def test_stamped_status_user_on_a_shared_engine_is_ops_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a shared engine go only to ops, never to the holder or its run log."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=True)
+    task_events, ops = _capture(ts)
+
+    appended = []
+
+    class CaptureWriter:
+        last_offered_seq = 0
+        is_live = True
+        seal_scope = ('', '')
+
+        def append(self, event):
+            appended.append(event)
+
+    async def run_log_for(_key):
+        return CaptureWriter()
+
+    a.task._run_log_for = run_log_for
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'internal'}]}},
+    )
+
+    task_events.assert_not_awaited()
+    assert appended == []
+    assert [c.args[1]['body']['kind'] for c in ops.await_args_list] == ['apaevt_status_user']
+
+
+@pytest.mark.asyncio
+async def test_stamped_status_user_on_a_private_engine_routes_to_trace_owner_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a private engine still route only to the owning control."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=False)
+    task_events, ops = _capture(ts)
+    _unlogged(a.task)
+
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {
+            'event': 'apaevt_status_user',
+            'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'owner-only'}]},
+        },
+    )
+
+    assert [c.kwargs['key'] for c in task_events.await_args_list] == [a.key]
+    ops.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -306,6 +461,17 @@ def test_project_status_passes_a_private_engines_counts_through_with_the_availab
     control.engine_starting = False
     body = control.project_status({'completedCount': 5, 'errors': ['e']}, shared=False)
     assert body['completedCount'] == 5 and body['errors'] == ['e'] and 'availability' in body['engine']
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared-engine', 'private-engine'])
+def test_project_status_counts_the_controls_own_requests_still_in_flight(shared):
+    control = TaskControl()
+    control.task = SimpleNamespace(dormant_reason=None, state=None, is_live=True)
+    control.engine_starting = False
+    control.stats = ControlStats(totalCount=4, completedCount=2, failedCount=1)
+    assert control.project_status({'totalCount': 99}, shared=shared)['inFlightCount'] == 1
+    control.stats.completedCount += 1
+    assert control.project_status({'totalCount': 99}, shared=shared)['inFlightCount'] == 0
 
 
 def test_project_status_scrubs_a_shared_engines_diagnostics_metrics_and_tokens():
@@ -500,6 +666,86 @@ def test_two_controls_on_one_private_engine_each_see_their_own_pipelines_name():
     assert status['name'] == 'acme.docBrain.webhook_1.webhook_1'
 
 
+@pytest.mark.asyncio
+async def test_multi_holder_private_engine_isolates_pipeflow_counts_and_project_id(catalog, engines):
+    """Two controls on one private engine never see each other's pipeflow, counts, or diagnostics (R04-C04-09-b1)."""
+    from rocketride import TASK_STATUS_SLOWEST_DOC
+    from ai.modules.task.commands.cmd_monitor import MonitorCommands
+
+    ts = _server()
+    a, b = await _two_holders(ts, shared=False)
+    engine = a.task
+    assert engine is b.task and not engine.shared and engine.multi_holder
+    engine._status.pipeflow.byPipe[0] = ['B-private-invoice.pdf']
+    engine._status.totalCount = 5
+    engine._status.completedCount = 5
+    engine._status.errors = ['b error']
+    engine._status.warnings = ['b warn']
+    engine._status.status = 'b running'
+    engine._status.slowestDocs = [TASK_STATUS_SLOWEST_DOC(name='B-private-invoice.pdf', elapsed=1.2)]
+    engine._status.notes = ['send to {token}']
+    b.stats.totalCount = 5
+    b.stats.completedCount = 5
+
+    st_a = a.status_view()
+    st_b = b.status_view()
+    ev_a = engine._project_status(a.key, engine._status.model_dump())
+
+    assert st_a['pipeflow']['byPipe'] == {} and ev_a['pipeflow']['byPipe'] == {}
+    assert st_a['totalCount'] == 0 and st_b['totalCount'] == 5
+    assert st_a['slowestDocs'] == [] and st_a['errors'] == [] and st_a['warnings'] == [] and st_a['status'] == ''
+    assert st_a['project_id'] == a.project_id and st_b['project_id'] == b.project_id
+    assert st_a['source'] == a.source and st_b['source'] == b.source
+    assert st_a['notes'] == [f'send to {a.address}'] and st_b['notes'] == [f'send to {b.address}']
+
+    # MonitorCommands._send_updates SUMMARY catch-up also isolates multi-holder private engines
+    mon = MonitorCommands.__new__(MonitorCommands)
+    mon._server = ts
+    mon._account_info = MagicMock()
+    mon._session_epoch = 0
+    mon._may_monitor = lambda c: True
+    mon.send_event = AsyncMock()
+    await mon._send_updates(a, EVENT_TYPE.NONE, EVENT_TYPE.SUMMARY)
+    catchup = mon.send_event.await_args.kwargs['body']
+    assert catchup['pipeflow']['byPipe'] == {} and catchup['totalCount'] == 0 and catchup['slowestDocs'] == []
+
+    # Sticky: releasing B still keeps A isolated from B's historical engine-level totals
+    engine.release(b.key)
+    assert engine.multi_holder and a.status_view()['totalCount'] == 0
+
+
+@pytest.mark.asyncio
+async def test_multi_holder_private_engine_preserves_owner_cpu_tokens_without_duplicating(catalog, engines):
+    """Switching a private engine to multi-holder retains the launch control's CPU tokens without copying to B."""
+    ts = _server()
+    a, b = await _two_holders(ts, shared=False)
+    engine = a.task
+    assert engine is b.task and not engine.shared and engine.multi_holder
+    assert engine._first_holder == a.key
+
+    engine._status.tokens.cpu_utilization = 4.2
+    engine._status.tokens.total = 4.2
+
+    st_a = a.status_view()
+    st_b = b.status_view()
+    ev_a = engine._project_status(a.key, engine._status.model_dump())
+    ev_b = engine._project_status(b.key, engine._status.model_dump())
+
+    assert st_a['tokens']['cpu_utilization'] == 4.2
+    assert st_a['tokens']['total'] == 4.2
+    assert ev_a['tokens']['cpu_utilization'] == 4.2
+    assert ev_a['tokens']['total'] == 4.2
+    assert st_b['tokens']['cpu_utilization'] == 0.0
+    assert st_b['tokens']['total'] == 0.0
+    assert ev_b['tokens']['cpu_utilization'] == 0.0
+
+    # Leaving B keeps A's CPU tokens intact (never drops to 0 under sticky multi_holder)
+    engine.release(b.key)
+    after = a.status_view()
+    assert after['tokens']['cpu_utilization'] == 4.2
+    assert after['tokens']['total'] == 4.2
+
+
 def test_project_status_fills_the_open_tool_notes_node_id_with_the_controls_source():
     """A source's `open-tool` note (plan 3.6) names the node as `{source}`: the
     last segment of the control's address IS the source's component id, so
@@ -612,6 +858,30 @@ def test_all_does_not_include_ops():
     assert not EVENT_TYPE.ALL & EVENT_TYPE.OPS
 
 
+@pytest.mark.asyncio
+async def test_model_is_masked_at_delivery_for_a_non_operator():
+    """MODEL is the model server's, every tenant's: a retained subscription delivers it to sys.admin only."""
+    conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
+    conn._monitors = {'*': EVENT_TYPE.MODEL | EVENT_TYPE.SUMMARY}
+    conn._account_info = AccountInfo(userId='u', sysPermissions=[])
+    conn.send_event = AsyncMock()
+
+    await conn.send_server_event(EVENT_TYPE.MODEL, {'event': 'apaevt_model', 'body': {'action': 'stats'}})
+    conn.send_event.assert_not_awaited()
+
+    conn._account_info = AccountInfo(userId='u', sysPermissions=['sys.admin'])
+    await conn.send_server_event(EVENT_TYPE.MODEL, {'event': 'apaevt_model', 'body': {'action': 'stats'}})
+    conn.send_event.assert_awaited_once_with('apaevt_model', body={'action': 'stats'})
+
+
+def test_all_does_not_include_model():
+    """An existing ALL subscriber is sent no model server event: an operator names MODEL."""
+    assert not EVENT_TYPE.ALL & EVENT_TYPE.MODEL
+    assert EVENT_TYPE.MODEL.value == 1 << 11
+    assert EVENT_TYPE['MODEL'] is EVENT_TYPE.MODEL
+
+
 # =============================================================================
 # THE DATA PATH CLAIMS AND RELEASES TREES
 # =============================================================================
@@ -622,7 +892,8 @@ def engine_log(monkeypatch):
     """An engine whose open answers tree 7 on slot 1."""
     sent = []
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         sent.append(request['arguments'])
         if request['arguments'].get('subcommand') == 'open':
             return {'body': {'pipeId': 1, 'traceId': '1.1.7'}}
@@ -691,8 +962,9 @@ async def test_a_one_frame_requests_tree_is_its_controls_before_the_frame_goes_o
     conn = _data_conn(ts, control)
     during = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
         """The engine: the tree runs under the number the server's ``_caller`` named."""
+        frame_written(on_send)
         arguments = request['arguments']
         tree = self.trace_ref(arguments['_caller']['traceId'])
         owner = ts.trace_owners.owner(tree)
@@ -743,7 +1015,8 @@ async def test_a_one_frame_request_that_ran_under_another_id_than_the_one_claime
     conn = _data_conn(ts, control)
     seen = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         seen['claimed'] = self.trace_ref(request['arguments']['_caller']['traceId'])
         return {'body': {'objects': 1, 'traceId': '1.999.1'}}
 
@@ -766,7 +1039,9 @@ async def test_a_one_frame_request_the_engine_fails_counts_failed_and_releases_i
     conn = _data_conn(ts, control)
     seen = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        # Written, and the engine failed it
+        frame_written(on_send)
         seen['tree'] = self.trace_ref(request['arguments']['_caller']['traceId'])
         raise RuntimeError('gone')
 
@@ -1553,3 +1828,155 @@ async def test_what_a_fetch_hands_out_comes_back_masked_in_that_controls_engine_
     for value in (password, basic):
         assert value not in seen
     assert 'svc-writer' in seen and seen.count('***') >= 4
+
+
+@pytest.mark.asyncio
+async def test_late_flow_event_after_release_hold_uses_original_component_map(catalog, engines):
+    """After release_hold removes the old Drain, late flow events still translate stack indexes via the request's map."""
+    ts = _server()
+    old_pipeline = {
+        'schema': 2,
+        'project_id': 'proj-1',
+        'source': 'webhook_old',
+        'components': [
+            {'id': 'webhook_old', 'provider': 'rocketride.webhook', 'config': {}},
+            {
+                'id': 'prompt_old',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'webhook_old'}],
+            },
+        ],
+    }
+    new_pipeline = {
+        'schema': 2,
+        'project_id': 'proj-1',
+        'source': 'webhook_new',
+        'components': [
+            {'id': 'webhook_new', 'provider': 'rocketride.webhook', 'config': {}},
+            {
+                'id': 'prompt_new',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'webhook_new'}],
+            },
+        ],
+    }
+    control = await _start(ts, old_pipeline)
+    old_engine = control.task
+    old_map = control.index_map
+    task_events, _ = _capture(ts)
+    logs = _logged(old_engine)
+
+    wire = old_engine.trace_ref(7)
+    ts.trace_owners.claim(wire, control.key, 11, index_map=old_map)
+
+    # Control switches to a replacement pipeline whose stack indexes map to different author IDs,
+    # then drops its hold and Drain on old_engine and closes the trace into grace.
+    control.pipeline = new_pipeline
+    control.source = 'webhook_new'
+    control.index_cache = None
+    assert control.index_map.author('0') == 'webhook_new'
+    assert control.index_map.author('1') == 'prompt_new'
+    old_engine.release(control.key)
+    control.draining = []
+    ts.trace_owners.release(wire)
+
+    await old_engine.on_event(
+        {
+            'event': 'apaevt_flow',
+            'body': {'op': 'enter', 'component': '1', 'pipes': ['doc-1', '0', '1'], 'traceId': 7},
+        }
+    )
+
+    flow_deliveries = [
+        call.kwargs['event']['body']
+        for call in task_events.await_args_list
+        if call.kwargs.get('key') == control.key and call.kwargs['event'].get('event') == 'apaevt_flow'
+    ]
+    assert len(flow_deliveries) == 1
+    assert flow_deliveries[0]['component'] == 'prompt_old'
+    assert flow_deliveries[0]['pipes'] == ['doc-1', 'webhook_old', 'prompt_old']
+    logged_body = logs[0].append.call_args.args[0]['body']
+    assert logged_body['component'] == 'prompt_old'
+    assert logged_body['pipes'] == ['doc-1', 'webhook_old', 'prompt_old']
+
+
+@pytest.mark.asyncio
+async def test_late_flow_event_keeps_original_component_map_when_resolve_crosses_grace_deadline(
+    catalog, engines, monkeypatch
+):
+    """#4987417840: capturing the owner's index_map at route acceptance preserves component IDs past grace expiry."""
+    ts = _server()
+    old_pipeline = {
+        'schema': 2,
+        'project_id': 'proj-1',
+        'source': 'webhook_old',
+        'components': [
+            {'id': 'webhook_old', 'provider': 'rocketride.webhook', 'config': {}},
+            {
+                'id': 'prompt_old',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'webhook_old'}],
+            },
+        ],
+    }
+    new_pipeline = {
+        'schema': 2,
+        'project_id': 'proj-1',
+        'source': 'webhook_new',
+        'components': [
+            {'id': 'webhook_new', 'provider': 'rocketride.webhook', 'config': {}},
+            {
+                'id': 'prompt_new',
+                'provider': 'rocketride.prompt',
+                'config': {},
+                'input': [{'lane': 'questions', 'from': 'webhook_new'}],
+            },
+        ],
+    }
+    control = await _start(ts, old_pipeline)
+    old_engine = control.task
+    old_map = control.index_map
+    task_events, _ = _capture(ts)
+    logs = _logged(old_engine)
+
+    wire = old_engine.trace_ref(9)
+    ts.trace_owners.claim(wire, control.key, 11, index_map=old_map)
+
+    control.pipeline = new_pipeline
+    control.source = 'webhook_new'
+    control.index_cache = None
+    old_engine.release(control.key)
+    control.draining = []
+    ts.trace_owners.release(wire)
+
+    # Simulate the grace deadline expiring while _resolve_run_logs awaits.
+    orig_resolve = old_engine._resolve_run_logs
+
+    async def expire_during_resolve(targets, trace_id=None, **kwargs):
+        ts.trace_owners._released.pop(wire, None)
+        assert ts.trace_owners.owner(wire) is None
+        return await orig_resolve(targets, trace_id, **kwargs)
+
+    monkeypatch.setattr(old_engine, '_resolve_run_logs', expire_during_resolve)
+
+    await old_engine.on_event(
+        {
+            'event': 'apaevt_flow',
+            'body': {'op': 'leave', 'component': '1', 'pipes': ['doc-1', '0', '1'], 'traceId': 9},
+        }
+    )
+
+    flow_deliveries = [
+        call.kwargs['event']['body']
+        for call in task_events.await_args_list
+        if call.kwargs.get('key') == control.key and call.kwargs['event'].get('event') == 'apaevt_flow'
+    ]
+    assert len(flow_deliveries) == 1
+    assert flow_deliveries[0]['component'] == 'prompt_old'
+    assert flow_deliveries[0]['pipes'] == ['doc-1', 'webhook_old', 'prompt_old']
+    logged_body = logs[0].append.call_args.args[0]['body']
+    assert logged_body['component'] == 'prompt_old'
+    assert logged_body['pipes'] == ['doc-1', 'webhook_old', 'prompt_old']

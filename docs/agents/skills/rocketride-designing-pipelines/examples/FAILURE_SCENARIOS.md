@@ -1,3 +1,7 @@
+---
+description: "Negative examples for pipeline design: tempting mistakes, what goes wrong when you make them, and the correct move for each."
+---
+
 # Failure Scenarios (what NOT to do)
 
 Negative examples. Weak models improve markedly with explicit "this is wrong, here's why."
@@ -45,7 +49,7 @@ quote it. Submitted ≠ succeeded.
 ## ❌ Hardcoding a secret
 > `"apikey": "sk-..."` (or `"apikey": "${ROCKETRIDE_OPENAI_KEY}"`)
 **Wrong:** a literal leaks the key into the pipe file; either way the node takes no `apikey`, so validate refuses it.
-**Right:** the key is a field of a connection: the user adds one in Settings > Agent Connections (over MCP, `list_integrations` gives the setup steps to relay), and the node's config names it, `"connection": "OpenAI"`. The config holds no key.
+**Right:** the key is a field of a connection: the user adds one in Settings > Agent Connections (over MCP, `describe_component` gives the setup steps to relay), and the node's config names it, `"connection": "OpenAI"`. The config holds no key.
 
 ## ❌ Blocking the event loop when running
 > Using `input("Question: ")` or `time.sleep` inside the async run.

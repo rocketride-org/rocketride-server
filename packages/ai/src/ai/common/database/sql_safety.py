@@ -76,6 +76,22 @@ _WRITING_CLAUSE = re.compile(
     re.IGNORECASE,
 )
 
+# A numeric literal (hex, binary, integer, decimal, or scientific, with optional single ``_`` digit
+# separators) followed by an optional ASCII letter or underscore (e.g. ``1.0INTO``). MySQL ends the
+# number at the first non-numeric character, whereas ``\b`` sees no word boundary between a digit and
+# a letter. Matching the full literal greedily in group 1 with an optional trailing character in
+# group 2 avoids backtracking into un-glued literals like ``0xdeadbeef`` or ``1e0``.
+_HEX_DIGITS = r'[0-9A-Fa-f](?:_?[0-9A-Fa-f])*'
+_BIN_DIGITS = r'[01](?:_?[01])*'
+_DEC_DIGITS = r'[0-9](?:_?[0-9])*'
+_GLUED_NUMBER = re.compile(
+    rf'(?<![\w$])('
+    rf'0[xX]{_HEX_DIGITS}'
+    rf'|0[bB]{_BIN_DIGITS}'
+    rf'|(?:{_DEC_DIGITS}(?:\.(?:{_DEC_DIGITS})?)?|\.{_DEC_DIGITS})(?:[eE][+-]?{_DEC_DIGITS})?'
+    rf')([A-Za-z_])?'
+)
+
 
 def _mask_quoted(sql: str, i: int, quote: str, backslash: bool, out: list[str]) -> int:
     """Copy a quoted region that starts at ``sql[i]`` to ``out``, its contents blanked.
@@ -270,6 +286,19 @@ def _mask_mysql(sql: str) -> str | None:
     return ''.join(out)
 
 
+def _normalize_glued_numbers(sql: str) -> str:
+    """Insert a space between a numeric literal and an immediately following ASCII letter or underscore.
+
+    Args:
+        sql: Masked SQL text.
+
+    Returns:
+        The text with glued numeric literals separated from trailing ASCII letters or underscores,
+        leaving un-glued numeric literals intact.
+    """
+    return _GLUED_NUMBER.sub(lambda m: f'{m.group(1)} {m.group(2)}' if m.group(2) else m.group(1), sql)
+
+
 def _is_read_shaped(masked: str | None) -> bool:
     """Return True if the masked text holds at most one statement, a SELECT that does not write or lock.
 
@@ -281,8 +310,10 @@ def _is_read_shaped(masked: str | None) -> bool:
     """
     if masked is None:
         return False
+    # Separate numeric literals from immediately following keywords before ``\b`` checks run
+    normalized = _normalize_glued_numbers(masked)
     # A ';' inside a literal or a comment is blanked, so this splits real statements only
-    statements = [part.strip() for part in masked.split(';') if part.strip()]
+    statements = [part.strip() for part in normalized.split(';') if part.strip()]
     if len(statements) > 1:
         return False
     return all(

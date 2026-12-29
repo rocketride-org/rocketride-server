@@ -1,0 +1,39 @@
+name: Changelog
+
+# A pull request that changes the product brings its changelog entry as a file
+# in changelog.d/ (changelog.d/README.md); without one this check is red.
+#
+# Every event runs the job. A job skipped for a label or a title that does not
+# matter would count as a success, over the red result before it.
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, reopened, edited, synchronize, labeled, unlabeled]
+  merge_group:
+    types: [checks_requested]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  entry:
+    name: Changelog entry
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # The merge commit and HEAD^1, the base branch it is compared with
+          fetch-depth: 2
+      - name: Check that the pull request has an entry
+        if: github.event_name == 'pull_request'
+        run: node scripts/release/check-changelog-pr.mjs
+      # A merge queue run names no pull request; each was checked before it was queued
+      - name: Check the files of changelog.d/
+        if: github.event_name == 'merge_group'
+        run: node scripts/release/collect-changelog.mjs --check

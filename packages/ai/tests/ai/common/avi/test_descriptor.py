@@ -417,3 +417,42 @@ def test_forwarding_a_whole_clip_declares_its_size_and_its_origin(lane, forward,
     for key, value in extra.items():
         assert sent[key] == value
     assert 'source' not in sent
+
+
+def test_importing_descriptor_does_not_pull_reader_or_imageio_ffmpeg():
+    """Importing ``ai.common.avi.descriptor`` must not install ``avi/requirements.txt`` or load ``reader``."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    ai_src = str(Path(D.__file__).resolve().parents[3])
+    code = (
+        f'import sys; sys.path.insert(0, {ai_src!r})\n'
+        'from pathlib import Path\n'
+        'import depends, ai.common\n'
+        'calls = []\n'
+        'orig = depends.depends\n'
+        'def spy(req=None, *a, **kw):\n'
+        '    if req is not None:\n'
+        '        calls.append(Path(req).parts[-2:])\n'
+        '    return orig(req, *a, **kw)\n'
+        'depends.depends = spy\n'
+        'import ai.common.avi.descriptor\n'
+        'assert ("avi", "requirements.txt") not in calls, f"avi depends() was called: {calls}"\n'
+        'assert "ai.common.avi.reader" not in sys.modules\n'
+        'assert "imageio_ffmpeg" not in sys.modules\n'
+    )
+    proc = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+
+
+def test_avi_package_lazy_exports():
+    """``ai.common.avi`` still exposes ``AVIReader`` and ``VideoFrameExtractor`` lazily via ``__getattr__``."""
+    import ai.common.avi as avi
+    from ai.common.avi.frame import VideoFrameExtractor
+    from ai.common.avi.reader import AVIReader
+
+    assert avi.AVIReader is AVIReader
+    assert avi.VideoFrameExtractor is VideoFrameExtractor
+    with pytest.raises(AttributeError):
+        _ = avi.nonexistent_avi_symbol

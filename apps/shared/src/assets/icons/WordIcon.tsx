@@ -32,6 +32,7 @@ import { IIconProps } from './types';
  * @param props - Standard icon props for controlling color, size, style, and opacity.
  */
 const WordIcon: FunctionComponent<IIconProps> = ({
+	// Literal: Microsoft Word's own brand blue (third-party file-type mark); no theme token
 	color = '#1565C0',
 	height = '20',
 	style,

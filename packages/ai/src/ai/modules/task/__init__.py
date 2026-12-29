@@ -3,7 +3,6 @@ from typing import Dict, Any
 from ai.web import WebServer
 from .task_server import TaskServer
 from .task_scheduler import TaskScheduler
-from .run_log import sweep_spool_root
 from .task_home import start_task_home_sweep
 from .fetch import handle_fetch, handle_fetch_dir
 
@@ -22,14 +21,6 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         - PUT `/pipe/process`: Calls `pipe_Process` to handle pipe processing requests.
 
     """
-    # Run-log startup hygiene: delete the spool folders of server processes
-    # that are gone. Recovery is store-side only, so leftover spool state
-    # is never salvaged — this just prevents disk leaks on hosts whose
-    # filesystem (unlike a replaced K8s container) survives restarts. A
-    # server still running on this machine keeps its spool (its folder is
-    # named with its pid, and the sweep skips a running one's).
-    sweep_spool_root()
-
     # The launch homes a previous server left (killed, or a removal that
     # failed): removed once a day old and their server gone, on a daemon
     # thread of their own so the start does not wait (task_home)
@@ -49,6 +40,11 @@ def initModule(server: WebServer, config: Dict[str, Any]):
     server.app.state.scheduler = scheduler
     scheduler.start()
 
+    # The MCP search index: this engine's own address, and the function rows brought up to date
+    from . import search_index
+
+    search_index.start(server)
+
     # The app BUILD WORKER: compiles deployed app source zips into their
     # servable dist/ trees. Lives beside the scheduler (same lifecycle
     # ownership); its startup sweep requeues builds a previous process left
@@ -57,7 +53,6 @@ def initModule(server: WebServer, config: Dict[str, Any]):
 
     build_worker = init_worker(task_server)
     server.app.state.app_build = build_worker
-    build_worker.start()
 
     async def _shutdown() -> None:
         # The live runs' recordings first: the build worker and the scheduler
@@ -67,17 +62,21 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         # meanwhile) spends what is left of it, and never less than a 2 s
         # floor (run_log._STOP_SEAL_FLOOR_SECONDS) once the deadline has
         # passed, so such a run still gets its end; never a fresh bound. No
-        # listener restarts behind either seal. A failure never stops the
-        # shutdown
+        # listener restarts behind either seal. The starts still under way
+        # are stopped here for a server that never began to serve: the
+        # scheduler, whose stop waits for its own, was running already. A
+        # failure never stops the shutdown
         from ai.constants import CONST_LOG_STOP_SEAL_SECONDS
         from ai.modules.task.run_log import end_live_runs, release_process_spool_dirs
 
         deadline = asyncio.get_running_loop().time() + CONST_LOG_STOP_SEAL_SECONDS
-        task_server.stop_listener_restarts()
+        task_server.stop_starts()
         try:
             await end_live_runs(deadline=deadline)
-        except Exception:
-            pass
+        except Exception as e:
+            from rocketlib import warning
+
+            warning(f'Run-log close at shutdown failed: {e}')
         await build_worker.shutdown()
         await scheduler.shutdown()
         await task_server.shutdown(seal_deadline=deadline)
@@ -87,6 +86,8 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         release_process_spool_dirs()
 
     server._user_shutdown = _shutdown
+    # The hook waits for the open calls first, and a call may be waiting for a task to start
+    server.on_stopping(task_server.stop_starts)
 
     # Register our routes - authentication handled in listen() before accepting
     server.add_socket('/task/service', task_server.listen, public=True)

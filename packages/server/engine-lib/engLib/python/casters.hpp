@@ -109,8 +109,8 @@ public:
     // Conversion from C++ to Python (Text to py::str)
     static py::handle cast(const Text &src, py::return_value_policy policy,
                            py::handle parent) {
-        return py::str(src)
-            .release();  // Converts std::string (Text) to Python str
+        return py::str(src.data(), src.size())
+            .release();  // Converts Text to Python str preserving embedded NULs
     }
 };
 

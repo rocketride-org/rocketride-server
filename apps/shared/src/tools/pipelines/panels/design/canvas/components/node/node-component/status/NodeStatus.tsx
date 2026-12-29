@@ -188,11 +188,11 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 				<div style={styles.footer}>
 					<div style={styles.sourceFooterMain}>
 						<span style={styles.footerText}>
-							<span style={{ color: 'var(--rr-success)' }}>{completedCount} done</span>
+							<span style={{ color: 'var(--rr-color-success)' }}>{completedCount} done</span>
 							{failedCount > 0 && (
 								<>
 									{' · '}
-									<span style={{ color: 'var(--rr-error)' }}>{failedCount} errors</span>
+									<span style={{ color: 'var(--rr-color-error)' }}>{failedCount} errors</span>
 								</>
 							)}
 							<span style={{ color: 'var(--rr-text-disabled)', marginLeft: '2px' }}> · {formatElapsedTime(elapsed)}</span>
@@ -243,7 +243,7 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 					<div style={styles.footer}>
 						<div style={styles.sourceFooterMain}>
 							<span style={styles.footerText}>
-								<span style={{ color: 'var(--rr-error)' }}>✕ Failed to start</span>
+								<span style={{ color: 'var(--rr-color-error)' }}>✕ Failed to start</span>
 							</span>
 							{statusLink}
 						</div>
@@ -263,12 +263,12 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 				<div style={styles.footer}>
 					<div style={styles.sourceFooterMain}>
 						<span style={styles.footerText}>
-							{!hasErrors && <span style={{ color: 'var(--rr-success)' }}>✓ </span>}
-							<span style={{ color: 'var(--rr-success)' }}>{completedCount} done</span>
+							{!hasErrors && <span style={{ color: 'var(--rr-color-success)' }}>✓ </span>}
+							<span style={{ color: 'var(--rr-color-success)' }}>{completedCount} done</span>
 							{failedCount > 0 && (
 								<>
 									{' · '}
-									<span style={{ color: 'var(--rr-error)' }}>{failedCount} errors</span>
+									<span style={{ color: 'var(--rr-color-error)' }}>{failedCount} errors</span>
 								</>
 							)}
 							<span style={{ color: 'var(--rr-text-disabled)', marginLeft: '2px' }}> · {formatElapsedTime(elapsedFinal)}</span>
@@ -303,7 +303,7 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 					<span style={styles.pipesLabel}>Pipes</span>
 					<div style={styles.progressBarContainer}>
 						<div style={{ height: 3, borderRadius: 2, marginTop: 5, backgroundColor: 'var(--rr-border)', overflow: 'hidden' }}>
-							<div style={{ width: `${progressPercentage}%`, height: '100%', backgroundColor: 'var(--rr-success)', borderRadius: 2, transition: 'width 0.1s ease-in-out' }} />
+							<div style={{ width: `${progressPercentage}%`, height: '100%', backgroundColor: 'var(--rr-color-success)', borderRadius: 2, transition: 'width 0.1s ease-in-out' }} />
 						</div>
 					</div>
 					<span style={styles.pipesCount}>
@@ -323,7 +323,7 @@ export default function NodeStatus({ componentProvider, isSourceNode, taskStatus
 const styles = {
 	footer: {
 		borderTop: '1px solid var(--rr-border)',
-		backgroundColor: 'var(--rr-bg-surface)',
+		backgroundColor: 'var(--rr-bg-paper)',
 		padding: '0.4rem 0.6rem 0.2rem',
 		fontSize: 'var(--rr-font-size-xs)',
 		borderRadius: 0,
@@ -357,7 +357,7 @@ const styles = {
 	} as React.CSSProperties,
 	errorMessage: {
 		fontSize: '9px',
-		color: 'var(--rr-error)',
+		color: 'var(--rr-color-error)',
 		marginTop: '3px',
 		opacity: 0.85,
 		display: 'block',
@@ -370,19 +370,19 @@ const styles = {
 		height: '2px',
 		marginTop: '5px',
 		borderRadius: '1px',
-		backgroundColor: 'var(--rr-success)',
+		backgroundColor: 'var(--rr-color-success)',
 	} as React.CSSProperties,
 	accentBarWarning: {
 		height: '2px',
 		marginTop: '5px',
 		borderRadius: '1px',
-		backgroundColor: 'var(--rr-warning)',
+		backgroundColor: 'var(--rr-color-warning)',
 	} as React.CSSProperties,
 	accentBarError: {
 		height: '2px',
 		marginTop: '5px',
 		borderRadius: '1px',
-		backgroundColor: 'var(--rr-error)',
+		backgroundColor: 'var(--rr-color-error)',
 	} as React.CSSProperties,
 
 	// Non-source node pipes footer

@@ -35,7 +35,9 @@ import abc
 import asyncio
 import json
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
+
+from rocketlib import debug, warning
 
 from ai.constants import CONST_LAUNCH_LINE_MAX_BYTES
 from hosting import (
@@ -86,6 +88,17 @@ CONST_ENV_NODES_DIR = 'nodes'
 
 #: The engine's folder inside the task image (its WORKDIR): a container's or a pod's launch folder is under it
 CONST_CONTAINER_ENGINE_DIR = '/opt/rocketride'
+
+#: The refusals after which one pass over a runtime's leftovers ends: a runtime that removes nothing is asked at most
+#: ten times a pass, not once for each thing it kept
+CONST_LEFTOVERS_REFUSED_PER_PASS = 10
+
+#: The leftovers held at once before no more are taken, but for those that keep a port: a runtime that never removes
+#: anything must not fill the engine's memory
+CONST_LEFTOVERS_HELD = 1000
+
+#: Seconds between two sweeps of the starts nobody waits for any more, whichever engine made them
+CONST_ABANDONED_SWEEP_EVERY = 300.0
 
 # The launch line's format; the engine refuses any other version
 LAUNCH_LINE_VERSION = 1
@@ -216,6 +229,19 @@ class LaunchSpec:
     # start's error, with the values the engine masks in the task's output (TaskEngine.masked_cut_text); it gets the
     # text the runtime read, before the 4000-character cut
     scrub: Callable[[str], str] = field(default=as_written, repr=False, compare=False)
+    # Told by hand_over(); a start cut short after it may have left work done
+    on_hand_over: Optional[Callable[[], None]] = field(default=None, repr=False, compare=False)
+
+    def hand_over(self) -> None:
+        """
+        Say that the task is about to get what it needs to work: every runtime calls this as it starts it.
+
+        Called before the step that does it, since a stop can cut that step short with the task already at work.
+        A task that is due a launch line works only once it has the line, which goes out as the start returns: for
+        one, nothing is said.
+        """
+        if self.on_hand_over is not None and self.launch_line is None:
+            self.on_hand_over()
 
 
 def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
@@ -351,6 +377,192 @@ async def finish_through_cancels(work: Awaitable[T]) -> T:
     return running.result()
 
 
+# Seconds the pipes of a killed command are read for
+CONST_DRAIN_TIMEOUT = 0.5
+
+
+async def drain_killed(process: asyncio.subprocess.Process) -> None:
+    """
+    Read a killed command's pipes to their end, so that it is reaped, but not for long.
+
+    A helper the command started (a credential plugin, ``ssh``) can outlive it with the pipes open:
+    waiting for that one would undo the bound the command was killed at. This side of them is closed then.
+
+    Args:
+        process: The killed command.
+    """
+    try:
+        await asyncio.wait_for(process.communicate(), CONST_DRAIN_TIMEOUT)
+    except asyncio.TimeoutError:
+        # asyncio closes a pipe only once it was read to its end, and has no public call for it
+        transport = getattr(process, '_transport', None)
+        if transport is not None:
+            transport.close()
+
+
+class OutputTooLong(Exception):
+    """A command printed more than its caller takes."""
+
+
+async def communicate_within(
+    process: asyncio.subprocess.Process, limit: int, stdin: Optional[bytes] = None
+) -> Tuple[bytes, bytes]:
+    """
+    ``process.communicate()`` for a command whose output someone else can grow: it never holds more than the limit.
+
+    Past the limit the command is killed, and the rest of its output is read and dropped. Its stdin stays open
+    until it ends, unlike ``communicate``'s: a server it carries a request to may take the end of the input for
+    a caller that left.
+
+    Args:
+        process: The command, with its stdout and stderr piped.
+        limit: The bytes taken of each.
+        stdin: What to feed it, if any: less than a pipe holds, as nobody reads its output meanwhile.
+
+    Returns:
+        Its stdout and stderr.
+
+    Raises:
+        OutputTooLong: If either is longer.
+    """
+    over = False
+
+    async def read(stream: asyncio.StreamReader) -> bytes:
+        """One stream to its end, at most ``limit`` bytes of it kept."""
+        nonlocal over
+        kept = bytearray()
+        while chunk := await stream.read(limit):
+            if not over:
+                kept += chunk
+            if len(kept) > limit:
+                over = True
+                kept.clear()
+                if process.returncode is None:
+                    try:
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+        return bytes(kept)
+
+    if stdin is not None:
+        process.stdin.write(stdin)
+    stdout, stderr = await asyncio.gather(read(process.stdout), read(process.stderr))
+    await process.wait()
+    if over:
+        raise OutputTooLong(f'more than {limit} bytes of output')
+    return stdout, stderr
+
+
+class Leftovers:
+    """
+    What a runtime made for a task and could not remove: held by its name, its removal tried again until it is gone.
+
+    The run it was made for is over, so nothing else asks for it again before the engine's next start, whose sweep
+    looks under that engine's own instance id only. ``TaskServer``'s cleanup loop asks for a pass once a minute
+    (``Launcher.cleanup_leftovers``). A pass also runs the runtime's sweep of abandoned starts, when it is due. All
+    is held in memory: an engine that ends lets go of it.
+    """
+
+    def __init__(self) -> None:
+        """Hold nothing yet."""
+        # By name: what removes it, and what follows once it is gone
+        self._held: Dict[str, Tuple[Callable[[], Awaitable[Any]], Optional[Callable[[], None]]]] = {}
+        # The pass that runs, or the last one (a reference keeps it alive)
+        self._pass: Optional[asyncio.Task] = None
+        # When the next sweep of abandoned starts is due, by the loop's clock; None before the first
+        self._sweep_due: Optional[float] = None
+        # The last sweep failed, and the log has said so
+        self._sweep_failed = False
+
+    def hold(
+        self,
+        name: str,
+        remove: Callable[[], Awaitable[Any]],
+        why: BaseException,
+        gone: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """
+        Take over a thing whose removal failed; one already held stays as it is.
+
+        Args:
+            name: What it is called, for the log too.
+            remove: Removes it: returns once it is gone or the cluster took the delete, raises when it may stay.
+            why: What its removal failed with.
+            gone: Called once when it is gone; only for one that keeps a port taken.
+        """
+        if name in self._held:
+            return
+        reason = str(why) or type(why).__name__
+        if isinstance(why, asyncio.CancelledError):
+            reason = 'its removal was cut short'
+        # One that keeps a port is held all the same, or the port never comes back; there are no more of them than ports
+        if gone is None and len(self._held) >= CONST_LEFTOVERS_HELD:
+            warning(
+                f'{name} was not removed ({reason}); it may still run, and the engine does not try again: '
+                f'{len(self._held)} others wait for that already'
+            )
+            return
+        self._held[name] = (remove, gone)
+        warning(
+            f'{name} was not removed ({reason}); it may still run, and the engine keeps trying, about once a minute'
+        )
+
+    def look(self, sweep: Optional[Callable[[], Awaitable[None]]] = None) -> None:
+        """
+        Start a pass in the background, unless there is nothing to do or the last pass still runs.
+
+        Args:
+            sweep: Removes the starts nobody waits for any more; run after what is held, once every
+                ``CONST_ABANDONED_SWEEP_EVERY`` seconds. None: the runtime is not ready for it.
+        """
+        if self._pass is not None and not self._pass.done():
+            return
+        now = asyncio.get_running_loop().time()
+        if sweep is not None and (self._sweep_due is None or now >= self._sweep_due):
+            self._sweep_due = now + CONST_ABANDONED_SWEEP_EVERY
+        else:
+            sweep = None
+        if self._held or sweep is not None:
+            self._pass = asyncio.ensure_future(self._run(sweep))
+
+    async def _run(self, sweep: Optional[Callable[[], Awaitable[None]]]) -> None:
+        """One pass: what is held, then the sweep if one is due; of sweeps that fail in a row the first is a warning."""
+        await self._try_again()
+        if sweep is None:
+            return
+        try:
+            await sweep()
+        except Exception as e:
+            said = f'The sweep of abandoned task starts failed, and the engine keeps trying: {e}'
+            if self._sweep_failed:
+                debug(said)
+            else:
+                warning(said)
+            self._sweep_failed = True
+        else:
+            self._sweep_failed = False
+
+    async def _try_again(self) -> None:
+        """Try to remove everything held, those not reached by the last pass first."""
+        refused = 0
+        for name, held in list(self._held.items()):
+            remove, gone = held
+            try:
+                await remove()
+            except Exception as e:
+                debug(f'{name} is still not removed: {e}')
+                # Behind the others: a pass that ends early leaves them to the next one
+                self._held[name] = self._held.pop(name)
+                refused += 1
+                if refused == CONST_LEFTOVERS_REFUSED_PER_PASS:
+                    return
+                continue
+            del self._held[name]
+            debug(f'{name} is gone')
+            if gone is not None:
+                gone()
+
+
 class Launch(abc.ABC):
     """One started task, shaped like ``asyncio.subprocess.Process``.
 
@@ -447,6 +659,13 @@ class Launcher(abc.ABC):
     async def prepare(self) -> None:
         """One-time work before the first task; ``TaskServer`` runs it at start."""
 
+    def cleanup_leftovers(self) -> None:
+        """
+        Remove what an earlier removal could not; ``TaskServer`` asks once a minute, and does not wait.
+
+        A runtime that leaves nothing behind has nothing to do.
+        """
+
     @property
     @abc.abstractmethod
     def task_data_path(self) -> str:
@@ -454,4 +673,9 @@ class Launcher(abc.ABC):
 
     @abc.abstractmethod
     async def start(self, spec: LaunchSpec) -> Launch:
-        """Start a task; on any failure release what was taken and raise."""
+        """
+        Start a task; on any failure release what was taken and raise.
+
+        A runtime calls ``spec.hand_over()`` right before the step after which the task can work: without it, a
+        start cut short later tells the caller that nothing ran.
+        """

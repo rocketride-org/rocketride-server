@@ -1,0 +1,17 @@
+{
+  "title": "Date difference tool",
+  "version": "1.0.0",
+  "protocol": "DEV.lookup_tool://",
+  "path": "nodes.DEV__lookup_tool",
+  "prefix": "lookup_tool",
+  "node": "python",
+  "register": "filter",
+  "classType": ["tool"],
+  "capabilities": ["invoke"],
+  "description": ["A tool an agent can call: counts the days between two dates."],
+  "tile": [],
+  "lanes": {},
+  "properties": [
+    { "name": "max_days", "type": "integer", "title": "Largest span answered (days)", "default": 36600, "minimum": 1 }
+  ]
+}

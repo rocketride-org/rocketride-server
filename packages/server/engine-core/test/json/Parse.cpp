@@ -348,4 +348,48 @@ TEST_CASE("json::parse") {
         REQUIRE(inv.isObject());
         REQUIRE(inv.size() == 3);
     }
+
+    SECTION("Error position when the text ends in a carriage return") {
+        // The \n lies outside the view: reading it would move the column to 0
+        _const TextView text = "[1,\r\n"_tv.substr(0, 4);
+        json::Value doc;
+
+        auto error = doc.parse(text);
+        REQUIRE(error);
+        REQUIRE(_ts(error).find("Line 2, Column 1") != Text::npos);
+
+        std::unique_ptr<json::CharReader> reader{
+            json::CharReaderBuilder{}.newCharReader()};
+        JSONCPP_STRING errors;
+        REQUIRE_FALSE(reader->parse(text.data(), text.data() + text.size(),
+                                    &doc, &errors));
+        REQUIRE(errors.find("Line 2, Column 1") != JSONCPP_STRING::npos);
+    }
+
+    SECTION("Lvl::Json never logs parsed values") {
+        _const TextView sentinel = "SENTINEL-JSON-PARSE-VALUE-9a4e"_tv;
+        auto logPath = testPath() / "json-parse-log.txt";
+        FILE *capture = std::fopen(logPath.gen().c_str(), "w+");
+        REQUIRE(capture);
+
+        {
+            auto &options = log::options();
+            auto saved = options.logFile;
+            options.logFile = capture;
+            util::Guard restore{[] {}, [&] {
+                                    options.logFile = saved;
+                                    std::fclose(capture);
+                                }};
+            auto scope = log::enableLevelScope(Lvl::Json);
+            auto parsed =
+                json::parse(_ts(R"({"secret": ")", sentinel, R"("})"));
+            REQUIRE_NO_ERROR(parsed);
+            REQUIRE(parsed->lookup<Text>("secret") == sentinel);
+        }
+
+        auto loggedText = file::fetchString(logPath);
+        REQUIRE_NO_ERROR(loggedText);
+        REQUIRE(loggedText->find("Parsed") != Text::npos);
+        REQUIRE(loggedText->find(sentinel) == Text::npos);
+    }
 }

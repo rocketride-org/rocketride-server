@@ -3,7 +3,7 @@
  *
  * Co-located documentation site. Discovered by the build orchestrator at
  * docs/docusaurus/scripts/tasks.js; exposes `docs:build` (gather -> index ->
- * compile), `docs:dev`, `docs:serve`, `docs:test`, and `docs:clean`. Bare
+ * compile -> links), `docs:dev`, `docs:serve`, `docs:test`, and `docs:clean`. Bare
  * `builder build` includes docs:build via global-command expansion because it
  * carries a description.
  */
@@ -211,7 +211,7 @@ async function resolvePython() {
  * not own them. Four phases:
  *   1. client-doc parity — blocking
  *   2. CLI docs against both CLIs' registered commands — blocking
- *   3. the whole node corpus (--all) — blocking
+ *   3. the whole node corpus (--all) — blocking, then generated Profiles tables up to date
  *   4. the node README and CLI docs validators' own unit tests — blocking
  */
 function makeValidateAction() {
@@ -232,6 +232,9 @@ function makeValidateAction() {
 				cwd: PROJECT_ROOT,
 			});
 
+			// 3b. generated Profiles tables are current (scripts/gen-node-profiles.py)
+			await execCommand(python, ['scripts/gen-node-profiles.py', '--check'], { task, cwd: PROJECT_ROOT });
+
 			// 4. the validators' own regression tests — the only per-PR gate on
 			// scripts/validate-node-readme.py and scripts/validate-cli-docs.py
 			// themselves; nodes:test also runs the node README file, but nothing
@@ -242,6 +245,7 @@ function makeValidateAction() {
 			// installs it), so skip there instead of failing on the import.
 			const testsFiles = [
 				'test_validate_node_readme.py',
+				'test_gen_node_profiles.py',
 				'test_validate_cli_docs.py',
 				'test_mcp_install_links.py',
 			].map((name) => path.join(PROJECT_ROOT, 'tests', name));
@@ -259,6 +263,26 @@ function makeValidateAction() {
 					execOpts: { task, cwd: PROJECT_ROOT },
 				});
 			}
+		},
+	};
+}
+
+/**
+ * docs:links: check the links in the built site (dist/docs), after docs:compile.
+ * Docusaurus already refuses a broken link or anchor between pages; this also
+ * checks raw HTML links, file links and every redirect's old URL. A broken
+ * link or a redirect with no page fails the build.
+ */
+function makeLinksAction() {
+	return {
+		run: async (ctx, task) => {
+			const { checkSite, loadRedirects } = require('./lib/links');
+			const redirects = loadRedirects(path.join(DOCS_DIR, 'redirects.ts'));
+			const { errors, pages, links } = checkSite({ siteDir: SITE_OUT, redirects });
+			if (errors.length) {
+				throw new Error(`docs:links: ${errors.length} broken:\n${errors.map((e) => `  ${e}`).join('\n')}`);
+			}
+			task.output = `Checked ${links} links on ${pages} pages and ${redirects.length} redirects`;
 		},
 	};
 }
@@ -324,6 +348,7 @@ module.exports = {
 		{ name: 'docs:release-notes', action: makeReleaseNotesAction },
 		{ name: 'docs:index', action: makeIndexAction },
 		{ name: 'docs:compile', action: makeCompileAction },
+		{ name: 'docs:links', action: makeLinksAction },
 		{ name: 'docs:dev-start', action: makeDevStartAction },
 
 		// docs:build is intentionally description-less. The aggregate `builder build`
@@ -344,6 +369,7 @@ module.exports = {
 					'docs:release-notes',
 					'docs:index',
 					'docs:compile',
+					'docs:links',
 				],
 			}),
 		},

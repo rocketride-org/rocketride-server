@@ -124,7 +124,7 @@ class IInstance(MicrosoftToolInstanceBase):
     # -----------------------------------------------------------------------
 
     def _base(self) -> str:
-        return graph_client.user_base(self.IGlobal.cfg, self.IGlobal.signed_in)
+        return graph_client.user_base(self.IGlobal.acting, self.IGlobal.signed_in)
 
     # =======================================================================
     # DIAGNOSTICS

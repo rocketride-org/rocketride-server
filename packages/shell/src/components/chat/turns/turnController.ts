@@ -8,7 +8,8 @@
  * `useChatMessages` is a `useSyncExternalStore` adapter over it. One turn runs at a time; a send
  * during a turn becomes a queued row the running request may take, else it opens the next turn.
  * It also owns the turn's "Needs your OK" cards (`ChatTurn.ask`): not rows, never saved, and ended
- * as not answered by Stop, the turn settling or a clear, so no card outlives its turn.
+ * as not answered by Stop, the turn settling or a clear, so no card outlives its turn. A result the
+ * request finishes before its answer can go in at once (`ChatTurn.showResult`), so a Stop keeps it.
  */
 
 import type { ChatAskAnswer, ChatAskCard, ChatAsking, ChatAskView, ChatMessage, ChatStatusSink, ChatTurn, ChatTurnPhase, ChatTurnView, TextResult } from '../types';
@@ -21,7 +22,10 @@ import type { ChatAskAnswer, ChatAskCard, ChatAsking, ChatAskView, ChatMessage, 
 const STOP_GRACE_MS = 3_000;
 
 /** The `sseType` of the row an answered card leaves. Not 'thinking', so it shows on its own, outside the Thinking fold. */
-const ASK_ROW_TYPE = 'approval';
+export const ASK_ROW_TYPE = 'approval';
+
+/** The status row type of a step label ("Read pipelines/x.pipe"). */
+export const STEP_ROW_TYPE = 'step';
 
 /** The request one turn runs. v0's optional-argument `request` fits it as it is. */
 export type ChatRequest = (text: string, onStatus: ChatStatusSink, turn: ChatTurn) => Promise<TextResult[]>;
@@ -43,6 +47,8 @@ export interface ChatSnapshot {
 	readonly returned: ChatTurnView['returned'];
 	/** The running turn's waiting cards, oldest first; [] when none. */
 	readonly asks: readonly ChatAskView[];
+	/** When the running turn began (epoch ms); absent while idle. */
+	readonly startedAt?: number;
 }
 
 /** The turn in the slot. */
@@ -50,6 +56,8 @@ interface LiveTurn {
 	readonly abort: AbortController;
 	/** The id of the turn's opening user row; the turn's progress rows are the status rows from it on. */
 	readonly openingId: number;
+	/** When the turn began (epoch ms). */
+	readonly startedAt: number;
 }
 
 /** A card waiting in a turn. */
@@ -200,7 +208,7 @@ export class TurnController {
 
 	/** Opens a turn on a user row that is already in the list and not queued. */
 	private begin(opening: ChatMessage): void {
-		const turn: LiveTurn = { abort: new AbortController(), openingId: opening.id };
+		const turn: LiveTurn = { abort: new AbortController(), openingId: opening.id, startedAt: Date.now() };
 		this.slot = { phase: 'running', turn };
 		const sink: ChatStatusSink = (type, text) => {
 			if (!this.holds(turn)) return;
@@ -212,6 +220,11 @@ export class TurnController {
 			signal: turn.abort.signal,
 			takeQueued: () => (this.slot.phase === 'running' && this.slot.turn === turn ? this.takeQueued() : []),
 			ask: (card) => this.ask(turn, card),
+			showResult: (result) => {
+				if (!this.holds(turn)) return;
+				this.insert(resultRow(this.mint(), result));
+				this.publish();
+			},
 		};
 		this.publish();
 		new Promise<TextResult[]>((resolve) => resolve(this.o.request()(opening.text, sink, handle))).then(
@@ -235,7 +248,7 @@ export class TurnController {
 	 * never get anything approved.
 	 */
 	private ask(turn: LiveTurn, card: ChatAskCard): ChatAsking {
-		if (this.slot.phase !== 'running' || this.slot.turn !== turn) return { answer: Promise.resolve('stopped'), approve: () => undefined };
+		if (this.slot.phase !== 'running' || this.slot.turn !== turn) return { answer: Promise.resolve('stopped'), approve: () => undefined, update: () => undefined };
 		const id = this.mint();
 		let resolve: (answer: ChatAskAnswer) => void = () => undefined;
 		const answer = new Promise<ChatAskAnswer>((settle) => {
@@ -243,7 +256,21 @@ export class TurnController {
 		});
 		this.setAsks([...this.asks, { id, turn, card, resolve }]);
 		this.publish();
-		return { answer, approve: () => this.answerAsk(id, 'approve') };
+		return { answer, approve: () => this.answerAsk(id, 'approve'), update: (next) => this.updateAsk(id, next) };
+	}
+
+	/**
+	 * Replaces a waiting card's content: it keeps its id, its place and its
+	 * answer, and the view draws it as it now reads. An id that no longer waits
+	 * does nothing.
+	 *
+	 * @param id - The card's id.
+	 * @param card - What the card says from now on.
+	 */
+	private updateAsk(id: number, card: ChatAskCard): void {
+		if (!this.asks.some((a) => a.id === id)) return;
+		this.setAsks(this.asks.map((a) => (a.id === id ? { ...a, card } : a)));
+		this.publish();
 	}
 
 	/**
@@ -276,9 +303,7 @@ export class TurnController {
 			clearTimeout(this.slot.grace);
 			this.insert(closingRow(this.progressOf(turn), this.mint(), clockTime()));
 		} else if (how.kind === 'answered') {
-			for (const a of how.answers) {
-				this.insert({ id: this.mint(), text: a.text, sender: 'bot', timestamp: clockTime(), ...(a.key ? { resultKey: a.key } : {}) });
-			}
+			for (const a of how.answers) this.insert(resultRow(this.mint(), a));
 		} else if (how.kind === 'failed') {
 			const text = how.error instanceof Error ? how.error.message : 'An unexpected error occurred. Please try again.';
 			this.insert({ id: this.mint(), text, sender: 'bot', isError: true, timestamp: clockTime() });
@@ -312,15 +337,16 @@ export class TurnController {
 		this.rows = at < 0 ? [...this.rows, row] : [...this.rows.slice(0, at), row, ...this.rows.slice(at)];
 	}
 
-	/** The status rows from the turn's opening row to the end. */
+	/** The status rows from the turn's opening row to the end. Step labels are for people only, never quoted back to the model. */
 	private progressOf(turn: LiveTurn): ChatMessage[] {
 		const start = this.rows.findIndex((row) => row.id === turn.openingId);
-		return start < 0 ? [] : this.rows.slice(start).filter((row) => row.sender === 'status');
+		return start < 0 ? [] : this.rows.slice(start).filter((row) => row.sender === 'status' && row.sseType !== STEP_ROW_TYPE);
 	}
 
 	/** Replaces the snapshot and tells every subscriber. */
 	private publish(): void {
-		this.snap = { messages: this.rows, phase: this.slot.phase, returned: this.returned, asks: this.askViews };
+		const startedAt = this.slot.phase === 'idle' ? undefined : this.slot.turn.startedAt;
+		this.snap = { messages: this.rows, phase: this.slot.phase, returned: this.returned, asks: this.askViews, ...(startedAt === undefined ? {} : { startedAt }) };
 		for (const listener of this.listeners) listener();
 	}
 
@@ -352,6 +378,11 @@ function unqueued(row: ChatMessage): ChatMessage {
 /** v0's row time: the local hour and minute. */
 function clockTime(): string {
 	return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** The bot row of one result, returned or shown while the turn works: its text, key, items and error flag. */
+function resultRow(id: number, result: TextResult): ChatMessage {
+	return { id, text: result.text, sender: 'bot', timestamp: clockTime(), ...(result.key ? { resultKey: result.key } : {}), ...(result.items ? { items: result.items } : {}), ...(result.isError ? { isError: true } : {}) };
 }
 
 /** A status row; its `sseType` is what the "Thinking…" fold looks for. */

@@ -143,6 +143,56 @@ def test_a_service_entry_names_its_type_and_the_settings_its_block_scopes():
     assert entry_settings('x', {'properties': []}) == (None, [])
 
 
+def test_a_scope_that_declares_a_title_names_its_setting_by_it_and_one_that_does_not_by_the_settings_own():
+    """One type serving several products (Google: Gmail, Drive...) titles each product's setting on its scope."""
+    access = {
+        'name': 'gmailAccess',
+        'path': 'gmailAccess',
+        'title': 'Access level',
+        'type': 'string',
+        'enum': [['readonly', 'Read-only']],
+    }
+    entry = {
+        **_schema(access),
+        'title': 'Gmail',
+        'credentials': {'type': 'google', 'scopes': [{'field': 'gmailAccess', 'title': 'Gmail access'}]},
+    }
+
+    _, (titled,) = entry_settings('rocketride.tool_gmail', entry)
+    _, (plain,) = entry_settings(
+        'rocketride.tool_gmail', {**entry, 'credentials': {'type': 'google', 'scopes': [{'field': 'gmailAccess'}]}}
+    )
+
+    assert described([titled])[0]['title'] == 'Gmail access'
+    assert described([plain])[0]['title'] == 'Access level'
+
+
+def test_each_product_of_the_google_and_microsoft_sign_ins_names_its_setting():
+    """The services as shipped: five products on one type, each block titled by its product, never five "Access level"."""
+    import json
+    import re
+    from pathlib import Path
+
+    nodes = Path(__file__).resolve().parents[6] / 'nodes' / 'src' / 'nodes'
+    expected = {
+        ('tool_google_workspace', 'gmail'): 'Gmail access',
+        ('tool_google_workspace', 'drive'): 'Google Drive access',
+        ('tool_google_workspace', 'sheets'): 'Google Sheets access',
+        ('tool_google_workspace', 'docs'): 'Google Docs access',
+        ('tool_google_workspace', 'calendar'): 'Google Calendar access',
+        ('tool_microsoft_365', 'outlook_mail'): 'Outlook Mail access',
+        ('tool_microsoft_365', 'outlook_calendar'): 'Outlook Calendar access',
+        ('tool_microsoft_365', 'onedrive'): 'OneDrive access',
+        ('tool_microsoft_365', 'excel'): 'Excel access',
+        ('tool_microsoft_365', 'word'): 'Word access',
+    }
+    for (folder, product), title in expected.items():
+        text = (nodes / folder / f'services.{product}.json').read_text(encoding='utf-8')
+        # The files hold // comments on their own lines; the block is plain JSON
+        block = json.loads(re.search(r'"scopes":\s*(\[[^\]]*\])', text).group(1))
+        assert [scope.get('title') for scope in block] == [title], f'{folder}/services.{product}.json'
+
+
 def test_a_new_connection_starts_allowing_every_choice_every_text_value_and_the_whole_range():
     settings = [
         ScopeSetting('model', CHOICE, 'Model'),
@@ -154,7 +204,7 @@ def test_a_new_connection_starts_allowing_every_choice_every_text_value_and_the_
 
     assert starting == {'model': '*', 'database': ['*'], 'bucket': ['*'], 'size': {'min': 1, 'max': 8}}
     # The starting map is one the save check takes
-    assert scopes_problem('gemini', starting, settings) is None
+    assert scopes_problem('google', starting, settings) is None
 
 
 SETTINGS = [
@@ -181,7 +231,7 @@ SETTINGS = [
     ids=['a-choice-holding-a-slash', 'all', 'text-and-pattern', 'range-within', 'nothing'],
 )
 def test_a_map_the_types_services_declare_is_saved(scopes):
-    assert scopes_problem('gemini', scopes, SETTINGS) is None
+    assert scopes_problem('google', scopes, SETTINGS) is None
 
 
 @pytest.mark.parametrize(
@@ -194,7 +244,7 @@ def test_a_map_the_types_services_declare_is_saved(scopes):
         ({'size': {'min': 0, 'max': 4}}, 'scopes.size', 'Size runs from 1 to 8'),
         ({'size': ['1']}, 'scopes.size', 'Size is a number'),
         ({'model': {'min': 1, 'max': 2}}, 'scopes.model', 'Model is a choice'),
-        ({'tenant': ['acme']}, 'scopes.tenant', 'no gemini node lets a connection narrow "tenant"'),
+        ({'tenant': ['acme']}, 'scopes.tenant', 'no google node lets a connection narrow "tenant"'),
         ({'database': [f'd{i}' for i in range(257)]}, 'scopes', 'scopes.database: a setting allows at most 256'),
         (['write'], 'scopes', 'scopes is an object'),
     ],
@@ -212,7 +262,7 @@ def test_a_map_the_types_services_declare_is_saved(scopes):
     ],
 )
 def test_a_map_that_does_not_fit_the_types_settings_is_refused_naming_the_setting(scopes, field, words):
-    found, message = scopes_problem('gemini', scopes, SETTINGS)
+    found, message = scopes_problem('google', scopes, SETTINGS)
     assert found == field and message.startswith(words)
 
 

@@ -240,8 +240,13 @@ void initJvm() noexcept(false) {
             _fmt("-Djava.class.path={}",
                  string::concat(g_javaJars, plat::IsWindows ? ";" : ":")));
 
-    // Set heap size at 5GB (defaults to 256MB)
-    optionStrings.emplace_back("-Xmx5000m");
+    // Cap heap at 5GB and configure G1GC to uncommit unused heap back to the
+    // OS when idle (R14-C07-09-b1). Skip default G1 selection if JavaExec
+    // args or JVM environment variables already chose a collector so HotSpot
+    // does not abort with "Multiple garbage collectors selected".
+    const auto gcSelection = detectJvmGcSelection(
+        g_javaArgs, plat::env("JAVA_TOOL_OPTIONS"), plat::env("_JAVA_OPTIONS"));
+    appendJvmGcDefaults(optionStrings, gcSelection);
 
     // Reduces the use of operating system signals by the JVM
     optionStrings.emplace_back("-Xrs");

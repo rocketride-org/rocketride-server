@@ -38,7 +38,7 @@ from ai.account.oss import Account, _is_loopback
 
 @pytest.fixture
 def account(monkeypatch):
-    """An OSS account with no key in the environment whose app seeding does nothing."""
+    """An OSS account with no key in the environment whose boot seeding does nothing."""
     for name in ('RR_APIKEY', 'ROCKETRIDE_APIKEY'):
         monkeypatch.delenv(name, raising=False)
     acct = Account.__new__(Account)  # the constructor needs a server; init_account does not
@@ -47,6 +47,8 @@ def account(monkeypatch):
         return None
 
     monkeypatch.setattr(acct, '_seed_builtin_apps', no_seed)
+    monkeypatch.setattr(acct, '_seed_nodes', no_seed)
+    monkeypatch.setattr(acct, '_seed_pipes', no_seed)
     return acct
 
 

@@ -23,8 +23,11 @@ const ICON = 22;
 
 /** The start screen's prompt box. */
 export const BUILDER_PROMPT = '[data-rr-tour="builder-prompt"]';
-/** The start screen's connect chip (in the prompt box, while no model is ready). */
-export const BUILDER_CONNECT = '[data-rr-tour="builder-connect"]';
+/**
+ * The start screen's connect chip, while no model is ready. The same chip names the model once one is
+ * (ConnectChip marks it so), and then the connect stop and the connect finish do not apply.
+ */
+export const BUILDER_CONNECT = '[data-rr-tour="builder-connect"]:not([data-rr-model-ready])';
 /** The start screen's starting points. */
 export const BUILDER_IDEAS = '[data-rr-tour="builder-ideas"]';
 /** The start screen's "Your apps" list (only once the user has an app). */
@@ -32,10 +35,11 @@ export const BUILDER_APPS = '[data-rr-tour="builder-apps"]';
 /** The sessions list in the open sidebar panel. */
 export const BUILDER_SESSIONS = '#rr-shell-sidebar [data-rr-tour="sessions"]';
 /**
- * What opens the sessions list while the panel is closed: the rail's Agent
- * tab, or the sidebar's expand button where there is no rail. At most one shows.
+ * What opens the sessions list while the panel is closed; the first on screen counts: the rail's Agent
+ * tab, the Sessions entry of Builder's menu, the menu itself (the sidebar is open on another list), or
+ * the sidebar's expand button.
  */
-export const BUILDER_SESSIONS_CLOSED = '#rr-shell-sidebar [role="tab"][aria-label="Agent"], #rr-shell-sidebar [aria-label="Expand sidebar"]';
+export const BUILDER_SESSIONS_CLOSED = ['#rr-shell-sidebar [role="tab"][aria-label="Agent"]', '#rr-shell-sidebar [data-rr-tour="builder-menu"] [aria-label="Sessions"]', '#rr-shell-sidebar [data-rr-tour="builder-menu"]', '#rr-shell-sidebar [aria-label="Expand sidebar"]'] as const;
 /**
  * A shell overlay (Settings, Account) or a modal dialog that is not the tour's
  * own: a tour waits until none is on view. The compact sidebar is a dialog
@@ -163,9 +167,9 @@ const SESSIONS_STOP: IGuidedTourStop = {
 /** The sessions stop while the panel is closed (the app opens with it closed): it lights what opens the panel. */
 const SESSIONS_CLOSED_STOP: IGuidedTourStop = {
 	id: 'sessions',
-	selector: BUILDER_SESSIONS_CLOSED,
+	selector: BUILDER_SESSIONS_CLOSED[0],
 	title: 'Your sessions',
-	text: 'Each chat is a session. They are in the Agent panel: open it here to start a new one or go back.',
+	text: 'Each chat is a session. Open the list here to start a new one, or to go back to an earlier one.',
 	icon: <MessagesSquare size={ICON} />,
 };
 
@@ -211,7 +215,7 @@ export const BUILDER_FINISH_CONNECT: IGuidedTourCard = {
 /** The Builder tour's stops for the screen as it is: those on view, with the ideas and sessions variants it shows. */
 export function builderStops(onScreen: (selector: string) => boolean): IGuidedTourStop[] {
 	const ideas = onScreen(BUILDER_APPS) ? IDEAS_AND_APPS_STOP : IDEAS_STOP;
-	const sessions = onScreen(BUILDER_SESSIONS) ? SESSIONS_STOP : SESSIONS_CLOSED_STOP;
+	const sessions = onScreen(BUILDER_SESSIONS) ? SESSIONS_STOP : { ...SESSIONS_CLOSED_STOP, selector: BUILDER_SESSIONS_CLOSED.find(onScreen) ?? SESSIONS_CLOSED_STOP.selector };
 	return [PROMPT_STOP, CONNECT_STOP, ideas, sessions, MODE_STOP, SETTINGS_STOP].filter((stop) => (stop === ideas ? onScreen(BUILDER_IDEAS) : onScreen(stop.selector)));
 }
 

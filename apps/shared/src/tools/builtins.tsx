@@ -57,7 +57,7 @@ import nodesIconUrl from './nodes/icon.svg?url';
 import pipelinesIconUrl from './pipelines/icon.svg?url';
 // Setting declarations live in the PURE toolSettings leaf (the ext host and
 // settings surfaces import that, never this asset-bearing module).
-import { APPS_TOOL_SETTINGS, PIPELINES_TOOL_SETTINGS, TOOL_SETTINGS_OWNER } from './toolSettings';
+import { AGENT_TOOL_SETTINGS, APPS_TOOL_SETTINGS, PIPELINES_TOOL_SETTINGS, TOOL_SETTINGS_OWNER } from './toolSettings';
 // The ids live in a PURE leaf, apart from this asset-bearing module.
 import { BUILTIN_TOOL_IDS } from './builtinIds';
 
@@ -79,6 +79,7 @@ export function registerBuiltinTools(): void {
 			// No VS Code surface BY POLICY: that host's agent story is Claude
 			// Code / Copilot — a second chat surface would be clutter.
 			shells: ['saas', 'oss'],
+			configuration: AGENT_TOOL_SETTINGS,
 		},
 		descriptor: {
 			id: BUILTIN_TOOL_IDS.agent,

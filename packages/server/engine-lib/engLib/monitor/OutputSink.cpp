@@ -540,6 +540,7 @@ Stream (&g_streams)[2] = *new Stream[1][2];
 std::atomic<bool> g_installed{false};
 std::atomic<bool> g_stopped{false};
 std::atomic<bool> g_uninstalled{false};
+std::atomic<FILE *> g_protocolOut{nullptr};
 
 /// For the tests (testing::setForwardHook): run before each batch goes out
 std::atomic<void (*)()> g_forwardHook{nullptr};
@@ -723,23 +724,20 @@ Error install() noexcept {
         }
     }
 
-    // Step 3: the log's stream, when it is stdout, is the real stdout from
-    // now on: every frame goes there directly
-    FILE *logOut = nullptr;
-    if (ap::log::options().logFile == stdout) {
+    // Step 3: open a private FILE* on the real stdout for monitor protocol
+    // frames (App::outputTag), so frames always reach the parent server even
+    // when --log.file redirects normal logs to a file (R14-C02-08-b1). When
+    // the log stream itself is stdout, point options().logFile at it too.
 #if ROCKETRIDE_PLAT_WIN
-        logOut = ::_fdopen(real, "w");
+    FILE *protocolOut = ::_fdopen(real, "w");
 #else
-        logOut = ::fdopen(real, "w");
+    FILE *protocolOut = ::fdopen(real, "w");
 #endif
-        if (!logOut) {
-            const auto ccode =
-                APERR(errno, "The output sink could not open the real stdout");
-            unmake();
-            return ccode;
-        }
-    } else {
-        closeFd(real);
+    if (!protocolOut) {
+        const auto ccode =
+            APERR(errno, "The output sink could not open the real stdout");
+        unmake();
+        return ccode;
     }
 
     // Step 4: 1 and 2 onto the pipes, under the console lock so no log line
@@ -751,7 +749,9 @@ Error install() noexcept {
             if (!moveOnto(writes[i], targets[i])) failed = targets[i];
             closeFd(writes[i]);
         }
-        if (logOut) ap::log::options().logFile = logOut;
+        if (ap::log::options().logFile == stdout)
+            ap::log::options().logFile = protocolOut;
+        g_protocolOut.store(protocolOut, std::memory_order_release);
     }
     if (failed) {
         // The streams may be half moved: an engine that cannot keep node
@@ -839,10 +839,29 @@ void settle(uint32_t boundMs) noexcept {
     if (left > 0) drain(static_cast<uint32_t>(left));
 
     // Step 3: what was dropped while the real stderr stalled is said before
-    // the exit frame, on the log's stream
-    if (const auto dropped = g_streams[1].dropped.load())
-        LOG(Always, "Warning: the output sink dropped", dropped,
-            "bytes written to stderr after the real stderr stalled");
+    // the exit frame, on the log's stream. Bounded by the same deadline on a
+    // detached thread so a stalled stdout forwarder holding consoleLock cannot
+    // push settle() past boundMs.
+    if (const auto dropped = g_streams[1].dropped.load()) {
+        if (std::chrono::steady_clock::now() < until) {
+            auto logged = std::make_shared<std::atomic<bool>>(false);
+            try {
+                std::thread([dropped, logged] {
+                    auto guard = ap::log::consoleLock();
+                    if (!g_stopped.load())
+                        LOG(Always, "Warning: the output sink dropped", dropped,
+                            "bytes written to stderr after the real stderr "
+                            "stalled");
+                    logged->store(true, std::memory_order_release);
+                }).detach();
+            } catch (...) {
+                logged->store(true, std::memory_order_release);
+            }
+            while (!logged->load(std::memory_order_acquire) &&
+                   std::chrono::steady_clock::now() < until)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
 }
 
 void exitBegun() noexcept { g_exitBegun = true; }
@@ -869,6 +888,10 @@ void uninstall() noexcept {
 }
 
 bool installed() noexcept { return g_installed.load(); }
+
+FILE *protocolStream() noexcept {
+    return g_protocolOut.load(std::memory_order_acquire);
+}
 
 namespace testing {
 

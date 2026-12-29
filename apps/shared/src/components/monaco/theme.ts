@@ -36,8 +36,8 @@ import type { Monaco } from './loader';
 /** The registered theme name every editor mounts with. */
 export const THEME_NAME = 'rr-theme';
 
-/** Read a CSS custom property from :root, returning the trimmed value or the fallback. */
-function cssVar(name: string, fallback: string): string {
+/** Read a CSS custom property from :root, returning the trimmed value or the fallback (a non-colour default only). */
+function cssVar(name: string, fallback = ''): string {
 	return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
 }
 
@@ -89,25 +89,26 @@ function isDarkMode(): boolean {
 export function defineRrTheme(monaco: Monaco): void {
 	const dark = isDarkMode();
 
-	// Helper: read a CSS variable and guarantee Monaco-safe hex output
-	const hex = (name: string, fallback: string) => toHex(cssVar(name, fallback));
+	// Helper: read a theme token and guarantee Monaco-safe hex output
+	const hex = (name: string) => toHex(cssVar(name));
 
-	// Read the app's CSS variables with sensible fallbacks
-	const bg        = hex('--rr-bg-paper',        dark ? '#252526' : '#ffffff');
-	const fg        = hex('--rr-text-primary',     dark ? '#cccccc' : '#1a1a1a');
-	const fgSec     = hex('--rr-text-secondary',   dark ? '#999999' : '#666666');
-	const border    = hex('--rr-border',            dark ? '#444444' : '#dcdcdc');
-	const selection = dark ? '#264f78' : '#add6ff';
-	const lineHl    = dark ? '#ffffff0a' : '#0000000a';
-	const inputBg   = hex('--rr-bg-input',         dark ? '#3c3c3c' : '#ffffff');
-	const widgetBg  = hex('--rr-bg-widget',         dark ? '#252526' : '#f3f3f3');
-	const listHover = toHex(cssVar('--rr-bg-list-hover', dark ? '#ffffff0a' : '#0000000a'));
-	const listActive = hex('--rr-bg-list-active',   dark ? '#094771' : '#0e639c');
-	const listActiveFg = hex('--rr-fg-list-active', '#ffffff');
-	const accent    = hex('--rr-accent',            '#f7901f');
-	const link      = hex('--rr-text-link',         dark ? '#3794ff' : '#1976d2');
-	const scrollbar = toHex(cssVar('--rr-bg-scrollbar-thumb', '#79797966'));
-	const focusBorder = hex('--rr-border-focus',    dark ? '#007fd4' : '#0078d4');
+	// Every editor colour is a theme token, resolved to hex for Monaco
+	const bg        = hex('--rr-bg-paper');
+	const fg        = hex('--rr-text-primary');
+	const fgSec     = hex('--rr-text-secondary');
+	const border    = hex('--rr-border');
+	const selection = hex('--rr-accent-faded');
+	const lineHl    = hex('--rr-bg-toolbar-hover');
+	const inputBg   = hex('--rr-bg-input');
+	const widgetBg  = hex('--rr-bg-widget');
+	const listHover = hex('--rr-bg-list-hover');
+	const listActive = hex('--rr-bg-list-active');
+	const listActiveFg = hex('--rr-fg-list-active');
+	const accent    = hex('--rr-accent');
+	const link      = hex('--rr-text-link');
+	const scrollbar = hex('--rr-bg-scrollbar-thumb');
+	const scrollbarHover = hex('--rr-grey-500');
+	const focusBorder = hex('--rr-border-focus');
 
 	monaco.editor.defineTheme(THEME_NAME, {
 		base: dark ? 'vs-dark' : 'vs',
@@ -119,7 +120,7 @@ export function defineRrTheme(monaco: Monaco): void {
 			'editor.foreground': fg,
 			'editor.lineHighlightBackground': lineHl,
 			'editor.selectionBackground': selection,
-			'editor.inactiveSelectionBackground': dark ? '#3a3d4166' : '#e5ebf166',
+			'editor.inactiveSelectionBackground': listHover,
 			'editorCursor.foreground': accent,
 
 			// Line numbers
@@ -155,13 +156,13 @@ export function defineRrTheme(monaco: Monaco): void {
 			'list.hoverBackground': listHover,
 			'list.activeSelectionBackground': listActive,
 			'list.activeSelectionForeground': listActiveFg,
-			'list.inactiveSelectionBackground': dark ? '#37373d' : '#e4e6f1',
+			'list.inactiveSelectionBackground': listHover,
 			'list.highlightForeground': accent,
 
 			// Scrollbar
 			'scrollbarSlider.background': scrollbar,
-			'scrollbarSlider.hoverBackground': dark ? '#79797999' : '#64646480',
-			'scrollbarSlider.activeBackground': dark ? '#797979cc' : '#00000080',
+			'scrollbarSlider.hoverBackground': scrollbarHover,
+			'scrollbarSlider.activeBackground': scrollbarHover,
 
 			// Minimap (disabled but just in case)
 			'minimap.background': bg,
@@ -170,7 +171,7 @@ export function defineRrTheme(monaco: Monaco): void {
 			'editorLink.activeForeground': link,
 
 			// Bracket match
-			'editorBracketMatch.background': dark ? '#0064001a' : '#0064001a',
+			'editorBracketMatch.background': listHover,
 			'editorBracketMatch.border': accent,
 		},
 	});

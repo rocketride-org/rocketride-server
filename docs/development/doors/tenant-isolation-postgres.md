@@ -1,3 +1,7 @@
+---
+description: "How the hosted server gives each tenant its own PostgreSQL database and login role, and how a node reaches that database."
+---
+
 # Tenant isolation in PostgreSQL: the catalogs a tenant role is refused
 
 The hosted server gives each tenant (an org, team or user scope) its own PostgreSQL database and its own login role on a cluster it shares with every other tenant. A node reaches that database through the database door, so whatever SQL the node sends runs as the tenant's role. PostgreSQL's shared catalogs (databases, roles, sessions, locks) are readable by every role by default.

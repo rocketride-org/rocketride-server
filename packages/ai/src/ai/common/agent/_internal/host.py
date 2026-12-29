@@ -13,77 +13,17 @@ plan in plans/elegant-cooking-finch.md for the architectural rationale.
 
 from __future__ import annotations
 
-import logging
-import re
+import threading
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from rocketlib import Ec, ToolDescriptor
+from rocketlib import Ec, ToolDescriptor, debug, warning
 from rocketlib.types import IInvokeOp, IInvokeTool, IInvokeMemory
 
+from ai.common.llm_failover import FAILOVER
+from ai.common.schema import Answer, MediaItem
 
-_logger = logging.getLogger(__name__)
-
-# Text a provider error carries when the provider itself is the problem (it is down, busy or
-# unreachable) and a different provider could still answer. An HTTP status counts only next to
-# a word that says it is a status, so "500 tokens" in a message is not read as a 500.
-_FAILOVER_STATUS_TEXT = re.compile(r'(?:status(?:[_ ]code)?|http|error code|code)\W{0,3}(429|5\d\d)(?!\d)')
-_FAILOVER_PHRASES = (
-    'rate limit',
-    'rate_limit',
-    'too many requests',
-    'overloaded',
-    'service unavailable',
-    'bad gateway',
-    'gateway timeout',
-    'temporarily unavailable',
-    'timed out',
-    'timeout',
-    'connection error',
-    'connection reset',
-    'connection refused',
-    'connection aborted',
-    'remote end closed',
-)
-_FAILOVER_TYPE_NAMES = ('timeout', 'connecterror', 'connectionerror', 'apiconnectionerror', 'remotedisconnected')
-
-
-def is_failover_error(error: BaseException) -> bool:
-    """Say whether a model call failed in a way another model could get around.
-
-    True for an HTTP 429, a 5xx, a timeout or a connection failure. False for
-    anything else, a bad key (401, 403) or a bad request (400, 404, 422) among them:
-    a backup model would be refused the same way, so the error must reach the caller.
-    An error that cannot be classified is not a failover error, which is stricter
-    than the same-model retry (``ChatBase.is_retryable_error`` retries unknowns).
-
-    The error and the errors it was raised from are checked, so a provider error that
-    a node wrapped in a ``ValueError`` still counts.
-    """
-    seen = set()
-    current: Optional[BaseException] = error
-    while current is not None and id(current) not in seen and len(seen) < 6:
-        seen.add(id(current))
-
-        # A status the exception carries is decisive, whichever client library raised it
-        status = getattr(current, 'status_code', None)
-        if not isinstance(status, int):
-            status = getattr(getattr(current, 'response', None), 'status_code', None)
-        if isinstance(status, int) and not isinstance(status, bool):
-            return status == 429 or status >= 500
-
-        if isinstance(current, (TimeoutError, ConnectionError)):
-            return True
-        type_name = type(current).__name__.lower()
-        if any(name in type_name for name in _FAILOVER_TYPE_NAMES):
-            return True
-
-        text = str(current).lower()
-        if _FAILOVER_STATUS_TEXT.search(text) or any(phrase in text for phrase in _FAILOVER_PHRASES):
-            return True
-
-        current = current.__cause__ or current.__context__
-    return False
+from .answer import MediaRegistry
 
 
 def _continues_chain(error: BaseException) -> bool:
@@ -120,9 +60,10 @@ class AgentHostServices:
 
         One or more ``llm`` nodes can be connected. The first is the primary and the
         rest are backups, in the order the engine lists them. A call goes to the primary;
-        if that fails in a way another model could get around (see ``is_failover_error``)
-        the next one is tried, and so on. Any other error is raised at once, and when every
-        model has failed the last error is raised. With one node nothing changes.
+        if that fails in a way another model could get around (the model node says so,
+        see ``ai.common.llm_failover``) the next one is tried, and so on. Any other failure
+        reaches the caller at once, and when every model has failed the caller gets the
+        last failure. With one node nothing changes.
         """
 
         def __init__(self, invoker):
@@ -138,14 +79,13 @@ class AgentHostServices:
             self._nodes: List[str] = list(nodes)
             self._llm = self._nodes[0]
 
-        @property
-        def node_ids(self) -> List[str]:
-            """The connected llm nodes, primary first."""
-            return list(self._nodes)
-
         def invoke(self, param: IInvokeOp) -> Any:
             """
             Invoke the host LLM control-plane operation.
+
+            With backups connected, a call the model node marks as one another model could
+            answer goes to the next node, whether the node raised it or answered it as the
+            Answer's ``error``. The run log names a backup that answered.
 
             Args:
                 param: An IInvokeLLM operation (e.g. IInvokeLLM.Ask(question=q)).
@@ -153,32 +93,27 @@ class AgentHostServices:
             Returns:
                 The engine-native response object.
             """
-            return self.invoke_with_node(param)[0]
-
-        def invoke_with_node(self, param: IInvokeOp) -> Tuple[Any, str]:
-            """
-            Like ``invoke``, and also say which node produced the answer.
-
-            The node id is returned rather than kept on the object because the host is
-            shared by every concurrent run on the instance.
-
-            Returns:
-                ``(response, node_id)`` of the model that answered.
-            """
             last = len(self._nodes) - 1
             for position, node in enumerate(self._nodes):
+                if last:
+                    # Ask the node to say whether a backup could answer a failure of this call
+                    setattr(param, FAILOVER, False)
                 try:
-                    return self._invoker.instance.invoke(param, component_id=node), node
+                    result = self._invoker.instance.invoke(param, component_id=node)
                 except Exception as error:
-                    if position == last or not is_failover_error(error):
+                    if position == last or getattr(param, FAILOVER) is not True:
                         raise
                     # The type only: a provider's text can hold a URL, an org name or part of a key
-                    _logger.warning(
-                        'llm node %s failed (%s); trying backup node %s',
-                        node,
-                        type(error).__name__,
-                        self._nodes[position + 1],
-                    )
+                    reason = type(error).__name__
+                else:
+                    failed = isinstance(result, Answer) and result.error is not None
+                    if position == last or not failed or getattr(param, FAILOVER) is not True:
+                        if position and not failed:
+                            debug(f'agent llm call answered by backup llm node {node}')
+                        return result
+                    # The node's own sentence for the failure, never the provider's words
+                    reason = result.error.message
+                warning(f'llm node {node} failed ({reason}); trying backup node {self._nodes[position + 1]}')
             raise AssertionError('unreachable')  # the loop returns or raises on every path
 
     class Tools:
@@ -411,6 +346,42 @@ class AgentHostServices:
 # ============================================================================
 
 
+class QuestionMedia:
+    """
+    The question's own image, audio and video items, and whether a prompt of the run has carried them to the model.
+
+    The run's first prompt to its model takes them (``AgentBase.attach_question_media``),
+    and every later prompt goes without, so a framework that copies the caller's Question
+    into each prompt does not send the files again. One instance is shared by a run and
+    its sub-agents (the CrewAI manager's delegates, DeepAgent sub-agents), so the files
+    go once per run, and taking them is safe from parallel threads.
+    """
+
+    def __init__(self, items: Iterable[MediaItem] = ()) -> None:
+        """
+        Hold the question's media, not yet sent.
+
+        Args:
+            items: The question's own media items, in its order.
+        """
+        self._items: Tuple[MediaItem, ...] = tuple(items)
+        self._sent = False
+        self._lock = threading.Lock()
+
+    def take(self) -> List[MediaItem]:
+        """
+        Return the items for the prompt being sent, when no prompt of the run has taken them yet.
+
+        Returns:
+            The items, the first time; an empty list on every later call (and for a question with none).
+        """
+        with self._lock:
+            if self._sent:
+                return []
+            self._sent = True
+            return list(self._items)
+
+
 # AgentContext is the per-call run scaffolding object passed to every
 # driver `_run` and into the `call_llm` / `call_tool` host adapters on
 # `AgentBase`.  It is built once per question by `AgentBase.run_agent`
@@ -456,7 +427,7 @@ class AgentContext:
             at construction time.
         started_at: ISO-8601 timestamp of when the run started.
         invoked_tools: Names of every host tool invoked through
-            ``AgentBase.call_tool`` during this run.  The list is the ONE
+            ``AgentBase.call_tool`` during this run.  The list is a
             mutable field on this otherwise-frozen context (frozen forbids
             reassigning the attribute, but the list contents may change);
             ``call_tool`` appends to it and ``run_agent`` reads its length to
@@ -468,6 +439,15 @@ class AgentContext:
             calls count toward the parent run's guard.
         binding: The invoker's binding, captured inside the call
             (:func:`binding_of`), for events delivered after it returned.
+        media: The files the run's tools produced (``MediaRegistry``), filled
+            by ``AgentBase.call_tool`` and read when the answer is built.
+            Mutable like ``invoked_tools``; a sub-agent context passes the
+            parent's, so a file a delegate's tool made can be listed in the answer.
+        question_media: The question's own image, audio and video items, and
+            whether a prompt of the run has carried them to the agent's model
+            (``QuestionMedia``), for ``AgentBase.attach_question_media``, which
+            hands them to the run's first prompt. A sub-agent context passes the
+            parent's, so they are handed on once per run.
     """
 
     invoker: Any
@@ -495,6 +475,10 @@ class AgentContext:
     # through it, to this run's caller. ``invoker.instance`` refuses any use
     # once the call's pipe is put back
     binding: Optional[Any] = field(default=None, compare=False)
+
+    # The files the run's tools produced, and the question's own media (see docstring)
+    media: MediaRegistry = field(default_factory=MediaRegistry, compare=False)
+    question_media: QuestionMedia = field(default_factory=QuestionMedia, compare=False)
 
 
 def binding_of(invoker: Any) -> Optional[Any]:

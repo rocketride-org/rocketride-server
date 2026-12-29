@@ -40,6 +40,7 @@ const {
 	pytestRanNothing,
 	withoutXdistArgs,
 	syncDir,
+	syncFile,
 	formatSyncStats,
 	DIST_ROOT,
 	NODE_SOURCES_DIR,
@@ -50,6 +51,10 @@ const SRC_DIR = path.join(PACKAGE_DIR, 'src', 'ai');
 const TESTS_DIR = path.join(PACKAGE_DIR, 'tests');
 const SERVER_DIR = path.join(DIST_ROOT, 'server');
 const DIST_DIR = path.join(SERVER_DIR, 'ai');
+
+// The MCP function table lives with the client libraries and ships beside the module that reads it
+const OPERATIONS_SRC = path.join(PACKAGE_DIR, '..', 'client-common', 'operations.yaml');
+const OPERATIONS_DEST = path.join(DIST_DIR, 'common', 'operations.yaml');
 
 // Engine executable (built by build:server)
 const ENGINE = path.join(SERVER_DIR, 'engine');
@@ -104,6 +109,8 @@ function makeSyncAiAction() {
 					'modules/mcp/apps/vite.config.ts',
 				],
 			});
+			// server:package packs only the files a sync listed; a plain copy would stay out of the archive
+			await syncFile(OPERATIONS_SRC, OPERATIONS_DEST, { package: true }, stats);
 			task.output = formatSyncStats(stats);
 		},
 	};

@@ -38,6 +38,7 @@ import os
 import shutil
 import stat
 import sys
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -48,7 +49,7 @@ from ai.modules.task.launcher import LaunchSpec, SubprocessLauncher
 from ai.modules.task.launcher import subprocess as spawn
 from ai.modules.task.launcher.subprocess import file_checksum
 
-from .test_task_engine import _stop_while_starting
+from .test_task_engine import _fields_of_a_start_the_server_cut, _stop_while_starting
 
 
 def _spec(**overrides) -> LaunchSpec:
@@ -88,6 +89,8 @@ def launches(monkeypatch, tmp_path):
         return _Process()
 
     monkeypatch.setattr(spawn.asyncio, 'create_subprocess_exec', fake_exec)
+    if hasattr(spawn.os, 'killpg'):
+        monkeypatch.setattr(spawn.os, 'killpg', MagicMock())
     # The task files go to the test's own directory, not the system temp directory
     monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
     # start() creates the task data directory: one that exists, not the one next to the interpreter
@@ -115,6 +118,7 @@ async def test_start_writes_a_private_task_file_and_takes_a_port(launches):
         assert kwargs['env'] == {'PATH': '/usr/bin'}
         assert kwargs['cwd'] == os.path.dirname(sys.executable)
         assert kwargs['limit'] == CONST_SUBPROCESS_BUFFER_LIMIT
+        assert kwargs['start_new_session'] == (os.name != 'nt')
         for stream in ('stdin', 'stdout', 'stderr'):
             assert kwargs[stream] == asyncio.subprocess.PIPE
         assert launch.address == '127.0.0.1:20007'
@@ -206,7 +210,7 @@ async def test_a_launchs_folder_is_removed_once_its_process_has_ended_and_never_
     # its path and says so, and the next cleanup tries again
     launch.process.returncode = 0
     said = []
-    monkeypatch.setattr(spawn, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'warning', said.append)
     real_rmtree = spawn.shutil.rmtree
     monkeypatch.setattr(spawn.shutil, 'rmtree', lambda *args, **kwargs: None)
     await launch.cleanup()
@@ -263,6 +267,7 @@ async def test_the_server_start_removes_the_launch_folders_no_live_server_owns(m
     # The folder under the engine executable's, as the runtime itself names it
     monkeypatch.undo()
     monkeypatch.setattr(spawn.sys, 'executable', str(engine))
+    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
     monkeypatch.setattr(psutil, 'pid_exists', lambda pid: pid == int(alive))
     assert spawn.envs_root() == str(envs / own)
 
@@ -276,6 +281,135 @@ async def test_the_server_start_removes_the_launch_folders_no_live_server_owns(m
     shutil.rmtree(envs)
     # A server that never launched has no such folder, and its start is no error
     await SubprocessLauncher(_server()).prepare()
+
+
+async def test_failed_task_file_and_sweep_removals_log_warnings(monkeypatch, tmp_path):
+    """A task file or swept launch folder that cannot be removed is named via warning(), not debug()."""
+    warned: list[str] = []
+    monkeypatch.setattr(spawn, 'warning', warned.append)
+
+    # _release logs warning naming the task file when os.remove fails
+    tf = tmp_path / 'task-locked.json'
+    tf.write_text('{}')
+    monkeypatch.setattr(spawn.os, 'remove', lambda _p: (_ for _ in ()).throw(PermissionError('locked')))
+    spawn._release(_server(), str(tf), None)
+    assert any(str(tf) in msg for msg in warned)
+
+    # _sweep_envs logs warning naming the leftover folder when rmtree leaves it behind
+    warned.clear()
+    engine = tmp_path / 'engine' / 'engine.exe'
+    leftover = engine.parent / 'envs' / '999999'
+    leftover.mkdir(parents=True)
+    monkeypatch.setattr(spawn.sys, 'executable', str(engine))
+    import psutil
+
+    monkeypatch.setattr(psutil, 'pid_exists', lambda _pid: False)
+    monkeypatch.setattr(spawn.shutil, 'rmtree', lambda *args, **kwargs: None)
+    spawn._sweep_envs()
+    assert warned == [f'The launch folder {leftover} could not be removed completely']
+
+
+async def test_failed_task_file_removal_is_retried_and_swept_on_start(monkeypatch, launches, tmp_path):
+    """A task file whose first removal fails stays queued for retry (cleanup + launcher) and startup sweep."""
+    import psutil
+
+    server = _server()
+    launcher = SubprocessLauncher(server)
+    launch = await launcher.start(_spec())
+    taskpath = launches[0][0][2]
+    assert os.path.exists(taskpath)
+
+    # First cleanup fails to remove the file: port is released once, path stays on launch + launcher
+    real_remove = os.remove
+    monkeypatch.setattr(spawn.os, 'remove', _refuse)
+    await launch.cleanup()
+    assert os.path.exists(taskpath)
+    assert launch._taskpath == taskpath
+    assert taskpath in launcher._leftover_taskfiles
+    server.release_port.assert_called_once_with(20007)
+
+    # A second launch.cleanup() retries removal without double-releasing the port
+    monkeypatch.setattr(spawn.os, 'remove', real_remove)
+    await launch.cleanup()
+    assert not os.path.exists(taskpath)
+    assert launch._taskpath is None
+    assert taskpath not in launcher._leftover_taskfiles
+    server.release_port.assert_called_once_with(20007)
+
+    # launcher.start() automatically retries leftover task files queued on the launcher
+    stale = tmp_path / 'task-stale-p1-aaa111.json'
+    stale.write_text('{}')
+    launcher._leftover_taskfiles.add(str(stale))
+    launch2 = await launcher.start(_spec())
+    try:
+        assert not stale.exists()
+        assert str(stale) not in launcher._leftover_taskfiles
+    finally:
+        await launch2.cleanup()
+
+    # Startup sweep removes task files from dead servers or own PID, never another live server's,
+    # skips directories, survives out-of-range PIDs, and queues failed sweep removals for retry
+    own = os.getpid()
+    alive_pid, dead_pid = own + 11111, own + 22222
+    own_file = tmp_path / f'task-proj.src-p{own}-abc123.json'
+    dead_file = tmp_path / f'task-proj.src-p{dead_pid}-def456.json'
+    alive_file = tmp_path / f'task-proj.src-p{alive_pid}-ghi789.json'
+    huge_pid_file = tmp_path / 'task-proj.src-p99999999999999999999-jkl012.json'
+    dir_entry = tmp_path / f'task-proj.src-p{dead_pid}-dir123.json'
+    other_file = tmp_path / 'unrelated.json'
+    for f in (own_file, dead_file, alive_file, huge_pid_file, other_file):
+        f.write_text('{}')
+    dir_entry.mkdir()
+
+    def fake_pid_exists(pid):
+        if pid > 2**31 - 1:
+            raise OverflowError('pid too large')
+        return pid == alive_pid
+
+    monkeypatch.setattr(psutil, 'pid_exists', fake_pid_exists)
+    monkeypatch.setattr(spawn, '_sweep_envs', lambda: None)
+
+    await launcher.prepare()
+
+    assert not own_file.exists()
+    assert not dead_file.exists()
+    assert alive_file.exists()
+    assert huge_pid_file.exists()
+    assert dir_entry.is_dir()
+    assert other_file.exists()
+
+    # Failed removal during startup sweep is queued into _leftover_taskfiles for later retry
+    locked_dead = tmp_path / f'task-proj.src-p{dead_pid}-lck123.json'
+    locked_dead.write_text('{}')
+    monkeypatch.setattr(spawn.os, 'remove', _refuse)
+    await launcher.prepare()
+    assert str(locked_dead) in launcher._leftover_taskfiles
+    monkeypatch.setattr(spawn.os, 'remove', real_remove)
+    launcher.cleanup_leftovers()
+    assert not locked_dead.exists()
+
+
+@pytest.mark.asyncio
+async def test_startup_sweep_skips_taskfile_symlinks(tmp_path, launches, monkeypatch):
+    """Startup sweep leaves symlink entries untouched; skips on hosts without symlink privileges."""
+    import psutil
+
+    launcher = SubprocessLauncher(_server())
+    dead_pid = os.getpid() + 22222
+    symlink_target = tmp_path / 'target.txt'
+    symlink_target.write_text('{}')
+    symlink_entry = tmp_path / f'task-proj.src-p{dead_pid}-sym123.json'
+    try:
+        symlink_entry.symlink_to(symlink_target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f'symlinks unavailable on this system: {exc}')
+
+    monkeypatch.setattr(psutil, 'pid_exists', lambda _pid: False)
+    monkeypatch.setattr(spawn, '_sweep_envs', lambda: None)
+
+    await launcher.prepare()
+
+    assert symlink_entry.is_symlink() and symlink_target.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -392,6 +526,22 @@ async def test_a_stop_while_the_child_starts_cancels_the_start_and_gives_back_wh
     server.release_port.assert_called_once_with(20007)
 
 
+@pytest.mark.parametrize('at, fields', [('write_task_file', {}), ('create_subprocess_exec', {'mayHaveRun': True})])
+async def test_a_start_the_server_cut_says_whether_the_child_was_made(at, fields, monkeypatch, tmp_path):
+    """The child runs before the call that makes it comes back (#4532)."""
+    reached = asyncio.Event()
+
+    async def held(*args, **kwargs):
+        """The step the stop comes in."""
+        reached.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(spawn if at == 'write_task_file' else spawn.asyncio, at, held)
+    monkeypatch.setattr(spawn.tempfile, 'tempdir', str(tmp_path))
+    monkeypatch.setattr(SubprocessLauncher, 'task_data_path', str(tmp_path))
+    assert await _fields_of_a_start_the_server_cut(SubprocessLauncher(_server()), reached, monkeypatch) == fields
+
+
 async def test_a_task_file_that_cannot_be_written_is_removed(monkeypatch, tmp_path):
     """A failed write leaves no file behind: part of the resolved secrets may be in it."""
 
@@ -417,7 +567,7 @@ def _refuse(path):
 async def test_a_task_file_left_on_disk_is_named_in_the_log(monkeypatch, launches, refused):
     """It holds the run's resolved secrets: a refused removal is logged, a file already gone is not; the port goes back."""
     said = []
-    monkeypatch.setattr(spawn, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'warning', said.append)
     server = _server()
     launch = await SubprocessLauncher(server).start(_spec())
     taskpath = launches[0][0][2]
@@ -443,7 +593,7 @@ def _gone(path):
 async def test_a_half_written_task_file_left_on_disk_is_named_in_the_log(monkeypatch, tmp_path, remove):
     """The write fails: a refused removal names the file in the log, one already gone does not; the write's error is raised."""
     said = []
-    monkeypatch.setattr(spawn, 'debug', said.append)
+    monkeypatch.setattr(spawn, 'warning', said.append)
 
     async def full_disk(func, *args):
         """The write fails as on a full disk."""
@@ -515,3 +665,87 @@ def test_file_checksum_empty_file_yields_empty_sha256(tmp_path):
     p = tmp_path / 'empty.bin'
     p.write_bytes(b'')
     assert file_checksum(str(p)) == hashlib.sha256(b'').hexdigest()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX process groups')
+async def test_start_wires_process_group_and_cleanup_reaps_once(launches, monkeypatch):
+    """SubprocessLauncher.start enables process_group; cleanup signals the group once after exit."""
+    import signal
+
+    killpg = MagicMock()
+    monkeypatch.setattr(spawn.os, 'killpg', killpg)
+    launch = await SubprocessLauncher(_server()).start(_spec())
+    assert launch._process_group is True
+
+    # While alive, cleanup does not signal the process group
+    await launch.cleanup()
+    killpg.assert_not_called()
+
+    # Once exited, cleanup signals the group once and disarms further calls
+    launch.process.returncode = 0
+    await launch.cleanup()
+    await launch.cleanup()
+    killpg.assert_called_once_with(launch.process.pid, signal.SIGKILL)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX process groups')
+@pytest.mark.parametrize('mode', ['graceful', 'forced-kill', 'crash'])
+async def test_descendant_holding_stdout_ends_with_launch(mode):
+    """R08-C05-04-b1: a descendant that inherits stdout dies and releases stdout EOF on stop, kill, or crash."""
+    import signal
+
+    from ai.modules.task.launcher.subprocess import SubprocessLaunch
+
+    # Descendant intentionally inherits stdout (no redirection) so stdout EOF proves it died too.
+    proc = await asyncio.create_subprocess_exec(
+        '/bin/sh',
+        '-c',
+        '/bin/sleep 60 & echo $!; exec /bin/sleep 60',
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    launch = SubprocessLaunch(proc, 0, None, _server(), process_group=True)
+    helper_pid = None
+    try:
+        line = await asyncio.wait_for(proc.stdout.readline(), timeout=10)
+        helper_pid = int(line.decode().strip())
+        os.kill(helper_pid, 0)  # alive
+
+        if mode == 'forced-kill':
+            launch.kill()
+            await asyncio.wait_for(launch.wait(), timeout=5)
+        elif mode == 'graceful':
+            launch.terminate()
+            await asyncio.wait_for(launch.wait(), timeout=5)
+        else:
+            # Unexpected leader crash without wait() or cleanup() being called first
+            os.kill(proc.pid, signal.SIGKILL)
+
+        # stdout must hit EOF (proving the descendant holding it open was reaped)
+        assert await asyncio.wait_for(proc.stdout.read(), timeout=5) == b''
+        import psutil
+
+        # The kernel closes a killed process's files (the EOF above) before it turns zombie,
+        # so the descendant may still read as running for a moment: wait, bounded, for it to end.
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                status = psutil.Process(helper_pid).status()
+            except psutil.NoSuchProcess:
+                break
+            if status in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+                break
+            assert time.monotonic() < deadline, f'descendant {helper_pid} still {status} after the launch ended'
+            await asyncio.sleep(0.02)
+    finally:
+        if proc.returncode is None:
+            launch.kill()
+            await proc.wait()
+        await launch.cleanup()
+        if helper_pid is not None:
+            try:
+                os.kill(helper_pid, 9)
+            except ProcessLookupError:
+                pass

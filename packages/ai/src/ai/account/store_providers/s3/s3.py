@@ -15,7 +15,10 @@ from ...store import (
     StorageNotFoundError,
     StoreUnavailable,
     VersionMismatchError,
+    redact_store_name,
+    split_store_target,
     store_display_name,
+    store_display_url,
 )
 
 # botocore raises its OWN exception types for transport failures, and none of
@@ -41,11 +44,10 @@ from ...store import (
 # misconfigured region or endpoint, and retrying a config error only delays the
 # message that would have explained it.
 #
-# The import is GUARDED because boto3 is optional here: store_providers/__init__
-# imports S3Store unconditionally, so this module is loaded on filesystem-store
-# deployments that have never installed boto3. `_get_client()` handles that with
-# a readable error at call time; a hard import here would replace it with an
-# ImportError at import time, on installs that never touch S3.
+# The import is GUARDED because boto3 is optional here (e.g. unit tests that
+# import this module directly with mocked clients without installing boto3).
+# `_get_client()` handles a missing boto3 with a readable error at call time;
+# a hard import here would replace it with an ImportError at import time.
 try:
     from botocore.exceptions import (
         ConnectionError as _BotoConnectionError,
@@ -77,6 +79,11 @@ class S3Store(IStore):
     Uses in-memory buffering since S3 doesn't support true append operations.
     """
 
+    atomic_conditional_writes = True
+    # The DeleteObject carries If-Match, but an S3-compatible endpoint may ignore it (delete_file's
+    # docstring), so FileStore still coordinates a conditional delete against conditional writes
+    atomic_conditional_delete = False
+
     # =========================================================================
     # Nested Classes
     # =========================================================================
@@ -96,14 +103,12 @@ class S3Store(IStore):
         super().__init__(url, secret_key)
 
         if not url.startswith('s3://'):
-            raise ValueError(f'Invalid S3 URL: {url}')
+            raise ValueError(f'Invalid S3 URL: {store_display_url(url)}')
 
         path_part = url[len('s3://') :]
-        parts = path_part.split('/', 1)
-        self._bucket = parts[0]
-        # A trailing '/' names the same prefix (``s3://bucket/tenant/`` is ``s3://bucket/tenant``); kept, every key
-        # would normalise to one that no longer starts with ``<prefix>/`` and be refused as a path traversal
-        self._prefix = parts[1].rstrip('/') if len(parts) > 1 else ''
+        # Keep any userinfo (including raw '/') inside the bucket name so it is masked instead of spilling into the
+        # prefix; also strip a trailing '/' on the prefix so keys remain under ``<prefix>/``
+        self._bucket, self._prefix = split_store_target(path_part, allow_legacy_s3=True)
 
         # Parse credentials
         self._access_key_id = None
@@ -138,9 +143,10 @@ class S3Store(IStore):
         ``DeleteObject``. An identity with exactly the object permissions the store uses on its prefix passes; one
         that may read or list but not write is refused here, not at the first write. Nothing at bucket or account
         level (``HeadBucket``, ``ListAllMyBuckets``, ``CreateBucket``) is asked. The requests go on a client of
-        their own with 5 s to connect, 5 s to read and one attempt each, on a thread of their own, and the whole
-        probe is held to ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked then does not hold the
-        start). An object whose read or delete failed is deleted once more, as far as the identity may.
+        their own bounded to ``PROBE_TIMEOUT_SECONDS`` to connect and read with one attempt each, on a thread of
+        their own, and the whole probe is held to ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked
+        then does not hold the start). An object whose read or delete failed is deleted once more, as far as the
+        identity may.
 
         The answer is classed by S3's error code:
         - ``NoSuchBucket`` (or a 404) on the write: the bucket is missing; refused as missing.
@@ -170,8 +176,14 @@ class S3Store(IStore):
             """
             from botocore.config import Config
 
-            # The probe's own client: short timeouts and one attempt, so a wrong store is refused promptly
-            config = Config(connect_timeout=5, read_timeout=5, retries={'mode': 'standard', 'total_max_attempts': 1})
+            # The probe's own client: bounded strictly above PROBE_TIMEOUT_SECONDS with one attempt, so a slow-but-working
+            # store passes while call_within deterministically wins the overall deadline on a hung request
+            sdk_timeout = PROBE_TIMEOUT_SECONDS + 1
+            config = Config(
+                connect_timeout=sdk_timeout,
+                read_timeout=sdk_timeout,
+                retries={'mode': 'standard', 'total_max_attempts': 1},
+            )
             client = self._new_client(config)
 
             # Write: the request a missing bucket or a read-only identity fails
@@ -217,11 +229,9 @@ class S3Store(IStore):
                 detail = f'{type(e).__name__}: {e}'
             reason = f'could not {step["name"]}: {detail}'
 
-            # The SDK can quote the bucket value whole (a ParamValidationError for a name it refuses); a URL that
-            # carries credentials before the bucket name would put them in the sentence, so the bucket is written
-            # there as the sentence names it
-            if self._bucket:
-                reason = reason.replace(self._bucket, store_display_name(self._bucket))
+            # The SDK can quote the bucket value whole (raw or percent-encoded, e.g. a ParamValidationError); a URL
+            # that carries credentials before the bucket name would put them in the sentence, so mask them there too
+            reason = redact_store_name(reason, self._bucket)
             raise StoreUnavailable(what, missing=False, reason=reason) from None
 
     @retry(
@@ -624,12 +634,14 @@ class S3Store(IStore):
         """
         Delete file from S3 with optional ETag check.
 
-        NOT atomic: the check is a ``HeadObject`` whose ETag is compared with
-        ``expected_version``, followed by an unconditional ``DeleteObject``.
-        A writer that replaces the object between the two requests has its
-        object deleted although the check passed; that window is the round
-        trip between them. A version that no longer matches at the check is
-        refused (``VersionMismatchError``) and nothing is deleted.
+        With ``expected_version`` the ``DeleteObject`` itself carries
+        ``If-Match`` (S3 conditional deletes): S3 deletes the object only while
+        its ETag still matches and answers 412 PreconditionFailed otherwise, so
+        a writer that replaced the object after the ``HeadObject`` check keeps
+        its object. A version that no longer matches, at the check or at the
+        delete, is refused (``VersionMismatchError``) and nothing is deleted.
+        An S3-compatible endpoint holds that guarantee only when it implements
+        conditional deletes.
         """
         try:
             client = self._get_client()
@@ -658,8 +670,19 @@ class S3Store(IStore):
                     raise StorageNotFoundError(f'File not found: {filename}')
                 raise
 
-            # Delete the file
-            await asyncio.to_thread(client.delete_object, Bucket=self._bucket, Key=key)
+            # Delete the file; with a version, only while the object is still at it
+            if expected_version is None:
+                await asyncio.to_thread(client.delete_object, Bucket=self._bucket, Key=key)
+                return
+            try:
+                await asyncio.to_thread(client.delete_object, Bucket=self._bucket, Key=key, IfMatch=expected_version)
+            except Exception as e:
+                status, code = self._error_status(e)
+                if status == 412 or code == 'PreconditionFailed':
+                    raise VersionMismatchError(filename=filename, expected_version=expected_version) from e
+                if status == 404 or code in ('NoSuchKey', 'NotFound'):
+                    raise StorageNotFoundError(f'File not found: {filename}') from e
+                raise
 
         except TRANSIENT_ERRORS:
             raise

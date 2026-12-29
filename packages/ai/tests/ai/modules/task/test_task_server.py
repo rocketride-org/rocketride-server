@@ -36,7 +36,7 @@ from rocketride import EVENT_TYPE
 from ai.modules.task import task_server as task_server_module
 from ai.modules.task.pipeline import FORMAT_MARKER_MISSING, FORMAT_MARKER_MISSING_VERSION
 from ai.modules.task.task_control import DeploymentRef, TaskControl
-from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
+from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer, _RejoinReleases
 from ai.modules.task.types import EngineState, TaskError
 from tests.loop_sleep import break_after, patch_module_sleep
 from ai.modules.task.trace_owner import TraceOwners
@@ -63,7 +63,8 @@ def _make_server(*, config=None, web_server=None):
     ts = TaskServer.__new__(TaskServer)
     ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
-    ts._engines = EngineRegistry()
+    ts._rejoin_releases = _RejoinReleases(ts._release_control_globals)
+    ts._engines = EngineRegistry(on_unregister=ts._rejoin_releases.forget_engine)
     ts._engine_unavailable = {}
     ts.trace_owners = TraceOwners()
     ts._deployment_revoked = {}
@@ -888,6 +889,37 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
         await TaskServer._cleanup_tasks(ts)
 
     ts.remove_task.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_tasks_looks_at_the_runtimes_leftovers_though_a_task_fails(monkeypatch):
+    """
+    A pass asks the runtime to remove its leftovers whatever becomes of the tasks (#4352).
+
+    A task whose removal raises ends the pass there and meets every later one, so a look that came after the
+    tasks would never be reached.
+    """
+    from ai.modules.task import task_server as ts_mod
+
+    # Three passes of the body, then the wait raises; this module's sleep only
+    patch_module_sleep(monkeypatch, ts_mod, break_after(2, _LoopBreak))
+    monkeypatch.setattr(ts_mod.time, 'time', lambda: 10_000.0)
+
+    ts = _make_server()
+    ts._launcher = MagicMock()
+    ts.remove_task = AsyncMock(side_effect=RuntimeError('store is down'))
+
+    task = MagicMock()
+    task.is_task_complete = MagicMock(return_value=True)
+    task.get_status = MagicMock(return_value=SimpleNamespace(endTime=1.0))
+    key = '=control/01d001d001d001d001d001d001d001d0'
+    ts._task_control[key] = _make_control(key=key, task=task)
+
+    with pytest.raises(_LoopBreak):
+        await TaskServer._cleanup_tasks(ts)
+
+    assert ts.remove_task.await_count == 3
+    assert ts._launcher.cleanup_leftovers.call_count == 3
 
 
 # ---------------------------------------------------------------------------
@@ -1806,6 +1838,26 @@ async def test_start_task_refuses_a_token_that_is_not_an_address_segment():
     assert ts._task_control == {LAUNCH_ID: running}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('cred', ['tk_5f299eb90d854905', 'pk_5f299eb90d854905', 'rr_5f299eb90d854905'])
+async def test_start_task_refuses_credential_shaped_token_override(cred):
+    """Credential-prefixed strings (tk_/pk_/rr_) are refused as token overrides without echoing them."""
+    ts = _make_server()
+    running = _seed_running_task(ts)
+
+    with pytest.raises(TaskError) as excinfo:
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'token': cred, 'pipeline': _launch_pipeline()}},
+            conn=MagicMock(),
+            **LAUNCH_IDENTITY,
+        )
+
+    assert excinfo.value.code == TaskError.INVALID_ARGUMENT
+    assert excinfo.value.field == 'token'
+    assert cred not in str(excinfo.value)
+    assert ts._task_control == {LAUNCH_ID: running}
+
+
 @pytest.mark.parametrize(
     'arguments',
     [
@@ -1926,4 +1978,34 @@ async def test_start_task_refuses_a_deployment_run_without_its_format_marker_say
     assert excinfo.value.code == TaskError.INVALID_ARGUMENT
     assert excinfo.value.field == 'pipeline'
     assert str(excinfo.value) == FORMAT_MARKER_MISSING_VERSION
+    assert ts._task_control == {}
+
+
+@pytest.mark.asyncio
+async def test_build_spec_refuses_retired_engine_env_before_missing_credentials(monkeypatch):
+    """Retired engine env refusals (REDUCTO_BASE_URL, etc.) fire before TASK_AUTH_REQUIRED."""
+    monkeypatch.setenv('REDUCTO_BASE_URL', 'https://reducto.internal')
+    ts = _make_server()
+    pipeline = {
+        'schema': 2,
+        'project_id': 'p-reducto',
+        'source': 'drop_1',
+        'components': [
+            {
+                'id': 'drop_1',
+                'provider': 'rocketride.dropper',
+                'config': {'mode': 'Source', 'type': 'rocketride.dropper'},
+            },
+            {
+                'id': 'reducto_1',
+                'provider': 'rocketride.reducto',
+                'config': {},
+                'input': [{'lane': 'tags', 'from': 'drop_1'}],
+            },
+        ],
+    }
+    with pytest.raises(ValueError, match='REDUCTO_BASE_URL'):
+        await ts.start_task(
+            {'command': 'execute', 'arguments': {'pipeline': pipeline}}, conn=MagicMock(), **LAUNCH_IDENTITY
+        )
     assert ts._task_control == {}

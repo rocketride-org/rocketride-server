@@ -768,6 +768,41 @@ def test_plain_component_has_no_genai_attributes():
     assert not [key for key in span.attributes if key.startswith('gen_ai.')]
 
 
+def test_genai_short_component_ids_classified():
+    mapper, exporter = make_mapper()
+    mapper.handle_event('apaevt_flow', flow('begin', 'probe.txt', pipes=['probe.txt']))
+    for component in ('llm_1', 'embedding_1', 'agent_1', 'tool_1', 'tool__1', 'llms_1'):
+        mapper.handle_event('apaevt_flow', flow('enter', component))
+        mapper.handle_event('apaevt_flow', flow('leave', component, trace={'result': 'continue'}))
+    mapper.handle_event('apaevt_flow', flow('end', 'probe.txt'))
+
+    by_comp = {s.attributes[ATTR_COMPONENT]: s for s in exporter.get_finished_spans() if ATTR_COMPONENT in s.attributes}
+
+    assert by_comp['llm_1'].name == 'chat'
+    assert by_comp['llm_1'].kind == SpanKind.CLIENT
+    assert by_comp['llm_1'].attributes['gen_ai.operation.name'] == 'chat'
+    assert 'gen_ai.provider.name' not in by_comp['llm_1'].attributes
+
+    assert by_comp['embedding_1'].name == 'embeddings'
+    assert by_comp['embedding_1'].kind == SpanKind.CLIENT
+    assert by_comp['embedding_1'].attributes['gen_ai.operation.name'] == 'embeddings'
+    assert 'gen_ai.provider.name' not in by_comp['embedding_1'].attributes
+
+    assert by_comp['agent_1'].name == 'invoke_agent'
+    assert by_comp['agent_1'].kind == SpanKind.INTERNAL
+    assert by_comp['agent_1'].attributes['gen_ai.operation.name'] == 'invoke_agent'
+
+    for tool_id in ('tool_1', 'tool__1'):
+        assert by_comp[tool_id].name == 'execute_tool'
+        assert by_comp[tool_id].kind == SpanKind.INTERNAL
+        assert by_comp[tool_id].attributes['gen_ai.operation.name'] == 'execute_tool'
+        assert 'gen_ai.tool.name' not in by_comp[tool_id].attributes
+
+    assert by_comp['llms_1'].name == 'llms_1'
+    assert by_comp['llms_1'].kind == SpanKind.INTERNAL
+    assert not [k for k in by_comp['llms_1'].attributes if k.startswith('gen_ai.')]
+
+
 # =========================================================================
 # METRICS
 # =========================================================================
@@ -1000,3 +1035,81 @@ def test_fixture_replay_with_engine_stamps_yields_engine_durations():
         if not span.attributes.get(ATTR_SPAN_UNCLOSED):
             # Closed by a stamped event too -> the whole span is engine-timed.
             assert span.end_time <= ns(len(load_fixture()))
+
+
+def test_running_snapshot_closes_dead_run_when_replacement_shares_project_and_source():
+    """R14-C05-06-b1: replacement run with a new controlId for the same (project_id, source)
+    must close the dead run as unclosed and start a separate trace.
+    """
+    mapper, exporter = make_mapper()
+    addr = f'rocketride.{PROJECT_ID}.{SOURCE}'
+    ctrl1 = '=control/11111111111111111111111111111111'
+    ctrl2 = '=control/22222222222222222222222222222222'
+
+    mapper.handle_event('apaevt_task', {**task('begin', run_id=addr, name='demo'), 'controlId': ctrl1})
+    mapper.handle_event('apaevt_flow', {**flow('begin', 'r1.txt', run_id=addr, pipes=['r1.txt']), 'controlId': ctrl1})
+    mapper.handle_event('apaevt_sse', {'pipeId': 0, 'type': 'note', '__id': addr, 'controlId': ctrl1})
+
+    # Reconnect snapshot announces a replacement run for the same address/project/source with a new controlId.
+    mapper.handle_event(
+        'apaevt_task',
+        {
+            'action': 'running',
+            'tasks': [{'id': addr, 'controlId': ctrl2, 'name': 'demo', 'projectId': PROJECT_ID, 'source': SOURCE}],
+            '__id': '',
+        },
+    )
+
+    # Dead run1's task span and open pipe span are closed immediately with unclosed=True.
+    mid_tasks = spans_by_name(exporter, 'task demo')
+    assert len(mid_tasks) == 1
+    assert mid_tasks[0].attributes[ATTR_SPAN_UNCLOSED] is True
+    assert mid_tasks[0].attributes['rocketride.run_id'] == ctrl1
+    r1_span = spans_by_name(exporter, 'r1.txt')[0]
+    assert r1_span.attributes[ATTR_SPAN_UNCLOSED] is True
+    assert [e for e in r1_span.events if e.name == 'note']
+
+    # New run2 flows and ends cleanly in its own distinct trace.
+    mapper.handle_event('apaevt_flow', {**flow('begin', 'r2.txt', run_id=addr, pipes=['r2.txt']), 'controlId': ctrl2})
+    mapper.handle_event('apaevt_flow', {**flow('end', 'r2.txt', run_id=addr), 'controlId': ctrl2})
+    mapper.handle_event('apaevt_task', {**task('end', run_id=addr), 'controlId': ctrl2})
+
+    all_tasks = spans_by_name(exporter, 'task demo')
+    assert len(all_tasks) == 2
+    assert all_tasks[1].attributes['rocketride.run_id'] == ctrl2
+    assert ATTR_SPAN_UNCLOSED not in (all_tasks[1].attributes or {})
+    r2_span = spans_by_name(exporter, 'r2.txt')[0]
+    assert r1_span.context.trace_id != r2_span.context.trace_id
+    assert mapper.open_span_count() == 0
+
+
+def test_metrics_correlates_by_control_id_across_replacement_runs():
+    """MetricsMapper keys delta tracking by controlId so replacement runs do not emit negative deltas."""
+    metrics, reader = make_metrics_mapper()
+    addr = f'rocketride.{PROJECT_ID}.{SOURCE}'
+    metrics.handle_status(
+        {
+            '__id': addr,
+            'controlId': '=control/11111111111111111111111111111111',
+            'project_id': PROJECT_ID,
+            'source': SOURCE,
+            'totalCount': 5,
+            'completedCount': 5,
+            'failedCount': 0,
+        }
+    )
+    metrics.handle_status(
+        {
+            '__id': addr,
+            'controlId': '=control/22222222222222222222222222222222',
+            'project_id': PROJECT_ID,
+            'source': SOURCE,
+            'totalCount': 1,
+            'completedCount': 1,
+            'failedCount': 0,
+        }
+    )
+
+    points = collect_metrics(reader)
+    assert metric_value(points, 'rocketride.objects.total') == 6
+    assert metric_value(points, 'rocketride.objects.completed') == 6

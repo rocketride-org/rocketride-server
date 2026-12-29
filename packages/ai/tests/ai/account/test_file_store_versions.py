@@ -44,7 +44,7 @@ import pytest
 
 from ai.account.file_store import FileStore, MAX_CHUNK_SIZE
 from ai.account.models import RequestContext
-from ai.account.store import Store, StorageError, StorageNotFoundError, VersionMismatchError
+from ai.account.store import Store, StorageError, StorageNotFoundError, VersionMismatchError, run_to_end
 from ai.account.store_providers.filesystem import FilesystemStore, filesystem
 from ai.account.store_providers.memory import MemoryStore
 
@@ -209,6 +209,395 @@ async def test_a_delete_at_the_version_read_deletes_and_at_another_is_refused(fs
     await fs.delete(PATH, if_version=current)
     with pytest.raises(StorageNotFoundError):
         await fs.get_json(PATH)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_conditional_writes_resolve_with_one_winner_and_version_mismatches(fs):
+    """Concurrent conditional writes at the same version (or create-once) yield one winner and VersionMismatchError for all losers."""
+    # 1. Create-once race (if_version=None)
+    create_results = await asyncio.gather(
+        *(fs.put_json_with_version(PATH, {'creator': i}, if_version=None) for i in range(6)),
+        return_exceptions=True,
+    )
+    winners = [r for r in create_results if not isinstance(r, BaseException)]
+    losers = [r for r in create_results if isinstance(r, BaseException)]
+    assert len(winners) == 1
+    assert len(losers) == 5 and all(isinstance(e, VersionMismatchError) for e in losers)
+
+    # 2. Same-version update race
+    _, current = await fs.get_json_with_version(PATH)
+    update_results = await asyncio.gather(
+        *(fs.put_json_with_version(PATH, {'writer': i}, if_version=current) for i in range(6)),
+        return_exceptions=True,
+    )
+    winners = [r for r in update_results if not isinstance(r, BaseException)]
+    losers = [r for r in update_results if isinstance(r, BaseException)]
+    assert len(winners) == 1
+    assert len(losers) == 5 and all(isinstance(e, VersionMismatchError) for e in losers)
+
+    # 3. Stale writer racing a current-version writer: the current writer always wins
+    for i in range(10):
+        _, stale = await fs.get_json_with_version(PATH)
+        _, fresh = await fs.put_json_with_version(PATH, {'base': i}, if_version=stale)
+        stale_res, fresh_res = await asyncio.gather(
+            fs.put_json_with_version(PATH, {'writer': f'stale-{i}'}, if_version=stale),
+            fs.put_json_with_version(PATH, {'writer': f'fresh-{i}'}, if_version=fresh),
+            return_exceptions=True,
+        )
+        assert isinstance(stale_res, VersionMismatchError)
+        assert not isinstance(fresh_res, BaseException)
+        assert await fs.get_json(PATH) == {'writer': f'fresh-{i}'}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_conditional_delete_racing_versioned_write(fs):
+    """Conditional delete racing a versioned write settles with VersionMismatchError, and a stale write never blocks a current delete."""
+    # 1. Same-version write + conditional delete: exactly one wins, the loser gets VersionMismatchError
+    for i in range(10):
+        await fs.put_json(PATH, {'base': i})
+        _, current = await fs.get_json_with_version(PATH)
+        w_res, d_res = await asyncio.gather(
+            fs.put_json_with_version(PATH, {'writer': i}, if_version=current),
+            fs.delete(PATH, if_version=current),
+            return_exceptions=True,
+        )
+        assert (isinstance(w_res, BaseException)) != (isinstance(d_res, BaseException))
+        loser = w_res if isinstance(w_res, BaseException) else d_res
+        assert isinstance(loser, VersionMismatchError)
+
+    # 2. Stale write + current-version delete: stale write fails with VersionMismatchError, delete removes the file
+    for i in range(10):
+        await fs.put_json(PATH, {'base': f'old-{i}'})
+        _, stale = await fs.get_json_with_version(PATH)
+        _, fresh = await fs.put_json_with_version(PATH, {'base': f'new-{i}'}, if_version=stale)
+        w_res, d_res = await asyncio.gather(
+            fs.put_json_with_version(PATH, {'writer': 'stale'}, if_version=stale),
+            fs.delete(PATH, if_version=fresh),
+            return_exceptions=True,
+        )
+        assert isinstance(w_res, VersionMismatchError)
+        assert d_res is None
+        with pytest.raises(StorageNotFoundError):
+            await fs.get_json(PATH)
+
+    # 3. Unconditional delete + stale write: delete succeeds and stale write fails with VersionMismatchError
+    await fs.put_json(PATH, {'base': 'v0'})
+    _, stale = await fs.get_json_with_version(PATH)
+    await fs.put_json_with_version(PATH, {'base': 'v1'}, if_version=stale)
+    w_res, d_res = await asyncio.gather(
+        fs.put_json_with_version(PATH, {'writer': 'stale'}, if_version=stale),
+        fs.delete(PATH),
+        return_exceptions=True,
+    )
+    assert isinstance(w_res, VersionMismatchError)
+    assert d_res is None
+    with pytest.raises(StorageNotFoundError):
+        await fs.get_json(PATH)
+
+    # 4. An open streaming write handle still blocks conditional delete
+    await fs.put_json(PATH, {'base': 'locked'})
+    _, version = await fs.get_json_with_version(PATH)
+    handle = await fs.open_write(PATH)
+    try:
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.delete(PATH, if_version=version)
+    finally:
+        await fs.discard_write(handle)
+
+
+@pytest.mark.asyncio
+async def test_filesystem_unconditional_writers_cannot_race_conditional_delete(monkeypatch):
+    """A filesystem conditional delete paused between its version compare and unlink excludes every unconditional writer."""
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        fs = FileStore(Store(istore), 'user-1', RequestContext.internal('test'))
+        await fs.put_json(PATH, {'v': 1})
+        await fs.put_json('.staging/app/other.json', {'v': 'other'})
+        _, v1 = await fs.get_json_with_version(PATH)
+
+        # Pause the delete once it holds the backend's file lock, before it compares the version and unlinks. The
+        # backend takes the lock and runs the delete on one worker thread (_run_with_lock), so the pause is there
+        entered = threading.Event()
+        release = threading.Event()
+        real_run_with_lock = filesystem._run_with_lock
+
+        def paused_run_with_lock(lock_path, shared, fn, filename=''):
+            def paused():
+                if not shared and getattr(fn, '__name__', '') == '_delete':
+                    entered.set()
+                    release.wait(10)
+                return fn()
+
+            return real_run_with_lock(lock_path, shared, paused, filename)
+
+        monkeypatch.setattr(filesystem, '_run_with_lock', paused_run_with_lock)
+        delete_task = asyncio.create_task(fs.delete(PATH, if_version=v1))
+        assert await asyncio.to_thread(entered.wait, 5)
+        try:
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_json(PATH, {'v': 'uncond-json'})
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_bytes(PATH, b'{"v": "uncond-bytes"}')
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.open_write(PATH)
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.rename('.staging/app/other.json', PATH, overwrite=True)
+        finally:
+            release.set()
+        await delete_task
+        with pytest.raises(StorageNotFoundError):
+            await fs.get_json(PATH)
+
+        # The delete counts itself only while it runs: the path takes an unconditional write again
+        monkeypatch.setattr(filesystem, '_run_with_lock', real_run_with_lock)
+        await fs.put_json(PATH, {'v': 'after'})
+        assert await fs.get_json(PATH) == {'v': 'after'}
+    finally:
+        monkeypatch.undo()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_filesystem_unconditional_writers_cannot_race_conditional_write(monkeypatch):
+    """Filesystem non-conditional writers stay ordered against conditional writes in both directions."""
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        fs = FileStore(Store(istore), 'user-1', RequestContext.internal('test'))
+        await fs.put_json(PATH, {'v': 1})
+        await fs.put_json('.staging/app/other.json', {'v': 'other'})
+        _, v1 = await fs.get_json_with_version(PATH)
+
+        # 1. Conditional write paused inside its check-and-replace window excludes all non-conditional writers
+        entered = threading.Event()
+        release = threading.Event()
+        real_replace_at_new = filesystem._replace_at_new_version
+
+        def paused_replace(*args, **kwargs):
+            entered.set()
+            assert release.wait(timeout=5)
+            return real_replace_at_new(*args, **kwargs)
+
+        monkeypatch.setattr(filesystem, '_replace_at_new_version', paused_replace)
+        cond_task = asyncio.create_task(fs.put_json_with_version(PATH, {'v': 'cond'}, if_version=v1))
+        await asyncio.to_thread(entered.wait, 5)
+        try:
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_json(PATH, {'v': 'uncond-json'})
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_bytes(PATH, b'{"v": "uncond-bytes"}')
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.open_write(PATH)
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.rename('.staging/app/other.json', PATH, overwrite=True)
+        finally:
+            release.set()
+        await cond_task
+        monkeypatch.setattr(filesystem, '_replace_at_new_version', real_replace_at_new)
+        assert await fs.get_json(PATH) == {'v': 'cond'}
+
+        # 2. Unconditional put_json in flight excludes a conditional write so it refuses to overwrite the newer file
+        _, v2 = await fs.get_json_with_version(PATH)
+        uncond_entered = threading.Event()
+        uncond_release = threading.Event()
+        real_replace_whole = filesystem._replace_whole
+
+        def paused_whole(*args, **kwargs):
+            uncond_entered.set()
+            assert uncond_release.wait(timeout=5)
+            return real_replace_whole(*args, **kwargs)
+
+        monkeypatch.setattr(filesystem, '_replace_whole', paused_whole)
+        uncond_task = asyncio.create_task(fs.put_json(PATH, {'v': 'uncond-newer'}))
+        await asyncio.to_thread(uncond_entered.wait, 5)
+        try:
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.put_json(PATH, {'v': 'stale-cond'}, if_version=v2)
+        finally:
+            uncond_release.set()
+        await uncond_task
+        monkeypatch.setattr(filesystem, '_replace_whole', real_replace_whole)
+        assert await fs.get_json(PATH) == {'v': 'uncond-newer'}
+    finally:
+        monkeypatch.undo()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_s3_conditional_delete_stays_coordinated_with_conditional_writes():
+    """S3 HEAD+DELETE is non-atomic, so FileStore coordinates it against conditional writes while keeping conditional writes lock-free."""
+    from datetime import datetime, timezone
+
+    from ai.account.store_providers.azure import AzureBlobStore
+    from ai.account.store_providers.s3 import S3Store
+
+    assert AzureBlobStore.atomic_conditional_writes is True
+    assert AzureBlobStore.atomic_conditional_delete is True
+    assert S3Store.atomic_conditional_writes is True
+    assert S3Store.atomic_conditional_delete is False
+    assert FilesystemStore.atomic_conditional_writes is False
+    assert FilesystemStore.atomic_conditional_delete is True
+
+    class FakeClientError(Exception):
+        def __init__(self, status: int, code: str):
+            super().__init__(f'{status} {code}')
+            self.response = {'ResponseMetadata': {'HTTPStatusCode': status}, 'Error': {'Code': code}}
+
+    class FakeS3Client:
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.objects: dict[str, tuple[bytes, str]] = {}
+            self.seq = 0
+            self.pause_put = None
+            self.pause_head = None
+
+        def put_object(self, Bucket, Key, Body, IfMatch=None, IfNoneMatch=None):
+            pause = self.pause_put
+            if pause is not None:
+                pause[0].set()
+                assert pause[1].wait(timeout=5)
+            with self.lock:
+                existing = self.objects.get(Key)
+                if IfNoneMatch == '*' and existing is not None:
+                    raise FakeClientError(412, 'PreconditionFailed')
+                if IfMatch is not None:
+                    if existing is None:
+                        raise FakeClientError(404, 'NoSuchKey')
+                    if existing[1] != IfMatch:
+                        raise FakeClientError(412, 'PreconditionFailed')
+                self.seq += 1
+                etag = f'etag-{self.seq}'
+                self.objects[Key] = (bytes(Body), etag)
+                return {'ETag': f'"{etag}"'}
+
+        def head_object(self, Bucket, Key):
+            with self.lock:
+                existing = self.objects.get(Key)
+            if existing is None:
+                raise FakeClientError(404, '404 Not Found')
+            pause = self.pause_head
+            if pause is not None:
+                pause[0].set()
+                assert pause[1].wait(timeout=5)
+            return {
+                'ETag': f'"{existing[1]}"',
+                'ContentLength': len(existing[0]),
+                'LastModified': datetime.now(timezone.utc),
+            }
+
+        def delete_object(self, Bucket, Key, IfMatch=None):
+            with self.lock:
+                if IfMatch is not None:
+                    existing = self.objects.get(Key)
+                    if existing is None:
+                        raise FakeClientError(404, 'NoSuchKey')
+                    if existing[1] != IfMatch:
+                        raise FakeClientError(412, 'PreconditionFailed')
+                self.objects.pop(Key, None)
+            return {}
+
+        def get_paginator(self, name):
+            assert name == 'list_objects_v2'
+
+            class _Paginator:
+                def paginate(p_self, Bucket, Prefix=''):
+                    with self.lock:
+                        keys = sorted(k for k in self.objects if k.startswith(Prefix))
+                    return [{'Contents': [{'Key': k} for k in keys]}] if keys else [{}]
+
+            return _Paginator()
+
+        def get_object(self, Bucket, Key, Range=None):
+            with self.lock:
+                existing = self.objects.get(Key)
+            if existing is None:
+                raise FakeClientError(404, 'NoSuchKey')
+            body, etag = existing
+            if Range and Range.startswith('bytes='):
+                start_s, end_s = Range[len('bytes=') :].split('-', 1)
+                body = body[int(start_s) : int(end_s) + 1]
+
+            class _Body:
+                def read(self):
+                    return body
+
+            return {'Body': _Body(), 'ETag': f'"{etag}"'}
+
+    fake = FakeS3Client()
+    s3_store = S3Store('s3://test-bucket/prefix')
+    s3_store._s3_client = fake
+    fs = FileStore(Store(s3_store), 'user-1', RequestContext.internal('test'))
+
+    await fs.put_json(PATH, {'v': 1})
+    _, v1 = await fs.get_json_with_version(PATH)
+
+    # 1. Conditional write in flight blocks S3 conditional delete so HEAD+DELETE cannot wipe V2
+    put_entered, put_release = threading.Event(), threading.Event()
+    fake.pause_put = (put_entered, put_release)
+    write_task = asyncio.create_task(fs.put_json_with_version(PATH, {'v': 2}, if_version=v1))
+    await asyncio.to_thread(put_entered.wait, 5)
+    try:
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.delete(PATH, if_version=v1)
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.rename(PATH, '.staging/app/other.json')
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.rename('.staging', '.staging-renamed')
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.rmdir('.staging', recursive=True)
+    finally:
+        fake.pause_put = None
+        put_release.set()
+    _, v2 = await write_task
+    assert await fs.get_json(PATH) == {'v': 2}
+
+    # 2. S3 conditional delete in flight blocks conditional write from landing between HEAD and DELETE
+    head_entered, head_release = threading.Event(), threading.Event()
+    fake.pause_head = (head_entered, head_release)
+    delete_task = asyncio.create_task(fs.delete(PATH, if_version=v2))
+    await asyncio.to_thread(head_entered.wait, 5)
+    try:
+        with pytest.raises(StorageError, match='open for writing'):
+            await fs.put_json_with_version(PATH, {'v': 3}, if_version=v2)
+    finally:
+        fake.pause_head = None
+        head_release.set()
+    await delete_task
+
+    # 3. Concurrent S3 conditional writes stay lock-free and settle via IfMatch (VersionMismatchError)
+    await fs.put_json(PATH, {'v': 10})
+    _, v10 = await fs.get_json_with_version(PATH)
+    results = await asyncio.gather(
+        *(fs.put_json_with_version(PATH, {'writer': i}, if_version=v10) for i in range(4)),
+        return_exceptions=True,
+    )
+    winners = [r for r in results if not isinstance(r, BaseException)]
+    losers = [r for r in results if isinstance(r, BaseException)]
+    assert len(winners) == 1
+    assert len(losers) == 3 and all(isinstance(e, VersionMismatchError) for e in losers)
+
+    # 4. A create in flight at a new path refuses a rename onto it without overwrite, so the move cannot replace
+    #    the document the create lands; on S3, and with both atomic flags set (Azure's)
+    await fs.put_json('.staging/app/other.json', {'src': True})
+    for atomic_delete in (False, True):
+        s3_store.atomic_conditional_delete = atomic_delete
+        new_path = f'.staging/app/created-{atomic_delete}.json'
+        put_entered, put_release = threading.Event(), threading.Event()
+        fake.pause_put = (put_entered, put_release)
+        create_task = asyncio.create_task(fs.put_json_with_version(new_path, {'created': True}, if_version=None))
+        await asyncio.to_thread(put_entered.wait, 5)
+        try:
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.rename('.staging/app/other.json', new_path)
+            with pytest.raises(StorageError, match='open for writing'):
+                await fs.rename('.staging/app', '.staging/app-renamed')
+        finally:
+            fake.pause_put = None
+            put_release.set()
+        await create_task
+        assert await fs.get_json(new_path) == {'created': True}
+        assert await fs.get_json('.staging/app/other.json') == {'src': True}
 
 
 # ============================================================================
@@ -436,6 +825,242 @@ async def test_the_case_spellings_of_one_path_take_one_lock_file():
 
 
 @pytest.mark.asyncio
+async def test_lock_directory_stays_bounded_across_many_unique_file_deletes():
+    """R01-C07-02-b4: lock striping bounds .rr-locks/ to at most _LOCK_STRIPES files regardless of delete churn."""
+    import re
+    from pathlib import Path
+
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        for i in range(300):
+            path = f'artifacts/v{i:06d}.json'
+            await istore.write_file(path, '{}')
+            await istore.delete_file(path)
+        locks_dir = Path(root) / filesystem._LOCK_DIR
+        lock_files = list(locks_dir.iterdir())
+        assert 64 <= len(lock_files) <= filesystem._LOCK_STRIPES
+        assert all(re.fullmatch(r'stripe-\d{3}\.lock', f.name) for f in lock_files)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+#: pytest's own limit for the test whose batches the guard below watches: the same number as the default in
+#: pyproject.toml, named here because the guard must speak before it, and set on that test with the ``thread``
+#: method, which is what ends a run whose worker is really stuck (it prints every thread's stack and exits the
+#: process; the default method on Linux and macOS fails the test and then waits for the stuck worker for ever)
+_STUCK_RUN_SECONDS = 600
+
+#: How long the batches of store operations of one test may run, all together, before the test says one hung.
+#: A catcher for a real deadlock, never a measure of speed: a loaded machine took over a minute for 200 writes
+#: that each take a lock file. Half of ``_STUCK_RUN_SECONDS``, and one allowance for the whole test instead of
+#: one per batch, so the guard says "deadlock" while pytest's limit has yet to end the run, whichever batch hung
+_HANG_GUARD_SECONDS = 300.0
+
+
+def _say_hung(message: str) -> None:
+    """Say at once that a batch hung: on stderr, which pytest's timeout prints with the threads' stacks when it ends the run."""
+    print(message, file=sys.stderr, flush=True)
+
+
+def _hung_at() -> float:
+    """The loop time at which a test's batches, begun now, are said to be hung."""
+    return asyncio.get_running_loop().time() + _HANG_GUARD_SECONDS
+
+
+async def _to_the_end(operations, what: str, hung_at: float) -> list:
+    """Run store operations at once and answer their results; a batch that does not end is named a deadlock.
+
+    An operation that fails ends the wait at once with its own error; the others are asked to stop and
+    are not waited for.
+
+    A batch still out at ``hung_at`` (``_hung_at``, taken once before a test's first batch, so later
+    batches have what the earlier ones left) is said to be hung at once (``_say_hung``), and then
+    waited for to its end, never cancelled: a store operation takes a cancel only once its worker has
+    ended (``run_to_end``), so cancelling would not end it, and a test that returned while a worker is
+    stuck would leave a run that cannot end (Python joins its worker threads as it exits). Operations
+    that do end fail the test as the deadlock it was called. Operations that never end are ended by
+    pytest's limit on the test (``_STUCK_RUN_SECONDS``, the ``thread`` method), whose report carries the
+    "deadlock" line and the stack of every stuck worker.
+    """
+    tasks = [asyncio.ensure_future(operation) for operation in operations]
+    left = max(0.0, hung_at - asyncio.get_running_loop().time())
+    done, pending = await asyncio.wait(tasks, timeout=left, return_when=asyncio.FIRST_EXCEPTION)
+    failed = next((task for task in tasks if task in done and task.exception() is not None), None)
+    if failed is not None:
+        for task in pending:
+            task.cancel()
+        raise failed.exception()
+    if pending:
+        message = f"deadlock: {what} did not end in the {_HANG_GUARD_SECONDS:g} seconds the test's batches have"
+        _say_hung(message)
+        await asyncio.wait(pending)
+        # Whatever they ended with is read, so none is reported as never retrieved; the batch failed as a whole
+        for task in pending:
+            if not task.cancelled():
+                task.exception()
+        raise AssertionError(message)
+    return [task.result() for task in tasks]
+
+
+def _every_stripe_is_free(root: str) -> int:
+    """Take and release exclusively each lock stripe of the store rooted there; answers how many there are.
+
+    A stripe an operation still holds is refused by the store's own bounded wait.
+    """
+    from pathlib import Path
+
+    stripes = sorted((Path(root) / filesystem._LOCK_DIR).iterdir())
+    for stripe in stripes:
+        lock_fd = _open_lock(str(stripe))
+        try:
+            filesystem._lock_blocking(lock_fd, shared=False)
+            filesystem._unlock_blocking(lock_fd)
+        finally:
+            os.close(lock_fd)
+    return len(stripes)
+
+
+async def _stuck_as_a_store_operation(release: threading.Event, entered: threading.Event) -> None:
+    """An operation whose worker thread says it began, is stuck until released, and takes a cancel only once it has ended."""
+
+    def stuck() -> None:
+        entered.set()
+        release.wait()
+
+    await run_to_end(asyncio.to_thread(stuck))
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_worker_is_stuck_is_said_to_be_a_deadlock_while_it_is_still_stuck(monkeypatch):
+    """The guard speaks while the worker is stuck, not once it has ended: a store operation defers its cancel.
+
+    The order is the test's and no clock's. The worker is in its thread before the batch is watched, the
+    batch has none of its allowance left (as a late batch has once the earlier ones spent it), so the
+    guard speaks at once, and the worker is released by the guard's own words: it is stuck until the guard
+    has spoken, and the batch then ends and fails as the deadlock it was called.
+    """
+    release = threading.Event()
+    entered = threading.Event()
+    said = []
+
+    def say(message: str) -> None:
+        said.append((message, entered.is_set(), release.is_set()))
+        release.set()
+
+    monkeypatch.setattr(sys.modules[__name__], '_say_hung', say)
+    operation = asyncio.ensure_future(_stuck_as_a_store_operation(release, entered))
+    try:
+        # A hang guard, not a measure: the wait ends as soon as the worker has begun
+        assert await asyncio.to_thread(entered.wait, 60), 'the stuck worker never began'
+        expected = "deadlock: the writes did not end in the 300 seconds the test's batches have"
+        with pytest.raises(AssertionError, match=expected):
+            await _to_the_end([operation], 'the writes', asyncio.get_running_loop().time())
+        assert said == [(expected, True, False)]
+    finally:
+        release.set()
+        await asyncio.wait([operation])
+
+
+def test_the_guard_speaks_before_pytests_limit_ends_the_run():
+    """The guard is a hang catcher that must be heard: pytest's limit on the test is the later of the two."""
+    assert _HANG_GUARD_SECONDS < _STUCK_RUN_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_an_operation_that_fails_ends_the_batch_at_once_with_its_own_error():
+    """A failure is the store's own error, raised while another operation of the batch is still out."""
+    release = threading.Event()
+    stuck = asyncio.ensure_future(_stuck_as_a_store_operation(release, threading.Event()))
+
+    async def refused() -> None:
+        raise VersionMismatchError('the file is at another version')
+
+    try:
+        with pytest.raises(VersionMismatchError):
+            await _to_the_end([stuck, refused()], 'the writes', _hung_at())
+        assert not stuck.done()
+    finally:
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await stuck
+
+
+@pytest.mark.asyncio
+@pytest.mark.timeout(_STUCK_RUN_SECONDS, method='thread')
+async def test_concurrent_striped_locked_operations_do_not_deadlock(monkeypatch):
+    """Operations at once on more paths than there are stripes all end, leave no stripe held, and keep each file's own bytes.
+
+    What is counted is the work, not the time it took: every write answers a version, every read answers
+    its own file's content, every file is gone after its delete, and every stripe can be taken afterwards.
+    """
+    # The store fails a write that waited 10 seconds for its stripe (_LOCK_WAIT_SECONDS). On a stalled machine
+    # one slow write then fails its neighbour on the stripe with nothing wrong with the lock, so those 10
+    # seconds would measure the machine. A minute keeps the wait bounded: a leaked lock is still refused, later
+    monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 60.0)
+    root = tempfile.mkdtemp()
+    try:
+        istore = FilesystemStore(f'filesystem://{root}')
+        # More paths than stripes, so some paths share one: those are the operations that wait on each other
+        paths = [f'batch/f{i:04d}.json' for i in range(filesystem._LOCK_STRIPES + 72)]
+        stripes_used = {istore._lock_path(istore._get_full_path(path)) for path in paths}
+        assert len(stripes_used) < len(paths)
+        hung_at = _hung_at()
+
+        versions = await _to_the_end(
+            (istore.write_file_atomic(path, f'{{"i":{i}}}') for i, path in enumerate(paths)), 'the writes', hung_at
+        )
+        assert len(versions) == len(paths) and all(isinstance(version, str) and version for version in versions)
+
+        contents = await _to_the_end((istore.read_file(path) for path in paths), 'the reads', hung_at)
+        assert contents == [f'{{"i":{i}}}' for i in range(len(paths))]
+
+        await _to_the_end((istore.delete_file(path) for path in paths), 'the deletes', hung_at)
+        assert [path for path in paths if istore._get_full_path(path).exists()] == []
+        assert _every_stripe_is_free(root) == len(stripes_used)
+
+        # Find two distinct paths that intentionally share one stripe and verify CAS + reads on both
+        seen_stripe: dict = {}
+        pair = None
+        for i in range(500):
+            cand = f'collide/p{i}.json'
+            lp = istore._lock_path(istore._get_full_path(cand))
+            if lp in seen_stripe:
+                pair = (seen_stripe[lp], cand)
+                break
+            seen_stripe[lp] = cand
+        assert pair is not None
+        p1, p2 = pair
+        v1 = await istore.write_file_atomic(p1, '{"n":1}')
+        v2 = await istore.write_file_atomic(p2, '{"n":2}')
+        moved = await _to_the_end(
+            (
+                istore.write_file_atomic(p1, '{"n":11}', expected_version=v1),
+                istore.write_file_atomic(p2, '{"n":22}', expected_version=v2),
+            ),
+            'the two conditional writes on one stripe',
+            hung_at,
+        )
+        assert moved[0] != v1 and moved[1] != v2
+        assert await istore.read_file(p1) == '{"n":11}'
+        assert await istore.read_file(p2) == '{"n":22}'
+        # Each write was conditional on its own file: the version it replaced no longer writes
+        with pytest.raises(VersionMismatchError):
+            await istore.write_file_atomic(p1, '{"n":111}', expected_version=v1)
+        assert await istore.read_file(p1) == '{"n":11}'
+
+        # Fresh (not-yet-created) store root works on first write_file_atomic / append_file
+        fresh_root = os.path.join(root, 'nested', 'not-created-yet')
+        fresh_store = FilesystemStore(f'filesystem://{fresh_root}')
+        await fresh_store.write_file_atomic('sub/a.json', '{"ok":1}')
+        await fresh_store.append_file('sub/log.jsonl', '{"ev":1}\n')
+        assert await fresh_store.read_file('sub/a.json') == '{"ok":1}'
+        assert await fresh_store.read_file('sub/log.jsonl') == '{"ev":1}\n'
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
 async def test_a_versioned_read_names_the_callers_path_when_absent_and_is_bounded_like_read(fs, monkeypatch):
     from ai.account import file_store
 
@@ -561,10 +1186,10 @@ def test_readers_hold_a_files_lock_together_and_a_writer_waits_for_them(tmp_path
     first, second, writer = _open_lock(lock), _open_lock(lock), _open_lock(lock)
     granted = []
     try:
-        started = time.monotonic()
+        # Both are granted while the first is still held: a second reader that had to wait for the first would
+        # be refused by the lock's own bounded wait
         filesystem._lock_blocking(first, shared=True)
         filesystem._lock_blocking(second, shared=True)
-        assert time.monotonic() - started < 1.0, 'the second reader did not wait for the first'
 
         def write() -> None:
             filesystem._lock_blocking(writer, shared=False)
@@ -585,9 +1210,8 @@ def test_readers_hold_a_files_lock_together_and_a_writer_waits_for_them(tmp_path
             os.close(fd)
 
 
-@pytest.mark.skipif(sys.platform != 'win32', reason='only the Windows lock has a bounded wait')
 def test_a_lock_not_granted_in_time_says_so_and_its_release_hides_nothing(tmp_path, monkeypatch):
-    """A reader that never gets the lock reports the wait; releasing the lock it never took is no error of its own."""
+    """A waiter that never gets the lock reports the wait; releasing the lock it never took is no error of its own."""
     monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 0.2)
     lock = str(tmp_path / 'm.lock')
     holder, waiter = _open_lock(lock), _open_lock(lock)
@@ -595,7 +1219,7 @@ def test_a_lock_not_granted_in_time_says_so_and_its_release_hides_nothing(tmp_pa
         filesystem._lock_blocking(holder, shared=False)
         with pytest.raises(OSError, match='was not granted') as refused:
             filesystem._lock_blocking(waiter, shared=True)
-        assert refused.value.errno == errno.EDEADLOCK
+        assert refused.value.errno == filesystem._LOCK_TIMEOUT_ERRNO
         filesystem._unlock_blocking(waiter)
         filesystem._unlock_blocking(holder)
 
@@ -607,17 +1231,143 @@ def test_a_lock_not_granted_in_time_says_so_and_its_release_hides_nothing(tmp_pa
         os.close(waiter)
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX flock behavior')
+def test_non_contention_flock_error_fails_immediately(tmp_path, monkeypatch):
+    """A non-contention flock error is raised right away instead of spinning until the lock timeout."""
+    monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 10.0)
+
+    def fail(_fd, _op):
+        raise OSError(errno.EOPNOTSUPP, 'not supported')
+
+    monkeypatch.setattr(filesystem.fcntl, 'flock', fail)
+    fd = _open_lock(str(tmp_path / 'm.lock'))
+    try:
+        started = time.monotonic()
+        with pytest.raises(OSError) as exc_info:
+            filesystem._lock_blocking(fd, shared=False)
+        assert exc_info.value.errno == errno.EOPNOTSUPP
+        assert time.monotonic() - started < 1.0
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX atomic replace makes read_file lock-free')
+async def test_read_file_ignores_held_lock_while_locked_write_times_out_with_warning(tmp_path, monkeypatch):
+    """On POSIX a held exclusive lock does not stall read_file, while write_file_atomic times out and logs a warning."""
+    import rocketlib
+
+    warnings = []
+    monkeypatch.setattr(rocketlib, 'warning', warnings.append)
+    istore = FilesystemStore(f'filesystem://{tmp_path}')
+    await istore.write_file('meta.json', '{"v": 1}')
+    lock_fd = _open_lock(str(istore._lock_path(istore._get_full_path('meta.json'))))
+    try:
+        filesystem._lock_blocking(lock_fd, shared=False)
+
+        # Unversioned read returns immediately even with a long lock timeout
+        monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 10.0)
+        started = time.monotonic()
+        assert await istore.read_file('meta.json') == '{"v": 1}'
+        assert time.monotonic() - started < 1.0
+
+        # Locked write fails once the bounded wait expires and warns naming the file
+        monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 0.15)
+        monkeypatch.setattr(filesystem, '_LOCK_RETRY_SECONDS', 0.01)
+        with pytest.raises(StorageError, match='was not granted'):
+            await istore.write_file_atomic('meta.json', '{"v": 2}')
+        assert any('meta.json' in msg and 'was not granted' in msg for msg in warnings)
+    finally:
+        filesystem._unlock_blocking(lock_fd)
+        os.close(lock_fd)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == 'win32', reason='POSIX flock behavior')
+async def test_cancelling_acquire_lock_waits_for_worker_without_warning(tmp_path, monkeypatch):
+    """Cancelling _acquire_lock waits for the worker thread (even on double cancel) and logs no timeout warning."""
+    import rocketlib
+
+    warnings = []
+    monkeypatch.setattr(rocketlib, 'warning', warnings.append)
+    monkeypatch.setattr(filesystem, '_LOCK_WAIT_SECONDS', 10.0)
+    monkeypatch.setattr(filesystem, '_LOCK_RETRY_SECONDS', 5.0)
+    istore = FilesystemStore(f'filesystem://{tmp_path}')
+    in_flock = threading.Event()
+    release_flock = threading.Event()
+    calls_after_cancel = []
+    cancelled_done = False
+
+    def fake_flock(fd, _op):
+        if cancelled_done:
+            calls_after_cancel.append(fd)
+        in_flock.set()
+        release_flock.wait(2.0)
+        raise OSError(errno.EAGAIN, 'busy')
+
+    monkeypatch.setattr(filesystem.fcntl, 'flock', fake_flock)
+    lock_fd = _open_lock(str(tmp_path / 'm.lock'))
+    try:
+        task = asyncio.create_task(istore._acquire_lock(lock_fd, shared=False, filename='meta.json'))
+        assert await asyncio.to_thread(in_flock.wait, 2.0)
+        task.cancel()
+        await asyncio.sleep(0.03)
+        assert not task.done()
+        task.cancel()
+        await asyncio.sleep(0.03)
+        assert not task.done()
+        started = time.monotonic()
+        release_flock.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        cancelled_done = True
+        assert time.monotonic() - started < 1.0
+        await asyncio.sleep(0.02)
+        assert not calls_after_cancel
+        assert not warnings
+    finally:
+        release_flock.set()
+        os.close(lock_fd)
+
+
 @pytest.mark.asyncio
 @pytest.mark.full
 async def test_many_reads_of_one_file_at_once_all_answer_promptly():
-    """Readers do not queue behind each other: 64 reads of one file at once finish well inside one lock wait."""
+    """Readers do not queue behind a reader: 64 reads of one file all answer while another reader holds its lock.
+
+    The test holds the file's lock as a reader for the whole batch. A read that needed the lock to itself
+    would wait for it and be refused by the lock's own bounded wait, so every answer is the proof; no clock.
+    """
     root = tempfile.mkdtemp()
     try:
         istore = FilesystemStore(f'filesystem://{root}')
         await istore.write_object('m.json', b'{"n": 1}')
-        started = time.monotonic()
-        answers = await asyncio.gather(*(istore.read_file('m.json') for _ in range(64)))
+        reader = _open_lock(str(istore._lock_path(istore._get_full_path('m.json'))))
+        try:
+            filesystem._lock_blocking(reader, shared=True)
+            answers = await asyncio.gather(*(istore.read_file('m.json') for _ in range(64)))
+            filesystem._unlock_blocking(reader)
+        finally:
+            os.close(reader)
         assert answers == ['{"n": 1}'] * 64
-        assert time.monotonic() - started < 5.0
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_read_file_with_metadata_maps_unlinked_after_exists_to_not_found(tmp_path, monkeypatch):
+    """If a file vanishes after its existence check (before it is opened), read_file_with_metadata raises StorageNotFoundError."""
+    istore = FilesystemStore(f'filesystem://{tmp_path}')
+    await istore.write_object('lock.json', b'{"token": "a"}')
+    target = tmp_path / 'lock.json'
+
+    # Between the existence check and the open: the read lock is taken there (Windows) or skipped (POSIX, a
+    # read-only root), so the file vanishing at that step is the race on every platform
+    def unlink_then_skip_lock(full_path):
+        if target.exists():
+            target.unlink()
+        return None
+
+    monkeypatch.setattr(istore, '_try_open_read_lock', unlink_then_skip_lock)
+    with pytest.raises(StorageNotFoundError):
+        await istore.read_file_with_metadata('lock.json')

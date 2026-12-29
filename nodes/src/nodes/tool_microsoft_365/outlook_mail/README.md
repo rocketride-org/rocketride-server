@@ -1,14 +1,14 @@
-# Outlook Mail tool node (`tool_outlook_mail`, `tool_outlook_mail_app`)
+# Outlook Mail tool node (`tool_outlook_mail`)
 
 Exposes the Microsoft Graph mail API as agent tools: list, search, and read
 messages, send mail and replies/forwards, manage drafts, move/organize
 messages and folders, manage attachments, and mark read state. Operates on
 the acting user's mailbox.
 
-Two services share this package: **Outlook Mail** (`tool_outlook_mail`) acts
-as the person who signed in on its Microsoft 365 connection, and **Outlook
-Mail (app)** (`tool_outlook_mail_app`) acts as an Entra app for the user its
-Acting User names. Both offer the same tools.
+**Outlook Mail** (`tool_outlook_mail`) takes a Microsoft 365 connection in
+either of its modes (`"credentialModes": ["user", "app"]`): it acts as the
+person who signed in, or as an Entra app for the one user the connection
+names. The tools are the same in both modes.
 
 ## What it does
 
@@ -24,9 +24,8 @@ raw Graph JSON.
 
 | Field | Notes |
 |-------|-------|
-| `connection` | The node's connection, by name: a Microsoft 365 connection for Outlook Mail, a Microsoft 365 users (app) connection for Outlook Mail (app). See Setup. |
-| `userPrincipalName` | Outlook Mail (app) only: the Acting User's UPN (app-only calls target `/users/{upn}`); a user the connection allows, spelled as the connection lists it. |
-| `outlookMailAccess` | `readonly`, `send`, or `modify` (default). Resolved by the shared `OUTLOOK_MAIL` spec in `core/microsoft_access.py`; scopes are never hand-entered. Node configuration, never a per-call parameter. For Outlook Mail, the connection must allow the level. |
+| `connection` | The node's Microsoft 365 connection, by name, in either mode. See Setup. |
+| `outlookMailAccess` | `readonly`, `send`, or `modify` (default). Resolved by the shared `OUTLOOK_MAIL` spec in `core/microsoft_access.py`; scopes are never hand-entered. Node configuration, never a per-call parameter. The connection must allow the level, in either mode. |
 | `allowHardDelete` | Off by default. When off, delete moves messages to Deleted Items; permanent delete is refused. Node configuration, never a per-call parameter. |
 
 ### Access tiers → scopes
@@ -64,40 +63,42 @@ reply but cannot create drafts, move messages, or touch folders/attachments.
   `outlook_mail_add_attachment` (drafts only).
 - **Delete (modify tier + gate):** `outlook_mail_permanently_delete` (gated by
   `allowHardDelete`).
-- **Diagnostics:** `outlook_mail_check_connection` probes Graph and, for
-  Outlook Mail, checks that the scopes the sign-in granted cover the
-  configured access level.
+- **Diagnostics:** `outlook_mail_check_connection` probes Graph and, in the
+  user mode, checks that the scopes the sign-in granted cover the configured
+  access level.
 
 ## Setup
 
-**Outlook Mail** takes a **Microsoft 365** connection, named in its config:
+Outlook Mail takes a **Microsoft 365** connection, named in its config. The
+config is the same in both of the connection's modes, and names no user:
 
 ```jsonc
 "config": { "connection": "Microsoft 365", "outlookMailAccess": "send" }
 ```
 
-A person creates the connection on the connection screen (Settings > Agent
-Connections) by signing in with Microsoft. The connection says which levels of
-`outlookMailAccess` it allows, and signing in asks Microsoft for exactly those
-(delegated `Mail.Read`, `Mail.Send`, `Mail.ReadWrite`, per the table above).
-The server keeps the sign-in fresh and hands the node a short-lived access
-token only. When the pipeline starts, a node whose `outlookMailAccess` the
-connection does not allow is refused (reason `not_allowed`). The node acts as
-the person who signed in (`/me`).
+The connection says which levels of `outlookMailAccess` it allows. When the
+pipeline starts, a node whose `outlookMailAccess` the connection does not
+allow is refused (reason `not_allowed`), in either mode. The connection's
+**Sign in** setting picks the mode:
 
-**Outlook Mail (app)** takes a **Microsoft 365 users (app)** connection: an
-Entra app's tenant ID, client ID and client secret, and the users it allows.
-The node acts as the user its `userPrincipalName` names, which the connection
-must allow:
+- **Sign in as a user** (`user`): a person creates the connection on the
+  connection screen (Settings > Agent Connections) and signs in with
+  Microsoft there. Signing in asks Microsoft for exactly the delegated scopes
+  of the levels the connection allows (`Mail.Read`, `Mail.Send`,
+  `Mail.ReadWrite`, per the table above). The server keeps the sign-in fresh
+  and hands the node a short-lived access token only. The node acts as the
+  person who signed in (`/me`).
+- **App registration** (`app`): the connection holds an Entra app's Tenant ID,
+  Client ID and Client secret, and the one user the app acts for (Act as user
+  (UPN), `userPrincipalName`). The node trades the secret for a Graph token
+  itself on its first Graph request, and acts as that user
+  (`/users/{upn}`). A connection that names no Act as user is refused at the
+  start: every Outlook Mail call targets one user's mailbox. The app must be
+  granted the Graph `Mail.Read`, `Mail.Send`, and/or `Mail.ReadWrite`
+  application permission, matching the configured level, with admin consent.
 
-```jsonc
-"config": { "connection": "Contoso app", "userPrincipalName": "alex@contoso.com", "outlookMailAccess": "send" }
-```
-
-The app must be granted the Graph `Mail.Read`, `Mail.Send`, and/or
-`Mail.ReadWrite` application permission, matching the configured level, with
-admin consent. See the parent README's Authentication section for both
-connections.
+See the parent README's Authentication section for the connection and both
+modes.
 
 ## Limits
 
@@ -132,13 +133,15 @@ outlook_mail_add_attachment { "message_id": "<draft id>", "name": "q3.pdf",
 
 - **Scope / 403 errors:** call `outlook_mail_check_connection`; if scopes are
   missing, allow the level on the Microsoft 365 connection and sign in again
-  there (Outlook Mail), or grant and consent the Entra app permission
-  (Outlook Mail (app)).
+  there (user mode), or grant and consent the Entra app permission (app
+  mode).
 - **Start refused `not_allowed`:** the connection does not allow the node's
-  `outlookMailAccess` (Outlook Mail) or its `userPrincipalName` (Outlook Mail
-  (app)).
+  `outlookMailAccess`, in either mode.
+- **Start refused: the connection names no user to act as:** the connection
+  is in the app mode and has no Act as user; give it the user principal name
+  of the user whose mailbox the node works on.
 - **Start refused `sign_in_needed`:** Microsoft does not accept the
-  connection's sign-in; sign in again on the connection screen.
+  connection's sign-in (user mode); sign in again on the connection screen.
 - **`outlookMailAccess` is `readonly`:** every write/send tool raises
   `MicrosoftAccessError`; raise `outlookMailAccess` to `send` or `modify`.
 - **`outlookMailAccess` is `send` but drafts/moves/attachments are refused:**

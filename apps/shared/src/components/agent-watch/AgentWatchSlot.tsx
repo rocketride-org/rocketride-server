@@ -45,6 +45,7 @@ const WATCH_TEXT = {
 	strip: (app: string): string => `Rocket's copy of ${app}`,
 	larger: 'Larger',
 	smaller: 'Smaller',
+	hide: 'Hide',
 } as const;
 
 /** The stage's height in the chat, smaller and larger, in pixels. */
@@ -80,7 +81,7 @@ const styles: Record<string, CSSProperties> = {
 		fontSize: 12,
 		color: 'var(--rr-text-secondary)',
 	},
-	label: { ...commonStyles.textEllipsis, minWidth: 0 },
+	label: { ...commonStyles.textEllipsis, minWidth: 0, marginRight: 'auto' },
 	stage: {
 		flex: 1,
 		minHeight: 0,
@@ -92,7 +93,7 @@ export interface AgentWatchSlotProps {
 	readonly place: AgentWatchPlace;
 	/**
 	 * cover: fills its positioned parent (DesignView's previewScreen) with a banner and "Back to your
-	 * preview". strip: an in-flow block with a label and a Larger/Smaller toggle.
+	 * preview". strip: an in-flow block with a label, a Larger/Smaller toggle and Hide.
 	 */
 	readonly variant: 'cover' | 'strip';
 }
@@ -131,6 +132,9 @@ export const AgentWatchSlot: React.FC<AgentWatchSlotProps> = ({ place, variant }
 				<span style={styles.label}>{WATCH_TEXT.strip(watching.appName)}</span>
 				<Button variant="ghost" small onClick={() => setLarger(!larger)}>
 					{larger ? WATCH_TEXT.smaller : WATCH_TEXT.larger}
+				</Button>
+				<Button variant="ghost" small onClick={place.dismiss}>
+					{WATCH_TEXT.hide}
 				</Button>
 			</div>
 			<div ref={stageRef} style={{ height: STRIP_HEIGHT[larger ? 'larger' : 'smaller'] }} />

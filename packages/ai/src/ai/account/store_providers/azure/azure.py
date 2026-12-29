@@ -3,6 +3,7 @@
 import asyncio
 import functools
 import json
+import math
 import uuid
 from fnmatch import fnmatch
 from typing import Any, Optional
@@ -16,7 +17,10 @@ from ...store import (
     StoreUnavailable,
     VersionMismatchError,
     call_within,
+    redact_store_name,
+    split_store_target,
     store_display_name,
+    store_display_url,
 )
 
 
@@ -135,6 +139,9 @@ class AzureBlobStore(IStore):
     Uses in-memory buffering for simplicity.
     """
 
+    atomic_conditional_writes = True
+    atomic_conditional_delete = True
+
     # =========================================================================
     # Initialization
     # =========================================================================
@@ -148,13 +155,11 @@ class AzureBlobStore(IStore):
         elif url.startswith('azure://'):
             path_part = url[len('azure://') :]
         else:
-            raise ValueError(f'Invalid Azure Blob URL: {url}')
+            raise ValueError(f'Invalid Azure Blob URL: {store_display_url(url)}')
 
-        parts = path_part.split('/', 1)
-        self._container = parts[0]
-        # A trailing '/' names the same prefix (``azureblob://box/tenant/`` is ``azureblob://box/tenant``); kept,
-        # every blob name would normalise to one that no longer starts with ``<prefix>/`` and be refused
-        self._prefix = parts[1].rstrip('/') if len(parts) > 1 else ''
+        # Keep any userinfo (including raw '/') inside the container name so it is masked instead of spilling into the
+        # prefix; also strip a trailing '/' on the prefix so blobs remain under ``<prefix>/``
+        self._container, self._prefix = split_store_target(path_part)
 
         # Parse credentials
         self._account_name = None
@@ -185,10 +190,10 @@ class AzureBlobStore(IStore):
         named ``.store-probe-<random>``, a download of it (its bytes must come back unchanged), and a delete. An
         identity with exactly the blob permissions the store uses passes (a container-scoped SAS, a data role on
         the container); one that may read but not write is refused here, not at the first write. Nothing at
-        container or account level (container properties, container creation) is asked. Each request has 5 s to
-        connect, 5 s to read and no retry, on a thread of its own, and the whole probe is held to
-        ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked then does not hold the start). A blob
-        whose download or delete failed is deleted once more, as far as the identity may.
+        container or account level (container properties, container creation) is asked. Each request is bounded to
+        ``PROBE_TIMEOUT_SECONDS`` to connect and read with no retry, on a thread of its own, and the whole probe is
+        held to ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked then does not hold the start). A
+        blob whose download or delete failed is deleted once more, as far as the identity may.
 
         The answer is classed by Azure's error code:
         - ``ContainerNotFound`` (or a 404) on the upload: the container is missing; refused as missing.
@@ -202,8 +207,15 @@ class AzureBlobStore(IStore):
         what = f'The store container {store_display_name(self._container)}'
         name = self._get_blob_name(f'.store-probe-{uuid.uuid4().hex}')
         body = b'rocketride store probe'
-        # Short timeouts and no SDK retry on every request, so a wrong store is refused promptly
-        limits = {'timeout': 5, 'connection_timeout': 5, 'read_timeout': 5, 'retry_total': 0}
+        # Bounded strictly above PROBE_TIMEOUT_SECONDS with no SDK retry on every request, so a slow-but-working
+        # store passes while call_within deterministically wins the overall deadline (Azure's ?timeout= must be an int)
+        sdk_timeout = PROBE_TIMEOUT_SECONDS + 1
+        limits = {
+            'timeout': math.ceil(PROBE_TIMEOUT_SECONDS) + 1,
+            'connection_timeout': sdk_timeout,
+            'read_timeout': sdk_timeout,
+            'retry_total': 0,
+        }
         # The request in progress, so a failure names it
         step = {'name': f'write a test blob ({name})', 'first': True}
 
@@ -256,7 +268,8 @@ class AzureBlobStore(IStore):
             # The reason is Azure's code and the first line of its message (the rest is a request id and a time)
             first_line = (str(getattr(e, 'message', '') or e).strip().splitlines() or [''])[0]
             detail = f'{code}: {first_line}' if code else f'{type(e).__name__}: {first_line}'
-            raise StoreUnavailable(what, missing=False, reason=f'could not {step["name"]}: {detail}') from None
+            reason = redact_store_name(f'could not {step["name"]}: {detail}', self._container)
+            raise StoreUnavailable(what, missing=False, reason=reason) from None
 
     @_retried
     async def write_object(self, filename: str, data: bytes) -> None:

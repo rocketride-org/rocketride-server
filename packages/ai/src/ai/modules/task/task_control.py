@@ -707,6 +707,8 @@ class ControlStats:
         failedCount: Bindings closed failed.
         completedSize: Bytes written through bindings that completed.
         failedSize: Bytes written through bindings that failed.
+        failedStreak: Bindings that failed since the last one that completed: the
+            monitor reads a control as failing from it (``engine_map``).
     """
 
     totalCount: int = 0
@@ -714,6 +716,24 @@ class ControlStats:
     failedCount: int = 0
     completedSize: int = 0
     failedSize: int = 0
+    failedStreak: int = 0
+
+    def completed(self, size: int = 0) -> None:
+        """One binding closed without failure, having written ``size`` bytes."""
+        self.completedCount += 1
+        self.completedSize += size
+        self.failedStreak = 0
+
+    def failed(self, size: int = 0) -> None:
+        """One binding closed failed, having written ``size`` bytes."""
+        self.failedCount += 1
+        self.failedSize += size
+        self.failedStreak += 1
+
+    @property
+    def in_flight(self) -> int:
+        """Bindings opened and not yet closed: the control's requests still in progress."""
+        return max(0, self.totalCount - self.completedCount - self.failedCount)
 
 
 # ==== The open-pipe record =======================================================
@@ -763,6 +783,7 @@ class OpenPipe:
     stream_high: int = -1
     stream_bracket: Any = None
     stream_timer: Any = None
+    last_activity: float = field(default_factory=lambda: time.monotonic())
 
 
 # ==== The engine a spec runs on ==================================================
@@ -828,11 +849,15 @@ class Drain:
         index_map: Author id <-> stack index of the pipeline they opened
             under: their flow events name components as that pipeline did,
             whatever the control's new pipeline calls its stack indexes.
+        since: When the drain began (``time.time()``): the monitor shows how
+            long requests have been finishing there.
     """
 
     engine: 'TaskEngine'
     global_key: str
     index_map: Optional[IndexMap] = field(default=None, compare=False)
+    release: Optional[Any] = field(default=None, compare=False)
+    since: float = field(default_factory=time.time, compare=False)
 
 
 # ==== The control ==============================================================
@@ -995,6 +1020,11 @@ class TaskControl:
             attached to one, tells the control's ``begin``, so a later move's
             ``end`` never overtakes it. Only whoever set it clears it: a later
             restart of the control waits for it before setting its own.
+        restart_seq: Monotonic arrival counter bumped before a restart's first
+            await so an earlier restart whose checks finish after a newer one
+            already applied can tell it was superseded (``restart_applied``).
+        restart_applied: Highest ``restart_seq`` whose spec was applied to this
+            control.
         stopping: How many stops are ending the control
             (``TaskServer.stop_task``), set before a stop's first await. While
             it is nonzero a restart, or a submit's values, is refused
@@ -1021,6 +1051,12 @@ class TaskControl:
             that began there ends there, even once a request moved the hold
             to a successor. A successor's ``begin`` reaching a control whose
             run there was never told ended tells that ``end`` first.
+        run_version: The version that run was told with, by its ``begin`` or
+            a ``restart``, recorded under ``lifecycle``: what its ``end``
+            names (``ended_body``), since a move puts the new version on the
+            control before its listeners hear that the old run ended.
+        unlogged_moves: The version moves not yet written to the run's log,
+            which was not open when they were made (``run_log.record_moves``).
     """
 
     # Display id: the address
@@ -1108,6 +1144,9 @@ class TaskControl:
     # of its spec and one a restart moved it off): every record is kept until
     # its pipe ends, and a frame resolves to the one its tree names
     open_pipes: Dict[int, List[OpenPipe]] = field(default_factory=dict)
+    # The pipes that ended when their engine gave their slot to a later open, by traceId, newest last (capped):
+    # a late frame of one is answered by that engine, which knows whether it reaped the pipe idle
+    handed_on: Dict[str, OpenPipe] = field(default_factory=dict, repr=False, compare=False)
     stats: ControlStats = field(default_factory=ControlStats)
 
     # The resolved config views of the components the parameters map targets,
@@ -1119,13 +1158,10 @@ class TaskControl:
     # first use and dropped when the pipeline changes (``index_map``)
     index_cache: Optional[IndexMap] = field(default=None, repr=False, compare=False)
 
-    # When the paying unit last answered "allowed" (monotonic); a request within
-    # CONST_SPEND_ALLOW_SECONDS of it asks no question (the engine's own gate
-    # trusts an allow for the same window). A refusal is never cached.
-    credit_allowed_at: float = 0.0
-
-    # The same window for the subscription to a paid listing (plan 8.4): one
-    # question per control per window, and a refusal is never cached
+    # When the caller's org was last confirmed to hold the subscription to a paid
+    # listing (monotonic, plan 8.4): a request within CONST_SPEND_ALLOW_SECONDS of
+    # it asks no question, and a refusal is never cached. (The paying org's credit
+    # is not kept per control: the server's credit watch holds it per org.)
     subscription_allowed_at: float = 0.0
 
     # The control's own idle clock and its idle-expiry heap entry: activity
@@ -1188,6 +1224,9 @@ class TaskControl:
     # The ONE engine this control holds
     task: Optional['TaskEngine'] = None
 
+    # The engine carrying this control's active profiling session, if any
+    profile_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
+
     # The requests through this control starting its engine, counted so the
     # first to leave the start gate does not clear the state of the others
     engine_starting: int = 0
@@ -1205,6 +1244,8 @@ class TaskControl:
     # the moved run's end is told first, and a later restart waits for either
     # before setting its own
     restarting: Optional[asyncio.Event] = field(default=None, repr=False, compare=False)
+    restart_seq: int = field(default=0, repr=False, compare=False)
+    restart_applied: int = field(default=0, repr=False, compare=False)
 
     # How many stops (a terminate, an idle expiry) are ending this control:
     # while any is, a restart or a submit's values are refused
@@ -1220,6 +1261,12 @@ class TaskControl:
 
     # The engine whose run the control's listeners last heard begin
     run_engine: Optional['TaskEngine'] = field(default=None, repr=False, compare=False)
+
+    # The version of the run the control's listeners last heard begin or restart
+    run_version: Optional[int] = field(default=None, repr=False, compare=False)
+
+    # The version moves its run log was not open to take (``run_log.record_moves`` writes them when it next opens)
+    unlogged_moves: List[Dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
 
     @property
     def run_kind(self) -> str:
@@ -1292,7 +1339,12 @@ class TaskControl:
             self.index_cache = index_map_of(self.pipeline or {}, self.source)
         return self.index_cache
 
-    def author_flow(self, body: Dict[str, Any], engine: Optional['TaskEngine'] = None) -> Dict[str, Any]:
+    def author_flow(
+        self,
+        body: Dict[str, Any],
+        engine: Optional['TaskEngine'] = None,
+        index_map: Optional[IndexMap] = None,
+    ) -> Dict[str, Any]:
         """
         A flow event body as this control's user wrote the pipeline: stack indexes become author ids (C.23).
 
@@ -1305,13 +1357,17 @@ class TaskControl:
         Args:
             body: This control's copy of an ``apaevt_flow`` body, updated in place.
             engine: The engine the event came from, or None for the control's own.
+            index_map: The request's original component map, when retained past drain removal.
 
         Returns:
             The same body.
         """
-        # Step 1: the names of the pipeline the event's request opened under: a drained engine's own, else this one's
-        drained = next((drain.index_map for drain in self.draining if drain.engine is engine), None)
-        names = drained if drained is not None else self.index_map
+        # Step 1: the names of the pipeline the event's request opened under: the trace's own map, a drained engine's, else this one's
+        if index_map is not None:
+            names = index_map
+        else:
+            drained = next((drain.index_map for drain in self.draining if drain.engine is engine), None)
+            names = drained if drained is not None else self.index_map
 
         # Step 2: the components it names, by those names
         if body.get('op') in ('enter', 'leave'):
@@ -1684,6 +1740,37 @@ class TaskControl:
                 identity['pinned'] = True
         return identity
 
+    @property
+    def place(self) -> str:
+        """
+        Which copy answers through this run, for a sentence a caller reads.
+
+        A publication's run names its rung and version (``@team team-1, version 3``); the caller's own sent
+        pipeline, which answers their calls by name on ``@me`` too, says it is that.
+        """
+        if self.deployment is None:
+            return 'your sent pipeline on @me'
+        team = f' {self.teamId}' if self.rung == 'team' and self.teamId else ''
+        version = f', version {self.version}' if self.version is not None else ''
+        return f'@{self.rung}{team}{version}'
+
+    def ended_body(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        An ``end`` body naming the version whose run ended, not the one the control has moved to since.
+
+        A move puts the new version on the control before its listeners hear
+        that the old run ended, and an engine's own end can arrive later still.
+
+        Args:
+            body: The ``apaevt_task`` ``end`` body.
+
+        Returns:
+            The body; a copy when it named another version.
+        """
+        if self.run_version is None or body.get('version', self.run_version) == self.run_version:
+            return body
+        return {**body, 'version': self.run_version}
+
     def connections(self) -> Dict[str, Dict[str, str]]:
         """
         The connection each credentialed node of the run resolved, by node id: its id, name and level, never a secret.
@@ -1791,7 +1878,7 @@ class TaskControl:
         if not isinstance(params, Mapping):
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                'params must be a mapping of public name to value',
+                f'params rejected on {self.address!r} ({self.place}): params must be a mapping of public name to value',
                 address=self.address,
                 errors=[{'name': '', 'reason': 'params is not a mapping'}],
             )
@@ -1805,7 +1892,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1847,7 +1934,7 @@ class TaskControl:
             names = ', '.join(e['name'] for e in errors)
             raise TaskError(
                 TaskError.PARAM_REJECTED,
-                f'params rejected on {self.address!r}: {names}',
+                f'params rejected on {self.address!r} ({self.place}): {names}',
                 address=self.address,
                 errors=errors,
             )
@@ -1883,6 +1970,9 @@ class TaskControl:
         tokens: Optional[Dict[str, Any]] = None,
         advisory: Optional[Dict[str, int]] = None,
         in_flight: Optional[int] = None,
+        notes: Optional[List[Any]] = None,
+        *,
+        multi_holder: bool = False,
     ) -> Dict[str, Any]:
         """
         The status body THIS control's holders may see (plan 7.5).
@@ -1898,10 +1988,13 @@ class TaskControl:
         engine-level diagnostics (warnings, errors, component stats, slowest
         documents, metrics, the status message, the exit text) are scrubbed,
         the body names this control, and no holder count rides anywhere
-        (``pipeflow`` is empty).
+        (``pipeflow`` is empty). A crashed listener's restart notice
+        (``TaskEngine.listener_restart_notice``) names no holder's data, so
+        it stays the status message (and at the cap the exit text).
 
-        On every engine, private or shared, ``advisoryUsage`` is this
-        control's own measured counts (R520): the engine keeps no engine-wide
+        On every engine, private or shared, ``inFlightCount`` is how many of
+        this control's own requests are still open (``ControlStats.in_flight``),
+        and ``advisoryUsage`` is this control's own measured counts (R520): the engine keeps no engine-wide
         map, because a shared engine serves callers of other orgs and nothing
         crosses an org. On a shared engine, where the holder does not own the
         pipe, the counts are per provider (``llm.<kind>:<provider>``), the
@@ -1920,6 +2013,8 @@ class TaskControl:
                 (``TaskEngine.control_in_flight``). The engine passes its own
                 when it emits a status, because the control may have moved to
                 another engine since; None reads the control's current engine.
+            notes: Pre-merged notes list for this control on a private engine;
+                None merges this control's per-control notes from its current engine.
 
         Returns:
             The projected status body.
@@ -1927,6 +2022,9 @@ class TaskControl:
         body = dict(status)
         # Step 1: the availability projection every holder is entitled to
         body['engine'] = {'availability': self.engine_state}
+        # Step 1e: this control's own requests still open on its engine, so a holder can tell a run
+        # with nothing in progress from one that is working, on a shared engine too
+        body['inFlightCount'] = self.stats.in_flight
         # Step 1c: this control's own measured counts, never another's (R520)
         body['advisoryUsage'] = dict(advisory) if isinstance(advisory, dict) else {}
         # Step 1a: the engine aggregates by STACK INDEX; this control's user
@@ -1937,13 +2035,20 @@ class TaskControl:
         # controls of one owner may hold one private engine under different
         # addresses; each sees its own door, never the first holder's.
         if isinstance(body.get('notes'), list):
-            body['notes'] = [expand_note(note, self.address, self.project_id) for note in body['notes']]
+            raw_notes = notes
+            if raw_notes is None:
+                raw_notes = body['notes']
+                if not shared and not self.moved:
+                    merge_fn = getattr(self.task, 'notes_for_control', None)
+                    if callable(merge_fn):
+                        raw_notes = merge_fn(self.key, raw_notes)
+            body['notes'] = [expand_note(note, self.address, self.project_id) for note in raw_notes]
         # Step 1d: the body names THIS control's pipeline on every engine. A
         # private engine's own name is the control that started it, and
         # another control of the owner may hold it under its own pipeline
         if 'name' in body:
             body['name'] = self.display_name
-        if not shared:
+        if not shared and not multi_holder:
             return body
         # Step 2: a shared engine's counters are replaced by this control's own
         body.update(
@@ -1976,7 +2081,6 @@ class TaskControl:
         for key, empty in (
             ('warnings', []),
             ('errors', []),
-            ('notes', []),
             ('componentStats', {}),
             ('slowestDocs', []),
             ('metrics', TASK_METRICS().model_dump()),
@@ -1990,12 +2094,23 @@ class TaskControl:
         ):
             if key in body:
                 body[key] = empty
+        if shared and 'notes' in body:
+            body['notes'] = []
+        # Step 3a: a crashed listener's automatic restart, scheduled or given up at the cap, names only the
+        # engine's restart delay or count: every holder reads it; a private engine's own status says it only at the cap
+        notice = getattr(self.task, 'listener_restart_notice', None)
+        if isinstance(notice, dict) and isinstance(notice.get('message'), str) and notice['message']:
+            if 'status' in body:
+                body['status'] = notice['message']
+            if notice.get('capped') and 'exitMessage' in body:
+                body['exitMessage'] = notice['message']
         # Step 4: the tokens this control was charged, never the engine's sum (R107)
         if 'tokens' in body and isinstance(tokens, dict):
             body['tokens'] = tokens
         # Step 5: a shared engine's holder does not own the pipe: its measured counts per provider, the
         # model ids folded away (a model id can name the owner's fine-tune, account or deployment; D50)
-        body['advisoryUsage'] = fold_llm_models(body['advisoryUsage'])
+        if shared:
+            body['advisoryUsage'] = fold_llm_models(body['advisoryUsage'])
         return body
 
     def status_view(self) -> Dict[str, Any]:
@@ -2034,13 +2149,18 @@ class TaskControl:
             return body
 
         # Step 2: otherwise its engine's status, projected to this control
+        multi = getattr(self.task, 'multi_holder', False) is True
         return self.project_status(
-            self.task.get_status().model_dump(), bool(self.task.shared), self.own_tokens(), self.own_advisory()
+            self.task.get_status().model_dump(),
+            bool(self.task.shared),
+            self.own_tokens(),
+            self.own_advisory(),
+            multi_holder=multi,
         )
 
     def own_tokens(self) -> Optional[Dict[str, Any]]:
-        """What this control was charged on its shared engine (R107); None on a private one, whose tokens pass through."""
-        if not self.task.shared:
+        """What this control was charged on its engine (R107); None on a solo private engine, whose tokens pass through."""
+        if not self.task.shared and getattr(self.task, 'multi_holder', False) is not True:
             return None
         return self.task.control_tokens(self.key)
 
@@ -2098,18 +2218,6 @@ class TaskControl:
         self.param_views.clear()
         self.index_cache = None
 
-    def credit_allowed(self, now: float) -> bool:
-        """
-        Whether a recent credit check already allowed this control's paying unit.
-
-        Args:
-            now: ``time.monotonic()``.
-
-        Returns:
-            True within ``CONST_SPEND_ALLOW_SECONDS`` of the last allow.
-        """
-        return now - self.credit_allowed_at < CONST_SPEND_ALLOW_SECONDS
-
     def subscription_allowed(self, now: float) -> bool:
         """
         Whether the caller's subscription to this control's paid listing was confirmed recently.
@@ -2157,8 +2265,8 @@ class TaskControl:
 
     @property
     def live(self) -> bool:
-        """True while the control can serve: its engine runs, or it is dormant."""
-        return self.task is not None and (self.task.is_live or self.dormant)
+        """True while the control can serve: not stopping, and its engine runs or it is dormant."""
+        return not self.stopping and self.task is not None and (self.task.is_live or self.dormant)
 
     @property
     def engine_state(self) -> str:

@@ -189,7 +189,7 @@ export const styles = {
 		gap: 14,
 		alignContent: 'start',
 		scrollbarWidth: 'thin',
-		scrollbarColor: 'var(--rr-scrollbar-thumb, rgba(128,128,128,0.3)) transparent',
+		scrollbarColor: 'var(--rr-bg-scrollbar-thumb) transparent',
 	} as CSSProperties,
 
 	// ─── Cards ───
@@ -402,7 +402,7 @@ export const styles = {
 		overflowY: 'auto',
 		padding: 6,
 		scrollbarWidth: 'thin',
-		scrollbarColor: 'var(--rr-scrollbar-thumb, rgba(128,128,128,0.3)) transparent',
+		scrollbarColor: 'var(--rr-bg-scrollbar-thumb) transparent',
 	} as CSSProperties,
 
 	eventItem: {
@@ -479,7 +479,7 @@ export const styles = {
 			chaos: 'var(--rr-color-error)',
 			stress: 'var(--rr-color-warning)',
 			api: 'var(--rr-color-info)',
-			data: 'var(--rr-chart-purple, #a855f7)',
+			data: 'var(--rr-chart-purple)',
 			conn: 'var(--rr-color-info)',
 		};
 		const c = colorMap[color] || 'var(--rr-text-secondary)';
@@ -532,7 +532,7 @@ export function swarmCellStyle(state: string): CSSProperties {
 		case 'running':  return { ...base, background: 'color-mix(in srgb, var(--rr-color-success) 15%, transparent)', borderColor: 'var(--rr-color-success)' };
 		case 'sending':  return { ...base, background: 'color-mix(in srgb, var(--rr-brand) 20%, transparent)', borderColor: 'var(--rr-brand)' };
 		case 'error':    return { ...base, background: 'color-mix(in srgb, var(--rr-color-error) 20%, transparent)', borderColor: 'var(--rr-color-error)' };
-		case 'stopped':  return { ...base, background: 'color-mix(in srgb, var(--rr-chart-purple, #a855f7) 15%, transparent)', borderColor: 'var(--rr-chart-purple, #a855f7)' };
+		case 'stopped':  return { ...base, background: 'color-mix(in srgb, var(--rr-chart-purple) 15%, transparent)', borderColor: 'var(--rr-chart-purple)' };
 		default:         return { ...base, background: 'var(--rr-bg-surface-alt)' };
 	}
 }
@@ -558,7 +558,7 @@ export function eventTypeColor(type: string): string {
 		case 'warn':  return 'var(--rr-color-warning)';
 		case 'chaos': return 'var(--rr-color-warning)';
 		case 'info':  return 'var(--rr-color-info)';
-		case 'data':  return 'var(--rr-chart-purple, #a855f7)';
+		case 'data':  return 'var(--rr-chart-purple)';
 		default:      return 'var(--rr-text-secondary)';
 	}
 }

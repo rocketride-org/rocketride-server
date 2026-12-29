@@ -52,11 +52,16 @@ import pytest
 # modules that are not already present, import the module under test, then
 # REMOVE the stubs we added so they never leak into the shared pytest session
 # (see test_tool_tavily.py for the full rationale).
+#
+# depends is different: the node tests always hold the real module (it is
+# pinned in _sys_modules_watch.py), and IGlobal.py calls depends() as it loads,
+# which would install the daytona SDK. Its requirements do not resolve with the
+# engine's packages, so that install would also give this process a folder of
+# its own, first on sys.path, for every later test. While the node loads,
+# depends() does nothing and nodes/src is on sys.path; both are undone after.
 # ---------------------------------------------------------------------------
 
 _NODES_SRC = Path(__file__).resolve().parents[1] / 'src'
-if str(_NODES_SRC) not in sys.path:
-    sys.path.insert(0, str(_NODES_SRC))
 _NODE_DIR = _NODES_SRC / 'nodes' / 'tool_daytona'
 _LINT_SCRIPT = Path(__file__).resolve().parents[2] / 'scripts' / 'lint-node-code.py'
 
@@ -80,9 +85,6 @@ def _build_import_stubs():
     rocketlib.warning = lambda *a, **kw: None
     rocketlib.OPEN_MODE = MagicMock()
 
-    depends = MagicMock()
-    depends.depends = lambda *a, **kw: None
-
     ai_common_utils = MagicMock()
     ai_common_utils.normalize_tool_input = lambda args, **kw: args if isinstance(args, dict) else {}
 
@@ -95,7 +97,6 @@ def _build_import_stubs():
 
     return {
         'rocketlib': rocketlib,
-        'depends': depends,
         'ai': MagicMock(),
         'ai.common': MagicMock(),
         'ai.common.utils': ai_common_utils,
@@ -114,8 +115,11 @@ for _name, _stub in _build_import_stubs().items():
         sys.modules[_name] = _stub
         _added_stubs.append(_name)
 
-mod = importlib.import_module('nodes.tool_daytona.IInstance')
-glb_mod = importlib.import_module('nodes.tool_daytona.IGlobal')
+with pytest.MonkeyPatch.context() as _loading:
+    _loading.setitem(sys.modules, 'depends', SimpleNamespace(depends=lambda _requirements: None))
+    _loading.syspath_prepend(str(_NODES_SRC))
+    mod = importlib.import_module('nodes.tool_daytona.IInstance')
+    glb_mod = importlib.import_module('nodes.tool_daytona.IGlobal')
 
 for _name in _added_stubs:
     sys.modules.pop(_name, None)
@@ -295,7 +299,7 @@ class _ArrivalLock:
             return self._changed.wait_for(lambda: self._arrived >= count, timeout=timeout)
 
 
-_CFG = {'target': '', 'snapshot': '', 'language': 'python', 'auto_stop_minutes': 5}
+_CFG = {'snapshot': '', 'language': 'python', 'auto_stop_minutes': 5}
 
 #: The node's Daytona connection in these tests: a key on Daytona's cloud API, no region
 _CONNECTION = {'apikey': 'dtn-key'}
@@ -868,10 +872,10 @@ def test_different_settings_keep_different_sandboxes(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# The client's settings: the connection's and the node's, never DAYTONA_* from the environment (R424)
+# The client's settings: the connection's, never DAYTONA_* from the environment (R424)
 # ---------------------------------------------------------------------------
 
-#: What the environment offers in place of the connection's key and endpoint and the node's region.
+#: What the environment offers in place of the connection's key, endpoint and region.
 _DAYTONA_ENVIRONMENT = {
     'DAYTONA_API_KEY': 'key-from-environment',
     'DAYTONA_API_URL': 'https://api-url-from-environment.example/api',
@@ -897,10 +901,10 @@ def test_a_blank_api_url_is_daytonas_cloud_api_and_a_blank_target_is_left_out(mo
 
 
 def test_a_set_api_url_and_target_are_passed_as_given(monkeypatch):
-    """The happy path: the connection's endpoint and the node's region reach the SDK unchanged."""
+    """The happy path: the connection's endpoint and region reach the SDK unchanged."""
     for name, value in _DAYTONA_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
-    kwargs = _config_kwargs(monkeypatch, {**_CONNECTION, 'api_url': 'https://daytona.internal/api'}, target='eu')
+    kwargs = _config_kwargs(monkeypatch, {**_CONNECTION, 'api_url': 'https://daytona.internal/api', 'target': 'eu'})
     assert kwargs == {'api_key': 'dtn-key', 'api_url': 'https://daytona.internal/api', 'target': 'eu'}
 
 
@@ -914,21 +918,21 @@ def test_no_connection_is_refused_in_the_nodes_words(monkeypatch):
     assert 'DAYTONA_API_KEY' not in message and 'key-from-environment' not in message
 
 
-def _real_client(monkeypatch, **cfg):
-    """The real SDK client beginGlobal builds over ``cfg``; its constructor sends nothing."""
+def _real_client(monkeypatch, connection=_CONNECTION, **cfg):
+    """The real SDK client beginGlobal builds over ``cfg`` on ``connection``; its constructor sends nothing."""
     daytona = pytest.importorskip('daytona')
-    glb = _begin(monkeypatch, _FakeClient(), **cfg)
+    glb = _begin(monkeypatch, _FakeClient(), connection, **cfg)
     monkeypatch.setattr(glb_mod, 'Daytona', daytona.Daytona)
     monkeypatch.setattr(glb_mod, 'DaytonaConfig', daytona.DaytonaConfig)
     glb.beginGlobal()
     return glb.client
 
 
-def test_the_real_sdk_takes_the_nodes_endpoint_and_region(monkeypatch):
-    """With the region set the SDK never opens its environment fallback: every value is the connection's or the node's."""
+def test_the_real_sdk_takes_the_connections_endpoint_and_region(monkeypatch):
+    """With the region set the SDK never opens its environment fallback: every value is the connection's."""
     for name, value in _DAYTONA_ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
-    client = _real_client(monkeypatch, target='eu')
+    client = _real_client(monkeypatch, {**_CONNECTION, 'target': 'eu'})
     assert client._api_url == 'https://app.daytona.io/api'
     assert client._target == 'eu'
     assert client._api_key == 'dtn-key'

@@ -262,9 +262,9 @@ async def test_a_control_stopped_with_its_engine_hears_only_the_engines_end(cata
     listener = _task_listener(ts)
     stop = TaskEngine.stop_task
 
-    async def stop_telling_the_end(self, reason='user'):
+    async def stop_telling_the_end(self, reason='user', graceful=False):
         """The stop, then the engine's end to every holder."""
-        await stop(self, reason)
+        await stop(self, reason, graceful=graceful)
         await _engine_says(self, 'end', reason=reason)
 
     monkeypatch.setattr(TaskEngine, 'stop_task', stop_telling_the_end)

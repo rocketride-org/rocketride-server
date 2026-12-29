@@ -63,9 +63,10 @@ from collections import OrderedDict
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from rocketlib import debug, warning
+from rocketlib.config import _CachedSchema
 
 from ai.account import account
-from ai.common.node_summary import engine_entry
+from ai.common.node_summary import ScanResistantCacheIndex, engine_entry
 
 #: How many expanded node versions are kept in this process, the least recently used dropped first. Workspaces
 #: fetch one node at a time where its digest changed, so the bound holds every version the active callers are served
@@ -78,6 +79,7 @@ _SCHEMA_KEYS = ('properties', 'params', 'capabilities')
 # digest is the node folder's, which several ids of one folder share (a folder may define several nodes),
 # so the id is part of the key
 _expanded: 'OrderedDict[Tuple[str, str], Dict[str, Any]]' = OrderedDict()
+_expanded_index: 'ScanResistantCacheIndex[Tuple[str, str], Dict[str, Any]]' = ScanResistantCacheIndex()
 
 # The nodes the request being served resolved: provider -> node (``use``)
 _resolved: contextvars.ContextVar[Dict[str, Dict[str, Any]]] = contextvars.ContextVar('resolved_nodes', default={})
@@ -203,9 +205,8 @@ async def expanded(node: Dict[str, Any]) -> Dict[str, Any]:
     key = _expansion_key(node)
     if not key[0]:
         return await _expand(node)
-    found = _expanded.get(key)
+    found = _expanded_index.get(_expanded, key, EXPANDED_CACHE_SIZE)
     if found is not None:
-        _expanded.move_to_end(key)
         return found
     # Requests that need one version at the same moment share one read and one expansion of it. The
     # expansion is a task of its own that keeps its own result (``_keep``), and every request waits on it
@@ -235,9 +236,7 @@ def _keep(key: Tuple[str, str], done: 'asyncio.Future[Dict[str, Any]]') -> None:
     _expanding.pop(key, None)
     if done.cancelled() or done.exception() is not None:
         return
-    _expanded[key] = done.result()
-    while len(_expanded) > EXPANDED_CACHE_SIZE:
-        _expanded.popitem(last=False)
+    _expanded_index.put(_expanded, key, done.result(), EXPANDED_CACHE_SIZE)
 
 
 async def _expand(node: Dict[str, Any]) -> Dict[str, Any]:
@@ -248,7 +247,7 @@ async def _expand(node: Dict[str, Any]) -> Dict[str, Any]:
     result = {
         'definition': definition,
         'entry': entry,
-        'schema': {name: entry[name] for name in _SCHEMA_KEYS if name in entry},
+        'schema': _CachedSchema({name: entry[name] for name in _SCHEMA_KEYS if name in entry}),
     }
     _report_declaration(definition, result['schema'])
     return result
@@ -273,11 +272,12 @@ def _report_declaration(definition: Dict[str, Any], schema: Dict[str, Any]) -> N
 # ==== One node version's requirement files =======================================
 
 #: How many node versions' requirement files are kept in this process, the least recently used dropped first
-REQUIREMENTS_CACHE_SIZE = 512
+REQUIREMENTS_CACHE_SIZE = 2048
 
 # (content digest, node id) -> {path inside the node: text}: one node version's requirement and override
 # files. A version never changes, so an entry is never stale
 _requirements: 'OrderedDict[Tuple[str, str], Dict[str, str]]' = OrderedDict()
+_requirements_index: 'ScanResistantCacheIndex[Tuple[str, str], Dict[str, str]]' = ScanResistantCacheIndex()
 
 
 async def requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
@@ -303,40 +303,49 @@ async def requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
         Exception: The store cannot list or read the files, or the package cannot be read.
     """
     key = _expansion_key(node)
-    found = _requirements.get(key) if key[0] else None
+    found = _requirements_index.get(_requirements, key, REQUIREMENTS_CACHE_SIZE) if key[0] else None
     if found is not None:
-        _requirements.move_to_end(key)
         return dict(found)
     files = await _read_requirement_files(node)
     if key[0]:
-        _requirements[key] = files
-        while len(_requirements) > REQUIREMENTS_CACHE_SIZE:
-            _requirements.popitem(last=False)
+        _requirements_index.put(_requirements, key, files, REQUIREMENTS_CACHE_SIZE)
     return dict(files)
 
 
 async def _read_requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
-    """Read a node version's requirement files: its ``dist/`` folder's, else its package's."""
+    """Read a node version's requirement files: its ``dist/`` copy when verified by digest, else its package's."""
     from ai.account.deployment_backend import artifact_content_dir
     from ai.account.node_deploy import read_package
     from ai.account.store import Store
-    from ai.common.node_packages import is_requirement_file, node_files
+    from ai.common.node_packages import NodePackageInvalid, content_digest, is_requirement_file, node_files
 
-    # Step 1: the files kept apart from the package. The listing names every file under the folder by its
-    # path in the store
-    store = Store.instance()._store
-    root = f'{artifact_content_dir(str(node.get("artifactPath") or ""))}/dist/'
-    found: Dict[str, bytes] = {}
-    for path in await store.list_files(root):
-        if path.startswith(root) and is_requirement_file(path[len(root) :]):
-            found[path[len(root) :]] = await store.read_bytes(path)
+    # Step 1: the files kept apart from the package, trusted only when the version records a
+    # requirementsSha256 digest and the dist/ copy matches it byte for byte.
+    req_sha = str(node.get('requirementsSha256') or '')
+    if req_sha:
+        store = Store.instance()._store
+        root = f'{artifact_content_dir(str(node.get("artifactPath") or ""))}/dist/'
+        found: Dict[str, bytes] = {}
+        for path in await store.list_files(root):
+            if path.startswith(root) and is_requirement_file(path[len(root) :]):
+                found[path[len(root) :]] = await store.read_bytes(path)
+        if content_digest(found) == req_sha:
+            return {rel: found[rel].decode('utf-8') for rel in sorted(found)}
+        warning(
+            f'NODE_REQUIREMENTS_DIGEST_MISMATCH: {node.get("nodeId") or node.get("module")} '
+            'dist/ requirement files do not match its digest; reading from package'
+        )
 
-    # Step 2: none there: a version stored before they were kept apart, or a node that has none. The
-    # package holds the whole node folder, so it answers both
-    if not found:
-        with zipfile.ZipFile(io.BytesIO(await read_package(node))) as archive:
-            files = node_files(archive, str(node.get('module') or ''))
-        found = {rel: data for rel, data in files.items() if is_requirement_file(rel)}
+    # Step 2: no requirementsSha256 (stored before the digest was recorded) or dist/ did not match:
+    # read from the package and verify it against the version's sha256.
+    with zipfile.ZipFile(io.BytesIO(await read_package(node))) as archive:
+        files = node_files(archive, str(node.get('module') or ''))
+    expected_sha = str(node.get('sha256') or '')
+    if expected_sha and content_digest(files) != expected_sha:
+        raise NodePackageInvalid(
+            f'Node {node.get("nodeId") or node.get("module")}: package digest does not match {expected_sha}'
+        )
+    found = {rel: data for rel, data in files.items() if is_requirement_file(rel)}
 
     # As stored: a file that is not UTF-8 raises, never a guess at its text
     return {rel: found[rel].decode('utf-8') for rel in sorted(found)}

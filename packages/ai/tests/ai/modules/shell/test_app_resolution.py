@@ -48,6 +48,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.middleware.gzip import GZipMiddleware
 
 import ai.account.pipe_deploy as pipe_deploy_mod
 import ai.modules.shell.shell as shell_mod
@@ -142,7 +143,7 @@ def _client(
     app = FastAPI()
     app.add_api_route('/artifacts/session', shell_mod.artifacts_session, methods=['POST'])
     for prefix in ('apps', 'pipelines'):
-        app.add_api_route(f'/{prefix}/{{file_path:path}}', shell_mod.artifact_static, methods=['GET'])
+        app.add_api_route(f'/{prefix}/{{file_path:path}}', shell_mod.artifact_static, methods=['GET', 'HEAD'])
     return TestClient(app)
 
 
@@ -234,6 +235,8 @@ def test_versioned_app_file_streams_from_the_versions_dir(monkeypatch):
     assert resp.status_code == 200 and resp.content == b'export {}'
     assert resp.headers['cache-control'] == 'private, max-age=3600, immutable'
     assert resp.headers['content-type'].startswith('text/javascript') or 'javascript' in resp.headers['content-type']
+    assert 'content-security-policy' not in resp.headers
+    assert 'content-disposition' not in resp.headers
 
 
 def test_versioned_pipe_file_streams_from_the_pipes_dir(monkeypatch):
@@ -243,6 +246,45 @@ def test_versioned_pipe_file_streams_from_the_pipes_dir(monkeypatch):
 
     assert resp.status_code == 200 and resp.content == b'# Doc Brain'
     assert resp.headers['cache-control'] == 'private, max-age=3600, immutable'
+
+
+@pytest.mark.parametrize(
+    'name',
+    ['page.html', 'a.HTM', 'b.xhtml', 'icon.svg', 'c.svgz', 'e.js', 'f.mjs', 'x.xml', 'shot.png.gz', 'README.md'],
+)
+def test_versioned_pipe_active_and_non_raster_files_are_sandboxed_attachments(monkeypatch, name):
+    """Pipe listing files share the shell origin, so active/non-raster types get CSP sandbox and attachment."""
+    client = _client(monkeypatch, files={f'pipe/acme.doc/v4/dir/{name}': b'<script>alert(1)</script>'})
+    resp = client.get(f'/pipelines/acme.doc/v4/{name}')
+
+    assert resp.status_code == 200
+    assert resp.headers['content-security-policy'] == "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    assert resp.headers['x-content-type-options'] == 'nosniff'
+    assert resp.headers['content-disposition'] == 'attachment'
+
+
+@pytest.mark.parametrize(
+    ('name', 'media_type'),
+    [
+        ('icon.png', None),
+        ('photo.jpg', None),
+        ('anim.gif', None),
+        ('shot.webp', 'image/webp'),
+        ('hero.avif', 'image/avif'),
+    ],
+)
+def test_versioned_pipe_raster_images_stay_inline_and_sandboxed(monkeypatch, name, media_type):
+    """Passive raster images stay viewable inline while still carrying sandbox CSP and nosniff."""
+    # Patch types that may be absent from minimal OS mime.types or older stdlib tables.
+    if media_type is not None:
+        monkeypatch.setattr(shell_mod.mimetypes, 'guess_type', lambda _path: (media_type, None))
+    client = _client(monkeypatch, files={f'pipe/acme.doc/v4/dir/{name}': b'\x89PNG'})
+    resp = client.get(f'/pipelines/acme.doc/v4/{name}')
+
+    assert resp.status_code == 200
+    assert resp.headers['content-security-policy'] == "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+    assert resp.headers['x-content-type-options'] == 'nosniff'
+    assert 'content-disposition' not in resp.headers
 
 
 def test_versioned_miss_is_the_one_404(monkeypatch):
@@ -297,6 +339,124 @@ def test_an_apps_dist_file_is_still_read_through_read_bytes_on_a_text_backend(mo
 
     assert resp.status_code == 200
     assert resp.content == payload
+
+
+# =============================================================================
+# BYTE RANGES: what a video player asks for
+# =============================================================================
+
+
+@pytest.mark.parametrize(
+    'headers, status, body, content_range',
+    [
+        ({'Range': 'bytes=0-1'}, 206, slice(0, 2), 'bytes 0-1/5000'),
+        ({'Range': 'bytes=100-'}, 206, slice(100, None), 'bytes 100-4999/5000'),
+        ({'Range': 'bytes=-10'}, 206, slice(-10, None), 'bytes 4990-4999/5000'),
+        ({'Range': 'bytes=4990-9999'}, 206, slice(4990, None), 'bytes 4990-4999/5000'),
+        ({'Range': 'bytes=5000-'}, 416, None, 'bytes */5000'),
+        ({'Range': 'bytes=-0'}, 416, None, 'bytes */5000'),
+        ({'Range': 'bytes=0-1,5-6'}, 200, slice(None), None),
+        ({'Range': 'bytes=9-1'}, 200, slice(None), None),
+        ({'Range': 'bytes=0-1', 'If-Range': '"x"'}, 200, slice(None), None),
+        ({}, 200, slice(None), None),
+    ],
+)
+def test_a_versioned_file_answers_one_byte_range(monkeypatch, headers, status, body, content_range):
+    """One range is a 206 of exactly those bytes, never gzipped; what cannot be honoured is a 416 or the whole file."""
+    # .js, so the gzip layer would compress it if a 206 reached the compressor
+    data = bytes(i % 251 for i in range(5000))
+    client = _client(monkeypatch, files={'app/rocketride.home/v7/dir/a.js': data})
+    client.app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    resp = client.get('/apps/rocketride.home/v7/a.js', headers=headers)
+
+    assert resp.status_code == status
+    assert resp.content == (data[body] if body else b'')
+    assert resp.headers.get('content-range') == content_range
+    if status == 206:
+        assert 'content-encoding' not in resp.headers
+        assert resp.headers['content-length'] == str(len(resp.content))
+    if status != 416:
+        assert resp.headers['accept-ranges'] == 'bytes'
+
+
+def test_a_video_carries_a_validator_and_resumes_under_it(monkeypatch):
+    """Without one a browser keeps no partial answer, and downloads the video again on every visit."""
+    client = _client(monkeypatch, files={'app/rocketride.home/v7/dir/a.mp4': b'0123456789'})
+    url = '/apps/rocketride.home/v7/a.mp4'
+
+    etag = client.get(url).headers['etag']
+
+    resumed = client.get(url, headers={'Range': 'bytes=8-', 'If-Range': etag})
+    assert (resumed.status_code, resumed.content, resumed.headers['etag']) == (206, b'89', etag)
+    assert client.get(url, headers={'Range': 'bytes=8-', 'If-Range': '"app-v6"'}).status_code == 200
+
+
+def test_an_open_range_is_read_as_it_is_sent_and_head_reads_nothing(monkeypatch):
+    """A public route must not hold a whole video in memory, nor keep its handle when the player goes away."""
+    size = 3 * 4_194_304
+    reads: list = []
+    closed: list = []
+
+    async def open_read(path: str) -> dict:
+        return {'context': {}, 'size': size}
+
+    async def read_chunk(path: str, context: dict, offset: int, length: int = 4_194_304) -> bytes:
+        reads.append((offset, length))
+        return bytes(length)
+
+    async def close_read(path: str, context: dict) -> None:
+        closed.append(path)
+
+    store = SimpleNamespace(open_read=open_read, read_chunk=read_chunk, close_read=close_read)
+    client = _client(monkeypatch, store=store)
+    url = '/apps/rocketride.home/v7/a.mp4'
+
+    head = client.head(url)
+    assert (head.status_code, head.headers['content-length'], reads, len(closed)) == (200, str(size), [], 1)
+
+    whole = client.get(url, headers={'Range': 'bytes=0-'})
+    assert (whole.status_code, len(whole.content), len(reads), len(closed)) == (206, size, 3, 2)
+
+    # The client leaves while the first chunk is being sent
+    reads.clear()
+    gone = asyncio.Event()
+    asked = iter([{'type': 'http.request', 'body': b'', 'more_body': False}])
+
+    async def receive() -> dict:
+        message = next(asked, None)
+        if message is None:
+            await gone.wait()
+            return {'type': 'http.disconnect'}
+        return message
+
+    async def send(message: dict) -> None:
+        if message['type'] == 'http.response.body':
+            gone.set()
+            await asyncio.sleep(60)
+
+    scope = {
+        'type': 'http',
+        'method': 'GET',
+        'path': url,
+        'raw_path': url.encode(),
+        'root_path': '',
+        'scheme': 'http',
+        'query_string': b'',
+        'headers': [(b'range', b'bytes=0-')],
+    }
+    asyncio.run(asyncio.wait_for(client.app(scope, receive, send), 10))
+    assert (len(reads), len(closed)) == (1, 3)
+
+
+def test_a_range_on_a_version_the_caller_may_not_load_is_the_same_404(monkeypatch):
+    """The access check runs first: neither the bytes nor the file's size leak through a range."""
+    client = _client(monkeypatch, files={'app/rocketride.home/v9/dir/a.js': b'secret'})
+
+    for value in ('bytes=0-1', 'bytes=99-'):
+        resp = client.get('/apps/rocketride.home/v9/a.js', headers={'Range': value})
+        assert resp.status_code == 404
+        assert 'content-range' not in resp.headers
 
 
 # =============================================================================

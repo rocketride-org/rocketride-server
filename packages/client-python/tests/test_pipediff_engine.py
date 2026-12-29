@@ -279,9 +279,39 @@ def test_control_edges_are_diffed():
     diff = diff_pipes(old, new)
 
     removed = [e for e in diff.edge_changes if e.kind == 'removed']
-    assert removed == [EdgeChange(from_id='agent_1', lane='tool', to_id='tool_1', kind='removed')]
+    assert removed == [EdgeChange(from_id='agent_1', lane='tool', to_id='tool_1', kind='removed', wire='control')]
     # The surviving llm control wire produces no change.
     assert not [e for e in diff.edge_changes if e.kind == 'added']
+
+
+def test_wire_moved_between_input_and_control_is_detected():
+    ctrl = _pipe(
+        [
+            _node('agent_1', 'agent_llamaindex'),
+            _node('llm_1', 'llm_anthropic', control=[{'classType': 'llm', 'from': 'agent_1'}]),
+        ]
+    )
+    inp = _pipe(
+        [
+            _node('agent_1', 'agent_llamaindex'),
+            _node('llm_1', 'llm_anthropic', inputs=[{'lane': 'llm', 'from': 'agent_1'}]),
+        ]
+    )
+    both = copy.deepcopy(ctrl)
+    both['components'][1]['input'] = [{'lane': 'llm', 'from': 'agent_1'}]
+
+    d_ctrl_to_inp = diff_pipes(ctrl, inp)
+    assert d_ctrl_to_inp.has_semantic_changes is True
+    assert d_ctrl_to_inp.edge_changes == [
+        EdgeChange(from_id='agent_1', lane='llm', to_id='llm_1', kind='added', wire='input'),
+        EdgeChange(from_id='agent_1', lane='llm', to_id='llm_1', kind='removed', wire='control'),
+    ]
+
+    d_both = diff_pipes(ctrl, both)
+    assert d_both.has_semantic_changes is True
+    assert d_both.edge_changes == [
+        EdgeChange(from_id='agent_1', lane='llm', to_id='llm_1', kind='added', wire='input'),
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -1300,8 +1330,8 @@ def test_control_wiring_of_a_grouped_child_is_diffed_as_edges():
     diff = diff_pipes(build('llm'), build('tool'))
     assert diff.node_changes == []
     assert diff.edge_changes == [
-        EdgeChange(from_id='llm_1', lane='tool', to_id='agent_1', kind='added'),
-        EdgeChange(from_id='llm_1', lane='llm', to_id='agent_1', kind='removed'),
+        EdgeChange(from_id='llm_1', lane='tool', to_id='agent_1', kind='added', wire='control'),
+        EdgeChange(from_id='llm_1', lane='llm', to_id='agent_1', kind='removed', wire='control'),
     ]
 
 

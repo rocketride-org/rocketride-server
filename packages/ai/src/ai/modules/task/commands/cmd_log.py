@@ -504,8 +504,18 @@ class LogCommands(DAPConn):
                     body = await reader.chapters()
                 except FileNotFoundError:
                     return None
-                if view == VIEW_OWN_LINES and not await self._holds_own_line(reader):
-                    return None
+                if view == VIEW_OWN_LINES:
+                    try:
+                        if not await self._holds_own_line(reader):
+                            return None
+                    except Exception as exc:  # noqa: BLE001 - isolate one corrupt/unreadable stream during discovery
+                        from rocketlib import warning
+
+                        warning(
+                            f'Run-log discovery skipped unreadable/corrupt stream '
+                            f'{scope.get("owner")}/{scope.get("runKind")}: {exc}'
+                        )
+                        return None
             return body if version is None else {**body, 'version': version}
 
         async def streams_of(scope: Dict[str, Any], view: str) -> List[Dict[str, Any]]:
@@ -613,6 +623,7 @@ class LogCommands(DAPConn):
         if segment is None:
             raise ValueError('segment is required')
 
+        offset = int(args.get('offset') or 0)
         try:
             # The chunk as this reader may be served it: the lines of their view, another user's figures
             # removed from the status records (F74), the stored offsets kept (the client follows nextOffset,
@@ -620,13 +631,17 @@ class LogCommands(DAPConn):
             reader = str(self._account_info.userId or '')
             body = await self._reader_for(args).segment_raw(
                 int(segment),
-                offset=int(args.get('offset') or 0),
+                offset=offset,
                 max_bytes=int(args.get('maxBytes') or 0),
                 view=lambda raw, start, end: reader_view_segment(raw, start, end, reader, view=view),
             )
         except FileNotFoundError:
-            # A missing segment (evicted / never existed) is an empty final
-            # chunk, not an error — the client's coverage map handles it.
+            # Continuing a walk past offset 0 on a segment that vanished mid-walk
+            # must fail rather than report an empty final chunk as a complete read.
+            if offset > 0:
+                raise
+            # A missing segment at offset 0 (evicted / never existed) is an empty
+            # final chunk, not an error — the client's coverage map handles it.
             body = {
                 'segment': int(segment),
                 'offset': 0,

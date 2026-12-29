@@ -268,3 +268,87 @@ def test_an_event_naming_another_requests_number_reaches_nobody():
 
     _run(run())
     assert seen == []
+
+
+def test_open_pipe_sse_callbacks_clear_on_disconnect_logout_and_detach(monkeypatch):
+    """Abandoned DataPipe SSE callbacks are cleared on disconnect, logout, detach, and draining transport replacement."""
+    from rocketride import RocketRideClient
+    from rocketride.core import DAPClient
+
+    client = RocketRideClient(uri='ws://127.0.0.1:1', auth='test')
+
+    async def on_sse(kind, data):
+        pass
+
+    class _DrainingTransport:
+        def is_draining(self):
+            return True
+
+        def is_connected(self):
+            return True
+
+    async def _noop_connect(self, timeout=None):
+        return None
+
+    async def run():
+        client._register_sse_pipe('n.e.1', on_sse)
+        await client.on_disconnected('closed', False)
+        assert client._sse_pipe_callbacks == {}
+
+        client._register_sse_pipe('n.e.2', on_sse)
+        await client.logout()
+        assert client._sse_pipe_callbacks == {}
+
+        client._register_sse_pipe('n.e.3', on_sse)
+        await client.detach()
+        assert client._sse_pipe_callbacks == {}
+
+        # Replacing a draining transport skips on_disconnected for the old socket,
+        # so _connect_a_transport clears its abandoned pipe callbacks directly.
+        client._transport = _DrainingTransport()
+        client._register_sse_pipe('n.e.4', on_sse)
+        monkeypatch.setattr(DAPClient, 'connect', _noop_connect)
+        await client._connect_a_transport()
+        assert client._sse_pipe_callbacks == {}
+
+        # A stale open() session token captured before disconnect/logout cannot re-register a callback
+        stale_session = getattr(client, '_sse_pipe_session', 0)
+        await client.logout()
+        client._register_sse_pipe('n.e.5', on_sse, session=stale_session)
+        assert client._sse_pipe_callbacks == {}
+
+    _run(run())
+
+
+def test_data_pipe_open_registers_no_callback_when_the_session_ended_during_the_open(monkeypatch):
+    """open() takes the session before its request: a logout while the open is out leaves its SSE callback unregistered."""
+    from rocketride import RocketRideClient
+
+    client = RocketRideClient(auth='k', uri='ws://localhost:5565')
+
+    async def on_sse(kind, payload):
+        pass
+
+    requests = []
+
+    async def fake_request(req):
+        requests.append(req)
+        # Logout advances _sse_pipe_session while the open is out
+        await client.logout()
+        return {'type': 'response', 'success': True, 'body': {'pipeId': 7, 'traceId': 'n.e.7'}}
+
+    async def fake_set_events(token, types, pipe_id=None):
+        return None
+
+    monkeypatch.setattr(client, 'request', fake_request)
+    monkeypatch.setattr(client, 'set_events', fake_set_events)
+    monkeypatch.setattr(client, '_one_frame', lambda: False)
+
+    async def run():
+        pipe = await client.pipe(token='tok', on_sse=on_sse)
+        await pipe.open()
+        assert len(requests) == 1
+        assert pipe.is_opened
+        assert 'n.e.7' not in client._sse_pipe_callbacks
+
+    _run(run())

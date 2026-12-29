@@ -1,0 +1,397 @@
+{
+	"items": [
+		{ "type": "text", "value": "Here is the chart." },
+		{ "type": "json", "value": { "total": 5, "rows": [1, 2] } },
+		{
+			"type": "image",
+			"value": {
+				"mimeType": "image/png",
+				"path": ".tmp/run-1/chart.png",
+				"url": "https://files.example.com/chart.png?sig=abc",
+				"urlExpires": "2026-12-24T18:00:00Z"
+			}
+		},
+		{ "type": "audio", "value": { "mimeType": "audio/mpeg", "data": "SUQzBAAAAAAA" } },
+		{ "type": "video", "value": { "mimeType": "video/mp4", "path": ".tmp/run-1/clip.mp4" } },
+		{ "type": "toolCall", "value": { "id": "call_1", "name": "tool_github_1.create_issue", "args": { "title": "Flaky test" } } },
+		{ "type": "toolCall", "value": { "id": "call_2", "name": "memory.peek", "args": "{\"key\": " } },
+		{ "type": "toolResult", "value": { "callId": "call_1", "content": "#42", "isError": false } },
+		{ "type": "toolResult", "value": { "callId": "call_2", "content": "bad arguments", "isError": true } },
+		{ "type": "reasoning", "value": { "text": "I should chart it.", "state": { "signature": "EqQBsig==" } } },
+		{ "type": "reasoning", "value": {} },
+		{ "type": "hologram", "value": { "frames": 3 } }
+	],
+	"answer": {
+		"answer": [
+			{ "type": "reasoning", "value": { "text": "Draw it first." } },
+			{ "type": "text", "value": "Here is " },
+			{ "type": "image", "value": { "mimeType": "image/png", "path": ".tmp/run-1/chart.png" } },
+			{ "type": "text", "value": "the chart." },
+			{ "type": "toolCall", "value": { "id": "call_3", "name": "memory.save", "args": { "key": "chart" } } },
+			{ "type": "hologram", "value": { "frames": 3 } }
+		],
+		"expectJson": false,
+		"tokens": { "input": 120, "output": 18, "model": "gemini-3-pro-image" },
+		"stopReason": "tool_use"
+	},
+	"errorAnswer": {
+		"answer": [],
+		"expectJson": false,
+		"tokens": null,
+		"error": { "code": "invalid_request", "message": "The connection does not allow the model gpt-x.", "reason": "not_allowed" }
+	},
+	"written": [
+		{
+			"name": "the turn form",
+			"entry": {
+				"message": {
+					"role": "assistant",
+					"content": [
+						{ "type": "reasoning", "text": "File it.", "state": { "sig": "x" } },
+						{ "type": "text", "text": "Labelling #42." },
+						{ "type": "tool_call", "id": "toolu_03", "name": "tool_github_1.create_issue", "args": { "labels": ["bug"] } }
+					]
+				},
+				"stopReason": "tool_use",
+				"tokens": { "input": 120, "output": 18 }
+			},
+			"items": [
+				{ "type": "reasoning", "value": { "text": "File it.", "state": { "sig": "x" } } },
+				{ "type": "text", "value": "Labelling #42." },
+				{ "type": "toolCall", "value": { "id": "toolu_03", "name": "tool_github_1.create_issue", "args": { "labels": ["bug"] } } }
+			],
+			"text": "Labelling #42.",
+			"stopReason": "tool_use"
+		},
+		{
+			"name": "the turn form with string content",
+			"entry": { "message": { "role": "assistant", "content": "Done." }, "stopReason": "end_turn", "tokens": null },
+			"items": [{ "type": "text", "value": "Done." }],
+			"text": "Done.",
+			"stopReason": "end_turn"
+		},
+		{
+			"name": "a failed answer, in the items form",
+			"entry": { "answer": [], "expectJson": false, "tokens": null, "error": { "code": "tools_unsupported", "message": "this node has no native tool calling" } },
+			"items": [],
+			"text": "",
+			"stopReason": null
+		}
+	],
+	"notAnswers": {
+		"rule": "not an answer of this release",
+		"cases": [
+			{ "name": "a string (an older server's text answer)", "entry": "plain text", "found": "a string" },
+			{ "name": "a JSON object (an older server's JSON answer)", "entry": { "total": 5 }, "found": "an object with neither answer and expectJson nor a message object" },
+			{ "name": "a JSON object with a message key", "entry": { "message": "a JSON answer, not a turn" }, "found": "an object with neither answer and expectJson nor a message object" },
+			{ "name": "a JSON object with only an answer key", "entry": { "answer": "42" }, "found": "an object with neither answer and expectJson nor a message object" },
+			{ "name": "a JSON object with an answer key and others", "entry": { "answer": [1, 2], "confidence": 0.9 }, "found": "an object with neither answer and expectJson nor a message object" },
+			{ "name": "an answer list of typed items with no expectJson", "entry": { "answer": [{ "type": "text", "value": "x" }], "confidence": 0.9 }, "found": "an object with neither answer and expectJson nor a message object" },
+			{ "name": "a JSON list (an older server's JSON answer)", "entry": [1, 2, 3], "found": "a list" },
+			{ "name": "an older server's turn error", "entry": { "error": { "code": "provider_error", "message": "the model provider call failed (TimeoutError)", "reason": null }, "tokens": null }, "found": "an object with neither answer and expectJson nor a message object" },
+			{ "name": "an older server's turn error with no tokens", "entry": { "error": { "code": "tools_unsupported", "message": "this node has no native tool calling" } }, "found": "an object with neither answer and expectJson nor a message object" },
+			{ "name": "an older server's turn error beside another key", "entry": { "error": { "code": "provider_error", "message": "rate limit", "retryAfter": 30 }, "tokens": null, "abc": 1 }, "found": "an object with neither answer and expectJson nor a message object" },
+			{ "name": "an Answer dump from before items, of text", "entry": { "answer": "hello", "expectJson": false, "tokens": null }, "found": "an object whose answer is not a list of items" },
+			{ "name": "an Answer dump from before items, of a JSON object", "entry": { "answer": { "k": 1 }, "expectJson": true, "tokens": null }, "found": "an object whose answer is not a list of items" },
+			{ "name": "an Answer dump from before items, of a JSON list", "entry": { "answer": [1, 2, 3], "expectJson": true, "tokens": null }, "found": "an object whose answer is not a list of items" },
+			{ "name": "an empty Answer dump from before items", "entry": { "answer": null, "expectJson": false, "tokens": null }, "found": "an object whose answer is not a list of items" },
+			{ "name": "a number", "entry": 5, "found": "a number" },
+			{ "name": "a boolean", "entry": true, "found": "a boolean" },
+			{ "name": "null", "entry": null, "found": "null" }
+		]
+	},
+	"forward": [
+		{
+			"name": "a failed answer with a key this version does not know",
+			"entry": { "answer": [], "expectJson": false, "tokens": null, "error": { "code": "provider_error", "message": "rate limit" }, "abc": 1 },
+			"items": [],
+			"text": "",
+			"stopReason": null,
+			"error": { "code": "provider_error", "message": "rate limit" }
+		},
+		{
+			"name": "a text answer with a key this version does not know",
+			"entry": { "answer": [{ "type": "text", "value": "hello" }], "expectJson": false, "stopReason": "end_turn", "tokens": null, "abc": 1 },
+			"items": [{ "type": "text", "value": "hello" }],
+			"text": "hello",
+			"stopReason": "end_turn",
+			"error": null
+		},
+		{
+			"name": "a turn answer with a key this version does not know",
+			"entry": { "message": { "role": "assistant", "content": "Done." }, "stopReason": "end_turn", "abc": 1 },
+			"items": [{ "type": "text", "value": "Done." }],
+			"text": "Done.",
+			"stopReason": "end_turn",
+			"error": null
+		},
+		{
+			"name": "an error with a key this version does not know",
+			"entry": { "answer": [], "expectJson": false, "tokens": null, "error": { "code": "provider_error", "message": "rate limit", "retryAfter": 30 } },
+			"items": [],
+			"stopReason": null,
+			"error": { "code": "provider_error", "message": "rate limit" }
+		},
+		{
+			"name": "a stop reason this version does not know",
+			"entry": { "answer": [{ "type": "text", "value": "Blocked." }], "expectJson": false, "stopReason": "guardrail_intervened", "tokens": null },
+			"items": [{ "type": "text", "value": "Blocked." }],
+			"text": "Blocked.",
+			"stopReason": "guardrail_intervened",
+			"error": null
+		},
+		{
+			"name": "a stop reason this version does not know, in the turn form",
+			"entry": { "message": { "role": "assistant", "content": "Wait." }, "stopReason": "pause_turn" },
+			"items": [{ "type": "text", "value": "Wait." }],
+			"stopReason": "pause_turn",
+			"error": null
+		},
+		{
+			"name": "an error code and reason this version does not know",
+			"entry": { "answer": [], "expectJson": false, "tokens": null, "error": { "code": "quota_exceeded", "message": "The monthly quota is used up.", "reason": "monthly_cap" } },
+			"items": [],
+			"stopReason": null,
+			"error": { "code": "quota_exceeded", "message": "The monthly quota is used up.", "reason": "monthly_cap" }
+		},
+		{
+			"name": "an Answer with expectJson and a key this version does not know",
+			"entry": { "answer": [{ "type": "text", "value": "x" }], "expectJson": true, "source": "kb" },
+			"items": [{ "type": "text", "value": "x" }],
+			"stopReason": null,
+			"error": null
+		},
+		{
+			"name": "an answer whose message has no role, in the items form",
+			"entry": { "answer": [], "expectJson": false, "message": { "content": "Hi" }, "stopReason": "end_turn" },
+			"items": [{ "type": "text", "value": "Hi" }],
+			"text": "Hi",
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": "Hi" }
+		},
+		{
+			"name": "a turn entry whose message has no role",
+			"entry": { "message": { "content": "Hi" }, "stopReason": "end_turn" },
+			"items": [{ "type": "text", "value": "Hi" }],
+			"text": "Hi",
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": "Hi" }
+		},
+		{
+			"name": "a turn entry beside a key this version does not know",
+			"entry": { "message": { "role": "assistant", "content": "Hi." }, "mood": "cheerful" },
+			"items": [{ "type": "text", "value": "Hi." }],
+			"stopReason": null,
+			"error": null
+		},
+		{
+			"name": "a turn answer beside an answer key that is no list of items",
+			"entry": { "message": { "role": "assistant", "content": "Hi" }, "answer": "x" },
+			"items": [{ "type": "text", "value": "Hi" }],
+			"text": "Hi",
+			"stopReason": null,
+			"error": null,
+			"message": { "role": "assistant", "content": "Hi" }
+		},
+		{
+			"name": "a turn entry's error with a key this version does not know inside it",
+			"entry": { "message": { "role": "assistant", "content": "" }, "error": { "code": "provider_error", "message": "rate limit", "retryAfter": 30 } },
+			"items": [],
+			"stopReason": null,
+			"error": { "code": "provider_error", "message": "rate limit" }
+		},
+		{
+			"name": "a turn message with a block type this version does not know",
+			"entry": {
+				"message": { "role": "assistant", "content": [{ "type": "text", "text": "Look: " }, { "type": "image", "url": "https://files.example.com/y.png" }, { "type": "text", "text": "done." }] },
+				"stopReason": "end_turn"
+			},
+			"items": [
+				{ "type": "text", "value": "Look: " },
+				{ "type": "block", "value": { "type": "image", "url": "https://files.example.com/y.png" } },
+				{ "type": "text", "value": "done." }
+			],
+			"text": "Look: done.",
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": [{ "type": "text", "text": "Look: " }, { "type": "image", "url": "https://files.example.com/y.png" }, { "type": "text", "text": "done." }] }
+		},
+		{
+			"name": "a turn message whose every block is of a type this version does not know",
+			"entry": {
+				"message": { "role": "assistant", "content": [{ "type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": { "query": "rates" } }] },
+				"stopReason": "end_turn"
+			},
+			"items": [{ "type": "block", "value": { "type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": { "query": "rates" } } }],
+			"text": "",
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": [{ "type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": { "query": "rates" } }] }
+		},
+		{
+			"name": "a turn message whose block holds a key this version does not know",
+			"entry": { "message": { "role": "assistant", "content": [{ "type": "text", "text": "Hi", "cite": 1 }] }, "stopReason": "end_turn" },
+			"items": [{ "type": "text", "value": "Hi" }],
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": [{ "type": "text", "text": "Hi" }] }
+		},
+		{
+			"name": "a turn message with a reasoning block",
+			"entry": {
+				"message": { "role": "assistant", "content": [{ "type": "reasoning", "text": "Check the rates.", "state": { "origin": "anthropic-chat", "signature": "EqQBsig==" } }, { "type": "text", "text": "Done." }] },
+				"stopReason": "end_turn"
+			},
+			"items": [
+				{ "type": "reasoning", "value": { "text": "Check the rates.", "state": { "origin": "anthropic-chat", "signature": "EqQBsig==" } } },
+				{ "type": "text", "value": "Done." }
+			],
+			"text": "Done.",
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": [{ "type": "reasoning", "text": "Check the rates.", "state": { "origin": "anthropic-chat", "signature": "EqQBsig==" } }, { "type": "text", "text": "Done." }] }
+		},
+		{
+			"name": "a turn message with empty content",
+			"entry": { "message": { "role": "assistant", "content": [] }, "stopReason": "end_turn" },
+			"items": [],
+			"text": "",
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": [] }
+		},
+		{
+			"name": "a turn reasoning block with no text and no state",
+			"entry": { "message": { "role": "assistant", "content": [{ "type": "reasoning" }] }, "stopReason": "end_turn" },
+			"items": [{ "type": "reasoning", "value": {} }],
+			"text": "",
+			"stopReason": "end_turn",
+			"error": null,
+			"message": { "role": "assistant", "content": [{ "type": "reasoning", "text": "", "state": null }] }
+		}
+	],
+	"forwardRefused": [
+		{ "name": "a turn stop reason that is no string", "entry": { "message": { "role": "assistant", "content": "Hi" }, "stopReason": 5 }, "message": "invalid stopReason: it must be a string" },
+		{ "name": "a turn message with no content", "entry": { "message": { "role": "assistant" }, "abc": 1 }, "message": "invalid message.content: it must be a string or a list of blocks" },
+		{ "name": "a turn message whose content is no text and no list", "entry": { "message": { "role": "assistant", "content": 5 } }, "message": "invalid message.content: it must be a string or a list of blocks" },
+		{ "name": "an answer whose message is no assistant turn, in the items form", "entry": { "answer": [], "expectJson": false, "message": { "role": "user", "content": "x" } }, "message": "invalid message.role: an answer's message is the assistant's turn" },
+		{ "name": "a turn text block with no text", "entry": { "message": { "role": "assistant", "content": [{ "type": "text" }] } }, "message": "invalid message.content: a text block needs its text" },
+		{ "name": "a turn tool_call block with an empty id", "entry": { "message": { "role": "assistant", "content": [{ "type": "tool_call", "id": "", "name": "a", "args": {} }] } }, "message": "invalid message.content: a tool_call block needs a non-empty id" },
+		{ "name": "a turn tool_call block with an empty name", "entry": { "message": { "role": "assistant", "content": [{ "type": "tool_call", "id": "c", "name": "", "args": {} }] } }, "message": "invalid message.content: a tool_call block needs a non-empty name" },
+		{ "name": "a turn tool_call block whose args are a number", "entry": { "message": { "role": "assistant", "content": [{ "type": "tool_call", "id": "c", "name": "a", "args": 5 }] } }, "message": "invalid message.content: a tool_call block needs its args as an object or a string" },
+		{ "name": "a turn reasoning block whose text is no string", "entry": { "message": { "role": "assistant", "content": [{ "type": "reasoning", "text": 5 }] } }, "message": "invalid message.content: a reasoning block's text must be a string" },
+		{ "name": "a turn content block that is no object", "entry": { "message": { "role": "assistant", "content": ["Hi"] } }, "message": "invalid message.content: each content block must be an object with a string type" },
+		{ "name": "a turn content block with no type", "entry": { "message": { "role": "assistant", "content": [{ "text": "Hi" }] } }, "message": "invalid message.content: each content block must be an object with a string type" },
+		{ "name": "a turn tool_result block, which only a user turn holds", "entry": { "message": { "role": "assistant", "content": [{ "type": "tool_result", "callId": "c", "content": "x" }] } }, "message": "invalid message.content: a tool_result block does not belong in an assistant turn" },
+		{ "name": "a turn error that is a string", "entry": { "message": { "role": "assistant", "content": "Hi" }, "error": "boom" }, "message": "invalid error: it must be an object with a code and a message" },
+		{ "name": "a turn error code that is no string", "entry": { "message": { "role": "assistant", "content": "Hi" }, "error": { "code": 7, "message": "m" } }, "message": "invalid error.code: it must be a string" },
+		{ "name": "a turn error with no message", "entry": { "message": { "role": "assistant", "content": "Hi" }, "error": { "code": "provider_error" } }, "message": "invalid error.message: it must be a string" },
+		{ "name": "a turn error reason that is no string", "entry": { "message": { "role": "assistant", "content": "Hi" }, "error": { "code": "provider_error", "message": "m", "reason": 5 } }, "message": "invalid error.reason: it must be a string" },
+		{ "name": "turn tokens that are a string", "entry": { "message": { "role": "assistant", "content": "Hi" }, "tokens": "many" }, "message": "invalid tokens: it must be an object" },
+		{ "name": "turn tokens that are a list", "entry": { "message": { "role": "assistant", "content": "Hi" }, "tokens": [1] }, "message": "invalid tokens: it must be an object" },
+		{ "name": "an expectJson that is the string true", "entry": { "answer": [], "expectJson": "true", "tokens": null }, "message": "invalid expectJson: it must be true or false" },
+		{ "name": "an expectJson that is a number", "entry": { "answer": [], "expectJson": 1, "tokens": null }, "message": "invalid expectJson: it must be true or false" },
+		{ "name": "an expectJson that is null", "entry": { "answer": [], "expectJson": null, "tokens": null }, "message": "invalid expectJson: it must be true or false" },
+		{ "name": "an items-form stop reason that is no string", "entry": { "answer": [], "expectJson": false, "stopReason": 5 }, "message": "invalid stopReason: it must be a string" },
+		{ "name": "an items-form error code that is no string", "entry": { "answer": [], "expectJson": false, "error": { "code": 7, "message": "m" } }, "message": "invalid error.code: it must be a string" },
+		{ "name": "items-form tokens that are a string", "entry": { "answer": [], "expectJson": false, "tokens": "many" }, "message": "invalid tokens: it must be an object" }
+	],
+	"sentBack": {
+		"question": {
+			"messages": [
+				{ "role": "user", "content": "Find the rates." },
+				{ "role": "assistant", "content": [{ "type": "text", "text": "Looking: " }, { "type": "server_tool_use", "id": "srv_1", "name": "web_search", "input": { "query": "rates" } }] },
+				{ "role": "user", "content": [{ "type": "text", "text": "And the fees?" }] }
+			]
+		},
+		"refused": [
+			{ "name": "a message with no role", "messages": [{ "content": "Hi" }], "rule": "its role must be user or assistant|Unable to extract tag using discriminator 'role'" },
+			{ "name": "a user turn with a block type this version does not know", "messages": [{ "role": "user", "content": [{ "type": "image", "url": "https://files.example.com/y.png" }] }], "rule": "a user turn holds text and tool_result blocks|Input tag 'image' found using 'type' does not match any of the expected tags: 'text', 'tool_result'" },
+			{ "name": "a user tool_result block with no content", "messages": [{ "role": "user", "content": [{ "type": "tool_result", "callId": "c" }] }], "rule": "a tool_result block needs its content|tool_result\\.content\\s+Field required" }
+		]
+	},
+	"invalid": [
+		{ "item": { "value": "no type" }, "rule": "type" },
+		{ "item": { "type": "text", "value": 5 }, "rule": "value must be a string|valid string" },
+		{ "item": { "type": "json", "value": "x" }, "rule": "object or a list|valid dictionary" },
+		{ "item": { "type": "image", "value": { "path": "a.png" } }, "rule": "mimeType" },
+		{ "item": { "type": "image", "value": { "mimeType": "image/png" } }, "rule": "a media item needs a path, a url, data or a file" },
+		{ "item": { "type": "image", "value": { "mimeType": "image/png", "file": "/etc/passwd" } }, "rule": "a media item needs a path, a url, data or a file" },
+		{ "item": { "type": "audio", "value": { "mimeType": "audio/wav", "path": 7 } }, "rule": "path" },
+		{ "item": { "type": "toolCall", "value": { "id": "", "name": "a", "args": {} } }, "rule": "non-empty|at least 1 character" },
+		{ "item": { "type": "toolCall", "value": { "id": "c", "name": "a", "args": [1] } }, "rule": "args" },
+		{ "item": { "type": "toolResult", "value": { "callId": "c" } }, "rule": "content" },
+		{ "item": { "type": "reasoning", "value": "x" }, "rule": "must be an object|valid dictionary" }
+	],
+	"stringFile": {
+		"rule": "a media item's file cannot be a string",
+		"cases": [
+			{ "name": "an image with only a file", "item": { "type": "image", "value": { "mimeType": "image/png" } } },
+			{ "name": "an audio clip with a file beside a stored path", "item": { "type": "audio", "value": { "mimeType": "audio/mpeg", "path": ".tmp/kept.mp3" } } },
+			{ "name": "a video with a file beside a url", "item": { "type": "video", "value": { "mimeType": "video/mp4", "url": "https://files.example.com/v.mp4" } } }
+		]
+	},
+	"structured": [
+		{ "item": { "type": "text", "value": "plain" }, "structured": false },
+		{ "item": { "type": "json", "value": { "k": 1 } }, "structured": false },
+		{ "item": { "type": "hologram", "value": { "frames": 3 } }, "structured": false },
+		{ "item": { "type": "image", "value": { "mimeType": "image/png", "path": "a.png" } }, "structured": true },
+		{ "item": { "type": "audio", "value": { "mimeType": "audio/mpeg", "data": "SUQz" } }, "structured": true },
+		{ "item": { "type": "video", "value": { "mimeType": "video/mp4", "url": "https://x/v.mp4" } }, "structured": true },
+		{ "item": { "type": "toolCall", "value": { "id": "c1", "name": "memory.peek", "args": {} } }, "structured": true },
+		{ "item": { "type": "toolResult", "value": { "callId": "c1", "content": "ok", "isError": false } }, "structured": true },
+		{ "item": { "type": "reasoning", "value": {} }, "structured": true }
+	],
+	"joinedText": [
+		{ "name": "no items", "items": [], "joined": [] },
+		{ "name": "one text item", "items": [{ "type": "text", "value": "Alone." }], "joined": [{ "type": "text", "value": "Alone." }] },
+		{
+			"name": "text runs split by other items",
+			"items": [
+				{ "type": "text", "value": "# Chart\n\n" },
+				{ "type": "text", "value": "Here it **is**" },
+				{ "type": "text", "value": "." },
+				{ "type": "image", "value": { "mimeType": "image/png", "path": ".tmp/run-1/chart.png" } },
+				{ "type": "text", "value": "Totals: " },
+				{ "type": "json", "value": { "total": 5 } },
+				{ "type": "text", "value": "Then " },
+				{ "type": "hologram", "value": { "frames": 3 } },
+				{ "type": "text", "value": "a " },
+				{ "type": "text", "value": "tool." },
+				{ "type": "toolCall", "value": { "id": "c1", "name": "memory.save", "args": {} } }
+			],
+			"joined": [
+				{ "type": "text", "value": "# Chart\n\nHere it **is**." },
+				{ "type": "image", "value": { "mimeType": "image/png", "path": ".tmp/run-1/chart.png" } },
+				{ "type": "text", "value": "Totals: " },
+				{ "type": "json", "value": { "total": 5 } },
+				{ "type": "text", "value": "Then " },
+				{ "type": "hologram", "value": { "frames": 3 } },
+				{ "type": "text", "value": "a tool." },
+				{ "type": "toolCall", "value": { "id": "c1", "name": "memory.save", "args": {} } }
+			]
+		}
+	],
+	"question": {
+		"questions": [{ "text": "Describe it." }],
+		"items": [
+			{ "type": "text", "value": "What is in this picture?" },
+			{ "type": "image", "value": { "mimeType": "image/png", "path": "photos/cat.png" } }
+		],
+		"history": [
+			{ "role": "user", "content": "Hello" },
+			{
+				"role": "assistant",
+				"content": [
+					{ "type": "text", "value": "Hi. " },
+					{ "type": "image", "value": { "mimeType": "image/png", "url": "https://files.example.com/wave.png?sig=def", "urlExpires": "2026-12-24T18:00:00Z" } },
+					{ "type": "text", "value": "Send a picture." },
+					{ "type": "toolCall", "value": { "id": "c1", "name": "camera.open", "args": {} } }
+				]
+			},
+			{ "role": "user", "content": [{ "type": "toolResult", "value": { "callId": "c1", "content": "opened", "isError": false } }] }
+		]
+	}
+}

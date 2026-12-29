@@ -1,3 +1,7 @@
+---
+description: "The gate discipline every RocketRide pipeline-building sub-skill follows, so an assistant checks each step before it moves on. This file wins on conflicts."
+---
+
 # Gate Protocol & Forcing Functions
 
 This is the canonical reference for the discipline that makes a weak model reliable. Every
