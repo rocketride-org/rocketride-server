@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -302,8 +303,10 @@ class _PinnedHTTPSConnectionPool(HTTPSConnectionPool):
 class PinnedAddressAdapter(HTTPAdapter):
     """Use the URL's hostname for HTTP/TLS while connecting only to validated addresses."""
 
-    def __init__(self, validated_addresses: Tuple[ResolvedAddress, ...]):
+    def __init__(self, validated_addresses: Tuple[ResolvedAddress, ...], ssl_context: Optional[ssl.SSLContext] = None):
+        """Connect only to ``validated_addresses``; verify TLS with ``ssl_context`` when given, else as requests does."""
         self.validated_addresses = validated_addresses
+        self.ssl_context = ssl_context
         self._pinned_pools = []
         # (connection, raw socket) for every socket opened.
         self._connections: list = []
@@ -370,6 +373,9 @@ class PinnedAddressAdapter(HTTPAdapter):
             # PoolManager strips them, and this adapter builds pools directly.
             for keyword in SSL_KEYWORDS:
                 pool_kwargs.pop(keyword, None)
+        elif self.ssl_context is not None:
+            # The caller's own context; the request's verify (a CA file) is loaded into it as well, as urllib3 does
+            pool_kwargs['ssl_context'] = self.ssl_context
         pool_class = _PinnedHTTPSConnectionPool if scheme == 'https' else _PinnedHTTPConnectionPool
         pool = pool_class(
             **host_params,
@@ -458,7 +464,9 @@ class PinnedSession(requests.Session):
         return None
 
 
-def pinned_session(addresses: Tuple[ResolvedAddress, ...]) -> PinnedSession:
+def pinned_session(
+    addresses: Tuple[ResolvedAddress, ...], ssl_context: Optional[ssl.SSLContext] = None
+) -> PinnedSession:
     """A session that connects only to ``addresses`` (from :func:`resolve_public_addresses`).
 
     Environment proxies, ``.netrc`` credentials and CA variables are ignored;
@@ -466,8 +474,13 @@ def pinned_session(addresses: Tuple[ResolvedAddress, ...]) -> PinnedSession:
     session per validated URL and close it after the response is read.
     ``session.abort()`` from another thread ends a request in flight, so a
     caller can enforce a deadline that a per-read socket timeout cannot.
+
+    ``ssl_context`` is the context every https connection verifies with, for a caller pinned to a connection's own
+    CA (``ai.common.ssl.pinned_context``): urllib3 otherwise builds one from the process's class, which after the
+    switch to the OS trust store trusts the machine's roots beside any CA file a request names. None verifies as
+    requests does.
     """
     _check_runtime()
     if not addresses:
         raise ValueError('pinned_session needs at least one validated address')
-    return PinnedSession(PinnedAddressAdapter(addresses))
+    return PinnedSession(PinnedAddressAdapter(addresses, ssl_context))

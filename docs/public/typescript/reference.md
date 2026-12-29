@@ -1,5 +1,7 @@
 ---
-title: API Reference
+title: "API Reference (TypeScript SDK)"
+sidebar_label: API Reference
+description: "API reference for the RocketRide TypeScript SDK: the client's public methods, sub-clients and result types, in one page."
 sidebar_position: 10
 ---
 
@@ -176,7 +178,7 @@ See [Deployments](/clients/typescript/deploy) for the model.
 | `deploy.pauseSchedule(projectId, sourceId, teamId)` | Pause ONE schedule — cron/ttl kept, it just stops firing. |
 | `deploy.resumeSchedule(projectId, sourceId, teamId)` | Resume a paused schedule. |
 | `deploy.setSourceConfig(projectId, sourceId, teamId, options?)` | Per-source execution settings for deploy runs (`traceLevel`, `debugOut`). |
-| `deploy.run(projectId, sourceId, teamId)` | Start one deployed source NOW (manual trigger); returns `{ token, version }`. |
+| `deploy.run(projectId, sourceId, teamId)` | Start one deployed source NOW (manual trigger); returns `{ token, address, version }`. |
 | `deploy.artifact(projectId, version)` | One immutable version's pipeline JSON, sha256-verified server-side. |
 | `deploy.preview(schedule, count?)` | THE single cron evaluator: validity + next occurrences. |
 
@@ -191,7 +193,7 @@ Returns mirror the Python table: `add`/`addApp` → `PublishResult`; `createApp`
 `CreatedApp`; `verifyApp` → `AppVerifyReport`; `deploy`, `get`,
 `disable`, `enable`, `remove`, `setSchedule`, `pauseSchedule`, `resumeSchedule`,
 `setSourceConfig` → `Deployment`; `list`/`versions`/`history`/`failures` →
-`DeployListEnvelope<T>`; `run` → `{ token, version }`; `artifact` →
+`DeployListEnvelope<T>`; `run` → `{ token, address, version }`; `artifact` →
 `PipelineConfig`; `preview` → `SchedulePreview`; `delete` → `DeployDeleteResult`.
 
 ### Credentials (`client.credentials`)
@@ -384,8 +386,8 @@ constructor(expectJson?: boolean)  // default false
 | `Answer.parsePython` | `parsePython(value: string): string` | Static. Extracts Python code from a code block in the response. |
 | `Answer.fromResult` | `fromResult(result: PIPELINE_RESULT, key?: string): Answer` | Static. Reads the answer a turn-mode `client.chat()` returned. A text entry gives a text `Answer`. Throws if `result` has no entry under `key`. |
 | `message` | field | The model's turn (`AssistantMessage`). Set only in turn mode. |
-| `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal`. Set only in turn mode. |
-| `error` | field | `{ code, message }` when a turn failed; `code` is `tools_unsupported`, `invalid_request` or `provider_error`. |
+| `stopReason` | field | `end_turn`, `tool_use`, `max_tokens`, `stop_sequence` or `refusal` today; the type takes any string, so a reason a newer server adds is kept as it came ([how an answer may change](/clients/typescript/chat#the-answer-entry-and-how-it-may-change)). Set on every answer with content (`end_turn` when the node set none) and on a turn. |
+| `error` | field | `{ code, message, reason? }` when the call failed, on any question (the answer then has no content); `code` is `tools_unsupported`, `invalid_request` or `provider_error` today, and a code or `reason` a newer server adds is kept as it came. |
 | `toolCalls` | getter | The calls in `message`, in order. Empty for a text answer. |
 | `tokens` | field | Turn token usage, set by `fromResult`. |
 
@@ -394,7 +396,7 @@ constructor(expectJson?: boolean)  // default false
 - **DAPMessage**: `{ type, seq, command?, arguments?, body?, success?, message?, request_seq?, event?, token?, data?, trace? }`.
 - **TASK_STATUS**: Task status with `completedCount`, `totalCount`, `completed`, `state`, `exitCode`, and many more fields. `awaitingRequestAfterRestart?: boolean` is `true` only on a control a restart moved off its engine, and absent otherwise.
 - **TaskEvent**: the `apaevt_task` body union (`running`, `begin`, `end`, `restart`). The `end` body has an optional `reason?: string`: `'restart'` when a restart moved the control off its engine or let an engine go, otherwise the stop's reason (`'user'`, `'ttl'`, ...).
-- **Exceptions**: every `DAPException` exposes `code?` and `hint?` beside `dapResult`, and for a `TASK_AUTH_REQUIRED` refusal `missing` (`MissingCredential[]`), `reason?` (`publisher_left` when no node is to blame) and `authUrl?` (the Agent Connections page); see [Error Handling](/clients/typescript/errors#connection-refusals).
+- **Exceptions**: every `DAPException` exposes `code?` and `hint?` beside `dapResult`, and for a `TASK_AUTH_REQUIRED` refusal `missing` (`MissingCredential[]`), `reason?` (`publisher_left` when no node is to blame) and `authUrl?` (the Agent Connections page); see [Error Handling](/clients/typescript/errors#connection-refusals). For a `TASK_PARAM_REJECTED` refusal, `errors` (`ParamRejection[]`, `{ name, reason }`, one per refused parameter by its public name); see [Parameter refusals](/clients/typescript/errors#parameter-refusals).
 - **PIPELINE_RESULT**: `{ name, path, objectId, result_types?, [key: string]: any }`.
 - **PipelineConfig**: Pipeline definition with `name`, `description`, `schema` (the format marker, `2`; a pipeline without it is refused), `version`, `components`, `source`, `project_id`.
 - **UPLOAD_RESULT**: Per-file result with e.g. `action` (`'complete'` \| `'error'`), `filepath`, `error?`, `result?`, `upload_time?`.

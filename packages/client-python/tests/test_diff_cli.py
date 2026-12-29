@@ -560,7 +560,8 @@ def _cli_subprocess(tmp_path, arguments, *, limit=1000, prelude='', output_encod
         capture_output=True,
         text=True,
         encoding=output_encoding,
-        timeout=20,
+        # A hang guard, as the other CLI tests of this folder have it: 20 seconds also failed a slow start of Python
+        timeout=120,
     )
 
 

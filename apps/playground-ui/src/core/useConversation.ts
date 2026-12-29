@@ -35,7 +35,7 @@ import { BODY_ANSWER, BODY_REFUSAL, BODY_UPLOAD } from './model';
 import type { AgentInfo, AgentSource, AnswerBodyData, AnswerFile, RefusalBodyData, ResultBody, UploadBodyData, UploadFile } from './model';
 import { consentActionOf, resendAfterConsent, resendAfterPaneSave } from './refusal';
 import type { ConsentResend } from './refusal';
-import { plainTextOf } from './results';
+import { plainTextOf, storedRows } from './results';
 import { FILE_CONCURRENCY, failureOf, runLimited, sendFile, sendTyped } from './send';
 import { mediaNoun, mediaWords, takesFile } from './sources';
 
@@ -341,8 +341,8 @@ export function useConversation(options: UseConversationOptions): ConversationAp
 
 	// ── Save ──────────────────────────────────────────────────────────────
 
-	/** This pane's rows, as they are stored. */
-	const ownRows = useCallback(() => rowsRef.current.filter((row) => ownRef.current.has(row.id)).map(storedRow), []);
+	/** This pane's rows, as they are stored: media by its path or link, never its inline bytes, then secrets hidden. */
+	const ownRows = useCallback(() => storedRows(rowsRef.current.filter((row) => ownRef.current.has(row.id))).map(storedRow), []);
 
 	/**
 	 * Writes this pane's rows into the conversation file, shows what is stored, and hands its row to the host.

@@ -163,14 +163,14 @@ Some MCP tools take no arguments (their input schema is empty). Strict reasoning
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `serverName` | `string` | **Server name**<br/>Namespace prefix for the discovered tools: <serverName>.<toolName> (example: butterbase.init_app). | `"butterbase"` |
+| `serverName` | `string` | **Server name**<br/>Namespace prefix for the discovered tools: &lt;serverName&gt;.&lt;toolName&gt; (example: butterbase.init_app). | `"butterbase"` |
 | `sessionKeepMinutes` | `integer` | **Keep session (minutes)**<br/>How long a caller's Butterbase MCP session stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request. | `30` |
 
 ### MCP Client (`services.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `serverName` | `string` | **Server name**<br/>Namespace prefix for tools: <serverName>.<toolName> (example: local.echo) | `"mcp"` |
+| `serverName` | `string` | **Server name**<br/>Namespace prefix for tools: &lt;serverName&gt;.&lt;toolName&gt; (example: local.echo) | `"mcp"` |
 | `allowedTools` | `array` | **Allowed tools**<br/>Expose only these tools from the server to the agent. Leave empty to expose every tool. |  |
 | `allowedTools[].toolName` | `string` | **Tool name**<br/>Name of the tool as the server lists it, without the server name prefix | `""` |
 | `sessionKeepMinutes` | `integer` | **Keep session (minutes)**<br/>Streamable HTTP only: how long a caller's MCP session, with whatever the server keeps in it, stays theirs after their last request: their next request rejoins it by its Mcp-Session-Id. The server may end it sooner, and then the next request starts a new one. 0 ends the session with each request. | `30` |

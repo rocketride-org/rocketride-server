@@ -49,6 +49,20 @@ describe('ChatInputField', () => {
 		assert.match(renderToStaticMarkup(<ChatInputField onSend={noop} controlsRow={ROW} turn={turnIn('stopping')} />), /disabled="">Stopping…</);
 	});
 
+	it("a tray is drawn inside the box between the input and the bar, under a top rule; without one the markup is as it was", () => {
+		const without = renderToStaticMarkup(<ChatInputField onSend={noop} controlsRow={ROW} turn={turnIn('idle')} />);
+		const withTray = renderToStaticMarkup(<ChatInputField onSend={noop} controlsRow={{ ...ROW, tray: <section data-tray="1">panel</section> }} turn={turnIn('idle')} />);
+		const at = ['<textarea', 'data-tray', 'data-start', 'data-end', '>Send<'].map((n) => withTray.indexOf(n));
+		assert.ok(
+			at.every((i, k) => i >= 0 && (k === 0 || i > at[k - 1])),
+			String(at)
+		);
+		const holder = withTray.slice(withTray.lastIndexOf('<div', withTray.indexOf('data-tray')), withTray.indexOf('data-tray'));
+		assert.match(holder, /border-top:1px solid var\(--rr-border\)/, 'its rule, in a theme token');
+		assert.equal(withTray.replace(/<div style="[^"]*"><section data-tray="1">panel<\/section><\/div>/, ''), without, 'the tray is the only difference');
+		assert.equal(renderToStaticMarkup(<ChatInputField onSend={noop} controlsRow={{ ...ROW, tray: null }} turn={turnIn('idle')} />), without, 'an empty tray draws nothing');
+	});
+
 	it('the box, not the input, shows the focus ring', () => {
 		const m = mount({});
 		const box = () => (find(m.tree(), (e) => e.type === 'div' && [(e.props as { children: unknown }).children].flat().includes(m.textarea())) as React.ReactElement<{ style: { borderColor: string } }>).props.style.borderColor;

@@ -36,11 +36,12 @@ import type { CSSProperties } from 'react';
 import type { DevToolProps, ShellAppProps } from 'shell';
 import { usePolling, AppLayout, typedToolChannel, useShellConnection, useToolState } from 'shell';
 import { useDashboardData } from './monitor/useDashboardData';
+import { useEngineMap } from './monitor/useEngineMap';
 import { commonStyles } from 'shell';
 import MonitorView from './monitor';
-import type { DashboardConnection, DashboardTask, ListPageRequest, ListPageResponse, MonitorPageId } from './monitor';
+import type { DashboardConnection, ListPageRequest, ListPageResponse, MonitorPageId } from './monitor';
 import { createMonitorOpsClient } from './ops';
-import type { IDashboardSnapshot, MonitorEventMap, MonitorStateMap } from './ops';
+import type { MonitorEventMap, MonitorStateMap } from './ops';
 import { MonitorSidebar } from './MonitorSidebar';
 
 // =============================================================================
@@ -80,6 +81,8 @@ const styles = {
 export interface IMonitorSurfaceProps {
 	/** The active page (the host's sidebar menu drives it). */
 	page: MonitorPageId;
+	/** Fired when the surface wants another page shown (a page sending the user to another). */
+	onPageChange: (page: MonitorPageId) => void;
 }
 
 /**
@@ -89,7 +92,7 @@ export interface IMonitorSurfaceProps {
  * renders it directly. All data flows through the shell connection
  * singleton, which the host has connected before mounting.
  */
-export const MonitorSurface: React.FC<IMonitorSurfaceProps> = ({ page }) => {
+export const MonitorSurface: React.FC<IMonitorSurfaceProps> = ({ page, onPageChange }) => {
 	// The realm's own client — real at the root, the realm client (requests
 	// ride the shell bus) in spoke realms.
 	const { client: shellClient, isConnected } = useShellConnection();
@@ -98,6 +101,9 @@ export const MonitorSurface: React.FC<IMonitorSurfaceProps> = ({ page }) => {
 	// Shared 3s dashboard snapshot + activity feed (module-level singleton hook,
 	// so data survives view switches without re-fetching).
 	const { data, events, refresh } = useDashboardData();
+
+	// The engine map: tasks, engines, pipes and IGlobal sets, pushed by the server (no poll)
+	const map = useEngineMap();
 
 	/**
 	 * Paged connections fetcher for the shared Connections grid (REMOTE mode).
@@ -110,18 +116,6 @@ export const MonitorSurface: React.FC<IMonitorSurfaceProps> = ({ page }) => {
 		// connection-gated poll refetches as soon as the shell comes up.
 		if (!client) return { rows: [], total: 0, page: 1, pageSize: req.page_size ?? 0 };
 		return client.listConnections(req) as Promise<ListPageResponse<DashboardConnection>>;
-	}, [client]);
-
-	/**
-	 * Paged tasks fetcher for the shared Tasks grid (REMOTE mode).
-	 *
-	 * @param req - Paging / sort / filter / search arguments from the grid.
-	 * @returns The standard list envelope from the server.
-	 */
-	const listTasks = useCallback(async (req: ListPageRequest): Promise<ListPageResponse<DashboardTask>> => {
-		// Same shell-connecting guard as listConnections.
-		if (!client) return { rows: [], total: 0, page: 1, pageSize: req.page_size ?? 0 };
-		return client.listTasks(req) as Promise<ListPageResponse<DashboardTask>>;
 	}, [client]);
 
 	// Combined remote-grid refetch handed up by MonitorView; polled at the
@@ -148,10 +142,11 @@ export const MonitorSurface: React.FC<IMonitorSurfaceProps> = ({ page }) => {
 				data={data}
 				events={events}
 				onRefresh={refresh}
+				map={map}
 				listConnections={listConnections}
-				listTasks={listTasks}
 				onRefetchReady={handleRefetchReady}
 				activePage={page}
+				onPageChange={onPageChange}
 				hideTabs
 			/>
 		</div>
@@ -167,7 +162,7 @@ const MonitorApp: React.FC<ShellAppProps> = (_props) => {
 	const [page, setPage] = useState<MonitorPageId>('overview');
 	return (
 		<AppLayout sidebar={<MonitorSidebar activeId={page} onSelect={setPage} />} showStatus>
-			<MonitorSurface page={page} />
+			<MonitorSurface page={page} onPageChange={setPage} />
 		</AppLayout>
 	);
 };
@@ -208,10 +203,8 @@ export const MonitorDevToolFrame: React.FC<DevToolProps> = ({ channel }) => {
 		if (!client) return { rows: [], total: 0, page: 1, pageSize: req.page_size ?? 0 };
 		return client.listConnections(req) as Promise<ListPageResponse<DashboardConnection>>;
 	}, [client]);
-	const listTasks = useCallback(async (req: ListPageRequest): Promise<ListPageResponse<DashboardTask>> => {
-		if (!client) return { rows: [], total: 0, page: 1, pageSize: req.page_size ?? 0 };
-		return client.listTasks(req) as Promise<ListPageResponse<DashboardTask>>;
-	}, [client]);
+	// The engine map is this frame's own: it subscribes through its realm client and is fed by pushed events
+	const map = useEngineMap();
 	const refresh = useCallback(() => {
 		void ops.refresh();
 	}, [ops]);
@@ -228,10 +221,11 @@ export const MonitorDevToolFrame: React.FC<DevToolProps> = ({ channel }) => {
 				data={dash.data}
 				events={dash.events}
 				onRefresh={refresh}
+				map={map}
 				listConnections={listConnections}
-				listTasks={listTasks}
 				onRefetchReady={handleRefetchReady}
 				activePage={page}
+				onPageChange={setPage}
 				hideTabs
 			/>
 		</div>

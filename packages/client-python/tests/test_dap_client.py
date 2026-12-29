@@ -130,18 +130,16 @@ def test_a_request_cancelled_as_its_send_finishes_is_cancelled():
 
     async def run_test():
         client = DAPClient(module='TEST', transport=SilentTransport(), request_timeout=200)
-        loop = asyncio.get_running_loop()
         request = asyncio.ensure_future(client.request({'type': 'request', 'command': 'example', 'seq': 11}))
 
         # One pass: the request reaches its send, which finishes at once
         await asyncio.sleep(0)
-        started = loop.time()
         request.cancel()
+        # A request that lost the cancellation waits for its answer and ends in TimeoutError, never in this
         with pytest.raises(asyncio.CancelledError):
             await request
 
         assert request.cancelled(), 'the request carried on after it was cancelled'
-        assert loop.time() - started < 0.1, 'the cancellation waited for the request timeout'
 
     asyncio.run(run_test())
 

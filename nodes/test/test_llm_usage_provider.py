@@ -20,7 +20,8 @@ node's provider name, and the Chat hands it to ChatBase. A provider's text
 node and its vision node share the name (``llm_openai`` and
 ``image_vision_openai`` are both ``openai``; so are gemini, mistral and
 ollama): the usage is that provider's either way. Every other node's name
-is its own.
+is its own. The media nodes that book a provider's tokens are named the same
+way (``rocketride.audio_generate_gemini`` is ``gemini``).
 """
 
 import ast
@@ -152,3 +153,22 @@ def test_only_a_providers_text_and_vision_nodes_share_a_name():
         'ollama': ['rocketride.image_vision_ollama', 'rocketride.llm_ollama'],
         'openai': ['rocketride.image_vision_openai', 'rocketride.llm_openai'],
     }
+
+
+def test_the_media_nodes_book_under_their_providers_name_as_its_llm_node_does():
+    """The three Gemini media services book under gemini and OpenAI Images under openai, as the LLM nodes do."""
+    protocols = [
+        protocol
+        for node in ('generate_gemini', 'image_generate_openai', 'image_generate_local')
+        for protocol in _protocols(_NODES / node)
+    ]
+    assert {protocol: usage_provider_name(protocol) for protocol in protocols} == {
+        'rocketride.image_generate_gemini': 'gemini',
+        'rocketride.audio_generate_gemini': 'gemini',
+        'rocketride.video_generate_gemini': 'gemini',
+        'rocketride.image_generate_openai': 'openai',
+        'rocketride.image_generate_local': 'local',
+    }
+    # The same names the LLM nodes' calls book under
+    llm = {usage_provider_name(p) for _d, protocols in _LLM_NODES for p in protocols}
+    assert {'gemini', 'openai'} <= llm

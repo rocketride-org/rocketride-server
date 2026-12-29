@@ -1,5 +1,7 @@
 ---
-title: Deployments
+title: "Deployments (TypeScript SDK)"
+sidebar_label: Deployments
+description: "Deploy pipelines from TypeScript: immutable versions, teams as environments, schedules, deploy.run() to run now, and failures."
 sidebar_position: 4
 ---
 
@@ -116,11 +118,51 @@ Scheduled runs execute **as the team** (no stored user credential); their logs
 land in the team's [run-log continuum](/clients/typescript/logs), readable by
 teammates via `client.log` with `teamId`. `deploy.run(projectId, sourceId, teamId)`
 triggers one deployed source **now** (the same trusted, actor-free team dispatch
-the scheduler uses) returning `{ token, version }`, and
+the scheduler uses) returning `{ token, address, version }`, and
 `deploy.setSourceConfig` sets per-source execution settings for deploy runs
 (`traceLevel`, `debugOut`). A manual run has no run window (the schedule's
 `ttl` applies to scheduled fires only): it runs until the pipeline finishes or
 its token is terminated.
+
+### Run a deployed source now with `deploy.run()`
+
+A complete program that starts one deployed source now and then takes a
+snapshot of the source's deploy stream in the team's run log: the traces open
+and recently closed at that moment. The snapshot is not limited to this run: it
+can include earlier runs and miss traces this run writes later. To follow the
+new run, keep reading the session. The deployment must be enabled, and the
+source must be a scan or listener source: a request source (webhook, chat,
+dropper, tools) is refused by name.
+
+```typescript
+import { RocketRideClient } from 'rocketride';
+
+const client = new RocketRideClient({
+	auth: process.env.ROCKETRIDE_APIKEY!,
+	uri: 'https://api.rocketride.ai',
+});
+await client.connect();
+
+const projectId = 'proj-1';
+const sourceId = 'files_1';
+// A row's teamId from deploy.list() (=team/<tid> or your own =user/<uid>), passed back unchanged. The log reader refuses @public, so this example does not cover a public deployment.
+const teamId = '=team/team-1';
+
+const run = await client.deploy.run(projectId, sourceId, teamId);
+console.log(`started version ${run.version} at ${run.address}`);
+
+// A snapshot of the team's deploy stream for this source, not only this run.
+const session = client.log.openEventStream({ projectId, source: sourceId, teamId });
+await session.seek('live');
+const { open, closed } = await session.getTraces(5);
+console.log(`${open.length} traces in flight, ${closed.length} recently closed`);
+session.closeEventStream();
+
+await client.disconnect();
+```
+
+The returned `token` is the run's control id: opaque, valid only while that
+run's control lives, and never something to store.
 
 ## States
 

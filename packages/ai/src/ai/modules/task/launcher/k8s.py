@@ -2522,6 +2522,8 @@ class K8sLauncher(Launcher):
             await self._wait_running(pod)
             process = await self._cli.attach(['attach', '-i', '-q', '-c', CONST_CONTAINER_NAME, pod.name])
             self._refuse_two(pod)
+            # Until its start stream comes the pod only waits for it
+            spec.hand_over()
             await self._send(process, payload, spec.scrub)
             try:
                 if pod.vanished:

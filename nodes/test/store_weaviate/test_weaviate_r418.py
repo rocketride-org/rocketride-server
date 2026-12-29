@@ -28,8 +28,6 @@ from rocketlib.config import ConfigError
 
 import nodes.store_weaviate.IValidator as weaviate_validator
 
-from .test_record_updates import _load_store_class
-
 _LOGICAL_TYPE = 'rocketride.weaviate'
 _KEY = 'wv-REAL-secret-key'
 _HOST = '10.0.0.5'
@@ -165,14 +163,15 @@ def _raising(error):
     return connect
 
 
-def _open(monkeypatch, connect, mode='own', logged=None, key=None):
+def _open(monkeypatch, weaviate_driver, connect, mode='own', logged=None, key=None):
     """
     Open the client whose connect is ``connect``; return what it raised (its debug lines into ``logged``).
 
-    The host type, the address and the key are the connection's fields: a key on Weaviate Cloud (``_KEY``
-    unless ``key`` names one), none on an own server unless ``key`` names one.
+    ``weaviate_driver`` is the fixture's driver module. The host type, the address and the key are the
+    connection's fields: a key on Weaviate Cloud (``_KEY`` unless ``key`` names one), none on an own server
+    unless ``key`` names one.
     """
-    driver = _load_store_class().__init__.__globals__
+    driver = vars(weaviate_driver)
     monkeypatch.setitem(
         driver,
         'weaviate',
@@ -190,24 +189,30 @@ def _open(monkeypatch, connect, mode='own', logged=None, key=None):
     return raised.value
 
 
-def test_an_unreachable_local_server_names_the_connections_url(monkeypatch):
-    error = _open(monkeypatch, _refused_connection)
+def test_an_unreachable_local_server_names_the_connections_url(monkeypatch, weaviate_driver):
+    error = _open(monkeypatch, weaviate_driver, _refused_connection)
 
     assert str(error) == f'Weaviate: could not reach Weaviate (unreachable): check the URL of {_CONNECTION}'
     assert _HOST not in str(error)
     assert isinstance(error.__cause__, _WeaviateStartUpError)
 
 
-def test_a_closed_grpc_port_names_the_connections_grpc_port(monkeypatch):
-    error = _open(monkeypatch, _raising(_WeaviateGRPCUnavailableError(f'gRPC health check against {_HOST}:50051')))
+def test_a_closed_grpc_port_names_the_connections_grpc_port(monkeypatch, weaviate_driver):
+    error = _open(
+        monkeypatch,
+        weaviate_driver,
+        _raising(_WeaviateGRPCUnavailableError(f'gRPC health check against {_HOST}:50051')),
+    )
 
     assert str(error) == f'Weaviate: could not reach Weaviate (unreachable): check the gRPC port of {_CONNECTION}'
 
 
 @pytest.mark.parametrize('mode', ['cloud', 'own'])
-def test_a_refused_key_names_the_connections_api_key_without_the_key(monkeypatch, mode):
+def test_a_refused_key_names_the_connections_api_key_without_the_key(monkeypatch, weaviate_driver, mode):
     """Weaviate Cloud's key, and an own server's (the connection may now hold one), are the connection's."""
-    error = _open(monkeypatch, _raising(_AuthenticationFailedError(f'401: bad key {_KEY}')), mode=mode, key=_KEY)
+    error = _open(
+        monkeypatch, weaviate_driver, _raising(_AuthenticationFailedError(f'401: bad key {_KEY}')), mode=mode, key=_KEY
+    )
 
     assert str(error) == f'Weaviate: Weaviate refused the key: check the API key of {_CONNECTION}'
     assert _KEY not in str(error)
@@ -234,12 +239,12 @@ def _wrapped(cause):
 
 
 @pytest.mark.parametrize('mode', ['own', 'cloud'])
-def test_a_403_is_not_a_refused_key_and_shows_weaviate_s_words(monkeypatch, mode):
+def test_a_403_is_not_a_refused_key_and_shows_weaviate_s_words(monkeypatch, weaviate_driver, mode):
     """A 403 is a key Weaviate knows whose roles do not permit the call: its words say which."""
     body = {'error': [{'message': "authorization, forbidden action: user 'reader' has insufficient permissions"}]}
     forbidden = _InsufficientPermissionsError(body)
 
-    error = _open(monkeypatch, _raising(forbidden), mode=mode)
+    error = _open(monkeypatch, weaviate_driver, _raising(forbidden), mode=mode)
 
     assert str(error) == (
         "Weaviate: Weaviate answered with an error (HTTP 403): authorization, forbidden action: user 'reader' "
@@ -248,10 +253,10 @@ def test_a_403_is_not_a_refused_key_and_shows_weaviate_s_words(monkeypatch, mode
     assert error.__cause__ is forbidden
 
 
-def test_a_403_s_words_lose_the_host_and_the_key(monkeypatch):
+def test_a_403_s_words_lose_the_host_and_the_key(monkeypatch, weaviate_driver):
     body = {'error': [{'message': f'forbidden: key {_KEY} may not read https://{_HOST}:8080/v1/schema'}]}
 
-    error = _open(monkeypatch, _raising(_InsufficientPermissionsError(body)))
+    error = _open(monkeypatch, weaviate_driver, _raising(_InsufficientPermissionsError(body)))
 
     assert str(error).startswith('Weaviate: Weaviate answered with an error (HTTP 403): forbidden: key ')
     assert _KEY not in str(error)
@@ -259,43 +264,45 @@ def test_a_403_s_words_lose_the_host_and_the_key(monkeypatch):
     assert 'refused the key' not in str(error)
 
 
-def test_a_403_with_no_words_points_to_the_run_log(monkeypatch):
+def test_a_403_with_no_words_points_to_the_run_log(monkeypatch, weaviate_driver):
     forbidden = _InsufficientPermissionsError(None)
     forbidden.message = ''
 
-    error = _open(monkeypatch, _raising(forbidden))
+    error = _open(monkeypatch, weaviate_driver, _raising(forbidden))
 
     assert str(error) == 'Weaviate: Weaviate answered with an error (HTTP 403): the run log holds its message'
 
 
-def test_a_401_answer_is_a_refused_key(monkeypatch):
-    error = _open(monkeypatch, _raising(_InsufficientPermissionsError({'error': []}, status_code=401)), 'cloud')
+def test_a_401_answer_is_a_refused_key(monkeypatch, weaviate_driver):
+    error = _open(
+        monkeypatch, weaviate_driver, _raising(_InsufficientPermissionsError({'error': []}, status_code=401)), 'cloud'
+    )
 
     assert str(error) == f'Weaviate: Weaviate refused the key: check the API key of {_CONNECTION}'
 
 
-def test_a_refused_connection_under_urllib3_is_unreachable_not_timed_out(monkeypatch):
+def test_a_refused_connection_under_urllib3_is_unreachable_not_timed_out(monkeypatch, weaviate_driver):
     """urllib3 2's NewConnectionError (NameResolutionError under it) subclasses ConnectTimeoutError."""
     from urllib3.exceptions import NameResolutionError, NewConnectionError
 
     for cause in (NewConnectionError(None, 'Connection refused'), NameResolutionError(_HOST, None, OSError())):
-        error = _open(monkeypatch, _raising(_wrapped(cause)))
+        error = _open(monkeypatch, weaviate_driver, _raising(_wrapped(cause)))
 
         assert str(error) == f'Weaviate: could not reach Weaviate (unreachable): check the URL of {_CONNECTION}'
 
 
-def test_an_httpx_connect_timeout_is_still_timed_out(monkeypatch):
+def test_an_httpx_connect_timeout_is_still_timed_out(monkeypatch, weaviate_driver):
     """An httpx ConnectTimeout, which 4.25 lets through on a connect that never answers, is a timeout."""
-    error = _open(monkeypatch, _raising(_wrapped(httpx.ConnectTimeout('timed out'))), mode='cloud')
+    error = _open(monkeypatch, weaviate_driver, _raising(_wrapped(httpx.ConnectTimeout('timed out'))), mode='cloud')
 
     assert str(error) == f'Weaviate: could not reach Weaviate (timed out): check the URL of {_CONNECTION}'
 
 
-def test_an_unreachable_server_s_own_error_reaches_the_engine_log_sanitized(monkeypatch):
+def test_an_unreachable_server_s_own_error_reaches_the_engine_log_sanitized(monkeypatch, weaviate_driver):
     """The engine keeps only str() of the raised sentence, not its __cause__: the client's error is logged first."""
     logged = []
 
-    _open(monkeypatch, _refused_connection, logged=logged)
+    _open(monkeypatch, weaviate_driver, _refused_connection, logged=logged)
 
     assert len(logged) == 1
     assert logged[0].startswith(
@@ -304,11 +311,11 @@ def test_an_unreachable_server_s_own_error_reaches_the_engine_log_sanitized(monk
     assert _HOST not in logged[0]
 
 
-def test_a_403_s_own_error_reaches_the_engine_log_sanitized(monkeypatch):
+def test_a_403_s_own_error_reaches_the_engine_log_sanitized(monkeypatch, weaviate_driver):
     body = {'error': [{'message': f'forbidden: key {_KEY} may not read https://{_HOST}:8080/v1/schema'}]}
     logged = []
 
-    _open(monkeypatch, _raising(_InsufficientPermissionsError(body)), logged=logged)
+    _open(monkeypatch, weaviate_driver, _raising(_InsufficientPermissionsError(body)), logged=logged)
 
     assert len(logged) == 1
     assert logged[0].startswith('Weaviate: the client start raised _InsufficientPermissionsError: forbidden!')
@@ -316,8 +323,8 @@ def test_a_403_s_own_error_reaches_the_engine_log_sanitized(monkeypatch):
     assert _HOST not in logged[0]
 
 
-def test_a_failure_that_is_not_about_reaching_weaviate_is_left_as_it_is(monkeypatch):
-    driver = _load_store_class().__init__.__globals__
+def test_a_failure_that_is_not_about_reaching_weaviate_is_left_as_it_is(monkeypatch, weaviate_driver):
+    driver = vars(weaviate_driver)
     monkeypatch.setitem(
         driver,
         'weaviate',

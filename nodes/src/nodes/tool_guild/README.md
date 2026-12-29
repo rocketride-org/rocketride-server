@@ -163,7 +163,7 @@ The answer is written to whichever output lanes are connected; a `table` listene
 receives `{session_id, status, output}` for downstream DB/ETL nodes. An **Agent** must be
 configured - the pipeline step raises if it is empty. Empty input starts no session.
 
-Example: [`examples/guild-agent.pipe`](../../../../examples/guild-agent.pipe) (chat -> Guild.ai ->
+Example: [`examples/guild-agent.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/guild-agent.pipe) (chat -> Guild.ai ->
 response).
 
 ### As a tool
@@ -215,7 +215,7 @@ configuration, `RuntimeError` for API and transport failures. The engine convert
 exception into the structured error an agent sees, so an agent can still read the message and
 correct itself.
 
-Example: [`examples/guild-delegate-agent.pipe`](../../../../examples/guild-delegate-agent.pipe)
+Example: [`examples/guild-delegate-agent.pipe`](https://github.com/rocketride-org/rocketride-server/blob/develop/examples/guild-delegate-agent.pipe)
 (a RocketRide agent with Guild.ai bound as a tool).
 
 ### Configuration
@@ -291,7 +291,7 @@ API triggers are set up.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `agent` | `string` | **Agent**<br/>Agent to run as the pipeline step, and the default for the run_agent tool. Required for the pipeline step; an agent calling <node-id>.run_agent may pass an agent per call. | `""` |
+| `agent` | `string` | **Agent**<br/>Agent to run as the pipeline step, and the default for the run_agent tool. Required for the pipeline step; an agent calling &lt;node-id&gt;.run_agent may pass an agent per call. | `""` |
 | `resultMode` | `string` | **Result mode**<br/>Guild runs agents asynchronously; 'wait' polls the session until it finishes. 'start' returns the session id without waiting, useful for fire-and-forget tool calls, but the pipeline step always waits (a session id is of no use downstream). | `"wait"` |
 | `timeout` | `integer` | **Session timeout (seconds)**<br/>Max seconds to wait for a session to finish before raising. Guild's own turn timeout is 3600s; a timeout here does NOT cancel the session on Guild's side: the session id is reported so the run stays traceable. | `300` |
 | `maxSessions` | `integer` | **Max sessions per run**<br/>Cap on Guild sessions this node may start in one pipeline run. Guild bills per automation (the free tier allows 100/month), so this bounds a runaway agent loop. | `10` |

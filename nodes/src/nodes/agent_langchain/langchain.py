@@ -39,6 +39,7 @@ from ai.common.schema import Question
 
 from ai.common.utils import langchain_messages_to_transcript, normalize_bound_tools
 from ai.common.utils import safe_str
+from ai.common.util import ExplainedError
 
 
 # ────────────────────────────────────────────────────────────────────────────────
@@ -287,6 +288,9 @@ class LangChainDriver(AgentBase):
                 {'messages': [HumanMessage(content=safe_str(question.getPrompt() or ''))]},
                 config={'callbacks': [_SSECallbackHandler(_send_sse)]},
             )
+        except ExplainedError:
+            # Our own sentence for the caller (a turn that never parsed): it reaches the answer as written
+            raise
         except Exception as e:
             raise RuntimeError('LangChain agent {} failed: {}: {}'.format(stage, type(e).__name__, safe_str(e))) from e
 
@@ -1255,7 +1259,7 @@ def _run_model_turn(ask: Callable[[str], Any]) -> Any:
             for each reply that did not parse.
 
     Raises:
-        ValueError: No attempt produced a tool call or a deliverable answer.
+        ExplainedError: No attempt produced a tool call or a deliverable answer; its sentence quotes none of the reply.
     """
     feedback = ''
     raw = ''
@@ -1275,5 +1279,7 @@ def _run_model_turn(ask: Callable[[str], Any]) -> Any:
         # A line of prose before a tool call that lost its type would otherwise be reported as invalid JSON.
         lost_its_type = _tool_call_without_type(raw)
         problem = 'named a tool and its arguments with no "type".' if lost_its_type else _diagnose(raw)[0]
-        raise ValueError(f'No valid tool call or final answer after {_MAX_ATTEMPTS} attempts. The last reply {problem}')
+        raise ExplainedError(
+            f'No valid tool call or final answer after {_MAX_ATTEMPTS} attempts. The last reply {problem}'
+        )
     return _message(content=raw)

@@ -194,43 +194,36 @@ object containing `error` and `type`.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `advanced_mode` | `boolean` | **Advanced Mode**<br/>Expose CrewAI Agent and Task configuration directly. | `false` |
-| `agent_crewai.agent_config_header` | `null` | **Agent Config** | `null` |
-| `agent_crewai.task_config_header` | `null` | **Task Config** | `null` |
 | `agent_description` | `string` | **Agent description**<br/>What does this agent do? Describe its purpose and capabilities, this helps parent agents select and invoke it correctly. | `""` |
-| `backstory` | `string` | **Backstory**<br/>Background context for this agent's persona. Maps to CrewAI Agent(backstory=...). |  |
-| `expected_output` | `string` | **Expected Output**<br/>Description of the expected output format. Maps to CrewAI Task(expected_output=...). |  |
-| `goal` | `string` | **Goal**<br/>What this agent is trying to achieve. Maps to CrewAI Agent(goal=...). |  |
-| `instructions` | `array` | **Instructions**<br/>Additional instructions to guide the agent. |  |
+| `instructions` | `array<string>` | **Instructions**<br/>Additional instructions to guide the agent. |  |
 | `require_tool_call` | `boolean` | **Require tool call**<br/>Require the agent to invoke at least one tool before answering. When on, a run that answers without calling any tool fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default. | `false` |
-| `role` | `string` | **Role**<br/>Agent role name (e.g. 'Financial Analyst'). Maps to CrewAI Agent(role=...). |  |
-| `task_description` | `string` | **Task**<br/>What this agent should do. If blank, the incoming question is used. Maps to CrewAI Task(description=...). |  |
+| `role` | `string` | **Role**<br/>Agent role name (e.g. 'Financial Analyst'). Maps to CrewAI Agent(role=...). | `"Assistant"` |
+| `goal` | `string` | **Goal**<br/>What this agent is trying to achieve. Maps to CrewAI Agent(goal=...). | `""` |
+| `backstory` | `string` | **Backstory**<br/>Background context for this agent's persona. Maps to CrewAI Agent(backstory=...). | `""` |
+| `task_description` | `string` | **Task**<br/>What this agent should do. If blank, the incoming question is used. Maps to CrewAI Task(description=...). | `""` |
+| `expected_output` | `string` | **Expected Output**<br/>Description of the expected output format. Maps to CrewAI Task(expected_output=...). | `""` |
 
 ### CrewAI Manager (`services.manager.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `advanced_mode` | `boolean` | **Advanced Mode**<br/>Expose CrewAI manager Agent configuration directly. | `false` |
 | `agent_description` | `string` | **Agent description**<br/>What this manager + its sub-agent crew does. Used by parent agents that call this manager as a tool via `<nodeId>.run_agent` to decide when to invoke it. | `""` |
-| `backstory` | `string` | **Manager Backstory**<br/>Background context for the manager's persona. Maps to CrewAI Agent(backstory=...). |  |
-| `goal` | `string` | **Manager Goal**<br/>What the manager is trying to achieve. Maps to CrewAI Agent(goal=...). |  |
-| `instructions` | `array` | **Instructions**<br/>Additional instructions to guide the manager's delegation strategy. |  |
-| `planning` | `boolean` | **Crew Planning**<br/>Run CrewAI's planner before the crew executes, adding a step-by-step plan to each task. Off by default: the planner requires the LLM to return JSON matching CrewAI's plan schema, and a model that answers in prose instead fails the whole run with <b>Failed to get the Planning output</b>. It also costs one extra LLM call per kickoff. Enable only with a model that reliably emits well-formed JSON. | `false` |
+| `instructions` | `array<string>` | **Instructions**<br/>Additional instructions to guide the manager's delegation strategy. |  |
 | `require_tool_call` | `boolean` | **Require tool call**<br/>Require at least one tool call (including calls delegated to sub-agents) before answering. When on, a run that answers without any tool invocation fails with a guard error. Use for determinism-critical pipelines where an ungrounded or narrated answer must never be delivered. Off by default. | `false` |
+| `goal` | `string` | **Manager Goal**<br/>What the manager is trying to achieve. Maps to CrewAI Agent(goal=...). | `""` |
+| `backstory` | `string` | **Manager Backstory**<br/>Background context for the manager's persona. Maps to CrewAI Agent(backstory=...). | `""` |
+| `planning` | `boolean` | **Crew Planning**<br/>Run CrewAI's planner before the crew executes, adding a step-by-step plan to each task. Off by default: the planner requires the LLM to return JSON matching CrewAI's plan schema, and a model that answers in prose instead fails the whole run with <b>Failed to get the Planning output</b>. It also costs one extra LLM call per kickoff. Enable only with a model that reliably emits well-formed JSON. | `false` |
 
 ### CrewAI Subagent (`services.subagent.json`)
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `advanced_mode` | `boolean` | **Advanced Mode**<br/>Expose CrewAI Agent and Task configuration directly. | `false` |
-| `agent_crewai_subagent.agent_config_header` | `null` | **Agent Config** | `null` |
-| `agent_crewai_subagent.task_config_header` | `null` | **Task Config** | `null` |
-| `backstory` | `string` | **Backstory**<br/>Background context for this sub-agent's expertise. Helps the Manager and the sub-agent's own LLM reason about when it's the right choice. Maps to CrewAI Agent(backstory=...). |  |
-| `expected_output` | `string` | **Expected Output**<br/>Description of the expected output format. Maps to CrewAI Task(expected_output=...). |  |
-| `goal` | `string` | **Goal**<br/>What this sub-agent aims to achieve when delegated to. Maps to CrewAI Agent(goal=...). |  |
-| `instructions` | `array` | **Instructions**<br/>Additional instructions to guide this sub-agent when the Manager delegates to it. |  |
-| `role` | `string` | **Role**<br/>Sub-agent role name (e.g. 'Financial Analyst'). The Manager uses this name when routing delegation. Maps to CrewAI Agent(role=...). |  |
-| `task_description` | `string` | **Task**<br/>What this sub-agent does when delegated to by the Manager. The user's request is passed as additional context at run time. Maps to CrewAI Task(description=...). |  |
+| `instructions` | `array<string>` | **Instructions**<br/>Additional instructions to guide this sub-agent when the Manager delegates to it. |  |
+| `role` | `string` | **Role**<br/>Sub-agent role name (e.g. 'Financial Analyst'). The Manager uses this name when routing delegation. Maps to CrewAI Agent(role=...). | `"Specialist"` |
+| `goal` | `string` | **Goal**<br/>What this sub-agent aims to achieve when delegated to. Maps to CrewAI Agent(goal=...). | `""` |
+| `backstory` | `string` | **Backstory**<br/>Background context for this sub-agent's expertise. Helps the Manager and the sub-agent's own LLM reason about when it's the right choice. Maps to CrewAI Agent(backstory=...). | `""` |
+| `task_description` | `string` | **Task**<br/>What this sub-agent does when delegated to by the Manager. The user's request is passed as additional context at run time. Maps to CrewAI Task(description=...). | `""` |
+| `expected_output` | `string` | **Expected Output**<br/>Description of the expected output format. Maps to CrewAI Task(expected_output=...). | `""` |
 
 ## Dependencies
 

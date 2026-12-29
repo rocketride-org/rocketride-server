@@ -9,7 +9,10 @@ A Chroma connection's CA certificate reaches the client, and its file is gone on
 chromadb takes a CA as a file path, which httpx reads while the client is
 built. ``connect`` writes the connection's CA to a file, hands chromadb its
 path, and removes the file whether the client opened or not. chromadb's
-``Client`` is stood in, so nothing is sent.
+``Client`` is stood in, so nothing is sent. That the file is then all the
+client trusts, in a process switched to the OS trust store too, is
+``packages/ai/tests/ai/common/test_ssl_pinned.py``'s
+(``with_operator_roots`` makes the path a pinned context).
 """
 
 import os
@@ -60,14 +63,6 @@ def client(monkeypatch):
     return _Client
 
 
-def _usual() -> str:
-    """The usual roots (certifi's), as the trust file opens with them."""
-    import certifi
-
-    with open(certifi.where(), encoding='ascii') as roots:
-        return roots.read().strip()
-
-
 def test_the_ca_reaches_chromadb_and_its_file_is_removed_once_the_client_is_built(client):
     chroma_client.connect(_Creds(caCertificate=_CA), 't1', 'db1')
 
@@ -86,13 +81,16 @@ def test_a_pinned_connection_trusts_its_ca_and_the_servers_outbound_ca_and_no_pu
     assert not os.path.exists(path)
 
 
-def test_the_servers_outbound_ca_is_trusted_for_a_connection_naming_none(client, monkeypatch):
-    operator = operator_ca(monkeypatch, 'Chroma test operator CA')
+def test_a_connection_naming_no_ca_writes_no_file_and_keeps_the_nodes_usual_trust(client, monkeypatch):
+    # A file is all the client trusts (the hold on chromadb's clients makes it a context of the file alone), so a
+    # connection naming no CA gives none: chromadb's client then takes the node's usual trust, the server's CA beside
+    # certifi's roots, and the machine's store too once the process has switched to it
+    operator_ca(monkeypatch, 'Chroma test operator CA')
     chroma_client.connect(_Creds(), 't1', 'db1')
 
-    [(path, text)] = client.seen
-    assert text == _usual() + '\n' + operator.strip() + '\n'
-    assert not os.path.exists(path)
+    # No file: the hold gives a client that names no verify the server's CA beside certifi's roots
+    # (packages/ai/tests/ai/common/utils/test_no_env_http.py)
+    assert client.seen == [(None, None)]
 
 
 def test_no_ca_anywhere_keeps_chromadbs_own_roots(client):

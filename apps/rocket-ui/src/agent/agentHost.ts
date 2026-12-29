@@ -47,6 +47,7 @@ import { packAppSource } from '../surfaces/preview/session/pack';
 import { openWorkspaceFile } from '../surfaces/workspace/vfs/openWorkspaceFile';
 import { getWorkspace, listStoredDir, type Workspace } from '../surfaces/workspace/vfs/workspace';
 import { openAppPage, RunRecorder, STOP_RUNS_LIMIT_MS } from './appPage';
+import { MediaFeed } from './mediaFeed';
 import { editorControl } from './editorControls';
 import { bootHiddenPreview } from './hiddenPreview';
 import { builderUri, showBeside } from './userView';
@@ -168,8 +169,8 @@ export function agentDevSession(session: WebDevSession): AgentDevSession {
 // APPROVALS — the user's settings behind the agent's approvals
 // =============================================================================
 
-/** Writes one setting: the workspace's updateSetting. */
-type SettingWriter = (key: string, value: string | boolean) => void;
+/** Writes one setting, or resets it to its default (undefined): the workspace's updateSetting. */
+type SettingWriter = (key: string, value: string | boolean | undefined) => void;
 
 /** The writer RocketApp last pushed. A write comes back through RocketApp's next push, so the workspace is the one source. */
 let writeSetting: SettingWriter | null = null;
@@ -229,14 +230,18 @@ const approvalFeed = new ApprovalFeed();
 /** The last pick as the settings now stand; undefined for none (the setting's empty default) or a garbled value. */
 let lastModel: ModelChoice | undefined;
 
+/** The person's media settings, the page's one feed: every host built here hands out the same one, and a write goes through the workspace's writer. */
+const mediaFeed = new MediaFeed((key, value) => writeSetting?.(key, value));
+
 /**
- * Pushes the workspace settings into the agent's approvals and last model.
+ * Pushes the workspace settings into the agent's approvals, last model and media settings.
  * RocketApp calls it on every settings change.
  */
 export function feedApprovalSettings(settings: Readonly<Record<string, unknown>>, write: SettingWriter): void {
 	writeSetting = write;
 	approvalFeed.push(settings);
 	lastModel = parseModelChoice(settings[AGENT_MODEL_KEY]);
+	mediaFeed.push(settings);
 }
 
 // =============================================================================
@@ -369,6 +374,7 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		},
 		approvals: { run: approvalFeed.run, controls: approvalFeed.controls },
 		lastModel: { read: () => lastModel, write: (choice) => writeSetting?.(AGENT_MODEL_KEY, modelSetting(choice)) },
+		media: mediaFeed,
 		// step: while another team's workspace is current an old run finds no editor, so it opens no
 		// dialog, and an answer given after a switch saves and discards nothing
 		editor: (path) => {

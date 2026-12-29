@@ -87,11 +87,15 @@ class AgentAnswer(TypedDict, total=False):
         content: Final user-facing answer text.
         meta: Run metadata.
         stack: Trace entries (tool calls, raw framework output, errors).
+        items: The answer's items in wire form, present only when the answer
+            holds media: a parent agent's ``call_tool`` registers those files,
+            so its own model can list them.
     """
 
     content: str
     meta: AgentMeta
     stack: List[AgentStackEntry]
+    items: List[Dict[str, Any]]
 
 
 AgentRunResult = tuple[str, Any]
@@ -140,6 +144,37 @@ AGENT_TOOL_OUTPUT_SCHEMA: Dict[str, Any] = {
             'required': ['framework', 'agent_id', 'run_id', 'started_at', 'ended_at'],
         },
         'stack': {'type': 'array', 'items': {'type': 'object'}, 'description': 'Run trace stack'},
+        # A file's value declares mimeType: an agent's answer can hold the files its own tools made, so a
+        # parent agent counts it a media tool (has_media_tools), asks for the list and keeps those files.
+        # Only an image, audio or video item's value is held to a file's fields: a JSON item's value is
+        # whatever JSON the agent answered, a path or mimeType key of its own included
+        'items': {
+            'type': 'array',
+            'items': {
+                'type': 'object',
+                'properties': {
+                    'type': {'type': 'string', 'description': 'text, json, image, audio or video'},
+                    'value': {'description': "The item's value: a text, a JSON value, or a file"},
+                },
+                'required': ['type', 'value'],
+                'oneOf': [
+                    {
+                        'properties': {
+                            'type': {'enum': ['image', 'audio', 'video']},
+                            'value': {
+                                'type': 'object',
+                                'properties': {
+                                    'mimeType': {'type': 'string', 'description': "A file's MIME type"},
+                                    'path': {'type': 'string', 'description': "A file's path in the caller's .tmp"},
+                                },
+                            },
+                        },
+                    },
+                    {'properties': {'type': {'not': {'enum': ['image', 'audio', 'video']}}}},
+                ],
+            },
+            'description': "The answer's items, present only when it holds files (each file by its path)",
+        },
     },
     'required': ['content', 'meta', 'stack'],
 }
