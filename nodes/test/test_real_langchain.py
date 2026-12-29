@@ -20,7 +20,7 @@ def _langchain_core_modules():
 
 
 def test_restore_drops_the_real_modules_and_puts_the_stubs_back(monkeypatch):
-    # The stub tree test_agent_langchain_parser.py builds when the real package is not loaded yet.
+    # The stub tree a test module builds when the real package is not loaded yet.
     for name in _langchain_core_modules():
         monkeypatch.delitem(sys.modules, name)
     stub = types.ModuleType('langchain_core')
