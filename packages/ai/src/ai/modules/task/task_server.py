@@ -4846,6 +4846,29 @@ class TaskServer(DAPBase):
                     t.cancel()
             raise
 
+    async def _send_within(self, conn_id: Any, send: Awaitable[None], what: str) -> None:
+        """
+        One connection's delivery of one event, sent directly within ``CONST_EVENT_SEND_TIMEOUT`` (R220).
+
+        Broadcasts go through each connection's delivery queue (``_enqueue_delivery``).
+        The engine map feed (``engine_map.EngineMapFeed``) sends here instead:
+        it judges a viewer and sends in one step while it holds the viewer's
+        own turn, so its send cannot wait in that queue. A connection that does
+        not take the event in time loses it, with a log line naming it. The
+        connection is not closed. Any other failure reaches the caller.
+
+        Args:
+            conn_id: The connection's id, for the log line.
+            send: The delivery.
+            what: The event, for the log line.
+        """
+        try:
+            await asyncio.wait_for(send, CONST_EVENT_SEND_TIMEOUT)
+        except asyncio.TimeoutError:
+            self.debug_message(
+                f'Dropped {what} for connection {conn_id}: it did not take it within {CONST_EVENT_SEND_TIMEOUT:g}s'
+            )
+
     async def _fan_out_task_event(
         self, event_type: EVENT_TYPE, key: str, event: Dict[str, Any], opener: Optional[int]
     ) -> None:
