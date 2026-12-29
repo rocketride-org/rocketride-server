@@ -168,7 +168,7 @@ async def _e2e_mcp_app(monkeypatch, make_engine_client_fn, *, wrap_app=None):
             await handler()
         transport = httpx.ASGITransport(app=wrap_app(srv.app) if wrap_app else srv.app)
         async with httpx.AsyncClient(
-            transport=transport, base_url='http://testserver', follow_redirects=True
+            transport=transport, base_url='http://127.0.0.1:5565', follow_redirects=True
         ) as client:
             yield client
     finally:
@@ -458,7 +458,7 @@ async def _webserver_mcp_app(monkeypatch, make_engine_client_fn):
     await server._user_startup()
     try:
         transport = httpx.ASGITransport(app=server.app)
-        async with httpx.AsyncClient(transport=transport, base_url='http://testserver') as client:
+        async with httpx.AsyncClient(transport=transport, base_url='http://127.0.0.1:5565') as client:
             yield client, accepted
     finally:
         await server._user_shutdown()
@@ -541,3 +541,36 @@ async def test_dev_bypass_without_credential_still_uses_shared_client(monkeypatc
 
     assert resp.status_code == 200
     assert built and built[-1].auth is None
+
+
+@pytest.mark.asyncio
+async def test_request_over_the_account_limit_gets_429_whichever_key_the_account_uses(monkeypatch):
+    """The request limit counts the signed-in account, so two of its keys share one budget, and the
+    refusal is a 429 with Retry-After before any engine client is built.
+    """
+    from types import SimpleNamespace
+
+    from ai.modules.mcp import ratelimit
+
+    def _as_user_u1(app):
+        async def wrapped(scope, receive, send):
+            if scope['type'] == 'http':
+                scope.setdefault('state', {})['account'] = SimpleNamespace(userId='u1')
+            await app(scope, receive, send)
+
+        return wrapped
+
+    monkeypatch.setenv(ratelimit.ENV_REQUESTS_PER_MINUTE, '1')
+    built = []
+    async with _e2e_mcp_app(monkeypatch, _recording_factory(built), wrap_app=_as_user_u1) as app:
+        first = await app.post('/mcp', json=_E2E_TOOLS_CALL, headers=_E2E_HEADERS)
+        second = await app.post(
+            '/mcp', json=_E2E_TOOLS_CALL, headers={**_E2E_HEADERS, 'authorization': 'Bearer rr_other_key'}
+        )
+
+    assert first.status_code == 200 and len(built) == 1
+    assert second.status_code == 429
+    assert 1 <= int(second.headers['retry-after']) <= 60
+    assert second.json()['retry_after'] == int(second.headers['retry-after'])
+    assert second.json()['error'].startswith('This account reached its limit of 1 request a minute to RocketRide')
+    assert identity.CALLER_KEY.get() is None

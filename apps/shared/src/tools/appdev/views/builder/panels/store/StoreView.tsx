@@ -270,9 +270,9 @@ const styles: Record<string, React.CSSProperties> = {
 
 // Check-mark palettes per state (light tints of the semantic tokens)
 const CHECK_PALETTE: Record<PreflightCheck['state'], { bg: string; fg: string; glyph: string }> = {
-	pass: { bg: 'rgba(34,153,84,0.14)', fg: 'var(--rr-color-success)', glyph: '✓' },
-	warn: { bg: 'rgba(232,185,49,0.18)', fg: 'var(--rr-color-warning)', glyph: '!' },
-	fail: { bg: 'rgba(244,67,54,0.14)', fg: 'var(--rr-color-error)', glyph: '✕' },
+	pass: { bg: 'color-mix(in srgb, var(--rr-color-success) 14%, transparent)', fg: 'var(--rr-color-success)', glyph: '✓' },
+	warn: { bg: 'color-mix(in srgb, var(--rr-color-warning) 18%, transparent)', fg: 'var(--rr-color-warning)', glyph: '!' },
+	fail: { bg: 'color-mix(in srgb, var(--rr-color-error) 14%, transparent)', fg: 'var(--rr-color-error)', glyph: '✕' },
 };
 
 

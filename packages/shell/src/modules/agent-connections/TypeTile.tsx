@@ -49,7 +49,7 @@ const styles = {
 		lineHeight: 1,
 		// Ink with the page's own colour for the letters, as an app's mark
 		background: 'var(--rr-text-primary)',
-		color: 'var(--rr-bg-card, var(--rr-bg-default))',
+		color: 'var(--rr-bg-card)',
 	}),
 	// A logo: no tile behind it, the drawing as a mask over the text's ink, filling the square (the sidebar's tool-icon mask)
 	logo: (size: number, mask: string): CSSProperties => ({

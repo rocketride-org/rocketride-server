@@ -32,7 +32,7 @@
 
 import type { AppErrorRow, ConsoleRow, WatchStatus } from '../../../tools/appdev/types';
 import type { IWorkspaceFileSystem } from '../../vfs/vfsTypes';
-import type { AgentDevSession, AgentHost, PreviewApp, PreviewLease } from '../host';
+import type { AgentDevSession, AgentHost, BootApproval, BootConfirm, PreviewApp, PreviewLease } from '../host';
 import { AgentTool, AgentToolkit, type ToolStep } from '../tools';
 import { brief, clip, messageOf } from './common';
 import { findApp, readApps } from './inventory';
@@ -482,7 +482,7 @@ export interface AppCheckOptions {
 	 * Where a check gets its preview. A run passes use_app's leaseForCheck, which can lend the turn's page
 	 * of the app. Absent: the host's leasePreview.
 	 */
-	lease?: (app: PreviewApp, signal?: AbortSignal, confirm?: () => Promise<void>) => Promise<PreviewLease>;
+	lease?: (app: PreviewApp, signal?: AbortSignal, confirm?: BootConfirm) => Promise<PreviewLease>;
 	/**
 	 * The boot approval again (Approvals.confirmBoot), right before a preview builds the app's current files:
 	 * before a preview is leased (a hidden one builds as it boots), and inside the rebuild once the changes
@@ -492,7 +492,7 @@ export interface AppCheckOptions {
 	 * @param appId - The app's manifest id.
 	 * @param folder - The app folder's workspace path (apps/<folder>).
 	 */
-	confirmBuild?: (appId: string, folder: string) => Promise<void>;
+	confirmBuild?: (appId: string, folder: string) => Promise<BootApproval>;
 }
 
 // =============================================================================
@@ -573,7 +573,8 @@ async function checkApp(host: AgentHost, markers: () => Promise<MarkerSource | n
 	const files = await typeScriptFiles(host.vfs, app.path);
 	// step: the boot approval again before a preview is leased, since a hidden one builds the files as it boots
 	const appId = app.id;
-	const confirm = opts.confirmBuild ? (): Promise<void> => opts.confirmBuild?.(appId, app.path) ?? Promise.resolve() : undefined;
+	const given = opts.confirmBuild;
+	const confirm: BootConfirm | undefined = given ? () => given(appId, app.path) : undefined;
 	await confirm?.();
 	// step: a preview booted for the check asks the same approval at its first build's read (U17)
 	const lease = await (opts.lease ?? ((a, s, c) => host.leasePreview(a, s, c)))({ id: app.id, folder: app.folder, name: app.name ?? app.folder }, opts.signal, confirm);
@@ -652,7 +653,7 @@ interface AppBuildOptions {
 	/** Aborted when the user stops the run: the build wait ends at once. */
 	signal?: AbortSignal;
 	/** The boot approval again, which the session's rebuild calls right before it reads the files (AppCheckOptions.confirmBuild). */
-	confirm?: () => Promise<void>;
+	confirm?: BootConfirm;
 }
 
 /** How the wait for the build ended. */
@@ -761,18 +762,20 @@ async function appBuildEvidence(session: AgentDevSession, opts: AppBuildOptions,
 			// over once it is given; a build that settled meanwhile is not the requested one; a no ends the check
 			const ask = opts.confirm;
 			const confirm = ask
-				? async (): Promise<void> => {
+				? async (): Promise<BootApproval> => {
 						approved = false;
 						clearTimeout(capTimer);
 						clearTimeout(quietTimer);
+						let given: BootApproval;
 						try {
-							await ask();
+							given = await ask();
 						} catch (err) {
 							resolve({ kind: 'unstarted', message: messageOf(err) });
 							throw err;
 						}
 						approved = true;
 						startWait();
+						return given;
 					}
 				: undefined;
 			// step: its promise is no signal, because a rebuild that only queues resolves at once

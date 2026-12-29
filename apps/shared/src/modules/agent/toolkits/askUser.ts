@@ -71,7 +71,7 @@ const DESCRIPTION = `Ask the user a question and end the turn. Their reply comes
 - choices: for a question, up to ${MAX_CHOICES} short answers to offer as buttons.
 - node: for kind "connection", the node's component id as the pipeline names it, such as llm_openai_1 (letters, digits, _ . and -, at most 64 characters).
 - title: for kind "connection", the node's title as validate's credentials entry or the refusal gives it, such as Summarize; the card shows it in place of the id.
-- type: for kind "connection", the connection type the node takes, as validate's credentials entry names it, such as openai.
+- type: for kind "connection", the connection type the node takes, as validate's credentials entry names it, such as openai: the lowercase id, not the label a save shows (credentials.types() lists them).
 - name: for kind "connection", the connection name the node gives in its config; the type's standard name when it gives none.
 
 Call it alone or last in a step, because nothing after it in the turn runs.`;
@@ -119,6 +119,12 @@ export class AskUserToolkit extends AgentToolkit {
 				execute: (args) => this.ask(args),
 			}),
 		];
+	}
+
+	/** Keeps another toolkit's request (ask_sample's), which ends the turn the same way. */
+	hold(request: NeedsInputRequest): void {
+		if (this.request) throw new Error('You already asked the user this turn; wait for their reply.');
+		this.request = request;
 	}
 
 	/**

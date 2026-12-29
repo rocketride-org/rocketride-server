@@ -119,12 +119,12 @@ Query timeout (ms) defaults to 30,000 and is applied inside each query's
 transaction. Reduce it to protect an interactive pipeline from expensive
 traversals; increase it only for known queries that legitimately need more
 time. The server allows a graph query 30 seconds at most: the setting takes up
-to 600,000 ms, and anything above 30,000 runs as 30,000. A result is 1 MiB at
+to 600,000 ms, and anything above 30,000 runs as 30,000. A result is 16 MiB at
 most, refused past it, never cut. It
 works with the row cap: one limits execution time and the other limits returned
 data.
 
-The 1 MiB counts the rows as the node receives them: each row as compact
+The 16 MiB counts the reply as the node receives it: its column names and each row as compact
 JSON in UTF-8 (a node or relationship with its id, label and properties).
 
 ### Allow direct query execution
@@ -277,7 +277,7 @@ value's text, so one such value is refused, in words, when its text passes
 3,000 one-hop paths in one value. The node before the doors decoded such values
 in its own process and returned them. Return rows instead of one collected
 value (`MATCH (n) RETURN n`, not `RETURN collect(n)`): each row is its own
-value, and the result as a whole is bounded by the 1 MiB a reply may hold. A value
+value, and the result as a whole is bounded by the 16 MiB a reply may hold. A value
 with no entities (lists and maps of numbers, strings and booleans, however
 large) is never refused by this bound.
 
@@ -286,7 +286,7 @@ large) is never refused by this bound.
 Every graph query goes through the RocketRide server, which holds each one to
 fixed limits. None of them is a setting, of the node or of the server:
 
-- **1 MiB a reply, and 1 MiB a request.** A result larger than that is
+- **16 MiB a reply, and 16 MiB a request.** A result larger than that is
   refused in words, never cut and never shrunk to fit: ask for fewer rows at
   once, or read a large value in parts.
 - **25,000 rows a result.**
@@ -318,17 +318,14 @@ failed before the doors.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `rocketridegraph.allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit callers of the execute tool to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
-| `rocketridegraph.db_description` | `string` | **Graph description**<br/>What is this graph used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
-| `rocketridegraph.graph` | `string` | **Graph name**<br/>Name of the AGE graph to query in your RocketRide cloud database | `"rocketride"` |
-| `rocketridegraph.max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if validation rejects the generated Cypher | `5` |
-| `rocketridegraph.max_rows` | `integer` | **Max read rows**<br/>Row ceiling for read queries on the questions lane and get_data tool | `1000` |
-| `rocketridegraph.profile` | `string` |  | `"default"` |
-| `rocketridegraph.query_timeout_ms` | `integer` | **Query timeout (ms)**<br/>Per-query statement timeout applied inside each query's transaction | `30000` |
-
-## Dependencies
-
-- `psycopg2-binary` `==2.9.12`
+| `db_description` | `string` | **Graph description**<br/>What is this graph used for? Describe its content and purpose, this helps the LLM generate more accurate queries. | `""` |
+| `graph` | `string` | **Graph name**<br/>Name of the AGE graph to query in your RocketRide cloud database | `"rocketride"` |
+| `max_attempts` | `integer` | **Max validation attempts**<br/>Maximum number of times to re-ask the LLM if validation rejects the generated Cypher | `5` |
+| `max_rows` | `integer` | **Max read rows**<br/>Row ceiling for read queries on the questions lane and get_data tool | `1000` |
+| `query_timeout_ms` | `integer` | **Query timeout (ms)**<br/>Per-query statement timeout applied inside each query's transaction | `30000` |
+| `allow_execute` | `boolean` | **Allow direct query execution**<br/>Permit callers of the execute tool to run raw Cypher without LLM translation or read-only safety checks. Resource limits still apply. Leave OFF unless a trusted application explicitly needs to issue Cypher directly. | `false` |
+| `max_execute_rows` | `integer` | **Max execute rows**<br/>Upper cap on rows returned by the execute tool. A result over the cap fails, and a write over the cap is rolled back, so nothing of it is saved. | `25000` |
+| `scope` | `string` | **Database**<br/>Whose RocketRide cloud database the node uses. @org (default): the organization's, shared by everyone in it. @team: your default team's (on a team deployment run with no caller, that team's). @me: your own (refused on a team or organization deployment run with no caller). @&lt;team name&gt;: a team you are a member of, by name. =team/&lt;team id&gt;: a team by its id: your own team, or another as that team's admin or an organization admin. An empty scope is read as @org, the organization's database, as older pipelines meant it. Each is a separate database: switching doesn't move data, and a new one starts empty. | `"@org"` |
 
 ## Source
 

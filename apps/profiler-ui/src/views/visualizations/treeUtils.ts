@@ -24,11 +24,23 @@
 // TREE UTILS — shared profile-tree shaping for the visualisations
 // =============================================================================
 //
-// One implementation of the cutoff prune and depth limit used by both the
-// flame graph and the sunburst chart, so their shaping never drifts apart.
+// One implementation of the cutoff prune, the depth limit and the colour
+// series used by both the flame graph and the sunburst chart, so their
+// shaping and colouring never drift apart.
 // =============================================================================
 
 import type { ProfileTreeNode } from './types';
+
+/**
+ * The theme's numbered chart series, `--rr-chart-1` … `--rr-chart-20`, as CSS
+ * values for an SVG `fill` style (the browser resolves them, and they follow a
+ * theme switch). Fed to a d3 ordinal scale by function name, so index n takes
+ * `--rr-chart-(n mod 20 + 1)`.
+ */
+export const SERIES_COLORS: readonly string[] = Array.from({ length: 20 }, (_, i) => `var(--rr-chart-${i + 1})`);
+
+/** Outline drawn round every rect or arc of the hovered function, which keeps its own fill. */
+export const HOVER_OUTLINE = 'var(--rr-text-primary)';
 
 /**
  * Apply cutoff pruning to a tree node.

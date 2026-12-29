@@ -20,8 +20,9 @@ import type { IOpenToolNote } from './openTool';
 import { CallExamples } from '../../panels/params/CallExamplesBlock';
 import type { ICallExampleParam } from '../../panels/params/callExamples';
 import { acceptedLanes } from '../../panels/params/callBody';
-import type { EndpointKeyMinter, IMintedEndpointKey } from './endpointKey';
-import { Button, commonStyles } from 'shell';
+import { currentAccountOf } from '../../developerRequired';
+import { serverHasNoAccountKeys, type EndpointKeyMinter, type IMintedEndpointKey } from './endpointKey';
+import { Button, commonStyles, ConnectionManager } from 'shell';
 
 // =============================================================================
 // Styles
@@ -42,7 +43,7 @@ const styles: Record<string, CSSProperties> = {
 		display: 'flex',
 		flexDirection: 'column',
 		overflow: 'hidden',
-		boxShadow: '0 8px 32px rgba(0, 0, 0, 0.3)',
+		boxShadow: '0 8px 32px var(--rr-shadow-widget)',
 	},
 
 	header: {
@@ -92,18 +93,18 @@ const styles: Record<string, CSSProperties> = {
 		fontWeight: 700,
 		padding: '2px 6px',
 		borderRadius: '10px',
-		backgroundColor: 'rgba(255, 193, 7, 0.15)',
+		backgroundColor: 'color-mix(in srgb, var(--rr-color-warning) 15%, transparent)',
 		color: 'var(--rr-color-warning)',
-		border: '1px solid rgba(255, 193, 7, 0.35)',
+		border: '1px solid color-mix(in srgb, var(--rr-color-warning) 35%, transparent)',
 	},
 	envBadgeProd: {
 		fontSize: '10px',
 		fontWeight: 700,
 		padding: '2px 6px',
 		borderRadius: '10px',
-		backgroundColor: 'rgba(78, 201, 176, 0.15)',
-		color: 'var(--rr-success)',
-		border: '1px solid rgba(78, 201, 176, 0.35)',
+		backgroundColor: 'color-mix(in srgb, var(--rr-color-success) 15%, transparent)',
+		color: 'var(--rr-color-success)',
+		border: '1px solid color-mix(in srgb, var(--rr-color-success) 35%, transparent)',
 	},
 	envHint: {
 		fontSize: '11px',
@@ -202,7 +203,7 @@ const styles: Record<string, CSSProperties> = {
 	securityNote: {
 		marginTop: '16px',
 		padding: '10px 12px',
-		background: 'rgba(255, 152, 0, 0.1)',
+		background: 'color-mix(in srgb, var(--rr-color-warning) 10%, transparent)',
 		borderLeft: '3px solid var(--rr-color-warning)',
 		borderRadius: '4px',
 		fontSize: '11px',
@@ -299,6 +300,9 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 	// lanes narrowed by what a component reads from it, here the running
 	// endpoint's own note when it carries one; unknown when neither is known
 	const exampleLanes = lanes || endpointInfo.lanes ? acceptedLanes(lanes, endpointInfo.lanes) : undefined;
+
+	// An open-source server makes no keys: the modal says which key callers send instead
+	const noAccountKeys = serverHasNoAccountKeys(currentAccountOf(ConnectionManager.getInstance()));
 
 	/** Create API key: task.data on this address, frozen to the home team, shown once.
 	 *  A mint is tied to the endpoint it started for: the modal stays mounted
@@ -419,8 +423,8 @@ export default function EndpointInfoModal({ endpointInfo, isOpen, onClose, onOpe
 					{isWebhookEndpoint && address && (
 						<div style={styles.configItem}>
 							<div style={styles.configLabel}>Key for this endpoint</div>
-							<div style={styles.envHint}>External systems POST to this address with an account key in the Authorization header; ?auth= is not accepted. Create API key mints a key scoped to task.data on {address}, frozen to your home team, with no expiry. Nothing broader.</div>
-							{minted ? (
+							<div style={styles.envHint}>External systems POST to this address with an account key in the Authorization header; ?auth= is not accepted. {noAccountKeys ? 'This server has one API key (RR_APIKEY) and cannot create a key for a single endpoint. Callers send that key, which gives full access to the server, so share it only with systems you trust. A local server started without RR_APIKEY has no key: callers still send the header, with any value but an empty one.' : `Create API key mints a key scoped to task.data on ${address}, frozen to your home team, with no expiry. Nothing broader.`}</div>
+							{noAccountKeys ? null : minted ? (
 								<>
 									<div style={styles.configValueRow}>
 										<div style={styles.configValue}>{minted.key}</div>

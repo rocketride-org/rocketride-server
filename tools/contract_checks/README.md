@@ -435,6 +435,24 @@ Skipped checks (yellow, non-failing) look like this, emitted when the package is
 [SKIP] nodes/twelvelabs/twelvelabs: twelvelabs: package not installed in engine env
 ```
 
+## The matplotlib guard
+
+Every process that checks, the run and each process of its own (`[own-folder]`), starts with `matplotlib_guard.install()`. It is the first statement of `main()`, before any third-party import.
+
+**Why.** Since matplotlib 3.10, `matplotlib.ft2font` is a pybind11 module with a C++ `__getattr__`. For a name it does not know it throws a C++ exception, which pybind11 turns into an `AttributeError`. In the Linux engine that step aborts the process, because the engine's C++ runtime is not the one the wheel was built for (measured in #3067). Python asks a module for `__path__` each time a name is imported from it (in matplotlib 3.10.0 and 3.10.3, as soon as the module is created). So the first check whose library reached such an import ended the run before its summary line, with the rest of its components unchecked (#4523).
+
+**What it does.** It removes the module's `__getattr__` while the module loads. Python then answers for an unknown name itself, with an ordinary `AttributeError`. The module is still matplotlib's own, loaded from the same file, in the engine's packages or in the folder of a process of its own. No other module is touched. The guard lives only in the processes of this framework: the engine and the nodes run without it.
+
+**What it costs.** The names its `__getattr__` served read as missing in these processes. They are the integer constants matplotlib 3.10 deprecated (`KERNING_DEFAULT`, `LOAD_NO_HINTING`, and the like), so a row that fails on one of them names a use of a deprecated name.
+
+**What it does not cover.** The guard removes one place where the module throws. Any other C++ exception from a wheel built this way still aborts the Linux engine. Measured: with the guard on, a font file that FreeType cannot open ends the process when matplotlib reads it. Read in matplotlib's code: it reads every font file of the machine when it has no font list cached.
+
+**What it hides.** The run no longer shows that a library reaches `ft2font`. In a pipeline on the Linux engine such a library still aborts the process, unless the code that loads it keeps that import from happening, as the `ai` package does for three libraries (next paragraph).
+
+**Why not only the product's way.** The `ai` package puts an empty `matplotlib.pyplot` in `sys.modules` before it loads rfdetr or MediaPipe (`stub_matplotlib_pyplot()`), and marks `doctr.utils.visualization` absent before it loads docTR. Measured with matplotlib 3.11.2 and docTR 1.1.0: those two markers alone also take the run to its summary, with the same counts. They close the ways in that are known. The nightly run installs the releases of the day, and a library that reaches `ft2font` another way would end the whole run again, with no row to name it: with an empty `pyplot` and an empty `figure`, 14 of the 18 other matplotlib parts tried still abort the engine (`font_manager`, `text`, `axes`, `backends.backend_agg`, ...). The guard covers every import of a name from `matplotlib.ft2font`, whichever library makes it. Its price: a check loads matplotlib's drawing modules, which the product keeps from loading.
+
+**When it can go.** When the Linux engine and the wheels share one C++ runtime, so that `import matplotlib.pyplot` passes in the engine without the guard.
+
 ## Architecture (one screen)
 
 ```text
@@ -451,12 +469,14 @@ tools/contract_checks/
 │       ├── manifest.py          ← per-component override schema (ImportRequirement, HeavyClass, AnyOf, ...)
 │       ├── engine_env.py        ← wraps depends.ensure_constraints() and depends()
 │       ├── runner.py            ← pure verify_* functions; no pytest dep
+│       ├── matplotlib_guard.py  ← keeps an import from `matplotlib.ft2font` from aborting the engine (see above)
 │       └── cli.py               ← CLI dispatcher
 └── test/
     ├── conftest.py              ← sys.path bootstrap so `from contract_checks.X import ...` works
     ├── test_extractor.py              ← framework unit tests
     ├── test_runner.py                 ← framework unit tests
-    └── test_own_folder.py             ← the run and the process of its own for a file that does not resolve
+    ├── test_own_folder.py             ← the run and the process of its own for a file that does not resolve
+    └── test_matplotlib_guard.py       ← the guard, in the run and in a process of its own
 ```
 
 ## CI lanes

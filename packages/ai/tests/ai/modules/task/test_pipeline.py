@@ -367,3 +367,137 @@ def test_a_canvas_note_names_no_node_and_gets_no_namespace_sentence():
     # A node named bare beside it is still the one refused
     pipeline['components'].append({'id': 'llm_1', 'provider': 'llm_openai'})
     assert node_name_problem(pipeline).startswith('Pipeline component "llm_1" names its node "llm_openai"')
+
+
+@pytest.mark.parametrize(
+    'provider',
+    [
+        'rocketride.discord',
+        'rocketride.telegram',
+        'rocketride.filestore_source',
+        'rocketride.scraper_beautifulsoup_source',
+    ],
+)
+def test_resolve_implied_source_recognizes_modeless_python_source_nodes(provider):
+    """Python source nodes that declare no top-level mode resolve as the implied source."""
+    pipeline = {'schema': 2, 'components': [{'id': 'src_1', 'provider': provider, 'config': {'type': provider}}]}
+    assert resolve_implied_source(pipeline) == 'src_1'
+
+
+def test_resolve_implied_source_distinguishes_modeless_and_mode_declared_sources():
+    """Two modeless sources raise MultipleSourcesError, while a mode-declaring source without mode still yields None."""
+    two = {
+        'schema': 2,
+        'components': [
+            {'id': 'disc_1', 'provider': 'rocketride.discord', 'config': {'type': 'rocketride.discord'}},
+            {'id': 'tg_1', 'provider': 'rocketride.telegram', 'config': {'type': 'rocketride.telegram'}},
+        ],
+    }
+    with pytest.raises(pipeline_module.MultipleSourcesError):
+        resolve_implied_source(two)
+
+    unmarked_webhook = {'schema': 2, 'components': [{'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {}}]}
+    assert resolve_implied_source(unmarked_webhook) is None
+
+    mixed = {
+        'schema': 2,
+        'components': [
+            {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}},
+            {'id': 'disc_1', 'provider': 'rocketride.discord', 'config': {'type': 'rocketride.discord'}},
+        ],
+    }
+    assert resolve_implied_source(mixed) == 'hook_1'
+
+    two_marked_and_modeless = {
+        'schema': 2,
+        'components': [
+            {'id': 'hook_1', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}},
+            {'id': 'hook_2', 'provider': 'rocketride.webhook', 'config': {'mode': 'Source'}},
+            {'id': 'disc_1', 'provider': 'rocketride.discord', 'config': {'type': 'rocketride.discord'}},
+        ],
+    }
+    with pytest.raises(pipeline_module.MultipleSourcesError):
+        resolve_implied_source(two_marked_and_modeless)
+
+
+def test_resolve_implied_source_and_node_name_problem_use_node_store_served():
+    """Rail-served modeless source nodes resolve via node_store.served and enforce full type names."""
+    from ai.modules.task import node_store
+
+    served_node = {
+        'entry': {},
+        'definition': {'classType': ['source'], 'properties': ['type', {'name': 'parameters', 'properties': []}]},
+    }
+    pipeline = {
+        'schema': 2,
+        'components': [{'id': 'src_1', 'provider': 'acme.custom_source', 'config': {'type': 'custom_source'}}],
+    }
+    with node_store.using({'acme.custom_source': served_node}):
+        assert resolve_implied_source(pipeline) == 'src_1'
+        problem = node_name_problem(pipeline)
+        assert problem is not None and 'acme.custom_source' in problem
+
+    base_mode_node = {
+        'entry': {},
+        'definition': {'classType': ['source'], 'properties': ['type', {'base': 'acme.mode'}]},
+    }
+    mode_only_pipeline = {
+        'schema': 2,
+        'components': [{'id': 'flt_1', 'provider': 'acme.mode_node', 'config': {'mode': 'Filter'}}],
+    }
+    with node_store.using({'acme.mode_node': base_mode_node}):
+        assert resolve_implied_source(mode_only_pipeline) is None
+
+
+def test_declares_mode_uses_resolved_property_name_including_inherited_overrides():
+    """A ``base`` ending in ``.mode`` does not suppress inference when the resolved property name is not ``mode``."""
+    from ai.modules.task import node_store
+
+    renamed_base_node = {
+        'entry': {},
+        'definition': {
+            'classType': ['source'],
+            'propertyDefinitions': {'acme.mode': {'name': 'flavor'}},
+            'properties': ['type', {'base': 'acme.mode'}],
+        },
+    }
+    chained_rename_node = {
+        'entry': {},
+        'definition': {
+            'classType': ['source'],
+            'propertyDefinitions': {
+                'acme.mode': {'base': 'acme.inner'},
+                'acme.inner': {'name': 'flavor'},
+            },
+            'properties': ['type', {'base': 'acme.mode'}],
+        },
+    }
+    renamed_to_mode_node = {
+        'entry': {},
+        'definition': {
+            'classType': ['source'],
+            'propertyDefinitions': {'acme.flavor': {'name': 'mode'}},
+            'properties': ['type', {'base': 'acme.flavor'}],
+        },
+    }
+    schema_resolved_node = {
+        'entry': {},
+        'definition': {'classType': ['source'], 'properties': ['type', {'base': 'acme.mode'}]},
+        'schema': {'properties': [{'name': 'type'}, {'name': 'flavor'}]},
+    }
+
+    with node_store.using(
+        {
+            'acme.renamed': renamed_base_node,
+            'acme.chained': chained_rename_node,
+            'acme.to_mode': renamed_to_mode_node,
+            'acme.schema_resolved': schema_resolved_node,
+        }
+    ):
+        assert resolve_implied_source({'schema': 2, 'components': [{'id': 's1', 'provider': 'acme.renamed'}]}) == 's1'
+        assert resolve_implied_source({'schema': 2, 'components': [{'id': 's2', 'provider': 'acme.chained'}]}) == 's2'
+        assert resolve_implied_source({'schema': 2, 'components': [{'id': 's3', 'provider': 'acme.to_mode'}]}) is None
+        assert (
+            resolve_implied_source({'schema': 2, 'components': [{'id': 's4', 'provider': 'acme.schema_resolved'}]})
+            == 's4'
+        )

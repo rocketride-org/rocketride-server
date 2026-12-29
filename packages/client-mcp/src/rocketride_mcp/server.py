@@ -34,6 +34,7 @@ import mcp.types as types
 
 from rocketride import RocketRideClient
 
+from .answers import ANSWERS, Held, answer_blocks, answer_failure, linked_result, store_held, takes_links
 from .config import load_settings
 from .prompts import list_prompts, get_prompt
 from .resources import list_resources, read_resource
@@ -43,7 +44,18 @@ from .tools import get_tools, format_tools, execute_tool
 _client: RocketRideClient | None = None
 
 
-def _format_result_text(name: str, filepath: str, result: Dict[str, Any]) -> str:
+def shows_result_json(result: Any) -> bool:
+    """Return whether ``format_result_text`` gives ``result``'s JSON (its Return lanes among it): when it has no text output."""
+    return not isinstance(result, dict) or not isinstance(result.get('text'), (list, str))
+
+
+def format_result_text(name: str, filepath: str, result: Dict[str, Any]) -> str:
+    """
+    Return the first text block of a tool result: what ran, and the pipeline's text output.
+
+    With no text output, the rest of the result as JSON, without its answers: they follow as
+    blocks of their own (``answers.answer_blocks``).
+    """
     text_lines: List[str] = []
     text_lines.append(f'Sent data to pipeline: {name} (filepath: {filepath})')
     if isinstance(result, dict):
@@ -53,9 +65,10 @@ def _format_result_text(name: str, filepath: str, result: Dict[str, Any]) -> str
             appended = '\n\n'.join([t for t in texts if isinstance(t, str)])
         elif isinstance(texts, str):
             appended = texts
-        else:
+        elif shows_result_json(result):
+            rest = {key: value for key, value in result.items() if key != ANSWERS}
             try:
-                appended = json.dumps(result, ensure_ascii=False)
+                appended = json.dumps(rest, ensure_ascii=False) if rest else None
             except (TypeError, ValueError):
                 appended = None
         if appended:
@@ -70,21 +83,39 @@ async def _dynamic_tools() -> List[Dict[str, Any]]:
     return format_tools(tasks)
 
 
-async def _handle_call(tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+async def _handle_call(tool_name: str, arguments: Dict[str, Any], links: bool = True) -> Dict[str, Any]:
+    """
+    Run a pipeline tool and return its result in wire form: ``isError``, ``content``, ``structuredContent``.
+
+    The pipeline's answers are read through the SDK's one reader (``answers.py``): the content is
+    what ran and its text output, then every answer's items in order and its Return lanes' links,
+    all media by link and never by bytes: media that came by value is stored in the caller's
+    ``.tmp`` first (``answers.store_held``). ``links`` False: no ``resource_link`` blocks, for an
+    app that predates them. An answer with an error makes the result an error.
+    """
     if _client is None:
         raise RuntimeError('Client is not connected')
     filepath = (arguments or {}).get('filepath')
     exec_resp = await execute_tool(client=_client, filepath=filepath, name=tool_name)
     status = exec_resp.get('status', 200)
     is_error = status >= 400
-    result_obj = exec_resp.get('result') if not is_error else None
-    if not is_error:
-        text = _format_result_text(tool_name, str(filepath), result_obj or {})
+    held: Held = []
+    result_obj = linked_result(exec_resp.get('result'), held) if not is_error else None
+    await store_held(_client, held)
+    failure = answer_failure(result_obj)
+    content: List[Dict[str, Any]]
+    if is_error:
+        content = [{'type': 'text', 'text': f'Failed to send data to pipeline: {tool_name} (filepath: {filepath})'}]
+    elif failure:
+        is_error = True
+        text = f'Pipeline {tool_name} answered with an error (filepath: {filepath}): {failure}'
+        content = [{'type': 'text', 'text': text}]
     else:
-        text = f'Failed to send data to pipeline: {tool_name} (filepath: {filepath})'
+        text = format_result_text(tool_name, str(filepath), result_obj or {})
+        content = [{'type': 'text', 'text': text}, *answer_blocks(result_obj, links)]
     return {
         'isError': is_error,
-        'content': [{'type': 'text', 'text': text}],
+        'content': content,
         'structuredContent': {'result': result_obj},
     }
 
@@ -117,11 +148,13 @@ async def run_server() -> None:
 
     async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
         """Execute a pipeline tool by name with the given arguments."""
-        resp = await _handle_call(params.name, dict(params.arguments or {}))
-        return types.CallToolResult(
-            content=[types.TextContent(type='text', text=resp['content'][0]['text'])],
-            structured_content=resp.get('structuredContent'),
-            is_error=bool(resp.get('isError')),
+        resp = await _handle_call(params.name, dict(params.arguments or {}), links=takes_links(ctx))
+        return types.CallToolResult.model_validate(
+            {
+                'content': resp['content'],
+                'structuredContent': resp.get('structuredContent'),
+                'isError': bool(resp.get('isError')),
+            }
         )
 
     # --- Resources -----------------------------------------------------------

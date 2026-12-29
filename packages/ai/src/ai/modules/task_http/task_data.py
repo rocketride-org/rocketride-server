@@ -1,21 +1,166 @@
 import asyncio
 import contextlib
+import logging
 import re
 import uuid
+import weakref
 from email.message import Message
 from email.utils import collapse_rfc2231_value
-from typing import Any, AsyncIterator, Dict, List, Mapping, Union, Optional, Coroutine, Set, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, List, Mapping, Union, Optional, Coroutine, Set, Tuple
 from pydantic import BaseModel
 from rocketlib import Entry, getObject
 from rocketlib.config import coerce
-from ai.constants import CONST_HTTP_CHUNK_SIZE
-from ai.web import WebServer, exception, response, Request, Header, formatException
+from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
+from ai.common.handshake_gate import handshake_gate
+from ai.common.schema import AudioItem, ImageItem, MediaValue, Question, VideoItem
+from ai.constants import CONST_HTTP_KEPT_MAX_BYTES, CONST_HTTP_UNPACK_WRITE_BYTES
+from ai.web import WebServer, response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
+from ai.modules.task import refusal_log
 from ai.modules.task.types import TaskError
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from rocketride import RocketRideClient
+from rocketride.mixins.chat import (
+    ATTACHMENT_FOLDER,
+    MEDIA_EXTENSIONS,
+    QUESTION_MIMETYPE,
+    file_extension,
+    tmp_file_name,
+)
+from .body import (
+    BodyTooLarge,
+    FormField,
+    _amount,
+    body_of,
+    is_gzip,
+    pieces_of,
+    read_form,
+    spooled,
+    typed_field,
+    unread_without_a_length,
+    write_body,
+)
+
+# The codes the server refuses an object's open with: the target, the caller's
+# rights, the plan and credits, the engine. Raised at the open, no node has
+# seen the object. A refused parameter (TASK_PARAM_REJECTED) is not here: the
+# docs describe it as the object's own failure, in a 200.
+OPEN_REFUSED_CODES = frozenset(
+    {
+        TaskError.NOT_REGISTERED,
+        TaskError.PERMISSION_DENIED,
+        TaskError.INVALID_ARGUMENT,
+        TaskError.SOURCE_REQUIRED,
+        TaskError.AUTH_REQUIRED,
+        TaskError.ENGINE_UNAVAILABLE,
+        TaskError.ENGINE_START_FAILED,
+        TaskError.STOPPED,
+        TaskError.COMPLETED,
+        SubscriptionRequiredError.code,
+        OutOfCreditsError.code,
+    }
+)
+
+_log = logging.getLogger(__name__)
+
+# The item a file beside a form's question part is attached as, by the kind its media type names
+_MEDIA_ITEMS = {'image': ImageItem, 'audio': AudioItem, 'video': VideoItem}
+
+# The most bytes one file attached to a question may be: what the server keeps of a body it cannot stream
+ATTACHMENT_MAX_BYTES = CONST_HTTP_KEPT_MAX_BYTES
+
+# The most bytes the question part of a form with files may be, checked from its size before any of it is
+# read: its media goes as file parts of the form, so the question is text, and it is parsed before anything
+# runs. Provisional: the number is the product owner's to change
+QUESTION_PART_MAX_BYTES = 4 * 1024 * 1024
+
+# The most question parts parsed, or serialized, in worker threads at once; a request past them waits its turn
+# without holding a thread. Provisional: the number is the product owner's to change
+QUESTION_PARSE_SLOTS = 4
+
+# The parse slots of each running event loop: an asyncio semaphore serves only the loop it first waits on
+_PARSE_SLOTS: 'weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]' = weakref.WeakKeyDictionary()
+
+
+def _parse_slots() -> asyncio.Semaphore:
+    """The running loop's question parse slots, ``QUESTION_PARSE_SLOTS`` of them, made on its first use."""
+    loop = asyncio.get_running_loop()
+    slots = _PARSE_SLOTS.get(loop)
+    if slots is None:
+        slots = _PARSE_SLOTS[loop] = asyncio.Semaphore(QUESTION_PARSE_SLOTS)
+    return slots
+
+
+def _error_envelope(e: Exception) -> Dict[str, Any]:
+    """
+    The error envelope for ``e``, with the server's machine-readable code when it has one.
+
+    The code (SUBSCRIPTION_REQUIRED, OUT_OF_CREDITS, TASK_*) crosses the DAP
+    hop on the exception, so an HTTP caller classifies on it the way an SDK
+    caller does.
+
+    Args:
+        e: The failure.
+
+    Returns:
+        ``{status: 'Error', error: {message, file?, lineno?, code?, mayHaveRun?}}``.
+    """
+    envelope = formatException(e).model_dump()
+    code = getattr(e, 'code', None)
+    if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
+        envelope['error']['code'] = code
+        # Whether it may have run in part: sending it again is then the caller's decision
+        if (getattr(e, 'dap_result', None) or {}).get('mayHaveRun') is True:
+            envelope['error']['mayHaveRun'] = True
+    return envelope
+
+
+def _refusal(e: Exception) -> Response:
+    """
+    The ``400`` a request that cannot be served answers with; ``413`` for a body too large to keep (``BodyTooLarge``).
+
+    Args:
+        e: Why it cannot.
+
+    Returns:
+        The error envelope (``_error_envelope``) as the response.
+    """
+    content = Result(**_error_envelope(e))
+    return JSONResponse(
+        content=content.model_dump(exclude_none=True), status_code=413 if isinstance(e, BodyTooLarge) else 400
+    )
+
+
+@contextlib.asynccontextmanager
+async def _connected_client(client: RocketRideClient) -> AsyncIterator[RocketRideClient]:
+    """Connect and disconnect ``client`` under the shared loopback handshake gate."""
+    gate = handshake_gate()
+    async with gate:
+        try:
+            await client.connect()
+        except BaseException:
+            # Release the unauthenticated socket before freeing the gate slot.
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            raise
+    try:
+        yield client
+    finally:
+        acquired = False
+        try:
+            await gate.acquire()
+            acquired = True
+            await client.disconnect()
+        except asyncio.CancelledError:
+            if not acquired:
+                with contextlib.suppress(Exception):
+                    await client.disconnect()
+            raise
+        finally:
+            if acquired:
+                gate.release()
 
 
 class DataResult(BaseModel):
@@ -65,6 +210,16 @@ class RequestProcessing:
         # (see _abort), because nobody is left to receive what they produce
         self._pipes: Set[Any] = set()
         self._abandoned = False
+        # Set with _abandoned, so a wait for a parse slot ends when the caller goes
+        self._gone = asyncio.Event()
+
+        # The opens the server refused (OPEN_REFUSED_CODES): when every object
+        # of the request is among them, the request itself is refused
+        self._refused: List[Exception] = []
+
+        # How many of this request's pipes opened: one that never opened ran
+        # nothing, whatever refused it
+        self._opened = 0
 
     async def _abort(self) -> None:
         """
@@ -82,8 +237,9 @@ class RequestProcessing:
         is cancelled as it opens (see ``_pipe``).
         """
         # Step 1: remember that the caller has gone, so a pipe whose open is
-        # still in flight is cancelled the moment it opens
+        # still in flight is cancelled the moment it opens, and a wait for a parse slot ends
         self._abandoned = True
+        self._gone.set()
 
         # Step 2: cancel every pipe open now. A pipe whose close finished in the
         # meantime, or whose engine close pass has begun (its close answers its
@@ -127,6 +283,7 @@ class RequestProcessing:
                 # Step 1: hold the pipe for the request, so an abort reaches it
                 held = pipe
                 self._pipes.add(pipe)
+                self._opened += 1
 
                 # Step 2: a caller who went away while this pipe was opening
                 # missed it in the abort: cancel it now and send nothing
@@ -134,6 +291,12 @@ class RequestProcessing:
                     await pipe.cancel()
                     raise ClientDisconnect()
                 yield pipe
+        except Exception as e:
+            # The open itself was refused: no node has seen the object. The
+            # same code on a later write or close is the object's own failure
+            if held is None and getattr(e, 'code', None) in OPEN_REFUSED_CODES:
+                self._refused.append(e)
+            raise
         finally:
             # Step 3: done or failed, and the SDK context manager's close has
             # finished: the pipe is no longer this request's to cancel
@@ -216,51 +379,64 @@ class RequestProcessing:
         # Generate an object for tracking
         obj = getObject(filename)
 
+        # A body whose length is not known before it ends, kept until it does
+        spool: Optional[UploadFile] = None
+
         try:
-            # Get content length if available
+            # The body's length: a packed body's is not the size of the object, and one beside
+            # Transfer-Encoding counts for nothing, since the body ends where its chunks do
+            size: Optional[int] = None
             content_length = request.headers.get('Content-Length')
-            if content_length:
+            if content_length and not is_gzip(request.headers) and 'Transfer-Encoding' not in request.headers:
                 try:
-                    obj.size = int(content_length)
-                    obj.storeSize = obj.size
+                    size = int(content_length)
                 except ValueError:
                     pass
+                # A negative length declares nothing: keep the body until it ends
+                if size is not None and size < 0:
+                    size = None
+
+            # Any other body is kept until it ends: the engine takes the object's size at its open,
+            # and the parser skips an object of size 0 as empty
+            pieces = body_of(request, kept=size is None)
+            if size is None:
+                spool = await spooled(pieces)
+                size = spool.size
+                pieces = pieces_of(spool, CONST_HTTP_UNPACK_WRITE_BYTES)
+            obj.size = obj.storeSize = size
 
             # Create object metadata
             obj_metadata = {
                 'name': filename,
                 'objectId': obj.objectId,
-                'size': getattr(obj, 'size', None),
+                'size': size,
             }
 
             self._client.debug_message(f'Starting stream for {filename} with MIME type: {mime_type}')
 
+            # A kept body has been read to its end, so a caller who disconnects
+            # is watched for from here: through the open, the write and the close.
+            # A body still arriving is watched for once it has arrived
+            kept = self._abort_on_disconnect(request) if spool is not None else contextlib.nullcontext()
+            arrived = contextlib.nullcontext() if spool is not None else self._abort_on_disconnect(request)
+
             # Allocate a pipe with context manager
-            async with self._pipe(obj_metadata, mime_type) as pipe:
+            async with kept, self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for stream {filename}')
 
                 # Stream the request body directly through the pipe. A caller
                 # who disconnects mid-body leaves only part of the object: it is
                 # aborted, never closed as if what arrived were the whole of it
-                total_bytes = 0
                 try:
-                    async for chunk in request.stream():
-                        if chunk:
-                            total_bytes += len(chunk)
-                            await pipe.write(chunk)
+                    total_bytes = await write_body(pipe, pieces, size)
                 except ClientDisconnect:
                     await self._abort()
                     raise
 
-                # Update object size if we didn't have it before
-                if not hasattr(obj, 'size') or obj.size is None:
-                    obj.size = total_bytes
-                    obj.storeSize = total_bytes
-
                 # Get result before context manager closes. A text body's
                 # pipeline work runs inside this close, so a caller who
                 # disconnects while it runs aborts it
-                async with self._abort_on_disconnect(request):
+                async with arrived:
                     results = await pipe.close()
 
                 self._client.debug_message(
@@ -269,9 +445,18 @@ class RequestProcessing:
 
                 return (unique_key, results, obj)
 
+        except BodyTooLarge:
+            # Too large to keep: nothing opened, and the request is refused as a whole (413)
+            raise
+
         except Exception as e:
+            # A body that broke off while it was kept (BrokenBody, ClientDisconnect) opened nothing
             self._client.debug_message(f'Error streaming {filename}: {str(e)}')
             return (unique_key, e, obj)
+
+        finally:
+            if spool is not None:
+                await spool.close()
 
     async def _send_file(self, file: UploadFile, unique_key: str = '') -> tuple[str, Union[Dict, Exception], Entry]:
         """
@@ -292,12 +477,14 @@ class RequestProcessing:
             # Get MIME type and setup metadata: the part's type, with the charset it declared
             mime_type = self._getDeclaredMimeType(file.content_type or 'application/octet-stream')
 
-            # Create object metadata
-            obj_metadata = {
+            # Create object metadata; omit size when unknown
+            obj_metadata: Dict[str, Any] = {
                 'name': filename,
                 'objectId': obj.objectId,
-                'size': getattr(file, 'size', None),  # Size if available
             }
+            file_size = getattr(file, 'size', None)
+            if file_size is not None:
+                obj_metadata['size'] = file_size
 
             self._client.debug_message(f'Starting streaming upload for {filename} with MIME type: {mime_type}')
 
@@ -305,19 +492,8 @@ class RequestProcessing:
             async with self._pipe(obj_metadata, mime_type) as pipe:
                 self._client.debug_message(f'Opened pipe {pipe.pipe_id} for file {filename}')
 
-                # Stream the file content directly through the pipe
-                chunk_size = CONST_HTTP_CHUNK_SIZE
-                total_bytes = 0
-
-                while True:
-                    chunk = await file.read(chunk_size)
-                    if not chunk:
-                        break
-
-                    total_bytes += len(chunk)
-
-                    # Write chunk directly to pipe (no intermediate storage)
-                    await pipe.write(chunk)
+                # Stream the file content directly through the pipe (no intermediate storage)
+                total_bytes = await write_body(pipe, pieces_of(file), file_size)
 
                 # Get result before context manager closes
                 results = await pipe.close()
@@ -414,7 +590,7 @@ class RequestProcessing:
 
         # Step 2: the declared charset, read as the standard library reads a Content-Type header: a quoted
         # value is taken whole, so a ';' or a 'charset=' inside another parameter's quotes declares nothing
-        # (as the data path reads it, data_conn._declared_charset)
+        # (as the data path reads it, data_conn.declared_charset)
         header = Message()
         header['content-type'] = mimeType
         value = header.get_param('charset')
@@ -452,14 +628,7 @@ class RequestProcessing:
         """
         if isinstance(result, Exception):
             # For failed uploads, add formatted exception to results dict
-            envelope = formatException(result).model_dump()
-            # A refusal keeps the server's machine-readable code across the
-            # DAP hop (SUBSCRIPTION_REQUIRED, OUT_OF_CREDITS, TASK_*), so an
-            # HTTP caller classifies on it the way an SDK caller does
-            code = getattr(result, 'code', None)
-            if isinstance(code, str) and code and isinstance(envelope.get('error'), dict):
-                envelope['error']['code'] = code
-            dataResults.objects[unique_key] = envelope
+            dataResults.objects[unique_key] = _error_envelope(result)
         else:
             # Get the data returned (it was in binary)
             # Handle types if present
@@ -475,9 +644,364 @@ class RequestProcessing:
             dataResults.objects[unique_key] = result
             dataResults.objectsCompleted += 1
 
+    async def _typed(self, field: FormField) -> Tuple[str, bytes]:
+        """
+        What a form part without a filename goes on as (``typed_field``).
+
+        Args:
+            field: The part.
+
+        Returns:
+            ``(mime type, bytes)`` for the part's pipe.
+        """
+        # A type that cannot be read names none: the part is text then, as it always was
+        try:
+            declared = self._getDeclaredMimeType(field.content_type)
+        except (LookupError, ValueError):
+            declared = ''
+        # In a thread, so other requests get their turn between the parts of a large form. A JSON parse may
+        # hold Python's lock while it runs, so a part of the full 1 MiB can still hold them up for a moment
+        return await asyncio.to_thread(typed_field, declared, field.content, field.form_charset)
+
+    def _is_question_part(self, value: Any) -> bool:
+        """
+        Whether a form part is marked as the question (``application/rocketride-question``), with a filename or without.
+
+        Args:
+            value: The part: a ``FormField``, an ``UploadFile``, or a string.
+
+        Returns:
+            True for a part whose own Content-Type is the question type; a field's name or text never makes one.
+        """
+        if isinstance(value, FormField):
+            content_type = value.content_type
+        elif isinstance(value, UploadFile):
+            content_type = value.content_type or ''
+        else:
+            return False
+        return self._getMimeType(content_type).startswith(QUESTION_MIMETYPE)
+
+    async def _in_parse_slot(self, work: Callable[..., Any], *args: Any) -> Any:
+        """
+        Run ``work(*args)`` in a worker thread once one of the loop's question parse slots is free.
+
+        At most ``QUESTION_PARSE_SLOTS`` parses or serializations of a question part
+        hold a thread at once. The wait does not block the loop, and a request that
+        stops waiting (its caller gone, ``_abort``, or its task cancelled) takes no slot.
+        A request cancelled while its thread works keeps the slot until that thread ends.
+
+        Args:
+            work: The parse or serialization.
+            args: Its arguments.
+
+        Returns:
+            What ``work`` returns.
+
+        Raises:
+            ClientDisconnect: The caller went away before a slot was free.
+        """
+        slots = _parse_slots()
+        acquired = asyncio.ensure_future(slots.acquire())
+        gone = asyncio.ensure_future(self._gone.wait())
+
+        def give_up() -> None:
+            """Leave the queue: a pending wait is cancelled (the semaphore keeps its slot), a slot already given is given back."""
+            gone.cancel()
+            if not acquired.cancel() and not acquired.cancelled():
+                slots.release()
+
+        try:
+            await asyncio.wait({acquired, gone}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            give_up()
+            raise
+        if self._abandoned:
+            give_up()
+            raise ClientDisconnect()
+        gone.cancel()
+
+        def ended(running: asyncio.Future) -> None:
+            """Give the slot back once the thread has ended, and take its failure when nobody awaits it any more."""
+            slots.release()
+            if not running.cancelled():
+                failure = running.exception()
+                if failure is not None:
+                    _log.debug('a question part failed in its worker thread: %r', failure)
+
+        # The slot follows the thread, not this request: a request cancelled while its
+        # thread works leaves, and the slot stays taken until that thread ends
+        running = asyncio.ensure_future(asyncio.to_thread(work, *args))
+        running.add_done_callback(ended)
+        return await asyncio.shield(running)
+
+    async def _question_part_bytes(self, unique_key: str, value: Any) -> bytes:
+        """
+        The question part's JSON: a field's bytes, or a file part read whole, at most ``QUESTION_PART_MAX_BYTES``.
+
+        A field (a part without a filename) is held to 1 MiB by the form parser,
+        which refuses a larger one with ``400``. A file part has been spooled by the
+        form parser, which counted its size as it arrived: one over the limit is
+        refused before any of it is read back into memory, and a part whose size
+        was not counted is read to one byte past the limit and refused there.
+
+        Args:
+            unique_key: The part's key, for the refusal.
+            value: The part (``_is_question_part``).
+
+        Returns:
+            Its bytes.
+
+        Raises:
+            BodyTooLarge: A file part larger than ``QUESTION_PART_MAX_BYTES``.
+        """
+        if isinstance(value, FormField):
+            return value.content
+        too_large = BodyTooLarge(
+            f'The question part "{unique_key}" may be at most {_amount(QUESTION_PART_MAX_BYTES)}: '
+            'send its images, audio and video as file parts of the form, not inside the question'
+        )
+        if (value.size or 0) > QUESTION_PART_MAX_BYTES:
+            raise too_large
+        # Read to one byte past the limit, for a part whose size was not counted
+        content = await value.read(QUESTION_PART_MAX_BYTES + 1)
+        if len(content) > QUESTION_PART_MAX_BYTES:
+            raise too_large
+        return content
+
+    def _attachment_of(self, unique_key: str, value: Any) -> Optional[Tuple[str, str]]:
+        """
+        What a form part beside the question is attached as: the item kind and the media type.
+
+        Only an image, audio or video file attaches. Its type is the part's own,
+        or, when the part names none (or ``application/octet-stream``), the one
+        its filename's extension names in the SDKs' table (``MEDIA_EXTENSIONS``).
+
+        Args:
+            unique_key: The part's key, for a refusal.
+            value: The part.
+
+        Returns:
+            ``(kind, mime type)``; None for a file input left empty (no filename, no bytes), which a browser sends.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` for a part that is not a file, or a file that is not media.
+        """
+        # Step 1: text is text, never an attachment: it belongs in the question itself
+        if not isinstance(value, UploadFile):
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'The form part "{unique_key}" is not a file: beside a part marked {QUESTION_MIMETYPE} a form takes '
+                'image, audio and video files only; put text in the question itself',
+                field=unique_key,
+            )
+        if not value.filename and not value.size:
+            return None
+
+        # Step 2: the part's own type; else the one its extension names
+        mime_type = self._getMimeType(value.content_type or '')
+        if mime_type in ('', 'application/octet-stream'):
+            extension = file_extension(value.filename)
+            mime_type = next(
+                (name for name, ext in MEDIA_EXTENSIONS.items() if extension and ext == extension), mime_type
+            )
+
+        # Step 3: only media attaches to a question
+        kind = mime_type.split('/', 1)[0]
+        if kind not in _MEDIA_ITEMS:
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'The file "{value.filename or unique_key}" is {mime_type or "of no type"}: only image, audio and '
+                f'video files attach to a question ({QUESTION_MIMETYPE}); send other files in a form without a '
+                'question part, where each is its own object',
+                field=unique_key,
+            )
+        return kind, mime_type
+
+    async def _store_attachment(self, unique_key: str, upload: UploadFile, mime_type: str) -> str:
+        """
+        Store one attached file in the caller's ``.tmp``, written in chunks through one write handle as it is read.
+
+        The part was spooled by the form parser (in memory up to 1 MiB, on disk
+        past it), so it is never held whole here. A write that fails partway is
+        discarded, never committed.
+
+        Args:
+            unique_key: The part's key, for a refusal.
+            upload: The part.
+            mime_type: Its media type (``_attachment_of``), which names the extension.
+
+        Returns:
+            The client path it was stored at: ``.tmp/<unique id><extension>``.
+
+        Raises:
+            BodyTooLarge: The file is larger than ``ATTACHMENT_MAX_BYTES``.
+            Exception: The store refused or failed.
+        """
+        # Step 1: too large by the size the parser counted, before anything is opened
+        too_large = BodyTooLarge(
+            f'The file "{upload.filename or unique_key}" is larger than the {ATTACHMENT_MAX_BYTES} bytes a file '
+            'attached to a question may be'
+        )
+        if (upload.size or 0) > ATTACHMENT_MAX_BYTES:
+            raise too_large
+
+        # Step 2: a name of its own in .tmp's one layout, its extension the one its type names, else the file's own
+        path = f'{ATTACHMENT_FOLDER}/{tmp_file_name(mime_type, upload.filename or "")}'
+
+        # Step 3: written piece by piece on one handle; the close commits it
+        handle = (await self._client.fs_open(path, 'w'))['handle']
+        written = 0
+        try:
+            await upload.seek(0)
+            while piece := await upload.read(CONST_HTTP_UNPACK_WRITE_BYTES):
+                written += len(piece)
+                if written > ATTACHMENT_MAX_BYTES:
+                    raise too_large
+                await self._client.fs_write(handle, piece)
+            await self._client.fs_close(handle, 'w')
+        except BaseException:
+            # Discarded, so the file is never created; the server discards a handle left open when the connection ends
+            with contextlib.suppress(Exception):
+                await self._client.fs_close(handle, 'w', discard=True)
+            raise
+        self._client.debug_message(f'Stored {written} bytes of "{upload.filename or unique_key}" at {path}')
+        return path
+
+    async def _remove_attachments(self, paths: List[str]) -> None:
+        """
+        Delete the files this request stored for its question, which never ran: best effort.
+
+        Args:
+            paths: Their client paths.
+        """
+        for path in paths:
+            try:
+                await self._client.fs_delete(path)
+            except Exception as e:
+                self._client.debug_message(f'Could not remove {path}, stored for a question that never ran: {e}')
+
+    async def _processQuestionForm(
+        self, request: Request, keyed: List[Tuple[str, Any]], question_index: int
+    ) -> DataResult:
+        """
+        Run a form with one question part as ONE question: every other part is a file attached to it.
+
+        Each image, audio or video file is stored in the caller's ``.tmp`` and
+        attached to the question as a media item by its path, in the order the
+        parts were sent, before the pipe is opened. Then the question
+        goes as one object on one pipe, and the request has one result, under
+        the question part's key. Every part is checked before anything is
+        stored: a part that is not a media file refuses the whole form, so
+        nothing runs apart from the question and nothing is silently dropped.
+        A request that fails before its pipe opens (a later file too large, a
+        store that fails, the open refused, the caller gone) leaves none of
+        its files behind.
+
+        Args:
+            request: The request, its form read whole.
+            keyed: Every part, ``(unique key, value)``, in the order sent.
+            question_index: The place of the one question part in ``keyed``. Its place, not its key, tells it
+                apart: a part sent named ``image_0`` has the key the second of two parts named ``image`` gets.
+
+        Returns:
+            The result of the one object.
+
+        Raises:
+            TaskError: ``TASK_INVALID_ARGUMENT`` for a question that does not parse, a part that does not attach,
+                files with a turn-mode question (``messages``), or a caller with no user (and so no ``.tmp``).
+            BodyTooLarge: The question part, or a file, is too large.
+        """
+        dataResults = DataResult(objectsRequested=1)
+        question_key, question_part = keyed[question_index]
+
+        # Step 1: the question, parsed before anything is stored
+        content = await self._question_part_bytes(question_key, question_part)
+        try:
+            # In a worker thread, a few at once: parsing a part near its limit takes about half a second, which
+            # on the event loop would hold up every other caller. In a thread the loop takes its turns between
+            # parses and while one waits for a slot; whether the parser also lets Python's lock go while it
+            # runs is not relied on. The form has been read whole, so a caller who leaves while it waits for a
+            # slot leaves the queue
+            async with self._abort_on_disconnect(request):
+                question = await self._in_parse_slot(Question.model_validate_json, content)
+        except ClientDisconnect:
+            raise
+        except Exception as e:
+            raise TaskError(
+                TaskError.INVALID_ARGUMENT,
+                f'The form part "{question_key}" is marked {QUESTION_MIMETYPE} and is not a question: {e}',
+                field=question_key,
+            ) from None
+
+        # Step 2: every other part attaches, or the form is refused; in the order sent
+        attachments = []
+        for place, (unique_key, value) in enumerate(keyed):
+            if place == question_index:
+                continue
+            attachment = self._attachment_of(unique_key, value)
+            if attachment is not None:
+                attachments.append((unique_key, value, *attachment))
+
+        if attachments:
+            # Step 3: media items cannot ride a turn-mode question, as Question.addItem refuses them
+            if question.isTurn():
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    f'The question in "{question_key}" carries messages, and files attach to a question as items, '
+                    'which cannot be used with messages: send the conversation in history',
+                    field=question_key,
+                )
+
+            # Step 4: the files go to the caller's own .tmp, which a credential that names no user does not have
+            account = getattr(request.state, 'account', None)
+            if account is not None and not getattr(account, 'userId', ''):
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    "Files attached to a question are stored in the caller's .tmp, and this credential names no "
+                    'user, so it has no .tmp: use a key that belongs to a user, or send the files without a question part',
+                    field=question_key,
+                )
+
+        # The pipe's type: the question part's own, without its parameters
+        mime_type = self._getMimeType(question_part.content_type or QUESTION_MIMETYPE)
+        stored: List[str] = []
+        try:
+            # The form has been read whole: from here a caller who leaves aborts the request
+            async with self._abort_on_disconnect(request):
+                # Step 5: each file stored and attached, in the order sent
+                for unique_key, upload, kind, media_type in attachments:
+                    path = await self._store_attachment(unique_key, upload, media_type)
+                    stored.append(path)
+                    question.addItem(_MEDIA_ITEMS[kind](value=MediaValue(mimeType=media_type, path=path)))
+
+                # A caller who left while the files were stored opens nothing
+                if self._abandoned:
+                    raise ClientDisconnect()
+
+                # Step 6: the question, with its files, as one object on one pipe
+                filename = f'{question_key}-{str(uuid.uuid4())}'
+                body = (await self._in_parse_slot(question.model_dump_json)).encode('utf-8')
+                unique_key, result, obj = await self._send_bytes(body, mime_type, filename, question_key)
+        except BaseException:
+            await self._remove_attachments(stored)
+            raise
+
+        # Step 7: a pipe that never opened ran nothing (an open the server refused, a per-call parameter
+        # it rejected), so nothing it was given is kept
+        if not self._opened:
+            await self._remove_attachments(stored)
+        self._processSingleResult(result, obj, dataResults, unique_key)
+        return dataResults
+
     async def _processMultipart(self, request: Request) -> DataResult:
         """
         Process all form data fields using concurrent streaming, handling both files and strings.
+
+        A form with exactly one part marked ``application/rocketride-question``
+        and other parts is that one question, its files attached
+        (``_processQuestionForm``); a form with more than one is refused. Any
+        other form, a question part alone among them, runs each part as its
+        own object.
 
         Args:
             request: The incoming HTTP request containing form data
@@ -490,7 +1014,7 @@ class RequestProcessing:
 
         try:
             # Extract form data from the request
-            formData = await request.form()
+            formData = await read_form(request)
 
             # Get all form items in exact submission order using multi_items()
             # This preserves the original order including duplicate keys
@@ -508,9 +1032,9 @@ class RequestProcessing:
             for key in all_keys:
                 key_counts[key] = key_counts.get(key, 0) + 1
 
-            # Second pass: create unique keys and form items in submission order
+            # Second pass: create unique keys in submission order
             key_counters = {}  # Track current counter for each key
-            form_items = []
+            keyed: List[Tuple[str, Any]] = []
 
             for key, value in all_items:
                 # Determine unique key based on whether this key appears multiple times
@@ -524,9 +1048,30 @@ class RequestProcessing:
                 else:
                     # Key is unique, use as-is
                     unique_key = key
+                keyed.append((unique_key, value))
 
+            # A form with ONE part marked as a question and other parts is that question, its files attached to
+            # it: one object, one run. More than one cannot say which the files belong to. A question
+            # part alone has nothing to attach: it is its own object below, its bytes as sent, as before
+            question_places = [place for place, (_key, value) in enumerate(keyed) if self._is_question_part(value)]
+            question_keys = [keyed[place][0] for place in question_places]
+            if len(question_keys) > 1:
+                raise TaskError(
+                    TaskError.INVALID_ARGUMENT,
+                    f'A form may hold one part marked {QUESTION_MIMETYPE}, the question its files are attached to; '
+                    f'this one holds {len(question_keys)} ({", ".join(question_keys)}): send each question on its own',
+                    field=question_keys[1],
+                )
+            if question_keys and len(keyed) > 1:
+                return await self._processQuestionForm(request, keyed, question_places[0])
+
+            # No question part: every part is its own object, on its own pipe
+            form_items = []
+            for unique_key, value in keyed:
                 if isinstance(value, UploadFile):  # It's a file upload
                     form_items.append(('file', unique_key, value))
+                elif isinstance(value, FormField):  # It's a part without a filename, with the type it names
+                    form_items.append(('field', unique_key, await self._typed(value)))
                 else:  # It's a string value
                     form_items.append(('string', unique_key, str(value)))
 
@@ -540,11 +1085,14 @@ class RequestProcessing:
             for item_type, unique_key, value in form_items:
                 if item_type == 'file':
                     coro = self._send_file(value, unique_key)
-                else:  # item_type == 'string'
+                else:
                     # Use the unique key as part of the filename for better identification
                     filename = f'{unique_key}-{str(uuid.uuid4())}'
-                    content_bytes = str(value).encode('utf-8')
-                    coro = self._send_bytes(content_bytes, 'text/plain', filename, unique_key)
+                    if item_type == 'field':
+                        mime_type, content_bytes = value
+                    else:  # item_type == 'string'
+                        mime_type, content_bytes = 'text/plain', str(value).encode('utf-8')
+                    coro = self._send_bytes(content_bytes, mime_type, filename, unique_key)
 
                 send_coroutines.append(coro)
 
@@ -582,6 +1130,8 @@ class RequestProcessing:
         try:
             unique_key, result, obj = await self._send_stream(request, 'body')
             self._processSingleResult(result, obj, dataResults, unique_key)
+        except BodyTooLarge:
+            raise
         except Exception as e:
             obj = getObject(filename=f'error-{str(uuid.uuid4())}')
             self._processSingleResult(e, obj, dataResults, 'error')
@@ -600,7 +1150,9 @@ class RequestProcessing:
             request: The FastAPI request containing the data to process
 
         Returns:
-            Union[response, Dict]: The response containing processing results with unique key mapping
+            Union[response, Dict]: The response containing processing results with unique key mapping;
+            ``400`` when the server refused every object at its open (``OPEN_REFUSED_CODES``), or
+            when the request cannot be read; ``413`` for a body without a length too large to keep
         """
         try:
             # Get the MIME type from the request to determine processing method
@@ -616,11 +1168,19 @@ class RequestProcessing:
                 self._client.debug_message('Routing to single request processing')
                 results = await self._processSingle(request)
 
+            # Every object refused at its open: nothing ran, so the request
+            # answers as a refusal, not as a success whose objects all failed.
+            # The per-object results stay beside the error
+            if self._refused and len(self._refused) == results.objectsRequested:
+                error = next(iter(results.objects.values()))['error']
+                content = Result(status='Error', data=results.model_dump(), error=error)
+                return JSONResponse(content=content.model_dump(exclude_none=True), status_code=400)
+
             return response(results.model_dump())
 
         except Exception as e:
             self._client.debug_message(f'Error in request processing: {e}')
-            return exception(e)
+            return _refusal(e)
 
 
 # Query-string names that are NOT parameters: addressing and credentials
@@ -820,9 +1380,9 @@ async def _params_of(client: RocketRideClient, address: str, pairs: List[Tuple[s
         return {}
 
     # Step 2: the declared parameters. A target the caller cannot reach is
-    # refused by the open, which runs the same resolver and every gate, in
-    # the per-object envelope that carries its code; this door does not
-    # answer for it first, and the values go on as text
+    # refused by the open, which runs the same resolver and every gate, and
+    # its refusal carries the code; this door does not answer for it first,
+    # and the values go on as text
     try:
         declared = (await client.interfaces(address)).get('parameters') or []
     except Exception as e:
@@ -852,8 +1412,15 @@ async def task_Data(
     ``endpoints``, and the caller is who pays.
 
     This endpoint handles two types of uploads:
-    1. Multipart form data with files and text fields
+    1. Multipart form data with files and text fields: each part its own
+       object; but a form with one part marked ``application/rocketride-question``
+       is ONE question, its image, audio and video files stored in the
+       caller's ``.tmp`` and attached to it by path, in the order sent
     2. Raw request body streams (PUT/POST with direct content)
+
+    A question's inline media (base64 ``data`` in an item or a history entry)
+    is stored in the caller's ``.tmp`` on arrival and passed on by path
+    (``ai.modules.data.question_media``).
 
     Query-string parameters are per-call parameters (the reserved names
     ``teamId``/``runKind``/``auth``/``token`` are refused), each converted
@@ -870,6 +1437,9 @@ async def task_Data(
         # Multipart form upload
         curl -X POST "http://localhost:8000/webhook/acme.docBrain.parsePDF"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -F "file=@document.pdf"              -F "question=What is this about?"
 
+        # One question with two pictures attached, in this order
+        curl -X POST "http://localhost:8000/webhook/acme.vision.chat"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -F 'question={"questions":[{"text":"What changed?"}]};type=application/rocketride-question'              -F "before=@before.png"              -F "after=@after.png"
+
         # Raw stream upload (PUT or POST)
         curl -X PUT "http://localhost:8000/task/data/acme.docBrain.parsePDF"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: application/pdf"              -H "Content-Disposition: attachment; filename=document.pdf"              --data-binary @document.pdf
 
@@ -879,51 +1449,76 @@ async def task_Data(
         # A key scoped to exactly one endpoint may omit the address
         curl -X POST "http://localhost:8000/webhook"              -H "Authorization: Bearer $ROCKETRIDE_APIKEY"              -H "Content-Type: text/plain"              -d "Some text content"
     """
-    client = None
+    loopback_token: Optional[str] = None
+    server: Optional[WebServer] = None
+    address = None
 
     try:
         # Step 1: the target (path, or the scoped key's one endpoint) and
         # the query string — both refused before any connection opens
         target = _target_of(request)
+        address = format_target(target)
         pairs = _query_of(request)
+        # A body packed in a way this server cannot unpack is refused here too
+        is_gzip(request.headers)
 
         # Step 2: a scoped key is bound to its endpoints here, before the
         # request ever reaches the engine: the dotted address, a root being a
         # selector (a control id is re-checked by its own lookup)
         if target.address is not None:
             check_endpoint_scope(getattr(request.state.account, 'endpoints', None), target.dotted)
-        address = format_target(target)
 
         # Get the WebServer instance from application state
-        server: WebServer = request.app.state.server
+        server = request.app.state.server
         port = server.get_port()
+
+        # Hand the already-authenticated AccountInfo across the loopback WebSocket
+        # via a single-use in-process token so the loopback connect never re-runs
+        # full authentication or UI app-manifest scans.
+        mint = getattr(server, 'mint_loopback_auth', None)
+        loopback_auth = mint(request.state.account) if isinstance(server, WebServer) and callable(mint) else None
+        if isinstance(loopback_auth, str):
+            loopback_token = loopback_auth
+            auth_credential = loopback_auth
+        else:
+            auth_credential = request.state.account.auth
 
         # Create RocketRideClient instance for data streaming operations,
         # authenticated as the caller: the DAP side resolves the address
         # under this account and checks task.data on every call
         client = RocketRideClient(
             uri=f'http://localhost:{port}',
-            auth=request.state.account.auth,
+            auth=auth_credential,
         )
 
         # Establish connection to the RocketRide service
-        await client.connect()
+        async with _connected_client(client):
+            # The query string's values as the target's parameters declare them
+            params = await _params_of(client, address, pairs)
 
-        # The query string's values as the target's parameters declare them
-        params = await _params_of(client, address, pairs)
+            # Create request processor
+            process = RequestProcessing(client, address, params)
 
-        # Create request processor
-        process = RequestProcessing(client, address, params)
-
-        # Process it
-        result = await process.process(request)
-        return result
+            # Process it
+            result = await process.process(request)
 
     except Exception as e:
+        # A request this door refused itself leaves its line in the server's log, as the server's own refusals do
+        refusal_log.write_at_door(request, address, e)
         # Handle any unexpected errors during processing
-        return exception(e)
+        result = _refusal(e)
 
     finally:
-        # Always disconnect the client to clean up resources
-        if client:
-            await client.disconnect()
+        # The client itself is disconnected by _connected_client; the single-use token is revoked here
+        if loopback_token and server is not None:
+            revoke = getattr(server, 'revoke_loopback_auth', None)
+            if callable(revoke):
+                revoke(loopback_token)
+
+    # An answer sent before a body in chunks has all been read (a refusal, a
+    # body too large or broken) closes the connection: the server would read
+    # the rest to keep it, and such a body may never end. The rest of a body
+    # with a length is read, so its caller hears the answer
+    if unread_without_a_length(request):
+        result.headers['Connection'] = 'close'
+    return result

@@ -6,7 +6,11 @@ sidebar_position: 1
 ---
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/rocketride-org/rocketride-server/develop/apps/vscode/assets/banner-vscode.png" alt="RocketRide for VS Code" width="900" />
+  <img src="https://raw.githubusercontent.com/rocketride-org/rocketride-server/develop/apps/vscode/assets/banner-vscode.png" alt="RocketRide for VS Code" width="900" height="300" />
+</p>
+
+<p align="center">
+  Install the RocketRide extension to build pipelines on a visual canvas, run and debug them, and deploy apps, in VS Code, Cursor, Windsurf or VSCodium.
 </p>
 
 <p align="center">
@@ -21,10 +25,10 @@ sidebar_position: 1
 > workspace so the editor's AI understands how to build RocketRide pipelines.
 
 <p align="center">
-  <a href="https://marketplace.visualstudio.com/items?itemName=RocketRide.rocketride"><img src="https://img.shields.io/visual-studio-marketplace/v/RocketRide.rocketride?color=222223&label=Marketplace" alt="VS Code Marketplace" /></a>
-  <a href="https://github.com/rocketride-org/rocketride-server"><img src="https://img.shields.io/github/stars/rocketride-org/rocketride-server?style=flat&color=238636&label=GitHub&logo=github&logoColor=white" alt="GitHub" /></a>
-  <a href="https://discord.gg/PMXrtenMsY"><img src="https://img.shields.io/badge/Discord-Join-370b7a?logo=discord&logoColor=white" alt="Discord" /></a>
-  <a href="https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE"><img src="https://img.shields.io/badge/License-MIT-41b6e6" alt="MIT License" /></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=RocketRide.rocketride"><img src="https://img.shields.io/visual-studio-marketplace/v/RocketRide.rocketride?color=222223&label=Marketplace" alt="VS Code Marketplace" width="162" height="20" /></a>
+  <a href="https://github.com/rocketride-org/rocketride-server"><img src="https://img.shields.io/github/stars/rocketride-org/rocketride-server?style=flat&color=238636&label=GitHub&logo=github&logoColor=white" alt="GitHub" width="95" height="20" /></a>
+  <a href="https://discord.gg/PMXrtenMsY"><img src="https://img.shields.io/badge/Discord-Join-370b7a?logo=discord&logoColor=white" alt="Discord" width="99" height="20" /></a>
+  <a href="https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE"><img src="https://img.shields.io/badge/License-MIT-41b6e6" alt="MIT License" width="82" height="20" /></a>
 </p>
 
 ## Quick Start

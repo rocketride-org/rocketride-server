@@ -161,10 +161,11 @@ HTTP API, then name it in the node's settings, for yourself, your team or the wo
 
 - **API URL**: the API's URL, `http://` or `https://`, its server and optionally the path every request stays under,
   such as `https://api.example.com/v2`;
-- **Credential type**: a bearer token, a user name and password (Basic), or an API key in a header of the API's
-  choosing (any header but `Host`, a connection-level header such as `Connection` or `Transfer-Encoding`, or
-  `Content-Length` / `Content-Type`);
-- the token or key, or the user name and password;
+- **Credential type**, the connection's credential mode, and that mode's own fields: `bearer` (a bearer token, sent
+  as `Authorization: Bearer`), `basic` (a user name and password, sent as Basic; the password may be empty) or
+  `apiKey` (an API key, sent in a header of the API's choosing: any header but `Host`, a connection-level header
+  such as `Connection` or `Transfer-Encoding`, or `Content-Length` / `Content-Type`). The connection stores the
+  mode it was saved with and the fields of that mode alone;
 - **Secret headers** (optional): further headers the API takes a key or token in, one `Name: value` per line. They
   go with the credential, on every call, under the same rules; a default header of the same name takes the
   connection's value, and a call may not set one. Not `Authorization`, the API key header, `Host`, or a

@@ -2,6 +2,7 @@
 	"title": "LaserData Memory",
 	"version": "1.0.0",
 	"protocol": "rocketride.tool_laserdata_memory://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",

@@ -387,9 +387,12 @@ def test_a_refusal_the_server_wrote_reaches_the_questions_lane_as_it_is():
 def test_the_schema_the_llm_is_told_comes_from_the_session():
     """describe_schema reads the session's schema, not the IGlobal's: through the door there is none on it."""
     inst = _recorded()
+    # The LLM node's reply to a JSON question: an Answer holding one JSON item
+    reply = Answer(expectJson=True)
+    reply.setAnswer({'isValid': True, 'query': 'SELECT v FROM t'})
     inst.instance = SimpleNamespace(
         getControllerNodeIds=lambda kind: ['llm_1'],
-        invoke=lambda ask: SimpleNamespace(answer={'isValid': True, 'query': 'SELECT v FROM t'}),
+        invoke=lambda ask: reply,
     )
     inst.IGlobal.db_description = ''
     inst._buildSQLQueryOnce('values?')

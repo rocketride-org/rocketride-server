@@ -44,7 +44,7 @@ const GridHelpersDemo: React.FC<IGalleryDemoProps> = () => {
 			badgeEl('error', 'Failed'),
 			buttonEl('secondary', 'Open', 'open'),
 			buttonEl('danger', 'Delete', 'delete'),
-			avatarEl('RC', 'var(--rr-color-brand)'),
+			avatarEl('RC', 'var(--rr-brand)'),
 			monoEl('rod.demo.chat'),
 			mutedEl('Jun 12, 4:02 PM'),
 		);

@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Tuple
 
 import pytest
 
-from ai.common.schema import Question, QuestionType
+from ai.common.schema import Answer, Question, QuestionType
 
 #: The read-only query the fake LLM answers every question with.
 _AQL = 'FOR u IN users LIMIT 5 RETURN u'
@@ -100,7 +100,9 @@ class _Lanes:
     def invoke(self, request):
         """Answer the LLM ask with a valid read-only query."""
         self.asks.append(request)
-        return SimpleNamespace(answer={'isValid': 'true', 'query': _AQL})
+        reply = Answer(expectJson=True)
+        reply.setAnswer({'isValid': 'true', 'query': _AQL})
+        return reply
 
 
 @pytest.fixture
@@ -251,6 +253,12 @@ class _RejectingGlobal(_Global):
         return False, 'syntax error, unexpected RETURN'
 
 
+def _failure(answer):
+    """The failure an answer carries: its error's message, checked to come with no content."""
+    assert answer.items() == [] and answer.error is not None and answer.error.code == 'provider_error'
+    return answer.error.message
+
+
 def _ask(inst):
     """Put one real question on the instance's questions lane."""
     question = Question(type=QuestionType.QUESTION)
@@ -265,7 +273,7 @@ def test_a_failed_query_reaches_the_wired_lanes(node):
     _ask(inst)
 
     assert inst.instance.text == [_QUESTION_FAILED]
-    assert [answer.answer for answer in inst.instance.answers] == [_QUESTION_FAILED]
+    assert [_failure(answer) for answer in inst.instance.answers] == [_QUESTION_FAILED]
     assert inst.instance.tables == []
 
 
@@ -282,7 +290,7 @@ def test_a_failure_after_the_text_answer_goes_only_to_the_lanes_not_yet_written(
     _ask(inst)
 
     assert inst.instance.text == [str(_ROWS)]
-    assert [answer.answer for answer in inst.instance.answers] == [_QUESTION_FAILED]
+    assert [_failure(answer) for answer in inst.instance.answers] == [_QUESTION_FAILED]
 
 
 @pytest.mark.parametrize(

@@ -113,15 +113,16 @@ export function loadPipelineFile(file: string): ValidateFileLoad {
 		return { file, error: `File not found: ${file}` };
 	}
 
-	let content: string;
+	let raw: Buffer;
 	try {
-		content = fs.readFileSync(file, 'utf-8');
+		raw = fs.readFileSync(file);
 	} catch (error) {
 		return { file, error: `Cannot read ${file}: ${error instanceof Error ? error.message : error}` };
 	}
 
 	let parsed: unknown;
 	try {
+		const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
 		parsed = JSON.parse(content);
 		// A number JSON.parse cannot read back as written (1e400 becomes Infinity and is sent as null,
 		// 1e-400 becomes 0, a long integer is rounded) is refused here, as the Python CLI refuses

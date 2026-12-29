@@ -598,10 +598,12 @@ class GraphInstanceBase(IInstanceBase, ABC):
 
         result = self.instance.invoke(IInvokeLLM.Ask(question=question))
 
-        if not result or not result.answer:
+        # The reply is the Answer's JSON item (the question expects JSON); an error answer has none
+        reply = result.getJson() if result and not result.error else None
+        if not reply:
             raise ValueError(f'LLM failed to return a {language} query.')
 
-        return result.answer
+        return reply
 
     @staticmethod
     def _describe_schema(schema: Dict[str, Any]) -> str:

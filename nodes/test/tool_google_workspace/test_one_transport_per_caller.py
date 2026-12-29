@@ -101,7 +101,8 @@ def test_transports_are_the_callers_and_end_global_closes_them(monkeypatch):
 
         config = {'sheetsAccess': 'write'}
         server = StandInServer(
-            {'google': {'grant': json.dumps({'access_token': 'token'})}}, scopes={'google': {'sheetsAccess': '*'}}
+            {'google': {'credentialMode': 'user', 'grant': json.dumps({'access_token': 'token'})}},
+            scopes={'google': {'sheetsAccess': '*'}},
         )
 
     glb = _Global()

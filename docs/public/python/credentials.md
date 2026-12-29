@@ -1,5 +1,7 @@
 ---
-title: Connections
+title: "Connections (Python SDK)"
+sidebar_label: Connections
+description: "Manage the keyring connections that pipeline nodes use to reach outside services from Python, and pick the one each node runs on."
 sidebar_position: 15
 ---
 
@@ -273,8 +275,9 @@ await client.credentials.update(connection_id, scopes={'model': '*'})
   the one way to rename a connection, enable or disable it, or change what it
   allows. `scopes` replaces the map; it is never inside `fields` (that is refused
   as `fields.scopes`). `secret_fields` sets the secret fields it names and keeps
-  the others; `clear_secret_fields` removes optional ones. `status` is
-  `'active'` or `'disabled'`.
+  the others; `clear_secret_fields` removes optional ones and, on a change of
+  credential mode, the old mode's held ones, a required one included. `status`
+  is `'active'` or `'disabled'`.
 - `delete(credential_id)`: deletes the connection. A node that names it then finds
   the next one of that name: your home team's after your own, then the
   workspace's.
@@ -534,20 +537,81 @@ The page that shows an app's or pipeline's README ends with "What this agent
 uses", drawn from `uses`, and says which of those connections the reader already
 has.
 
-## Sign-in connections
+## TLS and CA certificates
+
+- **S3 and Azure Blob connections** always verify TLS certificates.
+  `verifyCertificate` is removed and refused if sent (`fields names
+  verifyCertificate: no field of a s3 connection` / `azure_blob`). For a private
+  or self-signed store, supply its certificate in the connection's CA
+  certificate field (on Windows for S3, install it in the Windows certificate
+  store).
+- **Exclusive CA trust:** setting a server CA (`caCertificate`, or `sslrootcert`
+  for MySQL and MariaDB when TLS mode is `verify-ca`, `verify-full`, or
+  `require` with a CA) on a Qdrant, Hotdata, MySQL/MariaDB, HydraDB, or Cognee
+  connection trusts that CA and `RR_OUTBOUND_CA_FILE` only (not public roots
+  alongside them, matching Postgres, Chroma, and Milvus). On MySQL and MariaDB,
+  `prefer` with a client certificate `sslcert` upgrades to `require` and builds
+  a TLS context that loads `sslrootcert`, but uses `CERT_NONE` and does not
+  verify the server certificate; set TLS mode to `verify-full` when server
+  identity must be verified. Plain `prefer` (the default, without `sslcert`),
+  `allow`, and `disable` do not build that TLS context or load `sslrootcert`.
+  Clear the CA field if the server uses a public certificate.
+- **Hosted server, public databases:** on the hosted RocketRide server, a
+  MySQL, MariaDB, or PostgreSQL connection whose host is on a public address,
+  or cannot be resolved, runs with TLS mode `verify-full` whatever mode it
+  stores; one on a private address keeps its own mode. For those connections
+  the `prefer`, `allow`, and `disable` exceptions above do not apply: the node
+  verifies the server's certificate and name and loads `sslrootcert`, so a
+  stored CA that is not valid PEM or is over 64 KB stops the node at start.
+- **CA field validation and limit:** connection CA fields (`caCertificate`,
+  `sslrootcert`) must contain valid PEM certificate text and are capped at
+  64 KB. This is enforced on save and at node start whenever the node loads the
+  CA (every node except S3 and Azure Blob Storage, whose engine still loads an
+  existing stored CA over 64 KB until the connection is saved again, and
+  MySQL/MariaDB in `prefer` without `sslcert`, `allow`, or `disable` mode where
+  `sslrootcert` is not loaded, except on the hosted server as described
+  above). Put larger provider bundles in the server's
+  `RR_OUTBOUND_CA_FILE` (capped at 256 KiB at server start; keep only the
+  required CAs if a bundle exceeds that limit; for S3 on Windows, install them
+  in the Windows certificate store instead, as S3 on Windows does not apply CA
+  files).
+
+## Credential modes and sign-in connections
+
+A type that signs in more than one way has a credential mode: the connection
+states one in its field `credentialMode`, and each mode holds its own fields,
+stored as `<mode>.<name>` (the fields every mode shares keep their names). A
+node is handed the mode, the shared fields and its mode's fields by their short
+names. A save that states no mode, lacks a field its mode requires or holds a
+field of another mode is refused. A node that takes only some modes of its type
+lists them in its `credentials` block's `credentialModes`, and a connection in
+another mode is refused for it (`connection_mismatch`). A node that takes
+exactly one mode, and not the type's default mode (its `credentialMode`
+field's `default`), names its connection, by default, the type's standard name
+then that mode's title (`Google API key`). Every other node names it the bare
+standard name (`Google`): a node that takes only the type's default mode, one
+that takes several modes or lists none, and any node of a type without modes.
 
 The types `google` (label `Google`) and `microsoft` (label `Microsoft 365`) are
-connections a person signs in to on the connection screen (a popup on the web,
-the system browser in VS Code). The grant is the connection's secret field
-`grant`; the accesses it covers are its `scopes`. Signing in again replaces the
-grant. The grant is never in a pipeline file and never a node setting. The server
-refreshes the access token; when the provider refuses it, the connection's status
-becomes `auth_required` and runs that name it are refused `sign_in_needed` until
-its owner signs in again.
+sign-in connections in their `user` mode: a person signs in on the connection
+screen (a popup on the web, the system browser in VS Code). The grant is the
+connection's secret field `user.grant` (a node reads it as `grant`); the
+accesses it covers are its `scopes`. Signing in again replaces the grant. The
+grant is never in a pipeline file and never a node setting. The server
+refreshes the access token; when the provider refuses it, the connection's
+status becomes `auth_required` and runs that name it are refused
+`sign_in_needed` until its owner signs in again.
 
-The app-registration types stay their own: `microsoft_users` (`Microsoft 365
-users (app)`), `google_cloud` (`Google Cloud`, a service account's key, which
-the Google Workspace `(app)` services act for a user with) and `sharepoint`.
+Their other modes hold a key of their own, which no one signs in for: a Google
+connection's `serviceAccount` mode holds a Google Cloud service account's key
+(`serviceAccount.serviceAccountKey`), optionally the Google Cloud project the
+Cloud nodes work in when it is not the key's (`serviceAccount.projectId`), and,
+for the Google Workspace nodes, the user it acts for
+(`serviceAccount.actAsUser`), and its `apiKey` mode a Gemini
+API key (`apiKey.apikey`); a Microsoft 365 connection's `app` mode holds an
+Entra app's tenant, client ID and secret (`app.tenantId`, `app.clientId`,
+`app.clientSecret`) and the one user it acts for (`app.userPrincipalName`).
+`sharepoint` stays a type of its own.
 
 ## Types
 

@@ -29,7 +29,7 @@ The `token` strategy encodes the text with `tiktoken` and slices it by token cou
 
 ## Configuration
 
-Pick the profile first: it sets the strategy along with chunk size, overlap, and (for `token`) the encoding, and the defaults are sensible for each. The configuration panel then shows only the fields that apply to the chosen strategy, so there is nothing else most pipelines need to touch. A non-positive chunk size, a negative overlap, or an overlap that is not smaller than the chunk size is refused when the node is saved and when it starts, rather than degrading quietly. The sizes are per-call parameters, so a call that sets its own is checked the same way and fails alone. Validating a whole pipeline does not run node validators, so it does not compare the overlap with the size; the start does.
+Pick the profile first: it sets the strategy along with chunk size, overlap, and (for `token`) the encoding, and the defaults are sensible for each. The configuration panel then shows only the fields that apply to the chosen strategy, so there is nothing else most pipelines need to touch. A non-positive chunk size, a negative overlap, or an overlap that is not smaller than the chunk size of the same strategy is refused when the node is saved and when the pipeline is validated, published or started, rather than degrading quietly. The sizes are per-call parameters, so a call that sets its own is checked the same way and fails alone.
 
 ### Chunk size
 
@@ -64,10 +64,12 @@ A token boundary can fall in the middle of a multi-byte Unicode character, and B
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `chunker.chunk_overlap` | `integer` | **Chunk overlap**<br/>Number of characters or tokens to overlap between consecutive chunks; must be less than chunk size. | `200` |
-| `chunker.chunk_size` | `integer` | **Chunk size**<br/>Maximum size of each chunk (characters for the sentence strategy, tokens for the token strategy) | `1000` |
-| `chunker.encoding_name` | `string` | **Token encoding**<br/>Tiktoken encoding name (only used with token strategy) | `"cl100k_base"` |
-| `chunker.profile` | `string` | **Chunking strategy**<br/>Select the text chunking strategy | `"sentence"` |
+| `strategy` | `string (selector)` | **Chunking strategy**<br/>Select the text chunking strategy<br/>One of: `sentence`, `token` | `"sentence"` |
+| `sentence.chunk_size` | `integer` | **Chunk size**<br/>Maximum size of each chunk (characters for the sentence strategy, tokens for the token strategy) | `1000` |
+| `sentence.chunk_overlap` | `integer` | **Chunk overlap**<br/>Number of characters or tokens to overlap between consecutive chunks; must be less than chunk size. | `200` |
+| `token.chunk_size` | `integer` | **Chunk size**<br/>Maximum size of each chunk (characters for the sentence strategy, tokens for the token strategy) | `512` |
+| `token.chunk_overlap` | `integer` | **Chunk overlap**<br/>Number of characters or tokens to overlap between consecutive chunks; must be less than chunk size. | `50` |
+| `token.encoding_name` | `string` | **Token encoding**<br/>Tiktoken encoding name (only used with token strategy) | `"cl100k_base"` |
 
 ## Dependencies
 

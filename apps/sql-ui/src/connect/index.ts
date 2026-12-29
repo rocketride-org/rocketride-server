@@ -43,7 +43,7 @@ export { DATABASE_CLASS_TYPE, endpointFromChoice } from './discovery';
 export type { SqlNodeChoice } from './discovery';
 export { createSqlSession, probeSqlEndpoint } from './session';
 export {
-	loadSavedDatabases, resetSavedDatabases, useSavedDatabases, useSavedDatabasesStatus, useOutdatedDatabases,
+	loadSavedDatabases, resetSavedDatabases, useSavedDatabases, useSavedDatabasesStatus, useSavedDatabasesFailure, useOutdatedDatabases,
 	upsertSavedDatabase, newDatabaseId, deleteSavedDatabase, getSavedDatabase, getOutdatedDatabases,
 	applySavedDatabases, subscribeSavedDatabases, getSavedDatabasesSnapshot, getSavedDatabasesStatus,
 } from './savedDatabases';
@@ -56,4 +56,4 @@ export {
 	resolveEndpoint, endpointForDatabase, endpointForOpenTool, releaseDirectEndpoint, endpointKeyForDatabase, isDirectEndpointKey, watchLevelChange,
 } from './resolver';
 export type { LevelChange, MissingConnection, OpenRefusal, RunConnection } from './resolver';
-export { databaseSettingOf, directNodeConfig, directNodeId, setDirectAppId } from './directPipe';
+export { databaseOnConnection, databaseSettingOf, directNodeConfig, directNodeId, setDirectAppId } from './directPipe';

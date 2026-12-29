@@ -300,6 +300,21 @@ export function missingLines(err: unknown): string[] {
 	return (err.missing ?? []).map((entry) => `  ${entry.node}: ${entry.text}`);
 }
 
+/**
+ * The lines that say why each parameter of a refused call was refused: one
+ * per `errors` entry of a `TASK_PARAM_REJECTED` refusal, its public name and
+ * its reason (`  linkValidity: "linkValidity" must be one of [300, 900, 3600]`);
+ * the reason alone for a refusal of the call's `params` as a whole, which
+ * names no parameter.
+ *
+ * @param err - What the command threw.
+ * @returns The lines, in the server's order; none for any other failure.
+ */
+export function rejectedParamLines(err: unknown): string[] {
+	if (!(err instanceof DAPException)) return [];
+	return (err.errors ?? []).map((entry) => (entry.name ? `  ${entry.name}: ${entry.reason}` : `  ${entry.reason}`));
+}
+
 /** The local files a command reads, as the command line named them; an argument not given is undefined. */
 export type LocalInputs = ReadonlyArray<string | undefined>;
 
@@ -351,8 +366,9 @@ export async function runCliCommand(options: ConnectionOptions, inputsOrFn: Loca
 		}
 	} catch (err) {
 		code = out.fail(err instanceof Error ? err.message : String(err), hintFor(err, options.uri));
-		// A refused run: which node needs which connection, beneath the error, on stderr with it
-		for (const line of missingLines(err)) {
+		// A refused run: which node needs which connection, and why each refused
+		// parameter was refused, beneath the error, on stderr with it
+		for (const line of [...missingLines(err), ...rejectedParamLines(err)]) {
 			if (!Output.silenced) console.error(line);
 		}
 	} finally {
@@ -376,9 +392,10 @@ export function loadPipelineConfig(pipelineFile: string): PipelineConfig {
 	if (!fs.existsSync(pipelineFile) || !fs.statSync(pipelineFile).isFile()) {
 		throw new Error(`Pipeline file not found: ${pipelineFile}`);
 	}
-	const content = fs.readFileSync(pipelineFile, 'utf-8');
+	const raw = fs.readFileSync(pipelineFile);
 	let parsed: PipelineConfig & { pipeline?: PipelineConfig };
 	try {
+		const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
 		parsed = JSON.parse(content);
 		// A number JSON.parse cannot read back as written is refused, as in validate (loadPipelineFile)
 		refuseUnsafeIntegers(content, 'the file');
@@ -419,31 +436,40 @@ export function promptHidden(question: string): Promise<string> {
 	return new Promise((resolve) => {
 		const stdin = process.stdin;
 		const stdout = process.stdout;
-		stdout.write(`${question}: `);
 		const wasRaw = stdin.isTTY ? stdin.isRaw : false;
 		if (stdin.isTTY) {
 			stdin.setRawMode(true);
 		}
+		stdout.write(`${question}: `);
 		let value = '';
-		const onData = (chunk: Buffer) => {
-			const char = chunk.toString('utf-8');
-			if (char === '\r' || char === '\n' || char === String.fromCharCode(4)) {
-				// Enter / EOF finishes the secret
-				stdin.removeListener('data', onData);
-				if (stdin.isTTY) {
-					stdin.setRawMode(wasRaw);
+		const cleanup = () => {
+			stdin.removeListener('data', onData);
+			if (stdin.isTTY) {
+				stdin.setRawMode(wasRaw);
+			}
+			stdin.pause();
+			stdout.write('\n');
+		};
+		const onData = (chunk: Buffer | string) => {
+			const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+			for (const ch of text) {
+				if (ch === '\r' || ch === '\n' || ch === '\x04') {
+					// Enter / EOF finishes the secret
+					cleanup();
+					resolve(value.trim());
+					return;
 				}
-				stdin.pause();
-				stdout.write('\n');
-				resolve(value.trim());
-			} else if (char === String.fromCharCode(3)) {
-				// Ctrl+C aborts the process, matching normal terminal behavior
-				stdout.write('\n');
-				process.exit(130);
-			} else if (char === String.fromCharCode(127) || char === '\b') {
-				value = value.slice(0, -1);
-			} else {
-				value += char;
+				if (ch === '\x03') {
+					// Ctrl+C aborts the process, matching normal terminal behavior
+					cleanup();
+					process.exit(130);
+					return;
+				}
+				if (ch === '\x7f' || ch === '\b') {
+					value = value.slice(0, -1);
+				} else {
+					value += ch;
+				}
 			}
 		};
 		stdin.resume();

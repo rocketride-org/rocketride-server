@@ -50,6 +50,7 @@ import { EmptyState } from 'shell';
 import { PipelineActions } from '../../components/pipeline-actions';
 
 import { useTaskEvents } from './hooks/useTaskEvents';
+import { useChapters } from './hooks/useChapters';
 import type { TaskEventMessage, TaskEventSession, TaskTimeline } from './hooks/useTaskEvents';
 import { useTraceState } from 'shared/components/trace';
 import { useElapsedTimer } from './hooks/useElapsedTimer';
@@ -120,9 +121,6 @@ const PILLS: Array<{ id: SourcePill; label: string }> = [
 	{ id: 'log', label: 'Log' },
 	{ id: 'utilization', label: 'Utilization' },
 ];
-
-/** Timeline refresh cadence (ms) — chapters are one small control-file read. */
-const TIMELINE_REFRESH_MS = 30_000;
 
 /**
  * Trace recency window (completed documents shown). Matches the session
@@ -241,47 +239,13 @@ function formatTime(time: number | null | undefined): string {
 export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, projectId, liveEvents, openSession, fetchTimeline, liveTaskStatus, liveRunActive, componentNames, isReadonly, serverHost, onCreateEndpointKey, onOpenTool, onPipelineAction, onOpenLink, params, lanes }) => {
 	// --- Section-local view state --------------------------------------------
 	const [pill, setPill] = useState<SourcePill>('status');
-	const [timeline, setTimeline] = useState<TaskTimeline | null>(null);
 
-	// --- Timeline (chapters) fetch: mount + slow reconciliation --------------
-	// Task begin/end announcements FIX UP the local timeline directly (see
-	// the feed loop); this poll only reconciles with the authoritative
-	// server list — merging keeps any locally synthesized chapter the
-	// server's control file has not caught up to yet (begin-announcement
-	// races the writer).
-	const fetchTimelineRef = useRef(fetchTimeline);
-	fetchTimelineRef.current = fetchTimeline;
-	useEffect(() => {
-		let cancelled = false;
-		const refresh = async () => {
-			if (!fetchTimelineRef.current) return;
-			try {
-				const next = await fetchTimelineRef.current();
-				if (cancelled) return;
-				setTimeline((prev) => {
-					if (!prev) return next;
-					// A locally synthesized chapter and the server's chapter for
-					// the SAME run carry different begin seqs (task-begin event
-					// vs run-begin marker) — treat a fetched chapter within 2s
-					// of a local begin as the same run, or the bar draws two
-					// overlapping blocks.
-					const localNewer = prev.chapters.filter((c) => !next.chapters.some((f) => f.beginSeq === c.beginSeq || Math.abs(f.beginTime - c.beginTime) < 2));
-					if (localNewer.length === 0) return next;
-					return { ...next, completed: false, chapters: [...next.chapters, ...localNewer] };
-				});
-			} catch {
-				// A never-logged stream (or transient error) keeps the last value.
-			}
-		};
-		void refresh();
-		const timer = setInterval(refresh, TIMELINE_REFRESH_MS);
-		return () => {
-			cancelled = true;
-			clearInterval(timer);
-		};
-		// projectId rides the deps like the DVR-session effect below: a
-		// project switch must refresh chapters for the new stream identity.
-	}, [source.id, runKind, projectId]);
+	// --- Timeline (chapters): fetched, refreshed every 30 seconds, and fixed --
+	// up by the task's announcements, which fetch it once for a run it has no
+	// chapter for (useChapters). projectId rides the stream key like the
+	// DVR-session effect below: a project switch must refresh chapters for
+	// the new stream identity.
+	const { timeline, announce } = useChapters(fetchTimeline, `${source.id}.${runKind}.${projectId}`);
 
 	// --- The DVR session over this source's continuum ------------------------
 	// One session per stream identity, host-created via the factory and
@@ -359,44 +323,15 @@ export const SourcePanel: React.FC<ISourcePanelProps> = ({ source, runKind, proj
 				else if (action === 'end') setRunActive(false);
 				// FIX UP the local timeline from the announcement itself —
 				// the event carries the chapter identity (eventTime=begin,
-				// seq=beginSeq), so no server round-trip, no race with the
-				// writer, no thundering herd of chapter fetches. The slow
-				// poll reconciles with authoritative data later.
-				if (action === 'begin') {
-					// The announcement carries the run-begin marker's seq — the
-					// chapter's exact identity — so the local chapter joins the
-					// server's list by equality (announcement seq is the
-					// fallback for older servers).
-					const announced = (message.body as Record<string, unknown> | undefined)?.beginSeq;
-					const stampedTrace = (message.body as Record<string, unknown>).traceLevel;
-					const begin = {
-						beginTime: message.body.eventTime,
-						beginSeq: typeof announced === 'number' ? announced : message.body.logSeq,
-						endTime: null,
-						outcome: null,
-						// The run-begin marker carries its trace level. Spread it
-						// conditionally: an ABSENT key means "no stamp" (older
-						// server) and must stay absent — null claims tracing OFF.
-						...(typeof stampedTrace === 'string' ? { traceLevel: stampedTrace } : {}),
-					};
-					setTimeline((prev) => {
-						const base = prev ?? { chapters: [], segments: [], horizonSeq: 0, completed: false };
-						if (base.chapters.some((c) => c.beginSeq === begin.beginSeq)) return prev;
-						return { ...base, completed: false, chapters: [...base.chapters, begin] };
-					});
-				} else if (action === 'end') {
-					const endTime = message.body.eventTime;
-					setTimeline((prev) => {
-						if (!prev) return prev;
-						const chapters = prev.chapters.map((c, i) => (i === prev.chapters.length - 1 && c.endTime == null ? { ...c, endTime } : c));
-						return { ...prev, completed: true, chapters };
-					});
-				}
+				// seq=beginSeq), so no wait for the slow poll. Its level is
+				// not in it: a run with no chapter held fetches the
+				// chapters once (useChapters).
+				announce(message);
 			}
 			ingestLive(message);
 		}
 		fedCountRef.current = liveEvents.length;
-	}, [liveEvents, ingestLive, awaitingNextRequest]);
+	}, [liveEvents, ingestLive, awaitingNextRequest, announce]);
 
 	// --- Position-shaped reads ------------------------------------------------
 	const isReplay = player.mode === 'replay';

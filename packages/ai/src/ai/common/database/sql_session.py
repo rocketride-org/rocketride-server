@@ -28,7 +28,8 @@ that needs it and closed by ``endInstance``. Two kinds serve it:
 
 - ``EngineSqlSession`` runs the statements on R10's ``PipeConnection``, in the engine, for the nodes that connect to
   a customer's own server from their configuration (db_postgres, db_mysql, db_clickhouse and every other node on
-  ``DatabaseGlobalBase``). It sends exactly the statements those nodes sent before the seam.
+  ``DatabaseGlobalBase``). It sends the statements those nodes sent before the seam, but a transaction's start and
+  end sent as SQL, which are its own begin and finish.
 - ``DoorSqlSession`` (``door_session``) sends them through the node's database door (``self.database``), for the
   node on a RocketRide database (rocketride_sql): the server runs them, and nothing in the engine holds a DSN.
 
@@ -45,6 +46,7 @@ What the seam keeps, whichever side runs the statement:
 from __future__ import annotations
 
 import json
+import re
 import threading
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
@@ -65,6 +67,220 @@ from .db_connection import (
     exec_as_written,
 )
 from .logins import write_refused
+from .statements import _SEMI, _W, StatementError, _block_comment, _check_text, _lex, _skip_gap
+
+# ============================================================================
+# Transaction control sent as SQL
+# ============================================================================
+
+# The first words such a statement can have: a text that starts with another is given up there, so a long INSERT
+# costs its first word
+_TRANSACTION_STARTS = frozenset(('begin', 'start', 'commit', 'end', 'rollback', 'abort'))
+_SQL_WORD = re.compile('[A-Za-z]+')
+
+# MySQL's own gaps: -- is a comment only before a space or the end, # is one, and block comments do not nest. A
+# comment that starts with /*! (MariaDB: /*M! too) is one the server runs
+_MYSQL_GAP = re.compile(r'[ \t\n\r\f\v]+|--(?=[\x00-\x20]|\Z)[^\n]*|#[^\n]*')
+_MYSQL_RUN_COMMENT = re.compile(r'/\*M?!\d*')
+
+# The statements that start, commit or roll back a transaction on each dialect, as words; what the group holds is
+# the options. Any dialect but these two is read as PostgreSQL
+_PG_MODE = (
+    '(?:isolation level (?:serializable|repeatable read|read committed|read uncommitted)'
+    '|read only|read write|deferrable|not deferrable)'
+)
+_PG_END = '(?: work| transaction)?( and(?: no)? chain)?'
+_MYSQL_MODE = '(?:with consistent snapshot|read only|read write)'
+_MYSQL_END = '(?: work)?((?: and(?: no)? chain)?(?:(?: no)? release)?)'
+_TRANSACTION_FORMS = {
+    'postgresql': {
+        'begin': f'(?:begin(?: work| transaction)?|start transaction)( {_PG_MODE}(?:(?: ,)? {_PG_MODE})*)?',
+        'commit': f'(?:commit|end){_PG_END}',
+        'rollback': f'(?:rollback|abort){_PG_END}',
+    },
+    'mysql': {
+        'begin': f'(?:begin(?: work)?|start transaction( {_MYSQL_MODE}(?: , {_MYSQL_MODE})*)?)',
+        'commit': f'commit{_MYSQL_END}',
+        'rollback': f'rollback{_MYSQL_END}',
+    },
+    'sqlite': {
+        'begin': 'begin( deferred| immediate| exclusive)?(?: transaction)?',
+        'commit': '(?:commit|end)(?: transaction)?()',
+        'rollback': 'rollback(?: transaction)?()',
+    },
+}
+_TRANSACTION_FORMS['mariadb'] = _TRANSACTION_FORMS['mysql']
+
+# What a form with options gets on a node's own connection, where begin, commit and rollback take none
+_PLAIN_BEGIN = (
+    'This database node starts a transaction with a plain BEGIN, or the begin tool: send that, then SET TRANSACTION '
+    '... with execute as its first statement to set its modes. Nothing was sent.'
+)
+_PLAIN_END = (
+    'This database node ends a transaction with a plain {verb}, or the {tool} tool: send that. Nothing was sent, and '
+    'the transaction is as it was.'
+)
+
+
+def _transaction_text(sql: str, mysql: bool, nested: bool) -> Tuple[str, bool]:
+    """Read a text that may start or end a transaction as its words, once from its start.
+
+    Args:
+        sql: The text.
+        mysql: Whether its gaps and comments are MySQL's.
+        nested: Whether block comments nest, as PostgreSQL's do.
+
+    Returns:
+        The words and commas in lower case, one space between them, and whether a comment MySQL runs holds any of
+        the text; ``''`` for a text that holds anything else, or a second statement.
+
+    Raises:
+        StatementError: A comment never closes.
+    """
+    words: List[str] = []
+    at, ended, ran, inside = 0, False, False, False
+    while at < len(sql):
+        if mysql:
+            gap, run = _MYSQL_GAP.match(sql, at), _MYSQL_RUN_COMMENT.match(sql, at)
+            if gap or run:
+                ran, inside, at = ran or bool(run), inside or bool(run), (gap or run).end()
+                continue
+            if inside and sql.startswith('*/', at):
+                inside, at = False, at + 2
+                continue
+            after = _block_comment(sql, at, nested) if sql.startswith('/*', at) else at
+        else:
+            after = _skip_gap(sql, at, nested)
+        if after > at:
+            at = after
+            continue
+        if sql[at] == ';':
+            # PostgreSQL passes over empty statements on either side, MySQL only over those that follow
+            if mysql and not words:
+                return '', False
+            ended, at = bool(words), at + 1
+            continue
+        word = _SQL_WORD.match(sql, at)
+        text = word[0].lower() if word else sql[at]
+        if ended or not (word or text == ',') or not (words or text in _TRANSACTION_STARTS):
+            return '', False
+        words.append(text)
+        at += len(text)
+    return ('', False) if inside else (' '.join(words), ran)
+
+
+def transaction_control(sql: str, dialect: str) -> Optional[Tuple[str, bool]]:
+    """Read a statement that starts, commits or rolls back a transaction, as its database reads it.
+
+    Args:
+        sql: What a caller sent with ``execute``.
+        dialect: The database's SQLAlchemy dialect name.
+
+    Returns:
+        The tool it stands for (``begin``, ``commit`` or ``rollback``) and whether it is the plain form: no option,
+        and nothing of it in a comment only some servers run. None for anything else, such as a text of several
+        statements, a savepoint's statements, SET TRANSACTION, MariaDB's block (BEGIN NOT ATOMIC) and a text the
+        database refuses (END on MySQL).
+    """
+    mysql = dialect in ('mysql', 'mariadb')
+    try:
+        text, ran = _transaction_text(sql, mysql, nested=not mysql and dialect != 'sqlite')
+    except StatementError:
+        return None
+    for tool, form in _TRANSACTION_FORMS.get(dialect, _TRANSACTION_FORMS['postgresql']).items():
+        match = re.fullmatch(form, text)
+        if match:
+            return tool, not (match[1] or ran)
+    return None
+
+
+# The first words of a statement that starts or ends a transaction on PostgreSQL; ROLLBACK and PREPARE are read on
+_CONTROL_WORDS = frozenset(('begin', 'start', 'commit', 'end', 'abort'))
+
+# CREATE FUNCTION or PROCEDURE, with OR REPLACE or without: a body of PostgreSQL 14 (BEGIN ATOMIC ... END) holds
+# statements of its own, so a ; inside it ends no statement of the text. Only BEGIN ATOMIC opens one, as the
+# server's grammar reads it: psql opens one at any BEGIN of the head, so a function named begin would hide the rest
+_ROUTINE_HEADS = (('create', 'function'), ('create', 'procedure'))
+_REPLACING_HEADS = (('create', 'or', 'replace', 'function'), ('create', 'or', 'replace', 'procedure'))
+
+# What a text of several statements that would end the pipe's transaction gets, before anything is sent
+_SEVERAL_WITH_AN_END = (
+    'This text holds several statements, and one of them starts or ends a transaction: inside the transaction open '
+    'on this pipe it would end that transaction, and the commit or rollback after it would keep or undo nothing. '
+    'Send them one call each (a plain BEGIN, COMMIT or ROLLBACK does what its tool does). Nothing was sent, and the '
+    'transaction is as it was.'
+)
+
+
+def _starts_or_ends(words: List[str]) -> bool:
+    """Whether a statement's first words start or end a transaction: savepoint statements and SET TRANSACTION do not."""
+    if words[:1] and words[0] in _CONTROL_WORDS:
+        return True
+    if words[:1] == ['rollback']:
+        rest = words[2:] if words[1:2] in (['work'], ['transaction']) else words[1:]
+        return rest[:1] != ['to']
+    return words[:2] == ['prepare', 'transaction']
+
+
+def several_with_an_end(sql: str, conforming: bool = True) -> bool:
+    """Read a PostgreSQL text as the server splits it: several statements, one of which starts or ends a transaction?
+
+    Statements are split at a ; outside strings, comments, dollar quotes and parentheses, and outside the body of a
+    CREATE FUNCTION or PROCEDURE (BEGIN ATOMIC ... END, CASE ... END inside it), as the server splits them. The
+    text is read as the server reads it with ``standard_conforming_strings`` as ``conforming`` says: on, its
+    default, a backslash in a '' string is an ordinary character; off, it starts an escape.
+
+    Args:
+        sql: What a caller sent with ``execute``.
+        conforming: The session's ``standard_conforming_strings``, True for on.
+
+    Returns:
+        True for more than one statement with such a statement among them. False otherwise, and for a text the
+        scanner cannot read: PostgreSQL reads the whole of a text before it runs any of it, so one it cannot read
+        runs nothing.
+    """
+    heads: List[List[str]] = []
+    words: List[str] = []
+    began, routine, depth, parens, last = False, False, 0, 0, ''
+    try:
+        _check_text(sql)
+        for kind, start, end in _lex(sql, True, conforming=conforming):
+            # A ; at the top of a statement ends it
+            if kind == _SEMI:
+                if began and not (depth or parens):
+                    heads.append(words)
+                    words, began, routine, depth, parens = [], False, False, 0, 0
+                last = ''
+                continue
+            began = True
+            if kind != _W:
+                last = ''
+                # Parentheses as psql counts them: a ) with none open closes nothing
+                if sql[start:end] == '(':
+                    parens += 1
+                elif sql[start:end] == ')' and parens:
+                    parens -= 1
+                continue
+            word = sql[start:end].lower()
+            # The first four words: the statement's head
+            if len(words) < 4:
+                words.append(word)
+                routine = routine or tuple(words[:2]) in _ROUTINE_HEADS or tuple(words) in _REPLACING_HEADS
+            # Inside a routine's head, BEGIN ATOMIC opens its body, CASE within it another level, and END closes one.
+            # A body holds no body of its own (the server refuses CREATE FUNCTION in one), so inside it BEGIN ATOMIC
+            # is a column and its alias (SELECT begin atomic) and opens nothing
+            if routine and not parens:
+                if (word == 'atomic' and last == 'begin' and not depth) or (word == 'case' and depth):
+                    depth += 1
+                elif word == 'end' and depth:
+                    depth -= 1
+            last = word
+    except StatementError:
+        return False
+    if began:
+        heads.append(words)
+    return len(heads) > 1 and any(_starts_or_ends(head) for head in heads)
+
 
 # ============================================================================
 # Errors
@@ -379,6 +595,24 @@ class SqlSession(ABC):
     def dialect(self) -> str:
         """Return the SQLAlchemy dialect name the database speaks (``postgresql``, ``sqlite``, ``mysql``, ...)."""
 
+    def transaction_control(self, sql: str) -> Optional[Tuple[str, bool]]:
+        """Read ``sql`` as a transaction's start or end (:func:`transaction_control`), as the database reads it.
+
+        The default serves the database door, whose database speaks PostgreSQL or SQLite. The text is read both ways
+        first, and the door is asked which it speaks (a request) only when the two readings differ, which takes a
+        comment PostgreSQL nests and SQLite does not, or a line SQLite's comment runs on past a carriage return.
+
+        Args:
+            sql: What a caller sent with ``execute``.
+
+        Returns:
+            The tool it stands for and whether it is the plain form; None for anything else.
+        """
+        as_postgres, as_sqlite = transaction_control(sql, 'postgresql'), transaction_control(sql, 'sqlite')
+        if as_postgres == as_sqlite:
+            return as_postgres
+        return transaction_control(sql, self.dialect())
+
     @abstractmethod
     def execute(self, sql: str, params: Optional[list], row_mode: str, max_rows: int) -> dict:
         """Run one raw statement: in the open transaction, or as a unit of its own.
@@ -504,7 +738,7 @@ class EngineSqlSession(SqlSession):
     """A pipe's session on R10's ``PipeConnection``: the node's own connection, opened by its first call.
 
     The statements are the ones ``DatabaseInstanceBase`` sent before the seam, on the same connection, under the
-    same locks; nothing here changes what a customer database node does. The node's IGlobal (a
+    same locks; only a BEGIN, COMMIT or ROLLBACK sent as SQL is not sent as it is (``execute``). The node's IGlobal (a
     ``DatabaseGlobalBase``) is shared by every caller of its configuration: it holds the engine, the reflected
     schema and the configured table's column map, and this session reads and publishes them as the instance did.
     """
@@ -584,22 +818,64 @@ class EngineSqlSession(SqlSession):
         """Return the engine's dialect name."""
         return self._glb.engine.dialect.name
 
+    def transaction_control(self, sql: str) -> Optional[Tuple[str, bool]]:
+        """Read ``sql`` as the engine's own dialect does."""
+        return transaction_control(sql, self.dialect())
+
     def execute(self, sql: str, params: Optional[list], row_mode: str, max_rows: int) -> dict:
         """Run one raw statement on the pipe's connection (``PipeConnection.execute``).
+
+        A BEGIN, COMMIT or ROLLBACK is the pipe's own begin or finish, as the database door reads it: sent as any
+        other statement, BEGIN would be a unit of its own that ends at once, and what follows it would be saved
+        statement by statement with nothing left for ROLLBACK to undo. On PostgreSQL, which runs every statement of
+        a text, a text of several that starts or ends a transaction is refused while one is open on the pipe: its
+        COMMIT would save the pipe's transaction, and the commit or rollback after it would answer for nothing. The
+        text is read as the server reads it, by the session's ``standard_conforming_strings``.
 
         A statement naming a database the node's connection does not allow is refused before anything is sent
         (``DatabaseGlobalBase.check_databases``). On a connection that may not write it runs where the database
         refuses a write: a READ ONLY transaction on PostgreSQL, MySQL and MariaDB.
 
         Raises:
+            ValueError: One of them with options, which begin and finish take none of, or such a text of several
+                statements; nothing is sent.
             CredentialRefused: The connection may not write, and a transaction the database cannot make read only
                 is open (``logins.write_refused``); nothing is sent.
         """
         self._glb.check_databases(sql)
-        try:
-            return self.pipe_connection.execute(sql, params, row_mode, max_rows, read_only=self._read_only)
-        except ReadOnlyUnavailableError:
-            raise write_refused(self._glb.connection) from None
+        control = self.transaction_control(sql) if self._transactional else None
+        if control is None:
+            # Read under the pipe's lock, so no begin on another call lands between the reading and the send
+            with self.pipe_connection.held():
+                if self.in_transaction and self.dialect() == 'postgresql' and self._several_with_an_end(sql):
+                    raise ValueError(_SEVERAL_WITH_AN_END)
+                try:
+                    return self.pipe_connection.execute(sql, params, row_mode, max_rows, read_only=self._read_only)
+                except ReadOnlyUnavailableError:
+                    raise write_refused(self._glb.connection) from None
+        tool, plain = control
+        if not plain:
+            raise ValueError(_PLAIN_BEGIN if tool == 'begin' else _PLAIN_END.format(verb=tool.upper(), tool=tool))
+        if tool == 'begin':
+            self.begin()
+        else:
+            self.pipe_connection.finish(commit=tool == 'commit', as_sql=True)
+        return {'rows': [], 'affected_rows': 0}
+
+    def _several_with_an_end(self, sql: str) -> bool:
+        """``several_with_an_end`` by the session's ``standard_conforming_strings``, read for each text.
+
+        A caller can SET it off on the pipe, and then a backslash in a '' string is an escape, so where the strings
+        end, and with them the statements, can differ. Only a text with a backslash can read differently; with the
+        setting unknown it is read both ways.
+        """
+        if several_with_an_end(sql):
+            return True
+        if '\\' not in sql:
+            return False
+        if self.pipe_connection.parameter_status('standard_conforming_strings') == 'on':
+            return False
+        return several_with_an_end(sql, conforming=False)
 
     @property
     def _read_only(self) -> bool:

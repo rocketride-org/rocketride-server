@@ -30,6 +30,7 @@ from ai.common import chat as chat_module
 from ai.common import llm_adapter, llm_base, llm_native_stream
 from ai.common.llm_base import LLMBase
 from ai.common.schema import Question
+from nodes.core import gemini_http
 
 NODES_SRC = Path(__file__).resolve().parents[1] / 'src' / 'nodes'
 while str(NODES_SRC) in sys.path:
@@ -147,9 +148,9 @@ def _gemini(monkeypatch):
     monkeypatch.delenv('GOOGLE_GENAI_HTTP_CLIENT', raising=False)
     module = importlib.import_module('llm_gemini.gemini')
     body = {'error': {'code': 401, 'message': f'API key not valid: sk-{MASKED}', 'status': 'UNAUTHENTICATED'}}
-    options = dict(module.HTTP_OPTIONS)
+    options = dict(gemini_http.HTTP_OPTIONS)
     options['client_args'] = {**options['client_args'], 'transport': _refusal(httpx, body)}
-    monkeypatch.setattr(module, 'HTTP_OPTIONS', options)
+    monkeypatch.setattr(gemini_http, 'HTTP_OPTIONS', options)
     view = _view('rocketride.llm_gemini', {})
     return module.Chat('rocketride.llm_gemini', view.restricted(refuse_params=True), {}, KEY), view
 

@@ -28,14 +28,35 @@ import uuid
 import psutil
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, TYPE_CHECKING, Tuple, Union
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Protocol,
+    Set,
+    TYPE_CHECKING,
+    Tuple,
+    Union,
+)
 from rocketlib import debug, error, warning
-from ai.llm_usage import llm_model_name_within
+from ai.llm_usage import (
+    count_llm_names,
+    is_llm_model_name,
+    is_llm_overflow_name,
+    is_llm_usage_name,
+    llm_model_name_within,
+)
 from ai.constants import (
     CONST_METRICS_SAMPLE_INTERVAL,
     CONST_BILLING_REPORT_INTERVAL,
     CONST_COUNTER_MAX,
+    CONST_METRICS_CLOSING_TIMEOUT,
     CONST_METRICS_STOP_TIMEOUT,
+    CONST_METRICS_WINDOW_WAIT,
     CONST_TIMER_MAX,
     CONST_USAGE_FINAL_FLUSH_SECONDS,
     CONST_USAGE_RETRY_MAX_SECONDS,
@@ -168,6 +189,7 @@ class ProcessTreeReading:
         root_cpu_s: The main process's running CPU total (user + system), in seconds.
         at: When the children were read (``time.time()``).
         children: Each child as ``((pid, start time), its running CPU total in seconds)``.
+        seq: The order the reads were taken in (0: unnumbered); a reading older than the one applied is dropped.
     """
 
     cpu_percent: float
@@ -175,6 +197,7 @@ class ProcessTreeReading:
     root_cpu_s: float
     at: float
     children: List[Tuple[Tuple[int, float], float]]
+    seq: int = 0
 
 
 def _finite(value: Any, most: float = CONST_TIMER_MAX) -> Optional[float]:
@@ -460,6 +483,23 @@ class ControlUsage:
     ended: bool = False
 
 
+class SampleEnd(NamedTuple):
+    """
+    What a sample is held to when it is accumulated after a wait: taken as its reading ends, before the wait.
+
+    Attributes:
+        at: When it ends, epoch seconds.
+        busy: Whether it was busy (``TaskMetrics._take_busy``).
+        in_flight: Each control's in-flight milliseconds of the window up to then (``InFlightTime.window_ms``).
+        weights: What each control's requests had measured up to then (``TaskMetrics._control_weights``).
+    """
+
+    at: float
+    busy: bool
+    in_flight: Dict[str, float]
+    weights: Dict[str, float]
+
+
 @dataclass
 class InFlightTime:
     """
@@ -637,9 +677,11 @@ class UsageSink:
         self._refused: List[Dict[str, Any]] = []
         # The outage, while writes fail: when it began (monotonic seconds) and the attempts that failed in it
         self._outage: Optional[Dict[str, float]] = None
-        # The backoff: the flushes the last wait spans, and how many of them are still to be skipped
-        self._backoff: int = 0
-        self._skips: int = 0
+        # Per-increment backoff after a failed write: {increment_id: {'backoff': flushes, 'skips': remaining}}.
+        # Tracked per increment so one row that keeps failing never blocks or backs off other rows.
+        self._retry: Dict[str, Dict[str, int]] = {}
+        # Open-entry increment ids brought in via adopt() under an active outage
+        self._adopted_outage_ids: Set[str] = set()
 
     def post(self, usage: 'TraceUsage', tokens: Dict[str, float], requests: int = 0) -> None:
         """
@@ -723,7 +765,7 @@ class UsageSink:
 
     async def flush(self, force: bool = False) -> None:
         """
-        Write what is waiting: first the writes that went unanswered, then the open entries, one ledger row at a time.
+        Write what is waiting: fresh unanswered writes, open entries, then due failed retries, one ledger row at a time.
 
         A write that went unanswered is retried under its SAME increment id:
         the ledger records applied increment ids with the addition in one
@@ -735,12 +777,18 @@ class UsageSink:
         into its open entry, so each row holds at most one of each, however
         long an outage lasts.
 
-        The first write that fails ends the flush (the ledger is down; the
-        rest wait, merged per row) and backs the next attempt off: the next
-        flush, then after 2, 4, 8 ... flushes, up to
-        ``CONST_USAGE_RETRY_MAX_SECONDS``. Its first failure is one error line
-        for the whole outage, and the flush that writes everything waiting is
-        one line saying it recovered. An increment the ledger refuses for good
+        A failed write backs THAT increment off: the next flush, then after 2,
+        4, 8 ... flushes, up to ``CONST_USAGE_RETRY_MAX_SECONDS``, moving it to
+        the back of ``_unconfirmed``. A failed fresh write skips the other
+        fresh writes of the pass, not the due retries; a failed retry ends the
+        pass. Each increment backs off on its own, so during an outage the
+        attempts grow with the number of rows. On later flushes, increments that
+        have not failed yet (fresh unanswered writes and open entries for other
+        rows) are written before due retries, so one row whose write keeps
+        failing cannot block other rows in the sink or in the process-wide
+        carrier. Its first failure is one error line for the whole outage, and
+        the flush that writes every failed increment is one line saying it
+        recovered. An increment the ledger refuses for good
         (``UsageRefusedError``: its validation would refuse every retry) is
         logged once and dropped, for the owner to name on the ops stream
         (``take_refused``). Nothing else is ever dropped: any other exception,
@@ -751,34 +799,71 @@ class UsageSink:
         """
         if not self._pending and not self._unconfirmed:
             return
-        # Step 1: within the backoff, nothing is tried; posts keep merging per row
-        if self._skips > 0 and not force:
-            self._skips -= 1
-            return
         post = self._post
         if post is None:
             from ai.account import account
 
             post = account.apply_usage
 
-        # Step 2: the writes that went unanswered, each under its own id
-        for increment_id, pending in list(self._unconfirmed.items()):
-            if not await self._write(post, increment_id, pending):
-                return
+        async def _drain_pending() -> bool:
+            waiting = {pending['row']['idempotency_key'] for pending in self._unconfirmed.values()}
+            for key in [key for key in self._pending if key not in waiting]:
+                pending = self._pending.pop(key, None)
+                if pending is None:
+                    continue
+                self._unconfirmed[pending['increment_id']] = pending
+                if not await self._write(post, pending['increment_id'], pending):
+                    return False
+            return True
 
-        # Step 3: the open entries, one row at a time, detached then written;
-        # a row whose earlier write is still unanswered keeps merging
-        waiting = {pending['row']['idempotency_key'] for pending in self._unconfirmed.values()}
-        for key in [key for key in self._pending if key not in waiting]:
-            pending = self._pending.pop(key, None)
+        # Snapshot existing retries before fresh writes run so a brand-new failure is not
+        # retried in the same flush, and a failing fresh row does not starve existing retries.
+        prior_retries = set(self._retry)
+        fresh_failed = False
+
+        # Step 1: unanswered writes that have not failed yet (e.g. adopted before an attempt)
+        for increment_id, pending in list(self._unconfirmed.items()):
+            if increment_id in self._retry:
+                continue
+            if not await self._write(post, increment_id, pending):
+                fresh_failed = True
+                break
+
+        # Step 2: open entries for rows with no unanswered write
+        if not fresh_failed and not await _drain_pending():
+            fresh_failed = True
+
+        # Step 3: previously failed writes whose per-increment backoff has elapsed,
+        # in the rotation order maintained by _failed so newer lower-backoff failures
+        # cannot starve older retries with higher backoff
+        due = []
+        for increment_id in list(self._unconfirmed):
+            if increment_id not in prior_retries:
+                continue
+            state = self._retry.get(increment_id)
+            if state is None:
+                continue
+            if state['skips'] > 0 and not force:
+                state['skips'] -= 1
+                continue
+            due.append(increment_id)
+
+        unblocked = False
+        for increment_id in due:
+            pending = self._unconfirmed.get(increment_id)
             if pending is None:
                 continue
-            self._unconfirmed[pending['increment_id']] = pending
-            if not await self._write(post, pending['increment_id'], pending):
+            if not await self._write(post, increment_id, pending):
                 return
+            unblocked = True
 
-        # Step 4: every write went through: an outage is over
-        self._recovered()
+        # Step 4: a retry that just succeeded may have unblocked a row's open entry
+        if unblocked and not await _drain_pending():
+            return
+
+        # Step 5: no increment is still failing: an outage is over
+        if not self._retry:
+            self._recovered()
 
     async def _write(self, post: Callable[..., Any], increment_id: str, pending: Dict[str, Any]) -> bool:
         """
@@ -800,12 +885,16 @@ class UsageSink:
         from ai.account.base import UsageRefusedError
 
         key = pending['row']['idempotency_key']
+        timeout = max(CONST_BILLING_REPORT_INTERVAL, 1e-9)
         try:
-            await post(
-                amount=pending['amount'],
-                request_count=pending['request_count'],
-                increment_id=increment_id,
-                **pending['row'],
+            await asyncio.wait_for(
+                post(
+                    amount=pending['amount'],
+                    request_count=pending['request_count'],
+                    increment_id=increment_id,
+                    **pending['row'],
+                ),
+                timeout=timeout,
             )
         except UsageRefusedError as e:
             # Refused for good (its validation): every retry would be refused
@@ -814,6 +903,8 @@ class UsageSink:
             # ValueError (a decode or a driver's validation error) may come
             # from a transient path, and is retried below with the rest
             self._unconfirmed.pop(increment_id, None)
+            self._adopted_outage_ids.discard(increment_id)
+            self._retry.pop(increment_id, None)
             self._refused.append(
                 {
                     'key': key,
@@ -830,10 +921,15 @@ class UsageSink:
                 f'{pending["amount"]} {pending["row"].get("resource")}, {pending["request_count"]} request(s): {e}'
             )
             return True
+        except asyncio.TimeoutError:
+            self._failed(key, increment_id, TimeoutError(f'ledger write timed out after {timeout:g} s'))
+            return False
         except Exception as e:
             self._failed(key, increment_id, e)
             return False
         self._unconfirmed.pop(increment_id, None)
+        self._adopted_outage_ids.discard(increment_id)
+        self._retry.pop(increment_id, None)
         return True
 
     def _failed(self, key: str, increment_id: str, failure: Exception) -> None:
@@ -845,10 +941,14 @@ class UsageSink:
             increment_id: The increment whose write failed.
             failure: What the write raised.
         """
-        # Step 1: the next wait, in flushes: the next one, then twice the last, up to the cap
+        # Step 1: this increment's next wait, in flushes: the next one, then twice the last, up to the cap;
+        # rotate it to the back so equal-backoff retries take turns instead of head-of-line blocking
         cap = max(1, int(CONST_USAGE_RETRY_MAX_SECONDS // max(CONST_BILLING_REPORT_INTERVAL, 1e-9)))
-        self._backoff = min(max(1, self._backoff * 2), cap)
-        self._skips = self._backoff - 1
+        prev = self._retry.get(increment_id, {'backoff': 0})['backoff']
+        backoff = min(max(1, prev * 2), cap)
+        self._retry[increment_id] = {'backoff': backoff, 'skips': backoff - 1}
+        if increment_id in self._unconfirmed:
+            self._unconfirmed[increment_id] = self._unconfirmed.pop(increment_id)
 
         # Step 2: one error line for the outage (unbilled usage until it ends: an operator must see it)
         if self._outage is None:
@@ -863,14 +963,17 @@ class UsageSink:
         debug(f'[TaskMetrics] Usage ledger still failing (attempt {int(self._outage["failures"])}): {failure}')
 
     def _recovered(self) -> None:
-        """Every waiting write went through: the backoff resets, and an outage that was on is reported over."""
-        self._backoff, self._skips = 0, 0
+        """Every failed increment went through: the backoff resets, and an outage that was on is reported over."""
+        # An outage adopted from another sink is over only once its open entries are written too
+        if self._adopted_outage_ids:
+            return
+        self._retry.clear()
         if self._outage is None:
             return
         outage, self._outage = self._outage, None
         warning(
             f'[TaskMetrics] Usage ledger writes recovered after {int(outage["failures"])} failed attempt(s) over '
-            f'{time.monotonic() - outage["since"]:.0f} s: every waiting increment is written'
+            f'{time.monotonic() - outage["since"]:.0f} s: every failed increment is written'
         )
 
     def take_refused(self) -> List[Dict[str, Any]]:
@@ -889,7 +992,10 @@ class UsageSink:
 
         Its unanswered writes keep their own ids (each may have committed);
         its open entries, never sent, merge into this sink's open entry of
-        the same row.
+        the same row. Each unanswered write keeps its own backoff, and an
+        active outage (start time and failure count) is carried over or
+        merged so one outage still pairs one start line with one recovery
+        line.
 
         Args:
             other: The sink handing its increments on.
@@ -898,15 +1004,28 @@ class UsageSink:
             How many increments were taken.
         """
         taken = len(other._unconfirmed) + len(other._pending)
+        adopted_pending_ids: Set[str] = set()
         self._unconfirmed.update(other._unconfirmed)
+        self._retry.update(other._retry)
         for key, pending in other._pending.items():
             mine = self._pending.get(key)
             if mine is None:
                 self._pending[key] = pending
+                adopted_pending_ids.add(pending['increment_id'])
             else:
                 mine['amount'] += pending['amount']
                 mine['request_count'] += pending['request_count']
-        other._unconfirmed, other._pending = {}, {}
+                adopted_pending_ids.add(mine['increment_id'])
+        other._unconfirmed, other._pending, other._retry = {}, {}, {}
+        other._adopted_outage_ids.clear()
+        if taken and other._outage is not None:
+            self._adopted_outage_ids.update(adopted_pending_ids)
+            if self._outage is None:
+                self._outage = dict(other._outage)
+            else:
+                self._outage['since'] = min(self._outage['since'], other._outage['since'])
+                self._outage['failures'] += other._outage['failures']
+            other._outage = None
         return taken
 
     @property
@@ -996,6 +1115,16 @@ class MetricsSampler(Protocol):
             averaged over a past window (a pod's) adds as a third item when that
             window ended, ``time.time()`` seconds or None when unknown: a window
             that ended before readiness is not billed.
+
+        A sampler may also have ``async cpu_seconds() -> Optional[float]``: the
+        CPU the container has used in all, a running total, or None when it
+        cannot be read now. It bills in place of the percent: its difference
+        between two readings is the CPU of that stretch up to the reading's
+        moment, which a rate cannot say for the last stretch of a task. Two
+        more attributes bound a total the task could alter: ``cpu_limit``, the
+        cores its container can use at most, and ``last_window``, the newest
+        ``(start, end, CPU seconds)`` measured outside the container, also when
+        ``sample`` gave None for want of the memory.
         """
         ...
 
@@ -1110,6 +1239,9 @@ class TaskMetrics:
         if sampler is not None:
             self.sample_interval = max(self.sample_interval, sampler.min_interval)
         self._on_update_callback = on_update_callback
+        # Controls whose shown tokens or advisory counts mutated since the last
+        # engine status poll (covers post-completion >MET* and CPU-share settlements).
+        self._dirty_controls: set[str] = set()
 
         # Per-trace accumulators: traceId -> the owning control and its
         # usage. Fresh with every engine start, like everything here.
@@ -1158,8 +1290,8 @@ class TaskMetrics:
         # The LLM counts a tree whose pricing failed already showed on its
         # control, with when (R520): its late copy is claimed as a new tree, and
         # shows only what it adds (_finalize_advisory). Forgotten after the
-        # closed-tree window, as _final_usage is
-        self._advisory_shown: Dict[int, Tuple[float, Dict[str, int]]] = {}
+        # closed-tree window, as _final_usage is (OrderedDict so expired entries pop in O(1))
+        self._advisory_shown: 'OrderedDict[int, Tuple[float, Dict[str, int]]]' = OrderedDict()
         # What the sink has already posted per resource, so the engine owner's
         # cumulative debit never charges a caller's request a second time
         self._attributed: Dict[str, float] = {}
@@ -1204,12 +1336,52 @@ class TaskMetrics:
         # The engine's end measured no CPU since the loop's last sample
         # (_final_sample): its split weighs only what that sample measured
         self._end_unmeasured: bool = False
+        # The final sample is taken: the final report settles the run, and no sample adds to it any more
+        self._final_taken: bool = False
+        #: What each control's requests had measured at the end of the last sample of a pipeline
+        #: that reported down (_close_gate): the time after it takes nothing from that.
+        self._closing_weights: Dict[str, float] = {}
+        # The container's running CPU total: its last reading and when that read began (None: the
+        # next one is the baseline), the baseline's own two, and what the readings add up to since the gate opened
+        self._odo_prev: Optional[float] = None
+        self._odo_at: Optional[float] = None
+        self._odo_base: Tuple[float, float] = (0.0, 0.0)
+        self._odo_ms: float = 0.0
+        # Core-seconds of the CPU limit that the windows below say the container did not use since the
+        # baseline: a total the task altered never bills them (_add_total)
+        self._unused_s: float = 0.0
+        # The same since the last total that counted
+        self._unused_new_s: float = 0.0
+        # What the windows measured outside the container add up to, and where the last one ended:
+        # a total the task altered never bills less (_note_window)
+        self._floor_ms: float = 0.0
+        self._window_end: float = 0.0
+        # What was billed since the gate opened, by either: a total read after a stretch the rate billed adds the rest only
+        self._billed_ms: float = 0.0
+        # How many times the gate opened: a baseline read for an earlier opening is not this one's
+        self._open_gen: int = 0
+        # The loop took a busy flag for a tree read still out (a stop's sample must not lose it)
+        self._busy_taken_by_loop: bool = False
+        # The order psutil reads were taken in, and the last applied
+        self._read_seq: int = 0
+        self._applied_seq: int = 0
+        # What closes the billing gate when the pipeline reports down: one last reading first. And when it
+        # reported that, while the reading is out
+        self._closing_task: Optional[asyncio.Task] = None
+        self._billing_closes_at: Optional[float] = None
+        # The reading that takes the baseline when the gate opens (kept so it is not collected)
+        self._baseline_task: Optional[asyncio.Task] = None
         # The split timers (ms, the highest seen) of each open tree nobody has
         # claimed yet. With the closed ones waiting in _orphans, they are a
         # request's figures whose payer is not known yet: the tree weighs in
         # the split like a control, its share reserved until the claim lands
         # or the tree is given up
         self._unclaimed: Dict[int, Dict[str, float]] = {}
+        # Full open buckets (all timers and counters, highest seen) for open
+        # trees that arrived before their claim: dirty-trace snapshots omit
+        # unchanged open traces once written, so adopting them once the claim
+        # lands recovers every timer/counter without waiting for another copy.
+        self._unclaimed_buckets: Dict[int, Dict[str, Any]] = {}
         # On a shared engine, per unclaimed tree: the split timers (thread and
         # child CPU) already weighed in a split, and the share of the split reserved for
         # it (ms), posted to its control when the claim lands. A tree given up
@@ -1219,6 +1391,7 @@ class TaskMetrics:
         # pays for it (_give_up)
         self._weighed: Dict[int, Dict[str, float]] = {}
         self._reserved: Dict[int, float] = {}
+        self._reserved_claims: Dict[int, Tuple[ControlUsage, str]] = {}
         # Per tree given up since the last split: the thread and child CPU (ms) it
         # measured that no split weighed. It weighs in the next split only, its
         # share charged to nobody, so the window's other callers never pay it
@@ -1328,21 +1501,368 @@ class TaskMetrics:
         server's CPU samples count from here, so what the engine used before,
         starting up, is never charged. The sample it lands in counts only the
         time after it: its duration and, under a runtime's sampler, its CPU,
-        a percent over that time (psutil's CPU is the tree's measured total
-        since the last sample, taken whole). Resource metrics (peaks,
+        what the container's running total added since then or a percent over
+        that time (psutil's CPU is the tree's measured total since the last
+        sample, taken whole). Resource metrics (peaks,
         averages) are tracked regardless of this flag. A report after the
         pipeline went down still charges what the engine used while it was up.
         """
+        if value and self._closed:
+            self._settle_closed()
+        self._billing_closes_at = None
+        if value:
+            # Up again before the last reading of a down report was through: the gate stays open
+            self._cancel_closing()
         if value and self._billing_gated:
             debug('[TaskMetrics] Pipeline ready — billing accumulation started')
             self._billing_opened_at = time.time()
+            # What the container used until now is startup's: its total at this moment is the baseline
+            self._open_gen += 1
+            self._odo_prev = self._odo_at = None
+            # What the last run was billed beyond its windows is no debt of this one
+            self._odo_ms = self._floor_ms = self._billed_ms = 0.0
+            if self._has_odometer():
+                try:
+                    self._baseline_task = asyncio.ensure_future(self._take_baseline(self._open_gen))
+                except RuntimeError:
+                    # No event loop here: the first sample of the loop is the baseline
+                    pass
         elif not value:
             self._billing_opened_at = None
         self._billing_gated = not value
 
+    def _settle_closed(self) -> None:
+        """
+        The pipeline is coming up again: split the CPU it used before it went down among those it ran for then.
+
+        Left to the next report, it would be split among the callers of both
+        runs. No CPU was measured after that run's last sample, so the
+        in-flight time since then is dropped. A split that fails leaves the CPU
+        to the next report, as a report that fails does.
+        """
+        try:
+            self._bill_cpu()
+        except Exception as e:  # noqa: BLE001 - the pipeline is up whatever the split did
+            error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
+        now = time.monotonic()
+        for record in self._in_flight.values():
+            self._advance(record, now)
+            record.window_ms = min(record.window_ms, record.measured_ms)
+
+    def _cancel_closing(self) -> None:
+        """Drop a last reading that was to close the gate: the pipeline came back."""
+        task, self._closing_task = self._closing_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def close_billing(self) -> None:
+        """
+        The pipeline reported down: take one last reading of what the task used, then close the billing gate.
+
+        ``set_service_up(False)`` closes the gate at once, and the CPU used
+        since the last sample, the tail of the run, was then never billed. Here
+        the gate stays open for one reading (``sample_now``), and closes after
+        it, so what the engine used up to its own report is billed and what it
+        uses after (shutting down) is not, but for what it used until the
+        reading was taken: a fraction of a second as a rule, as at the opening,
+        and never more than ``CONST_METRICS_CLOSING_TIMEOUT``. The reading runs
+        on a task: the caller is the engine's stdout reader, which waits for no
+        runtime. ``stop_monitoring`` waits for it. Needs a running event loop.
+        """
+        if self._billing_gated or (self._closing_task is not None and not self._closing_task.done()):
+            return
+        self._billing_closes_at = time.time()
+        self._closing_task = asyncio.ensure_future(self._close_billing(self._billing_closes_at))
+
+    async def _close_billing(self, closes_at: float) -> None:
+        """
+        The reading, then the gate: closed whatever the reading did, unless the pipeline is up again.
+
+        Args:
+            closes_at: The down report's time (``_billing_closes_at``).
+        """
+        try:
+            await self.sample_now()
+        except asyncio.CancelledError:
+            # The pipeline is up again (set_service_up cancelled this): the gate stays open
+            raise
+        except Exception as e:  # noqa: BLE001 - the tail is lost at worst, and the gate closes
+            debug(f'[TaskMetrics] The last reading before the gate closed failed: {e}')
+        # When the sample measured nothing: what the requests used since the one before it is no weight
+        self._close_after(closes_at, {})
+
+    def _close_gate(self, weights: Dict[str, float]) -> None:
+        """
+        Nothing after this is billed until the pipeline is up again.
+
+        Args:
+            weights: What each control's requests had measured at the end of the last sample (``_control_weights``).
+        """
+        self._billing_gated = True
+        self._billing_opened_at = None
+        self._closing_weights = weights
+
+    def _close_after(self, closes_at: Optional[float], weights: Dict[str, float]) -> None:
+        """
+        Close the gate after a sample that was billed, when it began after the down report.
+
+        Another one queued behind it would bill the shutdown. A gate that is
+        closed already keeps the weights it closed with: a spawned engine still
+        running at the final sample is read once more, and what its requests
+        measured by then is the shutdown's too.
+
+        Args:
+            closes_at: The down report's time as the sample began (``_billing_closes_at``), None without one.
+            weights: What each control's requests had measured at the sample's end.
+        """
+        if not self._billing_gated and closes_at is not None and closes_at == self._billing_closes_at:
+            self._close_gate(weights)
+
+    def _control_weights(self) -> Dict[str, float]:
+        """What each control's requests measured since the last report, up to now: its split weight (ms) by control key."""
+        opened = self._open_totals()
+        weights: Dict[str, float] = {}
+        for key, control in self._controls.items():
+            running = opened.get(key, {})
+            weights[key] = _cpu_weight(
+                {
+                    name: control.closed.get(name, 0.0) + running.get(name, 0.0) - control.seen.get(name, 0.0)
+                    for name in CONST_SPLIT_TIMERS
+                }
+            )
+        return weights
+
+    @property
+    def _closed(self) -> bool:
+        """Whether the pipeline reported down and its last sample is over: no CPU is measured from there on."""
+        return self._billing_gated and self._billing_closes_at is not None
+
+    async def sample_now(self) -> None:
+        """
+        Take one billing sample now, covering the time since the last one, and keep the loop going.
+
+        For the moments just before a task's end: the engine's down report
+        (``close_billing``), and a stop signal (``TaskEngine.stop_task``), after
+        which the task may not be there to read. A sample that bills nothing
+        (the gate is closed, no reading, the process gone) leaves everything as
+        it was. It waits ``CONST_METRICS_CLOSING_TIMEOUT`` for the runtime at most.
+        """
+        if self._billing_gated:
+            return
+        try:
+            await asyncio.wait_for(self._sample_now(), CONST_METRICS_CLOSING_TIMEOUT)
+        except asyncio.TimeoutError:
+            debug('[TaskMetrics] The last reading did not finish in time: the tail is billed as far as seen')
+
+    async def _sample_now(self) -> None:
+        """One sample under the metrics lock, as the final sample takes it but without ending the run's sampling."""
+        await self._baseline_read()
+        async with self._metrics_lock:
+            last = self._sample_start()
+            if last is None or self._billing_gated or self._final_taken:
+                return
+            billed_to = await self._sample_since(last, final=False)
+            if billed_to is not None:
+                self._last_sample_time = billed_to
+
+    async def _baseline_read(self) -> None:
+        """Wait for a baseline still being read: it is the opening's, and no sample's total may take its place."""
+        baseline = self._baseline_task
+        if baseline is not None and not baseline.done():
+            await asyncio.wait({baseline})
+
+    def _sample_start(self) -> Optional[float]:
+        """
+        Where the next sample's interval starts: the last sample, or, for a runtime read by its running total, the gate opening.
+
+        Returns:
+            Epoch seconds, or None when no sample has been taken and none can start from the gate.
+        """
+        if self._last_sample_time is not None:
+            return self._last_sample_time
+        return self._billing_opened_at if self._has_odometer() else None
+
+    def _has_odometer(self) -> bool:
+        """Whether the runtime's sampler can read the container's running CPU total."""
+        return self._sampler is not None and callable(getattr(self._sampler, 'cpu_seconds', None))
+
+    async def _read_odometer(self) -> Optional[float]:
+        """
+        The container's running CPU total, in seconds.
+
+        Returns:
+            The reading, or None when the sampler has no total or it could not be read now.
+        """
+        if not self._has_odometer():
+            return None
+        try:
+            return await self._sampler.cpu_seconds()
+        except Exception as e:  # noqa: BLE001 - a reading that fails is a missing one
+            debug(f'[TaskMetrics] The container CPU total could not be read: {e}')
+            return None
+
+    def _take_container_cpu(
+        self, odo: Optional[float], began: float, rate_seconds: Optional[float], ended: Optional[float] = None
+    ) -> bool:
+        """
+        Work out the CPU of one sample of a container with a running total (``_sample_cpu_ms``).
+
+        The total bills: what it adds up to since the gate opened, less what was
+        billed. A sample without one is billed by the sampler's percent, and the
+        next total adds only what is beyond that, so no CPU is billed twice. A
+        percent of a past window (a pod's) may hold CPU a total billed already:
+        that sample is billed what the windows add up to beyond what was billed.
+        The first total after an opening whose baseline could not be read is the
+        baseline, and that sample is billed by the percent too.
+
+        Args:
+            odo: The container's CPU total in seconds, None when it could not be read.
+            began: When its read began, epoch seconds.
+            rate_seconds: The seconds the percent stands for, None when there is no percent for this sample.
+            ended: When its read ended; None for now.
+
+        Returns:
+            Whether the sample was measured, by either.
+        """
+        self._sample_cpu_ms = 0.0
+        if self._billing_gated:
+            return rate_seconds is not None
+        if odo is not None and self._billing_opened_at is not None and began < self._billing_opened_at:
+            # Read for an earlier opening
+            odo = None
+        baseline = odo is not None and self._odo_prev is None
+        if baseline and self._last_sample_time is not None and began < self._last_sample_time:
+            # The time since this read is billed already (a stop's sample, by the percent): not a start to add from
+            baseline, odo = False, None
+        if baseline:
+            self._odo_base = self._odo_prev, self._odo_at = odo, began
+            self._unused_s = self._unused_new_s = 0.0
+        window = getattr(self._sampler, 'last_window', None)
+        # The average of a window that ends after the down report holds the shutdown's CPU; what it adds up to does not
+        cut = window is not None and self._billing_closes_at is not None and window[1] > self._billing_closes_at
+        if odo is not None and not baseline and self._add_total(odo, began, time.time() if ended is None else ended):
+            due_ms = self._unbilled_ms()
+        elif cut or (window is not None and rate_seconds is not None and self._odo_prev is not None and not baseline):
+            # Nothing beyond it yet: no reading, and the next total has this time
+            due_ms = self._unbilled_ms() or None
+        elif rate_seconds is None:
+            due_ms = None
+        else:
+            due_ms = self._cpu_percent_raw * rate_seconds * 10.0
+        if due_ms is not None:
+            self._billed_ms += due_ms
+            self._sample_cpu_ms = due_ms
+        if baseline:
+            self._odo_ms = self._billed_ms
+        return due_ms is not None
+
+    def _unbilled_ms(self) -> float:
+        """The CPU (ms) measured since the gate opened, by the total or by whole windows outside, not billed yet."""
+        return max(0.0, max(self._odo_ms, self._floor_ms) - self._billed_ms)
+
+    def _add_total(self, odo: float, began: float, ended: float) -> bool:
+        """
+        Add a reading of the running total to the run's: its difference from the last one.
+
+        With a CPU limit from the sampler (a pod's, whose total the task could
+        alter), the difference is at most what those cores could do from the
+        start of the last read to the end of this one, and all of them
+        together at most what they could do since the baseline: the reads' own time, which two
+        differences share, counts once. Where a window measured outside covers
+        the time, both are at most what that window says (``_unused_s``, and
+        ``_unused_new_s`` of the time since the last read), so an altered total
+        can add only in the time no window covers yet, and no more than the
+        task could by really using its cores then. What is over that stays in
+        the total for the next reading; no honest total is over it.
+        Never this machine's cores: the container may run on a bigger one.
+
+        Args:
+            odo: The container's CPU total in seconds.
+            began: When its read began, epoch seconds.
+            ended: When its read ended.
+
+        Returns:
+            False for a total lower than the last, or, with a CPU limit, read before it: no reading, it arrived
+            late or was altered.
+        """
+        cores = getattr(self._sampler, 'cpu_limit', None)
+        if odo < self._odo_prev or (cores and began < self._odo_at):
+            return False
+        if cores:
+            # A window's unused time counts up to the window's end, which may be after the read's
+            late_s = max(0.0, self._window_end - ended)
+            base, base_at = self._odo_base
+            most = min(
+                self._odo_prev + (ended - self._odo_at) * cores - max(0.0, self._unused_new_s - late_s * cores),
+                base + (ended - base_at) * cores - max(0.0, self._unused_s - late_s * cores),
+            )
+            odo = min(odo, max(self._odo_prev, most))
+        self._odo_ms += (odo - self._odo_prev) * 1000.0
+        # The reading itself, not a sum: rounded up, the same total read again would be lower than the last
+        self._odo_prev, self._odo_at = odo, began
+        self._unused_new_s = 0.0
+        return True
+
+    def _note_window(self) -> None:
+        """
+        Add the window of the sampler's last reading to the CPU known from outside the container.
+
+        Only whole windows inside the time that is billed count, each once, so
+        what they add up to is never more than the task used. A window that
+        began before the gate opened holds startup's CPU; one that overlaps the
+        last (by more than the second the API's timestamps are rounded to) would
+        count the overlap twice. Of one that ends after the pipeline's down
+        report, what the shutdown could have used by the CPU limit does not
+        count: all of it without a limit.
+
+        What the container could have used in the window by its CPU limit and
+        did not is kept too, for the time since the baseline that no window
+        covered before: the most a total may add (``_add_total``).
+        """
+        window = getattr(self._sampler, 'last_window', None)
+        if window is None or self._billing_opened_at is None:
+            return
+        start, end, cpu_s = window
+        if end <= self._window_end:
+            return
+        cores = getattr(self._sampler, 'cpu_limit', None)
+        if start >= max(self._billing_opened_at, self._window_end - 1.0):
+            after_s = 0.0 if self._billing_closes_at is None else max(0.0, end - self._billing_closes_at)
+            if after_s:
+                self._floor_ms += max(0.0, cpu_s - after_s * cores) * 1000.0 if cores else 0.0
+            else:
+                self._floor_ms += cpu_s * 1000.0
+        if cores and self._odo_prev is not None:
+            fresh_s = end - max(start, self._window_end, self._odo_base[1])
+            self._unused_s += max(0.0, fresh_s * cores - cpu_s)
+            new_s = end - max(start, self._window_end, self._odo_at)
+            self._unused_new_s += max(0.0, new_s * cores - cpu_s)
+        self._window_end = end
+
+    async def _take_baseline(self, generation: int) -> None:
+        """
+        When the gate opens: read the total once, so what the task used before is not billed.
+
+        A read that fails is made once more at once: without a baseline, what the task uses until the
+        next sample is billed by the percent, which in a pod may not say anything yet.
+
+        Args:
+            generation: The opening this baseline is for; one that the gate has closed and opened since is not it.
+        """
+        began = time.time()
+        odo = await self._read_odometer()
+        if odo is None:
+            began = time.time()
+            odo = await self._read_odometer()
+        async with self._metrics_lock:
+            if odo is not None and generation == self._open_gen and self._odo_prev is None:
+                self._odo_base = self._odo_prev, self._odo_at = odo, began
+                self._unused_s = self._unused_new_s = 0.0
+                self._odo_ms = self._billed_ms
+
     def _ready_seconds(self, start: float, end: float) -> float:
         """
-        The seconds of ``[start, end]`` after the billing gate opened.
+        The seconds of ``[start, end]`` after the billing gate opened, and before the pipeline reported down.
 
         Args:
             start: The start of the stretch, as ``time.time()``.
@@ -1353,20 +1873,25 @@ class TaskMetrics:
         """
         if self._billing_opened_at is None:
             return 0.0
+        if self._billing_closes_at is not None:
+            end = min(end, self._billing_closes_at)
         return max(0.0, end - max(start, self._billing_opened_at))
 
-    def _ended_before_ready(self, reading: SamplerReading) -> bool:
+    def _ends_outside_run(self, reading: SamplerReading) -> bool:
         """
-        Whether a reading is an average over a window that ended before the billing gate opened.
+        Whether a reading is an average over a window that ended before the billing gate opened or after the down report.
 
         Args:
             reading: The sampler's reading.
 
         Returns:
-            True only when the reading names its window's end and the gate opened after it.
+            True only when the reading names its window's end, and it is not within the time that is billed.
         """
         window_end = reading[2] if len(reading) > 2 else None
-        return window_end is not None and self._billing_opened_at is not None and window_end < self._billing_opened_at
+        if window_end is None:
+            return False
+        opened_at, closes_at = self._billing_opened_at, self._billing_closes_at
+        return (opened_at is not None and window_end < opened_at) or (closes_at is not None and window_end > closes_at)
 
     def _sample_cpu_memory(self) -> bool:
         """
@@ -1413,6 +1938,8 @@ class TaskMetrics:
             The reading, or None when the main process could not be read (it has exited, or access is denied).
         """
         with self._process_read_lock:
+            self._read_seq += 1
+            seq = self._read_seq
             try:
                 # Step 1: the main process: its percentage for the dashboard, its
                 # running CPU total for billing
@@ -1443,7 +1970,7 @@ class TaskMetrics:
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 # Process died or no access
                 return None
-        return ProcessTreeReading(cpu_percent, memory_mb, root_total, now, children)
+        return ProcessTreeReading(cpu_percent, memory_mb, root_total, now, children, seq)
 
     def _apply_process_tree(self, reading: Optional[ProcessTreeReading]) -> bool:
         """
@@ -1457,6 +1984,10 @@ class TaskMetrics:
         """
         if reading is None:
             return False
+        if reading.seq and reading.seq < self._applied_seq:
+            # Read before a reading that was applied first (a stop's sample while the loop read): its CPU is in that one
+            return True
+        self._applied_seq = max(self._applied_seq, reading.seq)
 
         # Step 1: the main process's CPU since the previous sample (the first sample is its baseline)
         root_previous, self._root_cpu_s = self._root_cpu_s, reading.root_cpu_s
@@ -1530,7 +2061,17 @@ class TaskMetrics:
         self._in_flight_seen = any(record.in_flight > 0 for record in self._in_flight.values())
         return busy
 
-    def _accumulate_sample(self, interval: float, busy: Optional[bool] = None) -> None:
+    def _end_sample(self) -> SampleEnd:
+        """End a sample now that is accumulated later, after a wait: what comes from here on is the next one's."""
+        now = time.monotonic()
+        for record in self._in_flight.values():
+            self._advance(record, now)
+        in_flight = {key: record.window_ms for key, record in self._in_flight.items()}
+        return SampleEnd(time.time(), self._take_busy(), in_flight, self._control_weights())
+
+    def _accumulate_sample(
+        self, interval: float, busy: Optional[bool] = None, in_flight: Optional[Dict[str, float]] = None
+    ) -> None:
         """
         Accumulate current sample into totals.
 
@@ -1541,8 +2082,9 @@ class TaskMetrics:
 
         The sample's CPU is the server's own measurement: the process tree's
         CPU since the previous sample (``_sample_cpu_memory``), or under a
-        runtime's sampler its percent over the interval (the sampler reads
-        the container's counters from outside it). It counts toward the
+        runtime's sampler what its running total added
+        (``_take_container_cpu``), or its percent over the interval when it
+        has no total. It counts toward the
         window's billable CPU only when the sample was busy: a request the
         server forwarded to this engine was in flight at some point during
         it (``request_began``), or a private engine runs its own source
@@ -1555,20 +2097,25 @@ class TaskMetrics:
                 sample's end (``_take_busy``) and awaited its reading afterwards:
                 a request that began during the read is the next sample's. None
                 takes it now, for a caller that awaited nothing since the end.
+            in_flight: Each control's in-flight time at the sample's end
+                (``SampleEnd``), when the caller awaited something since: the
+                split's weights hold none of the wait. None measures it now.
         """
         # Step 1: the sample's CPU and whether it was busy, taken whether or
         # not billing has started, so startup CPU never reaches a later sample
-        if self._sampler is not None:
+        if self._sampler is not None and not self._has_odometer():
             self._sample_cpu_ms = self._cpu_percent_raw * interval * 10.0
         cpu_ms, self._sample_cpu_ms = max(0.0, self._sample_cpu_ms), 0.0
         if busy is None:
             busy = self._take_busy()
-        # The in-flight time so far is time this sample measured the CPU of
-        if self._in_flight:
+        # The in-flight time so far is time this sample measured the CPU of; none is once the last one is through
+        if self._in_flight and not self._closed:
             now = time.monotonic()
-            for record in self._in_flight.values():
+            for key, record in self._in_flight.items():
                 self._advance(record, now)
-                record.measured_ms = record.window_ms
+                record.measured_ms = (
+                    record.window_ms if in_flight is None else min(in_flight.get(key, 0.0), record.window_ms)
+                )
         self._end_unmeasured = False
 
         # Track peaks (user-facing — always, regardless of billing gate)
@@ -1841,6 +2388,16 @@ class TaskMetrics:
         record = self._in_flight.get(control_key)
         return max(0, record.in_flight) if record is not None else 0
 
+    def active_control_keys(self) -> set[str]:
+        """Registry keys of controls that currently have requests in flight."""
+        return {key for key, record in self._in_flight.items() if record.in_flight > 0}
+
+    def drain_dirty_control_keys(self) -> set[str]:
+        """Pop and return registry keys whose shown tokens or advisory counts mutated."""
+        dirty = set(self._dirty_controls)
+        self._dirty_controls.clear()
+        return dirty
+
     @staticmethod
     def _advance(record: InFlightTime, now: float) -> None:
         """
@@ -1865,7 +2422,8 @@ class TaskMetrics:
 
         ``_take_window`` takes them once the report's charges are worked out,
         so a report that fails on the way leaves them for the next one. At an
-        engine's end that measured no CPU since the loop's last sample, a
+        engine's end that measured no CPU since the loop's last sample, and
+        once the last sample of a pipeline that reported down is through, a
         control's in-flight time counts only up to that sample: no CPU in the
         window was measured after it.
 
@@ -1878,7 +2436,8 @@ class TaskMetrics:
         requests: Dict[str, int] = {}
         for key, record in self._in_flight.items():
             self._advance(record, now)
-            window_ms = min(record.window_ms, record.measured_ms) if self._end_unmeasured else record.window_ms
+            unmeasured = self._end_unmeasured or self._closed
+            window_ms = min(record.window_ms, record.measured_ms) if unmeasured else record.window_ms
             if window_ms > 0:
                 in_flight_ms[key] = window_ms
             if record.requests > 0:
@@ -1925,7 +2484,7 @@ class TaskMetrics:
         """
         return max(0.0, in_flight_ms.get(control_key, 0.0)) * self._cpu_count
 
-    def _headroom(self, control_key: str) -> float:
+    def _headroom(self, control_key: str, now: Optional[float] = None) -> float:
         """
         How much more CPU (ms) a control may be charged on this engine over its life.
 
@@ -1940,6 +2499,7 @@ class TaskMetrics:
 
         Args:
             control_key: The control's registry key.
+            now: Optional ``time.monotonic()`` reading shared across a batch.
 
         Returns:
             Milliseconds, never negative; 0 for a control that never had a request in flight here.
@@ -1947,7 +2507,7 @@ class TaskMetrics:
         record = self._in_flight.get(control_key)
         if record is None:
             return 0.0
-        self._advance(record, time.monotonic())
+        self._advance(record, time.monotonic() if now is None else now)
         return max(0.0, record.in_flight_ms * self._cpu_count - record.charged_ms)
 
     def _bounded(
@@ -1965,9 +2525,10 @@ class TaskMetrics:
         what is left of the cumulative one (``_headroom``); for a share
         settled outside a window, the cumulative one alone. With ``spread``,
         what is over goes to the other controls of the same split that still
-        have room, in proportion to their weights, round after round until it
-        is placed or no control has room left. What no control can take is
-        charged to nobody, and so is all of the excess without ``spread``.
+        have room, in proportion to their weights, via weighted water-filling
+        in O(N log N) until it is placed or no control has room left. What no
+        control can take is charged to nobody, and so is all of the excess
+        without ``spread``.
 
         Args:
             shares: CPU ms per control key, as the split computed them.
@@ -1981,12 +2542,13 @@ class TaskMetrics:
         Returns:
             The bounded CPU ms per control key (the same keys).
         """
+        now = time.monotonic()
         if in_flight_ms is not None:
             # The window's bound, and never more than what is left of the bound over the engine's life: a
             # reserved share settled since the last split (_settle_claim) has used part of that already
-            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key)) for key in shares}
+            room = {key: min(self._window_room(key, in_flight_ms), self._headroom(key, now)) for key in shares}
         else:
-            room = {key: self._headroom(key) for key in shares}
+            room = {key: self._headroom(key, now) for key in shares}
         bounded: Dict[str, float] = {}
         excess = 0.0
         for key, ms in shares.items():
@@ -1994,26 +2556,39 @@ class TaskMetrics:
             bounded[key] = take
             room[key] -= take
             excess += max(0.0, ms) - take
-        if not spread:
-            return bounded
-        # Each round fills at least one control's headroom or places all of the excess
-        for _round in range(len(shares)):
-            if excess <= 1e-9:
-                break
-            open_weights = {
-                key: weights.get(key, 0.0) for key in shares if room[key] > 1e-9 and weights.get(key, 0.0) > 0
-            }
-            total = sum(open_weights.values())
-            if total <= 0:
-                break
-            left = 0.0
-            for key, weight in open_weights.items():
-                part = excess * weight / total
-                take = min(part, room[key])
-                bounded[key] += take
-                room[key] -= take
-                left += part - take
-            excess = left
+        if spread and excess > 1e-9:
+            # Weighted water-filling in O(N log N): sort open controls by ascending
+            # room / weight (using log difference to avoid float overflow across
+            # extreme weight spans) and precompute right-to-left suffix weight sums
+            # to avoid catastrophic cancellation during redistribution.
+            open_items = [
+                (key, room[key], w)
+                for key in shares
+                if room[key] > 1e-9 and (w := weights.get(key, 0.0)) > 0 and math.isfinite(w)
+            ]
+            if open_items:
+                open_items.sort(key=lambda item: math.log(item[1]) - math.log(item[2]))
+                m = len(open_items)
+                suffix_w = [0.0] * m
+                acc = 0.0
+                for i in range(m - 1, -1, -1):
+                    acc += open_items[i][2]
+                    suffix_w[i] = acc
+                for i in range(m):
+                    if excess <= 1e-9:
+                        break
+                    total = suffix_w[i]
+                    if total <= 0.0:
+                        break
+                    key, r_i, w_i = open_items[i]
+                    if excess * (w_i / total) >= r_i:
+                        bounded[key] += r_i
+                        excess -= r_i
+                    else:
+                        for j in range(i, m):
+                            k_j, r_j, w_j = open_items[j]
+                            bounded[k_j] += min(excess * (w_j / total), r_j)
+                        break
         return bounded
 
     def _prune_controls(self) -> None:
@@ -2044,7 +2619,7 @@ class TaskMetrics:
             key
             for key, record in self._in_flight.items()
             if record.in_flight > 0 or record.window_ms > 0 or record.requests > 0
-        }
+        } | {key for _control, key in self._reserved_claims.values()}
         # And its end, so an entry the split that takes them makes (_known_control) is ended too
         for key in [key for key, ended in self._ended.items() if now - ended >= window and key not in busy]:
             del self._ended[key]
@@ -2120,6 +2695,8 @@ class TaskMetrics:
         for name, tokens in custom.items():
             control.shown_custom[name] = control.shown_custom.get(name, 0.0) + tokens
             self._posted_custom[name] = self._posted_custom.get(name, 0.0) + tokens
+        if fields or custom:
+            self._dirty_controls.add(control.attribution.control_key)
 
     def _post_cpu_share(self, control: ControlUsage, ms: float, rate: float, requests: int = 0) -> None:
         """
@@ -2145,6 +2722,8 @@ class TaskMetrics:
         if has_payer(control.attribution):
             self._shared_cpu_tokens += tokens
             control.shown['cpu_utilization'] = control.shown.get('cpu_utilization', 0.0) + tokens
+            if tokens:
+                self._dirty_controls.add(control.attribution.control_key)
 
     def _post_requests(self, control_key: str, requests: int) -> None:
         """
@@ -2217,8 +2796,7 @@ class TaskMetrics:
         )
         return body
 
-    @staticmethod
-    def _add_advisory(control: ControlUsage, counts: Dict[str, int]) -> None:
+    def _add_advisory(self, control: ControlUsage, counts: Dict[str, int]) -> None:
         """
         Add a tree's LLM token counts to what its control shows as usage not charged (R520).
 
@@ -2232,10 +2810,27 @@ class TaskMetrics:
             control: The tree's control.
             counts: Counts by counter name.
         """
-        for name, count in TaskMetrics._advisory_counts(counts).items():
-            # A model past the control's bound counts under its provider's overflow
-            booked = llm_model_name_within(control.advisory, name)
-            control.advisory[booked] = control.advisory.get(booked, 0) + count
+        advisory_counts = TaskMetrics._advisory_counts(counts)
+        if not advisory_counts:
+            return
+        advisory = control.advisory
+        counts_state: Optional[List[int]] = None
+        for name, count in advisory_counts.items():
+            # Count existing per-model and per-provider overflow names at most once per batch
+            if name not in advisory:
+                if counts_state is None:
+                    m_cnt, o_cnt = count_llm_names(advisory)
+                    counts_state = [m_cnt, o_cnt]
+                booked = llm_model_name_within(advisory, name, held=counts_state[0], overflow_held=counts_state[1])
+                if booked not in advisory:
+                    if is_llm_model_name(booked):
+                        counts_state[0] += 1
+                    elif is_llm_overflow_name(booked):
+                        counts_state[1] += 1
+            else:
+                booked = llm_model_name_within(advisory, name)
+            advisory[booked] = advisory.get(booked, 0) + count
+        self._dirty_controls.add(control.attribution.control_key)
 
     @staticmethod
     def _advisory_counts(counters: Dict[str, Any]) -> Dict[str, int]:
@@ -2251,11 +2846,13 @@ class TaskMetrics:
         Returns:
             Counts by name.
         """
-        # Only a JSON number is a count (R530): text, numeric text included, is skipped
+        # Only a JSON number is a count (R530): text, numeric text included, is skipped.
+        # Only 3-part llm.<kind>:<provider>:<model> names are advisory LLM counts so
+        # arbitrary non-3-part llm.* keys cannot bypass CONST_LLM_MODEL_NAMES_MAX.
         return {
             name: int(number)
             for name, number in _finite_figures(counters, CONST_COUNTER_MAX).items()
-            if name.startswith(CONST_ADVISORY_PREFIXES) and number >= 1
+            if name.startswith(CONST_ADVISORY_PREFIXES) and is_llm_usage_name(name) and number >= 1
         }
 
     def control_advisory(self, control_key: str) -> Optional[Dict[str, int]]:
@@ -2359,7 +2956,11 @@ class TaskMetrics:
         listener), from service-up on. Idle samples are never charged, an
         open pipe with nothing in flight included, and neither is the engine
         block, which is reported from inside the engine process and feeds the
-        health lines only.
+        health lines only. A pod's running total is printed by a process
+        inside the pod, which the task's code can alter: it bills no less than
+        the metrics API measured outside (``_note_window``), and no more than
+        that plus what the container's CPU limit allows in the time no
+        measurement covers (``_add_total``).
 
         A private engine's owner pays all of ``S``. On a shared engine each
         control pays the CPU its own requests measured in the window: the
@@ -2452,6 +3053,7 @@ class TaskMetrics:
             for key, now in control_seen.items():
                 self._controls[key].seen = now
             self._given_up_weights.clear()
+            self._closing_weights = {}
 
         # Step 2: the window's billable CPU (the busy samples'), and the
         # controls' in-flight time and admitted bindings in it, all from the
@@ -2503,10 +3105,16 @@ class TaskMetrics:
         # A control's measured CPU weighs only in a window it had a request in
         # flight in: a figure a node posts for a control with nothing in
         # flight moves no charge onto it. It weighs in the share of that time
-        # a sample measured: all of it, but at an engine's end with no sample
+        # a sample measured: all of it, but at an engine's end with no sample,
+        # and after the last one of a pipeline that reported down. There it
+        # weighs no less than it did at that sample, and more when a later
+        # snapshot says so: snapshots trail the work, so what one adds may be
+        # from before that sample
         measured_share = {key: min(1.0, ms / self._in_flight[key].window_ms) for key, ms in in_flight_ms.items()}
         weights = {
-            key: _cpu_weight(delta) * measured_share[key] if in_flight_ms.get(key, 0.0) > 0 else 0.0
+            key: max(_cpu_weight(delta) * measured_share[key], self._closing_weights.get(key, 0.0))
+            if in_flight_ms.get(key, 0.0) > 0
+            else 0.0
             for key, delta in deltas.items()
         }
         measured = sum(weights.values()) + sum(tree_weights.values()) + given_up > 0
@@ -2677,6 +3285,9 @@ class TaskMetrics:
         # private engine's owner (the line below), split across the controls
         # of a shared one (posted to their usage rows here)
         try:
+            # Adopt any now-claimable unclaimed/orphan trees and retry any deferred CPU reservations
+            self._adopt_orphans()
+            self._settle_pending_reservations()
             # A tree the server ended whose wait for the engine's last copy is
             # over is final first: its GPU is posted, its figures its control's
             self._settle_trees()
@@ -2687,6 +3298,11 @@ class TaskMetrics:
             self._prune_controls()
         except Exception as e:
             error(f'[TaskMetrics] Error splitting the engine CPU: {e}')
+        finally:
+            # Always prune expired closed-tree records and advisory baselines,
+            # even if billing-rate lookup failed during _bill_cpu().
+            self._prune_closed()
+            self._prune_advisory_shown()
 
         # ── The task's tokens, as this report billed them ───────────────
         # The split moved the billed CPU: the status, the debit's context and
@@ -2911,8 +3527,15 @@ class TaskMetrics:
             try:
                 # A runtime's sampler can take a second; read it before taking the lock
                 reading = await self._sampler.sample() if self._sampler is not None else None
-                # The interval ends when the reading arrives, so the read itself is counted
-                current_time = time.time()
+                # The container's running CPU total, read last: it bills, and the interval ends at it.
+                # Before the gate opens nothing is billed, and the opening reads its own baseline
+                await self._baseline_read()
+                odo_began = time.time()
+                odo = None if self._billing_gated else await self._read_odometer()
+                # The interval ends when the reading that bills it arrives, so the read itself is counted.
+                # The container may have ended during the read of a total that did not come: the percent
+                # stands for the time up to its own arrival
+                current_time = odo_began if odo is None else time.time()
                 # Without a sampler the process tree is read with psutil, after the interval's end as
                 # it always was, and on a worker thread: the walk over the children would hold the
                 # event loop for about 12 ms a sample. Other tasks run during the read, so whether
@@ -2921,6 +3544,7 @@ class TaskMetrics:
                 tree = None
                 if self._sampler is None:
                     busy = self._take_busy()
+                    self._busy_taken_by_loop = busy
                     try:
                         tree = await asyncio.to_thread(self._read_process_tree)
                     except asyncio.CancelledError:
@@ -2928,15 +3552,29 @@ class TaskMetrics:
                         # sample goes back, for the final sample that covers its interval
                         if busy:
                             self._in_flight_seen = True
+                        self._busy_taken_by_loop = False
                         raise
 
                 async with self._metrics_lock:
+                    # A sample taken meanwhile (the last reading before a stop, or the gate's closing)
+                    # has billed up to its own time
+                    if self._last_sample_time is not None and self._last_sample_time > last_sample_time:
+                        last_sample_time = self._last_sample_time
                     # Sample current metrics
                     if self._sampler is not None:
                         self._apply_sampler_reading(reading)
-                        read = reading is not None
+                        billed = reading is not None and not self._ends_outside_run(reading)
+                        if self._has_odometer():
+                            self._note_window()
+                            # The percent stands for the time up to its arrival: what came during
+                            # the total's read is the next total's
+                            seconds = self._ready_seconds(last_sample_time, odo_began)
+                            billed = self._take_container_cpu(
+                                odo, odo_began, seconds if billed else None, ended=current_time
+                            )
                     else:
-                        read = self._apply_process_tree(tree)
+                        billed = self._apply_process_tree(tree)
+                        self._busy_taken_by_loop = False
 
                     # Accumulate into totals; a sampler with no reading, or a process
                     # psutil cannot read, left the last values in place, which are not
@@ -2944,7 +3582,6 @@ class TaskMetrics:
                     # reading averaged over a window that ended before readiness; its
                     # values are shown and kept in the peaks. Readiness may have come
                     # during the wait or the read: only the time after it is billed
-                    billed = read and (self._sampler is None or not self._ended_before_ready(reading))
                     if billed:
                         self._accumulate_sample(self._ready_seconds(last_sample_time, current_time), busy)
                         busy = None
@@ -2953,7 +3590,7 @@ class TaskMetrics:
                         # flight stays for the reading that bills this time
                         self._track_peaks()
                     # The engine's final sample covers what the next reading would have
-                    self._last_sample_time = current_time if billed else last_sample_time
+                    self._last_sample_time = max(current_time, last_sample_time) if billed else last_sample_time
 
                     # A report is due (the interval since the last one) and the
                     # last one's writes are through: worked out now, written beside
@@ -2971,7 +3608,7 @@ class TaskMetrics:
                             self._report_task = asyncio.create_task(self._send_report(writes))
 
                 if billed:
-                    last_sample_time = current_time
+                    last_sample_time = max(current_time, last_sample_time)
 
                 # Notify that metrics were updated
                 if self._on_update_callback:
@@ -3058,8 +3695,14 @@ class TaskMetrics:
             # A copy that is not a map carries no figures (R530)
             if not isinstance(bucket, dict):
                 continue
-            if self._take_bucket(trace_id, bucket):
+            try:
+                taken = self._take_bucket(trace_id, bucket)
+            except Exception as e:  # noqa: BLE001 - one failing bucket must not drop later trees in this snapshot
+                error(f'[TaskMetrics] Error ingesting request tree {trace_id}: {e}')
+                continue
+            if taken:
                 self._unclaimed.pop(trace_id, None)
+                self._unclaimed_buckets.pop(trace_id, None)
             elif bucket.get('closed'):
                 # Nobody has claimed the tree yet: its last copy waits for the
                 # claim (a borrowed tool pipe's arrives with the tool
@@ -3073,8 +3716,15 @@ class TaskMetrics:
                 # copy never lowers a figure a split already weighed, and a
                 # figure of the copy that is not a figure leaves the held one
                 earlier = self._orphans.get(trace_id)
-                held = _finite_figures(earlier[0].get('timers')) if earlier else self._unclaimed.get(trace_id, {})
-                held_counts = _finite_figures(earlier[0].get('counters'), CONST_COUNTER_MAX) if earlier else {}
+                earlier_bucket = earlier[0] if earlier else self._unclaimed_buckets.get(trace_id)
+                held = (
+                    _finite_figures(earlier_bucket.get('timers'))
+                    if earlier_bucket
+                    else self._unclaimed.get(trace_id, {})
+                )
+                held_counts = (
+                    _finite_figures(earlier_bucket.get('counters'), CONST_COUNTER_MAX) if earlier_bucket else {}
+                )
                 timers = _finite_figures(bucket.get('timers'))
                 counts = _finite_figures(bucket.get('counters'), CONST_COUNTER_MAX)
                 bucket = {
@@ -3084,13 +3734,24 @@ class TaskMetrics:
                 }
                 self._orphans[trace_id] = (bucket, time.time())
                 self._unclaimed.pop(trace_id, None)
+                self._unclaimed_buckets.pop(trace_id, None)
             elif trace_id not in self._orphans:
-                # An open one comes again with the next snapshot; until then
-                # its figures so far are kept, at their highest
+                # Keep the full open bucket (all timers + counters, at their highest)
+                # so once the claim lands it is adopted even if the trace goes idle
+                # and dirty-trace snapshots omit it until close.
                 timers = _finite_figures(bucket.get('timers'))
+                counts = _whole_counts(bucket.get('counters'))
                 held = self._unclaimed.setdefault(trace_id, {})
                 for name in CONST_SPLIT_TIMERS:
                     held[name] = max(timers.get(name, 0.0), held.get(name, 0.0))
+                prev = self._unclaimed_buckets.get(trace_id)
+                prev_timers = prev.get('timers', {}) if prev else {}
+                prev_counts = prev.get('counters', {}) if prev else {}
+                self._unclaimed_buckets[trace_id] = {
+                    'timers': {k: max(timers.get(k, 0.0), prev_timers.get(k, 0.0)) for k in {*timers, *prev_timers}},
+                    'counters': {k: max(counts.get(k, 0), prev_counts.get(k, 0)) for k in {*counts, *prev_counts}},
+                    'closed': False,
+                }
         # The trees the server ended whose final copy is in now
         self._settle_trees()
 
@@ -3115,6 +3776,18 @@ class TaskMetrics:
         if trace_id in self._closed_trees:
             return
         self._ending[trace_id] = max(time.time(), self._ending.get(trace_id, 0.0))
+        # Adopt an open unclaimed bucket if its claim has now landed, so _settle_trees
+        # can finalize it even if no further snapshot carries that idle trace.
+        pending = self._unclaimed_buckets.get(trace_id)
+        if pending is not None:
+            try:
+                self._take_bucket(trace_id, pending)
+            except Exception as e:  # noqa: BLE001 - the binding's close goes on; an operator sees what failed
+                error(f'[TaskMetrics] Error adopting unclaimed request tree {trace_id} at the end of its binding: {e}')
+            finally:
+                if trace_id in self.traces or trace_id in self._closed_trees:
+                    self._unclaimed_buckets.pop(trace_id, None)
+                    self._unclaimed.pop(trace_id, None)
         # Its last copy already in: final now (the rest wait for the next snapshot or report, _settle_trees).
         # The caller is a binding's close (end_binding): a failure here is
         # logged and never interrupts that close
@@ -3170,6 +3843,11 @@ class TaskMetrics:
             return
         control = self._control(usage)
         try:
+            if trace_id in self._reserved:
+                try:
+                    self._settle_claim(trace_id, control, usage.control_key)
+                except Exception as e:  # noqa: BLE001 - keep reservation and attribution for retry
+                    error(f'[TaskMetrics] Error settling reserved CPU for finalized tree {trace_id}: {e}')
             priced = self._trace_priced(usage)
             tokens = self._by_resource(priced)
             self.usage_sink.post(usage, tokens, requests=0)
@@ -3206,10 +3884,7 @@ class TaskMetrics:
         """
         now = time.time()
         # A late copy can arrive only within the closed-tree window: older baselines are forgotten
-        for forgotten in [
-            key for key, (at, _counts) in self._advisory_shown.items() if now - at >= CONST_CLOSED_TREE_SECONDS
-        ]:
-            del self._advisory_shown[forgotten]
+        self._prune_advisory_shown(now)
         counts = self._advisory_counts(usage.counters)
         _at, shown = self._advisory_shown.pop(trace_id, (now, {}))
         self._add_advisory(control, {name: count - shown.get(name, 0) for name, count in counts.items()})
@@ -3327,21 +4002,44 @@ class TaskMetrics:
             key: That control's key.
         """
         # Its totals now count with its control's: what earlier splits
-        # already weighed for it is counted as seen, so it is not weighed twice
+        # already weighed for it is counted as seen once, so retries never weigh it twice
         for name, ms in (self._weighed.pop(trace_id, None) or {}).items():
             control.seen[name] = control.seen.get(name, 0.0) + ms
-        reserved = self._reserved.pop(trace_id, 0.0)
+        reserved = self._reserved.get(trace_id, 0.0)
         if reserved <= 0:
+            self._reserved.pop(trace_id, None)
+            self._reserved_claims.pop(trace_id, None)
             return
-        # At the rate in force now, not the windows' it was reserved in
+        # Retain claim attribution until settlement completes so a finalized tree
+        # whose reservation fails during a rate outage can still retry later.
+        self._reserved_claims[trace_id] = (control, key)
+        # At the rate in force now, not the windows' it was reserved in; keep the
+        # reservation pending if reading billing rates fails so a later report retries it.
         from ai.account import account
 
         # A rate that is no price (_usable_rate) posts nothing: the reserved share goes to nobody
         rate = _usable_rate(account.get_billing_rates().get('cpu_compute'))
         # Held to the control's bound like any share; what it cannot take is charged to nobody
-        reserved = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
-        if rate is not None and reserved > 0:
-            self._post_cpu_share(control, reserved, rate)
+        bounded = self._bounded({key: reserved}, {key: 1.0}).get(key, 0.0)
+        if rate is not None and bounded > 0:
+            self._post_cpu_share(control, bounded, rate)
+        self._reserved.pop(trace_id, None)
+        self._reserved_claims.pop(trace_id, None)
+
+    def _settle_pending_reservations(self) -> None:
+        """Retry CPU reservations whose earlier settlement failed (e.g. billing-rate outage)."""
+        for trace_id in list(self._reserved):
+            usage = self.traces.get(trace_id) or self._final_usage.get(trace_id)
+            if usage is not None:
+                control, key = self._control(usage), usage.control_key
+            elif trace_id in self._reserved_claims:
+                control, key = self._reserved_claims[trace_id]
+            else:
+                continue
+            try:
+                self._settle_claim(trace_id, control, key)
+            except Exception as e:  # noqa: BLE001 - retry remaining reservations and keep this one pending
+                error(f'[TaskMetrics] Error settling pending CPU reservation for trace {trace_id}: {e}')
 
     def _give_up(self, trace_id: int) -> None:
         """
@@ -3378,6 +4076,7 @@ class TaskMetrics:
             self._given_up_weights[trace_id] = self._given_up_weights.get(trace_id, 0.0) + unweighed
         # What was held for it goes; an end the server sent for it is done
         self._reserved.pop(trace_id, None)
+        self._reserved_claims.pop(trace_id, None)
         self._weighed.pop(trace_id, None)
         self._ending.pop(trace_id, None)
         self._engine_final.discard(trace_id)
@@ -3435,8 +4134,11 @@ class TaskMetrics:
             k: max(counters.get(k, 0), int(usage.counters.get(k, 0))) for k in {*counters, *usage.counters}
         }
         control = self._control(usage)
-        if claimed:
-            self._settle_claim(trace_id, control, usage.control_key)
+        if claimed or trace_id in self._reserved:
+            try:
+                self._settle_claim(trace_id, control, usage.control_key)
+            except Exception as e:  # noqa: BLE001 - keep the bucket adopted and reservation pending for retry
+                error(f'[TaskMetrics] Error settling reserved CPU for request tree {trace_id}: {e}')
         # The engine's last copy of the tree (a mark node code can forge: it
         # closes nothing, R327). An open copy after a marked one shows that
         # mark was not the last, so the end waits for the next one; a copy of
@@ -3450,28 +4152,63 @@ class TaskMetrics:
             self._ending[trace_id] = max(self._ending[trace_id], time.time())
         return True
 
+    def _prune_closed(self, now: Optional[float] = None) -> None:
+        """Forget closed-tree records older than ``CONST_CLOSED_TREE_SECONDS``."""
+        if not self._closed_order:
+            return
+        now = time.time() if now is None else now
+        while self._closed_order and now - self._closed_order[0][0] >= CONST_CLOSED_TREE_SECONDS:
+            forgotten = self._closed_order.popleft()[1]
+            self._closed_trees.discard(forgotten)
+            self._final_usage.pop(forgotten, None)
+
+    def _prune_advisory_shown(self, now: Optional[float] = None) -> None:
+        """Forget advisory-shown baselines older than ``CONST_CLOSED_TREE_SECONDS`` in O(1) amortized."""
+        if not self._advisory_shown:
+            return
+        now = time.time() if now is None else now
+        while self._advisory_shown:
+            at = next(iter(self._advisory_shown.values()))[0]
+            if now - at < CONST_CLOSED_TREE_SECONDS:
+                break
+            self._advisory_shown.popitem(last=False)
+
     def _remember_closed(self, trace_id: int) -> None:
         """Remember a tree that is done (final, or given up) while a late copy could still arrive; forget older ones."""
         now = time.time()
         self._closed_trees.add(trace_id)
         self._closed_order.append((now, trace_id))
-        while now - self._closed_order[0][0] >= CONST_CLOSED_TREE_SECONDS:
-            forgotten = self._closed_order.popleft()[1]
-            self._closed_trees.discard(forgotten)
-            self._final_usage.pop(forgotten, None)
+        self._prune_closed(now)
 
     def _adopt_orphans(self) -> None:
-        """Attribute the closed buckets that arrived before their claim; drop those past the grace."""
-        if not self._orphans:
-            return
-        now = time.time()
-        for trace_id, (bucket, arrived) in list(self._orphans.items()):
-            if self._take_bucket(trace_id, bucket):
-                self._orphans.pop(trace_id, None)
-            elif now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
-                # Given up while still held, so what it measured unweighed is read
-                self._give_up(trace_id)
-                self._orphans.pop(trace_id, None)
+        """Attribute closed orphans and open unclaimed buckets whose claims have landed; drop expired closed orphans."""
+        if self._orphans:
+            now = time.time()
+            for trace_id, (bucket, arrived) in list(self._orphans.items()):
+                adopted = False
+                try:
+                    adopted = self._take_bucket(trace_id, bucket)
+                except Exception as e:  # noqa: BLE001 - isolate per-bucket failures so incoming snapshots still ingest
+                    error(f'[TaskMetrics] Error adopting closed orphan request tree {trace_id}: {e}')
+                finally:
+                    if trace_id in self.traces or trace_id in self._closed_trees:
+                        self._orphans.pop(trace_id, None)
+                if adopted:
+                    self._orphans.pop(trace_id, None)
+                elif trace_id in self._orphans and now - arrived > CONST_ORPHAN_BUCKET_SECONDS:
+                    # Given up while still held, so what it measured unweighed is read
+                    self._give_up(trace_id)
+                    self._orphans.pop(trace_id, None)
+        if self._unclaimed_buckets:
+            for trace_id, bucket in list(self._unclaimed_buckets.items()):
+                try:
+                    self._take_bucket(trace_id, bucket)
+                except Exception as e:  # noqa: BLE001 - isolate per-bucket failures so incoming snapshots still ingest
+                    error(f'[TaskMetrics] Error adopting open unclaimed request tree {trace_id}: {e}')
+                finally:
+                    if trace_id in self.traces or trace_id in self._closed_trees:
+                        self._unclaimed_buckets.pop(trace_id, None)
+                        self._unclaimed.pop(trace_id, None)
 
     def tokens_for(self, usage: TraceUsage) -> Dict[str, float]:
         """
@@ -3647,6 +4384,7 @@ class TaskMetrics:
             self._posted_fields = {}
             self._posted_custom = {}
             self._exact_tokens = {}
+            self._final_taken = False
 
             # Reset subprocess metrics
             self._subprocess_counters = {}
@@ -3674,6 +4412,13 @@ class TaskMetrics:
         The last usage writes, and the hand-off of what they leave unwritten
         to the carrier, run whatever the final report does (``_final_flush``).
         """
+        # The last reading before the gate closes is part of the run: it ends first (it keeps to its own timeout)
+        closing = self._closing_task
+        if closing is not None and not closing.done():
+            await asyncio.wait({closing})
+        if self._baseline_task is not None and not self._baseline_task.done():
+            self._baseline_task.cancel()
+
         if self._monitoring_task and not self._monitoring_task.done():
             self._stop_monitoring.set()
             try:
@@ -3706,6 +4451,7 @@ class TaskMetrics:
                     self._give_up(trace_id)
                 self._orphans.clear()
                 self._unclaimed.clear()
+                self._unclaimed_buckets.clear()
                 # No later copy can come either: every claimed tree is final now,
                 # whether or not the server ended its binding (R327)
                 self._settle_trees(final=True)
@@ -3765,41 +4511,196 @@ class TaskMetrics:
         """
         One last sample at the engine's end, covering the interval since the monitoring loop's last one.
 
-        Taken only when the loop took a sample (that is its starting point),
-        and once. A runtime's sampler is read as the loop reads it, and no
-        reading, or a pod's averaged over a window that ended before
-        readiness, bills nothing; nor does a process psutil cannot read, as
+        Taken once, from the loop's last sample, or from the gate's opening
+        when the loop took none and the runtime has a running total. A
+        container's bills by that total, else by its percent
+        (``_sample_container_since``), and no reading bills nothing; nor does a process psutil cannot read, as
         one that has already exited: an under-charge, never more. When this
         sample bills nothing, the final split also weighs no request's time
         after the loop's last sample (``_read_window``).
         """
-        last, self._last_sample_time = self._last_sample_time, None
+        # A stop's sample may still wait for the lock: what it read after this would reach no report
+        self._final_taken = True
+        last = self._sample_start()
+        self._last_sample_time = None
         if last is None:
             return
-        # Until this sample is accumulated (which clears it), nothing after the loop's last one is measured
-        self._end_unmeasured = True
         try:
-            reading = await self._sampler.sample() if self._sampler is not None else None
-            # As in the loop: readiness in this interval bills only the time after it
-            interval = self._ready_seconds(last, time.time())
+            await asyncio.wait_for(self._sample_since(last, final=True), CONST_METRICS_CLOSING_TIMEOUT)
+        except asyncio.TimeoutError:
+            # The final report still runs on what was sampled before
+            debug('[TaskMetrics] The final sample did not finish in time: the tail is billed as far as seen')
+
+    async def _sample_since(self, last: float, final: bool) -> Optional[float]:
+        """
+        One sample of the interval since ``last``, billed as the loop bills one.
+
+        Args:
+            last: Where the interval starts, epoch seconds.
+            final: The engine's end: until the sample is accumulated, nothing after the loop's last one
+                is measured. False for a sample in the middle of the run (``sample_now``).
+
+        Returns:
+            Where the time it billed ends, epoch seconds; None when it billed nothing (no reading was counted).
+        """
+        if final:
+            # Until this sample is accumulated (which clears it), nothing after the loop's last one is measured
+            self._end_unmeasured = True
+        try:
             if self._sampler is not None:
-                if reading is None:
-                    return
-                self._apply_sampler_reading(reading)
-                if self._ended_before_ready(reading):
-                    # As in the loop: shown and kept in the peaks, not billed
-                    self._track_peaks()
-                    return
-                self._accumulate_sample(interval)
-                return
+                return await self._sample_container_since(last, final or self._billing_closes_at is not None)
+            # As in the loop: readiness in this interval bills only the time after it
+            now = time.time()
+            closes_at = self._billing_closes_at
+            interval = self._ready_seconds(last, now)
             # As in the loop: whether the sample was busy is taken before the read is awaited
-            busy = self._take_busy()
-            if not self._apply_process_tree(await asyncio.to_thread(self._read_process_tree)):
-                return
+            busy = self._take_busy() or self._busy_taken_by_loop
+            try:
+                tree = await asyncio.to_thread(self._read_process_tree)
+            except asyncio.CancelledError:
+                # A stop or the pipeline's return cut this read short: the flag goes back
+                if busy:
+                    self._in_flight_seen = True
+                raise
+            if not self._apply_process_tree(tree):
+                # Nothing billed: that a request was in flight stays for the reading that bills this time
+                if busy:
+                    self._in_flight_seen = True
+                return None
             self._accumulate_sample(interval, busy)
+            self._close_after(closes_at, self._control_weights())
+            return now
         except Exception as e:
             # The final report still runs on what was sampled before
-            debug(f'[TaskMetrics] The final sample failed: {e}')
+            debug(f'[TaskMetrics] The {"final" if final else "last"} sample failed: {e}')
+            return None
+
+    async def _sample_container_since(self, last: float, closing: bool) -> Optional[float]:
+        """
+        ``_sample_since`` for a runtime's sampler: by its running total, or by its percent when that has none to add.
+
+        The percent of a past window (a pod's) says nothing of the time after
+        it, and part of the window may be billed already: only what the whole
+        windows add up to beyond what was billed is billed here.
+
+        A total the task could alter (one with a CPU limit to hold it to) is
+        held to the newest window too, one the loop has not seen: at the end it
+        is asked for beside the total, and waited for
+        ``CONST_METRICS_WINDOW_WAIT``. Not before a stop signal, where the wait
+        would only put the signal and the end's own reading off.
+
+        Args:
+            last: Where the interval starts, epoch seconds.
+            closing: Whether no sample is billed after this one.
+
+        Returns:
+            Where the time it billed ends, epoch seconds; None when it billed nothing.
+        """
+        if self._billing_gated:
+            return None
+        look, odo, end, billed = None, None, None, False
+        closes_at = self._billing_closes_at
+        if closing and getattr(self._sampler, 'cpu_limit', None):
+            look = asyncio.ensure_future(self._sampler.sample())
+        began = time.time()
+        try:
+            odo = await self._read_odometer()
+            # As in the loop: a request that begins from here on, during a wait, is the next sample's
+            end = self._end_sample()
+            if odo is not None and self._odo_prev is not None:
+                if look is not None:
+                    await asyncio.wait({look}, timeout=CONST_METRICS_WINDOW_WAIT)
+                billed = self._bill_total(last, end, odo, began)
+                if billed:
+                    return end.at
+            reading = await (self._sampler.sample() if look is None else look)
+            self._apply_sampler_reading(reading)
+            if self._has_odometer() and (reading is None or len(reading) > 2):
+                # A pod's, with no window too: nothing says then which time its average is of. With no
+                # reading at all the windows bill the same: the newest may have come without its memory
+                billed = self._bill_windows(last, end, closing)
+                return end.at if billed else None
+            if reading is None:
+                return None
+            if self._ends_outside_run(reading):
+                self._track_peaks()
+                return None
+            # The percent stands for the time up to its arrival, and so does the flag
+            busy = end.busy
+            end = self._end_sample()
+            if self._has_odometer():
+                # A total read here is a start to add from: the percent bills the time up to it
+                self._take_container_cpu(odo, began, self._ready_seconds(last, end.at if odo is None else began))
+            self._accumulate_sample(self._ready_seconds(last, end.at), busy or end.busy, end.in_flight)
+            billed = True
+            return end.at
+        except asyncio.CancelledError:
+            # The time for this sample is over: what was read by now bills, the total or the windows
+            if end is None:
+                end = self._end_sample()
+            if odo is not None and self._odo_prev is not None:
+                billed = self._bill_total(last, end, odo, began)
+            if not billed and self._has_odometer():
+                # Dropped because the pipeline is up again, it is not the last one any more
+                billed = self._bill_windows(last, end, closing and closes_at == self._billing_closes_at)
+            if billed:
+                self._last_sample_time = end.at
+            raise
+        finally:
+            if look is not None:
+                look.cancel()
+            if billed:
+                self._close_after(closes_at, end.weights)
+            elif end is not None and end.busy:
+                # Nothing billed: that a request was in flight stays for the reading that bills this time
+                self._in_flight_seen = True
+
+    def _bill_total(self, last: float, end: SampleEnd, odo: float, began: float) -> bool:
+        """
+        Bill the interval ``[last, end]`` by a total, held to the newest window measured outside.
+
+        Args:
+            last: Where the interval starts, epoch seconds.
+            end: The sample's end: when the total's read ended.
+            odo: The total, in seconds.
+            began: When its read began.
+
+        Returns:
+            Whether the total was a reading; when not, nothing is billed.
+        """
+        self._note_window()
+        if not self._take_container_cpu(odo, began, None, ended=end.at):
+            return False
+        self._accumulate_sample(self._ready_seconds(last, end.at), end.busy, end.in_flight)
+        return True
+
+    def _bill_windows(self, last: float, end: SampleEnd, closing: bool) -> bool:
+        """
+        Bill the interval ``[last, end]`` without a total: what the windows measured outside have beyond what was billed.
+
+        With no total to add from, the loop bills by the percent, and would
+        bill the same window again: then only the last sample bills what the
+        windows have left.
+
+        Args:
+            last: Where the interval starts, epoch seconds.
+            end: The sample's end.
+            closing: Whether no sample is billed after this one.
+
+        Returns:
+            Whether there was anything to bill; when not, the values are kept in the peaks only, as in the loop.
+        """
+        self._note_window()
+        if self._odo_prev is None and not closing:
+            self._track_peaks()
+            return False
+        self._sample_cpu_ms = self._unbilled_ms()
+        self._billed_ms += self._sample_cpu_ms
+        if not self._sample_cpu_ms:
+            self._track_peaks()
+            return False
+        self._accumulate_sample(self._ready_seconds(last, end.at), end.busy, end.in_flight)
+        return True
 
     async def _audit_task_usage(self) -> None:
         """

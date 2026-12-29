@@ -73,7 +73,13 @@ ORG, USER, HOME = 'org-1', 'user-a', 'team-1'
 def services(monkeypatch):
     """The three services: their declarations, titles, and configs that resolve as stored."""
     monkeypatch.setattr(task_credentials, 'service_credential', lambda provider: DECLS.get(provider))
-    monkeypatch.setattr(rocketlib, 'getServiceDefinition', lambda provider: {'title': TITLES[provider]})
+    # Any other node (the pipe's webhook) keeps the engine's own definition, as validate and publish read it
+    engine = rocketlib.getServiceDefinition
+    monkeypatch.setattr(
+        rocketlib,
+        'getServiceDefinition',
+        lambda provider: {'title': TITLES[provider]} if provider in TITLES else engine(provider),
+    )
 
     def unresolved(provider, config):
         raise ValueError('not resolved here')

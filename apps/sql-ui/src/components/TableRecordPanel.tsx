@@ -197,7 +197,7 @@ const styles = {
 		minWidth: 180,
 		padding: '0 8px',
 		borderRadius: 7,
-		border: '1px solid var(--rr-border-default, var(--rr-bg-widget))',
+		border: '1px solid var(--rr-border)',
 		background: 'var(--rr-bg-default)',
 		color: 'var(--rr-text-primary)',
 		font: 'inherit',

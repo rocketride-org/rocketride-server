@@ -19,9 +19,11 @@
  * inline as its title, body and footer, since an open dialog draws them;
  * Banner as a status or alert div carrying its variant; StatusDot as a span
  * carrying its variant; AnchoredPopup in place while open and nothing while
- * closed; PopupRow as its content; InputField as a native input; Disclosure
- * as its summary line, and what is under it while open; ToggleGroup
- * as its pressed-state buttons; useLatest as the shell's latest-value ref;
+ * closed; PopupRow as its content, choosable when it has a handler;
+ * InputField as a native input; Disclosure as its summary line, and what is
+ * under it while open; ToggleGroup as its named group of pressed-state buttons,
+ * each with its hover text and choosing its option; SelectMenu as its trigger
+ * and its rows, each choosable; useLatest as the shell's latest-value ref;
  * DetailPanel in place while open with its title, subtitle, body and footer;
  * Card, ContentHeader and EmptyState as their text; DropZone as an empty
  * region; MiniContainer, MiniCard, Section and LabelValue as their text;
@@ -30,7 +32,10 @@
  * Explorer as its rows' paths, or its config's empty words with no row),
  * serves the shell's own category formatter (a pure module, loaded from its
  * source on first use, so the catalog's tests read the labels the shell
- * serves and no copy can drift) and its README image rule the same way,
+ * serves and no copy can drift), its README image rule, its value formatters
+ * (formatBytes and the rest of util/format) and the other pure modules in
+ * SHELL_PURE the same way, serves the shell's REAL media control (MediaView,
+ * see SHELL_REAL_CONTROLS) so the trace's media tests read what the control draws,
  * stands in getShellApi as a connection that is never up, serves the shell's REAL node-config form
  * the same way (the form, its OAuth environment, the model, the validator
  * and the rest of its barrel members this package imports,
@@ -60,7 +65,7 @@ const React = require('react');
 /** The shell's category formatter source: pure, so the stub serves the real one. */
 const FORMAT_CATEGORY_SOURCE = path.join(
 	__dirname,
-	'../../../packages/shell/src/modules/desktop/formatCategory.ts',
+	'../../../packages/shell/src/modules/tiles/formatCategory.ts',
 );
 
 /** The shell's artifact-URL rules (the README image rule): pure, so the stub serves the real one. */
@@ -125,8 +130,9 @@ const stub = {
 	// The anchored popup, drawn in place while open (the real one portals); closed draws nothing.
 	AnchoredPopup: ({ open, children }) =>
 		open ? React.createElement('div', { 'data-popup': 'open' }, children) : null,
-	// A popup menu row: its content.
-	PopupRow: ({ children }) => React.createElement('div', null, children),
+	// A popup menu row: its content, a button when it can be chosen, as the real row is.
+	PopupRow: ({ onClick, children }) =>
+		React.createElement('div', { role: onClick ? 'button' : undefined, onClick }, children),
 	// The shell's input is a styled native input: every prop passes through.
 	InputField: (props) => React.createElement('input', props),
 	// The open-and-close line: its summary as a button saying whether it is open, what is under it only while open.
@@ -137,15 +143,49 @@ const stub = {
 			React.createElement('button', { type: 'button', 'aria-expanded': open }, summary),
 			open ? children : null
 		),
-	// The segmented control: one pressed-state button per option.
-	ToggleGroup: ({ options, value, disabled }) =>
+	// The segmented control: its named group of pressed-state buttons, each with its hover text, which chooses
+	// its option (single) or flips it (multi).
+	ToggleGroup: ({ options, multi, value, values, onChange, onToggle, disabled, 'aria-label': label }) =>
 		React.createElement(
 			'div',
-			{ role: 'group' },
+			{ role: 'group', 'aria-label': label },
 			options.map((option) =>
 				React.createElement(
 					'button',
-					{ key: option.id, type: 'button', 'aria-pressed': option.id === value, disabled },
+					{
+						key: option.id,
+						type: 'button',
+						title: option.title,
+						'aria-pressed': multi ? values.includes(option.id) : option.id === value,
+						disabled,
+						onClick: () => (multi ? onToggle(option.id) : onChange(option.id)),
+					},
+					option.label,
+				),
+			),
+		),
+	// The select menu: its trigger (its accessible name, its value or placeholder, off while disabled), then
+	// each row as an option carrying its id, its group, whether it is chosen and whether it can be, which a
+	// press chooses (the real list opens from the trigger; here its rows are always drawn).
+	SelectMenu: ({ value, placeholder, options, onSelect, disabled, 'aria-label': label }) =>
+		React.createElement(
+			'div',
+			{ 'data-select-menu': '', 'aria-label': label },
+			React.createElement('button', { type: 'button', 'aria-label': label, disabled }, value || placeholder),
+			options.map((option) =>
+				React.createElement(
+					'div',
+					{
+						key: option.id,
+						role: 'option',
+						'data-id': option.id,
+						'data-group': option.group,
+						'aria-selected': !!option.selected,
+						'aria-disabled': option.disabled || undefined,
+						onClick: () => {
+							if (!disabled && !option.disabled) onSelect(option.id);
+						},
+					},
 					option.label,
 				),
 			),
@@ -287,7 +327,8 @@ const SHELL_SRC = path.join(__dirname, '../../../packages/shell/src');
  * (the lock and the catalog's action read them), the Agent tab's turn controller, the
  * workspace's cached view, its sidebar module list, its staged file system's
  * write conflict and glob matcher, its partition names, and how a connection is
- * named by name and type and listed by the Connection field are among them: this
+ * named by name and type and listed by the Connection field, whether one is in a credential mode a node takes,
+ * and the name a node's connection is added and looked up under are among them: this
  * package's modules take each through the barrel, and a value left undefined
  * (a base class above all) fails the module that uses it as it loads.
  */
@@ -295,7 +336,7 @@ const SHELL_PURE = {
 	'components/chat/turns/turnController.ts': ['TurnController'],
 	'modules/explorer/CachedVfs.ts': ['CachedVfs'],
 	'modules/billing/platform.ts': ['PLATFORM_APP_ID', 'PLATFORM_APP_NAME', 'holdsPlatformPlan', 'isPlatformAppId'],
-	'modules/desktop/teamShare.ts': ['shareTargets'],
+	'modules/tiles/teamShare.ts': ['shareTargets'],
 	'util/appServing.ts': ['awaitsSubscription', 'checkoutAppOf'],
 	'workspace/devToolPins.ts': [
 		'BUILTIN_PIN_PREFIX',
@@ -310,7 +351,27 @@ const SHELL_PURE = {
 	],
 	'workspace/workspaceFs.ts': ['StaleWriteError', 'globToRegExp'],
 	'workspace/workspaceStore.ts': ['appPartition'],
-	'modules/agent-connections/connections.ts': ['connectionWithType', 'availableOfType', 'connectionLabel'],
+	'modules/agent-connections/connections.ts': [
+		'connectionWithType',
+		'availableOfType',
+		'connectionLabel',
+		'inCredentialModes',
+	],
+	'modules/agent-connections/connectionForm.ts': ['connectionNameFor'],
+	'util/format.ts': ['formatBytes', 'formatDate', 'formatDuration'],
+};
+
+/**
+ * Shell controls served real, like the node-config form: source (relative to
+ * packages/shell/src), then the members the barrel names. Each one's modules
+ * import the shell relatively, so the control draws as the shell draws it. The
+ * media control reads the connection only for a stored file's link; under node
+ * the real connection is never up, so such an item draws the control's own
+ * not-connected placeholder (the shell's own MediaView suite draws it under
+ * node the same way, its connection modules included).
+ */
+const SHELL_REAL_CONTROLS = {
+	'components/media/MediaView.tsx': ['MediaView'],
 };
 
 /**
@@ -341,8 +402,8 @@ for (const [source, members] of Object.entries(NODE_CONFIG_NAMED)) {
 	for (const member of members) serveNodeConfig(member, source, member);
 }
 
-// step: the pure shell modules, member by member, loaded on first use (tsx compiles them)
-for (const [source, members] of Object.entries(SHELL_PURE)) {
+// step: the pure shell modules and the real controls, member by member, loaded on first use (tsx compiles them)
+for (const [source, members] of [...Object.entries(SHELL_PURE), ...Object.entries(SHELL_REAL_CONTROLS)]) {
 	for (const member of members) {
 		Object.defineProperty(stub, member, {
 			enumerable: true,
@@ -415,10 +476,142 @@ for (const name of importedShellNames()) {
 	if (!(name in stub)) stub[name] = unserved(name);
 }
 
+// =============================================================================
+// THE REAL SHELL, FOR THE SUITES WRITTEN AGAINST IT
+// =============================================================================
+//
+// The Desktop, the bell and the request button moved here from the shell with
+// their suites, which were written against the shell's real modules: they set
+// the real identity context, spy on the real connection singleton, read the real
+// toast store and draw with the shell's own shallow render. node:test runs every
+// test file in a process of its own, so in the process of one of those suites
+// the stub serves every name of the barrel from its real source (and the three
+// test helpers beside it), lazily, module by module; every other suite keeps the
+// stand-ins above.
+
+/** The suites that run against the real shell: their files sit under these folders. */
+const REAL_SHELL_SUITES = /[\\/]src[\\/]components[\\/](desktop|bell|requests)[\\/][^\\/]+\.test\.tsx?$/;
+
+/**
+ * The test helpers the shell's suites read beside the barrel: name, then its
+ * source (relative to packages/shell/src).
+ */
+const REAL_SHELL_TEST_HELPERS = {
+	shallow: 'util/testShallow.ts',
+	find: 'util/testShallow.ts',
+	findAll: 'util/testShallow.ts',
+	ShellIdentityContext: 'hooks/useAuthUser.ts',
+	toastStore: 'components/toast/Toast.tsx',
+};
+
+/**
+ * Whether this process runs one of the suites written against the real shell.
+ * A test file's process carries that one file as its only argument; the
+ * runner's own process carries the list, and serves nothing.
+ *
+ * @returns {boolean} True in such a suite's process.
+ */
+function runsRealShellSuite() {
+	const args = process.argv.slice(1);
+	return args.length === 1 && REAL_SHELL_SUITES.test(args[0]);
+}
+
+/**
+ * The barrel's runtime names and where each comes from, read from the barrel's
+ * own source (packages/shell/src/api.ts): what it imports and re-exports by name,
+ * and the modules it re-exports whole.
+ *
+ * @returns {{ named: Map<string, [string, string]>, whole: string[] }} Each
+ *   name's [module, member], and the wholly re-exported modules.
+ */
+function barrelSources() {
+	const api = fs.readFileSync(path.join(SHELL_SRC, 'api.ts'), 'utf8');
+	const named = new Map();
+	for (const m of api.matchAll(/^(import|export)\s+(?!type\b)([^;]*?)\s+from\s+'(\.[^']+)';/gm)) {
+		const [, verb, clause, source] = m;
+		const def = verb === 'import' ? clause.match(/^([\w$]+)\s*(,|$)/) : null;
+		if (def) named.set(def[1], [source, 'default']);
+		const braces = clause.match(/\{([^}]*)\}/);
+		if (!braces) continue;
+		for (const part of braces[1].split(',')) {
+			const item = part.trim();
+			if (!item || item.startsWith('type ')) continue;
+			const [member, alias] = item.split(/\s+as\s+/).map((s) => s.trim());
+			named.set(alias || member, [source, member]);
+		}
+	}
+	const whole = [...api.matchAll(/^export\s+\*\s+from\s+'(\.[^']+)';/gm)].map((m) => m[1]);
+	return { named, whole };
+}
+
+/**
+ * The real shell for a suite's process: every barrel name, each loaded from its
+ * source on first use (tsx compiles it), plus the test helpers.
+ *
+ * @returns {object} The module the suite's 'shell' imports read.
+ */
+function realShell() {
+	const shell = {};
+	const { named, whole } = barrelSources();
+	for (const [name, source] of Object.entries(REAL_SHELL_TEST_HELPERS)) named.set(name, [source, name]);
+	for (const [name, [source, member]] of named) {
+		const get = () => require(path.join(SHELL_SRC, source))[member];
+		Object.defineProperty(shell, name, { enumerable: true, get });
+	}
+	// The wholly re-exported modules (the icon set): their names, read once they are asked for
+	for (const source of whole) {
+		const text = fs.readFileSync(require.resolve(path.join(SHELL_SRC, source) + '.tsx'), 'utf8');
+		for (const m of text.matchAll(/^export\s+(?:const|function)\s+([\w$]+)/gm)) {
+			if (m[1] in shell) continue;
+			const get = () => require(path.join(SHELL_SRC, source))[m[1]];
+			Object.defineProperty(shell, m[1], { enumerable: true, get });
+		}
+	}
+	return shell;
+}
+
+/** Whether this process serves the real shell. */
+const servesRealShell = runsRealShellSuite();
+
+/** What 'shell' resolves to in this process. */
+const served = servesRealShell ? realShell() : stub;
+
+/** The importing modules whose 'shell' names are loaded already. */
+const evaluatedFor = new Set();
+
+/**
+ * Loads the shell modules behind the names an importing module takes from
+ * 'shell', as the module loads. An ES import evaluates its target when the
+ * importer loads, before any test body runs; the compiled form reads each name
+ * only when it is used, which could load a module after a test has put its own
+ * globals in place (a module that reads `document` as it loads then sees the
+ * test's). Reading the names here keeps the load order the suites were written for.
+ *
+ * @param {object | undefined} parent - The importing module.
+ */
+function evaluateImportsOf(parent) {
+	const file = parent && parent.filename;
+	if (!file || evaluatedFor.has(file)) return;
+	evaluatedFor.add(file);
+	const text = fs.readFileSync(file, 'utf8');
+	for (const match of text.matchAll(/import\s+(type\s+)?\{([^}]*)\}\s*from\s*['"]shell['"]/g)) {
+		if (match[1]) continue;
+		for (const part of match[2].split(',')) {
+			const item = part.trim();
+			if (!item || item.startsWith('type ')) continue;
+			const name = item.split(/\s+as\s+/)[0].trim();
+			void served[name];
+		}
+	}
+}
+
 // step: intercept CJS loads of the shell specifier before tsx resolves it
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
-	if (request === 'shell') return stub;
+	if (request === 'shell') {
+		if (servesRealShell) evaluateImportsOf(parent);
+		return served;
+	}
 	// Bundler `?url` asset imports (tool icons) stand in as their own request
 	// string — the URL the bundler would emit. A require.extensions hook can't
 	// do this: tsx claims unknown extensions as JS after the preload runs.

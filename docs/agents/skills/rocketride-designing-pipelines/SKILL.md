@@ -15,9 +15,10 @@ You work from the **node index** (L1): `LAYER1_NODE_INDEX.json` (bundled), or th
 invoke`. The index is enough to **select and wire**; it carries no config fields (that's Phase 2).
 The bundled index is reconciled against this repo's node corpus (`nodes/src/nodes/`), so it can
 drift from the set a particular live engine actually has registered.
-The live MCP `list_components` tool lists names/summaries only (**no lanes**) and hides nodes whose
-integration isn't configured — use it to check availability, but **wire from the bundled index +
-per-node schemas**. If a node you expect is missing from it, check `list_integrations` first.
+The live MCP `list_components` function (`execute_read`) lists names/summaries only (**no lanes**)
+and hides nodes whose connection isn't set up — use it to check availability, but **wire from the
+bundled index + per-node schemas**. If a node you expect is missing from it, `describe_component`
+gives its setup steps.
 
 ## Phase 1a — Discover (→ Gate A)
 
@@ -46,7 +47,7 @@ per-node schemas**. If a node you expect is missing from it, check `list_integra
 
 Only after Gate A is approved.
 
-1. **Fetch each selected node's schema** (L2 — `describe_component` / `tools/` shim in
+1. **Fetch each selected node's schema** (L2 — `execute_read` `describe_component` / `tools/` shim in
    `../rocketride-configuring-pipelines/tools/fetch-node-schema.py` / `.rocketride/schema/<n>.json`).
    You need the real **lane signatures** here, not the index summary — wiring from the summary is
    the most common silent bug. (Forcing function 8.) **Lazily — only for the nodes you selected at
