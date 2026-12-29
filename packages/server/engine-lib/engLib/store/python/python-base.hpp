@@ -563,9 +563,11 @@ public:
     ///		Stop the sweep thread before Python shuts down: the thread
     ///		would otherwise call into an interpreter that is being taken
     ///		apart. Asks it to stop, waits for a sweep that is running now
-    ///		and joins the thread. The globals stay registered, and one
-    ///		built after the join starts a new sweep thread. Must be called
-    ///		WITHOUT the GIL: the node's endGlobal it waits for needs it
+    ///		and joins the thread. The globals stay registered. After a stop
+    ///		that returned true the next global built starts a new thread,
+    ///		which sleeps a whole period before its first sweep. Must be
+    ///		called WITHOUT the GIL: the node's endGlobal it waits for needs
+    ///		it
     ///	@param[in]	wait
     ///		The longest to wait. The engine's exit gives
     ///		CONST_IGLOBAL_STOP_SECONDS; a test may give any
