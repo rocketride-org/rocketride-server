@@ -22,7 +22,7 @@ list_components:
   kind: read
   phrasings: [ready-to-use node list, components available to me with my connections, node catalog]
 get_services:
-  description: List every component on the engine, whether or not its connection is set up.
+  description: List every component served to you, whether or not its connection is set up, a page at a time.
   group: building
   kind: read
   phrasings: [full component catalog including ones missing credentials, all services the server supports]
@@ -503,7 +503,7 @@ credentials.list:
   kind: read
   phrasings: [my connections, configured credentials for services]
 credentials.types:
-  description: List the kinds of connection there are, each with its standard name.
+  description: List the kinds of connection there are, each with its standard name, a page at a time.
   group: connections
   kind: read
   phrasings: [supported connection kinds, which services can I connect]
