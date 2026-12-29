@@ -471,7 +471,8 @@ jobs:
                 marks = text
                 gsub(/[ \t]/, "", marks)
                 return marks == "" || text ~ /^(([-+*]|1[.)])[ \t]+[^ \t]|##?#?#?#?#?([ \t]|$)|>|```+[^`]*$|~~~)/ ||
-                       marks ~ /^(=+|\*\*\*+|___+|[|:]*-[-|:]*)$/ ||
+                       marks ~ /^(---+|\*\*\*+|___+)$/ ||
+                       text ~ /^(=+|\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?)[ \t]*$/ ||
                        tolower(text) ~ /^<(!--|(pre|\/?(blockquote|details|div|h[1-6r]|ol|p|summary|table|ul))([ \t]|\/?>|$))/
               }
               # Code outside of an entry may hold what looks like an entry. It ends
