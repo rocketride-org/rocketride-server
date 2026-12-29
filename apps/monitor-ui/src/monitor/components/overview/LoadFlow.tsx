@@ -40,10 +40,6 @@ const styles = {
 	} as CSSProperties,
 	text: {
 		fill: 'var(--rr-text-primary)',
-		paintOrder: 'stroke',
-		stroke: PAPER_COLOR,
-		strokeWidth: 4,
-		strokeLinejoin: 'round',
 	} as CSSProperties,
 	muted: {
 		fill: 'var(--rr-text-secondary)',

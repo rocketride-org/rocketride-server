@@ -8,7 +8,8 @@
  *
  * The trigger looks like the form's other inputs (border, padding, the value
  * or a muted placeholder, a chevron at the right) and toggles a list drawn in
- * an AnchoredPopup as wide as the trigger. Each row shows a check when it is
+ * an AnchoredPopup at least as wide as the trigger, and wider when a row needs
+ * it, so no label is cut short while the page has room. Each row shows a check when it is
  * the one chosen, its label, and may carry a trailing action of its own (a
  * small ghost Button such as Edit or View) that runs without choosing the
  * row. A disabled row is shown muted and cannot be chosen. Footer rows (verbs
@@ -147,6 +148,9 @@ const styles = {
 		...commonStyles.popupMenu,
 		maxHeight: 320,
 		overflowY: 'auto',
+		// As wide as its longest row, within the page (AnchoredPopup keeps it 8px off each edge)
+		width: 'max-content',
+		maxWidth: 'calc(100vw - 16px)',
 	} as CSSProperties,
 
 	// One row: its choosable body, then its action.
@@ -263,6 +267,8 @@ export function SelectMenu({ id, value, placeholder, options, onSelect, footer =
 	const listRef = useRef<HTMLDivElement | null>(null);
 	const typed = useRef({ text: '', at: 0 });
 	const [open, setOpen] = useState(false);
+	// The trigger's width when the list opened: the least the list is, so it never looks narrower than its field
+	const [least, setLeast] = useState(0);
 	// The row the keyboard marks, by its index in options (-1: none)
 	const [marked, setActive] = useState(-1);
 	// The mark as it reads against the options now: a live update that drops its row leaves none marked
@@ -295,6 +301,7 @@ export function SelectMenu({ id, value, placeholder, options, onSelect, footer =
 	const openList = (): void => {
 		const chosen = options.findIndex((option) => option.selected && !option.disabled);
 		setActive(chosen >= 0 ? chosen : (choosable[0] ?? -1));
+		setLeast(anchorRef.current?.offsetWidth ?? 0);
 		setOpen(true);
 	};
 
@@ -496,7 +503,7 @@ export function SelectMenu({ id, value, placeholder, options, onSelect, footer =
 					<BxChevronDown size={16} />
 				</span>
 			</button>
-			<AnchoredPopup anchorRef={anchorRef} open={shown} onClose={close} matchAnchorWidth style={styles.menu}>
+			<AnchoredPopup anchorRef={anchorRef} open={shown} onClose={close} style={{ ...styles.menu, minWidth: least }}>
 				<div ref={boxRef} onKeyDown={handleListKey}>
 					<div ref={listRef} id={listId} role="listbox" tabIndex={-1} aria-label={ariaLabel} aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined} style={styles.list}>
 						{renderRows()}

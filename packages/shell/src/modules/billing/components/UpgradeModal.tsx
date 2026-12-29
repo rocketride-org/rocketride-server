@@ -39,6 +39,11 @@ const S = {
 	body: {
 		maxHeight: '60vh',
 		overflowY: 'auto' as const,
+		// A scrolling box clips at its padding edge, and a plan card draws its outline outside its own box (up to
+		// 2px when selected: checkoutStyles `.rr-co-card.is-on`). The padding gives the outline room; the margin
+		// takes it back, so the cards still line up with the rows above and below.
+		padding: 2,
+		margin: -2,
 		scrollbarWidth: 'thin' as const,
 		// The REAL token is --rr-bg-scrollbar-thumb (the old --rr-scrollbar-thumb
 		// name never existed, so this always fell back to the hardcoded grey).
