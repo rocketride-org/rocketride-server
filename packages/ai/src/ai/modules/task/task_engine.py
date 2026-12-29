@@ -105,6 +105,7 @@ from ai.constants import (
     CONST_SPEND_ALLOW_MAX_SECONDS,
     CONST_SPEND_ALLOW_SECONDS,
     CONST_SPEND_STOP_COMMAND,
+    CONST_SPEND_STOP_TIMEOUT,
     CONST_ENGINE_CUT_CODE,
     CONST_CHANNEL_DIAL_LIMIT,
     CONST_CHANNEL_DIAL_WINDOW,
@@ -4107,17 +4108,26 @@ class TaskEngine(DAPBase):
         Sent by the server itself on the engine's data channel; no client
         command reaches it. An engine that is not running holds no allow.
 
+        The wait for the task's answer is bounded (``CONST_SPEND_STOP_TIMEOUT``):
+        the server holds this engine's stop until this call returns, so a task
+        that keeps its connection open and says nothing must not hold it for
+        good.
+
         Returns:
             True when the task answered, or the engine is not running (nothing
-            to forget); False when the frame could not be delivered, so the
-            server sends it again.
+            to forget); False when the frame could not be delivered or was not
+            answered in time, so the server sends it again.
         """
         if self.state is not EngineState.RUNNING:
             return True
         try:
-            await self._send_data({'command': CONST_SPEND_STOP_COMMAND, 'arguments': {}})
+            await asyncio.wait_for(
+                self._send_data({'command': CONST_SPEND_STOP_COMMAND, 'arguments': {}}), CONST_SPEND_STOP_TIMEOUT
+            )
         except Exception as e:  # noqa: BLE001 - reported to the caller, which sends it again
-            self.debug_message(f'Could not tell engine "{self.engine_key}" to forget its credit allows: {e}')
+            self.debug_message(
+                f'Could not tell engine "{self.engine_key}" to forget its credit allows: {type(e).__name__}: {e}'
+            )
             return False
         return True
 

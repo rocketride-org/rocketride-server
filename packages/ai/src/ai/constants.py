@@ -247,6 +247,8 @@ CONST_SPEND_ALLOW_MAX_SECONDS = 300.0  # the longest
 CONST_SPEND_SWEEP_SECONDS = 1.0
 # The server's frame that tells a task its credit allows no longer stand (TaskEngine.forget_credit)
 CONST_SPEND_STOP_COMMAND = 'rrext_spend_stop'
+# seconds the server waits for a task to answer that frame before it gives the send up and sends it again
+CONST_SPEND_STOP_TIMEOUT = 10.0
 # seconds past an allow's window a task still opens pipes on it when EaaS's answer to the next question is late
 CONST_SPEND_LATE_GRACE_SECONDS = 60.0
 # seconds a closed binding's traceId still routes to its owner (a late event is

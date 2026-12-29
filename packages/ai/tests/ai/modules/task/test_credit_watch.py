@@ -26,6 +26,7 @@ import pytest
 import ai.account
 from ai.constants import CONST_SPEND_ALLOW_MAX_SECONDS, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_STOP_COMMAND
 from ai.account.base import AccountBase
+from ai.modules.task import task_engine as task_engine_module
 from ai.modules.task.credit_watch import CreditWatch
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
@@ -474,3 +475,27 @@ async def test_a_stop_frame_the_engine_did_not_take_is_reported_not_raised(catal
     control.task.debug_message = MagicMock()
 
     assert await control.task.forget_credit() is False
+
+
+@pytest.mark.asyncio
+async def test_a_stop_frame_the_task_never_answers_is_given_up_and_reported(catalog, engines, monkeypatch):
+    """The connection stays open and the task says nothing: the wait ends, so the server can send the frame again.
+
+    The wait is set to nothing, so it ends at once whatever the clock says, and the send is given up.
+    """
+    ts = sharing._server()
+    control = await sharing._start(ts, sharing._pipeline(), user='user-a', org='org-a')
+    answered: list = []
+
+    async def send(self, request, **_kwargs):
+        # The task's answer never comes
+        await asyncio.Event().wait()
+        answered.append(request)
+
+    monkeypatch.setattr(TaskEngine, '_send_data', send)
+    monkeypatch.setattr(task_engine_module, 'CONST_SPEND_STOP_TIMEOUT', 0)
+    control.task.debug_message = MagicMock()
+
+    assert await control.task.forget_credit() is False
+    assert answered == []
+    control.task.debug_message.assert_called_once()
