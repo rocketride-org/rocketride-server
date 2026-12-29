@@ -1,0 +1,1 @@
+- **ai**: schedule evicted run-log store segment deletion via `asyncio.get_running_loop()` instead of `asyncio.get_event_loop()` for Python 3.14 compatibility.

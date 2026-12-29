@@ -673,6 +673,30 @@ class TestRetention:
         await writer.end_run('ok')
 
     @pytest.mark.asyncio
+    async def test_evict_schedules_store_delete_via_running_loop(self, istore, spool_root, monkeypatch):
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 256)
+        monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENTS', 2)
+        stamp, raise_floor, _ = make_stamp()
+        writer = await open_writer(istore, spool_root, stamp, raise_floor)
+
+        def _forbid_get_event_loop():
+            raise AssertionError('eviction must use asyncio.get_running_loop(), not asyncio.get_event_loop()')
+
+        monkeypatch.setattr(asyncio, 'get_event_loop', _forbid_get_event_loop)
+
+        for _ in range(30):
+            writer.append(stamp(output_event('r' * 64)))
+            await writer._drain_uploads()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+        retained = {s['id'] for s in writer._control['segments']}
+        assert 0 not in retained
+        files = await istore.list_files(f'{STORE_PREFIX}.logs/{PROJECT}')
+        assert segment_store_path(PROJECT, SOURCE, KIND, 0).split('/')[-1] not in [f.split('/')[-1] for f in files]
+        await writer.end_run('ok')
+
+    @pytest.mark.asyncio
     async def test_age_eviction_drops_old_segments_and_trims_chapters(self, istore, spool_root, monkeypatch):
         monkeypatch.setattr(run_log, 'CONST_LOG_SEGMENT_BYTES', 256)
         stamp, raise_floor, _ = make_stamp()
