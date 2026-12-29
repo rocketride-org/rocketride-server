@@ -127,6 +127,8 @@ describe('the "Set release body" step', { skip }, () => {
 		['````', '```', '- no entry', '```', '````'],
 		['~~~ `sh`', '```', '- no entry', '```', '~~~'],
 		['```sh', '- no entry', '  ```', '```inline``` code'],
+		[' ```', '- no entry', ' ```'],
+		['   ```', '   ends with its entry'],
 	];
 
 	/** A text and entries of all shapes with more than `size` bytes together, half of them under each heading. */
@@ -134,7 +136,7 @@ describe('the "Set release body" step', { skip }, () => {
 		const entries = [];
 		for (let n = 1, sum = 0; sum <= size; n++) {
 			const entry = [
-				`- **scope ${n} (\`**\` and \`*\` in code)**: ${'text — 𝄞 100%s \\n & '.repeat(20)}`,
+				`- **scope ${n} ** 2 (\`**\`, \`\`a**b\`\`, \`\`a\`**\`\`)**: ${'text — 𝄞 100%s \\n & '.repeat(20)}`,
 				'  - **inner**: more',
 				'',
 				...CODE[n % CODE.length],
@@ -143,7 +145,13 @@ describe('the "Set release body" step', { skip }, () => {
 			sum += bytes(entry) + 1;
 		}
 		const half = Math.ceil(entries.length / 2);
-		const blocks = ['Intro.\n', '### Added', ...entries.slice(0, half), '\n### Fixed', ...entries.slice(half)];
+		const blocks = [
+			'Intro.\n\n   ```\n- no entry\n   ```\n',
+			'### Added',
+			...entries.slice(0, half),
+			'\n### Fixed',
+			...entries.slice(half),
+		];
 		return { entries, blocks, text: blocks.join('\n') };
 	};
 	const changelogOf = (prerelease, section) =>
@@ -201,6 +209,21 @@ describe('the "Set release body" step', { skip }, () => {
 		assert.ok(notes.endsWith(`\n\n${shown.join('\n')}`));
 	});
 
+	it('gives the others the room of what cannot be shown', () => {
+		const long = 'x'.repeat(130_000);
+		const section = `### Fixed\n- ${long}\n#### ${long}\n- **a**: b`;
+		const { notes } = release(false, null, changelogOf(false, section));
+		assert.match(notes, /shortened: 1 of 2 entries are complete, .* heading, and 1 are left out\./);
+		assert.ok(notes.endsWith('\n\n### Fixed\n- **a**: b'), notes.slice(0, 1_000));
+	});
+
+	it('shows every heading before an entry that has none', () => {
+		const entries = Array.from({ length: 100 }, (_, i) => `- **${'x'.repeat(40)} ${i}**: ${'y'.repeat(1_000)}`);
+		const section = ['### Fixed', `- ${'x'.repeat(120_000)}`, ...entries].join('\n');
+		const { notes } = release(false, null, changelogOf(false, section));
+		assert.match(notes, /shortened: 100 of 101 entries are complete, .* heading, and 1 are left out\./);
+	});
+
 	it('marks the text under a heading that is too long', () => {
 		const section = `### Fixed\n\n${'x'.repeat(130_000)}\n- **b**: c`;
 		const { notes } = release(false, null, changelogOf(false, section));
@@ -212,7 +235,7 @@ describe('the "Set release body" step', { skip }, () => {
 		const entries = Array.from({ length: 5000 }, (_, i) => `- **scope (change number ${i})**: text`);
 		const { notes } = release(false, null, changelogOf(false, `### Fixed\n${entries.join('\n')}`));
 		assert.ok(bytes(notes) <= 124_999);
-		const [, out] = notes.match(/shortened: 0 of 5000 entries .* heading, and (\d+) are left out\./);
+		const [, out] = notes.match(/shortened: \d+ of 5000 entries .* heading, and (\d+) are left out\./);
 		assert.equal(notes.match(/^- /gm).length + Number(out), 5000);
 	});
 });

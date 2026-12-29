@@ -426,22 +426,27 @@ jobs:
             fi
             NOTES="$(printf '%s\n' "$NOTES" | LC_ALL=C awk -v limit="$LIMIT" -v full_text="$FULL" '
               # The bold start of an entry, "- **scope (what)**"; a "**" inside
-              # `code` does not end it
-              function bold(entry,   part, count, i, ticks, start) {
+              # `code` does not end it, and code ends at as many ticks as began it
+              function bold(entry,   part, count, i, start, text, code, ticks) {
                 count = split(entry, part, /\*\*/)
                 if (part[1] !~ /^[-*] $/) return ""
                 start = part[1]
                 for (i = 2; i < count; i++) {
                   start = start "**" part[i]
-                  ticks += gsub(/`/, "&", part[i])
-                  if (ticks % 2 == 0 && part[i] !~ /[ \t]$/) return start "**"
+                  for (text = part[i]; match(text, /`+/); text = substr(text, RSTART + RLENGTH)) {
+                    ticks = substr(text, RSTART, RLENGTH)
+                    if (code == "") code = ticks
+                    else if (code == ticks) code = ""
+                  }
+                  if (code == "" && part[i] !~ /[ \t]$/) return start "**"
                 }
                 return ""
               }
-              # Code at the start of a line may hold what looks like an entry. It
-              # ends at a fence of the same kind, at least as long as the first.
+              # Code outside of an entry may hold what looks like an entry. It ends
+              # at a fence of the same kind, at least as long as the first. A fence
+              # two spaces in is part of the entry above it, and ends with that entry.
               function track_fence(text,   mark, rest) {
-                if (fence != "" && match(text, /^ +/) && RLENGTH < 4) text = substr(text, RLENGTH + 1)
+                if (match(text, /^ +/) && RLENGTH < (fence == "" && is_entry[n] ? 2 : 4)) text = substr(text, RLENGTH + 1)
                 if (!match(text, /^(```+|~~~+)/)) return
                 mark = substr(text, 1, RLENGTH)
                 rest = substr(text, RLENGTH + 1)
@@ -460,40 +465,34 @@ jobs:
               }
               END {
                 first[n + 1] = NR + 1
-                room = limit - 600                  # the line above the notes
                 for (i = 0; i <= n; i++) {
                   brief[i] = (i > 0 ? "\n" line[first[i]] : "") (has_text[i] ? "\n\n…" : "")
-                  if (is_entry[i]) {
-                    entries++
-                    k = first[i]
-                    brief[i] = bold(line[k] (k + 1 < first[i + 1] ? "\n" line[k + 1] : ""))
-                    # One without a bold start is shown whole or not at all
-                    if (brief[i] == "") { whole[i] = 1; room -= size[i]; continue }
-                    brief[i] = brief[i] " …"
+                  if (!is_entry[i]) continue
+                  entries++
+                  k = first[i]
+                  brief[i] = bold(line[k] (k + 1 < first[i + 1] ? "\n" line[k + 1] : ""))
+                  if (brief[i] != "") brief[i] = brief[i] " …"
+                }
+                # The headings come first, then the entries without one, then the
+                # rest of every block that still fits, from the top
+                room = limit - 600                  # the line above the notes
+                for (pass = 1; pass <= 3; pass++) {
+                  for (i = 0; i <= n; i++) {
+                    if (whole[i] || (pass == 3 ? !taken[i] : (brief[i] == "") != (pass == 2))) continue
+                    need = (pass == 1 ? length(brief[i]) + 1 : size[i]) - taken[i]
+                    if (need > room) continue
+                    room -= need
+                    taken[i] += need
+                    whole[i] = pass > 1
                   }
-                  room -= length(brief[i]) + 1
                 }
-                for (i = 0; i <= n; i++) {
-                  more = size[i] - length(brief[i]) - 1
-                  if (whole[i] || more > room) continue
-                  whole[i] = 1
-                  room -= more
-                }
-                # Something is left out only when the headings alone are too long
-                room = limit - 600
-                for (i = 0; i <= n; i++) {
-                  need = whole[i] ? size[i] : length(brief[i]) + 1
-                  shown[i] = need <= room
-                  if (shown[i]) room -= need
-                  if (is_entry[i]) { if (!shown[i]) left_out++; else if (whole[i]) complete++ }
-                }
+                for (i = 0; i <= n; i++) if (is_entry[i]) { if (whole[i]) complete++; else if (!taken[i]) left_out++ }
                 printf "> These notes are shortened: %d of %d entries are complete, " \
                        "the others show only their heading%s. The full text is in %s.\n\n", \
                        complete, entries, left_out ? ", and " left_out " are left out" : "", full_text
                 for (i = 0; i <= n; i++) {
-                  if (!shown[i]) continue
-                  if (!whole[i]) { print brief[i]; continue }
-                  for (k = first[i]; k < first[i + 1]; k++) print line[k]
+                  if (whole[i]) for (k = first[i]; k < first[i + 1]; k++) print line[k]
+                  else if (taken[i]) print brief[i]
                 }
               }
             ')"
