@@ -17,6 +17,7 @@
 
 import React, { useCallback, useEffect, useId, useReducer, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
+import { flushSync } from 'react-dom';
 import { Plus } from 'lucide-react';
 import { Button, commonStyles, getClient, useConnections } from 'shell';
 import type { Documents } from 'shell';
@@ -573,6 +574,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 
 	/** A starting point fills the box and puts the cursor at its end; the person finishes the sentence and sends it. Text they typed is kept. */
 	const fill = (starter: string) => {
+		// the box is not drawn while the tray is open: close the tray first, drawn at once, so the box can take the text and the cursor
+		if (trayOpen) flushSync(closeTray);
 		// at once: a frame later the key pressed next would still press the button
 		if (boxRef.current) fillPromptBox(boxRef.current, value.trim() === '' || isBareStarter(value) ? starter : value);
 	};
@@ -590,6 +593,9 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 	const onFocusIn = (e: React.FocusEvent<HTMLDivElement>) => {
 		if (!e.currentTarget.contains(e.relatedTarget as Node | null) && !stopRereads.current && !connecting.current) reread(false);
 	};
+
+	// the tray is drawn only once the model setup has been read
+	const trayShown = Boolean(slotSetup) && trayOpen;
 
 	return (
 		<div ref={rootRef} style={styles.root} onFocus={onFocusIn}>
@@ -618,12 +624,15 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 					</div>
 				)}
 				<div data-rr-tour="builder-prompt" style={boxStyle(focused)}>
-					{/* raw <textarea>: the shell has no multi-line text field */}
+					{/* raw <textarea>: the shell has no multi-line text field. While the
+					    connection tray is open the box is the tray's: the prompt is kept
+					    (its text and its place in the page) but not drawn, so the screen
+					    asks for one thing at a time. */}
 					<textarea
 						ref={boxRef}
 						aria-label="Describe what you want to build"
 						aria-describedby={hintId}
-						style={styles.textarea}
+						style={trayShown ? { ...styles.textarea, display: 'none' } : styles.textarea}
 						value={value}
 						disabled={disabled}
 						placeholder={disabled ? 'Connecting...' : 'Describe what you want to build'}
@@ -640,7 +649,7 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 					/>
 					{slotSetup && trayOpen && <ConnectTray ref={trayRef} id={trayId} setup={slotSetup} model={model} mediaStore={findAgentHost()?.media} disabled={disabled} narrow={narrow} onConnected={onConnected} onMediaPicked={() => reread(true)} onBusy={onBusy} onClose={closeTray} />}
 					<div style={styles.boxRow}>
-						<span id={hintId} style={styles.hint}>
+						<span id={hintId} style={trayShown ? { ...styles.hint, visibility: 'hidden' } : styles.hint}>
 							Enter to start · Shift+Enter for a new line
 						</span>
 						<span style={styles.boxEnd}>
