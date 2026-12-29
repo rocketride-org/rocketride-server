@@ -440,13 +440,18 @@ public:
         // If it is a string
         if (py::isinstance<py::str>(obj)) {
             try {
-                return std::stoi(py::cast<py::str>(obj));
+                const std::string text = py::cast<py::str>(obj);
+                std::size_t used = 0;
+                if (const auto index = std::stoi(text, &used);
+                    used == text.size() &&
+                    !std::isspace(static_cast<unsigned char>(text[0])))
+                    return index;
             } catch (...) {
                 throw std::runtime_error("list indices must be an integer");
             }
         }
 
-        // Something else...
+        // Something else, or text before or after the number...
         throw std::runtime_error("list indices must be an integer");
     }
 
@@ -592,23 +597,60 @@ public:
 
         // Array "contains" look for the value
         if (m_pjson->isArray()) {
+            // What the item is as a whole number, read once and without
+            // running Python code: PyLong_As* read an int, or a subclass of
+            // int, directly. Comparing with == would call a subclass's own
+            // __eq__, which can clear the parent and free this array while
+            // it is being scanned
+            const bool itemIsInt = py::isinstance<py::int_>(item);
+            bool itemSigned = false, itemUnsigned = false;
+            long long itemInt64 = 0;
+            unsigned long long itemUInt64 = 0;
+            if (itemIsInt) {
+                int overflow = 0;
+                itemInt64 =
+                    PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
+                if (!overflow) {
+                    itemSigned = true;
+                } else if (overflow > 0) {
+                    // Above the signed range: it may still fit in 64 bits
+                    itemUInt64 = PyLong_AsUnsignedLongLong(item.ptr());
+                    if (PyErr_Occurred())
+                        PyErr_Clear();
+                    else
+                        itemUnsigned = true;
+                }
+            }
+
             // Examine each it
             for (unsigned index = 0; index < m_pjson->size(); index++) {
                 // Get the array item
                 auto &arrayItem = (*m_pjson)[index];
 
-                // If this is an int type
-                if (arrayItem.isInt()) {
+                // If this is an int type, of any width
+                if (arrayItem.isInt() || arrayItem.type() == json::intValue ||
+                    arrayItem.type() == json::uintValue) {
                     // If the parameters is not an integral, skip it
-                    if (!py::isinstance<py::int_>(item)) continue;
+                    if (!itemIsInt) continue;
 
-                    int overflow = 0;
-                    const long long wide =
-                        PyLong_AsLongLongAndOverflow(item.ptr(), &overflow);
-                    if (overflow == 0 && wide == -1 && PyErr_Occurred())
-                        throw py::error_already_set();
-                    if (overflow == 0 && wide == arrayItem.asInt())
-                        return true;
+                    // If this is not it, skip it. Compare at the stored
+                    // width, a cast to int would truncate a wide item
+                    if (arrayItem.type() == json::uintValue) {
+                        const auto value = arrayItem.asUInt64();
+                        if (itemUnsigned && itemUInt64 == value) return true;
+                        if (itemSigned && itemInt64 >= 0 &&
+                            static_cast<unsigned long long>(itemInt64) ==
+                                value)
+                            return true;
+                        continue;
+                    }
+
+                    // A signed value, or a whole real that reads as an int
+                    const long long value = arrayItem.type() == json::intValue
+                                                ? arrayItem.asInt64()
+                                                : arrayItem.asInt();
+                    if (itemSigned && itemInt64 == value) return true;
+                    continue;
                 }
 
                 // If this is a string type
@@ -920,6 +962,11 @@ public:
 
         // Get the items value
         setJsonValue(item, value);
+
+        // Asked again: the conversion above can run Python, which can
+        // shrink this array
+        if (insertIndex > m_pjson->size())
+            throw std::invalid_argument("list index out of range");
 
         // Insert the item at the desired index (e.g., index 1)
         json::Value newArray(json::arrayValue);

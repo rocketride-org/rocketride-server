@@ -1,0 +1,1 @@
+- **server**: `in` on an array of the Python JSON wrapper (`IJson`) compares whole numbers at their full width, so it finds one above 32 bits. A string index with text before or after the number (`arr['1abc']`, `arr[' 1']`) raises `list indices must be an integer` instead of being read as `1`.
