@@ -2674,7 +2674,7 @@ class TaskEngine(DAPBase):
             # The error quotes the runtime's settings, which are the operator's: told as start_task tells a refused launch
             if not _is_saas_engine():
                 raise
-            # Cut but not masked: no control holds the engine yet, so there is no value to mask
+            # Cut but not masked: no control holds the engine yet, so there is no control's value to mask
             warning(f'Engine "{self.engine_key}" failed to launch: {repr(e)[:CONST_STARTUP_FAILURE_KEPT]}')
             raise self._launch_failure(TOLD_NOT_STARTED) from e
 
@@ -7524,6 +7524,22 @@ class TaskEngine(DAPBase):
         """
         return not self.shared and self.self_driven
 
+    def _masked_start_error(self, text: str) -> str:
+        """
+        What the log says of a failed start: masked, and only the first ``CONST_STARTUP_FAILURE_KEPT`` characters.
+
+        The cut comes first, so the mask's work on the loop stays small however large the error is.
+        """
+        if len(text) <= CONST_STARTUP_FAILURE_KEPT:
+            return self.masked_log_line(text)
+        kept = self.masked_cut_text(text[:CONST_STARTUP_FAILURE_KEPT])
+        more = len(text) - CONST_STARTUP_FAILURE_KEPT
+        # The mask masks a value's start the cut leaves from MIN_TAIL characters: a shorter one is left out
+        if kept != credential_scrub.WITHHELD and not kept.endswith(credential_scrub.MASK):
+            short = credential_scrub.MIN_TAIL - 1
+            kept, more = kept[:-short], more + short
+        return f'{kept}... ({more} more characters not shown)'
+
     def _launch_failure(self, reason: str) -> TaskError:
         """
         What a client is told of a launch that failed: TASK_ENGINE_START_FAILED, the engine and the reason.
@@ -7941,25 +7957,14 @@ class TaskEngine(DAPBase):
             unstopped = self._stop_reason is None and not self._terminated_called
             if cut_short and unstopped and self._server.is_stopping() is True:
                 self._stop_reason = CONST_SHUTDOWN_REASON
-            # Masked before the teardown, which stops masking the values of the controls that let go meanwhile: only
-            # the error's first characters, so the mask's work on the loop stays small however large the error is
-            said = repr(e if own_failure is None else own_failure)
-            if len(said) > CONST_STARTUP_FAILURE_KEPT:
-                kept = self.masked_cut_text(said[:CONST_STARTUP_FAILURE_KEPT])
-                more = len(said) - CONST_STARTUP_FAILURE_KEPT
-                # The mask masks a value's start the cut leaves from MIN_TAIL characters: a shorter one is left out
-                if kept != credential_scrub.WITHHELD and not kept.endswith(credential_scrub.MASK):
-                    short = credential_scrub.MIN_TAIL - 1
-                    kept, more = kept[:-short], more + short
-                said = f'{kept}... ({more} more characters not shown)'
-            else:
-                said = self.masked_log_line(said)
+            # Masked before the teardown, which stops masking the values of the controls that let go meanwhile
+            said = self._masked_start_error(repr(e if own_failure is None else own_failure))
             failure = f'Task startup failed: {said}'
             os_error = isinstance(e, OSError) and not isinstance(e, TaskError)
             launch_line, reason = '', ''
             if os_error:
                 # Masked before the teardown, as said is; str(e) keeps the path that repr(e) drops
-                launch_line = self.masked_log_line(f'Engine "{self.engine_key}" failed to launch: {e}')
+                launch_line = self._masked_start_error(f'Engine "{self.engine_key}" failed to launch: {e}')
                 reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
             elif launch_refused and _is_saas_engine():
                 # A refusal that names no kind (a port pool used up) is told as the general one, never in its own words

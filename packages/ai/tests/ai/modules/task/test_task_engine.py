@@ -7839,12 +7839,15 @@ async def test_a_self_hosted_engine_raises_a_refused_launch_as_it_is(monkeypatch
     assert logged == []
 
 
-async def test_a_hosted_engine_logs_a_refused_launch_masked_and_cut(monkeypatch):
+@pytest.mark.parametrize(
+    'refusal', [LauncherError, lambda text: PermissionError(13, 'Permission denied', text)], ids=['runtime', 'system']
+)
+async def test_a_hosted_engine_logs_a_refused_launch_masked_and_cut(monkeypatch, refusal):
     """The warning is the masked text, taken before the teardown lets go of the values, on one line and bounded."""
     held = 'placeholder-held-000001'
     credential_scrub.register_values('ctl-held', [held])
     try:
-        error = LauncherError(f'the pod said {held}\n{"x" * (CONST_STARTUP_FAILURE_KEPT * 2)}')
+        error = refusal(f'the pod said {held}\n{"x" * (CONST_STARTUP_FAILURE_KEPT * 2)}')
         t, logged = _refused_start(monkeypatch, error, saas=True)
         t._holds = {'ctl-held': False}
         t._terminated = AsyncMock(side_effect=t._holds.clear)
