@@ -7,30 +7,38 @@
  * MonitorView — Top-level entry point for the server monitor dashboard.
  *
  * This is the single component that host applications render. It receives
- * dashboard data and events as props (data-in, callbacks-out) so that the
- * host controls all data fetching and DAP communication.
+ * the dashboard snapshot, the activity events and the engine map as props
+ * (data-in, callbacks-out), so the host controls all data fetching and DAP
+ * communication.
  *
- * The Connections and Tasks tabs render the shared server grids. Hosts with
- * a client pass the paged `listConnections` / `listTasks` fetchers — the
- * grids then page, sort, filter, and search server-side, and the host polls
- * the combined `onRefetchReady` trigger. Hosts without fetchers (the VSCode
- * webview) get LOCAL grids over the pushed snapshot.
+ * Five pages: Overview, Engines, Connections, Tasks, Activity. Overview,
+ * Engines and Tasks are drawn from the ENGINE MAP (tasks, the engine each
+ * points to, pipes, IGlobal sets), which the server pushes: they ask the
+ * server for nothing. Connections renders the shared server grid; a host
+ * with a client passes the paged `listConnections` fetcher and polls the
+ * combined `onRefetchReady` trigger.
  *
- * Usage:
- *   import { MonitorView } from 'shell';
- *   <MonitorView data={snapshot} events={activityLog} />
+ * A click on anything that names a task, an engine or an IGlobal set opens
+ * it in the detail pane (EngineMapDetail), which this view owns, so every
+ * page opens the same pane.
  */
 
 import React, { useState, useMemo, useRef, useCallback, useEffect, CSSProperties } from 'react';
 import type { ListPageRequest, ListPageResponse } from 'rocketride';
-import type { DashboardResponse, DashboardConnection, DashboardTask, ActivityEvent } from './types';
-import { OverviewPanel, ConnectionsPanel, TasksPanel, ActivityPanel } from './components';
+import type { DashboardResponse, DashboardConnection, ActivityEvent } from './types';
+import { OverviewPanel, ConnectionsPanel, TasksPanel, ActivityPanel, EnginesPanel, EngineMapDetail, GlobalContextPage } from './components';
 import { TabPanel } from 'shell';
 import { ContentHeader } from 'shell';
 import { TabControl } from 'shell';
 import type { ITabPanelPanel } from 'shell';
 import type { ViewMenu } from 'shell';
 import { commonStyles } from 'shell';
+import type { IEngineMapData } from './useEngineMap';
+import type { IMonitorFilter, MonitorPageId } from './engineMap/model';
+import type { MonitorPick } from './engineMap/visuals';
+import { mergeActivity } from './utils';
+
+export type { MonitorPageId } from './engineMap/model';
 
 // =============================================================================
 // STYLES
@@ -58,11 +66,6 @@ const styles = {
 		color: 'var(--rr-text-secondary)',
 		textAlign: 'center',
 	} as CSSProperties,
-	disconnectedIcon: {
-		fontSize: 32,
-		color: 'var(--rr-text-disabled)',
-		marginBottom: 8,
-	} as CSSProperties,
 	// Fills the space below the top TabControl strip; TabPanel's
 	// 100%-height wrapper resolves against this definite flex box.
 	pageBody: {
@@ -71,6 +74,10 @@ const styles = {
 		flex: 1,
 		minWidth: 0,
 		minHeight: 0,
+	} as CSSProperties,
+	// The Engines page while an IGlobal context page takes its place
+	hidden: {
+		display: 'none',
 	} as CSSProperties,
 };
 
@@ -90,6 +97,8 @@ export interface IMonitorViewProps {
 	data: DashboardResponse | null;
 	/** Activity events pushed from the server (newest first). */
 	events: ActivityEvent[];
+	/** The engine map (from useEngineMap): tasks, engines, pipes and IGlobal sets, kept by pushed events. */
+	map: IEngineMapData;
 	/** Callback to request a manual data refresh from the host. */
 	onRefresh?: () => void;
 	/**
@@ -98,25 +107,21 @@ export interface IMonitorViewProps {
 	 */
 	listConnections?: (req: ListPageRequest) => Promise<ListPageResponse<DashboardConnection>>;
 	/**
-	 * Optional server-paginated tasks fetcher — presence switches the Tasks
-	 * grid to REMOTE mode (host binds it to `listTasks`).
-	 */
-	listTasks?: (req: ListPageRequest) => Promise<ListPageResponse<DashboardTask>>;
-	/**
-	 * Receives ONE combined refetch that silently re-requests the current
-	 * page of every remote grid — the host polls it (usePolling, 3s) the way
+	 * Receives a refetch that silently re-requests the current page of the
+	 * remote Connections grid — the host polls it (usePolling, 3s) the way
 	 * the admin views poll their own grids.
 	 */
 	onRefetchReady?: (refetch: () => void) => void;
 	/**
 	 * Controlled active page. When set, the view renders this page and
-	 * ignores its internal tab state; page switches (if the strip is shown)
-	 * are reported through `onPageChange` instead of applied locally. Hosts
-	 * that render their own switcher (monitor-ui's sidebar menu) pair this
-	 * with `hideTabs`.
+	 * ignores its internal tab state; page switches (a strip tab, or a page
+	 * sending the user to another, as "Show on Engines" does) are reported
+	 * through `onPageChange` instead of applied locally. Hosts that render
+	 * their own switcher (monitor-ui's sidebar menu) pair this with
+	 * `hideTabs`.
 	 */
 	activePage?: MonitorPageId;
-	/** Fired with the target page id when the user picks a strip tab. */
+	/** Fired with the target page id when the view wants another page shown. */
 	onPageChange?: (page: MonitorPageId) => void;
 	/**
 	 * Hide the top TabControl strip — the host provides the page switcher
@@ -124,9 +129,6 @@ export interface IMonitorViewProps {
 	 */
 	hideTabs?: boolean;
 }
-
-/** One of the monitor's four pages — the ids the page switcher selects. */
-export type MonitorPageId = 'overview' | 'connections' | 'tasks' | 'activity';
 
 type TabId = MonitorPageId;
 
@@ -136,8 +138,9 @@ type TabId = MonitorPageId;
  */
 const PAGE_SUBTITLES: Record<TabId, string> = {
 	overview: 'Overview: server health at a glance.',
+	engines: 'Engines: every engine and the tasks on it.',
 	connections: 'Connections: every client attached to this server.',
-	tasks: 'Tasks: running and recent pipeline tasks.',
+	tasks: 'Tasks: every task, by agent.',
 	activity: 'Activity: the live server event feed.',
 };
 
@@ -145,98 +148,142 @@ const PAGE_SUBTITLES: Record<TabId, string> = {
 // COMPONENT
 // =============================================================================
 
-const MonitorView: React.FC<IMonitorViewProps> = ({ documentTitle, data, events, onRefresh, listConnections, listTasks, onRefetchReady, activePage, onPageChange, hideTabs }) => {
+const MonitorView: React.FC<IMonitorViewProps> = ({ documentTitle, data, events, map, onRefresh, listConnections, onRefetchReady, activePage, onPageChange, hideTabs }) => {
 	const [localTab, setLocalTab] = useState<TabId>('overview');
 	// Controlled when the host passes activePage; self-managed otherwise.
 	const activeTab = activePage ?? localTab;
 	/** Routes a page pick to the controller (host or local state). */
-	const selectTab = (id: TabId): void => {
-		if (activePage !== undefined) onPageChange?.(id);
-		else setLocalTab(id);
-	};
+	const selectTab = useCallback(
+		(id: TabId): void => {
+			if (activePage !== undefined) onPageChange?.(id);
+			else setLocalTab(id);
+		},
+		[activePage, onPageChange]
+	);
 
-	// ── Combined remote-grid refetch ─────────────────────────────────────
-	// Each remote grid registers its silent current-page refetch here; the
-	// host receives ONE trigger covering both (every panel stays mounted, so
-	// both grids are live regardless of the active tab).
+	// ── What the detail pane shows, and the IGlobal set whose full page is open ──
+	const [pick, setPick] = useState<MonitorPick | null>(null);
+	const [contextSet, setContextSet] = useState<string | null>(null);
+
+	// ── A filter one page handed another ("Show on Engines"); a new object each time, so it applies again ──
+	const [enginesFilter, setEnginesFilter] = useState<IMonitorFilter | undefined>(undefined);
+	const [tasksFilter, setTasksFilter] = useState<IMonitorFilter | undefined>(undefined);
+
+	/** Switch page, optionally handing the target page a filter. */
+	const navigate = useCallback(
+		(page: MonitorPageId, filter?: IMonitorFilter): void => {
+			if (page === 'engines') {
+				setContextSet(null);
+				if (filter) setEnginesFilter({ ...filter });
+			}
+			if (page === 'tasks' && filter) setTasksFilter({ ...filter });
+			selectTab(page);
+		},
+		[selectTab]
+	);
+
+	/** Open an IGlobal set's full page: it takes the place of the Engines page. */
+	const openContext = useCallback(
+		(setId: string): void => {
+			setContextSet(setId);
+			setPick(null);
+			selectTab('engines');
+		},
+		[selectTab]
+	);
+
+	// ── Connections grid refetch ─────────────────────────────────────────
 	const connectionsRefetchRef = useRef<(() => void) | null>(null);
-	const tasksRefetchRef = useRef<(() => void) | null>(null);
 	/** Registration callback handed to the Connections grid. */
 	const handleConnectionsRefetchReady = useCallback((refetch: () => void) => {
 		connectionsRefetchRef.current = refetch;
 	}, []);
-	/** Registration callback handed to the Tasks grid. */
-	const handleTasksRefetchReady = useCallback((refetch: () => void) => {
-		tasksRefetchRef.current = refetch;
-	}, []);
-	// Hand the host one stable combined trigger (no-op until grids mount).
+	// Hand the host one stable trigger (no-op until the grid mounts).
 	useEffect(() => {
 		onRefetchReady?.(() => {
 			connectionsRefetchRef.current?.();
-			tasksRefetchRef.current?.();
 		});
 	}, [onRefetchReady]);
+
+	// One activity stream: the server's events and the engine and IGlobal changes read off the map
+	const activity = useMemo(() => mergeActivity(events, map.changes), [events, map.changes]);
+
+	const { view } = map;
 
 	// ViewMenu declaration — rendered by this view's own TabControl strip.
 	const viewMenu = useMemo<ViewMenu>(
 		() => ({
 			entries: [
 				{ id: 'overview', label: 'Overview' },
+				{ id: 'engines', label: 'Engines', ...(view.ready ? { count: view.engines.length } : {}) },
 				{ id: 'connections', label: 'Connections', ...(data ? { count: data.overview.totalConnections } : {}) },
-				{ id: 'tasks', label: 'Tasks', ...(data ? { count: data.overview.activeTasks } : {}) },
-				{ id: 'activity', label: 'Activity', ...(events.length > 0 ? { count: events.length } : {}) },
+				{ id: 'tasks', label: 'Tasks', ...(view.ready ? { count: view.tasks.length } : data ? { count: data.overview.activeTasks } : {}) },
+				{ id: 'activity', label: 'Activity', ...(activity.length > 0 ? { count: activity.length } : {}) },
 			],
 		}),
-		[data, events.length]
+		[data, view.ready, view.engines.length, view.tasks.length, activity.length]
 	);
 
 	const panels = useMemo<Record<string, ITabPanelPanel>>(() => {
-		if (!data) {
-			const loading = {
+		const loading = {
+			content: (
+				<div style={commonStyles.tabContent}>
+					<div style={styles.disconnected}>
+						<div style={commonStyles.textMuted}>Loading dashboard data...</div>
+					</div>
+				</div>
+			),
+		};
+		return {
+			// Overview and Connections need the dashboard snapshot; Engines and Tasks are drawn from the map alone
+			overview: data
+				? {
+						content: (
+							<div style={commonStyles.tabContent}>
+								<OverviewPanel data={data} events={activity} map={map} onPick={setPick} onNavigate={navigate} onRefresh={onRefresh} />
+							</div>
+						),
+					}
+				: loading,
+			engines: {
 				content: (
 					<div style={commonStyles.tabContent}>
-						<div style={styles.disconnected}>
-							<div style={commonStyles.textMuted}>Loading dashboard data...</div>
+						{contextSet != null && <GlobalContextPage setId={contextSet} view={view} onBack={() => setContextSet(null)} onPick={setPick} />}
+						{/* Hidden, not unmounted, while a context page is open (as TabPanel hides a page): its filters and sort are there on the way back */}
+						<div style={contextSet != null ? styles.hidden : undefined}>
+							<EnginesPanel map={map} onPick={setPick} selected={pick} filter={enginesFilter} />
 						</div>
 					</div>
 				),
-			};
-			return { overview: loading, connections: loading, tasks: loading, activity: loading };
-		}
-		return {
-			overview: {
-				content: (
-					<div style={commonStyles.tabContent}>
-						<OverviewPanel data={data} events={events} onRefresh={onRefresh} />
-					</div>
-				),
 			},
-			connections: {
-				content: (
-					<div style={commonStyles.tabContent}>
-						{/* Snapshot rows back the LOCAL grid; a host fetcher switches
-						    it REMOTE (conditional spread keeps the prop truly absent
-						    for hosts without one). */}
-						<ConnectionsPanel connections={data.connections} {...(listConnections ? { listConnections } : {})} onRefetchReady={handleConnectionsRefetchReady} />
-					</div>
-				),
-			},
+			connections: data
+				? {
+						content: (
+							<div style={commonStyles.tabContent}>
+								{/* Snapshot rows back the LOCAL grid; a host fetcher switches
+								    it REMOTE (conditional spread keeps the prop truly absent
+								    for hosts without one). */}
+								<ConnectionsPanel connections={data.connections} {...(listConnections ? { listConnections } : {})} onRefetchReady={handleConnectionsRefetchReady} map={view} onPick={setPick} />
+							</div>
+						),
+					}
+				: loading,
 			tasks: {
 				content: (
 					<div style={commonStyles.tabContent}>
-						<TasksPanel tasks={data.tasks} {...(listTasks ? { listTasks } : {})} onRefetchReady={handleTasksRefetchReady} />
+						<TasksPanel map={view} onPick={setPick} filter={tasksFilter} mapError={map.error} />
 					</div>
 				),
 			},
 			activity: {
 				content: (
 					<div style={commonStyles.tabContent}>
-						<ActivityPanel events={events} />
+						<ActivityPanel events={activity} />
 					</div>
 				),
 			},
 		};
-	}, [data, events, onRefresh, listConnections, listTasks, handleConnectionsRefetchReady, handleTasksRefetchReady]);
+	}, [data, activity, map, view, pick, contextSet, enginesFilter, tasksFilter, navigate, onRefresh, listConnections, handleConnectionsRefetchReady]);
 
 	return (
 		<div style={styles.root}>
@@ -250,6 +297,8 @@ const MonitorView: React.FC<IMonitorViewProps> = ({ documentTitle, data, events,
 			<div style={styles.pageBody}>
 				<TabPanel panels={panels} activeId={activeTab} />
 			</div>
+			{/* The detail pane: a task, an engine or an IGlobal set, opened from any page. */}
+			<EngineMapDetail pick={pick} view={view} onPick={setPick} onClose={() => setPick(null)} onOpenContext={openContext} onNavigate={navigate} />
 		</div>
 	);
 };

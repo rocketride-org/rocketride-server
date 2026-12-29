@@ -1467,6 +1467,10 @@ class TaskServer(DAPBase):
             current_time = time.time()
 
             try:
+                # What the runtime could not remove. First: a task whose cleanup fails below ends the pass there
+                if self._launcher is not None:
+                    self._launcher.cleanup_leftovers()
+
                 # Create snapshot of task tokens to avoid modification during iteration
                 task_keys = list(self._task_control.keys())
 
@@ -1504,8 +1508,6 @@ class TaskServer(DAPBase):
 
                 # An engine left running that has ended by itself since is let go of, not kept until a revocation
                 self._stopping_engines()
-                if self._launcher is not None and hasattr(self._launcher, 'cleanup_leftovers'):
-                    self._launcher.cleanup_leftovers()
 
             except Exception as e:
                 # Log cleanup errors but continue operation to maintain system stability
@@ -2046,6 +2048,11 @@ class TaskServer(DAPBase):
                 },
             },
             user_id=conn_user_id,
+            # A connection that never signed in belongs to no account, and an event with no
+            # user is filtered by none: it is an operator's, as a failed sign-in is. DASHBOARD
+            # on the wildcard needs task.monitor and no more, so without this every such
+            # subscriber would be told of connections that are not theirs
+            operator=conn_user_id is None,
         )
 
         # Close any open file store handles for this connection. The handle
@@ -4231,6 +4238,7 @@ class TaskServer(DAPBase):
         event: Dict[str, Any],
         user_id: str = None,
         org_id: str = None,
+        operator: bool = False,
     ) -> None:
         """
         Broadcast a server-level event to all connections subscribed via the '*' wildcard.
@@ -4251,8 +4259,12 @@ class TaskServer(DAPBase):
                 whose authenticated userId matches this value (tenant scoping).
             org_id (str, optional): When provided, restricts delivery to connections
                 whose primary org matches this value (org scoping for billing events).
+            operator (bool): The event is about the platform, not one user's account
+                or runs: only an operator's connection receives it.
         """
         what = f'server event {event.get("event", "?")!r}'
+        # Passed on only when set, so a connection class with its own send_server_event needs no new argument
+        scope = {'operator': True} if operator else {}
         type_mask = getattr(type, 'value', type)
         prepared = PreparedBroadcastEvent.for_server(event)
         for conn_id, conn in list(self._connections.items()):
@@ -4269,9 +4281,11 @@ class TaskServer(DAPBase):
                 ):
                     if not prepared.matches_monitors(conn._monitors, type):
                         continue
-                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id, prepared=prepared)
+                    send = conn.send_server_event(
+                        type, event=event, user_id=user_id, org_id=org_id, prepared=prepared, **scope
+                    )
                 else:
-                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id)
+                    send = conn.send_server_event(type, event=event, user_id=user_id, org_id=org_id, **scope)
                 await self._send_within(conn_id, send, what)
             except Exception as e:
                 self.debug_message(f'Failed to broadcast server event to connection: {e}')

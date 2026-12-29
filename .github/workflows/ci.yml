@@ -188,6 +188,7 @@ jobs:
       # with predicate-quantifier 'every' it must match all patterns, so it
       # must match '**' and none of the exclusions. No Python or C++ suite
       # reads these trees: the ai shell and app-build tests use their own fixtures.
+      # Nor changelog.d/, which most pull requests add a file to.
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3
         id: typescript
         with:
@@ -198,6 +199,7 @@ jobs:
               - '!packages/shell/**'
               - '!packages/client-typescript/**'
               - '!apps/**'
+              - '!changelog.d/**'
       # The base branch's script and map over the pull request's files, with
       # the labels the pull request has now. It writes its outputs (full,
       # test, targets, nodes, container) and the summary of what it picked and
@@ -556,11 +558,16 @@ jobs:
       - run: node --test packages/vcpkg/scripts/tasks.test.js
       # Reading nm and readelf for the Linux engine's post-build checks
       - run: node --test packages/server/scripts/runtime-libs.test.js
+      # The engine's copy of JsonCpp matches the checksums in the README beside it
+      - run: node --test packages/server/scripts/vendored-json.test.js
       # The JDK and JRE download: the pinned Temurin release's own archive on GitHub
       - run: node --test packages/java/scripts/temurin.test.js
       # The test suites a pull request runs, picked from the files it changes;
       # also that every tracked file is in an area of scripts/ci/test-scope.json
       - run: node --test scripts/ci/select-tests.test.mjs
+      # Changelog entries: their files in changelog.d/, the check of changelog.yml,
+      # and the release notes made from them
+      - run: node --test scripts/release/collect-changelog.test.mjs scripts/release/check-changelog-pr.test.mjs scripts/release/release-body.test.mjs
 
   # ---------------------------------------------------------------------------
   #  gitleaks — secret scan. Installs the binary directly because the upstream

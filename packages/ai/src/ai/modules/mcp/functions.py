@@ -51,7 +51,15 @@ from pathlib import Path
 from typing import Annotated, Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PydanticSchemaGenerationError,
+    TypeAdapter,
+    ValidationError,
+    create_model,
+)
 
 from ai.common.function_table import LOCAL_ENGINE_ONLY, table_path
 
@@ -83,14 +91,18 @@ APP_PIPE_PARAM = 'app'
 # The app whose code sent a run (use, submit, restart), which the shell alone marks: no app sends a run from here.
 _SHELL_PARAMS = frozenset({'sent_from'})
 
-# What a helper may take from the server rather than from the model: the run tracker.
-_SERVER_PARAMS = frozenset({'tasks'})
+# What a function takes from the server rather than from the model: a helper's run tracker, and an SDK
+# method's cancel signal, which the server sets when the MCP call running it is cancelled (``_signalled``).
+_SERVER_PARAMS = frozenset({'tasks', 'signal'})
 
 # Arguments the SDK documents as taking a pipe's address, which the execute tools refuse
 # (``execute._ADDRESS_ARGS``): here they take only the run token of an inline pipeline.
 _INLINE_RUN = "The run token (a use or submit result's token) of an inline pipeline you started."
 _MCP_ARG_DOCS: Dict[str, Dict[str, str]] = {
-    'submit': {'name': 'Not taken here: run a published pipe with kind "pipe" and its address instead.'},
+    'submit': {
+        'name': 'Not taken here: run a published pipe with kind "pipe" and its address instead.',
+        'token': _INLINE_RUN,
+    },
     'send': {'token': _INLINE_RUN},
     'chat': {'token': _INLINE_RUN},
     'tool': {'address': _INLINE_RUN, 'token': 'Deprecated spelling of address.'},
@@ -182,8 +194,11 @@ def load_functions(path: Optional[Path] = None) -> Dict[str, Function]:
 
 def _sdk_or_helper(name: str) -> Tuple[Dict[str, Any], Callable, Callable]:
     helper = HELPERS.get(name)
-    params, takes_any = _params_model(name, helper or _sdk_method(name), skip=_SERVER_PARAMS if helper else ())
-    takes_tasks = helper is not None and 'tasks' in inspect.signature(helper).parameters
+    target = helper or _sdk_method(name)
+    params, takes_any = _params_model(name, target)
+    takes = inspect.signature(target).parameters
+    takes_tasks = helper is not None and 'tasks' in takes
+    takes_signal = helper is None and 'signal' in takes
 
     def check(args: Dict[str, Any]) -> Dict[str, Any]:
         args = args or {}
@@ -201,6 +216,8 @@ def _sdk_or_helper(name: str) -> Tuple[Dict[str, Any], Callable, Callable]:
         async def call(sdk: Any) -> Any:
             if helper:
                 result = helper(sdk, **kwargs, tasks=tasks) if takes_tasks else helper(sdk, **kwargs)
+            elif takes_signal:
+                return await _signalled(lambda signal: _bound(sdk, name)(**kwargs, signal=signal))
             else:
                 result = _bound(sdk, name)(**kwargs)
             return await result if inspect.isawaitable(result) else result
@@ -228,6 +245,12 @@ def _sdk_method(name: str) -> Callable:
     return target
 
 
+#: Seconds a cancelled call waits for its request's answer after setting its signal. The engine stops a
+#: request at the next node, so a node blocked in a provider call answers late or never: past this the
+#: cancel goes on and the SDK's call is stopped.
+CANCEL_WAIT_SECONDS = 10.0
+
+
 def _bound(sdk: Any, name: str) -> Callable:
     target = sdk
     for part in name.split('.'):
@@ -235,18 +258,55 @@ def _bound(sdk: Any, name: str) -> Callable:
     return target
 
 
+async def _signalled(start: Callable[[asyncio.Event], Awaitable[Any]]) -> Any:
+    """Await the SDK call ``start(signal)`` makes; cancelled meanwhile, set its signal and wait for its end.
+
+    The SDK stops a one-frame request (``send``, ``chat``, ``submit``) only through its ``signal``:
+    a cancelled await alone stops waiting and leaves the request running in the engine. So when the
+    MCP call is cancelled (the app cancels it, or ``CALL_SECONDS`` runs out), the signal is set and
+    the SDK call's end awaited before the cancel goes on, as the pipe runner waits for a pipe's
+    cancel and close (``runs._send``). The SDK call ends when the server answers its cancel, or with
+    the request's own result when the cancel came too late. A server that does not answer the cancel
+    is not waited for longer than ``CANCEL_WAIT_SECONDS``: then the SDK's call is stopped (its cancel
+    frame has gone) and the cancel goes on. A second cancel during the wait ends it early, and the
+    SDK's call is stopped the same way.
+    """
+    signal = asyncio.Event()
+    pending = asyncio.ensure_future(start(signal))
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        signal.set()
+        # Its outcome is retrieved, whenever it ends, so nothing is left unobserved
+        pending.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+        try:
+            # The answer is TASK_CANCELLED, or the result when the cancel came too late; the cancel goes on either way
+            await asyncio.wait({pending}, timeout=CANCEL_WAIT_SECONDS)
+        finally:
+            # Unanswered within the wait, or the wait itself cancelled (a second cancel): the SDK's call is stopped
+            if not pending.done():
+                pending.cancel()
+        raise
+
+
 # ==== Input schemas from signatures ================================================================
 
 
-def _params_model(name: str, target: Callable, skip: Any = ()) -> Tuple[type[BaseModel], bool]:
+def _params_model(name: str, target: Callable) -> Tuple[type[BaseModel], bool]:
     """The arguments model of ``target`` (its parameters after ``self``, or a helper's client), and whether it takes ``**kwargs``.
 
     Parameters with no JSON form (a callback, raw bytes), local-machine ones, ``sent_from`` and
-    ``app`` are left out, so the SDK default applies. Descriptions come from the docstring's ``Args:`` section, or
+    ``app`` are left out, so the SDK default applies, as are the ones the server gives (``_SERVER_PARAMS``).
+    Descriptions come from the docstring's ``Args:`` section, or
     ``_MCP_ARG_DOCS`` where the execute tools take less than the SDK does. The model
     allows extra keys because that setting reaches the SDK's nested TypedDicts, which do not list
     every key a real value carries (``PipelineConfig`` has no ``name``); unknown top-level
     arguments are refused by the caller instead.
+
+    Raises:
+        ValueError: A parameter kept in has a type pydantic has no schema for (a live object such
+            as an ``asyncio.Event``), naming the function and the parameter, so a new SDK parameter
+            no model can pass is left out here by name rather than breaking the import unexplained.
     """
     hints = typing.get_type_hints(target, include_extras=True)
     docs = {**_arg_docs(inspect.getdoc(target) or ''), **_MCP_ARG_DOCS.get(name, {})}
@@ -262,7 +322,7 @@ def _params_model(name: str, target: Callable, skip: Any = ()) -> Tuple[type[Bas
             or param.name in _LOCAL_PARAMS
             or param.name in _SHELL_PARAMS
             or param.name == APP_PIPE_PARAM
-            or param.name in skip
+            or param.name in _SERVER_PARAMS
             or not _has_json_form(annotation)
         ):
             continue
@@ -275,7 +335,19 @@ def _params_model(name: str, target: Callable, skip: Any = ()) -> Tuple[type[Bas
     else:
         top = {'additionalProperties': False}
     config = ConfigDict(extra='allow', json_schema_extra=top)
-    return create_model(re.sub(r'\W', '_', name), __config__=config, **fields), var_keyword is not None
+    try:
+        model = create_model(re.sub(r'\W', '_', name), __config__=config, **fields)
+    except PydanticSchemaGenerationError:
+        for field, (annotation, _) in fields.items():
+            try:
+                TypeAdapter(annotation)
+            except PydanticSchemaGenerationError as exc:
+                raise ValueError(
+                    f'{name}: parameter {field!r} ({annotation}) has no JSON schema, so no model can pass it: '
+                    'leave it out by name, in _LOCAL_PARAMS, or in _SERVER_PARAMS when the server gives it'
+                ) from exc
+        raise
+    return model, var_keyword is not None
 
 
 def _has_json_form(annotation: Any) -> bool:
