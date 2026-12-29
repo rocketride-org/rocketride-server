@@ -777,6 +777,60 @@ def test_a_cas_old_certificate_does_not_count_beside_its_new_one(tmp_path, monke
     assert sorted(found) == sorted([_der(made['file']), _der(made['first again']), _der(own)])
 
 
+@pytest.mark.parametrize('label', ['CERTIFICATE', 'TRUSTED CERTIFICATE', 'X509 CERTIFICATE'])
+@pytest.mark.parametrize(
+    'subject, same',
+    [
+        ('  THE  root \u00c9', True),
+        ('The root \u00e9', False),
+        ('The\u00a0Root \u00c9', False),
+        ('TheRoot \u00c9', False),
+    ],
+    ids=['case and spaces', 'case outside ascii', 'another space', 'no space'],
+)
+def test_a_subject_is_compared_as_openssl_compares_it(tmp_path, monkeypatch, ca, subject, same, label):
+    """ASCII case and spaces do not tell two subjects apart, whatever label the file gives its certificate."""
+    _, _, own = ca
+    for name in ('new', 'old'):
+        (tmp_path / name).mkdir()
+    new = Path(tls_test_server.make_cert(tmp_path / 'new', 'The Root \u00c9')[0]).read_text(encoding='ascii')
+    old = Path(tls_test_server.make_cert(tmp_path / 'old', subject)[0]).read_text(encoding='ascii')
+    bundle, store = tmp_path / 'default.pem', tmp_path / 'certs'
+    bundle.write_text(new.replace('CERTIFICATE', label), encoding='ascii')
+    store.mkdir()
+    (store / '0a1b2c3d.0').write_text(old, encoding='ascii')
+    text = _system_text(monkeypatch, own, file=bundle, directory=store)
+    assert text.startswith(new.replace('CERTIFICATE', label).strip())
+    assert (old.strip() in text) is not same
+
+
+def test_a_subject_is_read_from_every_kind_of_certificate():
+    """None of certifi's roots is left unread or shares a subject; one name in two text types, or not a CA's, is one."""
+    import datetime
+
+    import certifi
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.name import _ASN1Type
+
+    subjects = [
+        outbound._subject(root) for root in outbound._stored_certificates(Path(certifi.where()).read_text('utf-8'))
+    ]
+    assert len(subjects) > 50 and all(isinstance(subject, tuple) for subject in subjects)
+    assert len(set(subjects)) == len(subjects)
+
+    def certificate(text_type, is_ca):
+        name = x509.Name([x509.NameAttribute(x509.NameOID.ORGANIZATION_NAME, 'One Name', text_type)])
+        key, start = ec.generate_private_key(ec.SECP256R1()), datetime.datetime(2026, 1, 1)
+        builder = x509.CertificateBuilder(name, name, key.public_key(), 1, start, start.replace(year=2030))
+        builder = builder.add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
+        return builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode()
+
+    kinds = [(_ASN1Type.UTF8String, True), (_ASN1Type.BMPString, True), (_ASN1Type.PrintableString, False)]
+    assert len({outbound._subject(certificate(*kind)) for kind in kinds}) == 1
+
+
 #: Certificates in form only: no DER inside, and not even ASCII
 _UNREADABLE = [
     f'-----BEGIN CERTIFICATE-----\n{text}\n-----END CERTIFICATE-----\n' for text in ('MIIBbad0', 'd\u00e9j\u00e0')

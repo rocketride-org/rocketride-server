@@ -50,7 +50,7 @@ import socket
 import ssl
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, Mapping, Optional
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 from urllib.parse import quote, unquote, urlsplit
 
 __all__ = [
@@ -815,7 +815,7 @@ def _system_roots_pem() -> str:
             if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust)
         ]
         # A client refuses a whole file for one certificate it cannot read
-        return ''.join(ssl.DER_cert_to_PEM_cert(der) for der in ders if _subject(der) is not None)
+        return ''.join(ssl.DER_cert_to_PEM_cert(der) for der in ders if _is_readable(der))
     paths = ssl.get_default_verify_paths()
     return _store_roots_pem(
         os.environ.get(paths.openssl_cafile_env, paths.openssl_cafile),
@@ -823,19 +823,73 @@ def _system_roots_pem() -> str:
     )
 
 
-@functools.lru_cache(maxsize=1024)
-def _subject(certificate: Any) -> Any:
-    """
-    The subject of a certificate, PEM text or DER; None when OpenSSL cannot read it.
+#: A certificate in an OpenSSL store: also under the old label, and with trust settings of its own behind it (TRUSTED)
+_STORED_CERTIFICATE = re.compile(r'-----BEGIN ((?:TRUSTED |X509 )?CERTIFICATE)-----\r?\n.*?-----END \1-----', re.DOTALL)
 
-    One that is no CA's has no subject here and stands for itself.
-    """
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+def _stored_certificates(text: str) -> List[str]:
+    """The PEM blocks of a store's file."""
+    return [block.group().replace('\r\n', '\n') for block in _STORED_CERTIFICATE.finditer(text)]
+
+
+def _plain(certificate: str) -> str:
+    """The block under the label every reader takes."""
+    return re.sub('(TRUSTED|X509) CERTIFICATE', 'CERTIFICATE', certificate)
+
+
+@functools.lru_cache(maxsize=1024)
+def _is_readable(certificate: Any) -> bool:
+    """Whether OpenSSL reads this certificate, a PEM block or DER: a client refuses a whole file for one it cannot."""
+    data = _plain(certificate) if isinstance(certificate, str) else certificate
     try:
-        context.load_verify_locations(cadata=certificate)
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=data)
     except (ssl.SSLError, TypeError):  # TypeError: text that is not ASCII
-        return None
-    return next((ca['subject'] for ca in context.get_ca_certs()), certificate)
+        return False
+    return True
+
+
+def _der_elements(der: bytes) -> Iterator[Tuple[int, bytes]]:
+    """The tag and the content of each DER element, one after another."""
+    at = 0
+    while at < len(der):
+        tag, size, at = der[at], der[at + 1], at + 2
+        if size & 0x80:
+            end = at + (size & 0x7F)
+            size, at = int.from_bytes(der[at:end], 'big'), end
+        yield tag, der[at : at + size]
+        at += size
+
+
+#: The DER text types OpenSSL compares by their characters, and how each holds them: UTF8String, PrintableString,
+#: T61String, IA5String, UniversalString, BMPString
+_TEXT_TYPES = {12: 'utf-8', 19: 'latin-1', 20: 'latin-1', 22: 'latin-1', 28: 'utf-32-be', 30: 'utf-16-be'}
+
+
+@functools.lru_cache(maxsize=1024)
+def _subject(certificate: str) -> Any:
+    """
+    The subject of a readable PEM block as OpenSSL compares it (``X509_NAME_cmp``).
+
+    That is by characters, not by text type, in lower case and with its spaces collapsed, ASCII only. Read from the
+    DER: ``ssl`` tells the subject of a CA's certificate alone, and ``cryptography`` refuses some roots in use. A
+    subject that cannot be read stands for its certificate alone.
+    """
+    try:
+        # The trust settings of a TRUSTED certificate are an element of their own behind it
+        _, whole = next(_der_elements(ssl.PEM_cert_to_DER_cert(_plain(certificate))))
+        _, signed = next(_der_elements(whole))
+        # After the version (0xA0, left out when it is 1): serial number, algorithm, issuer, validity, subject
+        fields = [content for tag, content in _der_elements(signed) if tag != 0xA0]
+        subject = []
+        for _, name in _der_elements(fields[4]):
+            for _, part in _der_elements(name):
+                (_, kind), (tag, value) = _der_elements(part)
+                if tag in _TEXT_TYPES:
+                    tag, value = 0, b' '.join(value.decode(_TEXT_TYPES[tag]).encode().split()).lower()
+                subject.append((kind, tag, value))
+        return tuple(subject)
+    except (IndexError, StopIteration, ValueError):
+        return certificate
 
 
 #: The first certificate of a subject in an OpenSSL store directory, named for the subject's hash; the next of the
@@ -863,11 +917,10 @@ def _directory_roots(directory: str) -> Iterator[str]:
                 break
             try:
                 with open(path, 'r', encoding='ascii', errors='replace') as f:
-                    blocks = _CERTIFICATE.findall(f.read())
+                    roots = _stored_certificates(f.read())
             except OSError:
                 continue
-            roots = (block.replace('\r\n', '\n') for block in blocks)
-            yield from itertools.takewhile(lambda root: _subject(root) is not None, roots)
+            yield from itertools.takewhile(_is_readable, roots)
 
 
 def _store_roots_pem(file: str, directories: str) -> str:
@@ -893,7 +946,7 @@ def _store_roots_pem(file: str, directories: str) -> str:
             in_file = f.read()
     except OSError:  # an ssl.SSLError too
         pass
-    found = {_subject(block) for block in _CERTIFICATE.findall(in_file)}
+    found = {_subject(root) for root in _stored_certificates(in_file)}
     added = []
     for directory in directories.split(os.pathsep):
         roots = {root: _subject(root) for root in _directory_roots(directory)}
