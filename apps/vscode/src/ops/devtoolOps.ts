@@ -37,6 +37,12 @@ const APP_COOKIE = 'rr_apps_token';
  */
 interface DevToolReadmeOpMap extends ShellOpMap {
 	'host.devtools.readmeText': ShellOpSpec<{ url: string }, { markdown: string | null }>;
+	/** The connection's credential, for the one request a webview must make
+	 *  itself: the engine's artifact-cookie route (see artifactCookie.ts).
+	 *  Only the engine can set that cookie, and only in the webview that
+	 *  asks, so the host cannot make the request for it. Null when there is
+	 *  no live connection. */
+	'host.devtools.artifactCredential': ShellOpSpec<Record<string, never>, { credential: string | null }>;
 }
 
 /** What the registrations need from the host. */
@@ -91,6 +97,7 @@ export function registerVscodeDevToolOps(bus: IOpBus, deps: IDevToolOpsDeps): vo
 	};
 	registerOpHandlers<DevToolReadmeOpMap>(bus, {
 		'host.devtools.readmeText': async (p) => ({ markdown: await fetchReadme(p.url) }),
+		'host.devtools.artifactCredential': async () => ({ credential: (await authCredential()) ?? null }),
 	});
 
 	const impls: OpImplTable<HostOpMap> = {
