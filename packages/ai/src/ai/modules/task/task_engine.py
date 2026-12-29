@@ -101,6 +101,9 @@ from ai.constants import (
     CONST_TASK_DATA_PATH,
     CONST_BILLING_UNAVAILABLE,
     CONST_CHANNEL_DATA_WAIT,
+    CONST_SPEND_ALLOW_MAX_SECONDS,
+    CONST_SPEND_ALLOW_SECONDS,
+    CONST_SPEND_STOP_COMMAND,
     CONST_ENGINE_CUT_CODE,
     CONST_CHANNEL_DIAL_LIMIT,
     CONST_CHANNEL_DIAL_WINDOW,
@@ -1972,15 +1975,22 @@ async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
     engine that carries none) is refused the same way: no limit is checked
     on nothing.
 
+    The org's credit is read from the server's credit watch
+    (``credit_watch``), which asks the account once per org as the org comes
+    due, never once per task. An allow says how long it stands
+    (``validFor``, seconds): ``CONST_SPEND_ALLOW_MAX_SECONDS``, because the
+    server watches the paying org itself and tells the task to forget its
+    allows when the org runs out (``TaskEngine.forget_credit``).
+
     The same answer carries the store gate (plan 8.4): a binding whose
     control serves a subscription-priced publication is refused when the
-    caller's org holds no subscription, with ``code`` naming that refusal.
+    caller's org holds no subscription, with ``code`` naming that refusal,
+    and its allow stands for ``CONST_SPEND_ALLOW_SECONDS`` only.
     The control is found through the server's own record of the binding
     (``binding_control``), never through what the subprocess says about it.
     """
-    from ai.account import account
-
     from . import store_gate
+    from .credit_watch import credit_watch
 
     caller = (arguments or {}).get('caller') or {}
     if not isinstance(caller, dict):
@@ -2018,13 +2028,24 @@ async def _check_spend(task: 'TaskEngine', arguments: Dict[str, Any], data: Opti
             unsubscribed = await store_gate.control_refusal(control)
             if unsubscribed is not None:
                 return ChannelReply(body={'refusal': str(unsubscribed), 'code': unsubscribed.code})
-        # Step 2: credit, on the unit the binding's usage is debited to
-        refusal = await account.check_spend(org_id)
+        # Step 2: credit, on the unit the binding's usage is debited to: the server's one record of
+        # the paying org (the credit watch), which asks the account only when the org is due
+        refusal = await credit_watch.verdict(org_id)
+        if refusal:
+            return ChannelReply(body={'refusal': refusal})
+        # Step 3: how long the task may trust this allow. The longest: the server watches the org
+        # itself and tells the task to forget its allows the moment the org runs out
+        # (TaskServer._stop_spend), so the task has no reason to ask again sooner. A binding that is
+        # asked for a subscription keeps the shortest, since the same answer carries that verdict,
+        # which the account is asked about once per that window
+        valid_for = CONST_SPEND_ALLOW_SECONDS
+        if control is None or not store_gate.asks_subscription(control):
+            valid_for = CONST_SPEND_ALLOW_MAX_SECONDS
     except Exception as e:
         # The ledger's error stays in the server log; the task gets a fixed one
         warning(f'Credit check failed for org {org_id}: {e}')
         raise ChannelRefused(CONST_BILLING_UNAVAILABLE) from None
-    return ChannelReply(body={'refusal': refusal})
+    return ChannelReply(body={'refusal': None, 'validFor': valid_for})
 
 
 register_channel_command('spend.check', _check_spend)
@@ -3823,6 +3844,34 @@ class TaskEngine(DAPBase):
             self.debug_message(
                 f'Could not release the IGlobals of the control {control_id} on engine "{self.engine_key}": {e}'
             )
+            return False
+        return True
+
+    async def forget_credit(self) -> bool:
+        """
+        Tell this engine's task that the credit allows it holds no longer stand.
+
+        Sent when an org that pays for work on this engine runs out of credit
+        (``TaskServer._stop_spend``). The task forgets every allow, so the
+        next pipe any of its paying units opens asks ``spend.check`` again:
+        the org that ran out is refused there, and the others are allowed
+        again from the server's own record, without the account being asked.
+        The pipes already open run to their end.
+
+        Sent by the server itself on the engine's data channel; no client
+        command reaches it. An engine that is not running holds no allow.
+
+        Returns:
+            True when the task answered, or the engine is not running (nothing
+            to forget); False when the frame could not be delivered, so the
+            server sends it again.
+        """
+        if self.state is not EngineState.RUNNING:
+            return True
+        try:
+            await self._send_data({'command': CONST_SPEND_STOP_COMMAND, 'arguments': {}})
+        except Exception as e:  # noqa: BLE001 - reported to the caller, which sends it again
+            self.debug_message(f'Could not tell engine "{self.engine_key}" to forget its credit allows: {e}')
             return False
         return True
 

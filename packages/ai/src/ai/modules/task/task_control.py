@@ -1156,13 +1156,10 @@ class TaskControl:
     # first use and dropped when the pipeline changes (``index_map``)
     index_cache: Optional[IndexMap] = field(default=None, repr=False, compare=False)
 
-    # When the paying unit last answered "allowed" (monotonic); a request within
-    # CONST_SPEND_ALLOW_SECONDS of it asks no question (the engine's own gate
-    # trusts an allow for the same window). A refusal is never cached.
-    credit_allowed_at: float = 0.0
-
-    # The same window for the subscription to a paid listing (plan 8.4): one
-    # question per control per window, and a refusal is never cached
+    # When the caller's org was last confirmed to hold the subscription to a paid
+    # listing (monotonic, plan 8.4): a request within CONST_SPEND_ALLOW_SECONDS of
+    # it asks no question, and a refusal is never cached. (The paying org's credit
+    # is not kept per control: the server's credit watch holds it per org.)
     subscription_allowed_at: float = 0.0
 
     # The control's own idle clock and its idle-expiry heap entry: activity
@@ -2197,18 +2194,6 @@ class TaskControl:
         self.parameters = dict((self.pipeline or {}).get('parameters') or {})
         self.param_views.clear()
         self.index_cache = None
-
-    def credit_allowed(self, now: float) -> bool:
-        """
-        Whether a recent credit check already allowed this control's paying unit.
-
-        Args:
-            now: ``time.monotonic()``.
-
-        Returns:
-            True within ``CONST_SPEND_ALLOW_SECONDS`` of the last allow.
-        """
-        return now - self.credit_allowed_at < CONST_SPEND_ALLOW_SECONDS
 
     def subscription_allowed(self, now: float) -> bool:
         """

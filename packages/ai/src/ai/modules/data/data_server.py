@@ -35,6 +35,7 @@ from ai.constants import (
     CONST_CHANNEL_HANDLER_TIMEOUT,
     CONST_SPEND_ALLOW_SECONDS,
     CONST_SPEND_CHECK_TIMEOUT,
+    CONST_SPEND_LATE_GRACE_SECONDS,
 )
 from .channel import ChannelError, ChannelUnavailable, task_channel
 from .caller_context import pending_caller
@@ -303,8 +304,51 @@ _allowed_until = 0.0
 # control never answers for another
 _allowed_units: Dict[tuple, float] = {}
 
-# One question at a time: the threads that open pipes together wait for its answer
-_asking = threading.Lock()
+# One question at a time PER PAYING UNIT: the threads that open the same unit's pipes together wait for its
+# one answer. Two units never wait for each other: a shared engine serves many controls, and one lock for all
+# of them put every pipe the engine opened behind whichever question was out (measured 2026-12-28: 23 controls
+# on one engine, each asked about every five seconds, one after another). ``_tables`` guards the dictionaries
+# only and is never held across a question.
+_tables = threading.Lock()
+_asking: Dict[Optional[tuple], threading.Lock] = {}
+
+# How many times EaaS has told this task to forget its allows (``forget_allows``). A question that was out
+# when one arrived was answered from before it: its allow is not kept, and a late answer to it opens nothing
+_stops = 0
+
+
+def _asking_lock(unit: Optional[tuple]) -> threading.Lock:
+    """
+    The lock the questions about one paying unit are asked under, made the first time the unit is seen.
+
+    Args:
+        unit: The paying unit, or None for a binding without a caller.
+
+    Returns:
+        The unit's lock.
+    """
+    with _tables:
+        lock = _asking.get(unit)
+        if lock is None:
+            lock = _asking[unit] = threading.Lock()
+        return lock
+
+
+def forget_allows() -> None:
+    """
+    Forget every allow this task holds: the next pipe each paying unit opens asks EaaS again.
+
+    EaaS sends for this (``CONST_SPEND_STOP_COMMAND``) when an org that pays
+    for work on this engine runs out of credit. It does not say which unit:
+    the unit that ran out is refused when it asks, and the others are
+    allowed again. With no allow left, a late answer opens no pipe either
+    (``require_credit``'s grace needs a recent allow).
+    """
+    global _allowed_until, _stops
+    with _tables:
+        _allowed_units.clear()
+        _allowed_until = 0.0
+        _stops += 1
 
 
 def require_credit() -> None:
@@ -315,7 +359,7 @@ def require_credit() -> None:
         OutOfCreditsError: The paying unit is out of credit.
         SubscriptionRequiredError: The caller has no subscription to the
             subscription-priced publication the binding serves (plan 8.4).
-        RuntimeError: Nobody answered the check.
+        RuntimeError: Nobody answered the check, and the unit holds no recent allow.
     """
     global _allowed_until
     caller = pending_caller()
@@ -324,10 +368,12 @@ def require_credit() -> None:
         if caller
         else None
     )
-    with _asking:
+    with _asking_lock(unit):
         # Step 1: a recent allow for the same paying unit answers without asking
         now = time.monotonic()
-        allowed_until = _allowed_units.get(unit, 0.0) if unit is not None else _allowed_until
+        with _tables:
+            allowed_until = _allowed_units.get(unit, 0.0) if unit is not None else _allowed_until
+            stops = _stops
         if now < allowed_until:
             return
         # Step 2: ask EaaS, naming the caller so the answer is about THEIR
@@ -338,23 +384,50 @@ def require_credit() -> None:
         try:
             reply = task_channel.request_sync('spend.check', arguments, timeout=CONST_SPEND_CHECK_TIMEOUT)
         except (ChannelUnavailable, ChannelError) as e:
-            # No answer, no pipe
+            # A LATE answer is not a refusal: the unit was allowed a moment ago, and a busy server
+            # says nothing about its credit. The pipe opens on that allow, which is not renewed, so
+            # the next pipe asks again and the unit runs at most CONST_SPEND_LATE_GRACE_SECONDS
+            # past the window of the last allow the server really gave. A unit never allowed
+            # (allowed_until is 0) has nothing to open on, and neither has one whose allow EaaS
+            # told the task to forget while the question was out
+            late = isinstance(e, ChannelError) and e.message == 'timeout'
+            with _tables:
+                stopped = stops != _stops
+            if (
+                late
+                and not stopped
+                and allowed_until
+                and time.monotonic() < allowed_until + CONST_SPEND_LATE_GRACE_SECONDS
+            ):
+                return
+            # No answer and no recent allow: no pipe
             raise RuntimeError(f'No credit check answered: {getattr(e, "message", e)}') from None
         if reply.body.get('refusal'):
             # The answer names which refusal it is; credit is the unnamed one
             if reply.body.get('code') == SubscriptionRequiredError.code:
                 raise SubscriptionRequiredError(reply.body['refusal'], address=unit[1] if unit else '')
             raise OutOfCreditsError(reply.body['refusal'])
-        # Step 3: remember the allow for this unit only, and forget every allow whose window has
-        # passed: the key names a control, so without this the table would keep one entry per control
-        # the engine ever served
-        if unit is not None:
-            now = time.monotonic()
-            for expired in [key for key, until in _allowed_units.items() if until <= now]:
-                del _allowed_units[expired]
-            _allowed_units[unit] = now + CONST_SPEND_ALLOW_SECONDS
-        else:
-            _allowed_until = time.monotonic() + CONST_SPEND_ALLOW_SECONDS
+        # Step 3: remember the allow for this unit only, for as long as the server said it stands
+        # (an answer that names no time stands for the shortest), and forget every allow that can
+        # no longer answer for a late one, with its lock when nobody holds it: the key names a
+        # control, so without this the tables would keep one entry per control the engine ever served
+        valid_for = float(reply.body.get('validFor') or CONST_SPEND_ALLOW_SECONDS)
+        now = time.monotonic()
+        with _tables:
+            if stops != _stops:
+                # EaaS told the task to forget its allows while this question was out: the answer
+                # is from before that. This pipe opens on it; nothing is kept, so the next one asks
+                return
+            if unit is not None:
+                spent = now - CONST_SPEND_LATE_GRACE_SECONDS
+                for expired in [key for key, until in _allowed_units.items() if until <= spent]:
+                    del _allowed_units[expired]
+                    lock = _asking.get(expired)
+                    if expired != unit and lock is not None and not lock.locked():
+                        del _asking[expired]
+                _allowed_units[unit] = now + valid_for
+            else:
+                _allowed_until = now + valid_for
 
 
 def node_request(command: str, arguments: Dict[str, Any], data: Optional[bytes]) -> Tuple[Dict[str, Any], Any]:

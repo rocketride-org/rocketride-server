@@ -230,7 +230,19 @@ CONST_DATA_PIPE_TIMEOUT = 60.0  # seconds of inactivity before pipe is considere
 CONST_DATA_SHUTDOWN_TIMEOUT = 30.0  # seconds to wait for data connection shutdown
 CONST_SPEND_CHECK_TIMEOUT = 10.0  # seconds a task waits for EaaS's answer, once connected
 CONST_BILLING_UNAVAILABLE = 'Billing is unavailable right now; try again shortly'
-CONST_SPEND_ALLOW_SECONDS = 5.0  # seconds a task trusts an "allowed" answer before asking again
+# The server keeps one record of each paying org's credit (the credit watch) and reads the account again as
+# the org comes due (AccountBase.spend_allow_seconds): soon while the org's credit is nearly gone, seldom while
+# it has plenty. These two bound that wait. They also bound how long a task trusts an "allowed" answer before
+# it asks again: the longest for an org the server watches (it tells the task when the org runs out), the
+# shortest for a binding whose answer also carries a subscription.
+CONST_SPEND_ALLOW_SECONDS = 5.0  # the shortest, and what an answer that names no time stands for
+CONST_SPEND_ALLOW_MAX_SECONDS = 300.0  # the longest
+# seconds between the server's passes over the orgs that pay for its open work; a pass reads only the orgs due
+CONST_SPEND_SWEEP_SECONDS = 1.0
+# The server's frame that tells a task its credit allows no longer stand (TaskEngine.forget_credit)
+CONST_SPEND_STOP_COMMAND = 'rrext_spend_stop'
+# seconds past an allow's window a task still opens pipes on it when EaaS's answer to the next question is late
+CONST_SPEND_LATE_GRACE_SECONDS = 60.0
 # seconds a closed binding's traceId still routes to its owner (a late event is
 # stamped late; after the grace it goes to the ops stream, never to the next holder)
 CONST_BINDING_GRACE_SECONDS = 5.0

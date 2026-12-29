@@ -48,6 +48,7 @@ import pytest
 from ai.account.base import OutOfCreditsError
 from ai.account.models import AccountInfo, RequestContext
 from ai.account.store import Store
+from ai.constants import CONST_SPEND_ALLOW_MAX_SECONDS, CONST_SPEND_ALLOW_SECONDS
 from ai.modules.task import caller_stamp
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.task_conn import TaskConn
@@ -1110,8 +1111,10 @@ async def test_the_node_schema_is_resolved_once_per_control(catalog, engines, en
 
 
 @pytest.mark.asyncio
-async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(catalog, engines, engine_log, monkeypatch):
-    """The paying unit is asked on the open; a refusal is out_of_credits and nothing is forwarded."""
+async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(
+    catalog, engines, engine_log, monkeypatch, clock
+):
+    """A request of an org the server holds as out of credit is refused out_of_credits; nothing of it is forwarded."""
     import ai.account
 
     check = AsyncMock(return_value=None)
@@ -1119,16 +1122,22 @@ async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(catalo
     ts = _server()
     control = await _start(ts, _pipeline())
     conn = _data_conn(ts, control)
-    # The account ran dry after the start (which asked once, plan 0 S9)
+    # The account ran dry after the start (which asked once, plan 0 S9), and the sweep looked at the org again
     check.return_value = 'no credit left'
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
+    await ts.sweep_credit()
+    await asyncio.gather(*ts._release_tasks)
     with pytest.raises(OutOfCreditsError):
         await _opened(ts, conn)
-    assert engine_log == []
+    # The engine was sent the one frame that makes its task forget its allows; nothing of the request reached it
+    assert engine_log == [{'engine': control.task}]
 
 
 @pytest.mark.asyncio
-async def test_an_allow_is_trusted_for_the_window_and_a_refusal_never_is(catalog, engines, engine_log, monkeypatch):
-    """One ledger question per control per allow window; a refusal is asked again on the next request."""
+async def test_the_account_is_asked_once_per_org_and_again_only_when_the_org_is_due(
+    catalog, engines, engine_log, monkeypatch, clock
+):
+    """The org's credit is the server's one record of it: requests read it, and only the org coming due asks the account."""
     import ai.account
 
     asked = AsyncMock(return_value=None)
@@ -1137,20 +1146,25 @@ async def test_an_allow_is_trusted_for_the_window_and_a_refusal_never_is(catalog
     control = await _start(ts, _pipeline())
     conn = _data_conn(ts, control)
 
-    # The start asked once for the dev run's org (plan 0 S9); the data path's
-    # own questions are what the window bounds
+    # The start asked once for the dev run's org (plan 0 S9): that answer stands for every request
     asked.reset_mock()
     for _ in range(3):
         await _opened(ts, conn)
-    assert asked.await_count == 1
+    assert asked.await_count == 0
 
-    # The window lapsed: asked again; a refusal is remembered by nobody
-    control.credit_allowed_at = time.monotonic() - 3600
+    # The org came due and the account now refuses: read once, and every request is refused from that
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     asked.return_value = 'broke'
     for _ in range(2):
         with pytest.raises(OutOfCreditsError):
             await _opened(ts, conn)
-    assert asked.await_count == 3
+    assert asked.await_count == 1
+
+    # A refused org is read again after the shortest wait, so a topped up org is admitted
+    clock.advance(CONST_SPEND_ALLOW_SECONDS)
+    asked.return_value = None
+    await _opened(ts, conn)
+    assert asked.await_count == 2
 
 
 # =============================================================================

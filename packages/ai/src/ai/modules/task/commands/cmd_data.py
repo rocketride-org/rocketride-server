@@ -33,7 +33,6 @@ This module works in conjunction with TaskServer to:
 """
 
 import asyncio
-import time
 import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Dict, Optional, Set, Tuple
@@ -1573,10 +1572,12 @@ class DataCommands(DAPConn):
         """
         Refuse a request on a control whose paying unit is out of credit (plan 0 S9).
 
-        One ledger question per control per allow window, not one per request:
-        an allow is trusted for ``CONST_SPEND_ALLOW_SECONDS`` (the engine's
-        own gate uses the same window); a refusal is never cached, so a topped
-        up account is admitted on its next request.
+        Read from the server's credit watch (``credit_watch``): one record
+        per paying org, which the account is asked about only as the org
+        comes due, not once per request or per control. A request of an org
+        the watch holds as refused is not routed to its engine. A refused org
+        is read again within ``CONST_SPEND_ALLOW_SECONDS``, so a topped up
+        account is admitted within that time.
 
         Args:
             control: The resolved control; its org is the paying unit.
@@ -1584,14 +1585,8 @@ class DataCommands(DAPConn):
         Raises:
             OutOfCreditsError: The account refused the spend.
         """
-        from ai.account import account
+        from ..credit_watch import credit_watch
 
-        # Step 1: a recent allow answers without asking
-        now = time.monotonic()
-        if control.credit_allowed(now):
-            return
-        # Step 2: ask the account for the paying unit; remember an allow only
-        refusal = await account.check_spend(control.billing.org_id)
+        refusal = await credit_watch.verdict(control.billing.org_id)
         if refusal:
             raise OutOfCreditsError(f'{refusal} ({control.address})')
-        control.credit_allowed_at = now
