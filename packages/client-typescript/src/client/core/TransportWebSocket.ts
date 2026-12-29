@@ -56,6 +56,75 @@ type UniversalWebSocket = WebSocket | NodeWsInstance;
  */
 const WS_MAX_MESSAGE_BYTES = 250 * 1024 * 1024;
 
+/** One JSON token: a string, a bracket, a colon or comma, or a bare scalar. A string cut short ends with the text, so no attempt rescans it. */
+const JSON_TOKEN = /"[^"\\]*(?:\\[\s\S][^"\\]*)*(?:"|\\?$)|[[\]{}:,]|[^\s[\]{}:,"]+/g;
+
+/** The most characters of an unreadable message that are scanned, so the work one costs is bounded. */
+const HEADER_SCAN_CHARS = 1024 * 1024;
+
+/** The most tokens of it that are read, as the Python client's `_HEADER_SCAN_TOKENS`. */
+const HEADER_SCAN_TOKENS = 100_000;
+
+/** What the caller awaiting an answer that is not JSON is failed with. */
+const UNREADABLE_ANSWER = 'The answer is not valid JSON and could not be read';
+
+/**
+ * The failed response that stands in for a response `JSON.parse` refused, so its caller is told.
+ *
+ * The message is read at its top level only, as the Python client reads one nested too deeply
+ * (`_top_level_fields`): nested values are stepped over, so a `request_seq` inside the body names nobody.
+ *
+ * @param text - The message's text, which is not valid JSON
+ * @returns The failed response, or undefined for a message no caller is known to wait on (an event, or one naming no request)
+ */
+function failedResponseFor(text: string): DAPMessage | undefined {
+	const header: Record<string, unknown> = {};
+	let depth = 0;
+	let key: string | undefined;
+	let awaitingValue = false;
+	let tokens = 0;
+	const head = text.slice(0, HEADER_SCAN_CHARS);
+	for (const { 0: token, index } of head.matchAll(JSON_TOKEN)) {
+		// A token at the very end may be cut short: 4 of a 42 would name another request
+		if (++tokens > HEADER_SCAN_TOKENS || index + token.length === head.length) break;
+		if (token === '{' || token === '[') {
+			depth += 1;
+			key = undefined;
+			awaitingValue = false;
+		} else if (token === '}' || token === ']') {
+			depth -= 1;
+			// The outermost object closed: what follows is not this message
+			if (depth <= 0) break;
+		} else if (depth !== 1) {
+			continue;
+		} else if (token === ':') {
+			awaitingValue = key !== undefined;
+		} else if (token === ',') {
+			key = undefined;
+			awaitingValue = false;
+		} else {
+			let scalar: unknown;
+			try {
+				scalar = JSON.parse(token);
+			} catch {
+				// The token that is not JSON names nothing and is no value
+			}
+			if (awaitingValue && key !== undefined) {
+				// One value per name: whatever follows it without a comma is not this member's
+				header[key] = scalar;
+				key = undefined;
+				awaitingValue = false;
+			} else {
+				key = typeof scalar === 'string' ? scalar : undefined;
+			}
+		}
+	}
+
+	const { type, request_seq, command } = header;
+	if (type !== 'response' || typeof request_seq !== 'number') return undefined;
+	return { type, seq: 0, request_seq, command: typeof command === 'string' ? command : '', success: false, message: UNREADABLE_ANSWER };
+}
+
 interface ConnectionEpoch {
 	readonly generation: number;
 	readonly uri: string;
@@ -294,7 +363,7 @@ export class TransportWebSocket extends TransportBase {
 		try {
 			if (!this._owns(epoch) || !epoch.established) return;
 			if (typeof data === 'string') {
-				await this._transportReceive(JSON.parse(data) as DAPMessage);
+				await this._receiveText(data);
 				return;
 			}
 
@@ -302,18 +371,40 @@ export class TransportWebSocket extends TransportBase {
 			const newlinePos = dataArray.indexOf(10);
 			if (newlinePos === -1) {
 				const textData = new TextDecoder().decode(dataArray);
-				await this._transportReceive(JSON.parse(textData) as DAPMessage);
+				await this._receiveText(textData);
 				return;
 			}
 
 			const headerText = new TextDecoder().decode(dataArray.slice(0, newlinePos));
-			const message = JSON.parse(headerText) as DAPMessage;
-			message.arguments ??= {};
-			message.arguments.data = dataArray.slice(newlinePos + 1);
-			await this._transportReceive(message);
+			await this._receiveText(headerText, dataArray.subarray(newlinePos + 1));
 		} catch (error) {
 			if (this._owns(epoch)) this._debugMessage(`Error processing WebSocket message: ${error}`);
 		}
+	}
+
+	/**
+	 * Deliver one message from its JSON text. A response that is not valid JSON fails the request it answers.
+	 *
+	 * @param text - The message's JSON (a binary frame's header)
+	 * @param data - A binary frame's payload, a view of the frame: copied only for a message that is delivered
+	 * @throws The parse error of a message no caller is known to wait on, for the receive path to log
+	 */
+	private async _receiveText(text: string, data?: Uint8Array): Promise<void> {
+		let message: DAPMessage;
+		try {
+			message = JSON.parse(text) as DAPMessage;
+		} catch (error) {
+			const failed = failedResponseFor(text);
+			if (!failed) throw error;
+			this._debugMessage(`Failed request ${failed.request_seq}, its response is not valid JSON: ${error}`);
+			await this._transportReceive(failed);
+			return;
+		}
+		if (data) {
+			message.arguments ??= {};
+			message.arguments.data = data.slice();
+		}
+		await this._transportReceive(message);
 	}
 
 	private async _handleSocketFailure(epoch: ConnectionEpoch, socket: UniversalWebSocket, error: Error): Promise<void> {
