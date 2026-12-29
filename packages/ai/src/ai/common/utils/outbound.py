@@ -52,6 +52,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional
 from urllib.parse import quote, unquote, urlsplit
 
+# Bound as this module loads, with its package: a later import by name would need ``ai.common`` to be found
+# again at the moment a connection is built
+from ai.common.ssl import pinned_context
+
 __all__ = [
     'CA_FILE_VARIABLE',
     'Outbound',
@@ -444,8 +448,6 @@ def with_operator_roots(verify: Any) -> Any:
     """
     outbound = current()
     if isinstance(verify, str) and verify:
-        from ai.common.ssl import pinned_context
-
         return pinned_context(outbound.ca_pem if outbound is not None else '', cafile=verify)
     if outbound is None or not outbound.ca_pem or verify is False:
         return verify
@@ -580,8 +582,6 @@ def connection_context(
     if pinned and ca_pem.strip():
         # The connection's authority and the operator's, nothing else: no public root is loaded, and the context is
         # the standard library's, never the OS trust store's (which trusts the machine's roots whatever it is given)
-        from ai.common.ssl import pinned_context
-
         return pinned_context(roots_pem(extra_pem=ca_pem, public=False))
     return ssl_context(system_store=base == 'system', extra_pem=ca_pem)
 
