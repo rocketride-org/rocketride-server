@@ -89,6 +89,7 @@ from ai.constants import (
     CONST_ISOLATED_ARG,
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
     CONST_STOP_WAIT_TIMEOUT,
+    CONST_SHUTDOWN_REASON,
     CONST_STATUS_UPDATE_FREQ,
     CONST_MAX_READY_TIME,
     CONST_METRICS_SIGNAL_WAIT,
@@ -107,6 +108,7 @@ from ai.constants import (
     CONST_CHANNEL_MAX_INFLIGHT,
     CONST_CHANNEL_REDIAL_DELAY,
     CONST_FRAME_REFUSAL_REPORT_SECONDS,
+    CONST_RELEASE_GLOBALS_TIMEOUT,
 )
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.dap import DAPBase, DAPClient, TransportWebSocket
@@ -154,7 +156,7 @@ from .task_home import (
     task_home_env,
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
-from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, wait_through_cancels
+from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, finish_through_cancels, wait_through_cancels
 from .engine_key import (
     IndexMap,
     index_map_of,
@@ -209,6 +211,10 @@ CONST_STARTUP_FAILURE_KEPT = 16000
 # Step 3). Each pass after the first opens the stream's next writer, so a
 # second pass settles unless runs keep ending under it.
 _RUN_LOG_RESOLVE_PASSES = 4
+
+# A routing helper's ``owner`` left out: the helper looks the tree's owner up itself. Passed as None, the caller
+# looked it up and found none (TaskEngine._forward_task_event looks it up once, before anything awaits)
+_LOOK_UP: Any = object()
 
 # What a holder of a shared engine reads of the engine's end (TaskEngine.holder_exit_text), by how it ended: the
 # engine's own exit text names whatever it did last, which may be another holder's work or the internals of a pipe
@@ -2255,6 +2261,10 @@ class TaskEngine(DAPBase):
     # holder reads the end (holder_exit_text) goes by it, not by a stop asked for after the end; None before an end
     _ended_stop: Optional[Tuple[Optional[str]]] = None
 
+    # This run's start failed before its runtime returned a launch, and not because the server stops: that stop, come
+    # while the failure was undone or since, is not why the run ended (_teardown)
+    _failed_by_itself = False
+
     # The runtime's start while it runs (start_task): a stop cancels it, and the runtime removes what it made
     _launching: Optional[asyncio.Task] = None
 
@@ -2579,6 +2589,10 @@ class TaskEngine(DAPBase):
         # The control whose hold came first: the one that started the engine. A failed start's text goes to the
         # publishing team's record only when this control's run was the publisher side's own (deployment_failures)
         self._first_holder = ''
+        self._multi_holder: bool = False
+
+        # Per-launch profiler ownership tracking
+        self._reset_profiler_state()
 
         # Controls that let go of this engine while it may still print their
         # credentials (their IGlobals' teardown, the exit message): their values
@@ -2687,6 +2701,9 @@ class TaskEngine(DAPBase):
         self._pipelineTraceLevel = trace_level
         self._task_name: Optional[str] = _args.get('name', None)
         self._launch: Optional[Launch] = None
+        # The runtime went on to give this run's task what it needs to work (LaunchSpec.hand_over), whether or not
+        # its start then came back with a launch
+        self._handed_over = False
 
         # Status tracking
         self._status = TASK_STATUS()
@@ -3304,6 +3321,8 @@ class TaskEngine(DAPBase):
         self._dial_times: Deque[float] = deque()
         # The one dial waiting for its delay
         self._redial: Optional[asyncio.TimerHandle] = None
+        # Forget any prior launch's profiler claimants
+        self._reset_profiler_state()
 
     def _data_uri(self) -> str:
         """The address of this run's ``/task/data``; the runtime decides it, never the task.
@@ -3778,7 +3797,13 @@ class TaskEngine(DAPBase):
             engineKey=self.engine_key,
         )
 
-    async def release_globals(self, control_id: str, global_key: Optional[str] = None) -> bool:
+    async def release_globals(
+        self,
+        control_id: str,
+        global_key: Optional[str] = None,
+        *,
+        timeout: Optional[float] = None,
+    ) -> bool:
         """
         Tell this engine to end a control's IGlobals, every caller's, on every node.
 
@@ -3828,14 +3853,235 @@ class TaskEngine(DAPBase):
         if global_key:
             arguments['globalKey'] = global_key
         frame = {'command': 'rrext_process', 'arguments': arguments}
+        limit = CONST_RELEASE_GLOBALS_TIMEOUT if timeout is None else timeout
         try:
-            await self._send_data(frame)
+            if limit is not None and limit > 0:
+                await asyncio.wait_for(self._send_data(frame), timeout=limit)
+            else:
+                await self._send_data(frame)
+        except asyncio.TimeoutError:
+            self.debug_message(
+                f'Timed out after {limit}s releasing the IGlobals of the control {control_id} on engine "{self.engine_key}"'
+            )
+            return False
         except Exception as e:  # noqa: BLE001 - best effort: the engine's idle sweep is the backstop
             self.debug_message(
                 f'Could not release the IGlobals of the control {control_id} on engine "{self.engine_key}": {e}'
             )
             return False
         return True
+
+    def _reset_profiler_state(self) -> None:
+        """Initialize or clear per-launch profiler ownership state."""
+        self._profile_gen_seq: int = 0
+        self._profile_claims: Dict[str, int] = {}
+        self._profile_confirmed: Set[str] = set()
+        self._inflight_profile_releases: Dict[str, Set[Tuple[int, asyncio.Event]]] = {}
+        self._pending_profile_releases: Dict[str, int] = {}
+        # A retired generation that was the engine's session (``profiling``) when its release failed: the retry
+        # that releases it leaves nobody profiling the engine
+        self._pending_profile_sessions: Dict[str, int] = {}
+        self._profile_control_locks: Dict[str, asyncio.Lock] = {}
+
+    def profiler_control_lock(self, control_id: str) -> asyncio.Lock:
+        """Serialize overlapping profiler start/stop mutations for ``control_id``."""
+        lock = self._profile_control_locks.get(control_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._profile_control_locks[control_id] = lock
+        return lock
+
+    def claim_profiler(self, control_id: str) -> Tuple[int, Optional[int]]:
+        """Record a provisional profiler claim for ``control_id`` from the engine-wide generation counter.
+
+        Returns ``(gen, prior_confirmed_gen)`` so a definitive start refusal can restore
+        an earlier confirmed session or drop only the refused provisional claim.
+        """
+        if not control_id:
+            return (0, None)
+        self._profile_gen_seq += 1
+        gen = self._profile_gen_seq
+        prior_confirmed = self._profile_claims.get(control_id) if control_id in self._profile_confirmed else None
+        self._profile_claims[control_id] = gen
+        return (gen, prior_confirmed)
+
+    def confirm_profiler(self, control_id: str, gen: int) -> bool:
+        """Confirm a provisional profiler claim if it was neither released nor superseded while pending."""
+        if not control_id or self._profile_claims.get(control_id) != gen or control_id not in self._holds:
+            return False
+        self._profile_confirmed.add(control_id)
+        pending_gen = self._pending_profile_releases.get(control_id)
+        if pending_gen is not None and pending_gen < gen:
+            self._pending_profile_releases.pop(control_id, None)
+        return True
+
+    def abort_provisional_profiler(
+        self,
+        control_id: str,
+        gen: int,
+        prior_confirmed: Optional[int] = None,
+    ) -> None:
+        """Drop a definitively refused provisional claim while preserving any earlier confirmed session."""
+        if not control_id or self._profile_claims.get(control_id) != gen:
+            return
+        if prior_confirmed is not None:
+            self._profile_claims[control_id] = prior_confirmed
+            self._profile_confirmed.add(control_id)
+        else:
+            self._profile_claims.pop(control_id, None)
+            self._profile_confirmed.discard(control_id)
+
+    def profiler_generation(self, control_id: str) -> Optional[int]:
+        """Return the current profiler claim generation for ``control_id``, or None when it holds no claim."""
+        if not control_id:
+            return None
+        return self._profile_claims.get(control_id)
+
+    def complete_profiler(self, control_id: str, *, generation: Optional[int] = None) -> bool:
+        """Clear profiler ownership tracking after an explicit stop completes.
+
+        When ``generation`` is supplied, clears only if that generation is still
+        current (so an older stop cannot wipe a newer start's claim).
+        """
+        if not control_id:
+            return False
+        if generation is not None and self._profile_claims.get(control_id) != generation:
+            return False
+        self._profile_claims.pop(control_id, None)
+        self._profile_confirmed.discard(control_id)
+        self._pending_profile_releases.pop(control_id, None)
+        return True
+
+    async def release_profiler(
+        self,
+        control_id: str,
+        *,
+        force: bool = False,
+        retired_gen: Optional[int] = None,
+    ) -> bool:
+        """
+        Release an active cProfile session on this engine if ``control_id`` owns it.
+
+        Called when a control releases its hold while the engine keeps running
+        for other controls (and if a start completes after the control already
+        lost its hold). Best-effort and bounded so a wedged engine never stalls
+        control termination; if the release fails on a running engine, the
+        retired generation stays queued in ``_pending_profile_releases`` for
+        retry before the next profiler start.
+        """
+        if not control_id:
+            return False
+        active_gen = self._profile_claims.get(control_id)
+        pending_gen = self._pending_profile_releases.get(control_id)
+        # A confirmed session of this control is the engine's one session
+        # (``profiling``): releasing it leaves nobody profiling the engine
+        owned_session = control_id in self._profile_confirmed
+        if retired_gen is not None:
+            if active_gen is not None and active_gen > retired_gen:
+                if pending_gen == retired_gen:
+                    self._pending_profile_releases.pop(control_id, None)
+                return True
+            target_gen = retired_gen
+        else:
+            was_tracked = active_gen is not None or pending_gen is not None
+            if self.state is not EngineState.RUNNING:
+                self._profile_claims.pop(control_id, None)
+                self._profile_confirmed.discard(control_id)
+                self._pending_profile_releases.pop(control_id, None)
+                return False
+            if not force and not was_tracked:
+                return False
+            if active_gen is not None:
+                target_gen = active_gen
+                # Retire synchronously before awaiting so an in-flight start cannot confirm after this release
+                self._profile_claims.pop(control_id, None)
+                self._profile_confirmed.discard(control_id)
+            elif pending_gen is not None:
+                target_gen = pending_gen
+            else:
+                self._profile_gen_seq += 1
+                target_gen = self._profile_gen_seq
+
+        if self.state is not EngineState.RUNNING:
+            if self._pending_profile_releases.get(control_id) == target_gen:
+                self._pending_profile_releases.pop(control_id, None)
+            return False
+
+        frame = {
+            'command': 'rrext_cprofile_release',
+            'arguments': {'_owner': f'control:{control_id}'},
+        }
+        done = asyncio.Event()
+        entry = (target_gen, done)
+        bucket = self._inflight_profile_releases.setdefault(control_id, set())
+        bucket.add(entry)
+        try:
+            try:
+                await asyncio.wait_for(self._send_data(frame), timeout=5.0)
+            except asyncio.CancelledError:
+                current_active = self._profile_claims.get(control_id)
+                if (current_active is None or current_active <= target_gen) and self.state is EngineState.RUNNING:
+                    if self._pending_profile_releases.get(control_id, 0) <= target_gen:
+                        self._pending_profile_releases[control_id] = target_gen
+                        if owned_session:
+                            self._pending_profile_sessions[control_id] = target_gen
+                raise
+            except Exception as e:  # noqa: BLE001 - best effort; never block control release
+                current_active = self._profile_claims.get(control_id)
+                if (current_active is None or current_active <= target_gen) and self.state is EngineState.RUNNING:
+                    if self._pending_profile_releases.get(control_id, 0) <= target_gen:
+                        self._pending_profile_releases[control_id] = target_gen
+                        if owned_session:
+                            self._pending_profile_sessions[control_id] = target_gen
+                self.debug_message(
+                    f'Could not release profiler of control {control_id} on engine "{self.engine_key}": {e}'
+                )
+                return False
+            if self._pending_profile_releases.get(control_id, 0) <= target_gen:
+                self._pending_profile_releases.pop(control_id, None)
+            # The engine's session: confirmed when this release began, or a retired one whose first release failed
+            if self._pending_profile_sessions.get(control_id) == target_gen:
+                self._pending_profile_sessions.pop(control_id, None)
+                owned_session = True
+            if owned_session and control_id not in self._profile_confirmed:
+                self.profiling = None
+            return True
+        finally:
+            done.set()
+            bucket.discard(entry)
+            if not bucket and self._inflight_profile_releases.get(control_id) is bucket:
+                self._inflight_profile_releases.pop(control_id, None)
+
+    async def flush_pending_profiler_releases(self, for_control: Optional[str] = None) -> None:
+        """Wait for in-flight and retry retired unconfirmed profiler releases before a new session starts."""
+        if self.state is not EngineState.RUNNING:
+            return
+        if self._inflight_profile_releases:
+            seen: set[asyncio.Event] = set()
+            while self.state is EngineState.RUNNING:
+                events = []
+                for stale_id, bucket in list(self._inflight_profile_releases.items()):
+                    active_gen = self._profile_claims.get(stale_id)
+                    for rel_gen, ev in list(bucket):
+                        if ev in seen:
+                            continue
+                        if active_gen is not None and active_gen > rel_gen and stale_id != for_control:
+                            continue
+                        events.append(ev)
+                if not events:
+                    break
+                seen.update(events)
+                for ev in events:
+                    await ev.wait()
+        if not self._pending_profile_releases or self.state is not EngineState.RUNNING:
+            return
+        for stale_id, retired_gen in list(self._pending_profile_releases.items()):
+            active_gen = self._profile_claims.get(stale_id)
+            if active_gen is not None and active_gen > retired_gen:
+                if self._pending_profile_releases.get(stale_id) == retired_gen:
+                    self._pending_profile_releases.pop(stale_id, None)
+                continue
+            await self.release_profiler(stale_id, force=True, retired_gen=retired_gen)
 
     def trace_ref(self, trace_id: int) -> str:
         """
@@ -3872,6 +4118,17 @@ class TaskEngine(DAPBase):
         """
         self._trace_numbers = getattr(self, '_trace_numbers', 0) + 1
         return self._trace_numbers
+
+    def _is_server_trace(self, trace_id: str) -> bool:
+        """Whether ``trace_id`` was numbered by ``next_trace`` on this engine (never an engine-started scan tree)."""
+        issued = getattr(self, '_trace_numbers', 0)
+        if issued <= 0:
+            return False
+        prefix = f'{self._server.node_id}.{self.engine_id}.'
+        if not trace_id.startswith(prefix):
+            return False
+        tail = trace_id[len(prefix) :]
+        return tail.isdigit() and 1 <= int(tail) <= issued
 
     def admit_binding(
         self, correlation_id: str, control_key: str, caller: Optional['AccountInfo'], *, dispatch: bool = False
@@ -4136,7 +4393,7 @@ class TaskEngine(DAPBase):
         if isinstance(trace_id, int) and not isinstance(trace_id, bool):
             owners = getattr(self._server, 'trace_owners', None)
             owner = owners.owner(self.trace_ref(trace_id)) if owners is not None else None
-            if owner is not None and owner.control_key in getattr(self, '_holds', ()):
+            if owner is not None and (owner.control_key in getattr(self, '_holds', ()) or owner.late):
                 return [owner.control_key]
         return self.masking_keys()
 
@@ -4317,6 +4574,25 @@ class TaskEngine(DAPBase):
                 return named_by_node(text, {*self.platform_nodes, *self.nodes})
         return None
 
+    def _last_output_reason(self, *, was_running: bool = False) -> Optional[str]:
+        """The task's last refusal, error, warning, or C++ ``Fatal:`` console line (for abnormal exits).
+
+        A refusal is a start's: one a task said before it confirmed running is not why it ended later, so a
+        run that was running leaves its refusals out.
+        """
+        warnings = self._status.warnings
+        if was_running:
+            warnings = [w for w in warnings or [] if not (isinstance(w, str) and 'Refusing to run:' in w)]
+        said = abnormal_end_reason(self._status.errors, warnings)
+        if said:
+            return said
+        for chunk in reversed(getattr(self, '_status_trace', ())):
+            for part in reversed(str(chunk).splitlines()):
+                text = part.strip()
+                if text.startswith('Fatal:'):
+                    return text[:500]
+        return None
+
     async def _apply_process_exit_code(
         self, exit_code: Optional[int], stop_reason: Optional[str], *, was_running: bool = False
     ) -> None:
@@ -4348,9 +4624,14 @@ class TaskEngine(DAPBase):
         """
         if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
-            self._status.exitMessage = (
-                self._refusal_exit_message() if self._status.exitCode != 0 and not was_running else None
-            ) or 'Stopped'
+            if self._status.exitCode != 0:
+                # A refusal before running is said cleanly, its node by id; else what the run last said
+                said = (None if was_running else self._refusal_exit_message()) or self._last_output_reason(
+                    was_running=was_running
+                )
+            else:
+                said = None
+            self._status.exitMessage = said or 'Stopped'
             if exit_code == 0 and self._launcher.isolated:
                 self._crash = (
                     'the task ended without reporting its end, as it does when its connection to the engine drops'
@@ -4415,6 +4696,11 @@ class TaskEngine(DAPBase):
                 self._end_output()
                 self._teardown_done.set()
 
+    def _mark_run_logs_ending(self) -> None:
+        """Let this run write its own outcome when the server's stop finds its log still open (``end_live_runs``)."""
+        for writer in [*self._run_logs.values(), *self._run_logs_left.values()]:
+            writer.mark_ending()
+
     async def _teardown(self) -> None:
         """
         The body of _terminated(): stop the run's resources, set the terminal
@@ -4429,10 +4715,8 @@ class TaskEngine(DAPBase):
         if zero is not None:
             zero.set()
 
-        # This run's end is on its way: a server stop that finds its writers
-        # now lets this teardown write its own outcome (end_live_runs)
-        for writer in [*self._run_logs.values(), *self._run_logs_left.values()]:
-            writer.mark_ending()
+        # This run's end is on its way
+        self._mark_run_logs_ending()
 
         # What the run was before it ended decides what it becomes: a crash
         # after RUNNING leaves holders dormant, an end before it is a start
@@ -4449,6 +4733,9 @@ class TaskEngine(DAPBase):
         # ended, so the reason is read again after that wait
         stop_reason = self._stop_reason
         end_observed = self._crash is not None or self._launch is None or self._launch.returncode is not None
+        if self._failed_by_itself and stop_reason == CONST_SHUTDOWN_REASON:
+            # The run's record says what the start's error says, and what the scheduler records
+            self._stop_reason = stop_reason = None
 
         # Refused output lines still waiting for their window's summary: a run
         # that ended reports nothing more, and leaves no task behind. Only
@@ -4645,7 +4932,7 @@ class TaskEngine(DAPBase):
                 # What the run last said, when it said anything: a run that refuses itself (its nodes
                 # could not be fetched or installed) warns why and exits, and without this the log
                 # holds only its exit code
-                said = abnormal_end_reason(self._status.errors, self._status.warnings)
+                said = self._last_output_reason()
                 reason = f': {named_by_node(str(said), {*self.platform_nodes, *self.nodes})}' if said else ''
                 self.debug_task_message(f'terminated abnormally with exit code {exit_code}{reason}')
                 # On the server log at its default level as well, so a refused start is not silent there
@@ -4771,12 +5058,17 @@ class TaskEngine(DAPBase):
         # is recorded; a real termination completes the chapter with its
         # outcome. Best-effort — never blocks or breaks teardown.
         # A ttl-window expiry is SUCCESS: the run stayed up exactly as
-        # configured, then shut down. Only a real stop (or abnormal exit)
-        # reads as cancelled; a crash, or a start that failed, is an error.
-        if (self._crash or start_failed) and stop_reason is None:
+        # configured, then shut down. A run the server's own stop ended was
+        # interrupted, as end_live_runs records the running ones. Only a real
+        # stop (or abnormal exit) reads as cancelled; a crash, or a start that
+        # failed, is an error.
+        unrequested_nonzero = not self._exit_event_seen and bool(self._status.exitCode)
+        if (
+            self._crash or start_failed or self.state is EngineState.FAILED or unrequested_nonzero
+        ) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
-            outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
+            outcome = {'ttl': 'ok', CONST_SHUTDOWN_REASON: 'interrupted'}.get(stop_reason, 'cancelled')
         elif self._status.exitCode == 0:
             outcome = 'ok'
         else:
@@ -4909,10 +5201,37 @@ class TaskEngine(DAPBase):
         """
         metrics = self._task_metrics
         if metrics is not None:
-            return metrics.control_tokens(control_key)
-        final = self._final_control_tokens.get(control_key)
-        # A copy: the body is handed out and must not change what is kept
-        return {**final, 'custom': dict(final['custom'])} if final is not None else None
+            result = metrics.control_tokens(control_key)
+        else:
+            final = self._final_control_tokens.get(control_key)
+            # A copy: the body is handed out and must not change what is kept
+            result = {**final, 'custom': dict(final['custom'])} if final is not None else None
+        # Private engines charge CPU to the engine owner's cumulative debit rather than
+        # per-control usage rows; retain that CPU on the launch control's isolated status
+        # without duplicating it onto other holders of the same engine.
+        if not self.shared and control_key and control_key == getattr(self, '_first_holder', ''):
+            status_tokens = getattr(getattr(self, '_status', None), 'tokens', None)
+            owner_cpu = round(float(getattr(status_tokens, 'cpu_utilization', 0.0) or 0.0), 1)
+            if owner_cpu > 0.0:
+                if result is None:
+                    result = {
+                        'cpu_utilization': 0.0,
+                        'cpu_memory': 0.0,
+                        'gpu_memory': 0.0,
+                        'gpu_inference': 0.0,
+                        'custom': {},
+                        'total': 0.0,
+                    }
+                result['cpu_utilization'] = owner_cpu
+                result['total'] = round(
+                    result.get('cpu_utilization', 0.0)
+                    + result.get('cpu_memory', 0.0)
+                    + result.get('gpu_memory', 0.0)
+                    + result.get('gpu_inference', 0.0)
+                    + sum(result.get('custom', {}).values()),
+                    1,
+                )
+        return result
 
     def control_in_flight(self, control_key: str) -> int:
         """
@@ -5340,10 +5659,18 @@ class TaskEngine(DAPBase):
         # Step 2: who receives it (a lifecycle event's action decides which of them take it, _takes_lifecycle)
         event_name = message.get('event', '') if isinstance(message, dict) else ''
         action = body.get('action') if isinstance(body, dict) else None
+        event_body = body if isinstance(body, dict) else {}
+        # The tree's owner, looked up ONCE, here: routing accepts the event by it, and the steps below that
+        # await (_resolve_run_logs) may cross the end of its post-close grace, after which a second lookup
+        # finds no owner. Its component map, its stream (_left_run_log) and its trace level all come from
+        # this one
+        trace_id = event_body.get('traceId')
+        owners = getattr(self._server, 'trace_owners', None)
+        trace_owner = owners.owner(trace_id) if owners is not None and isinstance(trace_id, str) and trace_id else None
         if to_holders:
             targets = [(key, None, False) for key in self._holds if self._runs_here(key)]
         else:
-            targets = self._route(type, event_name, body if isinstance(body, dict) else {})
+            targets = self._route(type, event_name, event_body, owner=trace_owner)
         if target_keys is not None:
             targets = [t for t in targets if t[0] in target_keys]
             if not targets:
@@ -5353,6 +5680,8 @@ class TaskEngine(DAPBase):
             self._run_numbered(numbered, body)
             await self._emit_ops(event_name, body)
             return
+
+        captured_index_map = getattr(trace_owner, 'index_map', None) if event_name == 'apaevt_flow' else None
 
         # Step 3: the receiving controls' continua, opened BEFORE the event is
         # numbered: opening a restored continuum lifts the engine's logSeq
@@ -5366,6 +5695,7 @@ class TaskEngine(DAPBase):
             writers = await self._resolve_run_logs(
                 targets,
                 body.get('traceId') if isinstance(body, dict) else None,
+                owner=trace_owner,
                 already_masked=already_masked,
                 message=message,
                 body=body,
@@ -5406,7 +5736,7 @@ class TaskEngine(DAPBase):
         # control's run log, then delivered opener first. Every append happens
         # before the first await so no other engine's stamp interleaves
         deliveries = []
-        trace_level = self._level_of_tree(body.get('traceId')) if isinstance(body, dict) else None
+        trace_level = self._level_of_tree(body.get('traceId'), owner=trace_owner) if isinstance(body, dict) else None
         # Controls of one continuum share one writer: the stream records each
         # event (one logSeq) once, the first receiving control's copy
         recorded: set = set()
@@ -5432,7 +5762,7 @@ class TaskEngine(DAPBase):
                 # The engine names components by stack index; this control's
                 # copy, and its run log, name them as its user wrote them
                 if event_name == 'apaevt_flow':
-                    self._author_flow(key, copy)
+                    self._author_flow(key, copy, index_map=captured_index_map)
                 # The run's chapter is per continuum: the receiving control's
                 # run-begin marker, not the first holder's. A control that
                 # keeps no run log has no chapter, so its copy names none (R63)
@@ -5487,6 +5817,7 @@ class TaskEngine(DAPBase):
         self,
         targets: List[Tuple[Any, ...]],
         trace_id: Any = None,
+        owner: Any = _LOOK_UP,
         *,
         already_masked: FrozenSet[str] = frozenset(),
         message: Any = None,
@@ -5508,6 +5839,8 @@ class TaskEngine(DAPBase):
         Args:
             targets: The receiving controls, as ``_route`` gave them.
             trace_id: The event's wire ``traceId``, or None for an engine-level event.
+            owner: The tree's owner as routing accepted the event, before these awaits (None for none);
+                looked up here only when not given.
             already_masked: Control keys whose output body was already scrubbed.
             message: Event envelope (used to check whether stamped fields require sealing).
             body: Event body (used to check whether stamped fields require sealing).
@@ -5520,7 +5853,7 @@ class TaskEngine(DAPBase):
         writers = {}
         for key, _opener, _late in targets:
             writer = await self._run_log_for(key)
-            left = self._left_run_log(key, trace_id)
+            left = self._left_run_log(key, trace_id, owner=owner)
             writers[key] = left if left is not None else writer
         # The run-log key of each org a held value would be sealed for, read now, before the event is numbered:
         # nothing after Step 3 may await, or a later event could be appended first
@@ -5648,13 +5981,15 @@ class TaskEngine(DAPBase):
             if 'name' in body:
                 body['name'] = control.display_name
 
-    def _author_flow(self, key: str, body: Dict[str, Any]) -> None:
+    def _author_flow(self, key: str, body: Dict[str, Any], *, index_map: Optional[IndexMap] = None) -> None:
         """
         Translate a flow event's stack indexes to the receiving control's author ids (C.23).
 
         Args:
             key: The receiving control's registry key.
             body: The control's copy of the ``apaevt_flow`` body, updated in place.
+            index_map: Component map captured at route acceptance, preserving the original
+                pipeline's ids even if run-log resolution crosses the grace deadline.
         """
         # Step 1: the receiving control; one gone meanwhile gets nothing translated
         try:
@@ -5662,7 +5997,15 @@ class TaskEngine(DAPBase):
         except Exception:
             return
         # Step 2: named as the pipeline this engine's request opened under, which a restart may since have replaced
-        control.author_flow(body, self)
+        if index_map is None:
+            trace_id = body.get('traceId')
+            owners = getattr(self._server, 'trace_owners', None)
+            owner = owners.owner(trace_id) if owners is not None and isinstance(trace_id, str) and trace_id else None
+            index_map = getattr(owner, 'index_map', None) if owner is not None else None
+        if index_map is not None:
+            control.author_flow(body, self, index_map=index_map)
+        else:
+            control.author_flow(body, self)
 
     @property
     def index_map(self) -> IndexMap:
@@ -5795,7 +6138,7 @@ class TaskEngine(DAPBase):
         except Exception as exc:
             debug(f'Task {getattr(self, "id", "?")}: owner error report failed: {type(exc).__name__}')
 
-    def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any]) -> List[tuple]:
+    def _route(self, type: EVENT_TYPE, event_name: str, body: Dict[str, Any], owner: Any = _LOOK_UP) -> List[tuple]:
         """
         The controls an event is delivered to, as ``(control_key, opener_conn_id, late)``.
 
@@ -5803,6 +6146,7 @@ class TaskEngine(DAPBase):
             type: The event category.
             event_name: The DAP event name.
             body: The event body (``traceId`` when pipe-tagged).
+            owner: The tree's owner, as the caller looked it up (None for none); looked up here when not given.
 
         Returns:
             Empty when the event belongs to the ops stream.
@@ -5818,13 +6162,22 @@ class TaskEngine(DAPBase):
             return []
         trace_id = body.get('traceId')
         if isinstance(trace_id, str) and trace_id:
-            # Step 1: a pipe-tagged event goes to the tree's owner, the opener first
-            owner = self._server.trace_owners.owner(trace_id)
-            if owner is not None and owner.control_key in self._holds:
-                return [(owner.control_key, owner.conn_id, owner.late)]
-            # Step 2: an unknown or released tree: on a private engine every
-            # binding is the owner's (a scan source's own getPipe has no
-            # record); on a shared one it is nobody's and goes to ops.
+            # Step 1: a pipe-tagged event goes to the tree's owner, the opener first.
+            # Inside the post-close grace, a late event from this engine's own tree
+            # still reaches its owning control even after a promotion/restart moved
+            # that control's hold onto another engine (R04-C04-07-b1).
+            if owner is _LOOK_UP:
+                owner = self._server.trace_owners.owner(trace_id)
+            if owner is not None:
+                if owner.control_key in self._holds or (owner.late and self._own_trace(trace_id) is not None):
+                    return [(owner.control_key, owner.conn_id, owner.late)]
+                return []
+            # Step 2: a tree that belonged to a server-dispatched request or a
+            # forgotten control never falls through to another holder; only an
+            # engine-originated (never-claimed) tree on a private engine reaches
+            # its holders (a scan source's own getPipe has no record).
+            if self._is_server_trace(trace_id) or self._server.trace_owners.is_forgotten(trace_id):
+                return []
             # Traced status notes without an active owner only fall back on a
             # self-driven private engine (single holder) so a released control's
             # late note never leaks into a sibling control's detail stream or log.
@@ -5839,18 +6192,20 @@ class TaskEngine(DAPBase):
             return holders
         return []
 
-    def _level_of_tree(self, trace_id: Any) -> Optional[str]:
+    def _level_of_tree(self, trace_id: Any, owner: Any = _LOOK_UP) -> Optional[str]:
         """
         The trace level the request of a pipe-tagged event ran at.
 
         Args:
             trace_id: The event's wire traceId.
+            owner: The tree's owner as routing accepted the event (None for none); looked up here when not given.
 
         Returns:
             The level its owner's request was claimed with; for a tree the engine started itself (a scan's), the
             level the engine was started with; None for a request that is no longer known, and for no tree.
         """
-        owner = self._server.trace_owners.owner(trace_id) if isinstance(trace_id, str) else None
+        if owner is _LOOK_UP:
+            owner = self._server.trace_owners.owner(trace_id) if isinstance(trace_id, str) else None
         if owner is not None:
             return owner.trace_level or None
         number = self._own_trace(trace_id)
@@ -6135,6 +6490,11 @@ class TaskEngine(DAPBase):
             return self._node_no_source if self._engine_said and self._node_no_source else SHARED_EXIT_START_FAILED
         return SHARED_EXIT_STOPPED
 
+    @property
+    def multi_holder(self) -> bool:
+        """True once more than one control has held this engine launch."""
+        return bool(getattr(self, '_multi_holder', False) or len(getattr(self, '_holds', ())) > 1)
+
     def _project_status(self, key: str, body: Dict[str, Any]) -> Dict[str, Any]:
         """
         The status body the control ``key`` may see (its own counts on a shared engine, the availability always).
@@ -6153,16 +6513,19 @@ class TaskEngine(DAPBase):
         # A shared engine's holder sees its own share of the tokens (R107); every holder, the engine's owner
         # included, sees only its own control's measured counts (R520). The requests in flight are this
         # engine's too: the control may have moved to another engine while the status waited to go out
-        return control.project_status(
-            body,
-            self.shared,
-            tokens=self.control_tokens(key) if self.shared else None,
-            advisory=control.own_advisory(),
-            in_flight=self.control_in_flight(key) if self.shared else None,
-            notes=self.notes_for_control(key, body['notes'])
+        multi = self.multi_holder
+        isolate = self.shared or multi
+        kwargs: Dict[str, Any] = {
+            'tokens': self.control_tokens(key) if isolate else None,
+            'advisory': control.own_advisory(),
+            'in_flight': self.control_in_flight(key) if isolate else None,
+            'notes': self.notes_for_control(key, body['notes'])
             if not self.shared and isinstance(body.get('notes'), list)
             else None,
-        )
+        }
+        if multi:
+            kwargs['multi_holder'] = True
+        return control.project_status(body, self.shared, **kwargs)
 
     async def _run_log_for(self, key: str) -> Optional[RunLogWriter]:
         """
@@ -6332,7 +6695,7 @@ class TaskEngine(DAPBase):
             return True
         return False
 
-    def _left_run_log(self, key: str, trace_id: Any) -> Optional[RunLogWriter]:
+    def _left_run_log(self, key: str, trace_id: Any, owner: Any = _LOOK_UP) -> Optional[RunLogWriter]:
         """
         The writer a request tree of the control ``key`` opened under before the control took another identity.
 
@@ -6346,14 +6709,18 @@ class TaskEngine(DAPBase):
         Args:
             key: The control's registry key.
             trace_id: The event's wire ``traceId``, or None.
+            owner: The tree's owner as routing accepted the event (None for none), so a post-close grace
+                that ends while the event's run logs resolve still names the stream the tree opened on;
+                looked up here only when not given.
 
         Returns:
             That writer, or None when the event is no such tree's.
         """
         if not (self._run_logs_left or self._run_logs_left_borrowed) or not isinstance(trace_id, str) or not trace_id:
             return None
-        owners = getattr(self._server, 'trace_owners', None)
-        owner = owners.owner(trace_id) if owners is not None else None
+        if owner is _LOOK_UP:
+            owners = getattr(self._server, 'trace_owners', None)
+            owner = owners.owner(trace_id) if owners is not None else None
         if owner is None or owner.control_key != key:
             return None
         now = self._stream_of(key)
@@ -6499,6 +6866,7 @@ class TaskEngine(DAPBase):
             )
         except Exception as e:
             self._run_log_failed.add(key)
+            warning(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             self.debug_message(f'Run-log setup failed for {key} (its run continues unlogged): {e}')
             return None
         self._run_logs[key] = writer
@@ -6920,11 +7288,14 @@ class TaskEngine(DAPBase):
         Called when the pipeline reports its service up: the subprocess has
         loaded its pipeline and is ready for data. From here an abnormal exit
         is a crash that leaves the holders dormant (plan 7.2); before it, a
-        failed start is not retried.
+        failed start is not retried. A report that arrives once the run is
+        ending changes nothing: a start cut short must not read as one that
+        succeeded (wait_for_running).
         """
+        if self.state not in (EngineState.NEW, EngineState.STARTING, EngineState.RUNNING):
+            return
         self._status.state = TASK_STATE.RUNNING.value
-        if self.state in (EngineState.NEW, EngineState.STARTING):
-            self.state = EngineState.RUNNING
+        self.state = EngineState.RUNNING
 
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""
@@ -7000,7 +7371,9 @@ class TaskEngine(DAPBase):
             TimeoutError: If no subprocess events for 30 seconds
             TaskError: ``TASK_COMPLETED`` for a completion that is no start
                 (see above); ``TASK_STOPPED`` with the exit message for a run
-                stopped or failed before it confirmed running
+                stopped or failed before it confirmed running;
+                ``TASK_ENGINE_UNAVAILABLE``, reason ``shutdown``, for one
+                the server's own stop ended
         """
         while True:
             # Check current state
@@ -7021,6 +7394,8 @@ class TaskEngine(DAPBase):
 
             # If we were cancelled, throw an error
             if current_state == TASK_STATE.CANCELLED.value:
+                if self._ended_stop == (CONST_SHUTDOWN_REASON,):
+                    raise self._ended_by_the_servers_stop(start=start)
                 raise TaskError(TaskError.STOPPED, self.holder_exit_text('Task was stopped'))
 
             # Calculate timeouts
@@ -7198,9 +7573,11 @@ class TaskEngine(DAPBase):
         """
         # Step 1: the hold, with whether it lets the engine age; the credentials its fetches are handed here are
         # kept for masking while this engine may print them, past the control's end (credential_scrub.pin)
+        added = control_key not in self._holds and bool(self._holds)
         if not self._holds and not self._first_holder:
             self._first_holder = control_key
-        added = control_key not in self._holds and bool(self._holds)
+        elif added or (self._first_holder and control_key != self._first_holder):
+            self._multi_holder = True
         self._holds[control_key] = bool(ttl) and bool(ages)
         self._lingering_controls().discard(control_key)
         credential_scrub.pin(control_key, self.pin_ref())
@@ -7555,10 +7932,13 @@ class TaskEngine(DAPBase):
         # startup failure before the new one exists is not recorded with the
         # old exit code.
         self._launch = None
+        self._handed_over = False
         # The lookups of this start see the definitions of the nodes its pipeline names, seeded and published,
         # as they were resolved for the run's owner when its control was built
         node_store.use({**self.platform_nodes, **self.nodes})
 
+        # The failure this start ran into by itself, whatever stop or cancel came since (_failed_by_itself)
+        own_failure: Optional[BaseException] = None
         try:
             # Make sure some of our start is initialized in case we are restarting
             self._status.completed = False
@@ -7577,6 +7957,7 @@ class TaskEngine(DAPBase):
             self._crash = None
             self._process_killed = False
             self._start_failed = False
+            self._failed_by_itself = False
             components = (self._pipeline or {}).get('components')
             self._not_a_source = not_a_source_sentence(self.source, components)
             self._node_no_source = not_a_source_sentence(self.source, components, shown="The pipeline's source")
@@ -7742,7 +8123,7 @@ class TaskEngine(DAPBase):
             # environment) found no process to end: honour it here instead of
             # starting one
             if self._stop_reason is not None:
-                raise RuntimeError('the task was stopped before it started')
+                raise self._stopped_before_start()
 
             # This launch's own folder, as its task sees it: under the engine's folder on this host for a
             # child process, under the image's for a container or a pod (which makes it itself)
@@ -7771,6 +8152,7 @@ class TaskEngine(DAPBase):
                     debug_attach=debug_attach,
                     env_dir=env_dir,
                     scrub=self.masked_cut_text,
+                    on_hand_over=self._note_hand_over,
                 )
             )
             # A task of its own, which a stop cancels: a pod can stay Pending for the whole start timeout
@@ -7780,16 +8162,18 @@ class TaskEngine(DAPBase):
                 self._launch = await asyncio.shield(self._launching)
             except asyncio.CancelledError:
                 if not asyncio.current_task().cancelling():
-                    raise RuntimeError('the task was stopped before it started') from None
+                    raise self._stopped_before_start() from None
                 # This start itself was cancelled (the server stopping): so is the runtime's; a launch it made is ended
                 self._cancel_launching()
                 # Waited for through further cancels (a server stop cancels a listener restart twice): the run ends,
                 # and a launch it brings is killed, only once the runtime's start has ended
                 await wait_through_cancels(self._launching)
-                if not self._launching.cancelled() and self._launching.exception() is None:
-                    self._launch = self._launching.result()
-                    self._process_killed = True
-                    self._launch.kill()
+                if not self._launching.cancelled():
+                    own_failure = self._launching.exception()
+                    if own_failure is None:
+                        self._launch = self._launching.result()
+                        self._process_killed = True
+                        self._launch.kill()
                 raise
             finally:
                 self._launching = None
@@ -7799,7 +8183,7 @@ class TaskEngine(DAPBase):
             # nothing to end: end the task here
             if self._stop_reason is not None:
                 self._launch.kill()
-                raise RuntimeError('the task was stopped before it started')
+                raise self._stopped_before_start()
 
             # The stdio reader carries the engine's events, and its end is what
             # ends the run (on_disconnected calls _terminated()). A run without
@@ -7896,9 +8280,18 @@ class TaskEngine(DAPBase):
             # is ended by the teardown, which records a failed start: a child
             # that exited 0 by itself meanwhile did not complete a run
             self._start_failed = True
+            # No failure of its own: this start was cancelled, or its error is the one the server's stop gives
+            cut_short = isinstance(e, asyncio.CancelledError) or getattr(e, 'reason', None) == CONST_SHUTDOWN_REASON
+            if self._launch is None and not cut_short:
+                own_failure = e
+            self._failed_by_itself = own_failure is not None
+            # stop_starts leaves an engine that runs already, also while its start still sends the begin event
+            unstopped = self._stop_reason is None and not self._terminated_called
+            if cut_short and unstopped and self._server.is_stopping() is True:
+                self._stop_reason = CONST_SHUTDOWN_REASON
             # Masked before the teardown, which stops masking the values of the controls that let go meanwhile: only
             # the error's first characters, so the mask's work on the loop stays small however large the error is
-            said = repr(e)
+            said = repr(e if own_failure is None else own_failure)
             if len(said) > CONST_STARTUP_FAILURE_KEPT:
                 kept = self.masked_cut_text(said[:CONST_STARTUP_FAILURE_KEPT])
                 more = len(said) - CONST_STARTUP_FAILURE_KEPT
@@ -7913,8 +8306,14 @@ class TaskEngine(DAPBase):
             os_error = isinstance(e, OSError) and not isinstance(e, TaskError)
             # Masked before the teardown, as said is; str(e) keeps the path that repr(e) drops
             launch_line = self.masked_log_line(f'Engine "{self.engine_key}" failed to launch: {e}') if os_error else ''
-            await self._terminated()
+            # A cancel that comes meanwhile (a server stop cancels a listener restart) would leave the run log open
+            await finish_through_cancels(self._terminated())
             self.debug_message(failure)
+            # The error says what the run's record says: a launched task fails its start in many ways once the stop
+            # signals it (a closed pipe)
+            ended_by = self._ended_stop[0] if self._ended_stop else self._stop_reason
+            if ended_by == CONST_SHUTDOWN_REASON and not cut_short:
+                raise self._ended_by_the_servers_stop() from e
             if os_error:
                 warning(launch_line)
                 reason = e.strerror if e.errno is not None and e.strerror else type(e).__name__
@@ -7924,6 +8323,30 @@ class TaskEngine(DAPBase):
                     engineKey=self.engine_key,
                 ) from e
             raise
+
+    def _stopped_before_start(self) -> RuntimeError:
+        """The error of a start that a stop cut short; when it was the server's own stop, it says so."""
+        if self._stop_reason == CONST_SHUTDOWN_REASON:
+            return self._ended_by_the_servers_stop()
+        return RuntimeError('the task was stopped before it started')
+
+    def _ended_by_the_servers_stop(self, *, start: bool = True) -> TaskError:
+        """
+        The error of a start that the server's own stop ended, or of a request that waited for it.
+
+        A source that runs by itself works as soon as the runtime handed its task over, before the runtime's start
+        returns and before the engine reads running: that run may have done some of its work. Any other takes no
+        request before the engine reads running.
+
+        Args:
+            start: False for a request that waited to be served: nothing of it ran.
+        """
+        began = start and self.self_driven and (self._handed_over or self._launch is not None)
+        return TaskError.server_stopping(may_have_run=began, engineKey=self.engine_key)
+
+    def _note_hand_over(self) -> None:
+        """The runtime hands this run's task over (``LaunchSpec.hand_over``)."""
+        self._handed_over = True
 
     def _cancel_launching(self) -> None:
         """Cancel the runtime's start once: a second would cut short the removal of a runtime not guarding its own."""
@@ -7985,9 +8408,10 @@ class TaskEngine(DAPBase):
         removes what it made, and the start ends the run.
 
         Args:
-            reason: WHY the stop happens — 'user' (explicit request) or
-                'ttl' (the run window elapsed). Drives the recorded run
-                outcome: a ttl expiry is a successful run, not a cancel.
+            reason: WHY the stop happens — 'user' (explicit request),
+                'ttl' (the run window elapsed) or 'shutdown' (the server
+                stops). Drives the recorded run outcome: a ttl expiry is a
+                successful run, not a cancel.
             graceful: When True, wait up to ``CONST_CANCEL_WAIT_TIMEOUT_SECONDS``
                 for in-flight requests to finish before signalling the subprocess.
         """
@@ -8058,6 +8482,9 @@ class TaskEngine(DAPBase):
                 self._is_terminating = True
 
                 self._cancel_launching()
+                if engine is None:
+                    # The start ends the run once its runtime has undone it, and it may have failed before this stop
+                    self._mark_run_logs_ending()
 
                 # Handle subprocess termination
                 if engine is not None and engine.returncode is None:

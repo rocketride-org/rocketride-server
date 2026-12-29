@@ -103,4 +103,40 @@ describe('a login after a refused login', () => {
 		await expect(retried).resolves.toMatchObject({ status: 'resolved', value: { userToken: 'rr_good' } });
 		expect(client.isAuthenticated()).toBe(true);
 	});
+
+	it('opens a fresh socket for recovery connect() after an unauthenticated call is rejected (R15-C05-01-b1)', async () => {
+		const client = new RocketRideClient({ uri: 'https://one.example.test', auth: 'good-key', requestTimeout: 5_000, persist: true, env: {} });
+		clients.push(client);
+
+		// Simulate an anonymously attached socket (as after a refused background reconnect)
+		const attached = client.attach();
+		await flushLifecycleMicrotasks();
+		const anonSocket = LifecycleBrowserWebSocket.instances[0];
+		anonSocket.open();
+		await attached;
+
+		// An authenticated command on the anonymous socket gets 'Not authenticated';
+		// the server is closing this socket, though its close frame has not arrived yet.
+		const pingOutcome = loginOutcome(client.ping());
+		await flushLifecycleMicrotasks();
+		const pingReq = lifecycleRequests('rrext_ping', anonSocket)[0];
+		anonSocket.respond(pingReq.message, {}, false, { message: 'Not authenticated' });
+		const pingRes = await pingOutcome;
+		expect(pingRes.status).toBe('rejected');
+		expect(anonSocket.readyState).toBe(LifecycleBrowserWebSocket.CLOSED);
+
+		// Immediate recovery connect() must open a new socket instead of writing into anonSocket
+		const recovered = loginOutcome(client.connect());
+		await flushLifecycleMicrotasks(50);
+		expect(lifecycleRequests('auth', anonSocket)).toHaveLength(0);
+		const freshSocket = LifecycleBrowserWebSocket.instances[LifecycleBrowserWebSocket.instances.length - 1];
+		expect(freshSocket).not.toBe(anonSocket);
+		freshSocket.open();
+		await flushLifecycleMicrotasks();
+		const auth = lifecycleRequests('auth', freshSocket);
+		expect(auth.map((entry) => entry.message.arguments?.auth)).toEqual(['good-key']);
+		freshSocket.respond(auth[0].message, connectResult('recovered'));
+		await expect(recovered).resolves.toMatchObject({ status: 'resolved', value: { userToken: 'rr_recovered' } });
+		expect(client.isAuthenticated()).toBe(true);
+	});
 });

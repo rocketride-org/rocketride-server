@@ -2470,6 +2470,9 @@ class _Stub:
     def stop_listener_restarts(self) -> None:
         pass
 
+    def stop_starts(self) -> list:
+        return []
+
     async def listen(self, *args, **kwargs) -> None:
         pass
 
@@ -2477,7 +2480,7 @@ class _Stub:
         pass
 
 
-def _task_module_stop(tmp_path, monkeypatch):
+def _task_module_stop(tmp_path, monkeypatch, on_stopping=lambda callback: None):
     """The task module initialized on a stand-in server, its spool root ``tmp_path``; returns the server's stop hook."""
     import types
 
@@ -2495,9 +2498,25 @@ def _task_module_stop(tmp_path, monkeypatch):
         app=types.SimpleNamespace(state=types.SimpleNamespace()),
         add_socket=lambda *args, **kwargs: None,
         add_route=lambda *args, **kwargs: None,
+        on_stopping=on_stopping,
     )
     task_module.initModule(server, {})
     return server._user_shutdown
+
+
+@pytest.mark.asyncio
+async def test_the_task_module_stops_the_starts_when_the_servers_stop_begins(tmp_path, monkeypatch):
+    """The hook waits for the open calls first, so the starts they wait for are stopped before it (#4532).
+
+    The hook stops them too: a server that never began to serve runs the hook alone.
+    """
+    calls, begun, registered = [], [object()], []
+    monkeypatch.setattr(_Stub, 'stop_starts', lambda self: calls.append('stop_starts') or begun)
+    stop = _task_module_stop(tmp_path, monkeypatch, on_stopping=registered.append)
+    (stopping,) = registered
+    assert stopping() is begun and calls == ['stop_starts']
+    await stop()
+    assert calls == ['stop_starts'] * 2
 
 
 @pytest.mark.asyncio
@@ -3149,6 +3168,29 @@ def test_trim_chapters_keeps_chapter_overlapping_resumed_segment_and_drops_wholl
         chapters_exact, first_kept_seq=10, first_is_continuation=False, horizon_time=100.0
     )
     assert [ch['beginSeq'] for ch in kept_exact] == [10]
+
+
+@pytest.mark.asyncio
+async def test_store_write_failures_emit_server_warnings(istore, spool_root, monkeypatch):
+    """Segment upload and catalog write failures emit rocketlib.warning() at default log level (R14-C05-04-b2)."""
+    import rocketlib
+
+    monkeypatch.setattr(run_log, 'WRITERS', {})
+    warnings: list[str] = []
+    monkeypatch.setattr(rocketlib, 'warning', lambda msg, *a, **kw: warnings.append(str(msg)))
+
+    stamp, raise_floor, _ = make_stamp()
+    writer = await open_writer(istore, spool_root, stamp, raise_floor)
+    writer.append(stamp(output_event('hello')))
+
+    async def refuse_put(_path, _data):
+        raise PermissionError('read-only store')
+
+    monkeypatch.setattr(writer._store, 'put_bytes', refuse_put)
+    await writer.end_run('ok')
+
+    assert any('upload of segment' in w and 'read-only store' in w for w in warnings)
+    assert any('control write failed' in w and 'read-only store' in w for w in warnings)
 
 
 @pytest.mark.asyncio

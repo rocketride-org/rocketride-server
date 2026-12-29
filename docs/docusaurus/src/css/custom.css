@@ -669,6 +669,18 @@ article a {
 	color: var(--ifm-link-color);
 }
 
+/* Images carry width and height so the page does not shift while they load. Keep their
+   shape when the column is narrower, and let shield badges (fixed height 20 or 28, a
+   width that follows their text) draw at their own width. */
+.markdown img[width][height] {
+	max-width: 100%;
+	height: auto;
+}
+.markdown img[width][height='20'],
+.markdown img[width][height='28'] {
+	width: auto;
+}
+
 .rr-inline-icon {
 	width: 1em;
 	height: 1em;
@@ -1160,4 +1172,20 @@ html.docs-doc-id-index .theme-doc-markdown .rr-kicker {
 [data-theme='light'] img[src$='#gh-dark-mode-only'],
 [data-theme='dark'] img[src$='#gh-light-mode-only'] {
 	display: none;
+}
+
+/* ----------------------------------------------------------------------------
+ * The "About this page" block at the end of a page: maintainer, last check,
+ * source file and contact.
+ * ------------------------------------------------------------------------- */
+.rr-trust {
+	margin: 2.5rem 0 1rem;
+	padding: 0.75rem 1rem;
+	border-left: 3px solid var(--ifm-color-primary);
+	background: var(--ifm-background-surface-color);
+	font-size: 0.9rem;
+}
+
+.rr-trust p {
+	margin: 0.25rem 0;
 }

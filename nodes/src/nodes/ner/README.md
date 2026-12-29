@@ -80,11 +80,17 @@ On the `text` lane, the node collects recognized entities in instance state but 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `ner.aggregation_strategy` | `string` | **Entity aggregation strategy**<br/>How to combine word pieces into entities | `"simple"` |
-| `ner.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
-| `ner.model` | `string` | **Model name**<br/>HuggingFace model to use for NER |  |
-| `ner.profile` | `string` | **Model**<br/>NER model configuration | `"bertLarge"` |
-| `ner.store_in_metadata` | `boolean` | **Store entities in document metadata**<br/>Add extracted entities to document metadata fields | `true` |
+| `profile` | `string (selector)` | **Model**<br/>NER model configuration<br/>One of: `bertLarge`, `bertBase`, `distilbert`, `xlmRoberta`, `deberta`, `biomedical`, `custom` | `"bertLarge"` |
+| `aggregation_strategy` | `string` | **Entity aggregation strategy**<br/>How to combine word pieces into entities | `"simple"` |
+| `store_in_metadata` | `boolean` | **Store entities in document metadata**<br/>Add extracted entities to document metadata fields | `true` |
+| `bertLarge.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `bertBase.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `distilbert.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `xlmRoberta.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `deberta.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
+| `biomedical.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.85` |
+| `custom.model` | `string` | **Model name**<br/>HuggingFace model to use for NER |  |
+| `custom.min_confidence` | `number` | **Minimum confidence threshold**<br/>Minimum confidence score (0.0-1.0) for entity detection | `0.9` |
 
 ## Source
 
