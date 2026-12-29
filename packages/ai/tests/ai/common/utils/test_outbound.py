@@ -814,26 +814,28 @@ def test_a_subject_is_read_from_every_kind_of_certificate():
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.name import _ASN1Type
 
-    subjects = [
-        outbound._subject(root) for root in outbound._stored_certificates(Path(certifi.where()).read_text('utf-8'))
-    ]
-    assert len(subjects) > 50 and all(isinstance(subject, tuple) for subject in subjects)
-    assert len(set(subjects)) == len(subjects)
+    def subjects(text):
+        return [outbound._subject(certificate) for _, certificate in outbound._certificates(text)]
 
-    def certificate(text_type, is_ca, together=False):
+    found = subjects(outbound._store_text(certifi.where()))
+    assert len(found) > 50 and all(isinstance(subject, tuple) for subject in found)
+    assert len(set(found)) == len(found)
+
+    def subject(text_type, is_ca, together=False):
         unit = x509.NameAttribute(x509.NameOID.ORGANIZATIONAL_UNIT_NAME, 'Unit')
         one = x509.NameAttribute(x509.NameOID.ORGANIZATION_NAME, 'One Name', text_type)
         name = x509.Name([x509.RelativeDistinguishedName([one, unit])] if together else [one, unit])
         key, start = ec.generate_private_key(ec.SECP256R1()), datetime.datetime(2026, 1, 1)
         builder = x509.CertificateBuilder(name, name, key.public_key(), 1, start, start.replace(year=2030))
         builder = builder.add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
-        return builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode()
+        made = builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode()
+        return subjects(made)[0]
 
     kinds = [(_ASN1Type.UTF8String, True), (_ASN1Type.BMPString, True), (_ASN1Type.PrintableString, False)]
-    one = {outbound._subject(certificate(*kind)) for kind in kinds}
+    one = {subject(*kind) for kind in kinds}
     assert len(one) == 1
     # O=One Name+OU=Unit, one part of two values, is another subject than O=One Name, OU=Unit
-    assert outbound._subject(certificate(_ASN1Type.UTF8String, True, together=True)) not in one
+    assert subject(_ASN1Type.UTF8String, True, together=True) not in one
 
 
 #: Certificates in form only: no DER inside, and not even ASCII
@@ -870,6 +872,9 @@ def test_a_root_openssl_cannot_read_costs_what_it_costs_openssl(tmp_path, monkey
         ({'.0': 'ab', '.1': 'c'}, 'abc'),
         ({'.0': 'a?b', '.1': 'c'}, 'ac'),
         ({'.0': 'a!b', '.1': 'c'}, 'ac'),
+        ({'.0': 'a+b', '.1': 'c'}, 'ac'),
+        ({'.0': 'a>b', '.1': 'c'}, 'ac'),
+        ({'.0': 'a<b', '.1': 'c'}, 'ac'),
         ({'.0': '#a'}, 'a'),
         ({'.0': '?', '.1': 'b'}, 'b'),
         ({'.0': '', '.1': 'b'}, 'b'),
@@ -882,13 +887,16 @@ def test_a_root_openssl_cannot_read_costs_what_it_costs_openssl(tmp_path, monkey
         'two in a file',
         'damaged inside',
         'damaged trust settings',
+        'more behind the certificate',
+        'more on the last line',
+        'another label on the last line',
         'one commented out',
         'damaged',
         'blank',
     ],
 )
 def test_a_directory_gives_the_roots_openssl_finds_in_it(tmp_path, monkeypatch, ca, files, trusted):
-    """It opens a hash's files from .0 on up to the first name not there; ``?`` and ``!`` it cannot read."""
+    """It opens a hash's files from .0 on up to the first name not there; it cannot read those in ``?!+><``."""
     _, _, own = ca
     *texts, other = _roots(tmp_path / 'made', 'a', 'b', 'c', 'other')
     texts = dict(zip('abc', texts))
@@ -896,6 +904,9 @@ def test_a_directory_gives_the_roots_openssl_finds_in_it(tmp_path, monkeypatch, 
     # A TRUSTED certificate with something behind it that is no trust settings
     body = base64.b64encode(_der(other) + b'\x30\x05\x01').decode()
     texts['!'] = f'-----BEGIN TRUSTED CERTIFICATE-----\n{body}\n-----END TRUSTED CERTIFICATE-----\n'
+    texts['+'] = texts['!'].replace('TRUSTED ', '')
+    texts['>'] = other.strip() + ' # disabled\n'
+    texts['<'] = other.replace('END ', 'END X509 ')
     texts['#'] = ''.join(f'# {line}\n' for line in other.splitlines())
     store = tmp_path / 'certs'
     store.mkdir()

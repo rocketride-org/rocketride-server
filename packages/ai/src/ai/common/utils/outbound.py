@@ -41,6 +41,7 @@ the SharePoint connector, and SDKs that build a transport with no proxy hook.
 """
 
 import atexit
+import base64
 import http.client
 import functools
 import itertools
@@ -50,7 +51,7 @@ import socket
 import ssl
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 from urllib.parse import quote, unquote, urlsplit
 
 __all__ = [
@@ -823,35 +824,11 @@ def _system_roots_pem() -> str:
     )
 
 
-#: A certificate in an OpenSSL store: also under the old label, and with trust settings of its own behind it (TRUSTED).
-#: Its lines start at the margin, so one that is commented out is none
-_STORED_CERTIFICATE = re.compile(
-    r'^-----BEGIN ((?:TRUSTED |X509 )?CERTIFICATE)-----\s*?\n.*?^-----END \1-----', re.DOTALL | re.MULTILINE
-)
-
-
-def _stored_certificates(text: str) -> List[str]:
-    """The PEM blocks of a store's file."""
-    return [block.group().replace('\r\n', '\n') for block in _STORED_CERTIFICATE.finditer(text)]
-
-
-@functools.lru_cache(maxsize=1024)
-def _is_readable(certificate: Any) -> bool:
-    """Whether OpenSSL reads this certificate, a PEM block or DER: a client refuses a whole file for one it cannot."""
-    import tempfile
-
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+def _is_readable(der: bytes) -> bool:
+    """Whether OpenSSL reads this certificate: a client refuses a whole file for one it cannot."""
     try:
-        if isinstance(certificate, str) and certificate.startswith('-----BEGIN TRUSTED'):
-            # Only a file is read with its trust settings, and damaged ones cost the whole file too
-            with tempfile.TemporaryDirectory() as folder:
-                path = os.path.join(folder, 'certificate.pem')
-                with open(path, 'w', encoding='utf-8') as f:
-                    f.write(certificate)
-                context.load_verify_locations(cafile=path)
-        else:
-            context.load_verify_locations(cadata=certificate)
-    except (OSError, TypeError):  # an ssl.SSLError is an OSError; TypeError: text that is not ASCII
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=der)
+    except ssl.SSLError:
         return False
     return True
 
@@ -873,20 +850,19 @@ def _der_elements(der: bytes) -> Iterator[Tuple[int, bytes]]:
 _TEXT_TYPES = {12: 'utf-8', 19: 'latin-1', 20: 'latin-1', 22: 'latin-1', 28: 'utf-32-be', 30: 'utf-16-be'}
 
 
-@functools.lru_cache(maxsize=1024)
-def _subject(certificate: str) -> Any:
+def _subject(certificate: bytes) -> Any:
     """
-    The subject of a readable PEM block as OpenSSL compares it (``X509_NAME_cmp``).
+    The subject of a certificate as OpenSSL compares it (``X509_NAME_cmp``).
 
     That is by characters, not by text type, in lower case and with its spaces collapsed, ASCII only. Read from the
     DER: ``ssl`` tells the subject of a CA's certificate alone, and ``cryptography`` refuses some roots in use. A
     subject that cannot be read stands for its certificate alone.
+
+    Args:
+        certificate: The content of the certificate's DER element.
     """
     try:
-        # The trust settings of a TRUSTED certificate are an element of their own behind it
-        plain = re.sub('(TRUSTED|X509) CERTIFICATE', 'CERTIFICATE', certificate)
-        _, whole = next(_der_elements(ssl.PEM_cert_to_DER_cert(plain)))
-        _, signed = next(_der_elements(whole))
+        _, signed = next(_der_elements(certificate))
         # After the version (0xA0, left out when it is 1): serial number, algorithm, issuer, validity, subject
         fields = [content for tag, content in _der_elements(signed) if tag != 0xA0]
         subject = []
@@ -903,14 +879,87 @@ def _subject(certificate: str) -> Any:
         return certificate
 
 
+def _stored_pem(der: bytes) -> str:
+    """The certificate as PEM text, with the trust settings behind it, if any; '' when OpenSSL cannot read it."""
+    pem = ssl.DER_cert_to_PEM_cert(der)
+    if _is_readable(der):
+        return pem
+    # Trust settings go under a label of their own, and OpenSSL reads them from a file alone
+    pem = pem.replace(' CERTIFICATE', ' TRUSTED CERTIFICATE')
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, 'certificate.pem')
+        with open(path, 'w', encoding='ascii') as f:
+            f.write(pem)
+        try:
+            ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=path)
+        except ssl.SSLError:
+            return ''
+    return pem
+
+
+def _store_text(path: str) -> str:
+    """The text of a store's file. A comment in it may hold any character, a certificate ASCII alone."""
+    with open(path, 'rb') as f:
+        return re.sub(rb'[^\x00-\x7f]', b'?', f.read()).replace(b'\r\n', b'\n').decode('ascii')
+
+
+#: A certificate in an OpenSSL store: also under the old label, and with trust settings of its own behind it (TRUSTED)
+_STORED_CERTIFICATE = re.compile(
+    r'^-----BEGIN ((?:TRUSTED |X509 )?)CERTIFICATE-----(\s*?\n(?:(?!-----END ).*\n)*)-----END \1CERTIFICATE-----',
+    re.MULTILINE,
+)
+
+
+def _certificates(text: str) -> Iterator[Tuple[bytes, bytes]]:
+    """Each certificate of a store's file: its DER with what stands behind it, and its content alone."""
+    for block in _STORED_CERTIFICATE.finditer(text):
+        try:
+            # A dash ends the data for OpenSSL
+            der = base64.b64decode(block.group(2).partition('-')[0])
+            _, certificate = next(_der_elements(der))
+        except (IndexError, StopIteration, ValueError):
+            return
+        yield der, certificate
+
+
+@functools.lru_cache(maxsize=1024)
+def _certificates_before_damage(text: str) -> Mapping[str, Any]:
+    """
+    The certificates of a file in a store directory as PEM text, each with its subject, up to the first damaged one.
+
+    How many they are OpenSSL says, not the pattern above, which only cuts them out.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    try:
+        context.load_verify_locations(
+            cadata=_STORED_CERTIFICATE.sub(r'-----BEGIN CERTIFICATE-----\2-----END CERTIFICATE-----', text)
+        )
+    except (ssl.SSLError, ValueError):  # ValueError: an empty file
+        # What was read before the damage is in the context all the same
+        pass
+    count = context.cert_store_stats()['x509']
+    found, read = {}, set()
+    for der, certificate in _certificates(text):
+        if certificate not in read and len(read) == count:
+            break
+        pem = _stored_pem(der)
+        if not pem:
+            break
+        read.add(certificate)
+        found[pem] = _subject(certificate)
+    return found
+
+
 #: The first certificate of a subject in an OpenSSL store directory, named for the subject's hash; the next of the
 #: same hash end in .1, .2 (a CRL's in .rN)
 _FIRST_OF_HASH = re.compile(r'[0-9a-f]{8}\.0')
 
 
-def _directory_roots(directory: str) -> Iterator[str]:
+def _directory_roots(directory: str) -> Iterator[Tuple[str, Any]]:
     """
-    The certificates OpenSSL finds in a store directory, as PEM text.
+    The certificates OpenSSL finds in a store directory, as PEM text, each with its subject.
 
     It looks a root up by its hashed name alone, from .0 on, and stops at the first name that is not there: a root
     behind the gap, or under any other name, is not in the store. A file it cannot read, or a link to nothing, is
@@ -927,11 +976,10 @@ def _directory_roots(directory: str) -> Iterator[str]:
             if not os.path.lexists(path):
                 break
             try:
-                with open(path, 'r', encoding='ascii', errors='replace') as f:
-                    roots = _stored_certificates(f.read())
+                roots = _certificates_before_damage(_store_text(path))
             except OSError:
                 continue
-            yield from itertools.takewhile(_is_readable, roots)
+            yield from roots.items()
 
 
 def _store_roots_pem(file: str, directories: str) -> str:
@@ -953,14 +1001,13 @@ def _store_roots_pem(file: str, directories: str) -> str:
     in_file = ''
     try:
         ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=file)
-        with open(file, 'r', encoding='ascii', errors='replace') as f:
-            in_file = f.read()
+        in_file = _store_text(file)
     except OSError:  # an ssl.SSLError too
         pass
-    found = {_subject(root) for root in _stored_certificates(in_file)}
+    found = {_subject(certificate) for _, certificate in _certificates(in_file)}
     added = []
     for directory in directories.split(os.pathsep):
-        roots = {root: _subject(root) for root in _directory_roots(directory)}
+        roots = dict(_directory_roots(directory))
         added += [root for root, subject in roots.items() if subject not in found]
         found.update(roots.values())
     if not added:
