@@ -80,6 +80,15 @@ real = reals['arr']
 real.append(1.0)
 assert 1 in real, 'a whole real matches its int'
 assert 2 not in real
+real.append(2.0**40)
+real.append(-2.0**40)
+real.append(2.0**63)
+real.append(2.0**64)
+real.append(1.5)
+assert 2**40 in real, 'a whole real above 32 bits matches its int'
+assert -2**40 in real and 2**63 in real
+assert 2**40 + 1 not in real and 2**64 not in real and -1 not in real
+assert 2.0**40 not in real, 'a float is still not matched against a whole number'
 )");
         return {};
     }));

@@ -627,29 +627,20 @@ public:
                 // Get the array item
                 auto &arrayItem = (*m_pjson)[index];
 
-                // If this is an int type, of any width
-                if (arrayItem.isInt() || arrayItem.type() == json::intValue ||
-                    arrayItem.type() == json::uintValue) {
+                // If this is a whole number: an int of any width, or a real
+                // with no fraction that fits in 64 bits
+                if (arrayItem.isIntegral()) {
                     // If the parameters is not an integral, skip it
                     if (!itemIsInt) continue;
 
-                    // If this is not it, skip it. Compare at the stored
-                    // width, a cast to int would truncate a wide item
-                    if (arrayItem.type() == json::uintValue) {
-                        const auto value = arrayItem.asUInt64();
-                        if (itemUnsigned && itemUInt64 == value) return true;
-                        if (itemSigned && itemInt64 >= 0 &&
-                            static_cast<unsigned long long>(itemInt64) ==
-                                value)
-                            return true;
-                        continue;
-                    }
-
-                    // A signed value, or a whole real that reads as an int
-                    const long long value = arrayItem.type() == json::intValue
-                                                ? arrayItem.asInt64()
-                                                : arrayItem.asInt();
-                    if (itemSigned && itemInt64 == value) return true;
+                    // Compare at the full width, a cast to int would truncate
+                    // a wide item
+                    if (itemSigned && arrayItem.isInt64() &&
+                        arrayItem.asInt64() == itemInt64)
+                        return true;
+                    if (itemUnsigned && arrayItem.isUInt64() &&
+                        arrayItem.asUInt64() == itemUInt64)
+                        return true;
                     continue;
                 }
 
