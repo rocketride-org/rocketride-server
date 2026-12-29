@@ -271,6 +271,8 @@ GitHub Release bodies are sourced from `CHANGELOG.md` by the **Set release body*
 | **Prerelease** (nightly) | The current `## [Unreleased]` section, then the entries that wait in `changelog.d/`: the "what's cooking" view. |
 | **Stable** (push to `main`) | The most recent *released* section, the first `## [` heading that is **not** `[Unreleased]`. |
 
+GitHub takes at most 125,000 characters, so the step shortens notes over 124,000 bytes. An entry stays whole as long as it fits, the others show only their bold heading, and a line at the top links to the full `CHANGELOG.md` at the tag of the release.
+
 This is why the changelog must be **cut at version-bump time** (step 2 of [How to release a new version](#how-to-release-a-new-version)):
 
 - `scripts/release/cut-changelog.mjs` archives `[Unreleased]` into a dated, versioned section (labelled with the **server** version, e.g. `## [3.2.2] - 2026-06-10`) and opens a fresh, empty `[Unreleased]`.
