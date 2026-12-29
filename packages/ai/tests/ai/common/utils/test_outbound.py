@@ -820,15 +820,20 @@ def test_a_subject_is_read_from_every_kind_of_certificate():
     assert len(subjects) > 50 and all(isinstance(subject, tuple) for subject in subjects)
     assert len(set(subjects)) == len(subjects)
 
-    def certificate(text_type, is_ca):
-        name = x509.Name([x509.NameAttribute(x509.NameOID.ORGANIZATION_NAME, 'One Name', text_type)])
+    def certificate(text_type, is_ca, together=False):
+        unit = x509.NameAttribute(x509.NameOID.ORGANIZATIONAL_UNIT_NAME, 'Unit')
+        one = x509.NameAttribute(x509.NameOID.ORGANIZATION_NAME, 'One Name', text_type)
+        name = x509.Name([x509.RelativeDistinguishedName([one, unit])] if together else [one, unit])
         key, start = ec.generate_private_key(ec.SECP256R1()), datetime.datetime(2026, 1, 1)
         builder = x509.CertificateBuilder(name, name, key.public_key(), 1, start, start.replace(year=2030))
         builder = builder.add_extension(x509.BasicConstraints(ca=is_ca, path_length=None), critical=True)
         return builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode()
 
     kinds = [(_ASN1Type.UTF8String, True), (_ASN1Type.BMPString, True), (_ASN1Type.PrintableString, False)]
-    assert len({outbound._subject(certificate(*kind)) for kind in kinds}) == 1
+    one = {outbound._subject(certificate(*kind)) for kind in kinds}
+    assert len(one) == 1
+    # O=One Name+OU=Unit, one part of two values, is another subject than O=One Name, OU=Unit
+    assert outbound._subject(certificate(_ASN1Type.UTF8String, True, together=True)) not in one
 
 
 #: Certificates in form only: no DER inside, and not even ASCII
@@ -864,15 +869,34 @@ def test_a_root_openssl_cannot_read_costs_what_it_costs_openssl(tmp_path, monkey
         ({'.0': 'a', '.01': 'b', '.1.bak': 'c'}, 'a'),
         ({'.0': 'ab', '.1': 'c'}, 'abc'),
         ({'.0': 'a?b', '.1': 'c'}, 'ac'),
+        ({'.0': 'a!b', '.1': 'c'}, 'ac'),
+        ({'.0': '#a'}, 'a'),
         ({'.0': '?', '.1': 'b'}, 'b'),
         ({'.0': '', '.1': 'b'}, 'b'),
     ],
-    ids=['in a row', 'a gap', 'no first', 'other names', 'two in a file', 'damaged inside', 'damaged', 'blank'],
+    ids=[
+        'in a row',
+        'a gap',
+        'no first',
+        'other names',
+        'two in a file',
+        'damaged inside',
+        'damaged trust settings',
+        'one commented out',
+        'damaged',
+        'blank',
+    ],
 )
 def test_a_directory_gives_the_roots_openssl_finds_in_it(tmp_path, monkeypatch, ca, files, trusted):
-    """It opens a hash's files from .0 on up to the first name not there; ``?`` is a certificate it cannot read."""
+    """It opens a hash's files from .0 on up to the first name not there; ``?`` and ``!`` it cannot read."""
     _, _, own = ca
-    texts = dict(zip('abc', _roots(tmp_path / 'made', *'abc')), **{'?': _UNREADABLE[0]})
+    *texts, other = _roots(tmp_path / 'made', 'a', 'b', 'c', 'other')
+    texts = dict(zip('abc', texts))
+    texts['?'] = _UNREADABLE[0]
+    # A TRUSTED certificate with something behind it that is no trust settings
+    body = base64.b64encode(_der(other) + b'\x30\x05\x01').decode()
+    texts['!'] = f'-----BEGIN TRUSTED CERTIFICATE-----\n{body}\n-----END TRUSTED CERTIFICATE-----\n'
+    texts['#'] = ''.join(f'# {line}\n' for line in other.splitlines())
     store = tmp_path / 'certs'
     store.mkdir()
     for suffix, content in files.items():

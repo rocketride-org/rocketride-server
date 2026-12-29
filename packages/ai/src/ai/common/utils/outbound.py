@@ -823,8 +823,11 @@ def _system_roots_pem() -> str:
     )
 
 
-#: A certificate in an OpenSSL store: also under the old label, and with trust settings of its own behind it (TRUSTED)
-_STORED_CERTIFICATE = re.compile(r'-----BEGIN ((?:TRUSTED |X509 )?CERTIFICATE)-----\r?\n.*?-----END \1-----', re.DOTALL)
+#: A certificate in an OpenSSL store: also under the old label, and with trust settings of its own behind it (TRUSTED).
+#: Its lines start at the margin, so one that is commented out is none
+_STORED_CERTIFICATE = re.compile(
+    r'^-----BEGIN ((?:TRUSTED |X509 )?CERTIFICATE)-----\s*?\n.*?^-----END \1-----', re.DOTALL | re.MULTILINE
+)
 
 
 def _stored_certificates(text: str) -> List[str]:
@@ -832,18 +835,23 @@ def _stored_certificates(text: str) -> List[str]:
     return [block.group().replace('\r\n', '\n') for block in _STORED_CERTIFICATE.finditer(text)]
 
 
-def _plain(certificate: str) -> str:
-    """The block under the label every reader takes."""
-    return re.sub('(TRUSTED|X509) CERTIFICATE', 'CERTIFICATE', certificate)
-
-
 @functools.lru_cache(maxsize=1024)
 def _is_readable(certificate: Any) -> bool:
     """Whether OpenSSL reads this certificate, a PEM block or DER: a client refuses a whole file for one it cannot."""
-    data = _plain(certificate) if isinstance(certificate, str) else certificate
+    import tempfile
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     try:
-        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=data)
-    except (ssl.SSLError, TypeError):  # TypeError: text that is not ASCII
+        if isinstance(certificate, str) and certificate.startswith('-----BEGIN TRUSTED'):
+            # Only a file is read with its trust settings, and damaged ones cost the whole file too
+            with tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, 'certificate.pem')
+                with open(path, 'w', encoding='utf-8') as f:
+                    f.write(certificate)
+                context.load_verify_locations(cafile=path)
+        else:
+            context.load_verify_locations(cadata=certificate)
+    except (OSError, TypeError):  # an ssl.SSLError is an OSError; TypeError: text that is not ASCII
         return False
     return True
 
@@ -876,17 +884,20 @@ def _subject(certificate: str) -> Any:
     """
     try:
         # The trust settings of a TRUSTED certificate are an element of their own behind it
-        _, whole = next(_der_elements(ssl.PEM_cert_to_DER_cert(_plain(certificate))))
+        plain = re.sub('(TRUSTED|X509) CERTIFICATE', 'CERTIFICATE', certificate)
+        _, whole = next(_der_elements(ssl.PEM_cert_to_DER_cert(plain)))
         _, signed = next(_der_elements(whole))
         # After the version (0xA0, left out when it is 1): serial number, algorithm, issuer, validity, subject
         fields = [content for tag, content in _der_elements(signed) if tag != 0xA0]
         subject = []
         for _, name in _der_elements(fields[4]):
+            parts = []
             for _, part in _der_elements(name):
                 (_, kind), (tag, value) = _der_elements(part)
                 if tag in _TEXT_TYPES:
                     tag, value = 0, b' '.join(value.decode(_TEXT_TYPES[tag]).encode().split()).lower()
-                subject.append((kind, tag, value))
+                parts.append((kind, tag, value))
+            subject.append(tuple(sorted(parts)))
         return tuple(subject)
     except (IndexError, StopIteration, ValueError):
         return certificate
