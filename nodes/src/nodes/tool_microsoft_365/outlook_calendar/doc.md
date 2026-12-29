@@ -43,9 +43,10 @@ alongside the agent's required `memory` node:
 }
 ```
 
-Outlook Calendar (app) is the provider `rocketride.tool_outlook_calendar_app`,
-with
-`"config": { "connection": "Contoso app", "userPrincipalName": "alex@contoso.com", "outlookCalendarAccess": "write" }`.
+The config is the same when the connection is in its app mode. The connection
+is named whatever its owner named it, for example
+`"config": { "connection": "Contoso app", "outlookCalendarAccess": "write" }`.
+The config names no user: the user is the connection's.
 
 The agent discovers the `outlook_calendar_*` tools and calls them per its instructions.
 
@@ -53,23 +54,28 @@ The agent discovers the `outlook_calendar_*` tools and calls them per its instru
 
 | Field | Required | Notes |
 | --- | --- | --- |
-| `connection` | yes | Outlook Calendar: a Microsoft 365 connection. Outlook Calendar (app): a Microsoft 365 users (app) connection. |
-| `userPrincipalName` | Outlook Calendar (app) | The Acting User's UPN; app-only calls target `/users/{upn}`. The connection must allow it. |
-| `outlookCalendarAccess` | no | `readonly` or `write` (default). Resolved by the shared `OUTLOOK_CALENDAR` access spec; scopes are never hand-entered. For Outlook Calendar, the connection must allow the level. |
+| `connection` | yes | A Microsoft 365 connection, in either mode (`user` or `app`). |
+| `outlookCalendarAccess` | no | `readonly` or `write` (default). Resolved by the shared `OUTLOOK_CALENDAR` access spec; scopes are never hand-entered. The connection must allow the level, in either mode. |
 
 ## Where to get your credentials
 
-**Outlook Calendar:** add a Microsoft 365 connection on the connection screen
-(Settings > Agent Connections), allow the `outlookCalendarAccess` levels the
-pipeline needs, and sign in with Microsoft. The sign-in asks for delegated
-`Calendars.Read` or `Calendars.ReadWrite`.
+Add a Microsoft 365 connection on the connection screen (Settings > Agent
+Connections) and allow the `outlookCalendarAccess` levels the pipeline needs.
+Its **Sign in** setting picks one of two modes:
 
-**Outlook Calendar (app):** register an app in the **Entra admin center**
+**Sign in as a user:** sign in with Microsoft on the connection screen. The
+sign-in asks for delegated `Calendars.Read` or `Calendars.ReadWrite`. The node
+acts as the person who signed in.
+
+**App registration:** register an app in the **Entra admin center**
 (`entra.microsoft.com` > App registrations), grant it the Graph
 `Calendars.Read` and/or `Calendars.ReadWrite` application permission matching
-the configured level, with admin consent, and add a Microsoft 365 users (app)
-connection with its tenant ID, client ID, client secret, and the users it
-allows.
+the configured level, with admin consent, and give the connection its Tenant
+ID, Client ID, Client secret (the secret's Value, not its Secret ID), and Act
+as user (UPN): the one user whose calendar the node works on. A connection
+with no Act as user is refused at the start.
+`outlook_calendar_find_meeting_times` needs a delegated context and may not be
+supported in this mode.
 
 Never commit credentials: they live in the connection, never in the node's
 config.

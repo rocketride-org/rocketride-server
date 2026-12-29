@@ -997,7 +997,7 @@ void Reader::getLocationLineAndColumn(Location location, int &line,
     while (current < location && current != end_) {
         Char c = *current++;
         if (c == '\r') {
-            if (*current == '\n') ++current;
+            if (current != end_ && *current == '\n') ++current;
             lastLineStart = current;
             ++line;
         } else if (c == '\n') {
@@ -1968,7 +1968,7 @@ void OurReader::getLocationLineAndColumn(Location location, int &line,
     while (current < location && current != end_) {
         Char c = *current++;
         if (c == '\r') {
-            if (*current == '\n') ++current;
+            if (current != end_ && *current == '\n') ++current;
             lastLineStart = current;
             ++line;
         } else if (c == '\n') {
@@ -3486,6 +3486,12 @@ Value const &Value::operator[](CppTL::ConstString const &key) const {
 #endif
 
 Value &Value::append(const Value &value) { return (*this)[size()] = value; }
+
+#if JSON_HAS_RVALUE_REFERENCES
+Value &Value::append(Value &&value) {
+    return (*this)[size()] = std::move(value);
+}
+#endif
 
 Value Value::get(char const *key, char const *cend,
                  Value const &defaultValue) const {

@@ -49,6 +49,26 @@ inline void checkJsonDepth(size_t depth, size_t limit) noexcept(false) {
     throw py::error_already_set();
 }
 
+inline json::Value pyIntToJson(const py::handle &obj) noexcept(false) {
+    int overflow = 0;
+    const long long wide = PyLong_AsLongLongAndOverflow(obj.ptr(), &overflow);
+    if (overflow == 0) {
+        if (wide == -1 && PyErr_Occurred()) throw py::error_already_set();
+        return json::Value(static_cast<json::Int64>(wide));
+    }
+    if (overflow > 0) {
+        const unsigned long long uwide = PyLong_AsUnsignedLongLong(obj.ptr());
+        if (!PyErr_Occurred())
+            return json::Value(static_cast<json::UInt64>(uwide));
+        if (!PyErr_ExceptionMatches(PyExc_OverflowError))
+            throw py::error_already_set();
+        PyErr_Clear();
+    }
+    const double d = PyLong_AsDouble(obj.ptr());
+    if (d == -1.0 && PyErr_Occurred()) throw py::error_already_set();
+    return json::Value(d);
+}
+
 //-------------------------------------------------------------------------
 /// @details
 ///		This class helps manage the python<->json interface
@@ -73,8 +93,10 @@ public:
                 return py::int_(value.asUInt64());
             case json::ValueType::realValue:
                 return py::float_(value.asDouble());
-            case json::ValueType::stringValue:
-                return py::str(value.asString());
+            case json::ValueType::stringValue: {
+                auto s = value.asString();
+                return py::str(s.data(), s.size());
+            }
             case json::ValueType::booleanValue:
                 return py::bool_(value.asBool());
             case json::ValueType::arrayValue: {
@@ -91,7 +113,8 @@ public:
                 for (auto &objectKey : value.getMemberNames()) {
                     const json::Value &objectValue = value[objectKey];
                     py::object pyValue = jsonToDict(objectValue);
-                    pyDict[objectKey] = pyValue;
+                    pyDict[py::str(objectKey.data(), objectKey.size())] =
+                        pyValue;
                 }
                 return pyDict;
             }
@@ -122,8 +145,7 @@ private:
             return value;
         }
         if (py::isinstance<py::int_>(obj)) {
-            json::Value value{py::cast<int64_t>(obj)};
-            return value;
+            return pyIntToJson(obj);
         }
         if (py::isinstance<py::float_>(obj)) {
             json::Value value{py::cast<double>(obj)};
@@ -137,8 +159,7 @@ private:
             checkJsonDepth(depth, DictToJsonReaderLimit);
             json::Value value(json::arrayValue);
             for (const py::handle elem : obj) {
-                auto js = dictToJsonDepth(elem, depth + 1);
-                value.append(js);
+                value.append(dictToJsonDepth(elem, depth + 1));
             }
             return value;
         }
@@ -175,8 +196,7 @@ private:
             py::object intVal = py::reinterpret_steal<py::object>(
                 PyNumber_Long(obj.ptr()));
             if (intVal.ptr() != nullptr) {
-                json::Value value{py::cast<int64_t>(intVal)};
-                return value;
+                return pyIntToJson(intVal);
             }
             PyErr_Clear();
             // Fall back to float
@@ -224,7 +244,7 @@ public:
                         jObj[key].type() == json::ValueType::intValue ||
                         jObj[key].type() == json::ValueType::uintValue ||
                         jObj[key].type() == json::ValueType::realValue)) {
-                jObj[key] = py::cast<int64_t>(pyValue);
+                jObj[key] = pyIntToJson(pyValue);
 
             } else if (py::isinstance<py::float_>(pyValue) &&
                        (jObj[key].type() == json::ValueType::nullValue ||
@@ -234,7 +254,7 @@ public:
             } else if (py::isinstance<py::str>(pyValue) &&
                        (jObj[key].type() == json::ValueType::nullValue ||
                         jObj[key].type() == json::ValueType::stringValue)) {
-                jObj[key] = py::cast<std::string>(pyValue).c_str();
+                jObj[key] = Text{py::cast<std::string>(pyValue)};
 
             } else if (py::isinstance<py::dict>(pyValue) &&
                        (jObj[key].type() == json::ValueType::nullValue ||
@@ -251,7 +271,7 @@ public:
                 json::Value jsonArray{json::ValueType::arrayValue};
                 for (const py::handle &item : pyValue.cast<py::list>())
                     jsonArray.append(dictToJson(item));
-                jObj[key] = jsonArray;
+                jObj[key] = _mv(jsonArray);
 
             } else {
                 throw APERR(Ec::InvalidParam, "Invalid JSON update value");

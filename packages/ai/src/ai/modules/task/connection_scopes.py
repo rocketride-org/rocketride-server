@@ -51,7 +51,7 @@ in ``types`` (:func:`described`).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from rocketlib.config import _index_schema
@@ -337,6 +337,9 @@ def entry_settings(provider: str, entry: Mapping[str, Any]) -> Tuple[Optional[st
 
     Returns:
         ``(type, settings)``; ``(None, [])`` for an entry with no credentials block.
+        A setting is titled by its scope's ``title`` when the scope declares one
+        (one type serving several products: ``Gmail access``), else by the
+        setting's own title.
     """
     block = entry.get('credentials') if isinstance(entry, Mapping) else None
     if not isinstance(block, Mapping) or not isinstance(block.get('type'), str):
@@ -349,7 +352,12 @@ def entry_settings(provider: str, entry: Mapping[str, Any]) -> Tuple[Optional[st
     for declared in block.get('scopes') or []:
         if isinstance(declared, Mapping) and isinstance(declared.get('field'), str) and declared['field']:
             segment = declared.get('segment') is True
-            settings.append(setting_of(declared['field'], entry, provider, title, segment=segment, service_kind=kind))
+            setting = setting_of(declared['field'], entry, provider, title, segment=segment, service_kind=kind)
+            # The scope's own title, when it declares one, names the setting on the connection screen
+            named = declared.get('title')
+            if isinstance(named, str) and named.strip():
+                setting = replace(setting, title=named.strip())
+            settings.append(setting)
     return block['type'], settings
 
 

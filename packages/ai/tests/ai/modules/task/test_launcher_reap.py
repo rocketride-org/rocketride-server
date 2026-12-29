@@ -62,6 +62,13 @@ async def _start(holders, stays: float) -> asyncio.subprocess.Process:
 async def test_stopping_a_helper_returns_while_its_stderr_is_held(holders):
     """``_stop`` returns, and what the helper wrote is still there to read."""
     process = await _start(holders, 60)
+
+    async def written():
+        while not process.stderr._buffer:
+            await asyncio.sleep(0.01)
+
+    # The child writes its stderr after the pid _start read: do not kill it first
+    await asyncio.wait_for(written(), LIMIT)
     await asyncio.wait_for(k8s._stop(process), LIMIT)
     assert process.returncode is not None
     assert await asyncio.wait_for(process.stderr.read(), LIMIT) == b'refused'
@@ -119,6 +126,14 @@ async def test_a_cancelled_reap_closes_the_pipes_it_was_given(holders, monkeypat
     monkeypatch.setattr(base, 'CONST_PIPE_GRACE', 30)
     process = await _start(holders, stays)
     reaping = asyncio.ensure_future(base.reap(process, pipes=(2,)))
+
+    async def exited():
+        while process.returncode is None:
+            await asyncio.sleep(0.01)
+
+    # The engine's Python takes about a second to exit past a child of its own, so wait for the exit
+    if not stays:
+        await asyncio.wait_for(exited(), LIMIT)
     await asyncio.sleep(0.5)
     assert (process.returncode is None) == bool(stays) and not reaping.done()
     reaping.cancel()
@@ -152,3 +167,17 @@ async def test_output_nobody_takes_does_not_hold_the_reap(holders):
     process.kill()
     await asyncio.wait_for(base.reap(process), LIMIT)
     assert (await asyncio.wait_for(process.stderr.read(), LIMIT)).startswith(b'xxx')
+
+
+async def test_a_cancelled_drain_of_a_killed_command_closes_its_pipes(holders, monkeypatch):
+    """A second cancel, while a killed command's pipes are read, leaves no pipe open on this side."""
+    monkeypatch.setattr(base, 'CONST_DRAIN_TIMEOUT', 30)
+    process = await _start(holders, 60)
+    process.kill()
+    draining = asyncio.ensure_future(base.drain_killed(process))
+    await asyncio.sleep(0.5)
+    assert not draining.done()
+    draining.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await draining
+    assert all(process._transport.get_pipe_transport(fd).is_closing() for fd in (1, 2))

@@ -20,6 +20,12 @@ quick local iteration loop and a production workload. Most nodes are Python; the
 engine is C++ and hosts them, so you can read and change a node without
 touching the engine. See [Debug a pipeline](/guides/debugging).
 
+The engine's embedded Python runs in UTF-8 mode on every platform. On Windows,
+text files opened without `encoding=` (`open(path)`, `Path.read_text()`),
+text-mode subprocess pipes without `encoding=`, and standard streams use UTF-8
+rather than the ANSI code page (`cp1252` on most Western systems): pass
+`encoding='cp1252'` explicitly for legacy files or re-save them as UTF-8.
+
 ## What the engine does
 
 When a pipeline starts, the engine:
@@ -44,6 +50,11 @@ The pipeline JSON never changes across environments — only where the engine
 lives does: locally behind the [VS Code extension](/clients/vscode) while you
 build, self-hosted in your own network, or managed on RocketRide Cloud. See
 [Choose How to Run RocketRide](/operate) for the comparison.
+
+## Do I need to run an engine?
+
+Yes, but not inside your app and not necessarily on your machine. See
+[What runs in your app and what runs in the engine](/quickstart/sdk-integration#what-runs-in-your-app-and-what-runs-in-the-engine).
 
 ## Talking to the engine
 

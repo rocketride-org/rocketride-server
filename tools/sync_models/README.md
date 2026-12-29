@@ -250,6 +250,8 @@ The first known answer wins. **Unknown counts as no**: a model too new for OpenR
 
 A new vision model is then smoke-tested with a small PNG attached (`vision_openai_compat` / `vision_gemini`), so a model that rejects image input is skipped instead of reaching a pipeline.
 
+A model that a vision node shares with its text sibling has one context window in both nodes (`nodes/test/test_model_windows_agree.py`). So `llm_vision_openai`, `llm_vision_gemini` and `llm_vision_mistral` carry the same `token_limit_overrides` as their text siblings, and `test_new_providers.py` checks that each pair's lists match.
+
 ---
 
 ## Output
@@ -432,7 +434,8 @@ manual dispatch. It:
 1. Splits the providers by whether their API key secret is set (the `PROVIDER_KEY` map in the workflow).
 2. Syncs the providers **with** a key in strict mode: `--enable-discovery --apply --pr-body`, native API only.
 3. Syncs the providers **without** a key with `--allow-fallback-discovery`, so OpenRouter/LiteLLM may add models. Key-only providers (`require_api_key`) are skipped here with a note in the PR body.
-4. Opens one PR via `peter-evans/create-pull-request` with both reports as the body, and fails the run afterwards if either step reported an error. The PR is opened with a release-bot GitHub App token (`RELEASE_BOT_APP_ID` / `RELEASE_BOT_PRIVATE_KEY`), not `GITHUB_TOKEN`, so its CI starts without a manual "Approve workflows to run". The App needs Contents and Pull requests write access on this repo.
+4. Runs `scripts/gen-node-profiles.py`, which rewrites the generated `## Profiles` tables in node READMEs from the new `services.json` (see the README schema, section 6). The sync edits no README itself, so without this step the README check fails the sync PR.
+5. Opens one PR via `peter-evans/create-pull-request` with both reports as the body, and fails the run afterwards if either step reported an error. The PR is opened with a release-bot GitHub App token (`RELEASE_BOT_APP_ID` / `RELEASE_BOT_PRIVATE_KEY`), not `GITHUB_TOKEN`, so its CI starts without a manual "Approve workflows to run". The App needs Contents and Pull requests write access on this repo.
 
 Review fallback-mode additions before merging: some may be OpenRouter routing aliases that the native SDK does not accept.
 

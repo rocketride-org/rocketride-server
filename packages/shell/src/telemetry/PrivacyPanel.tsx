@@ -36,8 +36,10 @@ import { privacySignalOn } from 'rocketride/analytics';
 import type { ConsentState } from './consent';
 import { COOKIE_POLICY_PATH, PRIVACY_POLICY_PATH } from './ConsentBanner';
 import { privacyToggleAction } from './consentUi';
-import { SettingsCard, Toggle } from '../components/settings/SettingsParts';
+import { Toggle } from '../components/settings/SettingsParts';
 import { useAuthUser } from '../hooks/useAuthUser';
+import { Button } from '../components/button/Button';
+import { Card } from '../components/card/Card';
 
 /** Where a request for a copy of your data goes. */
 const DATA_REQUEST_ADDRESS = 'support@rocketride.ai';
@@ -97,7 +99,7 @@ export const PrivacyPanel: React.FC = () => {
 
 	return (
 		<div className="rr-set-stack">
-			<SettingsCard>
+			<Card>
 				<div className="rr-set-row">
 					<div className="rr-set-row-main">
 						<b>Analytics cookies</b>
@@ -105,17 +107,21 @@ export const PrivacyPanel: React.FC = () => {
 					</div>
 					<Toggle on={isOn} label="Analytics cookies" disabled={isDisabled} onChange={onToggle} />
 				</div>
-			</SettingsCard>
-			<SettingsCard header="Your data">
+			</Card>
+			<Card header="Your data">
 				<div className="rr-set-row">
 					<div className="rr-set-row-main">
 						<b>Request a copy of my data</b>
 					</div>
-					<a className="rr-set-btn" href={dataRequestHref(email)}>
+					<Button variant="secondary"
+						onClick={() => {
+							window.location.href = dataRequestHref(email);
+						}}
+					>
 						Request
-					</a>
+					</Button>
 				</div>
-			</SettingsCard>
+			</Card>
 			<p className="rr-set-help">
 				This choice applies to this browser only — it is never stored on your account, and signed-in screens are never recorded either way. Details:{' '}
 				<a href={PRIVACY_POLICY_PATH} target="_blank" rel="noreferrer" className="rr-set-link">

@@ -11,7 +11,8 @@ export type ThemeTokens = {
 	'--rr-palette-mode': string;
 	'--rr-bg-default': string;
 	'--rr-bg-paper': string;
-	'--rr-bg-surface': string;
+	'--rr-bg-card': string;
+	'--rr-bg-panel': string;
 	'--rr-bg-surface-alt': string;
 	// Document tabs (DocTabs editor-group strips)
 	'--rr-doctabs-bg': string;
@@ -43,6 +44,10 @@ export type ThemeTokens = {
 	'--rr-color-warning': string;
 	'--rr-color-info': string;
 	'--rr-color-success': string;
+	// Source control: added, modified and deleted files and lines.
+	'--rr-scm-added': string;
+	'--rr-scm-modified': string;
+	'--rr-scm-deleted': string;
 	'--rr-border': string;
 	'--rr-border-hover': string;
 	'--rr-sash-hover': string;
@@ -96,5 +101,26 @@ export type ThemeTokens = {
 	'--rr-chart-purple': string;
 	'--rr-chart-orange': string;
 	'--rr-chart-red': string;
+	// Numbered series for charts with many categories: index n takes --rr-chart-(n mod 20 + 1).
+	'--rr-chart-1': string;
+	'--rr-chart-2': string;
+	'--rr-chart-3': string;
+	'--rr-chart-4': string;
+	'--rr-chart-5': string;
+	'--rr-chart-6': string;
+	'--rr-chart-7': string;
+	'--rr-chart-8': string;
+	'--rr-chart-9': string;
+	'--rr-chart-10': string;
+	'--rr-chart-11': string;
+	'--rr-chart-12': string;
+	'--rr-chart-13': string;
+	'--rr-chart-14': string;
+	'--rr-chart-15': string;
+	'--rr-chart-16': string;
+	'--rr-chart-17': string;
+	'--rr-chart-18': string;
+	'--rr-chart-19': string;
+	'--rr-chart-20': string;
 	[key: string]: string;
 };

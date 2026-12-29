@@ -12,7 +12,7 @@ import re
 import pytest
 
 from rocketride import RocketRideClient
-from test_deploy import SCAN_SOURCE, SERVER_URI, TEAM, fresh_project, make_scan_pipeline
+from test_deploy import SCAN_SOURCE, SERVER_URI, TEAM, fresh_project, make_scan_pipeline, with_readme
 
 # The team TEAM publishes to: a log stream reports the raw team id, not the target
 TEAM_ID = 'local'
@@ -55,7 +55,7 @@ class TestLogStreams:
             dev = await self.client.use(pipeline=pipeline)
             assert re.fullmatch(r'=control/[0-9a-f]{32}', dev['token'])
             await self.client.terminate(dev['token'])
-            await self.client.deploy.add(pipeline, deploy_to=TEAM)
+            await self.client.deploy.add(**with_readme(pipeline), deploy_to=TEAM)
             team = await self.client.deploy.run(project, SOURCE, TEAM)
             assert re.fullmatch(r'=control/[0-9a-f]{32}', team['token'])
             await self.client.terminate(team['token'])

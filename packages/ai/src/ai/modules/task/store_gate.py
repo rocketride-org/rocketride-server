@@ -51,6 +51,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from ai.account.base import SubscriptionRequiredError
 
 from .task_control import Listing
+from .types import TaskPermissionDenied
 
 if TYPE_CHECKING:
     from .task_control import TaskControl
@@ -119,12 +120,12 @@ def require_account_key(listing: Listing, endpoints: Optional[Any], address: str
         address: The address the caller named.
 
     Raises:
-        PermissionError: The key is scoped and the listing is not free;
+        TaskPermissionDenied: The key is scoped and the listing is not free;
             ``required`` names what was needed.
     """
     if endpoints is None or not listing.paid:
         return
-    error = PermissionError(
+    error = TaskPermissionDenied(
         f'{address!r} is a {listing.mode} pipeline: call it with your account key, not a key scoped to endpoints'
     )
     error.required = ACCOUNT_KEY_REQUIRED

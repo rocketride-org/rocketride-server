@@ -1,5 +1,6 @@
 ---
 title: Installation
+description: "Install the RocketRide extension for VS Code from the Extensions view, and what it sets up on first launch."
 date: 2026-03-02
 sidebar_position: 2
 ---

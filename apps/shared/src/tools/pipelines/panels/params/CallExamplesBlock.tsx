@@ -57,7 +57,7 @@ const styles = {
 		margin: 0,
 		padding: 14,
 		borderRadius: 7,
-		background: 'var(--rr-bg-secondary)',
+		background: 'var(--rr-bg-surface-alt)',
 		border: '1px solid var(--rr-border)',
 		whiteSpace: 'pre',
 		maxHeight: 220,

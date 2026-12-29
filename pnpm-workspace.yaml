@@ -152,9 +152,6 @@ patchedDependencies:
 # the workspace actually ships.
 peerDependencyRules:
   allowedVersions:
-    '@rjsf/mui>@mui/material': '6'
-    '@rjsf/mui>@mui/icons-material': '6'
-    '@mui/icons-material>@mui/material': '6'
     'react-json-view>react': '18'
     'react-json-view>react-dom': '18'
     'flux>react': '18'

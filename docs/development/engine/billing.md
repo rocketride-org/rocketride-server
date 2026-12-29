@@ -1,3 +1,7 @@
+---
+description: "How RocketRide charges for pipeline work in tokens: what is charged, when it is charged and who pays."
+---
+
 # Billing
 
 RocketRide charges for the work your pipelines do in **tokens**: one balance that every run draws from. This page explains what is charged, when, and who pays.

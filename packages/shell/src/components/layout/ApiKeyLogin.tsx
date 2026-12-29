@@ -65,7 +65,7 @@ const styles = {
 		padding: '36px 36px 28px',
 		border: '1px solid var(--rr-border)',
 		borderRadius: 10,
-		background: 'var(--rr-bg-secondary)',
+		background: 'var(--rr-bg-paper)',
 	} as CSSProperties,
 
 	/** Product mark above the title. */

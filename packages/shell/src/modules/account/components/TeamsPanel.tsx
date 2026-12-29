@@ -20,15 +20,19 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Plus, UserPlus } from 'lucide-react';
-import { Ask, QuietCount, RowMenu, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
+import { Ask, CardTitle, QuietCount, RowMenu } from '../../../components/settings/SettingsParts';
 import { setSettingsDeep } from '../../../components/settings/settingsDeep';
 import { showToast } from '../../../components/toast/Toast';
 import { ConnectionManager } from '../../../connection/connection';
-import { shareTargets } from '../../desktop/teamShare';
-import { TileIcon } from '../../desktop/TileIcon';
+import { shareTargets } from '../../tiles/teamShare';
+import { TileIcon } from '../../tiles/TileIcon';
 import { requestsOn } from '../../requests/requestRule';
 import type { ConnectResult, MemberRecord, TeamDetail, TeamRecord } from '../types';
 import { DEFAULT_TEAM_PERMS, PermGrid, PersonRow, attempt } from './shared';
+import { InputField } from '../../../components/input-field/InputField';
+import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
+import { Button } from '../../../components/button/Button';
+import { Card } from '../../../components/card/Card';
 
 // =============================================================================
 // RULES (pure)
@@ -203,21 +207,21 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
 	const defaultName = teams.find((t) => t.id === defaultId)?.name ?? 'the default team';
 	return (
 		<div className="rr-set-stack">
-			<SettingsCard
-				header={org?.name ?? 'Teams'}
+			<Card
+				header={<CardTitle>{org?.name ?? 'Teams'}</CardTitle>}
 				headerActions={
 					isOrgAdmin && (
-						<SettingsButton variant="primary" aria-expanded={naming !== null} disabled={naming !== null} onClick={() => setNaming('')}>
+						<Button variant="primary" aria-expanded={naming !== null} disabled={naming !== null} onClick={() => setNaming('')}>
 							<Plus size={14} aria-hidden="true" />
 							New team
-						</SettingsButton>
+						</Button>
 					)
 				}
 			>
 				{naming !== null && (
 					<form className="rr-set-inline" onSubmit={(e) => void create(e)} noValidate>
-						<input
-							className={`rr-set-input${error ? ' is-error' : ''}`}
+						<InputField
+							invalid={Boolean(error)}
 							value={naming}
 							onChange={(e) => {
 								setNaming(e.target.value);
@@ -228,10 +232,10 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
 							maxLength={32}
 							autoFocus
 						/>
-						<SettingsButton type="submit" variant="primary" disabled={busy}>
+						<Button type="submit" variant="primary" disabled={busy}>
 							Create
-						</SettingsButton>
-						<SettingsButton
+						</Button>
+						<Button
 							variant="ghost"
 							onClick={() => {
 								setNaming(null);
@@ -239,7 +243,7 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
 							}}
 						>
 							Cancel
-						</SettingsButton>
+						</Button>
 					</form>
 				)}
 				{error && naming !== null && (
@@ -248,6 +252,7 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
 					</p>
 				)}
 				<div>
+					{/* Raw buttons: a card row that opens a page; the shell has no navigating list row (commonStyles.listRow is a compact tree row) */}
 					{showEveryone && (
 						<button type="button" className="rr-set-teamlink" onClick={() => setOpen(EVERYONE)}>
 							<span className="rr-set-row-main">
@@ -274,7 +279,7 @@ export const TeamsPanel: React.FC<TeamsPanelProps> = (props) => {
 					))}
 					{!teams.length && <p className="rr-set-empty">This workspace has no teams.</p>}
 				</div>
-			</SettingsCard>
+			</Card>
 			<TeamsHowList admin={isOrgAdmin} pushes={pushes} defaultName={defaultName} onWorkspaces={onNavigateSection ? () => onNavigateSection('workspace:workspaces') : undefined} />
 		</div>
 	);
@@ -306,6 +311,7 @@ const TeamsHowList: React.FC<{ admin: boolean; pushes: boolean; defaultName: str
 					<li>
 						You can’t leave a team yourself. You can leave the workspace from{' '}
 						{onWorkspaces ? (
+							// Raw button: the shell has no inline text-link control
 							<button type="button" className="rr-set-link" onClick={onWorkspaces}>
 								Workspaces
 							</button>
@@ -391,7 +397,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 	const moving = isDefault || !defaultId ? [] : members.filter((m) => m.status !== 'pending' && onlyOn(m, team.id));
 	return (
 		<div className="rr-set-stack">
-			<SettingsCard>
+			<Card>
 				<div className="rr-set-card-head">
 					<h4 tabIndex={-1}>
 						<TeamName name={team.name} isDefault={isDefault} /> <QuietCount n={on.length} />
@@ -399,10 +405,10 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 					{(canAdd || isOrgAdmin) && (
 						<span className="rr-set-btns">
 							{canAdd && (
-								<SettingsButton aria-expanded={adding !== null} disabled={adding !== null} onClick={() => setAdding([])}>
+								<Button variant="secondary" aria-expanded={adding !== null} disabled={adding !== null} onClick={() => setAdding([])}>
 									<UserPlus size={14} aria-hidden="true" />
 									Add people
-								</SettingsButton>
+								</Button>
 							)}
 							{isOrgAdmin && <RowMenu label={`More for ${team.name}`} items={[{ label: 'Delete team', onPick: () => setDeleting(true), why: why || undefined }]} />}
 						</span>
@@ -424,22 +430,22 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 					<div className="rr-set-form" role="group" aria-label={`Add people to ${team.name}`}>
 						<p className="rr-set-note">People in the workspace. Someone new is invited from People first.</p>
 						{notOn.length ? (
-							<div className="rr-set-pick">
-								{notOn.map((m) => (
-									<label key={m.userId}>
-										<input type="checkbox" checked={adding.includes(m.userId)} onChange={(e) => setAdding(e.target.checked ? [...adding, m.userId] : adding.filter((x) => x !== m.userId))} />
-										<span>{m.displayName || m.email}</span>
-									</label>
-								))}
-							</div>
+							<ToggleGroup
+								multi
+								wrap
+								aria-label={`People to add to ${team.name}`}
+								options={notOn.map((m) => ({ id: m.userId, label: m.displayName || m.email }))}
+								values={adding}
+								onToggle={(id) => setAdding(adding.includes(id) ? adding.filter((x) => x !== id) : [...adding, id])}
+							/>
 						) : (
 							<p className="rr-set-empty">Everyone in the workspace is on {team.name}.</p>
 						)}
 						<div className="rr-set-actions">
-							<SettingsButton onClick={() => setAdding(null)}>Cancel</SettingsButton>
-							<SettingsButton variant="primary" disabled={busy || !adding.length} onClick={() => void add()}>
+							<Button variant="secondary" onClick={() => setAdding(null)}>Cancel</Button>
+							<Button variant="primary" disabled={busy || !adding.length} onClick={() => void add()}>
 								Add to {team.name}
-							</SettingsButton>
+							</Button>
 						</div>
 					</div>
 				)}
@@ -455,7 +461,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 								{canAdd && !isMe && (
 									<span className="rr-set-pacts">
 										{perms && (
-											<SettingsButton
+											<Button
 												variant="ghost"
 												aria-expanded={editing?.userId === p.userId}
 												aria-label={`${p.displayName}'s permissions on ${team.name}`}
@@ -465,9 +471,9 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 												}}
 											>
 												Permissions
-											</SettingsButton>
+											</Button>
 										)}
-										<SettingsButton
+										<Button
 											variant="ghost"
 											aria-expanded={removing === p.userId}
 											aria-label={`Remove ${p.displayName} from ${team.name}`}
@@ -477,7 +483,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 											}}
 										>
 											Remove
-										</SettingsButton>
+										</Button>
 									</span>
 								)}
 							</PersonRow>
@@ -486,12 +492,12 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 									<div className="rr-set-form" role="group" aria-label={`${p.displayName}'s permissions on ${team.name}`}>
 										<PermGrid autoFocus value={editing.perms} onChange={(next) => setEditing({ userId: p.userId, perms: next })} />
 										<div className="rr-set-actions">
-											<SettingsButton onClick={() => setEditing(null)} disabled={busy}>
+											<Button variant="secondary" onClick={() => setEditing(null)} disabled={busy}>
 												Cancel
-											</SettingsButton>
-											<SettingsButton variant="primary" disabled={busy || !editing.perms.length} onClick={() => void savePerms(p, editing.perms)}>
+											</Button>
+											<Button variant="primary" disabled={busy || !editing.perms.length} onClick={() => void savePerms(p, editing.perms)}>
 												Save
-											</SettingsButton>
+											</Button>
 										</div>
 									</div>
 								</div>
@@ -513,7 +519,7 @@ const TeamPage: React.FC<ITeamPageProps> = ({ team, teams, members, teamDetail, 
 						</React.Fragment>
 					);
 				})}
-			</SettingsCard>
+			</Card>
 			{/* Same gate as Everyone: no push, no team marks to list */}
 			{requestsOn(profile) && on.some((p) => p.userId === me) && <AppsCard profile={profile} listId={team.id} listName={team.name} people={on.length} />}
 			{!canAdd && <p className="rr-set-help">Workspace admins and team admins add and remove people.</p>}
@@ -626,18 +632,18 @@ const AppsCard: React.FC<IAppsCardProps> = ({ profile, listId, listName, people 
 
 	const note = everyone ? `Everyone in ${ws} gets these on their Desktop, new people too.` : people ? `Everyone on ${listName} gets these on their Desktop.` : `No one is on ${listName} yet. People who join get these.`;
 	return (
-		<SettingsCard
+		<Card
 			header={
-				<>
+				<CardTitle>
 					Apps <QuietCount n={items.length} />
-				</>
+				</CardTitle>
 			}
 			headerActions={
 				target ? (
-					<SettingsButton aria-expanded={picking} disabled={picking} onClick={() => setPicking(true)}>
+					<Button variant="secondary" aria-expanded={picking} disabled={picking} onClick={() => setPicking(true)}>
 						<Plus size={14} aria-hidden="true" />
 						Add app
-					</SettingsButton>
+					</Button>
 				) : null
 			}
 		>
@@ -655,16 +661,16 @@ const AppsCard: React.FC<IAppsCardProps> = ({ profile, listId, listName, people 
 									<b>{a.name}</b>
 									{a.description && <span>{a.description}</span>}
 								</div>
-								<SettingsButton disabled={busy} aria-label={`Add ${a.name} to ${listName}`} onClick={() => void add(a)}>
+								<Button variant="secondary" disabled={busy} aria-label={`Add ${a.name} to ${listName}`} onClick={() => void add(a)}>
 									Add
-								</SettingsButton>
+								</Button>
 							</div>
 						))
 					) : (
 						<p className="rr-set-empty">Everything on your Desktop is already here.</p>
 					)}
 					<div className="rr-set-actions">
-						<SettingsButton onClick={() => setPicking(false)}>Done</SettingsButton>
+						<Button variant="secondary" onClick={() => setPicking(false)}>Done</Button>
 					</div>
 				</div>
 			)}
@@ -681,14 +687,14 @@ const AppsCard: React.FC<IAppsCardProps> = ({ profile, listId, listName, people 
 							{a.description && <span>{a.description}</span>}
 						</div>
 						{target && (
-							<SettingsButton variant="ghost" disabled={busy} aria-label={`Remove ${a.name} from ${listName}`} onClick={() => void remove(a)}>
+							<Button variant="ghost" disabled={busy} aria-label={`Remove ${a.name} from ${listName}`} onClick={() => void remove(a)}>
 								Remove
-							</SettingsButton>
+							</Button>
 						)}
 					</div>
 				))}
 			</div>
 			{!target && <p className="rr-set-note">{everyone ? 'Only workspace admins change this list.' : 'Only people with permission change this list.'}</p>}
-		</SettingsCard>
+		</Card>
 	);
 };

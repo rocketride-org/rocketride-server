@@ -59,6 +59,9 @@ CONST_METRICS_SAMPLE_INTERVAL = 0.25  # seconds between metric samples (250ms)
 CONST_BILLING_REPORT_INTERVAL = 15.0  # seconds between billing reports (15 seconds)
 CONST_ENGINE_SNAPSHOT_INTERVAL = 5.0  # seconds between a node engine's snapshots while a request is open (split lag)
 CONST_METRICS_STOP_TIMEOUT = 5.0  # seconds to wait for metrics monitoring to stop gracefully
+CONST_METRICS_CLOSING_TIMEOUT = 5.0  # seconds a last CPU reading may take when a task ends (the end waits for it)
+CONST_METRICS_SIGNAL_WAIT = 1.0  # seconds a stop signal waits for the CPU reading before it (the reading goes on)
+CONST_METRICS_WINDOW_WAIT = 1.0  # seconds a task's last CPU total then waits for the figure measured outside it
 # Usage the ledger could not write is retried with a backoff, never dropped: the longest wait between two
 # retries during an outage (the waits double from one billing report interval up to this)
 CONST_USAGE_RETRY_MAX_SECONDS = 300.0
@@ -101,6 +104,8 @@ CONST_DEFAULT_MAX_THREADS = 64  # default thread pool size for task execution
 CONST_ISOLATED_ARG = '--isolated'
 CONST_CANCEL_WAIT_TIMEOUT_SECONDS = 5  # seconds to wait for graceful task cancellation
 CONST_STOP_WAIT_TIMEOUT = 30.0  # seconds TaskEngine.stop_task waits after its signals; then it lets go of the task
+# The reason of a run the server's own stop ended, and of the TASK_ENGINE_UNAVAILABLE that refuses a start meanwhile
+CONST_SHUTDOWN_REASON = 'shutdown'
 CONST_STATUS_UPDATE_FREQ = 1.0  # seconds between status broadcast updates
 CONST_MAX_READY_TIME = 5 * 60  # seconds to wait for task to become ready
 CONST_READY_POLL_INTERVAL = 0.250  # seconds between readiness checks
@@ -115,8 +120,12 @@ CONST_STATUS_MESSAGE_CHARS = 8 * 1024
 CONST_DEFAULT_TTL = 15 * 60  # default time-to-live for idle tasks in seconds (15 minutes)
 CONST_ENGINE_IDLE_TTL = 15 * 60  # seconds an engine runs with no activity before it stops (policy default, 15 minutes)
 CONST_ENGINE_RESTART_BACKOFF = 5.0  # seconds before a crashed listener engine restarts; doubles per attempt
-CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per engine key per rolling hour, then it stays stopped
+CONST_ENGINE_RESTART_MAX_PER_HOUR = 5  # listener restarts per listener control per rolling hour, then it stays stopped
 CONST_TASK_CANCELLED_CODE = 'TASK_CANCELLED'  # DAP error code of a request the caller cancelled (pipe.cancel())
+CONST_PIPE_RECLAIMED_CODE = 'PIPE_RECLAIMED'  # DAP error code of a frame for a pipe reclaimed while idle
+CONST_ENGINE_CUT_CODE = 'ENGINE_CUT'  # a task's word for a request its own end cut: it may have run in part
+CONST_CUT_PIPES_KEPT = 1000  # open pipes a withdrawal cut whose openers are still told why, the oldest going first
+CONST_CUT_PIPE_SECONDS = 600.0  # how long each is kept
 CONST_SUBMIT_INLINE_MAX = 1024 * 1024  # bytes: submit() data delivered inline in one request (plan 3.1)
 CONST_WIRE_PROTOCOL = 2  # the wire protocol major this server speaks; the probe advertises it (plan 11.2)
 # What the login answer names in `serverFeatures`. 'process': a whole small request runs in one rrext_process
@@ -215,6 +224,9 @@ CONST_AUTH_MAX_ATTEMPTS_PER_CONN = 5  # max rrext_account_authenticate calls per
 CONST_DEFAULT_WEB_PORT = 5565  # default web server port
 CONST_DEFAULT_WEB_HOST = 'localhost'  # default bind address (localhost only; use 0.0.0.0 in Docker/K8s)
 CONST_WEB_WS_MAX_SIZE = 250 * 1024 * 1024  # maximum WebSocket message size in bytes (250MB)
+# Seconds a stopping server waits for its open calls, then cancels them. With CONST_LOG_STOP_SEAL_SECONDS it stays
+# under the 30 s Kubernetes gives a pod by default (terminationGracePeriodSeconds)
+CONST_WEB_STOP_TIMEOUT_SECONDS = 15
 
 # =============================================================================
 # Data Connection Configuration
@@ -282,6 +294,25 @@ CONST_PIPE_HOST_APP_ID = 'rocketride.playground'
 # HTTP/Stream Configuration
 # =============================================================================
 CONST_HTTP_CHUNK_SIZE = 64 * 1024  # bytes per chunk for streaming data (64KB)
+# A body sent with gzip is unpacked as it arrives and stopped once BOTH are
+# passed: a small request that unpacks without end is an attack, while a large
+# file that packs very well is still taken.
+# A lane may hold the whole value in memory, so this floor is small
+CONST_HTTP_UNPACK_MAX_BYTES = 1024 * 1024  # bytes a gzip body may always unpack to (1MB)
+CONST_HTTP_UNPACK_MAX_RATIO = 100  # times the bytes received a gzip body may unpack to beyond that
+# A form's fields are held in memory, so a gzip form may always unpack to this much only
+CONST_HTTP_UNPACK_FORM_MAX_BYTES = 1024 * 1024  # bytes a gzip form may always unpack to (1MB)
+# What a gzip form holds in memory at once (parts without a filename, and file parts up to 1MB, which
+# Starlette keeps in memory) is bounded as well, whatever the ratio: data that packs 50 to 1 passes it
+CONST_HTTP_UNPACK_FORM_HELD_MAX_BYTES = 16 * 1024 * 1024  # bytes a gzip form may hold in memory (16MB)
+# Zero padding and empty members unpack to nothing, so no ratio stops them: a gzip body may carry this much
+CONST_HTTP_UNPACK_EMPTY_MAX_BYTES = 64 * 1024  # bytes of padding and empty members in a gzip body (64KB)
+# One write of unpacked data, the size an inline submit may have: the small pieces one
+# chunk of a gzip body unpacks to are put together up to it, to save a round trip for each
+CONST_HTTP_UNPACK_WRITE_BYTES = 1024 * 1024  # bytes of a gzip body put together into one write (1MB)
+# A raw body without a usable length (gzip, chunks) is kept until it ends, so its object opens with its size:
+# it may be as large as one message an SDK sends, and is refused (413) past that, its temporary file let go
+CONST_HTTP_KEPT_MAX_BYTES = CONST_WEB_WS_MAX_SIZE  # bytes of a body without a length the server keeps (250MB)
 
 # =============================================================================
 # Chat/LLM Retry Configuration

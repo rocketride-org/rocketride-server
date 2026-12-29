@@ -165,9 +165,9 @@ const App: React.FC<ShellAppProps> = () => {
 			onOpenAddress={openAddress}
 			onOpenAgent={openRecent}
 			onOpenConversation={openConversation}
-			onRemoveAgent={(id) => {
+			onRemoveAgent={(id, sessionIds) => {
 				if (id === selection.agentId) open(null, null);
-				void recent.removeAgent(id);
+				void recent.removeAgent(id, sessionIds);
 			}}
 			onDeleteConversation={(sessionId) => {
 				if (sessionId === activeSession && selection.agentId) newConversation();

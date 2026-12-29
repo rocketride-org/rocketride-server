@@ -43,6 +43,10 @@ from .framework.controls import assert_config_refuses, assert_params, control_co
 
 _RESPONSE = ['laneName']
 
+#: The Return Image, Audio and Video services' settings: the key, then how the stream is returned (by value or by
+#: reference) and, in the by-reference branch, how long its link opens the file. Each is the caller's, never an LLM's.
+_RESPONSE_MEDIA = ['laneName', 'returnBy', 'reference.linkValidity']
+
 #: The scan_cropper scan types, each with its own detection branch.
 _SCANS = ('album', 'detail', 'loose', 'textured')
 
@@ -133,11 +137,7 @@ SCHEMAS = {
     'rocketride.tool_crustdata': (['defaultLimit'], [], {}),
     'rocketride.aparavi_aql': (['db_description'], ['db_description'], {}),
     'rocketride.tool_pipe': (['tool_description', 'return_type'], ['tool_description', 'return_type'], {}),
-    'rocketride.mcp_client': (
-        ['serverName', 'allowedTools'],
-        ['serverName', 'allowedTools'],
-        {'streamable-http': {'endpoint': 'https://mcp.example'}},
-    ),
+    'rocketride.mcp_client': (['serverName', 'allowedTools'], ['serverName', 'allowedTools'], {}),
     'rocketride.tool_butterbase': (['serverName'], ['serverName'], {}),
     'rocketride.tool_skills': (['skills', 'folder'], ['skills', 'folder'], {}),
     'rocketride.media_inspect': (
@@ -154,11 +154,7 @@ SCHEMAS = {
         {},
     ),
     'rocketride.tool_python': (['timeout', 'allowedModules'], ['timeout', 'allowedModules'], {}),
-    'rocketride.tool_guild': (
-        ['agent', 'resultMode', 'timeout'],
-        [],
-        {'owner': 'acme', 'workspace': 'ws'},
-    ),
+    'rocketride.tool_guild': (['agent', 'resultMode', 'timeout'], [], {}),
     'rocketride.authoritative_overlay': (['regulator_type', 'cik'], ['regulator_type', 'cik'], {}),
     'rocketride.chunker': (
         ['strategy', 'sentence.chunk_size', 'sentence.chunk_overlap']
@@ -271,8 +267,9 @@ SCHEMAS = {
     ),
     **{
         f'rocketride.response_{lane}': (_RESPONSE, _RESPONSE, {})
-        for lane in ('answers', 'audio', 'documents', 'hash', 'image', 'json', 'questions', 'table', 'text', 'video')
+        for lane in ('answers', 'documents', 'hash', 'json', 'questions', 'table', 'text')
     },
+    **{f'rocketride.response_{lane}': (_RESPONSE_MEDIA, _RESPONSE_MEDIA, {}) for lane in ('audio', 'image', 'video')},
 }
 
 

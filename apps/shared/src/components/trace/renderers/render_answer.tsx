@@ -13,10 +13,11 @@ interface AnswerData {
 	answers: AnswerFields;
 }
 
+/** True for a trace step holding `answers` (an Answer's dump; one the reader refuses is drawn as the earlier-version notice). */
 export function isAnswer(data: unknown): data is AnswerData {
 	if (!data || typeof data !== 'object') return false;
 	const d = data as Record<string, unknown>;
-	if (!d.answers || typeof d.answers !== 'object') return false;
+	if (d.answers === undefined || d.answers === null) return false;
 	return true;
 }
 

@@ -979,6 +979,42 @@ class TestFilesystemStore(BaseStoreTest):
                     os.rmdir(linked)
             shutil.rmtree(outside, ignore_errors=True)
 
+    @pytest.mark.asyncio
+    async def test_defer_startup_sweep_waits_for_start_sweep_and_is_idempotent(self, temp_dir):
+        """R13-C07-05-b1: defer_startup_sweep keeps boot O(1); start_sweep launches the sweep once."""
+        from ai.account.store_providers.filesystem import filesystem
+
+        stale = Path(temp_dir) / 'runs' / '.rr-create-deferred1.new'
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_bytes(b'content')
+        self._age(stale, filesystem._STALE_TEMPORARY_SECONDS * 2)
+
+        with filesystem.defer_startup_sweep():
+            deferred = FilesystemStore(f'filesystem://{temp_dir}')
+        assert deferred._sweeper.ident is None and not deferred._sweeper.is_alive()
+        assert stale.exists()
+
+        deferred.start_sweep()
+        deferred.start_sweep()  # idempotent
+        deferred._sweeper.join(timeout=30)
+        assert not deferred._sweeper.is_alive()
+        assert not stale.exists()
+
+        # Explicit defer_sweep overrides the context manager, and context resets on exception
+        with pytest.raises(RuntimeError):
+            with filesystem.defer_startup_sweep():
+                immediate = FilesystemStore(f'filesystem://{temp_dir}', defer_sweep=False)
+                immediate._sweeper.join(timeout=30)
+                assert immediate._sweeper.ident is not None
+                raise RuntimeError('boom')
+        assert not filesystem._DEFER_SWEEP.get()
+
+        explicit_deferred = FilesystemStore(f'filesystem://{temp_dir}', defer_sweep=True)
+        assert explicit_deferred._sweeper.ident is None
+        explicit_deferred.start_sweep()
+        explicit_deferred._sweeper.join(timeout=30)
+        assert not explicit_deferred._sweeper.is_alive()
+
     # ---- write_file and write_file_atomic replace the file whole -----------
 
     @pytest.mark.parametrize('how', ['write_file', 'write_file_atomic'])
@@ -1526,9 +1562,9 @@ class TestStoreFactory:
 
         assert rocketlib_folder() == Path(tempfile.gettempdir()) / '.rocketlib'
 
-    def test_create_with_env_var(self, tmp_path):
-        """Test creating store from STORE_URL environment variable."""
-        os.environ['RR_STORE_URL'] = f'filesystem://{tmp_path}'
+    def test_create_with_env_var(self, tmp_path, monkeypatch):
+        """Test creating store from RR_STORE_URL environment variable."""
+        monkeypatch.setenv('RR_STORE_URL', f'filesystem://{tmp_path}')
 
         store = Store.create()
 
@@ -1537,12 +1573,9 @@ class TestStoreFactory:
         # The root is stored in the CANONICAL spelling (Windows: \\?\).
         assert store._store._root_path == _os_path(tmp_path.resolve())
 
-        # Cleanup
-        os.environ.pop('RR_STORE_URL', None)
-
-    def test_env_var_expansion_windows(self, tmp_path):
+    def test_env_var_expansion_windows(self, tmp_path, monkeypatch):
         """Test environment variable expansion (Windows style)."""
-        os.environ['TEST_VAR'] = str(tmp_path)
+        monkeypatch.setenv('TEST_VAR', str(tmp_path))
 
         url = 'filesystem://%TEST_VAR%/logs'
         store = Store.create(url=url)
@@ -1551,12 +1584,9 @@ class TestStoreFactory:
         assert isinstance(store._store, FilesystemStore)
         assert str(tmp_path) in str(store._store._root_path)
 
-        # Cleanup
-        os.environ.pop('TEST_VAR', None)
-
-    def test_env_var_expansion_unix(self, tmp_path):
+    def test_env_var_expansion_unix(self, tmp_path, monkeypatch):
         """Test environment variable expansion (Unix style)."""
-        os.environ['TEST_VAR'] = str(tmp_path)
+        monkeypatch.setenv('TEST_VAR', str(tmp_path))
 
         url = 'filesystem://${TEST_VAR}/logs'
         store = Store.create(url=url)
@@ -1564,9 +1594,6 @@ class TestStoreFactory:
         assert isinstance(store, Store)
         assert isinstance(store._store, FilesystemStore)
         assert str(tmp_path) in str(store._store._root_path)
-
-        # Cleanup
-        os.environ.pop('TEST_VAR', None)
 
     def test_tilde_expansion(self):
         """Test tilde expansion to user home directory."""

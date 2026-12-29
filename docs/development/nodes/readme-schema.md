@@ -1,3 +1,7 @@
+---
+description: "The README schema every node directory follows, how a node's services*.json decides its required shape, and how to validate it."
+---
+
 # Node README schema
 
 Every node directory (`nodes/src/nodes/<node>/`) contains a `README.md` that
@@ -28,6 +32,12 @@ A node README has a **hand-written region** (everything below) followed by a
 block containing `## Schema`, `## Dependencies`, and `## Source`, maintained
 by `nodes:docs-generate`. The generated region is always last, is never
 edited by hand, and is exempt from the section rules in this document.
+
+A node with a `model` selector that has a `custom` branch also carries a small
+`<!-- ROCKETRIDE:GENERATED:CHANGE-MODEL START/END -->` region in the hand-written
+region, holding its `### Change the model` block. It is written by the same
+generator and is not edited by hand; text a node needs beyond it goes after the
+END marker.
 
 Because the generated `## Schema` table is the field reference (one row per
 field, machine-owned, cannot drift), the hand-written region does **not**
@@ -270,6 +280,31 @@ parse the nested table. A large-layout default cannot be `custom` or
 deprecated, because the default must be visible while those profiles must be
 collapsed; correct inconsistent metadata rather than changing the documented
 default.
+
+**Generated tables.** A node in the one-table layout may have its default
+sentence and table written by `scripts/gen-node-profiles.py` from `services.json`.
+Put the markers where they go and the script fills what is between them; prose
+around the markers stays hand-written:
+
+```markdown
+## Profiles
+
+<!-- ROCKETRIDE:GENERATED:PROFILES START -->
+<!-- ROCKETRIDE:GENERATED:PROFILES END -->
+```
+
+The model sync workflow runs the script after every sync, so a sync PR keeps
+its table in step with the model list. After editing a node's profiles by hand,
+run `python scripts/gen-node-profiles.py` (or `--check` to only report). The
+script does not generate the two-table layout of an `llm` node with more than
+six profiles, because choosing the newest release groups is a judgement.
+
+Opting in narrows the contract: the script writes a profile title only as plain
+text (one line, no link, HTML, MDX, code, emphasis, `(default)` or e-mail) and
+uses the profile key in the table otherwise. The default title also goes into the
+intro, where the validator needs it unchanged, so a default title that is not
+plain text is refused. To leave the generated layout, delete the two markers and
+write the section by hand.
 
 Profile counts and row parity in a multi-service directory use the combined
 profiles from all protocol-bearing `services*.json` entries. `###` service

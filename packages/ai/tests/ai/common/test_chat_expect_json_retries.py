@@ -33,7 +33,7 @@ import pytest
 
 from ai.common.chat import ChatBase
 from ai.common.schema import Question
-from ai.common.util import EmptyResponseError, ThinkTruncatedError
+from ai.common.util import EmptyResponseError, ExplainedError, ThinkTruncatedError
 
 # A reasoning model that hit its output budget before emitting any JSON.
 TRUNCATED = '<think>The user wants a JSON summary. Let me work through the fields one at a'
@@ -80,8 +80,8 @@ class TestTruncatedThinkBlock:
         """The whole point of the diagnosis: it is still readable at the top.
 
         Swallowed into the retry loop, it became ``Failed to get valid JSON response
-        after N attempts``, which names nothing. ``LLMBase.writeQuestions`` renders
-        whatever escapes here as ``**LLM error** — {type}: {message}``, so this is the
+        after N attempts``, which names nothing. ``LLMBase.writeQuestions`` answers
+        it with an ``error`` carrying this message (``_answer_error``), so this is the
         text a user ends up seeing.
         """
         chat, _ = _chat_returning(TRUNCATED)
@@ -145,14 +145,25 @@ class TestOrdinaryBadJson:
         assert f'after {len(prompts)} attempts' in str(excinfo.value)
 
     def test_the_final_error_carries_the_parse_failure(self):
-        """The exhausted-retries message used to drop what was wrong with the response."""
+        """The exhausted-retries error used to drop what was wrong with the response: it is chained, for the log."""
         chat, _ = _chat_returning('not json at all')
 
-        with pytest.raises(ValueError, match='Cause:') as excinfo:
+        with pytest.raises(ValueError) as excinfo:
             chat.chat(_question())
 
-        assert 'Expecting value' in str(excinfo.value)
         assert isinstance(excinfo.value.__cause__, json.JSONDecodeError)
+        assert 'Expecting value' in str(excinfo.value.__cause__)
+
+    def test_the_final_error_is_our_sentence_and_quotes_none_of_the_reply(self):
+        """An ``ExplainedError``: the caller's error says the reply was not JSON, in our words, and never repeats it."""
+        chat, prompts = _chat_returning('Sure! Here is my plan: step one, ask the user.')
+
+        with pytest.raises(ExplainedError) as excinfo:
+            chat.chat(_question())
+
+        assert str(excinfo.value) == f"the model's reply could not be read as JSON after {len(prompts)} attempts"
+        assert excinfo.value.code == 'provider_error'
+        assert 'Sure' not in str(excinfo.value) and 'plan' not in str(excinfo.value)
 
 
 class TestValidJson:

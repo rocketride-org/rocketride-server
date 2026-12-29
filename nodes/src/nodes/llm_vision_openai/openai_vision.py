@@ -28,7 +28,9 @@ from depends import depends  # type: ignore
 from typing import Any, Dict
 from ai.common.schema import Answer, Question
 from ai.common.chat import ChatBase
+from ai.common.llm_tools import stop_reason
 from ai.common.egress_chat import sanitize_provider_message
+from ai.common.util import ExplainedError
 from ai.common.utils import no_cookies, openai_ignores_the_environment
 from rocketlib import warning
 
@@ -148,11 +150,11 @@ class Chat(ChatBase):
 
     def _format_user_error(self, error_msg: str) -> str:
         """
-        Convert API error messages to user-friendly format.
+        Word a failed call as one of this node's own sentences, chosen by the words of the provider's error.
 
-        A known case gets its fixed sentence; any other carries the SDK's text
-        sanitized (no URL, host or key, one bounded line), never raw: it reaches
-        the caller and the log.
+        The provider's text only chooses the sentence and is never part of it: it can hold request
+        ids, organization names or an echo of the key, and it is in the run log (``chat`` writes it
+        there, sanitized). A sentence names at most the call's model.
         """
         error_lower = error_msg.lower()
         if any(p in error_lower for p in ['authentication', 'invalid api key', 'incorrect api key', 'unauthorized']):
@@ -169,7 +171,7 @@ class Chat(ChatBase):
             return 'Request timed out. Please try again.'
         if any(p in error_lower for p in ['server error', '500', '502', '503', '504']):
             return 'OpenAI API is temporarily unavailable. Please try again later.'
-        return f'OpenAI error: {sanitize_provider_message(error_msg)}'
+        return 'OpenAI API error: the run log holds its message.'
 
     def _shouldRetry(self, error: Exception) -> bool:
         """Determine if an error is retryable."""
@@ -313,8 +315,11 @@ class Chat(ChatBase):
                 response = result[0]
                 if not response.choices:
                     raise ValueError('OpenAI returned an empty response')
-                text = response.choices[0].message.content or ''
+                choice = response.choices[0]
+                text = choice.message.content or ''
+                # One item, stopped for the reason the reply gives ('length' is max_tokens)
                 answer = Answer(expectJson=question.expectJson)
+                answer.stopReason = stop_reason(getattr(choice, 'finish_reason', None), False)
                 answer.setAnswer(text)
                 return answer
             except Exception as e:
@@ -340,6 +345,9 @@ class Chat(ChatBase):
                     continue
                 break
 
-        # Not chained: the sanitized sentence is the whole error, and no traceback shows the SDK's raw one
-        user_friendly_error = self._format_user_error(str(last_error))
-        raise Exception(user_friendly_error) from None
+        # The provider's words go to the run log alone, sanitized: the caller is answered the node's sentence
+        warning(
+            f'OpenAI Vision: the call failed ({type(last_error).__name__}): {sanitize_provider_message(str(last_error))}'
+        )
+        # Not chained: the sentence is the whole error, and no traceback shows the SDK's raw one
+        raise ExplainedError(self._format_user_error(str(last_error))) from None

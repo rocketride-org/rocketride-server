@@ -26,7 +26,8 @@
  * ring, the plan and the buttons; folded it closes round the ring, a 44px
  * chip. Width, padding and the ring's scale move on one curve. Plain values
  * for older browsers: no color-mix, no :has, no inset, no flex gap; the
- * keyboard ring reads `data-rr-kbd` on the document element.
+ * keyboard ring reads `data-rr-kbd` on the document element. Every colour
+ * comes from the theme's --rr-* tokens, so one rule serves light and dark.
  */
 
 /** Id of the injected stylesheet. */
@@ -81,34 +82,26 @@ const RING_ROOM = 12;
 const T = '.46s cubic-bezier(0.22,1,0.36,1)';
 const B = `.${PB.box}`;
 const F = `${B}.${PB.folded}`;
-const DARK = ":root[data-rr-mode='dark']";
 
 const CSS = [
-	`${B}{position:relative;pointer-events:auto;display:flex;flex-direction:column;box-sizing:border-box;width:100%;margin-left:auto;padding:${PAD}px;border-radius:22px;background:var(--k-tile,#fff);color:var(--rr-text-primary);font-family:var(--rr-font-family);text-align:left;box-shadow:0 1px 2px rgba(10,10,10,.03),0 10px 32px -12px rgba(10,10,10,.14);transition:width ${T},padding ${T},border-radius ${T},box-shadow .24s}`,
-	`${B}:hover{box-shadow:0 1px 2px rgba(10,10,10,.04),0 14px 36px -12px rgba(10,10,10,.18)}`,
-	`${DARK} ${B}{box-shadow:inset 0 0 0 1px rgba(255,255,255,.04),0 12px 32px -12px rgba(0,0,0,.7)}`,
-	`${DARK} ${B}:hover{box-shadow:inset 0 0 0 1px rgba(255,255,255,.06),0 14px 36px -12px rgba(0,0,0,.8)}`,
+	`${B}{position:relative;pointer-events:auto;display:flex;flex-direction:column;box-sizing:border-box;width:100%;margin-left:auto;padding:${PAD}px;border-radius:22px;background:var(--rr-bg-card);color:var(--rr-text-primary);font-family:var(--rr-font-family);text-align:left;box-shadow:0 1px 2px var(--rr-shadow-widget),0 10px 32px -12px var(--rr-shadow-widget);transition:width ${T},padding ${T},border-radius ${T},box-shadow .24s}`,
+	`${B}:hover{box-shadow:0 1px 2px var(--rr-shadow-widget),0 14px 36px -12px var(--rr-shadow-widget)}`,
 	`.${PB.top}{display:flex;align-items:center;padding-right:${TOP_RIGHT}px;transition:padding ${T}}`,
 	// The ring: drawn at 80px and scaled from its top left while its slot shrinks
 	`.${PB.slot}{position:relative;flex:none;width:80px;height:80px;margin-right:14px;transition:width ${T},height ${T},margin ${T}}`,
 	`.${PB.ring}{position:absolute;top:0;left:0;width:80px;height:80px;-webkit-transform-origin:0 0;transform-origin:0 0;transition:transform ${T}}`,
 	`.${PB.ring} svg{display:block;width:100%;height:100%;overflow:visible;-webkit-transform:rotate(-90deg);transform:rotate(-90deg);transition:filter .24s}`,
 	`.${PB.ring} circle{fill:none;stroke-width:5;transition:stroke-width ${T},stroke .24s}`,
-	`.${PB.track}{stroke:rgba(10,10,10,.07)}`,
-	`${DARK} .${PB.track}{stroke:rgba(255,255,255,.14)}`,
-	`${F} .${PB.track}{stroke:rgba(10,10,10,.11)}`,
-	`${DARK} ${F} .${PB.track}{stroke:rgba(255,255,255,.22)}`,
-	`${DARK} ${F}{box-shadow:inset 0 0 0 1px rgba(255,255,255,.08),0 8px 24px -10px rgba(0,0,0,.8)}`,
+	`.${PB.track}{stroke:var(--rr-border)}`,
+	`${F} .${PB.track}{stroke:var(--rr-border)}`,
 	`.${PB.arc}{stroke:var(--rr-accent);stroke-linecap:round;stroke-dasharray:100 100;transition:stroke-dashoffset ${T},stroke-width ${T},stroke .24s}`,
 	`.${PB.arc}.${PB.empty}{opacity:0}`,
 	`${B}.${PB.alerted} .${PB.arc}{stroke:var(--rr-text-primary)}`,
-	`${B}:not(.${PB.alerted}):hover .${PB.arc}{stroke:#2eb4e0}`,
-	`${DARK} ${B}:not(.${PB.alerted}):hover .${PB.arc}{stroke:#2ec6ef}`,
-	`${B}:not(.${PB.alerted}):hover .${PB.ring} svg{filter:drop-shadow(0 0 3px rgba(0,163,217,.3))}`,
-	`${DARK} ${B}:not(.${PB.alerted}):hover .${PB.ring} svg{filter:drop-shadow(0 0 3px rgba(0,185,236,.3))}`,
+	`${B}:not(.${PB.alerted}):hover .${PB.arc}{stroke:var(--rr-accent)}`,
+	`${B}:not(.${PB.alerted}):hover .${PB.ring} svg{filter:drop-shadow(0 0 3px var(--rr-accent-faded))}`,
 	`.${PB.n}{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:700;line-height:1.35;letter-spacing:-.2px;font-variant-numeric:tabular-nums;color:var(--rr-text-primary);transition:opacity .2s}`,
 	// The "!": rides the ring's top left as the slot shrinks; a thin ring of the card's colour keeps it off the arc
-	`.${PB.alert}{position:absolute;top:calc(17.9% - 10px);left:calc(17.9% - 10px);display:flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9);box-shadow:0 0 0 2px var(--k-tile,#fff);font-size:11px;font-weight:800;line-height:1;transition:width ${T},height ${T},top ${T},left ${T}}`,
+	`.${PB.alert}{position:absolute;top:calc(17.9% - 10px);left:calc(17.9% - 10px);display:flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:var(--rr-text-primary);color:var(--rr-bg-default);box-shadow:0 0 0 2px var(--rr-bg-card);font-size:11px;font-weight:800;line-height:1;transition:width ${T},height ${T},top ${T},left ${T}}`,
 	'@-webkit-keyframes rr-dk-pb-pop{from{-webkit-transform:scale(.3);opacity:0}to{-webkit-transform:scale(1);opacity:1}}',
 	'@keyframes rr-dk-pb-pop{from{transform:scale(.3);opacity:0}to{transform:scale(1);opacity:1}}',
 	`.${PB.alert}.${PB.pop}{-webkit-animation:rr-dk-pb-pop .5s cubic-bezier(.34,1.4,.64,1) .3s both;animation:rr-dk-pb-pop .5s cubic-bezier(.34,1.4,.64,1) .3s both}`,
@@ -126,15 +119,13 @@ const CSS = [
 	`.${PB.name}{font-size:18px;font-weight:700;line-height:1.3;letter-spacing:-.3px;white-space:nowrap;color:var(--rr-text-primary)}`,
 	`.${PB.cap}{font-size:12px;font-weight:400;line-height:1.45;color:var(--rr-text-secondary);text-wrap:balance}`,
 	`.${PB.in}>.${PB.badge}{display:inline-flex;align-items:center;height:20px;margin:6px 0 2px;padding:0 8px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap}`,
-	`.${PB.badge}.${PB.info}{color:var(--rr-color-info);background:rgba(0,137,184,.1)}`,
-	`${DARK} .${PB.badge}.${PB.info}{background:rgba(0,185,236,.1)}`,
-	`.${PB.badge}.${PB.warning}{color:var(--rr-text-primary);background:rgba(232,185,49,.18)}`,
-	`${DARK} .${PB.badge}.${PB.warning}{background:rgba(204,167,0,.18)}`,
+	`.${PB.badge}.${PB.info}{color:var(--rr-color-info);background:var(--rr-bg-widget-hover)}`,
+	`.${PB.badge}.${PB.warning}{color:var(--rr-text-primary);background:var(--rr-bg-toolbar-hover);box-shadow:inset 0 0 0 1px var(--rr-color-warning)}`,
 	// Minimise (open) and the ring itself (folded): one button that grows over the chip
 	`.${PB.fold}{position:absolute;top:14px;right:14px;display:flex;align-items:center;justify-content:center;width:28px;height:28px;margin:0;padding:0;border:0;border-radius:999px;background:transparent;color:var(--rr-text-secondary);opacity:.7;cursor:pointer;outline:none;transition:background-color .16s,color .16s,opacity .16s,top ${T},right ${T},width ${T},height ${T}}`,
 	`${B}:hover .${PB.fold}{opacity:1}`,
-	`.${PB.fold}:hover{background:var(--k-soft,rgba(10,10,10,.05));color:var(--rr-text-primary)}`,
-	`[data-rr-kbd] .${PB.fold}:focus{opacity:1;outline:2px solid var(--rr-border-focus,#0089b8);outline-offset:2px}`,
+	`.${PB.fold}:hover{background:var(--rr-bg-toolbar-hover);color:var(--rr-text-primary)}`,
+	`[data-rr-kbd] .${PB.fold}:focus{opacity:1;outline:2px solid var(--rr-border-focus);outline-offset:2px}`,
 	`.${PB.fold} svg{transition:opacity .1s}`,
 	// Under the ring: the low line, the sentence, then one big ink button with a quiet link under it
 	`.${PB.more} .${PB.in}{padding-top:20px}`,
@@ -146,17 +137,17 @@ const CSS = [
 	`.${PB.actions}>*+*{margin-top:4px}`,
 	// The link under the big button keeps its 4px (its own margin reset below would take it)
 	`.${PB.actions}>*+.${PB.link}{margin-top:4px}`,
-	`.${PB.cta}{display:flex;align-items:center;justify-content:center;width:100%;height:48px;margin:0;padding:0 12px;box-sizing:border-box;border:1px solid transparent;border-radius:14px;background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9);font-family:inherit;font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;outline:none;transition:opacity .16s,transform .1s}`,
+	`.${PB.cta}{display:flex;align-items:center;justify-content:center;width:100%;height:48px;margin:0;padding:0 12px;box-sizing:border-box;border:1px solid transparent;border-radius:14px;background:var(--rr-text-primary);color:var(--rr-bg-default);font-family:inherit;font-size:13px;font-weight:600;line-height:1;white-space:nowrap;cursor:pointer;outline:none;transition:opacity .16s,transform .1s}`,
 	`.${PB.cta}:hover{opacity:.88}`,
 	`.${PB.cta}:active{-webkit-transform:scale(.99);transform:scale(.99)}`,
 	`.${PB.link}{align-self:center;height:32px;margin:0;padding:0 8px;border:0;border-radius:8px;background:transparent;color:var(--rr-text-secondary);font-family:inherit;font-size:13px;font-weight:600;line-height:1;cursor:pointer;outline:none;transition:color .16s}`,
 	`.${PB.link}:hover{color:var(--rr-text-primary)}`,
-	`[data-rr-kbd] .${PB.cta}:focus,[data-rr-kbd] .${PB.link}:focus{outline:2px solid var(--rr-border-focus,#0089b8);outline-offset:2px}`,
+	`[data-rr-kbd] .${PB.cta}:focus,[data-rr-kbd] .${PB.link}:focus{outline:2px solid var(--rr-border-focus);outline-offset:2px}`,
 	`.${PB.actions}.${PB.quiet}{flex-direction:row;justify-content:flex-start;margin-left:-8px}`,
 	`.${PB.actions}.${PB.quiet}>*+*{margin-top:0;margin-left:8px}`,
 	`.${PB.actions}.${PB.quiet}>.${PB.link}{align-self:auto}`,
 	// The tooltip, folded only: under the ring, on hover or keyboard focus, after a short wait
-	`.${PB.tip}{position:absolute;top:calc(100% + 8px);right:0;z-index:2;display:flex;flex-direction:column;padding:8px 12px;border-radius:10px;background:var(--k-ink,#0a0a0a);color:var(--k-on-ink,#f0efe9);font-size:12px;font-weight:400;line-height:1.45;white-space:nowrap;pointer-events:none;opacity:0;visibility:hidden;-webkit-transform:translateY(-4px);transform:translateY(-4px);transition:opacity .14s,transform .14s,visibility 0s .14s}`,
+	`.${PB.tip}{position:absolute;top:calc(100% + 8px);right:0;z-index:2;display:flex;flex-direction:column;padding:8px 12px;border-radius:10px;background:var(--rr-text-primary);color:var(--rr-bg-default);font-size:12px;font-weight:400;line-height:1.45;white-space:nowrap;pointer-events:none;opacity:0;visibility:hidden;-webkit-transform:translateY(-4px);transform:translateY(-4px);transition:opacity .14s,transform .14s,visibility 0s .14s}`,
 	`.${PB.tip}>*+*{margin-top:2px}`,
 	`.${PB.tip} b{font-weight:600}`,
 	`.${PB.tip}>span{opacity:.72}`,

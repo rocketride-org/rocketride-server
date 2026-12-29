@@ -53,6 +53,20 @@ public:
     }
 };
 
+class TextFilterTest : public IFilterTest {
+public:
+    TextFilterTest() : IFilterTest({"rocketride.response_text"}) {}
+
+    json::Value getTextResults() const noexcept {
+        const auto &entry = getEntry();
+        if (entry.response && entry.response().isObject()) {
+            auto value = entry.response().lookup("text");
+            if (value.isArray()) return value;
+        }
+        return {};
+    }
+};
+
 TEST_CASE("store::json") {
     //-----------------------------------------------------------------
     // The response node must capture a json-lane write into the object
@@ -121,5 +135,32 @@ TEST_CASE("store::json") {
         REQUIRE(results.size() == 3);
         REQUIRE(results[0]["index"] == 0);
         REQUIRE(results[2]["index"] == 2);
+    }
+
+    //-----------------------------------------------------------------
+    // Embedded NUL bytes sent on the text lane must survive writeText
+    // through Python response_text into entry.response without truncation.
+    //-----------------------------------------------------------------
+    SECTION("response_text preserves embedded NUL bytes") {
+        TextFilterTest filter;
+
+        REQUIRE_NO_ERROR(filter.connect());
+
+        auto pipe = filter.openObject("nul.txt"_tv, Entry::FLAGS::INDEX);
+        REQUIRE_NO_ERROR(pipe);
+
+        static constexpr char16_t raw[] = u"a\0b\0\0c";
+        REQUIRE_NO_ERROR(pipe->writeText(Utf16View(raw, 6)));
+        REQUIRE_NO_ERROR(filter.closeObject(*pipe));
+
+        auto results = filter.getTextResults();
+        REQUIRE(results.isArray());
+        REQUIRE(results.size() == 1);
+
+        auto got = results[0u].asString();
+        while (!got.empty() && got.back() == '\n') got.pop_back();
+        const std::string expected("a\0b\0\0c", 6);
+        REQUIRE(got.size() == expected.size());
+        REQUIRE(std::memcmp(got.data(), expected.data(), expected.size()) == 0);
     }
 }

@@ -48,6 +48,7 @@ the caller's own), so the schema comes from the door each time and the gateway c
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 from contextlib import contextmanager
@@ -63,6 +64,8 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.schema import CreateTable
 from sqlalchemy.sql import ClauseElement
 from sqlalchemy.types import NullType
+
+from ai.doors.backend import MAX_REQUEST_BYTES
 
 from .db_connection import (
     EXECUTE_OVERFLOW,
@@ -126,6 +129,16 @@ _PG_BINDS = PGDialect_psycopg2()
 #: The most values one INSERT binds, per dialect: PostgreSQL's protocol takes 65,535, and SQLite builds before
 #: 3.32 take 999. A larger run is split into several INSERTs, which the batch's unit keeps all-or-nothing.
 _MAX_BIND_VALUES = {'postgresql': 32767, 'sqlite': 999}
+
+#: The estimated bytes one INSERT's request may hold. The door refuses a request whose arguments are over
+#: ``MAX_REQUEST_BYTES`` (``ai.doors.service``) and nothing of a refused request runs, so a run of rows is split by
+#: bytes as well as by bind values. The estimate (``_row_bytes``) leaves out the statement's own text, so an INSERT
+#: is kept to three quarters of the server's limit: when the limit changes, the split follows it.
+_INSERT_TARGET_BYTES = MAX_REQUEST_BYTES * 3 // 4
+
+#: The bytes the estimate adds for each bound value: its ``$n`` placeholder and separators in the statement, its
+#: separator in the values, and the tag a ``Decimal``, a date or a time travels in.
+_VALUE_WIRE_OVERHEAD = 32
 
 #: The savepoints the insert lane takes inside the caller's open transaction: the batch's, and its CREATE's.
 #: Distinct names, so they never meet a savepoint the caller named.
@@ -266,6 +279,36 @@ def compile_statement(statement: ClauseElement, dialect: Dialect, **kwargs: Any)
     # SQLAlchemy 2.x's DDLCompiler is no SQLCompiler and has no positiontup: a DDL binds no values
     names = getattr(compiled, 'positiontup', None) or []
     return str(compiled), [compiled.params[name] for name in names]
+
+
+def _wire_default(value: Any) -> str:
+    """Stand in for a value JSON cannot write, at the length the door's wire carries it.
+
+    Args:
+        value: The value ``json.dumps`` could not write.
+
+    Returns:
+        For ``bytes`` (and ``bytearray``, ``memoryview``), text as long as their base64, which is how the door
+        sends them; for anything else (a ``Decimal``, a date, a time) its ``str``.
+    """
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return 'x' * (4 * ((len(value) + 2) // 3))
+    return str(value)
+
+
+def _row_bytes(row: Mapping[str, Any]) -> int:
+    """Estimate the bytes one row adds to its INSERT's request.
+
+    The server measures a request as the JSON of its arguments (``ai.doors.service``), written with
+    ``ensure_ascii``; each value is measured the same way here, so non-ASCII text is never undercounted.
+
+    Args:
+        row: What the row binds (``insert_values``), by column.
+
+    Returns:
+        The estimated bytes: each value's JSON plus :data:`_VALUE_WIRE_OVERHEAD`.
+    """
+    return sum(len(json.dumps(value, default=_wire_default)) + _VALUE_WIRE_OVERHEAD for value in row.values())
 
 
 def _pg_bind_processor(declared: Any) -> Optional[Callable[[Any], Any]]:
@@ -695,9 +738,20 @@ class DoorSqlSession(SqlSession):
                 # Nothing to bind: every column is the database's to fill, so each row is `DEFAULT VALUES`
                 statements.extend(compile_statement(insert(sql_table), dialect, column_keys=[]) for _ in run)
                 continue
+            # Each INSERT holds at most `per` rows (the dialect's bind values) and at most the target's bytes; a
+            # row over the target by itself goes alone, and the door refuses it in words
             per = max(1, most // len(run[0]))
-            for start in range(0, len(run), per):
-                statements.append(compile_statement(insert(sql_table).values(run[start : start + per]), dialect))
+            start = 0
+            while start < len(run):
+                end, size = start, 0
+                while end < len(run) and end - start < per:
+                    row_size = _row_bytes(run[end])
+                    if end > start and size + row_size > _INSERT_TARGET_BYTES:
+                        break
+                    size += row_size
+                    end += 1
+                statements.append(compile_statement(insert(sql_table).values(run[start:end]), dialect))
+                start = end
         return statements
 
     def _bind_typed(

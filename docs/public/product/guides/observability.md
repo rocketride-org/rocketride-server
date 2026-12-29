@@ -60,6 +60,12 @@ gets recorded (and emitted live as flow events):
 | `summary` | Above, plus the final answers | Modest — the debugging sweet spot |
 | `full` | Payloads: text and table lanes cut at 2,000 UTF-8 bytes, audio, image and video as type and size only | Can slow runs and swell the log |
 
+The measured detail of each level, including the size limits of the run log,
+is in [Debug a pipeline](/guides/debugging#3-re-run-with-a-trace-level). A
+run's failure outside the trace (a provider error written as the answer, a
+blocked guardrail item) is covered in
+[Error Handling](/guides/error-handling#what-a-failed-run-returns).
+
 **The default depends on where you start the run** — each surface picks what
 its users typically want, so don't assume:
 
@@ -69,8 +75,8 @@ its users typically want, so don't assume:
 | MCP server tools | `summary` | Assistants need replayable content to debug |
 | VS Code extension | `full` | Interactive debugging wants everything |
 
-A run recorded with `none` still has chapters and console output — but its
-traces are empty, which is the most common "why can't I replay this?" answer.
+A run whose chapter says `none` still has its chapter and console output — but its
+traces are usually empty, which is the most common "why can't I replay this?" answer.
 
 ## Retention
 
@@ -90,7 +96,7 @@ rather than returning partial silence.
 | You are… | Reach for | Where |
 | --- | --- | --- |
 | Writing Python/TypeScript | `get_task_status` / `add_monitor` live; `client.log` chapters, reads, and DVR sessions | [Python](/clients/python/logs) · [TypeScript](/clients/typescript/logs) |
-| In an AI assistant (MCP) | `monitor` and `list_running_pipelines` live; `log_chapters`/`log_read`/`log_traces`/`log_trace` for replay — traces render in the trace-viewer widget | [MCP tools](/connect/mcp/http/tools#replay-past-runs) |
+| In an AI assistant (MCP) | The `monitor`, `get_task_status` and `get_tasks` functions live; `log.chapters`/`log.read`/`log_traces`/`log_trace` for replay, all through `execute_read` | [MCP tools](/connect/mcp/http/tools#functions) |
 | In VS Code | The Status page, Flow and Trace tabs, and the component debugger | [VS Code usage](/clients/vscode/usage) |
 | Sending traces to an existing backend | `rocketride otel` over OTLP | [OpenTelemetry bridge](/clients/python/otel-bridge) |
 | Building your own ingester / dashboards | Raw `rrext_monitor` subscriptions over the WebSocket protocol | [WebSocket Events](/connect/websocket/observability) |
@@ -107,6 +113,12 @@ rather than returning partial silence.
   LLM tokens, and the block is a status total, not the amount debited from the owner. On a shared
   engine the block holds your control's own charges, not the engine total, and
   a run log read by anyone other than that control's user leaves it out.
+- **LLM token counts:** a `send()` or `chat()` result carries `tokens`, the
+  model's token counts, when the model reports them. A turn-mode answer (an
+  entry with `message`, `stopReason` or `error`) carries its counts in that
+  entry's `tokens` instead, and they are not in the result-level total (see
+  [What send() returns](/quickstart/sdk-integration#what-send-returns)). These
+  are the provider's tokens, separate from the compute credits above.
 - **OpenTelemetry export:** `rocketride otel` ships with the Python client
   (`pip install 'rocketride[otel]'`) and exports live traces and metrics from a
   running engine over OTLP to any collector, including Jaeger, Grafana Tempo,
@@ -130,8 +142,8 @@ log isn't. List the chapters for `projectId + source`, pick the failed run's
 `beginSeq`, list its traces, and pull the failing object's full journey —
 every component it entered and left, with lane data at each hop. In the SDKs
 that's `chapters()`, then a DVR session's `get_traces()` → `get_trace()`; over
-MCP it's
-`log_chapters` → `log_traces` → `log_trace`.
+MCP it's the
+`log.chapters` → `log_traces` → `log_trace` functions.
 
 ## One naming trap
 

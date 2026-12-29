@@ -49,7 +49,7 @@ from ai.modules.task.task_server import TaskServer
 from ai.modules.task.trace_owner import TraceOwners
 
 from . import test_task_engine_sharing as sharing
-from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start
+from .test_task_engine_sharing import _caller, _data_conn, _pipeline, _publish, _server, _start, frame_written
 
 catalog = sharing.catalog
 engines = sharing.engines
@@ -118,6 +118,45 @@ def test_a_tree_never_changes_hands_and_a_gone_control_takes_its_trees():
     owners.release('1.1.8', now=5.0)
     owners.forget_control('ctrl-a')
     assert owners.owner('1.1.7') is None and owners.owner('1.1.8', now=5.0) is None and len(owners) == 0
+
+
+def test_trace_owners_sweep_expires_monotonic_prefix_rerelease_and_out_of_order():
+    """sweep() retires expired entries in order, moves re-released ids to tail, and handles out-of-order timestamps."""
+    owners = TraceOwners()
+    # Claim and release 1.1.1 at t=100, 1.1.2 at t=101, then re-release 1.1.1 at t=103
+    owners.claim('1.1.1', 'ctrl-a', 1)
+    owners.release('1.1.1', now=100.0)
+    owners.claim('1.1.2', 'ctrl-a', 1)
+    owners.release('1.1.2', now=101.0)
+    owners.claim('1.1.1', 'ctrl-a', 1)
+    owners.release('1.1.1', now=103.0)
+
+    # At t = 101.0 + grace: 1.1.2 must be swept, while re-released 1.1.1 stays alive
+    t_expire_2 = 101.0 + CONST_BINDING_GRACE_SECONDS
+    owners.sweep(now=t_expire_2)
+    assert '1.1.2' not in owners._released
+    assert owners.owner('1.1.1', now=t_expire_2) is not None
+
+    # Out-of-order synthetic timestamp still sweeps accurately and restores ordered mode when drained
+    owners.claim('1.1.3', 'ctrl-a', 1)
+    owners.release('1.1.3', now=102.0)  # earlier than 103.0
+    assert owners._released_ordered is False
+    owners.sweep(now=102.0 + CONST_BINDING_GRACE_SECONDS)
+    assert '1.1.3' not in owners._released
+    assert '1.1.1' in owners._released
+    owners.sweep(now=103.0 + CONST_BINDING_GRACE_SECONDS)
+    assert not owners._released
+    assert owners._released_ordered is True
+
+    # Sustained steady-state expiration across 2x grace window keeps released set bounded
+    for i in range(40):
+        tid = f'2.1.{i}'
+        owners.claim(tid, 'ctrl-a', 1)
+        owners.release(tid, now=200.0 + i * (CONST_BINDING_GRACE_SECONDS / 10.0))
+    assert len(owners._released) <= 11
+    # Bulk burst expiration drains cleanly
+    owners.sweep(now=200.0 + 10.0 * CONST_BINDING_GRACE_SECONDS)
+    assert not owners._released
 
 
 # =============================================================================
@@ -216,6 +255,63 @@ async def test_engine_level_output_of_a_shared_engine_is_ops_only(catalog, engin
 
 
 @pytest.mark.asyncio
+async def test_stamped_status_user_on_a_shared_engine_is_ops_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a shared engine go only to ops, never to the holder or its run log."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=True)
+    task_events, ops = _capture(ts)
+
+    appended = []
+
+    class CaptureWriter:
+        last_offered_seq = 0
+        is_live = True
+        seal_scope = ('', '')
+
+        def append(self, event):
+            appended.append(event)
+
+    async def run_log_for(_key):
+        return CaptureWriter()
+
+    a.task._run_log_for = run_log_for
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {'event': 'apaevt_status_user', 'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'internal'}]}},
+    )
+
+    task_events.assert_not_awaited()
+    assert appended == []
+    assert [c.args[1]['body']['kind'] for c in ops.await_args_list] == ['apaevt_status_user']
+
+
+@pytest.mark.asyncio
+async def test_stamped_status_user_on_a_private_engine_routes_to_trace_owner_only(catalog, engines):
+    """Stamped apaevt_status_user notes on a private engine still route only to the owning control."""
+    ts = _server()
+    a, _b = await _two_holders(ts, shared=False)
+    task_events, ops = _capture(ts)
+    _unlogged(a.task)
+
+    wire_trace = a.task.trace_ref(10)
+    ts.trace_owners.claim(wire_trace, a.key, conn_id=42)
+
+    await a.task._forward_task_event(
+        EVENT_TYPE.DETAIL,
+        {
+            'event': 'apaevt_status_user',
+            'body': {'traceId': 10, 'notes': [{'nodeId': 'probe_1', 'note': 'owner-only'}]},
+        },
+    )
+
+    assert [c.kwargs['key'] for c in task_events.await_args_list] == [a.key]
+    ops.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_engine_level_output_of_a_private_engine_reaches_its_owners_controls(catalog, engines):
     ts = _server()
     control = await _start(
@@ -306,6 +402,17 @@ def test_project_status_passes_a_private_engines_counts_through_with_the_availab
     control.engine_starting = False
     body = control.project_status({'completedCount': 5, 'errors': ['e']}, shared=False)
     assert body['completedCount'] == 5 and body['errors'] == ['e'] and 'availability' in body['engine']
+
+
+@pytest.mark.parametrize('shared', [True, False], ids=['shared-engine', 'private-engine'])
+def test_project_status_counts_the_controls_own_requests_still_in_flight(shared):
+    control = TaskControl()
+    control.task = SimpleNamespace(dormant_reason=None, state=None, is_live=True)
+    control.engine_starting = False
+    control.stats = ControlStats(totalCount=4, completedCount=2, failedCount=1)
+    assert control.project_status({'totalCount': 99}, shared=shared)['inFlightCount'] == 1
+    control.stats.completedCount += 1
+    assert control.project_status({'totalCount': 99}, shared=shared)['inFlightCount'] == 0
 
 
 def test_project_status_scrubs_a_shared_engines_diagnostics_metrics_and_tokens():
@@ -612,6 +719,30 @@ def test_all_does_not_include_ops():
     assert not EVENT_TYPE.ALL & EVENT_TYPE.OPS
 
 
+@pytest.mark.asyncio
+async def test_model_is_masked_at_delivery_for_a_non_operator():
+    """MODEL is the model server's, every tenant's: a retained subscription delivers it to sys.admin only."""
+    conn = MonitorCommands.__new__(MonitorCommands)
+    conn._task_order = asyncio.Lock()
+    conn._monitors = {'*': EVENT_TYPE.MODEL | EVENT_TYPE.SUMMARY}
+    conn._account_info = AccountInfo(userId='u', sysPermissions=[])
+    conn.send_event = AsyncMock()
+
+    await conn.send_server_event(EVENT_TYPE.MODEL, {'event': 'apaevt_model', 'body': {'action': 'stats'}})
+    conn.send_event.assert_not_awaited()
+
+    conn._account_info = AccountInfo(userId='u', sysPermissions=['sys.admin'])
+    await conn.send_server_event(EVENT_TYPE.MODEL, {'event': 'apaevt_model', 'body': {'action': 'stats'}})
+    conn.send_event.assert_awaited_once_with('apaevt_model', body={'action': 'stats'})
+
+
+def test_all_does_not_include_model():
+    """An existing ALL subscriber is sent no model server event: an operator names MODEL."""
+    assert not EVENT_TYPE.ALL & EVENT_TYPE.MODEL
+    assert EVENT_TYPE.MODEL.value == 1 << 11
+    assert EVENT_TYPE['MODEL'] is EVENT_TYPE.MODEL
+
+
 # =============================================================================
 # THE DATA PATH CLAIMS AND RELEASES TREES
 # =============================================================================
@@ -622,7 +753,8 @@ def engine_log(monkeypatch):
     """An engine whose open answers tree 7 on slot 1."""
     sent = []
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         sent.append(request['arguments'])
         if request['arguments'].get('subcommand') == 'open':
             return {'body': {'pipeId': 1, 'traceId': '1.1.7'}}
@@ -691,8 +823,9 @@ async def test_a_one_frame_requests_tree_is_its_controls_before_the_frame_goes_o
     conn = _data_conn(ts, control)
     during = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
         """The engine: the tree runs under the number the server's ``_caller`` named."""
+        frame_written(on_send)
         arguments = request['arguments']
         tree = self.trace_ref(arguments['_caller']['traceId'])
         owner = ts.trace_owners.owner(tree)
@@ -743,7 +876,8 @@ async def test_a_one_frame_request_that_ran_under_another_id_than_the_one_claime
     conn = _data_conn(ts, control)
     seen = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        frame_written(on_send)
         seen['claimed'] = self.trace_ref(request['arguments']['_caller']['traceId'])
         return {'body': {'objects': 1, 'traceId': '1.999.1'}}
 
@@ -766,7 +900,9 @@ async def test_a_one_frame_request_the_engine_fails_counts_failed_and_releases_i
     conn = _data_conn(ts, control)
     seen = {}
 
-    async def send(self, request):
+    async def send(self, request, *, on_send=None):
+        # Written, and the engine failed it
+        frame_written(on_send)
         seen['tree'] = self.trace_ref(request['arguments']['_caller']['traceId'])
         raise RuntimeError('gone')
 

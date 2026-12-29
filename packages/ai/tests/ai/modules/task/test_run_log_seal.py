@@ -57,6 +57,43 @@ def test_one_scan_makes_the_clients_masked_copy_and_the_stored_sealed_copy_that_
     assert seal._walk(stored, seal.client_text) == client
 
 
+def test_seal_copies_skips_held_spans_for_strings_shorter_than_shortest_form(monkeypatch):
+    """Short protocol keys and values (< min form length) do not invoke held_spans."""
+    calls: list = []
+    real = seal.held_spans
+
+    def counting(text, forms):
+        calls.append(text)
+        return real(text, forms)
+
+    monkeypatch.setattr(seal, 'held_spans', counting)
+    key, aad = os.urandom(32), seal.associated_data(ORG, 'stream-a')
+    event = {'type': 'event', 'event': 'output', 'seq': 1, 'body': {'category': 'console', 'output': f'hit {SECRET}'}}
+    client, stored = seal.seal_copies(event, FORMS, _sealer(key, aad))
+    assert client['body']['output'] == 'hit ***'
+    assert _replay(stored, key, aad) == event
+    # Only strings at least as long as SECRET (len 31) were scanned
+    assert calls == [f'hit {SECRET}']
+
+
+def test_is_safe_masked_output_guards_every_allowed_field():
+    """Only output events with scalar metadata and short category skip redundant _sealed_copies."""
+    from ai.modules.task.task_engine import TaskEngine
+
+    base_body = {'category': 'console', 'output': 'masked ***\n', 'eventTime': 1700000000.5, 'logSeq': 4}
+    base_msg = {'type': 'event', 'event': 'output', 'seq': 1, '__id': 'eng-1', 'body': base_body}
+    assert TaskEngine._is_safe_masked_output(base_msg, base_body)
+
+    # Extra keys, forged seal, long category, or non-scalar seq/eventTime/logSeq/type fall back to _sealed_copies
+    assert not TaskEngine._is_safe_masked_output({**base_msg, 'seal': 1}, base_body)
+    assert not TaskEngine._is_safe_masked_output({**base_msg, 'type': SECRET}, base_body)
+    assert not TaskEngine._is_safe_masked_output({**base_msg, 'seq': SECRET}, base_body)
+    assert not TaskEngine._is_safe_masked_output(base_msg, {**base_body, 'extra': SECRET})
+    assert not TaskEngine._is_safe_masked_output(base_msg, {**base_body, 'category': SECRET})
+    assert not TaskEngine._is_safe_masked_output(base_msg, {**base_body, 'eventTime': SECRET})
+    assert not TaskEngine._is_safe_masked_output(base_msg, {**base_body, 'logSeq': SECRET})
+
+
 def test_a_held_value_used_as_a_key_is_masked_in_both_copies():
     # Failing first: keys were left as they were, so the client's copy and the stored copy both held the value
     key, aad = os.urandom(32), seal.associated_data(ORG, 'stream-a')
@@ -166,6 +203,44 @@ def test_a_record_with_nothing_held_is_stored_escaped_and_stamped():
     assert seal.client_record(stored)['body']['output'] == 'xy'
 
 
+@pytest.mark.parametrize('kind', ['dict', 'list'])
+def test_deeply_nested_records_mask_and_backstop_without_hitting_recursion_limit(kind):
+    depth = 1200
+    token = seal.seal_token(1, os.urandom(32), seal.associated_data(ORG, 's'), SECRET)
+    wrap = (lambda inner: {'a': inner}) if kind == 'dict' else (lambda inner: [inner])
+    step = 'a' if kind == 'dict' else 0
+
+    sealed_val = f'v={token}'
+    plain_val = 'v=plain'
+    for _ in range(depth):
+        sealed_val = wrap(sealed_val)
+        plain_val = wrap(plain_val)
+
+    record = {'event': 'apaevt_sse', 'seal': 1, 'body': {'v': sealed_val}}
+    served = seal.client_record(record)
+    leaf = served['body']['v']
+    for _ in range(depth):
+        leaf = leaf[step]
+    assert leaf == 'v=***'
+
+    chunk_val = f'v={token}'
+    for _ in range(100):
+        chunk_val = wrap(chunk_val)
+    chunk_record = {'event': 'apaevt_sse', 'seal': 1, 'body': {'v': chunk_val}}
+    chunk_line = json.dumps(chunk_record, separators=(',', ':')) + '\n'
+    chunk_served = seal.client_chunk(chunk_line)
+    assert SECRET not in chunk_served and 'rr2.' not in chunk_served and 'v=***' in chunk_served
+
+    plain_msg = {'body': {'v': plain_val}}
+    assert seal.backstop(plain_msg) is plain_msg
+    masked_msg = seal.backstop(record)
+    assert masked_msg is not record
+    leaf = masked_msg['body']['v']
+    for _ in range(depth):
+        leaf = leaf[step]
+    assert leaf == 'v=***'
+
+
 # ==== The org's run-log keys: internal keyring rows (condition 2) ============
 
 
@@ -270,3 +345,104 @@ def test_every_keyring_row_reader_refuses_or_skips_the_internal_type():
             found[path.relative_to(src).as_posix()] = 'is_internal_type' in text or path.name == 'run_log_seal.py'
     assert found, 'no keyring reader found: the walk is broken'
     assert all(found.values()), {name: ok for name, ok in found.items() if not ok}
+
+
+def _nest_dict(depth: int, leaf):
+    node = leaf
+    for _ in range(depth):
+        node = {'a': node}
+    return node
+
+
+def _nest_list(depth: int, leaf):
+    node = leaf
+    for _ in range(depth):
+        node = [node]
+    return node
+
+
+def _unwrap_dict(node, depth: int):
+    for _ in range(depth):
+        node = node['a']
+    return node
+
+
+def _unwrap_list(node, depth: int):
+    for _ in range(depth):
+        node = node[0]
+    return node
+
+
+def test_deep_nesting_does_not_hit_recursion_limit_in_seal_walkers():
+    """R14-C11-03-b2: values nested >1000 deep walk iteratively without RecursionError."""
+    depth = 1200
+    secret = 'fake-seal-test-' + '0' * 12
+    key = bytes(range(32))
+    aad = seal.associated_data('org-deep', 'user-1/proj.webhook.dev')
+    token = seal.seal_token(1, key, aad, secret)
+
+    # backstop: unchanged deep dict/list returns the exact same object (copy-on-write)
+    clean_dict = _nest_dict(depth, 'plain')
+    assert seal.backstop(clean_dict) is clean_dict
+    clean_list = _nest_list(depth, 'plain')
+    assert seal.backstop(clean_list) is clean_list
+
+    # backstop: deep token is masked, sibling subtree retains identity
+    sibling = {'keep': 'same'}
+    dirty = {'sibling': sibling, 'deep': _nest_dict(depth, f'leaked {token}')}
+    scrubbed = seal.backstop(dirty)
+    assert scrubbed is not dirty
+    assert scrubbed['sibling'] is sibling
+    assert _unwrap_dict(scrubbed['deep'], depth) == 'leaked ***'
+
+    dirty_list = _nest_list(depth, f'in-list {token}')
+    scrubbed_list = seal.backstop(dirty_list)
+    assert scrubbed_list is not dirty_list
+    assert _unwrap_list(scrubbed_list, depth) == 'in-list ***'
+
+    # seal_copies + client_record + escape_record on >1000-deep structures
+    deep_secret = _nest_dict(depth, f'v={secret}')
+    client_copy, stored_copy = seal.seal_copies(deep_secret, [secret], lambda text: seal.seal_token(1, key, aad, text))
+    assert _unwrap_dict(client_copy, depth) == 'v=***'
+    stored_leaf = _unwrap_dict(stored_copy, depth)
+    assert secret not in stored_leaf and seal.TOKEN_START in stored_leaf
+
+    sealed_record = {seal.SEAL_STAMP: seal.SEAL_VERSION, 'body': stored_copy}
+    served = seal.client_record(sealed_record)
+    assert _unwrap_dict(served['body'], depth) == 'v=***'
+
+    escaped = seal.escape_record({'body': _nest_list(depth, f'raw{seal.TOKEN_START}')})
+    assert _unwrap_list(escaped['body'], depth) == f'raw{seal.ESCAPE}{seal.TOKEN_START}'
+
+
+def test_run_log_seal_walkers_reject_cycles_and_allow_shared_dag_nodes():
+    """Cyclic dicts/lists raise ValueError instead of looping forever; shared non-cyclic subtrees still work."""
+    cyclic_dict: dict = {}
+    cyclic_dict['self'] = cyclic_dict
+
+    cyclic_list: list = []
+    cyclic_list.append(cyclic_list)
+
+    for cyclic in (cyclic_dict, cyclic_list):
+        with pytest.raises(ValueError, match='cyclic container'):
+            seal._walk(cyclic, seal.escape)
+        with pytest.raises(ValueError, match='cyclic container'):
+            seal.backstop(cyclic)
+        with pytest.raises(ValueError, match='cyclic container'):
+            seal.seal_copies(cyclic, ['secret-val'], lambda text: f'<{text}>')
+
+    # Non-cyclic shared reference (DAG) must succeed in every walker
+    shared = {'v': 'secret-val'}
+    dag = {'a': shared, 'b': [shared]}
+    assert seal._walk(dag, lambda s: s.upper()) == {'a': {'v': 'SECRET-VAL'}, 'b': [{'v': 'SECRET-VAL'}]}
+    assert seal.backstop(dag) is dag
+    client_copy, stored_copy = seal.seal_copies(dag, ['secret-val'], lambda text: f'<{text}>')
+    assert client_copy == {'a': {'v': '***'}, 'b': [{'v': '***'}]}
+    assert stored_copy == {'a': {'v': '<secret-val>'}, 'b': [{'v': '<secret-val>'}]}
+
+
+def test_client_chunk_normalizes_exponent_overflow_and_preserves_finite():
+    overflow = '{"type":"event","event":"output","body":{"v":1e309}}\n'
+    assert seal.client_chunk(overflow) == '{"type":"event","event":"output","body":{"v":null}}\n'
+    finite = '{"type":"event","event":"output","body":{"v":1e308}}\n'
+    assert seal.client_chunk(finite) == finite

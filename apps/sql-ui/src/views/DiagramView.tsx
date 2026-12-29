@@ -56,6 +56,9 @@ export interface DiagramViewProps {
 const styles = {
 	root: {
 		flex: 1,
+		// A TabPanel body is a block, where `flex` has no effect: without an
+		// explicit height the canvas (a percentage height) collapses to zero.
+		height: '100%',
 		minHeight: 0,
 		minWidth: 0,
 		position: 'relative',
@@ -75,7 +78,7 @@ const styles = {
 		border: '1px solid var(--rr-border)',
 		borderRadius: 6,
 		padding: '6px 8px',
-		boxShadow: '0 1px 4px rgba(0,0,0,.08)',
+		boxShadow: '0 1px 4px var(--rr-shadow-widget)',
 	} as CSSProperties,
 
 	toolbarInfo: {

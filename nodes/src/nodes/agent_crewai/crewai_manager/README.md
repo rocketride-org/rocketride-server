@@ -5,10 +5,6 @@ sidebar_position: 4
 description: "CrewAI Manager node: runs a hierarchical CrewAI crew over connected subagents and combines their outputs into one answer."
 ---
 
-<head>
-  <title>CrewAI Manager - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 Hierarchical [CrewAI](https://docs.crewai.com/) manager node. Fans out to all connected `CrewAI Subagent` nodes, assembles a `Process.hierarchical` Crew, and synthesizes their outputs into a final answer. Can also be invoked as a tool by other agents via `<nodeId>.run_agent` for cross-framework nesting.

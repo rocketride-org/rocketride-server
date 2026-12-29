@@ -16,9 +16,13 @@
 
 import React, { useState } from 'react';
 import { Copy, Plus } from 'lucide-react';
-import { Ask, SettingsButton, SettingsCard } from '../../../components/settings/SettingsParts';
+import { Ask, CardTitle } from '../../../components/settings/SettingsParts';
+import { InputField } from '../../../components/input-field/InputField';
+import { ToggleGroup } from '../../../components/toggle-group/ToggleGroup';
 import type { ApiKeyRecord, TeamRecord } from '../types';
 import { DEFAULT_TEAM_PERMS, PermGrid, parseWireDate } from './shared';
+import { Button } from '../../../components/button/Button';
+import { Card } from '../../../components/card/Card';
 
 // =============================================================================
 // PROPS
@@ -229,21 +233,21 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 			<p className="rr-set-lead">Keys let your own code call your endpoints and MCP servers. A key acts as you, so keep it out of shared code.</p>
 
 			{fresh && (
-				<SettingsCard>
+				<Card>
 					<p className="rr-set-p">
 						<b>{fresh.name}</b> is ready. Copy it now: it will not be shown again.
 					</p>
 					<div className="rr-set-secret">
 						<code>{fresh.key}</code>
-						<SettingsButton onClick={() => void copyText(fresh.key).then(setCopied)}>
+						<Button variant="secondary" onClick={() => void copyText(fresh.key).then(setCopied)}>
 							<Copy size={14} aria-hidden="true" />
 							{copied ? 'Copied' : 'Copy'}
-						</SettingsButton>
+						</Button>
 					</div>
-				</SettingsCard>
+				</Card>
 			)}
 
-			<SettingsCard header="Your keys">
+			<Card header={<CardTitle>Your keys</CardTitle>}>
 				{shown.length === 0 && <p className="rr-set-empty">No keys yet.</p>}
 				{shown.map((k) => {
 					const parts = [teamScope(k), endpointScope(k), k.createdAt ? `created ${day(k.createdAt)}` : '', `last used ${k.lastUsedAt ? day(k.lastUsedAt) : 'never'}`, k.expiresAt ? `expires ${day(k.expiresAt)}` : ''].filter(Boolean);
@@ -254,9 +258,9 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 									<b>{k.name}</b>
 									<span>{parts.join(' · ')}</span>
 								</div>
-								<SettingsButton variant="ghost" aria-expanded={asking === k.id} disabled={asking === k.id} onClick={() => setAsking(k.id)}>
+								<Button variant="ghost" aria-expanded={asking === k.id} disabled={asking === k.id} onClick={() => setAsking(k.id)}>
 									Revoke
-								</SettingsButton>
+								</Button>
 							</div>
 							{asking === k.id && (
 								<Ask yes="Revoke" busy={busy} onYes={() => void revoke(k.id)} onNo={() => setAsking(null)}>
@@ -267,8 +271,8 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 					);
 				})}
 				<form className="rr-set-inline" onSubmit={(e) => void create(e)} noValidate>
-					<input
-						className={`rr-set-input${error ? ' is-error' : ''}`}
+					<InputField
+						invalid={Boolean(error)}
 						value={name}
 						onChange={(e) => {
 							setName(e.target.value);
@@ -278,37 +282,33 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 						aria-label="Key name"
 						maxLength={80}
 					/>
-					<SettingsButton variant="ghost" aria-expanded={scoping} aria-controls="rr-key-scope" onClick={() => setScoping(!scoping)}>
+					<Button variant="ghost" aria-expanded={scoping} aria-controls="rr-key-scope" onClick={() => setScoping(!scoping)}>
 						Scope
-					</SettingsButton>
-					<SettingsButton type="submit" variant="primary" disabled={busy}>
+					</Button>
+					<Button type="submit" variant="primary" disabled={busy}>
 						<Plus size={14} aria-hidden="true" />
 						Create key
-					</SettingsButton>
+					</Button>
 				</form>
 				{scoping && (
 					<div id="rr-key-scope" className="rr-set-form" role="group" aria-label="The new key's scope">
-						<div className="rr-set-field" role="radiogroup" aria-label="Team">
+						<div className="rr-set-field" role="group" aria-label="Team">
 							<span>Team</span>
 							<p className="rr-set-note">{teamId ? `The key works through ${teamName} only${teamId === homeTeamId ? ', your home team' : ''}. Reordering your teams never moves it.` : 'The key works through every team you are on, in your team order at each call.'}</p>
-							<div className="rr-set-pick">
-								{[{ id: '', name: 'Every team' }, ...teams].map((t) => (
-									<label key={t.id}>
-										<input
-											type="radio"
-											name="rr-key-team"
-											checked={teamId === t.id}
-											onChange={() => {
-												// Permissions are team-relative; reset on scope change
-												setPickedTeam(t.id);
-												setPickedPerms([]);
-												setError(null);
-											}}
-										/>
-										<span>{t.name}</span>
-									</label>
-								))}
-							</div>
+							<ToggleGroup
+								wrap
+								aria-label="Team"
+								options={[{ id: '', label: 'Every team' }, ...teams.map((t) => ({ id: t.id, label: t.name }))]}
+								value={teamId}
+								onChange={(id) => {
+									// ToggleGroup reports a press of the option already on: the scope did not change, so the permissions stay
+									if (id === teamId) return;
+									// Permissions are team-relative; reset on scope change
+									setPickedTeam(id);
+									setPickedPerms([]);
+									setError(null);
+								}}
+							/>
 						</div>
 						{teamId && (
 							<div className="rr-set-field" role="group" aria-label="Permissions">
@@ -325,8 +325,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 						<div className="rr-set-field">
 							<span>Endpoints</span>
 							<p className="rr-set-note">An exact developerId.pipelineId.source, or developerId.pipelineId.* for every source of one pipeline. Separate several with spaces or commas.</p>
-							<input
-								className="rr-set-input"
+							<InputField
 								value={endpoints}
 								onChange={(e) => {
 									setEndpoints(e.target.value);
@@ -344,7 +343,7 @@ export const ApiKeysPanel: React.FC<ApiKeysPanelProps> = ({ keys, teams, homeTea
 						{error}
 					</p>
 				)}
-			</SettingsCard>
+			</Card>
 		</div>
 	);
 };
