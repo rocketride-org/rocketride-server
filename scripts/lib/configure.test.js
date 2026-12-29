@@ -96,10 +96,12 @@ test('a SanitizeFull engine is configured once, with the libraries of its own tr
 	assert.deepStrictEqual(await run(engine, 'engine:configure', 'SanitizeFull'), []);
 });
 
-test('the engine is configured again after a configure for another build failed', options, async () => {
+test('the engine is configured again without its cache or after a failed configure', options, async () => {
 	fs.mkdirSync(await vcpkg.getVcpkgInstalledDir(), { recursive: true });
 	await run(engine, 'engine:configure', 'Release');
 	assert.deepStrictEqual(await run(engine, 'engine:configure', 'Release'), []);
+	fs.rmSync(path.join(root, 'build', 'CMakeCache.txt'));
+	assert.deepStrictEqual(await run(engine, 'engine:configure', 'Release'), ['empty cache']);
 	for (const fails of ['configure', 'generate']) {
 		await run(engine, 'engine:configure', 'RelWithDebInfo', { fails });
 		assert.deepStrictEqual(await run(engine, 'engine:configure', 'Release'), ['empty cache']);

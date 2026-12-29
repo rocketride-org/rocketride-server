@@ -529,7 +529,9 @@ async function isConfigured(cmakeConfig) {
 	if (cmakeConfig && (await getState('server.buildType')) !== cmakeConfig) return false;
 
 	// The state is of the last configure that succeeded; a later one may have failed
-	if (!(await exists(path.join(BUILD_ROOT, cmake.CONFIGURED_FILE)))) return false;
+	for (const file of ['CMakeCache.txt', cmake.CONFIGURED_FILE]) {
+		if (!(await exists(path.join(BUILD_ROOT, file)))) return false;
+	}
 
 	// Check vcpkg packages are installed (manifest or classic path)
 	const vcpkgInstalled = await vcpkg.getVcpkgInstalledDir({ cmakeConfig });
