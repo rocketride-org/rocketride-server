@@ -437,9 +437,9 @@ class CrewBase(AgentBase):
 
         Used by all three CrewAI drivers to weave their `instructions` config
         field into the CrewAI Agent's backstory.  Without this, instructions
-        loaded by `AgentBase.__init__` (and copied onto the Question by
-        `AgentBase.run_agent` via `addInstruction`) never reach CrewAI — Crew
-        only ever sees what's in `Agent(backstory=...)` and `Task(description=...)`.
+        loaded by `AgentBase.__init__` never reach CrewAI, which only sees
+        `Agent(backstory=...)` and `Task(description=...)`.  They are on the
+        Question as well only while `INSTRUCTIONS_ON_QUESTION` is set.
 
         Empty/whitespace-only entries are dropped.  If no instructions remain
         after cleaning, the backstory is returned unchanged.
