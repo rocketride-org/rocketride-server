@@ -340,6 +340,80 @@ def test_guard_a_list_of_calls_that_is_not_json_never_runs_in_part(raw, parallel
     assert whole is None or len(whole.tool_calls) == 2
 
 
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize(
+    'entry',
+    [
+        '{"args":{}}',
+        '\nCall 2: {"args":{}}',
+        '{"name":"crm.list","args":{}}',
+        ' Call 2: {"name":"crm.list"}',
+        '\nCall 2: {"name":"crm.list","arguments":{}}',
+        '"x"',
+        ' null',
+    ],
+)
+def test_a_labelled_list_with_an_invalid_entry_does_not_run_its_first_call(entry, parallel):
+    """As the same list without the label. The label only stops it from being JSON."""
+    call = json.dumps(CALLS[0])
+    assert protocol.parse_reply(f'[Call 1: {call},{entry}]', allow_parallel=parallel) is None
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize(
+    ('before', 'after'),
+    [
+        ('The range is [0, 1).\n', ', then I will answer.'),
+        ('Note [1].\n', ', "then" I will answer.'),
+        ('Note [1].\n', ',\n{"type":"final","content":"Answer."}'),
+    ],
+)
+def test_guard_a_comma_after_a_call_does_not_make_a_list(before, after, parallel):
+    """Guard: it takes another entry, and a bracket that is still open at the call. A citation closes its own."""
+    raw = before + json.dumps(CALLS[0]) + after
+    assert len(protocol.parse_reply(raw, allow_parallel=parallel).tool_calls) == 1
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize('cut_off', ['{"type":"final","content":"cut off\n', "{type:'final',content:'cut off\n"])
+@pytest.mark.parametrize(
+    'call',
+    [
+        json.dumps(CALLS[0]),
+        json.dumps(CALLS[0], indent=2),
+        BATCH,
+        ARRAY,
+        json.dumps(CALLS, indent=2),
+        '```json\n' + json.dumps(CALLS[0]),
+        '{"name":"crm.get","args":{},"type":"tool_call"}',
+        '{"type":"tool_call","name":"crm.get","args":{"q":"a "b" c"}}',
+    ],
+    ids=['one', 'pretty', 'batch', 'array', 'pretty_array', 'open_fence', 'type_last', 'broken'],
+)
+def test_a_final_that_never_closes_does_not_hide_a_call_after_it(call, cut_off, parallel):
+    raw = '{"type":"final","content":"Answer."}\n' + cut_off + call
+    assert protocol.parse_reply(raw, allow_parallel=parallel) is None
+    problem, _excerpt, _remedy = protocol._diagnose(raw, allow_parallel=parallel)
+    assert problem == 'combined a final answer with a pending tool call.'
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize(
+    'rest',
+    [
+        '',
+        ' and more.\nThen a line.',
+        ' as in {"type":"tool_call","name":"x","args":{}}',
+        '\n```json\n{"type":"tool_call","name":"x","args":{}}\n```',
+        '\n```json\n[{"type":"tool_call","name":"x","args":{}}]\n```\nThat is how.',
+    ],
+)
+def test_guard_a_final_that_never_closes_leaves_the_first_answer_standing(rest, parallel):
+    """Guard: nothing is pending with no call on a line of its own after it, or only one that a closed block quotes."""
+    raw = '{"type":"final","content":"Answer."}\n{"type":"final","content":"cut off' + rest
+    assert protocol.parse_reply(raw, allow_parallel=parallel).content == 'Answer.'
+
+
 @pytest.mark.parametrize('kind', ['function', None])
 def test_a_batch_entry_with_a_type_of_its_own_runs(kind):
     """The list already says its entries are calls. Models copy ``"type":"function"`` from other tool formats."""

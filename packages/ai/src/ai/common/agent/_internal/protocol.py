@@ -117,6 +117,13 @@ _TYPE_FIRST = re.compile(
 #: full-width colon in its place, curly quotes, or a key that lost its closing quote. Group 1 is the type.
 _MISWRITTEN_TYPE = re.compile(r'\{\s*["“”]type["“”]?\s*[:：=]?\s*["“”]?(tool_calls?)["“”]')
 
+#: A line that opens with an object, or an array of them, and names a tool call's type, on that line or right after
+#: the brace. Group 1 is the type.
+_CALL_LINE = re.compile(r'(?<=[\r\n])[ \t]*(?:\[\s*)?\{(?:\s*|[^\r\n]*)"type"\s*:\s*"(tool_calls?)"')
+
+#: What follows a call in a list: a comma and an object, an array, a string or null, with a short label before it or not.
+_NEXT_ENTRY = re.compile(r'\s*,\s*(?:[^\s{}\[\]",:][^{}\[\]",:\r\n]{0,40}:\s*)?(?:[{\["]|null\b)')
+
 #: An envelope type, or a tool call's arguments, named in text. Group 1 is the type, group 2 the ``args`` key.
 #: Looked for when an object's own members do not say what it is.
 _NAMED_MEMBER = re.compile(r'"type"\s*:\s*"(tool_calls?|final)"|"(args)"\s*:')
@@ -342,7 +349,8 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
     After a parsed final, a new closed markdown block quotes an example. Its objects are not
     pending work. A call outside that block, or inside an unclosed block, still counts. A broken
     `final`, its keys unquoted included, after a parsed final is yielded and read past to its closing, so it cannot hide a
-    call that follows it; one that never closes still ends the walk.
+    call that follows it. One that never closes ends the walk, after the first call that opens a line
+    of its own past it (``_call_on_a_later_line``).
 
     An object that does not parse is read by its own members (``_own_members``): its type, or a
     tool call's name and arguments with no type. When it has neither, what its own text names
@@ -404,6 +412,9 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             yield 'final', None, at
             # After a parsed final, one that closes is read past, as a broken final is below.
             if not (final_end and end is not None):
+                call = _call_on_a_later_line(text, at, final_end) if final_end else None
+                if call:
+                    yield call
                 return
             read_to = end
             continue
@@ -460,11 +471,31 @@ def _envelopes(text: str, *, allow_code: bool = True) -> Iterator[Tuple[str, Any
             # after it is set aside like the answer's own trailing text: a tool call after it is
             # still pending work. Anywhere else an unparsed envelope ends the walk.
             if parsed is None and not (kind == 'final' and final_end and end is not None):
+                call = _call_on_a_later_line(text, at, final_end) if kind == 'final' and final_end else None
+                if call:
+                    yield call
                 return
         if end is None:
             # It never closes, so the rest of the text is inside it.
             break
         read_to = end
+    return None
+
+
+def _call_on_a_later_line(text: str, at: int, final_end: int) -> Optional[Tuple[str, None, int]]:
+    """
+    The first tool call that opens a line after a broken `final` at `at` that never closes, or None.
+
+    That `final` would otherwise hide every line after it. As without it, a closed markdown block after the
+    parsed final that ends at `final_end` quotes an example.
+    """
+    fences, fenced = _closed_fences(text), (0, 0)
+    for call in _CALL_LINE.finditer(text, at + 1):
+        opens = text.index('{', call.start())
+        while fenced[1] <= opens:
+            fenced = next(fences, (len(text), len(text)))
+        if not final_end <= fenced[0] <= opens < fenced[1]:
+            return call.group(1), None, opens
     return None
 
 
@@ -718,14 +749,21 @@ def _containers_before(text: str, at: int) -> Tuple[List[int], int]:
             prose = min(prose, len(stack))
 
 
-def _another_call_follows(text: str, at: int) -> bool:
-    """Whether a call stands at `at`, with a comma after it and another call later on, in a sentence or not."""
+def _is_in_a_list(text: str, at: int, bracket_open: bool) -> bool:
+    """
+    Whether a call stands at `at` with a comma after it and another entry of a list after that.
+
+    Another call anywhere later is one. When a bracket is open at the call, so is whatever ``_NEXT_ENTRY`` reads.
+    """
     try:
         call, end = json.JSONDecoder().raw_decode(text, at)
     except (ValueError, RecursionError):
         return False
+    if call.get('type') not in _TOOL_CALL_KINDS:
+        return False
     rest = text[end:].lstrip()
-    return call.get('type') in _TOOL_CALL_KINDS and rest.startswith(',') and bool(_mentions(rest)[0])
+    calls, _kinds, _finals, args = _mentions(rest) if rest.startswith(',') else ([], [], [], [])
+    return bool(calls or args or (bracket_open and _NEXT_ENTRY.match(text, end)))
 
 
 def _call_array(raw: str) -> Optional[Tuple[Dict[str, Any], int]]:
@@ -744,9 +782,10 @@ def _call_array(raw: str) -> Optional[Tuple[Dict[str, Any], int]]:
     if any(raw[start] == '{' for start in containers[prose:]):
         return None
     if len(containers) == prose:
-        # The brackets before the call are prose. Yet with a comma and another call after it, one of them may
+        # The brackets before the call are prose. Yet with a comma and another entry after it, one of them may
         # open a list of calls, with a label or a stray quote in it: do not run the first and drop the rest.
-        listed = raw.find('[', 0, at) >= 0 and _another_call_follows(raw, at)
+        bracket_open = any(raw[start] == '[' for start in containers)
+        listed = raw.find('[', 0, at) >= 0 and _is_in_a_list(raw, at, bracket_open)
         return ({'type': 'tool_calls', 'calls': None}, len(raw)) if listed else None
     start = containers[prose]
     try:

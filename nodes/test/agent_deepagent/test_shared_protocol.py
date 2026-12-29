@@ -113,8 +113,8 @@ def by_deal(invocations):
 @pytest.mark.parametrize('prefix', ['', 'Note [1].\n'])
 def test_parallel_tools_execute_and_feed_the_next_turn(run, as_array, prefix):
     # Each call waits for the other to start. Dispatched one after the other, the first would wait alone,
-    # the barrier would break, and the tool would fail instead of answering.
-    both_started = threading.Barrier(2, timeout=10)
+    # the barrier would break, and the tool would fail instead of answering. The timeout only ends that wait.
+    both_started = threading.Barrier(2, timeout=60)
     calls = [
         {'type': 'tool_call', 'name': 'crm.get_deal', 'args': {'deal_id': 41}},
         {'type': 'tool_call', 'name': 'crm.get_deal', 'args': {'deal_id': 42}},
