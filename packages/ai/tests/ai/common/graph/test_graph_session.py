@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 import pytest
 
 from ai.common.graph import GraphGlobalBase, GraphInstanceBase
-from ai.common.schema import Question, QuestionType
+from ai.common.schema import Answer, Question, QuestionType
 
 #: The sentence the refusing fakes raise, as a gateway would word it.
 REFUSAL = 'the graph door needs Postgres with Apache AGE; set RR_DB_BROKER_URL and RR_DB_BROKER_TOKEN'
@@ -152,7 +152,10 @@ class _Lanes:
 
     def invoke(self, request):
         self.asks.append(request)
-        return types.SimpleNamespace(answer={'isValid': 'true', 'query': QUERY})
+        # The LLM node's reply to a JSON question: an Answer holding one JSON item
+        reply = Answer(expectJson=True)
+        reply.setAnswer({'isValid': 'true', 'query': QUERY})
+        return reply
 
 
 def _make(cls, glb):

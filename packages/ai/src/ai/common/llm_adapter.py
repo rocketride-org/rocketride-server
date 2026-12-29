@@ -329,24 +329,33 @@ def debug_usage_failure(exc: BaseException) -> None:
 _GENERIC_LANGCHAIN_PACKAGES = frozenset({'core', 'community', 'experimental', 'classic'})
 
 
-def usage_provider_name(node_provider: Any) -> str:
-    """Return the provider a usage counter names for a call an LLM node made: the node itself.
+#: The kind a node's name opens with: what it takes or makes, never whose model it calls
+_NODE_KINDS = ('llm_', 'image_', 'audio_', 'video_')
 
-    The node's provider name (its protocol, as ``ChatBase`` is built with it)
-    without its namespace, its ``llm_`` or ``image_`` kind and its ``vision_``
-    part: ``rocketride.llm_deepseek`` is ``deepseek``,
-    ``rocketride.image_vision_openai`` is ``openai``, ``rocketride.llm_nebius``
-    is ``nebius``. A node on another provider's client (the
-    OpenAI-compatible ones on ``ChatOpenAI``) is named for itself, never for
-    that client. Empty for no name.
+#: The part after the kind that says what the node does with the model: neither names the provider
+_NODE_ROLES = ('vision_', 'generate_')
+
+
+def usage_provider_name(node_provider: Any) -> str:
+    """Return the provider a usage counter names for a call a node made: the node itself.
+
+    The node's provider name (its protocol, as ``ChatBase`` is built with it,
+    or a media node's ``settings.node.provider``) without its namespace, its
+    kind (``llm_``, ``image_``, ``audio_`` or ``video_``) and its role
+    (``vision_`` or ``generate_``): ``rocketride.llm_deepseek`` is
+    ``deepseek``, ``rocketride.image_vision_openai`` is ``openai``,
+    ``rocketride.llm_nebius`` is ``nebius``, ``rocketride.image_generate_openai``
+    is ``openai`` and ``rocketride.audio_generate_gemini`` is ``gemini``. A
+    node on another provider's client (the OpenAI-compatible ones on
+    ``ChatOpenAI``) is named for itself, never for that client. Empty for no
+    name.
     """
     name = str(node_provider or '').strip().rpartition('.')[2]
-    for kind in ('llm_', 'image_'):
-        if name.startswith(kind):
-            name = name[len(kind) :]
-            break
-    if name.startswith('vision_'):
-        name = name[len('vision_') :]
+    for prefixes in (_NODE_KINDS, _NODE_ROLES):
+        for prefix in prefixes:
+            if name.startswith(prefix):
+                name = name[len(prefix) :]
+                break
     return name
 
 

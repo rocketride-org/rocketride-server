@@ -133,11 +133,18 @@ def test_the_provider_of_a_langchain_model_with_no_node_is_its_integration_packa
         ('rocketride.llm_nebius', 'nebius'),
         ('rocketride.image_vision_openai', 'openai'),
         ('rocketride.image_vision_gemini', 'gemini'),
+        # The media nodes: the kind (image, audio, video) and the generate part name no provider
+        ('rocketride.image_generate_gemini', 'gemini'),
+        ('rocketride.audio_generate_gemini', 'gemini'),
+        ('rocketride.video_generate_gemini', 'gemini'),
+        ('rocketride.image_generate_openai', 'openai'),
+        ('rocketride.image_generate_local', 'local'),
+        ('image_generate_gemini', 'gemini'),
         ('', ''),
     ],
 )
 def test_a_call_an_llm_node_makes_is_named_for_the_node(node_provider, named):
-    """R520: the node's provider name without its namespace, kind and vision part, never the client it calls through."""
+    """R520: the node's provider name without its namespace, kind and role part, never the client it calls through."""
     from ai.common.llm_adapter import usage_provider_name
 
     assert usage_provider_name(node_provider) == named

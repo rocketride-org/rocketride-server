@@ -181,14 +181,16 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"chat-latest": {
 					"title": "Chat Latest",
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-6.2-astra": {
@@ -196,7 +198,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-6.2-sol": {
@@ -204,7 +207,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-6.1-terra": {
@@ -212,7 +216,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-6.1-sol": {
@@ -220,7 +225,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-6-sol": {
@@ -228,7 +234,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-6-luna": {
@@ -236,7 +243,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-6-astra": {
@@ -244,7 +252,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.6-sol": {
@@ -252,7 +261,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.6-terra": {
@@ -260,7 +270,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.6-luna": {
@@ -268,7 +279,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.5": {
@@ -276,7 +288,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.5-pro": {
@@ -284,7 +297,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.4-mini": {
@@ -292,7 +306,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.4-nano": {
@@ -301,7 +316,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.4": {
@@ -310,7 +326,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.4-pro": {
@@ -319,7 +336,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1050000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.3-chat-latest": {
@@ -327,7 +345,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.2": {
@@ -336,7 +355,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.2-chat-latest": {
@@ -344,7 +364,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.1": {
@@ -353,7 +374,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5.1-chat-latest": {
@@ -361,7 +383,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5": {
@@ -370,7 +393,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5-mini": {
@@ -379,7 +403,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5-nano": {
@@ -388,7 +413,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 400000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-5-chat-latest": {
@@ -396,7 +422,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-oss-120b": {
@@ -423,7 +450,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"o3": {
@@ -432,7 +460,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"o4-mini": {
@@ -441,7 +470,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-4.1": {
@@ -449,7 +479,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-4.1-mini": {
@@ -457,7 +488,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-4.1-nano": {
@@ -465,7 +497,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1047576 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 32768 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"o3-mini": {
@@ -483,7 +516,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 100000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-4o-mini": {
@@ -491,7 +525,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-4o": {
@@ -499,7 +534,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 16384 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-4-turbo": {
@@ -507,7 +543,8 @@
 					"deprecated": true,
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 128000 },
-						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 }
+						{ "name": "modelOutputTokens", "type": "constant", "default": 4096 },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"gpt-4-turbo-preview": {

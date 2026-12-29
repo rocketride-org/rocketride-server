@@ -23,8 +23,11 @@ const ICON = 22;
 
 /** The start screen's prompt box. */
 export const BUILDER_PROMPT = '[data-rr-tour="builder-prompt"]';
-/** The start screen's connect chip (in the prompt box, while no model is ready). */
-export const BUILDER_CONNECT = '[data-rr-tour="builder-connect"]';
+/**
+ * The start screen's connect chip, while no model is ready. The same chip names the model once one is
+ * (ConnectChip marks it so), and then the connect stop and the connect finish do not apply.
+ */
+export const BUILDER_CONNECT = '[data-rr-tour="builder-connect"]:not([data-rr-model-ready])';
 /** The start screen's starting points. */
 export const BUILDER_IDEAS = '[data-rr-tour="builder-ideas"]';
 /** The start screen's "Your apps" list (only once the user has an app). */

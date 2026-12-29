@@ -59,6 +59,7 @@ _STUB_MODULE_NAMES = (
     'ai.common',
     'ai.common.agent',
     'ai.common.agent._internal',
+    'ai.common.agent._internal.answer',
     'ai.common.agent._internal.host',
     'ai.common.agent.types',
     'ai.common.schema',
@@ -104,6 +105,11 @@ def _build_stubs() -> dict:
     mod_agent_internal_host = types.ModuleType('ai.common.agent._internal.host')
     mod_agent_internal_host.AgentHostServices = object
 
+    # No finding these tests give is a list of items, so the fallback joins them as text
+    # (the list case runs on the real reader in test_delegate_media.py)
+    mod_agent_internal_answer = types.ModuleType('ai.common.agent._internal.answer')
+    mod_agent_internal_answer.items_reply = lambda text: None
+
     mod_agent_types = types.ModuleType('ai.common.agent.types')
     mod_agent_types.AgentRunResult = object
     mod_agent_types.AGENT_TOOL_INPUT_SCHEMA = {}
@@ -122,6 +128,7 @@ def _build_stubs() -> dict:
         'ai.common': mod_ai_common,
         'ai.common.agent': mod_agent,
         'ai.common.agent._internal': mod_agent_internal,
+        'ai.common.agent._internal.answer': mod_agent_internal_answer,
         'ai.common.agent._internal.host': mod_agent_internal_host,
         'ai.common.agent.types': mod_agent_types,
         'ai.common.schema': mod_schema,

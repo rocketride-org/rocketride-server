@@ -22,13 +22,13 @@
  * VSCode extension bridge) answers it; no persistence prop is threaded.
  */
 
-import React, { useMemo } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { GridCellComponent as CellComponent } from 'shell';
 import { Card } from 'shell';
 import { CardDataGrid } from 'shell';
 import { badgeEl, mutedEl } from 'shell';
-import type { CellBadgeVariant, GridColumnDefinition } from 'shell';
+import type { CellBadgeVariant, GridColumnDefinition, IGridFilterDef } from 'shell';
 import type { ActivityEvent, DashboardEvent, TaskEvent } from '../types';
 import { formatTime } from 'shell';
 
@@ -80,6 +80,27 @@ const TONE_VARIANTS: Record<EventTone, CellBadgeVariant> = {
 	warning: 'warning',
 	system: 'muted',
 };
+
+/** Every event type the Type filter offers, in the order it lists them. */
+const EVENT_KINDS = ['connect', 'disconnect', 'task', 'engine', 'iglobal', 'system', 'security'];
+
+/**
+ * The filter strip key of the Type filter. It is deliberately NOT a row
+ * field: the grid's own predicate skips keys a row lacks, and matches a
+ * string by containment ('connect' would also match 'disconnect'), so this
+ * panel applies the type itself, exactly, from the committed value.
+ */
+const TYPE_FILTER_KEY = 'type';
+
+/** The filter strip: one Type selector (the grid's search stays in its title bar). */
+const FILTER_DEFS: IGridFilterDef[] = [
+	{
+		key: TYPE_FILTER_KEY,
+		label: 'Type',
+		type: 'select',
+		options: [{ value: '', label: 'Any type' }, ...EVENT_KINDS.map((kind) => ({ value: kind, label: kind }))],
+	},
+];
 
 // =============================================================================
 // STYLES
@@ -202,6 +223,10 @@ export function getEventDisplay(event: ActivityEvent): IEventDisplay {
 	if (event.source === 'task') {
 		return { ...getTaskEventDisplay(event.body), timestamp: event.receivedAt };
 	}
+	if (event.source === 'map') {
+		// An engine started or ended, or an IGlobal set was built, marked for release or ended
+		return { tone: event.body.warning ? 'warning' : 'system', label: event.body.kind, message: event.body.message, timestamp: event.receivedAt };
+	}
 	return { ...getDashboardEventDisplay(event.body), timestamp: event.receivedAt };
 }
 
@@ -211,15 +236,31 @@ export function getEventDisplay(event: ActivityEvent): IEventDisplay {
 
 /**
  * Activity grid — live stream of server events (connections, task lifecycle,
- * errors) as a CardDataGrid fed by the host's event feed (LOCAL mode: each
- * poll / push hands down a new events array, applied silently).
+ * engines and IGlobal sets, errors) as a CardDataGrid fed by the host's event
+ * feed (LOCAL mode: each poll / push hands down a new events array, applied
+ * silently). A Type filter in the grid's filter strip narrows the stream to
+ * one event type, since engine and IGlobal events are frequent.
  *
  * @param props - {@link IActivityPanelProps}.
  * @returns The card-hosted grid.
  */
 export const ActivityPanel: React.FC<IActivityPanelProps> = ({ events }) => {
+	// The committed Type filter ('' for any type), read off the grid's strip.
+	const [kindFilter, setKindFilter] = useState('');
+
+	/**
+	 * Take the strip's committed values (debounced by the grid) and keep the
+	 * Type value; the grid applies the rest (header-popup filters) itself.
+	 *
+	 * @param values - The committed filter record.
+	 */
+	const handleFiltersChange = useCallback((values: Record<string, string | string[]>) => {
+		const value = values[TYPE_FILTER_KEY];
+		setKindFilter(typeof value === 'string' ? value : '');
+	}, []);
+
 	// Flatten each event into a display row (newest first, as delivered).
-	const rows = useMemo<ActivityRow[]>(
+	const allRows = useMemo<ActivityRow[]>(
 		() =>
 			events.map((event) => {
 				const display = getEventDisplay(event);
@@ -227,6 +268,9 @@ export const ActivityPanel: React.FC<IActivityPanelProps> = ({ events }) => {
 			}),
 		[events]
 	);
+
+	// The Type filter matches the type exactly ('connect' is not 'disconnect').
+	const rows = useMemo<ActivityRow[]>(() => (kindFilter ? allRows.filter((row) => row.kind === kindFilter) : allRows), [allRows, kindFilter]);
 
 	/**
 	 * Event stream column definitions — DOM formatters from the stock cell
@@ -253,7 +297,7 @@ export const ActivityPanel: React.FC<IActivityPanelProps> = ({ events }) => {
 				field: 'kind',
 				rrType: 'enum',
 				rrDefault: true,
-				rrDescription: 'Event category derived from the wire action: connect / disconnect (connection lifecycle), task (task lifecycle), security (rejected auth), system (registry and monitor changes).',
+				rrDescription: 'Event category derived from the wire action: connect / disconnect (connection lifecycle), task (task lifecycle), engine (an engine started or ended), iglobal (an IGlobal set was built, marked for release or ended), security (rejected auth), system (registry and monitor changes).',
 				width: 130,
 				headerSort: true,
 				// Badge tinted by the event tone (success / info / warning / muted).
@@ -279,9 +323,10 @@ export const ActivityPanel: React.FC<IActivityPanelProps> = ({ events }) => {
 			{/* ── Activity stream ──────────────────────────────────────────
 			    The grid IS the card: its header carries the title, the live
 			    event count (`actions`), and the search box — the stream can
-			    grow to 200 events, so search stays on. */}
+			    grow to 200 events, so search stays on. The filter strip under
+			    it holds the Type selector. */}
 			<Card noBodyPadding>
-				<CardDataGrid<ActivityRow> title="Activity Stream" actions={<span style={styles.headerCount}>{events.length} events</span>} columns={columns} data={rows} tableId="server-activity" emptyTitle="No activity yet" emptyDescription="Events will appear here as connections and tasks change." />
+				<CardDataGrid<ActivityRow> title="Activity Stream" actions={<span style={styles.headerCount}>{kindFilter ? `${rows.length} of ${events.length} events` : `${events.length} events`}</span>} columns={columns} data={rows} filters={FILTER_DEFS} onFiltersChange={handleFiltersChange} tableId="server-activity" emptyTitle="No activity yet" emptyDescription="Events will appear here as connections, tasks and engines change." />
 			</Card>
 		</>
 	);

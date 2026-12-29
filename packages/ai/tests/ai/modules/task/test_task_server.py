@@ -891,6 +891,37 @@ async def test_cleanup_tasks_skips_running_task(monkeypatch):
     ts.remove_task.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_cleanup_tasks_looks_at_the_runtimes_leftovers_though_a_task_fails(monkeypatch):
+    """
+    A pass asks the runtime to remove its leftovers whatever becomes of the tasks (#4352).
+
+    A task whose removal raises ends the pass there and meets every later one, so a look that came after the
+    tasks would never be reached.
+    """
+    from ai.modules.task import task_server as ts_mod
+
+    # Three passes of the body, then the wait raises; this module's sleep only
+    patch_module_sleep(monkeypatch, ts_mod, break_after(2, _LoopBreak))
+    monkeypatch.setattr(ts_mod.time, 'time', lambda: 10_000.0)
+
+    ts = _make_server()
+    ts._launcher = MagicMock()
+    ts.remove_task = AsyncMock(side_effect=RuntimeError('store is down'))
+
+    task = MagicMock()
+    task.is_task_complete = MagicMock(return_value=True)
+    task.get_status = MagicMock(return_value=SimpleNamespace(endTime=1.0))
+    key = '=control/01d001d001d001d001d001d001d001d0'
+    ts._task_control[key] = _make_control(key=key, task=task)
+
+    with pytest.raises(_LoopBreak):
+        await TaskServer._cleanup_tasks(ts)
+
+    assert ts.remove_task.await_count == 3
+    assert ts._launcher.cleanup_leftovers.call_count == 3
+
+
 # ---------------------------------------------------------------------------
 # _monitor_ttl — one-iteration test
 # ---------------------------------------------------------------------------

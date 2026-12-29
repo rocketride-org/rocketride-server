@@ -386,6 +386,24 @@ standalone catalog nodes.
      in the file browser as `.node-storage`; in a person's own file space it
      holds one folder an org, named by the org's id, since a person may be a
      member of several orgs.
+   - `self.files.tmp`: the same door, with the same methods, on the scope's
+     `.tmp` folder instead of `.node-storage`. `.tmp` sits at the top of the
+     scope's file space, and it is the very folder a client reaches with its
+     own file calls: a person's `.tmp/<rest>` (`users/<uid>/files/.tmp`), a
+     team's `@<team name>/.tmp/<rest>` (`teams/<tid>/files/.tmp`), the org's
+     `@org/.tmp/<rest>` (`orgs/<oid>/files/.tmp`). So a node reads a file its
+     caller uploaded before asking (`self.files.tmp.read('<the path after
+     .tmp/>')`), and writes generated output there for the caller to fetch,
+     by its path or by `self.files.tmp.get_url(path, expires_in=3600)` (the
+     server caps a link at one hour). Unlike `.node-storage`, a person's
+     `.tmp` names no org. Scopes combine either way round
+     (`self.files.team.tmp`, `self.files.tmp.org`, `self.files.tmp.read('@team/x')`),
+     and `self.files.folder('.node-storage')` is the way back. Paths are
+     relative to `.tmp` and nothing outside the two folders is reachable, as
+     for `.node-storage`. Name files so they never collide, such as
+     `.tmp/<generated id>.<ext>` (a node writes `<id>.<ext>` through the door,
+     as `tmp_file_name` names it). Nothing deletes what is in `.tmp` yet; a clean-up of
+     old files is planned, so never keep anything there that must last.
    - `self.database`, `self.vector` and `self.graph` (IInstance): the scope's
      managed database, through arbitrary SQL, collection operations and Cypher.
      The server holds the connection and runs every operation; see "The

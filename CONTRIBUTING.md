@@ -68,6 +68,7 @@ All other branches **must** follow the naming convention:
    - All tests pass
    - New code has appropriate tests
    - Documentation is updated as needed
+   - A change that users notice has a changelog entry: a new file in `changelog.d/`, not an edit of `CHANGELOG.md` (see [changelog.d/README.md](changelog.d/README.md); CI checks it)
 
 4. Commit your changes with clear, descriptive messages:
    ```bash

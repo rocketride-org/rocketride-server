@@ -41,14 +41,15 @@ class ExpectationError(Exception):
 #
 # Based on result_types format where:
 #   - "text" type → List[str] (array of strings)
-#   - "answers" type → List[str] (array of answer strings)
+#   - "answers" type → List[Answer] (each the full Answer: its items, stopReason, error, tokens);
+#     the content matchers check the first answer's text (Answer.fromEntry(...).getText())
 #   - "questions" type → List[Question] (Question objects with nested questions array)
 #   - "documents" type → List[Doc] (Doc objects with page_content)
 #
 LANE_CONTENT_PATHS = {
     'text': '[0]',  # Text output: List[str] - array of strings
     'questions': '[0].questions[0].text',  # Questions output: List[Question] - Question has questions[].text
-    'answers': '[0]',  # Answers output: List[str] - array of answer strings
+    'answers': '[0]',  # Answers output: List[Answer] - the first answer, read as its text
     'documents': '[0].page_content',  # Documents output: List[Doc] - Doc has page_content
     'table': '[0]',  # Table output: array of table data
     'image': '[0]',  # Image output: array of image data
@@ -60,6 +61,24 @@ LANE_CONTENT_PATHS = {
 
 # Matchers that should apply to lane content (not the raw array)
 CONTENT_MATCHERS = {'equals', 'contains', 'matches', 'beginsWith', 'endsWith'}
+
+
+def _answer_text(entry: Any) -> str:
+    """
+    Return the text of one ``answers`` entry, in whatever form the response node wrote it.
+
+    Args:
+        entry: One entry under a result's ``answers`` key.
+
+    Returns:
+        The answer's text (its text items joined, or its JSON when it has none).
+
+    Raises:
+        ValueError: The entry is not an answer in any form.
+    """
+    from rocketride.schema import Answer
+
+    return Answer.fromEntry(entry).getText()
 
 
 class ExpectationValidator:
@@ -183,6 +202,18 @@ class ExpectationValidator:
                     )
                 )
                 return errors
+
+            # An answer is an Answer, not a string: its content is its text
+            if lane == 'answers':
+                try:
+                    content_value = _answer_text(content_value)
+                except ValueError as e:
+                    errors.append(
+                        ExpectationError(
+                            f'Lane $answers content is not an answer: {e}', f'${lane}', content_path, result
+                        )
+                    )
+                    return errors
 
             # Apply content matchers to the content value (lane-aware)
             content_errors = self._validate_value(content_value, content_expect, f'${lane}.{content_path}')
