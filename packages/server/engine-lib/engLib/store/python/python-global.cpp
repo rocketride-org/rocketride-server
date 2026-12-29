@@ -871,7 +871,7 @@ void IPythonGlobalBase::sweepIdle(Clock::time_point before) noexcept {
     }
 
     // Step 2: end each one that is still idle. A sweep thread asked to stop
-    // begins no further endGlobal
+    // goes on to no further slot
     for (auto &slot : candidates) {
         if (async::cancelled())
             return;
