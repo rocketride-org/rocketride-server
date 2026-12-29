@@ -758,6 +758,30 @@ def test_a_store_the_environment_names_replaces_the_default_one(tmp_path, monkey
     assert sorted(found) == sorted([_der(own), *(_der(roots[name]) for name in trusted)])
 
 
+#: Certificates in form only: no DER inside, and not even ASCII
+_UNREADABLE = [
+    f'-----BEGIN CERTIFICATE-----\n{text}\n-----END CERTIFICATE-----\n' for text in ('MIIBbad0', 'd\u00e9j\u00e0')
+]
+
+
+@pytest.mark.parametrize('unreadable', _UNREADABLE, ids=['no der', 'not ascii'])
+@pytest.mark.parametrize('place', ['directory', 'before', 'after'])
+def test_a_root_openssl_cannot_read_costs_what_it_costs_openssl(tmp_path, monkeypatch, ca, place, unreadable):
+    """In a directory that root alone, in a file the file's roots; libpq would refuse every server for either."""
+    _, _, own = ca
+    in_file, in_directory = _roots(tmp_path, 'file', 'directory')
+    bundle, store = tmp_path / 'default.pem', tmp_path / 'certs'
+    texts = {'directory': in_file, 'before': unreadable + in_file, 'after': in_file + unreadable}
+    bundle.write_text(texts[place], encoding='utf-8')
+    store.mkdir()
+    (store / '0a1b2c3d.0').write_text(in_directory, encoding='ascii')
+    if place == 'directory':
+        (store / '00000000.0').write_text(unreadable, encoding='utf-8')
+    text = _system_text(monkeypatch, own, file=bundle, directory=store)
+    found = [_der(block) for block in outbound._CERTIFICATE.findall(text)]
+    assert sorted(found) == sorted([_der(in_directory), _der(own), *([_der(in_file)] if place == 'directory' else [])])
+
+
 def test_a_windows_root_openssl_cannot_read_is_left_out(tmp_path, monkeypatch):
     """One such certificate in the file makes libpq refuse every server."""
     (root,) = _roots(tmp_path, 'one')

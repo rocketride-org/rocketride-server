@@ -49,7 +49,7 @@ import socket
 import ssl
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 from urllib.parse import quote, unquote, urlsplit
 
 __all__ = [
@@ -808,12 +808,12 @@ def _system_roots_pem() -> str:
     of the paths do not tell that case from an unset variable.
     """
     if os.name == 'nt':
-        pems = [
-            ssl.DER_cert_to_PEM_cert(der)
+        ders = [
+            der
             for der, encoding, trust in ssl.enum_certificates('ROOT')  # type: ignore[attr-defined]
-            if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust) and _is_readable(der)
+            if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust)
         ]
-        return ''.join(pems)
+        return ''.join(ssl.DER_cert_to_PEM_cert(der) for der in _readable(ders))
     paths = ssl.get_default_verify_paths()
     return _store_roots_pem(
         os.environ.get(paths.openssl_cafile_env, paths.openssl_cafile),
@@ -821,13 +821,17 @@ def _system_roots_pem() -> str:
     )
 
 
-def _is_readable(der: bytes) -> bool:
-    """Whether OpenSSL reads this certificate: a client refuses a whole file for one it cannot read."""
-    try:
-        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cadata=der)
-    except ssl.SSLError:
-        return False
-    return True
+def _readable(certificates: Iterable[Any]) -> List[Any]:
+    """The certificates, each PEM text or DER, that OpenSSL reads: a client refuses a whole file for one it cannot."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    kept = []
+    for certificate in certificates:
+        try:
+            context.load_verify_locations(cadata=certificate)
+        except (ssl.SSLError, TypeError):  # TypeError: text that is not ASCII
+            continue
+        kept.append(certificate)
+    return kept
 
 
 #: A certificate's name in an OpenSSL store directory: its subject hash and a sequence number (a CRL's ends in .rN).
@@ -839,16 +843,20 @@ def _store_roots_pem(file: str, directories: str) -> str:
     """
     The roots of an OpenSSL store as PEM text: its file, then the certificates of its directories (Debian and
     Ubuntu keep the store as a directory, one root per file under its subject hash) that the file does not hold,
-    each root once. Both, as OpenSSL reads them. Empty when neither holds one or can be read.
+    each root once. Both, as OpenSSL reads them: a certificate it cannot read costs a file all of its roots, and a
+    directory that one alone. Empty when neither holds one or can be read.
 
     Args:
         file: The store's file.
         directories: The store's directory, or several with ``os.pathsep`` between them.
     """
     in_file = ''
-    if os.path.isfile(file):
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_verify_locations(cafile=file)
         with open(file, 'r', encoding='ascii', errors='replace') as f:
             in_file = f.read()
+    except OSError:  # an ssl.SSLError too
+        pass
     known = {block.replace('\r\n', '\n') for block in _CERTIFICATE.findall(in_file)}
     roots: Dict[str, None] = {}
     for directory in directories.split(os.pathsep):
@@ -867,9 +875,10 @@ def _store_roots_pem(file: str, directories: str) -> str:
                 continue
             for block in _CERTIFICATE.findall(text):
                 roots.setdefault(block.replace('\r\n', '\n'), None)
-    if not roots:
+    added = _readable(root for root in roots if root not in known)
+    if not added:
         return in_file
-    return '\n'.join([in_file.rstrip(), *(root for root in roots if root not in known)]).strip() + '\n'
+    return '\n'.join([in_file.rstrip(), *added]).strip() + '\n'
 
 
 def _bundle_path() -> str:
