@@ -40,7 +40,8 @@
 //
 // Key spelling stays `rocketride.pipeBuilder.*` (the historical cloud keys)
 // so existing override values keep applying — nav labels are not keys: the
-// section renders as "Pipelines" under the "RocketRide" group.
+// pipeline settings render as "Pipelines" and the agent's as "Assistant",
+// both under the "RocketRide" group, and both store in TOOL_SETTINGS_OWNER.
 //
 // Path settings are VIRTUAL-workspace-relative, shared by both hosts: the
 // cloud maps `apps/` → its physical `.appdev` tree in its mount translation;
@@ -230,7 +231,16 @@ export const PIPELINES_TOOL_SETTINGS: AppConfiguration = {
 			shells: ['saas', 'oss'],
 			description: 'Write saved changes straight to your workspace on the server. Turn this off to review, diff, and commit changes yourself - saves (yours and the agent\'s) stay local until you commit them. Cloud workspaces only.',
 		},
-		// The agent's settings: it runs in the cloud builder only (its tool's manifest `shells`).
+	},
+};
+
+/**
+ * The agent tool's settings (section "Assistant" under RocketRide). The agent runs in the cloud builder only (its
+ * tool's manifest `shells`), so every row says so too: on VS Code the section lands no row and is not drawn.
+ */
+export const AGENT_TOOL_SETTINGS: AppConfiguration = {
+	title: 'Assistant',
+	properties: {
 		[APPROVAL_SETTING_KEYS.mode]: {
 			type: 'string',
 			enum: ['ask', 'auto'],
