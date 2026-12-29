@@ -128,3 +128,62 @@ for index in ('1abc', ' 1'):
         return {};
     }));
 }
+
+// #3716: insert and remove at an index
+TEST_CASE("python::IJson insert and remove at an index") {
+    // Converting the value runs the __str__ of its keys, which can remove
+    // items from this very array. The index was in range before that and is
+    // not after it: the insert is refused, it does not fill the gap with nulls
+    SECTION("insert refuses an index the value's conversion put out of range") {
+        REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+            py::exec(R"(
+from engLib import IJson
+
+arr = IJson([1, 2, 3])
+
+class Shrinking:
+    def __str__(self):
+        arr.remove(0)
+        arr.remove(0)
+        return 'k'
+
+raised = None
+try:
+    arr.insert(3, {Shrinking(): 1})
+except ValueError as e:
+    raised = str(e)
+assert arr.toDict() == [3], arr.toDict()
+assert raised == 'list index out of range', raised
+)");
+            return {};
+        }));
+    }
+
+    // The index is read without running Python code: an int subclass's own
+    // __int__ is never called
+    SECTION("a valid index inserts and removes in the middle") {
+        REQUIRE_NO_ERROR(callPython(localfcn()->Error {
+            py::exec(R"(
+from engLib import IJson
+
+class Index(int):
+    calls = 0
+    def __int__(self):
+        Index.calls += 1
+        return 0
+
+arr = IJson([1, 2, 3])
+arr.insert(1, 9)
+assert arr.toDict() == [1, 9, 2, 3], arr.toDict()
+arr.remove(1)
+assert arr.toDict() == [1, 2, 3], arr.toDict()
+arr.insert(Index(1), 9)
+assert arr.toDict() == [1, 9, 2, 3], arr.toDict()
+arr.remove(Index(1))
+assert arr.toDict() == [1, 2, 3], arr.toDict()
+assert Index.calls == 0, Index.calls
+)");
+            return {};
+        }));
+    }
+}
