@@ -52,7 +52,7 @@ import { getUserConfigDir, getSystemInstallDir } from '../engine/config/config-m
 import { getLogger, safeJSONStringify } from '../shared/util/output';
 import { icons } from '../shared/util/icons';
 import { ConnectionStatus, ConnectionState } from '../shared/types';
-import { connectionModeRequiresApiKey, connectionModeUsesOAuth } from '../shared/util/connectionModeAuth';
+import { connectionModeRequiresApiKey, connectionModeUsesOAuth, credentialRefused } from '../shared/util/connectionModeAuth';
 import { applyManagedComments, envKeysForGroup, mergeEnvText, resolveConnectionEnv } from '../shared/util/envFile';
 import { getIdeName } from '../shared/util/ide';
 import { CloudAuthProvider } from '../auth/CloudAuthProvider';
@@ -109,6 +109,12 @@ export class ConnectionManager extends EventEmitter {
 	private connectionGeneration = new ConnectionGenerationController();
 	/** The credential the live connection presented, with its attempt: what resolveAuthCredential answers. */
 	private readonly presentedCredential = new PresentedCredential();
+	// The credential of the newest connect attempt, and the one the server last
+	// refused. A refusal is a fact about that credential: it ends when a
+	// connection succeeds, and it no longer describes a session that has since
+	// been replaced or removed (see isCredentialRefused).
+	private attemptedCredential = '';
+	private rejectedCredential = '';
 
 	// Resource cleanup tracking
 	protected disposables: vscode.Disposable[] = [];
@@ -193,6 +199,26 @@ export class ConnectionManager extends EventEmitter {
 		} catch {
 			// Best-effort — sign-out handling must never throw.
 		}
+	}
+
+	/**
+	 * Whether the server refused the credential this connection would present
+	 * now (the cloud session, the API key, or the key the mode connects with):
+	 * the connection presented it and was rejected, and no connection has
+	 * succeeded since. False once that credential is replaced or removed.
+	 *
+	 * @returns True while the current credential is one the server refused.
+	 */
+	public async isCredentialRefused(): Promise<boolean> {
+		if (!this.rejectedCredential) return false;
+		let current: string;
+		try {
+			current = await this.credentialToPresent();
+		} catch {
+			// Nothing to present (signed out): no credential is refused
+			return false;
+		}
+		return credentialRefused({ refused: this.rejectedCredential, current });
 	}
 
 	/** This group's resolved connection mode ('local' when unset/shared). */
@@ -323,8 +349,12 @@ export class ConnectionManager extends EventEmitter {
 					return;
 				}
 
-				// Already connected to this URI — no-op
-				if (this.engineUri === event.uri && this.client?.isConnected()) return;
+				// Already connected to this URI — no-op. Connected means signed
+				// in (isConnected()), not merely that the client's socket is
+				// open: after a refused login the persistent client keeps an
+				// unauthenticated socket open, and treating that as connected
+				// left a saved fresh sign-in with no connect attempt at all.
+				if (this.engineUri === event.uri && this.isConnected()) return;
 
 				const generation = this.beginConnectionAttempt();
 				this.connectedMode = event.mode;
@@ -340,8 +370,9 @@ export class ConnectionManager extends EventEmitter {
 					// publish AUTH_FAILED and open the settings page, same as
 					// the background path. Non-auth failures retry with backoff.
 					if (err instanceof AuthenticationException) {
+						this.rejectedCredential = this.attemptedCredential;
 						this.updateConnectionStatus({ state: ConnectionState.AUTH_FAILED, lastError: msg });
-						vscode.commands.executeCommand('rocketride.page.settings.open', this.group, msg);
+						vscode.commands.executeCommand('rocketride.page.settings.open', this.group);
 					} else {
 						this.updateConnectionStatus({ state: ConnectionState.DISCONNECTED, lastError: msg });
 						this.scheduleConnectRetry(generation);
@@ -380,6 +411,7 @@ export class ConnectionManager extends EventEmitter {
 		// connected event fires inside it, and whoever answers on that event
 		// must get this connection's credential, not the store's
 		this.presentedCredential.present(generation, auth);
+		this.attemptedCredential = auth;
 		await this.client.connect(auth, { uri, timeout: CONNECT_TIMEOUT_MS });
 		if (!this.isCurrentConnectionAttempt(generation)) return;
 		// onConnected callback in createClient() handles state update
@@ -792,6 +824,7 @@ export class ConnectionManager extends EventEmitter {
 				this.cancelConnectRetry();
 				this.retryDelayMs = RETRY_BASE_DELAY_MS;
 				this.retrySaturatedLogged = false;
+				this.rejectedCredential = '';
 				this.updateConnectionStatus({
 					state: ConnectionState.CONNECTED,
 					lastError: undefined,
@@ -843,6 +876,7 @@ export class ConnectionManager extends EventEmitter {
 					// sign-in from Settings, which stages a new session and
 					// reconnects on Save.
 
+					this.rejectedCredential = this.attemptedCredential;
 					this.updateConnectionStatus({
 						state: ConnectionState.AUTH_FAILED,
 						lastError: error.message,
@@ -851,7 +885,7 @@ export class ConnectionManager extends EventEmitter {
 					});
 
 					// Open the settings page focused on the failing group so the user can fix credentials
-					vscode.commands.executeCommand('rocketride.page.settings.open', this.group, error.message);
+					vscode.commands.executeCommand('rocketride.page.settings.open', this.group);
 					return;
 				}
 				this.logger.output(`${icons.info} Reconnect attempt failed: ${error.message}`);
@@ -875,7 +909,9 @@ export class ConnectionManager extends EventEmitter {
 	 * call connectToEngine() automatically when it receives a 'ready' event.
 	 */
 	public async connect(): Promise<void> {
-		if (this.engineUri && !this.client?.isConnected()) {
+		// Not connected means not signed in: an open, unauthenticated socket
+		// (see the 'ready' handler) still needs the connect.
+		if (this.engineUri && !this.isConnected()) {
 			const generation = this.beginConnectionAttempt();
 			try {
 				await this.connectToEngine(this.engineUri, generation);
@@ -889,13 +925,14 @@ export class ConnectionManager extends EventEmitter {
 				// unclickable "Connecting..." forever.
 				const msg = error instanceof Error ? error.message : String(error);
 				if (error instanceof AuthenticationException) {
+					this.rejectedCredential = this.attemptedCredential;
 					this.updateConnectionStatus({
 						state: ConnectionState.AUTH_FAILED,
 						lastError: msg,
 						progressMessage: undefined,
 						progressLogLine: undefined,
 					});
-					vscode.commands.executeCommand('rocketride.page.settings.open', this.group, msg);
+					vscode.commands.executeCommand('rocketride.page.settings.open', this.group);
 				} else {
 					this.updateConnectionStatus({
 						state: ConnectionState.DISCONNECTED,

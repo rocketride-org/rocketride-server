@@ -238,33 +238,6 @@ const settingsFooterStyles = {
 	save: { ...commonStyles.buttonPrimary } as CSSProperties,
 };
 
-const authErrorBannerStyles = {
-	container: {
-		background: 'var(--vscode-inputValidation-errorBackground, rgba(255, 0, 0, 0.1))',
-		borderBottom: '1px solid var(--vscode-inputValidation-errorBorder, #be1100)',
-		padding: '10px 16px',
-	} as CSSProperties,
-	content: {
-		display: 'flex',
-		alignItems: 'center',
-		gap: 10,
-	} as CSSProperties,
-	text: {
-		fontSize: 13,
-		color: 'var(--vscode-errorForeground, #f44336)',
-		flex: 1,
-	} as CSSProperties,
-	dismiss: {
-		background: 'none',
-		border: 'none',
-		color: 'var(--vscode-errorForeground, #f44336)',
-		cursor: 'pointer',
-		fontSize: 14,
-		padding: '2px 6px',
-		flexShrink: 0,
-	} as CSSProperties,
-};
-
 // ============================================================================
 // DEFAULT FORM STATE (pre-hydration)
 // ============================================================================
@@ -322,6 +295,13 @@ export const Settings: React.FC = () => {
 	const [devProbe, setDevProbe] = useState<{ isSaas?: boolean; unreachable: boolean }>({ unreachable: false });
 	const [deployProbe, setDeployProbe] = useState<{ isSaas?: boolean; unreachable: boolean }>({ unreachable: false });
 	const probeSeqRef = useRef<{ development: number; deployment: number }>({ development: 0, deployment: 0 });
+	// The address each group probed last, probed again when the connection changes
+	const probedUrlRef = useRef<{ development: string; deployment: string }>({ development: '', deployment: '' });
+	// Whether the server refused the credential each connection presents (the
+	// host's cloud status): the saved sign-in, the API key, or the key its mode
+	// connects with. Each connection's panel says so; a saved sign-in the
+	// server no longer accepts is not shown as signed in.
+	const [credentialRefused, setCredentialRefused] = useState<{ development: boolean; deployment: boolean }>({ development: false, deployment: false });
 
 	// Cloud auth state
 	const [cloudSignedIn, setCloudSignedIn] = useState(false);
@@ -356,9 +336,6 @@ export const Settings: React.FC = () => {
 	const [serviceAction, setServiceAction] = useState<'install' | 'update' | 'remove' | 'start' | 'stop' | null>(null);
 	const [serviceSelectedVersion, setServiceSelectedVersion] = useState('latest');
 
-	// Auth error banner — shown when the settings page opens due to an auth failure
-	const [authError, setAuthError] = useState<string | null>(null);
-
 	// A connection's sign-in (Settings › Agent Connections): the broker, the
 	// host's return address, and the system browser; the return comes back on
 	// the host's deep link (handSignInReturns below). Until the host says
@@ -370,6 +347,14 @@ export const Settings: React.FC = () => {
 	// SettingsPage follows changes live, so a re-fired open command retargets
 	// the nav without a remount (an unsaved draft survives).
 	const [initialSection, setInitialSection] = useState<string | undefined>(undefined);
+	// A deep link is a request, not a state: SettingsPage follows a CHANGE of
+	// the section, so once it has been handed over it is cleared. Left set, a
+	// second request for the same section (Choose a plan again, after
+	// navigating away from Billing) changed nothing and did nothing. This
+	// effect runs after SettingsPage's own, which has followed the link by then.
+	useEffect(() => {
+		if (initialSection !== undefined) setInitialSection(undefined);
+	}, [initialSection]);
 
 	// ── Account group plumbing (the old Account page's host seams) ──────────
 	// Mirrored prefs (SHELL partition) answer DataGrid layout persistence for
@@ -402,6 +387,19 @@ export const Settings: React.FC = () => {
 		}
 		cm.emit('shell:subscribe', { app: PLATFORM_APP } as never);
 	}, [cm, stripe]);
+
+	// The open command's 'subscribe' action (a locked tool's "Choose a plan"):
+	// open the plan selector without a second click. It waits for the Stripe
+	// key probe to answer, since before that Subscribe cannot tell a server
+	// with billing from one without. It runs once, and the host is told, so
+	// a page that loads later is not handed the action again.
+	const [subscribeRequested, setSubscribeRequested] = useState(false);
+	useEffect(() => {
+		if (!subscribeRequested || stripe === null) return;
+		setSubscribeRequested(false);
+		cm.emitOp('host.settings.openActionDone', {});
+		handleAccountSubscribe();
+	}, [cm, subscribeRequested, stripe, handleAccountSubscribe]);
 
 	// Dirty-state tracking — the footer Save/Cancel appear only when the user has edited something
 	const [dirty, setDirty] = useState(false);
@@ -445,6 +443,7 @@ export const Settings: React.FC = () => {
 		setCloudWaitlisted(Boolean(status.waitlisted));
 		setCloudWaitlistedName(status.waitlistedName || '');
 		setCloudPending({ signIn: status.pendingSignIn, signOut: status.pendingSignOut, userName: status.pendingUserName || '', url: status.pendingUrl || '' });
+		setCredentialRefused({ development: Boolean(status.rejected?.development), deployment: Boolean(status.rejected?.deployment) });
 		// A staged auth change is an unsaved edit — surface the Save/Cancel
 		// footer so the user can commit or revert it.
 		if (status.pendingSignIn || status.pendingSignOut) setDirty(true);
@@ -458,7 +457,7 @@ export const Settings: React.FC = () => {
 		const focus = typeof args.focus === 'string' ? args.focus : undefined;
 		const section = focus && Object.prototype.hasOwnProperty.call(FOCUS_TO_SECTION, focus) ? FOCUS_TO_SECTION[focus] : focus;
 		if (section) setInitialSection(section);
-		if (args.authError) setAuthError(args.authError);
+		if (args.action === 'subscribe') setSubscribeRequested(true);
 	}, []);
 
 	useEffect(() => {
@@ -549,11 +548,7 @@ export const Settings: React.FC = () => {
 		req<EngineControlResult>('host.engine.control', { mode, command: 'test', params }).then(
 			(result) => {
 				setTestMessage(result.success ? { level: 'success', message: 'Connection successful!' } : { level: 'error', message: result.error || 'Connection failed' });
-				if (result.success) {
-					// Clear the auth error banner on successful test connection
-					setAuthError(null);
-					setTimeout(() => setTestMessage(null), 5000);
-				}
+				if (result.success) setTimeout(() => setTestMessage(null), 5000);
 			},
 			(error: unknown) => setTestMessage({ level: 'error', message: error instanceof Error ? error.message : String(error) })
 		);
@@ -564,21 +559,39 @@ export const Settings: React.FC = () => {
 	 * result stays on screen until the fresh one arrives (no flicker); a
 	 * stale result (an older probe resolving late) is dropped by sequence.
 	 */
-	const handleProbeCloudServer = (group: 'development' | 'deployment', cloudUrl: string): void => {
-		const seq = ++probeSeqRef.current[group];
-		const setProbe = group === 'development' ? setDevProbe : setDeployProbe;
-		req<ServerProbeResult>('host.server.probe', { hostUrl: cloudUrl }).then(
-			(info) => {
-				if (probeSeqRef.current[group] !== seq) return;
-				const unreachable = Boolean(info.unreachable);
-				setProbe({ isSaas: unreachable ? undefined : (info.capabilities || []).includes('saas'), unreachable });
-			},
-			() => {
-				if (probeSeqRef.current[group] !== seq) return;
-				setProbe({ isSaas: undefined, unreachable: true });
+	const handleProbeCloudServer = useCallback(
+		(group: 'development' | 'deployment', cloudUrl: string): void => {
+			const seq = ++probeSeqRef.current[group];
+			probedUrlRef.current[group] = cloudUrl;
+			const setProbe = group === 'development' ? setDevProbe : setDeployProbe;
+			req<ServerProbeResult>('host.server.probe', { hostUrl: cloudUrl }).then(
+				(info) => {
+					if (probeSeqRef.current[group] !== seq) return;
+					const unreachable = Boolean(info.unreachable);
+					setProbe({ isSaas: unreachable ? undefined : (info.capabilities || []).includes('saas'), unreachable });
+				},
+				() => {
+					if (probeSeqRef.current[group] !== seq) return;
+					setProbe({ isSaas: undefined, unreachable: true });
+				}
+			);
+		},
+		[req]
+	);
+
+	// A probe's verdict is a fact about one moment. When the connection comes
+	// up or goes down the server's state has changed, so each group's last
+	// address is probed again rather than left showing the old verdict.
+	useEffect(() => {
+		const reprobe = (): void => {
+			for (const group of ['development', 'deployment'] as const) {
+				const url = probedUrlRef.current[group];
+				if (url) handleProbeCloudServer(group, url);
 			}
-		);
-	};
+		};
+		const offs = [cm.on('shell:connected', reprobe), cm.on('shell:disconnected', reprobe)];
+		return () => offs.forEach((off) => off());
+	}, [cm, handleProbeCloudServer]);
 
 	/**
 	 * Clear stored credentials
@@ -846,6 +859,7 @@ export const Settings: React.FC = () => {
 							onProbeCloudServer={(url) => handleProbeCloudServer('development', url)}
 							isSaas={devProbe.isSaas}
 							probeUnreachable={devProbe.unreachable}
+							credentialRefused={credentialRefused.development}
 							dockerStatus={dockerStatus}
 							dockerProgress={dockerProgress}
 							dockerError={dockerError}
@@ -913,6 +927,7 @@ export const Settings: React.FC = () => {
 							onProbeCloudServer={(url) => handleProbeCloudServer('deployment', url)}
 							isSaas={deployProbe.isSaas}
 							probeUnreachable={deployProbe.unreachable}
+							credentialRefused={credentialRefused.deployment}
 							dockerStatus={dockerStatus}
 							dockerProgress={dockerProgress}
 							dockerError={dockerError}
@@ -955,7 +970,7 @@ export const Settings: React.FC = () => {
 			},
 		],
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-		[settings, dirty, message, testMessage, engineVersions, engineVersionsLoading, devProbe, deployProbe, cloudSignedIn, cloudUserName, cloudSignedInUrl, cloudWaitlisted, cloudWaitlistedName, cloudPending, subscribed, dockerStatus, dockerProgress, dockerError, dockerBusy, dockerAction, dockerSelectedVersion, serviceStatus, serviceProgress, serviceError, serviceBusy, serviceAction, serviceSelectedVersion, dockerTags, sudoPromptVisible, sudoPasswordInput]
+		[settings, dirty, message, testMessage, engineVersions, engineVersionsLoading, devProbe, deployProbe, credentialRefused, cloudSignedIn, cloudUserName, cloudSignedInUrl, cloudWaitlisted, cloudWaitlistedName, cloudPending, subscribed, dockerStatus, dockerProgress, dockerError, dockerBusy, dockerAction, dockerSelectedVersion, serviceStatus, serviceProgress, serviceError, serviceBusy, serviceAction, serviceSelectedVersion, dockerTags, sudoPromptVisible, sudoPasswordInput]
 	);
 
 	// Account group — Profile (identity + workspace master card, absorbing the
@@ -990,19 +1005,6 @@ export const Settings: React.FC = () => {
 
 	return (
 		<div style={commonStyles.columnFill}>
-			{/* ── Auth error banner (shown when opened due to auth failure) ── */}
-			{authError && (
-				<div style={authErrorBannerStyles.container}>
-					<div style={authErrorBannerStyles.content}>
-						<span style={{ fontSize: 18 }}>&#9888;</span>
-						<span style={authErrorBannerStyles.text}>{authError}</span>
-						<button style={authErrorBannerStyles.dismiss} onClick={() => setAuthError(null)} title="Dismiss">
-							&#10005;
-						</button>
-					</div>
-				</div>
-			)}
-
 			{/* ── The unified settings page: schema sections (Rocket Builder,
 			     Integrations, desktop apps) + the Connections rich sections. ── */}
 			<div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>

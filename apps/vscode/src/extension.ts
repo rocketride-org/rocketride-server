@@ -324,8 +324,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 				progress.report({ increment: 60, message: 'Creating webview providers...' });
 
 				// Settings page: a framework page (page-frame + bus ops). The
-				// open command's positional args (focus section, auth-error
-				// banner) ride the settings controller's open-args seam.
+				// open command's positional args (the focus section, then an
+				// action to run there: 'subscribe' opens the plan selector)
+				// ride the settings controller's open-args seam.
 				const settingsPage = new FrameworkProvider(context, busHost, {
 					page: 'settings',
 					command: 'rocketride.page.settings.open',
@@ -334,7 +335,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 					onOpen: (args) => {
 						settingsOps.setOpenArgs({
 							focus: typeof args[0] === 'string' ? args[0] : undefined,
-							authError: typeof args[1] === 'string' ? args[1] : undefined,
+							...(args[1] === 'subscribe' ? { action: 'subscribe' as const } : {}),
 						});
 						settingsOps.pageOpened('settings');
 					},

@@ -23,7 +23,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { connectionModeRequiresApiKey, isCloudConnectionConfigured } from '../shared/util/connectionModeAuth';
+import { connectionModeRequiresApiKey, isCloudConnectionConfigured, credentialRefused } from '../shared/util/connectionModeAuth';
 
 test('cloud mode does not require a manual API key', () => {
 	assert.equal(connectionModeRequiresApiKey('cloud'), false);
@@ -71,4 +71,14 @@ test('cloud connection is not configured when both groups are set but neither is
 		development: { connectionMode: 'local' },
 		deployment: { connectionMode: 'onprem' },
 	}), false);
+});
+
+test('a credential is refused only while it is the one the server refused', () => {
+	assert.equal(credentialRefused({ refused: 'rr_old', current: 'rr_old' }), true, 'the refused session is still the one presented');
+	assert.equal(credentialRefused({ refused: 'rr_old', current: 'rr_new' }), false, 'a fresh sign-in replaced it');
+	assert.equal(credentialRefused({ refused: 'rr_old', current: '' }), false, 'signed out');
+	assert.equal(credentialRefused({ refused: '', current: 'rr_old' }), false, 'nothing was refused, or a connection succeeded since');
+	assert.equal(credentialRefused({ refused: '', current: '' }), false, 'no credential and no refusal');
+	assert.equal(credentialRefused({ refused: 'key-a', current: 'key-a' }), true, 'an API key the server refused, still saved');
+	assert.equal(credentialRefused({ refused: 'key-a', current: 'key-b' }), false, 'a different API key saved since');
 });

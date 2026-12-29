@@ -59,3 +59,26 @@ export function isCloudConnectionConfigured(config: CloudConnectionConfig): bool
 		return group.connectionMode === 'cloud';
 	});
 }
+
+/** What decides whether a connection's credential is one the server refused. */
+export interface ICredentialFacts {
+	/** The credential the server last refused; empty when none was refused, or a connection has succeeded since. */
+	refused: string;
+	/** The credential the connection would present now; empty when it has none (signed out). */
+	current: string;
+}
+
+/**
+ * Whether the credential a connection would present now is one the server
+ * refused.
+ *
+ * A refusal belongs to the credential that was presented: one that replaced
+ * it since (a fresh sign-in, a different API key) is not refused, and neither
+ * is no credential at all (a sign-out).
+ *
+ * @param facts - See {@link ICredentialFacts}.
+ * @returns True when the current credential is the refused one.
+ */
+export function credentialRefused(facts: ICredentialFacts): boolean {
+	return facts.refused !== '' && facts.refused === facts.current;
+}

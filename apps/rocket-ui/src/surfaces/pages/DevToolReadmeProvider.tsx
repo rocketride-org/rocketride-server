@@ -31,8 +31,9 @@
 
 import React from 'react';
 import type { CSSProperties } from 'react';
-import { parseToolDocUri, useShellConnection } from 'shell';
+import { ConnectionManager, parseToolDocUri, PLATFORM_APP_ID, PLATFORM_APP_NAME, useAuthUser, useShellConnection } from 'shell';
 import { ToolDetailsView } from 'shared/tools/core/chrome/ToolDetailsView';
+import { isModuleUsableOnPlan, mayChoosePlan } from 'shared/tools/core/moduleAccess';
 import { useDevToolPins } from '../devtools/devToolPins';
 import { getDocs } from '../../docs';
 
@@ -52,6 +53,8 @@ const missingStyle: CSSProperties = {
 const DevToolReadmeProvider: React.FC<{ appId: string }> = ({ appId }) => {
 	const { isConnected } = useShellConnection();
 	const { catalog, pins, pin, unpin } = useDevToolPins();
+	// The signed-in account: its plan and the viewer's permissions decide whether the page offers the plan
+	const account = useAuthUser();
 
 	// null = the catalog fetch has not resolved — loading, not missing.
 	if (catalog === null) {
@@ -61,6 +64,9 @@ const DevToolReadmeProvider: React.FC<{ appId: string }> = ({ appId }) => {
 	if (!tool) {
 		return <div style={missingStyle}>This module is not published on the connected server.</div>;
 	}
+
+	// Every row of this catalog is a dev tool; the server serves RocketRide's own only on a plan
+	const needsPlan = !isModuleUsableOnPlan({ id: tool.id, devTool: true, ...(tool.categories ? { categories: tool.categories } : {}) }, account);
 
 	/** Unpin and close the tool's open frames — a removed tool keeps no
 	    surface, per-document tabs included. */
@@ -88,6 +94,8 @@ const DevToolReadmeProvider: React.FC<{ appId: string }> = ({ appId }) => {
 			connected={isConnected}
 			onInstall={() => pin(appId)}
 			onRemove={handleRemove}
+			// A tool that needs a plan offers the platform plan's checkout to an admin
+			{...(needsPlan && mayChoosePlan(account) ? { onSubscribe: () => ConnectionManager.getInstance().emit('shell:subscribe', { app: { id: PLATFORM_APP_ID, name: PLATFORM_APP_NAME } }) } : {})}
 		/>
 	);
 };
