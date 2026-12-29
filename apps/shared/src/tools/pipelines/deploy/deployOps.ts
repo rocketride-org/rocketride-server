@@ -204,11 +204,12 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 	const teams = resolveDeployTeams({ getAccountInfo: () => info }, [dep]);
 	const components = Array.isArray(pipeline.components) ? (pipeline.components as Array<{ id?: string; name?: string }>) : [];
 	const sourceName = sourceId ? components.find((c) => c.id === sourceId)?.name || sourceId : undefined;
+	const servicesJson = ((bus.getCachedServices() as { services?: Record<string, unknown> } | null)?.services ?? {}) as Record<string, unknown>;
 	return {
 		teamName: teams.find((t) => t.id === teamId)?.name ?? (dep.handle || teamId),
 		deployment: mapDeploymentInfo(dep, projectId),
 		pipeline,
-		servicesJson: ((bus.getCachedServices() as { services?: Record<string, unknown> } | null)?.services ?? {}) as Record<string, unknown>,
+		servicesJson,
 		...(sourceId ? { sourceId } : {}),
 		...(sourceName ? { sourceName } : {}),
 		...(sched ? { sourcePaused: sched.paused === true } : {}),
@@ -220,7 +221,7 @@ export async function fetchDeployment(projectId: string, teamId: string, sourceI
 					},
 				}
 			: {}),
-		schedules: mapScheduleRows(pipeline, dep),
+		schedules: mapScheduleRows(pipeline, dep, servicesJson),
 		...(Object.keys(nextRuns).length > 0 ? { nextRuns } : {}),
 		versions: mapVersionCards(versions.rows ?? []),
 		history: mapHistoryRows(history.rows ?? []),
