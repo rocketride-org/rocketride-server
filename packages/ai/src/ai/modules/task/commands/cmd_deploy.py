@@ -86,7 +86,7 @@ from ai.account.audience import (
     team_audience,
     user_audience,
 )
-from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle, upload_lease
+from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, audience_handle, upload_lease, without_storage_keys
 from ai.account.file_store import roots_problem, roots_text
 from ai.account.store import StorageError
 from ai.account.models import PUBLISH_PERMISSIONS, resolve_team_permissions, team_id_of_name
@@ -1160,8 +1160,9 @@ class DeployCommands(_DeployBase):
         # The resolved org rides every deploy response (B1 transparency):
         # the caller always sees which organization the registry write
         # landed in — cross-org targeting goes through an org switch.
+        # The entry names its storage key (artifactPath); the caller gets it without
         body: Dict[str, Any] = {
-            'artifact': connection_uses.with_uses(entry, published),
+            'artifact': without_storage_keys(connection_uses.with_uses(entry, published)),
             'orgId': org_id,
             'fullName': full_name,
         }
@@ -1310,8 +1311,9 @@ class DeployCommands(_DeployBase):
         # Registry reads need org membership only (_org_id raises without
         # one) — any user in the org can see what is deployed.
         versions = await account.deployments_versions(self._org_id(), project_id)
-        # Each version with its record of what it uses, when it has one
-        versions = [connection_uses.with_uses(entry, entry) for entry in versions]
+        # Each version with its record of what it uses, when it has one, and
+        # without its storage key (artifactPath), which no caller is sent
+        versions = without_storage_keys([connection_uses.with_uses(entry, entry) for entry in versions])
         # Envelope over the (per-project, bounded) registry list.
         body = paginate_rows(
             versions,

@@ -284,7 +284,8 @@ class _FakeRegistry:
             }
             self.publishes[(app_id, self._key(audience))] = row
             self.set_calls.append({'audience': dict(audience), 'version': version, 'snapshot': snapshot})
-            return row
+            # Returned joined, as both real backends return it (artifactPath included)
+            return _with_state(row)
 
         def _art_path(version):
             """The deployment's registry JSON path, for publish rows."""
@@ -3730,3 +3731,53 @@ async def test_a_version_the_person_may_not_reach_is_refused_as_the_publish_refu
 
     assert check == published and check['success'] is False
     assert registry.set_calls == []
+
+
+# =============================================================================
+# STORAGE KEYS — publish rows name the publisher's object-store key (#3522)
+# =============================================================================
+
+
+@pytest.mark.asyncio
+async def test_publish_returns_the_row_without_the_storage_key(registry, quiet_push):
+    """The backend joins artifactPath into the row; the caller is not sent it."""
+    registry.add_version(1, '1.0.0', publisher_id='u1')
+
+    conn = _FakeConn(teams=_TEAMS)
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result['success'] is True
+    row = result['body']['publish']
+    assert 'artifactPath' not in row
+    assert (row['version'], row['state']) == (1, 'enabled')
+    # Serving still finds the content: the registry entry keeps its key
+    assert registry.versions[0]['artifactPath']
+
+
+@pytest.mark.asyncio
+async def test_pinning_another_orgs_app_does_not_name_the_publishers_storage_key(registry, quiet_push):
+    """The case of #3522: org2 pins org1's store app to @me; the row is org1's, and so is its storage key."""
+    registry.add_version(1, '1.0.0')
+    registry.seed_publish({'type': 'public', 'name': 'public'}, 1)
+
+    conn = _FakeConn(user_id='u2', org_id='org2', developer_id='other')
+    result = await handle_deploy_app(conn, _request('publish', version=1, target='@me'))
+
+    assert result['success'] is True
+    row = result['body']['publish']
+    assert (row['orgId'], row['audience']['type'], row['audience']['id']) == ('org1', 'user', 'u2')
+    assert 'artifactPath' not in row
+    assert '.deployments/' not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('subcommand', ['disable', 'remove'])
+async def test_disable_and_remove_return_the_row_without_the_storage_key(registry, subcommand):
+    registry.add_version(1, '1.0.0')
+    registry.seed_publish(AUD_TEAM, 1)
+
+    conn = _FakeConn(teams=_TEAMS)
+    result = await handle_deploy_app(conn, _request(subcommand, target='@Development'))
+
+    assert result['success'] is True
+    assert 'artifactPath' not in result['body']['publish']

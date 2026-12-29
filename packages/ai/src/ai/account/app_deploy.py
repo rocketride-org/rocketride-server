@@ -72,7 +72,7 @@ from rocketlib import debug
 
 from ai.account.audience import AudienceError, audience_of_fields, compose_handle, parse_target
 from ai.account.base import InventoryUnavailableError
-from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir, upload_lease
+from ai.account.deployment_backend import DEFAULT_REVIEW_STATE, artifact_content_dir, upload_lease, without_storage_keys
 from ai.account.app_rows import (
     RUNG_RANK,
     dist_dir_of,
@@ -1697,7 +1697,9 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
             account_info=info,
             subject=publication_subject(home, app_id, version, kind=APP),
         )
-        return conn.build_response(request, body={'publish': row, **used})
+        # The row carries the publisher's storage key (artifactPath); a caller,
+        # who can pin another org's app, is not sent it
+        return conn.build_response(request, body={'publish': without_storage_keys(row), **used})
 
     # ── submit — flip THIS deployment into public review (private -> submit) ─
     # The "Submit app for review" button. Review state lives on the deployment;
@@ -1942,7 +1944,7 @@ async def _deploy_app_verb(conn: _Session, request: Dict[str, Any]) -> Dict[str,
             return conn.build_error(request, str(exc))
         conn.made = True
         await _binding_changed(conn, home, app_id, sub)
-        return conn.build_response(request, body={'publish': row})
+        return conn.build_response(request, body={'publish': without_storage_keys(row)})
 
     # (The 'entry' verb is RETIRED: versioned serving replaced minted bundle
     # URLs — clients construct /apps/<appId>/v<N>/remoteEntry.js and the

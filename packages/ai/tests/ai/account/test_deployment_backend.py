@@ -46,10 +46,17 @@ from ai.account.deployment_backend import (
     audience_display,
     audience_handle,
     delete_block_of,
+    without_storage_keys,
 )
 from ai.account.store import StorageError, StorageNotFoundError
 from ai.account.store_providers.filesystem import FilesystemStore
 from ai.account.store_providers.memory.memory import MemoryStore
+
+
+#: What a caller hears when a deleted version's bytes stay behind: no storage path (#3522)
+_DELETE_LEFTOVER = (
+    'acme.brandy v1 was removed from the registry but its storage could not be deleted; run deploy delete again'
+)
 
 
 # ============================================================================
@@ -1048,6 +1055,44 @@ class TestArtifact:
         with pytest.raises(StorageError, match='not in the registry'):
             await backend.artifact('org-1', 'acme.proj-1', 3)
 
+    @pytest.mark.asyncio
+    async def test_a_missing_artifact_file_does_not_name_its_storage_key(self, backend, store, monkeypatch):
+        """The store says 'File not found: <key>'; a caller hears which version, the log keeps the key (#3522)."""
+        logged = []
+        monkeypatch.setattr(deployment_backend, 'error', logged.append)
+        entry = await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        await store.delete_file(entry['artifactPath'])
+
+        with pytest.raises(StorageNotFoundError) as raised:
+            await backend.artifact('org-1', 'acme.proj-1', 1)
+
+        assert str(raised.value) == 'acme.proj-1 v1: the artifact is missing from the store'
+        assert entry['artifactPath'] not in str(raised.value)
+        assert raised.value.__cause__ is None and raised.value.__suppress_context__
+        assert len(logged) == 1 and entry['artifactPath'] in logged[0]
+
+    @pytest.mark.asyncio
+    async def test_an_artifact_that_cannot_be_read_does_not_name_its_storage_key(self, backend, store, monkeypatch):
+        """Any other store error may name the key too: it goes to the log, not to the caller."""
+        entry = await backend.publish('org-1', 'acme.proj-1', PIPE, ACTOR)
+        key = entry['artifactPath']
+        read_file = store.read_file
+
+        async def failing_read(filename):
+            if filename == key:
+                raise StorageError(f'access denied: {filename}')
+            return await read_file(filename)
+
+        logged = []
+        monkeypatch.setattr(deployment_backend, 'error', logged.append)
+        monkeypatch.setattr(store, 'read_file', failing_read)
+        with pytest.raises(StorageError) as raised:
+            await backend.artifact('org-1', 'acme.proj-1', 1)
+
+        assert str(raised.value) == 'acme.proj-1 v1: the artifact could not be read from the store'
+        assert raised.value.__cause__ is None and raised.value.__suppress_context__
+        assert len(logged) == 1 and f'access denied: {key}' in logged[0]
+
     def test_artifact_paths_are_content_unique(self):
         # The content hash in the filename is what makes concurrent
         # publishers race-safe: two racers allocating the SAME version
@@ -1209,17 +1254,22 @@ class TestDeleteVersion:
 
     @pytest.mark.asyncio
     async def test_delete_retries_after_a_content_tree_failure(self, backend, store, monkeypatch):
-        """A store failure on the tree leaves the JSON (the marker) and names the leftover; the retry finishes."""
+        """A store failure on the tree leaves the JSON (the marker); the log alone names the leftover; the retry finishes."""
         v1 = await backend.publish('org-1', 'acme.brandy', APP, ACTOR)
         content_dir = await _write_content(store, v1)
         real_tree = store.delete_tree
 
         async def failing_tree(prefix):
-            raise StorageError('disk went away')
+            raise StorageError(f'disk went away: {prefix}')
 
+        logged = []
+        monkeypatch.setattr(deployment_backend, 'error', logged.append)
         monkeypatch.setattr(store, 'delete_tree', failing_tree)
-        with pytest.raises(StorageError, match=rf'removed from the registry.*{content_dir}.*run deploy delete again'):
+        with pytest.raises(StorageError) as raised:
             await backend.delete_version('org-1', 'acme.brandy', 1, ACTOR)
+        assert str(raised.value) == _DELETE_LEFTOVER
+        assert raised.value.__cause__ is None and raised.value.__suppress_context__
+        assert len(logged) == 1 and content_dir in logged[0] and 'disk went away' in logged[0]
         # The registry is already right; the bytes linger.
         assert await backend.versions('org-1', 'acme.brandy') == []
         assert await store.read_file(v1['artifactPath'])
@@ -1236,17 +1286,22 @@ class TestDeleteVersion:
 
     @pytest.mark.asyncio
     async def test_delete_retries_after_a_registry_json_failure(self, backend, store, monkeypatch):
-        """The tree is gone, the JSON failed: the error names the JSON and the retry removes it."""
+        """The tree is gone, the JSON failed: the log alone names the JSON and the retry removes it."""
         v1 = await backend.publish('org-1', 'acme.brandy', APP, ACTOR)
         content_dir = await _write_content(store, v1)
         real_file = store.delete_file
 
         async def failing_file(filename, expected_version=None):
-            raise StorageError('permission denied')
+            raise StorageError(f'permission denied: {filename}')
 
+        logged = []
+        monkeypatch.setattr(deployment_backend, 'error', logged.append)
         monkeypatch.setattr(store, 'delete_file', failing_file)
-        with pytest.raises(StorageError, match=rf'{v1["artifactPath"]}.*run deploy delete again'):
+        with pytest.raises(StorageError) as raised:
             await backend.delete_version('org-1', 'acme.brandy', 1, ACTOR)
+        assert str(raised.value) == _DELETE_LEFTOVER
+        assert raised.value.__cause__ is None and raised.value.__suppress_context__
+        assert len(logged) == 1 and v1['artifactPath'] in logged[0] and 'permission denied' in logged[0]
         assert await store.list_files(content_dir + '/') == []
         assert await store.read_file(v1['artifactPath'])
 
@@ -2702,3 +2757,25 @@ class TestFailIncompleteDeploys:
         monkeypatch.setattr(store, 'read_file', _io_error)
         with pytest.raises(StorageError, match='store unavailable'):
             _ = [dep async for dep in backend.iter_enabled()]
+
+
+# ============================================================================
+# without_storage_keys (#3522)
+# ============================================================================
+
+
+class TestWithoutStorageKeys:
+    def test_drops_the_storage_key_from_an_entry_and_leaves_the_entry_alone(self):
+        entry = {'version': 1, 'sha256': 'abc', 'artifactPath': 'orgs/o/files/.deployments/p/v000001-abc.json'}
+
+        assert without_storage_keys(entry) == {'version': 1, 'sha256': 'abc'}
+        assert 'artifactPath' in entry
+
+    def test_drops_it_from_every_entry_of_a_list(self):
+        entries = [{'version': 2, 'artifactPath': 'k2'}, {'version': 1, 'artifactPath': 'k1'}]
+
+        assert without_storage_keys(entries) == [{'version': 2}, {'version': 1}]
+
+    @pytest.mark.parametrize('value', [None, 'text', 3])
+    def test_returns_anything_else_as_it_is(self, value):
+        assert without_storage_keys(value) is value
