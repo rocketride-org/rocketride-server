@@ -1,0 +1,65 @@
+/*
+ * What libengine.so exports on Linux. Every other name stays inside it: the
+ * libraries linked into the engine (Boost, curl, zlib and the rest) are its
+ * own, and a Python package or a C++ node uses the copy it brings.
+ *
+ * A C++ node that needs a name missing here fails to link with "undefined
+ * reference": link the library that defines it into the node
+ * (cmake/rocketride-node.cmake), or, for the engine's own API, add it here.
+ *
+ * Write a C name in full. A wildcard catches other libraries' names too:
+ * engine_* also matches engine_table_register, an internal of a linked library.
+ */
+{
+  global:
+    /* The entry points (engine.h) */
+    engine_run;
+    engine_test_run;
+
+    /* The embedded Python, for extension modules and C++ nodes */
+    Py*;
+    _Py*;
+
+    /*
+     * The engine's own C++ API, namespaces ap and engine: functions and data,
+     * type descriptions and vtables, guards, statics inside functions, thunks
+     */
+    _ZN2ap*;     _ZN6engine*;
+    _ZN[KOR]2ap*;  _ZN[KOR]6engine*;
+    _ZNK[OR]2ap*;  _ZNK[OR]6engine*;
+    _ZT?N2ap*;   _ZT?N6engine*;
+    _ZG?N2ap*;   _ZG?N6engine*;
+    _ZZN2ap*;    _ZZN6engine*;
+    _ZZNK2ap*;   _ZZNK6engine*;
+    _ZGVZN2ap*;  _ZGVZN6engine*;
+    _ZGVZNK2ap*; _ZGVZNK6engine*;
+    _ZTh*_N2ap*; _ZTh*_N6engine*;
+    _ZTh*_NK2ap*; _ZTh*_NK6engine*;
+    _ZTv*_N2ap*; _ZTv*_N6engine*;
+    _ZTv*_NK2ap*; _ZTv*_NK6engine*;
+
+    /*
+     * pybind11's exception types. libc++ matches a thrown type by address, so
+     * the engine catches a Python error raised in a node only when both use
+     * one description of the type
+     */
+    _ZT[IS]N8pybind11*;
+
+    /* What the engine's headers call besides: date and the FastPFor wrapper */
+    _ZN4date*;
+    _ZNK4date*;
+    _ZN8FastPFor*;
+
+    /*
+     * ICU's C++ API, shared so that its 30 MB of data are not in every node
+     * that uses it, and the one C function its headers call. The digits are
+     * ICU's version, which is part of each of its names
+     */
+    _ZN6icu_*;
+    _ZNK6icu_*;
+    _ZT?N6icu_*;
+    u_errorName_[0-9][0-9];
+
+  local:
+    *;
+};

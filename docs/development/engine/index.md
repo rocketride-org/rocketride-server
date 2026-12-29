@@ -237,6 +237,7 @@ packages/server/
 │   ├── src/main.cpp                # Entry point
 │   └── src/res/                    # Resources (version info)
 ├── engine-mod/                     # Shared engine module (engine.dll, libengine.so/.dylib)
+│   ├── exports.map                 # The names libengine.so exports (Linux)
 │   ├── include/engine.h            # engine_run() facade
 │   └── src/engine.cpp              # engLib behind the facade
 ├── engine-lib/engLib/              # Main engine library (static)

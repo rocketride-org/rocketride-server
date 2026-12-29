@@ -26,7 +26,8 @@
 # The engine (engLib) and every node module (rocketride_add_node) call
 # rocketride_engine_abi on their target, so both hash the same header set from
 # the same tree: every *.h, *.hpp and *.ipp of engLib and apLib, and apLib's
-# public include directory, in sorted order, line endings normalised (a CRLF
+# public include directory, on Linux also the list of the names the engine
+# exports (engine-mod/exports.map), in sorted order, line endings normalised (a CRLF
 # checkout and an LF one hash alike). The hash lands in a generated header,
 # rocketride_engine_abi.h, which engine::store::abiStamp() folds in: any header
 # change, one that keeps every size included, changes the stamp, and the
@@ -58,6 +59,10 @@ function(rocketride_engine_abi targetName)
         "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/apLib/*.hpp"
         "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/apLib/*.ipp"
         "${ROCKETRIDE_ENGINE_ABI_ROOT}/engine-core/include/*.h")
+    # A node that still calls a name taken off the list would fail at that call
+    if(ROCKETRIDE_PLAT_LIN)
+        list(APPEND headers "engine-mod/exports.map")
+    endif()
     # Not the generated, gitignored version.h: build metadata (the build's
     # stamp and commit), no layout, and present only where the engine was
     # configured. Hashed, it made every engine build's stamp its own and a

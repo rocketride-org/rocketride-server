@@ -38,6 +38,12 @@ target_link_libraries(nodetest PRIVATE Catch2::Catch2)
 find_package(OpenSSL CONFIG REQUIRED)
 target_link_libraries(nodetest PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 
+# Not for the nodes: the executable's names (-export-dynamic) win over a node's
+# own, and under engine a node runs on the OpenSSL it links
+if(ROCKETRIDE_PLAT_LIN)
+    target_link_options(nodetest PRIVATE "LINKER:--exclude-libs,libssl.a:libcrypto.a")
+endif()
+
 # Windows needs an import library for what the module does not export, the same
 # set rocketride_add_node gives a node. Python/pybind11 come in even with no
 # python code here, since filter.hpp puts pybind11 types on its virtual

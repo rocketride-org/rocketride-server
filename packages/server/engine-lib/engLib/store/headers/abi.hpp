@@ -46,6 +46,7 @@
 //
 //	The stamp folds three things into one value:
 //	- ROCKETRIDE_ENGINE_HEADERS_HASH, the content hash of every engine header
+//	  and, on Linux, of the engine's export list
 //	  (cmake/engine-abi.cmake): any header change changes it, so a module is
 //	  rebuilt whenever the engine's headers move, layout or not. This is what
 //	  catches a member appended into a base class's tail padding (on the

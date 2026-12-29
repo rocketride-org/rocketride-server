@@ -29,7 +29,8 @@
  * library takes over.
  * Also the embedded Python check's: reading readelf's output and the
  * staged _sysconfigdata. And the stack check's: reading readelf's program
- * headers, which files are ELF, and whether the engine was among them.
+ * headers, which files are ELF, and whether the engine was among them. And
+ * the exports check's: what libengine.so exports beyond its list.
  */
 
 const fs = require('fs');
@@ -304,6 +305,32 @@ function missingEngineFiles(files, distDir) {
 	return ['engine', 'libengine.so'].filter((name) => !read.has(path.join(distDir, name)));
 }
 
+/**
+ * The names a library exports that its linker version script does not list:
+ * none, unless the script was left out of the link.
+ *
+ * @param {Set<string>} exported - The library's dynamic definitions.
+ * @param {string} versionScript - engine-mod/exports.map: C comments, one
+ *     `global:` list and `local: *`. Its patterns use `*`, `?` and `[...]`.
+ * @returns {string[]} The names not listed, sorted.
+ * @throws {Error} When no list is found: an empty one would report every name.
+ */
+function unlistedExports(exported, versionScript) {
+	const list = /global:([^}]*)local:/.exec(versionScript.replace(/\/\*[\s\S]*?\*\//g, ''));
+	const patterns = (list ? list[1] : '')
+		.split(';')
+		.map((pattern) => pattern.trim())
+		.filter(Boolean);
+	if (!patterns.length) throw new Error('No global list in the version script');
+	const glob = (pattern) =>
+		pattern
+			.replace(/[.$+^()|{}\\]/g, '\\$&')
+			.replace(/\*/g, '.*')
+			.replace(/\?/g, '.');
+	const listed = new RegExp(`^(?:${patterns.map(glob).join('|')})$`);
+	return [...exported].filter((name) => !listed.test(name)).sort();
+}
+
 module.exports = {
 	parseNmSymbols,
 	definedFunctions,
@@ -315,4 +342,5 @@ module.exports = {
 	executableStackProblem,
 	distinctElfFiles,
 	missingEngineFiles,
+	unlistedExports,
 };

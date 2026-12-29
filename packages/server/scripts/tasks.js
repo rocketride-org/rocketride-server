@@ -98,6 +98,7 @@ const {
 	executableStackProblem,
 	distinctElfFiles,
 	missingEngineFiles,
+	unlistedExports,
 } = require('./runtime-libs');
 
 // Paths
@@ -1521,6 +1522,49 @@ function makeCheckExecutableStackAction() {
 	};
 }
 
+// libengine.so exports only the names in engine-mod/exports.map: any other one
+// is visible to the whole process, where a package or a node may bring its own
+async function checkEngineExports() {
+	if (!isLinux()) return { checked: false, reason: 'Not Linux' };
+	const engineLib = path.join(DIST_DIR, 'libengine.so');
+	if (!(await exists(engineLib))) throw new Error(`No ${engineLib}: the engine is not staged`);
+
+	const { tool: nm, tried } = await findBinutil('nm');
+	if (!nm) {
+		const reason = `No nm runs here (tried ${tried.join(', ')}): the engine's exports cannot be checked`;
+		// As for the C++ runtime: a downloaded engine was checked where it was built
+		if (await getState('server.downloadHash')) {
+			const note = `Skipped on a downloaded engine: ${reason} (install binutils to check it)`;
+			return { checked: false, reason: note };
+		}
+		throw new Error(reason);
+	}
+
+	const fs = require('fs');
+	const exported = await dynamicSymbols(nm, engineLib, false);
+	const list = path.join(SERVER_DIR, 'engine-mod', 'exports.map');
+	const extra = unlistedExports(exported, fs.readFileSync(list, 'utf8'));
+	if (extra.length) {
+		throw new Error(
+			`libengine.so exports ${extra.length} name(s) that ${list} does not list, such as ` +
+				`${extra.slice(0, 10).join(', ')}. They are visible to every library in the process. ` +
+				'The link lost --version-script: see packages/server/engine-mod/CMakeLists.txt'
+		);
+	}
+	return { checked: true, exports: exported.size };
+}
+
+function makeCheckEngineExportsAction() {
+	return {
+		run: async (ctx, task) => {
+			const result = await checkEngineExports();
+			task.output = result.checked
+				? `Each of the ${result.exports} names libengine.so exports is in engine-mod/exports.map`
+				: result.reason;
+		},
+	};
+}
+
 function makeSetupSambaAction(options = {}) {
 	return {
 		run: async (ctx, task) => {
@@ -2150,6 +2194,9 @@ function makeBuildAction() {
 			// module asks for an executable stack, which GNU ld gives without a
 			// word when an input lacks .note.GNU-stack
 			'server:check-exec-stack',
+			// Linux: the engine exports only what is on its list, not every name of
+			// every library linked into it
+			'server:check-engine-exports',
 			// After sync, the engine's own requirement files are in the dist, so depends()
 			// has the engine's constraint set — install the test/runtime deps through it.
 			'server:setup-test-deps',
@@ -2656,6 +2703,7 @@ const serverModule = {
 		{ name: 'server:check-runtime-libs', action: makeCheckRuntimeLibsAction },
 		{ name: 'server:check-embedded-python', action: makeCheckEmbeddedPythonAction },
 		{ name: 'server:check-exec-stack', action: makeCheckExecutableStackAction },
+		{ name: 'server:check-engine-exports', action: makeCheckEngineExportsAction },
 		{ name: 'server:compile-tests', action: makeCompileTestsAction },
 		{ name: 'server:setup-pip', action: makeInstallPipAction },
 		{ name: 'server:setup-test-deps', action: makeSetupTestDepsAction },

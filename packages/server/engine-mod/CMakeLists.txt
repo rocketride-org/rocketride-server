@@ -33,6 +33,13 @@ else()
     # go direct instead of through the PLT, so Python code runs faster. Code
     # outside the module can no longer replace them for the module's own calls.
     target_link_options(engineMod PRIVATE "LINKER:-Bsymbolic-functions")
+
+    # Only the names in exports.map leave the module. No list on Windows, which
+    # exports what is marked dllexport, nor on macOS, where a library's import
+    # names the library it comes from
+    set(engineExports "${CMAKE_CURRENT_SOURCE_DIR}/exports.map")
+    target_link_options(engineMod PRIVATE "LINKER:--version-script=${engineExports}")
+    set_property(TARGET engineMod APPEND PROPERTY LINK_DEPENDS "${engineExports}")
 endif()
 
 rocketride_set_common_target_options(engineMod)
