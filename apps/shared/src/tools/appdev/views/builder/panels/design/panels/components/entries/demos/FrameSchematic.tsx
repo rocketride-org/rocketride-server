@@ -190,7 +190,7 @@ const styles: Record<string, React.CSSProperties> = {
 		lineHeight: 1,
 		padding: '2px 5px',
 		borderRadius: 3,
-		background: 'var(--rr-color-brand)',
+		background: 'var(--rr-brand)',
 		color: 'var(--rr-bg-default)',
 		zIndex: 2,
 		whiteSpace: 'nowrap',
@@ -199,7 +199,7 @@ const styles: Record<string, React.CSSProperties> = {
 
 /** The brand outline mixed onto a highlighted zone's base style. */
 const HIGHLIGHT_STYLE: React.CSSProperties = {
-	outline: '2px solid var(--rr-color-brand)',
+	outline: '2px solid var(--rr-brand)',
 	outlineOffset: -2,
 	zIndex: 1,
 };

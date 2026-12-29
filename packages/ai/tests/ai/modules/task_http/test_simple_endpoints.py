@@ -186,6 +186,36 @@ def test_task_execute_calls_client_use_and_returns_token(monkeypatch):
     assert kwargs['args'] == []  # no trace flag
 
 
+def test_task_execute_includes_address_when_returned(monkeypatch):
+    """task_Execute forwards the run's stable address beside the ephemeral control id."""
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.disconnect = AsyncMock()
+    client.use = AsyncMock(
+        return_value={
+            'token': '=control/0123456789abcdef0123456789abcdef',
+            'address': 'rocketride.demo.webhook_1',
+        }
+    )
+    monkeypatch.setattr(task_exec_mod, 'RocketRideClient', MagicMock(return_value=client))
+
+    app = _build_app(task_exec_mod.task_Execute, path='/exec', method='POST')
+    r = TestClient(app).post(
+        '/exec',
+        json={'schema': 2, 'components': []},
+        headers={'authorization': 'Bearer ak_test'},
+    )
+
+    assert r.status_code == 200
+    assert r.json() == {
+        'status': 'OK',
+        'data': {
+            'token': '=control/0123456789abcdef0123456789abcdef',
+            'address': 'rocketride.demo.webhook_1',
+        },
+    }
+
+
 def test_task_execute_forwards_trace_flag(monkeypatch):
     """A ``trace`` query parameter is converted to a ``--trace=...`` arg."""
     client = MagicMock()

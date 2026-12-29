@@ -32,10 +32,11 @@
  */
 
 import { ConnectionManager, type RocketRideClient } from 'shell';
-import type { PreviewApp } from 'shared/modules/agent/host';
+import type { BootConfirm, PreviewApp } from 'shared/modules/agent/host';
 import type { WatchStatus } from 'shared/tools/appdev';
 import { createDevPreviewPage } from '../surfaces/preview/session/devPreviewPage';
 import { WebDevSession } from '../surfaces/preview/session/devSession';
+import { keepKeyboard } from '../surfaces/preview/releaseFocus';
 import { answerPreviewMessage } from '../surfaces/preview/session/previewHandshake';
 import { answerDialogs } from './pageDom';
 
@@ -53,6 +54,10 @@ export interface HiddenPreview {
 	readonly session: WebDevSession;
 	/** The offscreen iframe; the app page reads the preview's window through it. */
 	readonly frame: HTMLIFrameElement;
+	/** What the app focused by itself, since the keyboard is taken back from it (keepKeyboard). */
+	focused(): Element | null;
+	/** How many times the app has focused something by itself (keepKeyboard). */
+	focuses(): number;
 	/** Removes the iframe and ends the session. A second call does nothing. */
 	dispose(): void;
 }
@@ -75,7 +80,7 @@ export interface HiddenPreview {
  *   build asks right before it reads the files (WebDevSession.confirmNextBuild).
  * @returns The attached session, its frame, and dispose(), which removes the iframe and ends the session.
  */
-export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opts: { signal?: AbortSignal; onDevReady?: (win: Window) => void; onDialog?: (note: string) => void; confirm?: () => Promise<void> } = {}): Promise<HiddenPreview> {
+export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opts: { signal?: AbortSignal; onDevReady?: (win: Window) => void; onDialog?: (note: string) => void; confirm?: BootConfirm } = {}): Promise<HiddenPreview> {
 	const { signal, onDevReady, onDialog, confirm } = opts;
 	// step: hidden, so findDevSession never hands an agent's preview to the user's lookups or to another conversation's check
 	// step: adoptExternalChanges false, so a later agent write never runs under the user's token before the
@@ -92,10 +97,13 @@ export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opt
 	let revokePage: (() => void) | undefined;
 	let onMessage: ((e: MessageEvent) => void) | undefined;
 	let disposed = false;
+	// step: nobody can be at an offscreen app, so it never holds the keyboard
+	const { stop: stopKeeping, held: focused, takes: focuses } = keepKeyboard(window, () => frame);
 
 	const dispose = (): void => {
 		if (disposed) return;
 		disposed = true;
+		stopKeeping();
 		if (onMessage) window.removeEventListener('message', onMessage);
 		frame.remove();
 		revokePage?.();
@@ -158,7 +166,7 @@ export function bootHiddenPreview(client: RocketRideClient, app: PreviewApp, opt
 		signal?.addEventListener('abort', onAbort, { once: true });
 		boot().then(() => {
 			stopWaiting();
-			if (!disposed) resolve({ session, frame, dispose });
+			if (!disposed) resolve({ session, frame, focused, focuses, dispose });
 		}, fail);
 	});
 }

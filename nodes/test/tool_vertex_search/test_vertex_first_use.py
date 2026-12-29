@@ -6,9 +6,9 @@
 """Vertex AI Vector Search's start names the problem in one fixed sentence.
 
 Saving no longer contacts Google, so the start says what the old save-time check
-said: a key Google refuses, no credentials, an index endpoint that does not
+said: a key Google refuses, no usable credentials, an index endpoint that does not
 exist, a deployed index that is not on it. Each sentence names what to fix (the
-node's field, or its connection), never a host, key, id or the SDK's text, which goes to the debug log
+node's field, or its connection's key), never a host, key, id or the SDK's text, which goes to the debug log
 only and stays on the raised error's cause. The classification itself is tested
 in db_firestore/test_firestore_first_use.py (the module is the same file).
 """
@@ -25,7 +25,6 @@ import nodes.core.gcp_auth as gcp_auth
 _SECRET = 'raw SDK text: https://us-central1-aiplatform.googleapis.com said projects/acme/indexEndpoints/123'
 _KEY = '{"type": "service_account", "project_id": "acme"}'
 _CONFIG = {
-    'authType': 'service_account',
     'location': 'us-central1',
     'indexEndpointId': '123',
     'deployedIndexId': 'deployed-1',
@@ -70,9 +69,11 @@ def _start(monkeypatch, module, config=None, endpoint=None):
     """Run beginGlobal over ``config``, on a connection holding the key, with the index endpoint stood in for."""
     view = _View(config or _CONFIG)
     monkeypatch.setattr(module.IGlobal, 'config', property(lambda self: view), raising=False)
-    monkeypatch.setattr(
-        module.IGlobal, 'server', StandInServer({'google_cloud': {'serviceAccountKey': _KEY}}), raising=False
+    server = StandInServer(
+        {'google': {'credentialMode': 'serviceAccount', 'serviceAccountKey': _KEY}},
+        scopes={'google': {name: [value] for name, value in _CONFIG.items()}},
     )
+    monkeypatch.setattr(module.IGlobal, 'server', server, raising=False)
     monkeypatch.setattr(module, 'aiplatform', types.SimpleNamespace(MatchingEngineIndexEndpoint=endpoint))
     glb = module.IGlobal()
     glb.beginGlobal()
@@ -93,7 +94,8 @@ def test_an_endpoint_that_does_not_exist_names_its_fields(node, monkeypatch):
         _start(monkeypatch, module, endpoint=_raising(failure))
     assert str(raised.value) == (
         'Vertex AI Vector Search: the index endpoint does not exist: '
-        "check the node's Index Endpoint ID, Location and Project ID"
+        "check the node's Index Endpoint ID and Location, and the connection's project (its Project ID, else the "
+        'one its service account key names)'
     )
     assert raised.value.__cause__ is failure
     assert any(_SECRET in line for line in logged)
@@ -134,9 +136,9 @@ def test_a_deployed_index_not_on_the_endpoint_names_both_ids_fields(node, monkey
     assert 'deployed-1' not in str(raised.value) and '123' not in str(raised.value)
 
 
-def test_no_credentials_points_to_a_service_account_connection(node, monkeypatch):
+def test_no_usable_credentials_points_to_the_connections_key(node, monkeypatch):
     module, logged = node
-    failure = gcp_auth.GCPAuthError(f'Failed to acquire Application Default Credentials: {_SECRET}')
+    failure = gcp_auth.GCPAuthError(f'Invalid Service Account format: {_SECRET}')
     failure.__context__ = DefaultCredentialsError(_SECRET)
 
     def refuse(*args, **kwargs):
@@ -144,10 +146,10 @@ def test_no_credentials_points_to_a_service_account_connection(node, monkeypatch
 
     monkeypatch.setattr(gcp_auth, 'get_gcp_credentials', refuse)
     with pytest.raises(RuntimeError) as raised:
-        _start(monkeypatch, module, config={**_CONFIG, 'authType': 'adc'}, endpoint=_raising(AssertionError('unused')))
+        _start(monkeypatch, module, endpoint=_raising(AssertionError('unused')))
     assert str(raised.value) == (
-        "Vertex AI Vector Search: no Google credentials: set the node's Authentication Type to Service account "
-        'connection'
+        'Vertex AI Vector Search: no usable Google credentials: check the service account key of the connection '
+        'chosen for this node in Agent Connections'
     )
     assert raised.value.__cause__ is failure
     assert any(_SECRET in line for line in logged)

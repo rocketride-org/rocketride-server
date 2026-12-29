@@ -1,5 +1,6 @@
 ---
 title: Tasks in Containers
+description: "Run each pipeline task in its own container instead of a child process on a self-hosted RocketRide engine, with --runtime=docker."
 ---
 
 # Run Each Task in Its Own Container
@@ -257,6 +258,13 @@ Each container is removed when its task ends. When the engine starts, it
 removes containers labelled with its `RR_DOCKER_INSTANCE` that an earlier run
 left behind.
 
+A container Docker does not remove, or does not remove in time, is named in a
+warning, and the engine keeps trying, about once a minute, until it is gone. A
+port the container was published on stays taken until then. Every five minutes
+the engine also removes the task containers on its Docker host, its own and
+those of other engines, that were created more than ten minutes ago and do not
+run: Docker can create one after the start that asked for it has already failed.
+
 ## When a task ends without reporting it
 
 A task that a crash signal or `SIGKILL` ends before it can report its end (the
@@ -322,6 +330,19 @@ Unexpected termination: SIGKILL (code 9): the kernel's out-of-memory killer ende
   (`TASK_ENGINE_UNAVAILABLE`, reason `stopping`), and a later stop signals it
   again. Under k8s a kill also closes the task's input, so a task ends without
   the `delete` right on pods.
+- When the engine itself is told to stop (`SIGTERM`, Ctrl+C), it cancels the
+  starts still under way and removes their containers, or under k8s their Jobs,
+  so a pod in `Pending` does not hold the stop for `RR_K8S_START_TIMEOUT`. It
+  starts no more tasks, waits up to 15 s for the other open calls, then cancels
+  them, and takes up to about 10 s to store the ends of the live runs' logs.
+  Give it 30 s before a kill: Kubernetes does by default
+  (`terminationGracePeriodSeconds`), Docker waits only 10 s unless told
+  otherwise (`docker stop -t 30`, `stop_grace_period: 30s` in a compose file).
+  Give it more where Docker or the cluster is slow to answer: undoing a start
+  waits for that answer.
+  An engine killed sooner can leave a container or a Job behind, and logs
+  without their last lines. So can Docker, the cluster or the log store when
+  it refuses a request during the stop.
 - Task containers can reach whatever the Docker network allows. Restrict
   egress on the host if tasks must not reach your internal network. On Docker
   Desktop they can also reach services on the host's loopback, the engine's
@@ -380,8 +401,9 @@ enforces the `restricted` Pod Security Standard.
 | Resource                  | Verbs                            | For                                                                                                                    |
 | ------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `jobs` (`batch`)          | `create`, `list`, `delete`       | A Job per task.                                                                                                        |
-| `pods`                    | `get`, `list`, `watch`, `delete` | Following a task's pod, and stopping it.                                                                               |
+| `pods`                    | `get`, `list`, `watch`, `delete` | Following a task's pod, stopping it, and removing abandoned ones.                                                      |
 | `pods/attach`             | `create`, `get`                  | The task's input and output.                                                                                           |
+| `pods/exec`               | `create`, `get`                  | Optional, and a strong right (see the readings below): the task's own CPU total, for billing its last seconds.         |
 | `pods/portforward`        | `create`, `get`                  | Tasks dialled through a forwarded port: `RR_K8S_REACH=forward`, or `auto` with the engine outside the cluster (below). |
 | `pods` (`metrics.k8s.io`) | `list`                           | CPU and memory readings: required on a hosted engine (`--saas`), optional elsewhere.                                   |
 
@@ -408,7 +430,7 @@ Everything else is set in the engine's environment or its `.env` file:
 | `RR_K8S_INSTANCE`                             | `<hostname>-<engine port>`                         | Labels the engine's Jobs. It must stay the same across restarts so the engine can remove Jobs an earlier run left behind.                                                                                                                                                                               |
 | `RR_K8S_NODE_SELECTOR`                        | none                                               | `key=value[,key=value]`: the node labels a task's pod asks for.                                                                                                                                                                                                                                         |
 | `RR_K8S_TOLERATIONS`                          | none                                               | A JSON list of tolerations, as a pod spec holds them.                                                                                                                                                                                                                                                   |
-| `RR_K8S_POD_ANNOTATIONS`                      | the two [below](#node-autoscaling)                 | A JSON object of strings: annotations for each task's pod, added to the default ones; a default one named here takes the value given here.                                                                                                                                                              |
+| `RR_K8S_POD_ANNOTATIONS`                      | the two [below](#node-autoscaling)                 | A JSON object of strings: annotations for each task's pod, added to the default ones; a default one named here takes the value given here. `rocketride.start-timeout` is always the engine's own.                                                                                                       |
 | `RR_K8S_NODE`                                 | none                                               | The node tasks run on; `same` is the engine's own, read from `NODE_NAME`.                                                                                                                                                                                                                               |
 | `RR_K8S_RUNTIME_CLASS`                        | none                                               | The pods' runtime class.                                                                                                                                                                                                                                                                                |
 | `RR_K8S_START_TIMEOUT`                        | `120`                                              | Seconds a task's pod may take to run before the start fails.                                                                                                                                                                                                                                            |
@@ -489,16 +511,35 @@ An engine that runs as a pod needs the same annotations on its own pod
   the engine over its own connection after it starts. The file-system and
   skills tools reach the store through the engine, as under docker.
 - **CPU and memory readings.** They come from the cluster's metrics API, about
-  every 15 seconds. Before its first task the engine lists them once: without
+  every 15 seconds, and lag behind the task by a few seconds. With the
+  `pods/exec` permission the engine also reads the task container's own CPU
+  total from its cgroup (`kubectl exec` of `cat`), up to the moment the task
+  ends, and bills by it. The task's code could alter that total, so it only
+  adds to what the metrics API measured: the time no reading of that API covers
+  yet, as a rule the last half a minute or less, and no more in it than the
+  container's CPU limit. When that API measures nothing of a pod, the total
+  alone bills its CPU, up to the same limit: no more than the task could really
+  use. Without the permission (the engine's log says so once), without a CPU
+  limit (`RR_K8S_CPUS` of `0`), or in an image without `/bin/cat`, the metrics
+  API's readings alone bill, and a task's last seconds
+  are billed only as far as whole readings reach: one averaged over a window
+  that began before the task was ready adds nothing at the end, so a task of
+  less than about half a minute may be billed for little or no CPU. Only the
+  task's own container is billed for CPU, not one a service mesh adds to the
+  pod.
+  `pods/exec` lets its holder run any command in any pod of the task
+  namespace: grant it only in a namespace that holds nothing but tasks.
+  Before its first task the engine lists the pods' metrics once: without
   a metrics server, or without `list` on `pods.metrics.k8s.io`, tasks read
-  zero. A hosted engine (`--saas`), which bills a task by its CPU, waits for
-  that list and starts no task until it can be read; any other engine starts
-  its tasks without waiting and logs a warning when the list fails. The check
-  shows only that the list can be read: a metrics server that answers but
-  cannot read the nodes the tasks run on passes it, and those tasks still
-  read zero. Docker Desktop's cluster has no metrics server, and
-  metrics-server there also needs `--kubelet-insecure-tls`, or its API
-  answers 503: a hosted engine on it starts no task, any other only warns.
+  zero, except for the CPU total above where the engine can read it. A hosted
+  engine (`--saas`), which bills a task by its CPU, waits for that list and
+  starts no task until it can be read; any other engine starts its tasks
+  without waiting and logs a warning when the list fails. The check shows only
+  that the list can be read: a metrics server that answers but cannot read the
+  nodes the tasks run on passes it, and those tasks read zero too, with the same
+  exception. Docker Desktop's cluster has no metrics server, and metrics-server
+  there also needs `--kubelet-insecure-tls`, or its API answers 503: a hosted
+  engine on it starts no task, any other only warns.
 - **Task output.** It reaches the engine and its clients as it does today. The
   node also keeps it as the container's log, so `kubectl logs` shows it while
   the pod exists, as far as the node's log rotation keeps it: the oldest output
@@ -531,7 +572,13 @@ An engine that runs as a pod needs the same annotations on its own pod
 - **Cleanup.** The engine deletes each Job, and its pod with it, when the task
   ends, and at start it removes the Jobs labelled with its `RR_K8S_INSTANCE`
   that an earlier run left behind. A finished Job it never got to is removed
-  by the cluster after `RR_K8S_TTL`.
+  by the cluster after `RR_K8S_TTL`. A Job the cluster does not delete is named
+  in a warning, and the engine keeps trying, about once a minute, until it is
+  gone. Every five minutes the engine also deletes task pods in its namespace,
+  whichever `RR_K8S_INSTANCE` they carry, that have stayed `Pending` five
+  minutes longer than the `RR_K8S_START_TIMEOUT` they were started with: no
+  start waits for them any more, and they would hold their place in the
+  namespace's quota.
 
 The other [known limits](#known-limits) above hold here too: no GPU, no files
 of the engine host, no custom node the image lacks, a

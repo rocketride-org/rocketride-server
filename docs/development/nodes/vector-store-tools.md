@@ -1,3 +1,7 @@
+---
+description: "The tool functions every vector-store node on the shared store base offers to agents and apps, and how to call them."
+---
+
 # Vector-store tools
 
 Every vector-store node that sits on the shared store base offers the same

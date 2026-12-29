@@ -36,7 +36,7 @@ from __future__ import annotations
 
 from rocketlib import IGlobalBase
 
-from .policy import NodePolicy, node_policy
+from .policy import SOURCE_TYPE, NodePolicy, node_policy
 
 
 class IGlobal(IGlobalBase):
@@ -55,4 +55,6 @@ class IGlobal(IGlobalBase):
         Raises:
             ValueError: A setting holds a value the node refuses; the message names the setting, never its value.
         """
+        if getattr(getattr(self, 'glb', None), 'logicalType', '') == SOURCE_TYPE:
+            return
         self.policy = node_policy(self.config)

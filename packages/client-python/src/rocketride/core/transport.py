@@ -47,6 +47,7 @@ Key Features:
 
 import asyncio
 import inspect
+import weakref
 from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from typing import Dict, Any, Callable, Awaitable, Optional
@@ -115,11 +116,20 @@ class TransportBase(ABC):
         """
         Send protocol debug message to callback if available.
 
+        A failing diagnostic trace callback never drops or aborts the frame
+        being sent or received.
+
         Args:
             message: Protocol debug message to send
         """
         if self._on_caller_debug_protocol:
-            self._on_caller_debug_protocol(message)
+            try:
+                self._on_caller_debug_protocol(message)
+            except Exception as e:
+                try:
+                    self._debug_message(f'Error in protocol message callback: {e}')
+                except Exception:
+                    pass
 
     def _debug_protocol_on(self) -> bool:
         """
@@ -410,7 +420,10 @@ def handling_a_message_of(transport: Any) -> bool:
     """
     if transport is None:
         return False
-    if MESSAGE_HANDLER_TRANSPORT.get() is transport:
+    handler_transport = MESSAGE_HANDLER_TRANSPORT.get()
+    if isinstance(handler_transport, weakref.ReferenceType):
+        handler_transport = handler_transport()
+    if handler_transport is transport:
         return True
     current = asyncio.current_task()
     return current is not None and any(

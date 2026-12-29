@@ -35,7 +35,6 @@ def _view():
             'modelTotalTokens': 128000,
             'modelOutputTokens': 1024,
         },
-        'region': 'us-east-1',
     }
     schema = rocketlib.getServiceSchema(_LOGICAL_TYPE)
     assert schema is not None, f'{_LOGICAL_TYPE} is not registered with the engine'
@@ -72,7 +71,7 @@ def test_the_chat_takes_a_connections_aws_key_holding_dollar_brace_as_written(mo
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
     keys = {'accessKeyId': 'AKIDEXAMPLE', 'secretAccessKey': 'secret-example', field: PLACEHOLDER}
     try:
-        chat = module.Chat(_LOGICAL_TYPE, _view(), {}, keys['accessKeyId'], keys['secretAccessKey'])
+        chat = module.Chat(_LOGICAL_TYPE, _view(), {}, keys['accessKeyId'], keys['secretAccessKey'], region='us-east-1')
     except ValueError as refused:
         pytest.fail(f'the chat refused the key: {refused}')
     held = chat._access_key if field == 'accessKeyId' else chat._secret_key
@@ -85,7 +84,7 @@ def test_both_clients_sign_with_the_connections_session_token_and_nothing_else(m
     module = _load('_llm_bedrock_session_token_chat', 'bedrock.py')
     monkeypatch.setattr(module, '_ChatBedrock', MagicMock())
     with contextlib.suppress(TypeError):
-        module.Chat(_LOGICAL_TYPE, _view(), {}, 'AKIDEXAMPLE', 'secret-example', token)
+        module.Chat(_LOGICAL_TYPE, _view(), {}, 'AKIDEXAMPLE', 'secret-example', token, region='us-east-1')
     sent = [call.kwargs.get('aws_session_token') for call in _stub_sdks.utils.create_aws_client.call_args_list]
     shown = [value.get_secret_value() if value is not None else None for value in sent]
     assert shown == [token or None] * 2

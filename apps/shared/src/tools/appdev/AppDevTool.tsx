@@ -73,8 +73,6 @@ export const AppDevTool: React.FC<DevToolProps> = ({ documents }) => {
 		},
 	};
 
-	// No Desktop affordance: the modules picker (tool store) replaced it.
-	// DesktopView survives as an ordinary shell component for apps.
 	return (
 		<AppDevSidebarPanel
 			appBuilder={appBuilder}

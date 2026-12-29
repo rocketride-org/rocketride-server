@@ -1,6 +1,6 @@
 # authoritative_overlay
 
-The `authoritative_overlay` node is a pipeline filter that cross-checks extracted financial numbers against the live US SEC EDGAR company-concept API for a configured CIK. It forwards an answer only when it matches an official value for the requested filing period. Part of the **Audit-grade financial extraction node suite**.
+The `authoritative_overlay` node is a pipeline filter that cross-checks extracted financial numbers against the live US SEC EDGAR company-concept API for a configured CIK. It forwards an answer that carries a figure only when the figure matches an official value for the requested filing period. An answer with no text and no JSON (only images, audio or video, or a failed call's error) carries no figure: it is forwarded as it came, unchecked, and is not a verified value. Part of the **Audit-grade financial extraction node suite**.
 
 ## What it does
 
@@ -9,13 +9,14 @@ The `authoritative_overlay` node is a pipeline filter that cross-checks extracte
 - **Output**:
   - If the extracted number matches an official value **for that period**, the answer is forwarded downstream (once).
   - If there is a mismatch, missing period, failed lookup, or unrecognized regulator, the node **abstains** by dropping the answer and logging a warning.
+  - An `answers` payload with no text and no JSON (only images, audio or video, or a failed call's error) is forwarded unchanged with no EDGAR lookup: it was not checked.
 
 ## Lanes
 
 | Lane in | Lane out | Description |
 |---|---|---|
 | `text` | `answers` | A JSON payload arriving as text is parsed, cross-checked against EDGAR, and forwarded on `answers` when it matches. |
-| `answers` | `answers` | An upstream `answers` payload is cross-checked against EDGAR and re-forwarded on `answers` when it matches. |
+| `answers` | `answers` | An upstream `answers` payload is cross-checked against EDGAR and re-forwarded on `answers` when it matches; one with no text and no JSON is re-forwarded unchecked. |
 
 ## Configuration
 
@@ -59,9 +60,8 @@ Scoping an answer to its filing needs the company's SEC submission index, and so
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `authoritative_overlay.cik` | `string` | **Company CIK**<br/>The SEC Central Index Key for the company. | `"320193"` |
-| `authoritative_overlay.profile` | `string` | **Profile**<br/>Overlay profile | `"basic"` |
-| `authoritative_overlay.regulator_type` | `string` | **Regulator Source**<br/>Which regulator database to cross-check against | `"sec"` |
+| `regulator_type` | `string` | **Regulator Source**<br/>Which regulator database to cross-check against | `"sec"` |
+| `cik` | `string` | **Company CIK**<br/>The SEC Central Index Key for the company. | `"320193"` |
 
 ## Source
 

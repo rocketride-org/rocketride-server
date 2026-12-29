@@ -55,8 +55,8 @@ signs in with `/mcp`, so sign-ins stay per person.
 
 ### Cursor
 
-[![Add RocketRide to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg#gh-light-mode-only)](https://cursor.com/install-mcp?name=rocketride&config=eyJ1cmwiOiJodHRwczovL2FwaS5yb2NrZXRyaWRlLmFpL21jcCJ9)
-[![Add RocketRide to Cursor](https://cursor.com/deeplink/mcp-install-light.svg#gh-dark-mode-only)](https://cursor.com/install-mcp?name=rocketride&config=eyJ1cmwiOiJodHRwczovL2FwaS5yb2NrZXRyaWRlLmFpL21jcCJ9)
+[<img src="https://cursor.com/deeplink/mcp-install-dark.svg#gh-light-mode-only" alt="Add RocketRide to Cursor" width="126" height="28" />](https://cursor.com/install-mcp?name=rocketride&config=eyJ1cmwiOiJodHRwczovL2FwaS5yb2NrZXRyaWRlLmFpL21jcCJ9)
+[<img src="https://cursor.com/deeplink/mcp-install-light.svg#gh-dark-mode-only" alt="Add RocketRide to Cursor" width="126" height="28" />](https://cursor.com/install-mcp?name=rocketride&config=eyJ1cmwiOiJodHRwczovL2FwaS5yb2NrZXRyaWRlLmFpL21jcCJ9)
 
 1. Click **Add to Cursor** and confirm the install in Cursor. If the button
    does not open Cursor, use the
@@ -65,7 +65,8 @@ signs in with `/mcp`, so sign-ins stay per person.
    is off. Sign in from there. The sign-in page opens in your browser, and you
    can create a RocketRide account on it. No key is needed.
 3. Ask Cursor's agent "Which RocketRide components can I use?" It should call
-   `list_components` and list them.
+   `search`, then `execute_read` with the `list_components` function, and list
+   them.
 
 If your team's admin limits which MCP servers you can use, see **Cursor
 Enterprise** below.
@@ -134,6 +135,17 @@ grok mcp add --transport http rocketride https://api.rocketride.ai/mcp \
 Grok reads the variable each time it starts, so set `ROCKETRIDE_APIKEY` in your
 shell profile (for example `export ROCKETRIDE_APIKEY=rr_...` in `~/.zshrc`).
 
+**Which variables you need.** For the hosted server, none beyond the key: send
+it as the `Authorization: Bearer rr_...` header, from `ROCKETRIDE_APIKEY` where
+your client supports reading a variable (Cursor and Grok above). The RocketRide
+SDKs and CLI use `ROCKETRIDE_URI` for the engine address and `ROCKETRIDE_APIKEY`
+for the key. The CLI's deploy commands use `ROCKETRIDE_DEPLOY_URI` and
+`ROCKETRIDE_DEPLOY_APIKEY` instead and do not fall back to the first pair, so set
+both pairs if you deploy from the CLI. There is no Anthropic or other model-provider variable to set for
+MCP: a pipeline's model key is a connection. The model node names it in its
+config (`"connection": "Anthropic"`), and you add one by that name in Settings >
+Agent Connections.
+
 **Cloud agents.** Cursor's hosted cloud agents do not read
 `~/.cursor/mcp.json`. Add the server at
 [cursor.com/agents](https://cursor.com/agents) and sign in there too. Cloud
@@ -153,6 +165,11 @@ Command Palette → **MCP: Add Server** → **HTTP** → enter the endpoint URL.
 
 Any Streamable-HTTP MCP client works — current and older MCP protocol revisions
 are negotiated on the same endpoint, so no version configuration is needed.
+Clients on protocol 2026-07-28 can also get the server's own question before
+destructive calls, MCP tasks for long pipe runs, and file transfers. Older
+clients get the same tools. Their calls run without the server's question, a
+long pipe run answers "running" after 45 seconds, and files go through an
+upload link (see [Tools](/connect/mcp/http/tools#when-the-server-asks-first)).
 
 ## Authentication
 
@@ -202,7 +219,14 @@ that caller's own file store, deployments, connections, and run logs.
 - **Not served:** the legacy HTTP+SSE transport (no separate `/sse` endpoint)
   and WebSocket upgrades on `/mcp` (refused with close code 1008). There is no
   event replay (`Last-Event-ID`) — the server keeps no session state to replay.
-- **No rate limiting** is applied at the MCP layer.
+- **Rate limits per account.** One signed-in account may send 3,000 requests
+  a minute to `/mcp`, and make 600 tool calls a minute. All of an account's API
+  keys and OAuth tokens share one count. A request over the limit gets HTTP 429
+  with `Retry-After` in seconds. A tool call over it does not run and returns
+  `error_type: "RateLimited"` with the seconds to wait in `retry_after`. The
+  limits are far above heavy use, several agents at once included; they stop a
+  runaway loop. Counts are kept per engine process, and a request that fails
+  sign-in is refused before it is counted.
 
 ## FAQ
 

@@ -17,6 +17,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { ViewMenu, ViewMenuEntry } from '../../types/viewMenu';
 import { deskNavOf } from '../workspace/settingsNav';
 import { settingsNavIcon } from './settingsIcons';
+import { InputField } from '../input-field/InputField';
 
 /** Props for {@link SettingsNav}. */
 export interface ISettingsNavProps {
@@ -35,6 +36,7 @@ export interface ISettingsNavProps {
  * @returns The row.
  */
 const NavRow: React.FC<{ entry: ViewMenuEntry; on: boolean; onSelect: (id: string) => void }> = ({ entry, on, onSelect }) => (
+	// Raw button: SidebarMenu has no grouped list with a find box and fold; the row takes SidebarMenu's tokens (settingsStyles)
 	<button type="button" className={`rr-set-nav-row${on ? ' is-on' : ''}`} aria-current={on ? 'page' : undefined} onClick={() => onSelect(entry.id)}>
 		<span className="rr-set-nav-ic" aria-hidden="true">
 			{settingsNavIcon(entry.id, entry.icon)}
@@ -69,13 +71,14 @@ const NavFold: React.FC<{ id: string; label: string; entries: ViewMenuEntry[]; a
 	const listId = `rr-set-fold-${id}`;
 	return (
 		<>
+			{/* Raw button: Disclosure's summary is plain text and cannot carry the closed fold's count badge */}
 			<button type="button" className="rr-set-nav-fold" aria-expanded={open} aria-controls={listId} onClick={() => setChosen(!open)}>
 				<ChevronDown size={14} aria-hidden="true" />
 				<span>{label}</span>
 				{total > 0 && <span className="rr-set-nav-count is-error">{total}</span>}
 			</button>
 			<div id={listId} hidden={!open}>
-				{entries.length > FIND_AT && <input className="rr-set-nav-find" type="search" autoComplete="off" placeholder="Find an app" aria-label="Find an app" value={find} onChange={(e) => setFind(e.target.value)} />}
+				{entries.length > FIND_AT && <InputField type="search" autoComplete="off" placeholder="Find an app" aria-label="Find an app" value={find} onChange={(e) => setFind(e.target.value)} style={{ display: 'block', width: 'calc(100% - 8px)', margin: '4px 4px 6px' }} />}
 				{shown.map((child) => (
 					<NavRow key={child.id} entry={child} on={child.id === activeId} onSelect={onSelect} />
 				))}

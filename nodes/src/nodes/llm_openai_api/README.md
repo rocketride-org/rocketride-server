@@ -42,6 +42,30 @@ The model, its token limits and the temperature are per-call parameters: a pipel
 
 The generic endpoint has no default model, and a pipeline that exposes `model` as a parameter may leave it unset: the node starts without one, and each call names its own. A call that names no model, in a pipeline that sets none, is refused before anything is sent. The connection is the caller's, so on a pipeline many people call, each caller's requests go to the server their own connection names.
 
+### Change the model
+
+To switch models, set `model` to the new model id
+exactly as the server names it, and set `modelTotalTokens` to that model's context limit:
+
+```json
+{ "id": "llm_1", "provider": "rocketride.llm_openai_api", "config": { "connection": "OpenAI-compatible server", "model": "meta-llama/Llama-3-70b", "modelTotalTokens": 8192 } }
+```
+
+The Nebius preset (`llm_nebius`) has a **Model** selector instead: set `model` to a listed
+model id, or set it to `custom` and give the id and its context limit under `custom`:
+
+```json
+{
+  "id": "llm_1",
+  "provider": "rocketride.llm_nebius",
+  "config": {
+    "connection": "Nebius",
+    "model": "custom",
+    "custom": { "customModel": "<model id>", "modelTotalTokens": 131072 }
+  }
+}
+```
+
 ### Generic OpenAI-compatible endpoints
 
 The provider's OpenAI-compatible API root is the URL of the node's connection (see

@@ -768,9 +768,55 @@ class TestMetadataAndEvents:
         module = sys.modules['_discord_node.IEndpoint']
         endpoint, _pipe = self._pipeline_endpoint()
         entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
+        entry.response.toDict.return_value = {
+            'answers': [{'answer': [{'type': 'text', 'value': 'ok'}], 'expectJson': False, 'tokens': None}]
+        }
         with mock.patch.object(module, 'getObject', return_value=entry):
             assert endpoint._run_text_pipeline('hello', 44, 55, {}) == 'ok'  # no rocketlib.engine: still ingests
+
+    def test_an_answer_of_items_posts_its_text_only(self):
+        """The response node writes the full Answer: its text items are the reply; an image between them is not."""
+        module = sys.modules['_discord_node.IEndpoint']
+        endpoint, _pipe = self._pipeline_endpoint()
+        entry = mock.Mock()
+        entry.response.toDict.return_value = {
+            'answers': [
+                {
+                    'answer': [
+                        {'type': 'text', 'value': 'Here is '},
+                        {'type': 'image', 'value': {'mimeType': 'image/png', 'path': '.tmp/run-1/chart.png'}},
+                        {'type': 'text', 'value': 'the chart.'},
+                    ],
+                    'expectJson': False,
+                    'tokens': None,
+                    'stopReason': 'end_turn',
+                }
+            ]
+        }
+        meta = {}
+        with mock.patch.object(module, 'getObject', return_value=entry):
+            assert endpoint._run_text_pipeline('hello', 44, 55, meta) == 'Here is the chart.'
+        assert '_pipelineError' not in meta
+
+    def test_a_failed_model_call_posts_nothing_and_is_a_model_error(self):
+        """An LLM node's failure is the answer's error: no text is returned, and the failure is recorded by its code."""
+        module = sys.modules['_discord_node.IEndpoint']
+        endpoint, _pipe = self._pipeline_endpoint()
+        entry = mock.Mock()
+        entry.response.toDict.return_value = {
+            'answers': [
+                {
+                    'answer': [],
+                    'expectJson': False,
+                    'tokens': None,
+                    'error': {'code': 'provider_error', 'message': 'the model provider call failed (RateLimitError)'},
+                }
+            ]
+        }
+        meta = {}
+        with mock.patch.object(module, 'getObject', return_value=entry):
+            assert endpoint._run_text_pipeline('hello', 44, 55, meta) == ''
+        assert meta['_pipelineError'] == 'model_error'
 
     def test_message_metadata_contract(self):
         endpoint = IEndpoint.__new__(IEndpoint)
@@ -1192,7 +1238,9 @@ class TestThreadHistoryContext:
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
+        entry.response.toDict.return_value = {
+            'answers': [{'answer': [{'type': 'text', 'value': 'ok'}], 'expectJson': False, 'tokens': None}]
+        }
 
         with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline(
@@ -1738,8 +1786,6 @@ class TestErrorReplies:
         [
             ERROR,
             "Error code: 401 - {'error': 'invalid key'}",
-            '**LLM error** — X: y',
-            'LLM error: y',
             # Pre-review of #2547: provider errors wrapped by an agent.
             "Deep agent invoke failed: RateLimitError: Error code: 429 - {'error': {'message': 'org-xyz quota'}}",
             "LangChain agent invoke failed: APIStatusError: Error code: 401 - {'error': 'bad key'}",
@@ -1752,7 +1798,7 @@ class TestErrorReplies:
         """Review of #2547: a raw provider error can carry account details.
 
         The check ran only inside ``sanitizeReplies``, which is off by default,
-        so with default settings the engine's ``**LLM error**`` text was posted.
+        so with default settings an error-shaped answer text was posted.
         """
         endpoint = self._endpoint([answer], sanitize=False, retries=0)
 
@@ -2596,6 +2642,43 @@ class TestNonAnswerRetry:
         assert endpoint._run_text_pipeline.call_count == 2, 'no retry after shutdown began'
         assert endpoint._send_response.await_count == 0
 
+    def test_a_retry_that_fails_on_the_model_stops_and_is_a_model_error(self):
+        """Review of #4933: a retry whose answer is the model's error ends the retries and is reported as model_error."""
+        module = sys.modules['_discord_node.IEndpoint']
+        endpoint = self._endpoint([], retries=2)
+        endpoint.target = mock.Mock()
+        # The real text pass, with only the engine object faked: the failure is recorded where the node records it
+        endpoint._run_text_pipeline = mock.Mock(side_effect=IEndpoint._run_text_pipeline.__get__(endpoint))
+        responses = [
+            {'answers': [{'answer': [{'type': 'text', 'value': 'Thought: one'}], 'expectJson': False, 'tokens': None}]},
+            {
+                'answers': [
+                    {
+                        'answer': [],
+                        'expectJson': False,
+                        'tokens': None,
+                        'error': {
+                            'code': 'provider_error',
+                            'message': 'the model provider call failed (RateLimitError)',
+                        },
+                    }
+                ]
+            },
+            {'answers': [{'answer': [{'type': 'text', 'value': 'never asked'}], 'expectJson': False, 'tokens': None}]},
+        ]
+        entries = []
+        for response in responses:
+            entry = mock.Mock()
+            entry.response.toDict.return_value = response
+            entries.append(entry)
+
+        with mock.patch.object(module, 'getObject', side_effect=entries):
+            asyncio.run(endpoint._process_message(_make_message(content='question')))
+
+        assert endpoint._run_text_pipeline.call_count == 2, 'no retry after the model failed'
+        assert endpoint._send_response.await_count == 0
+        assert endpoint._emit_no_reply_event.await_args.args[1] == 'model_error'
+
     def test_scratchpad_twice_gives_up_with_non_answer(self):
         endpoint = self._endpoint(['Thought: one', 'Thought: two'])
 
@@ -2662,7 +2745,9 @@ class TestNonAnswerRetry:
         target.getPipe.return_value = pipe
         endpoint.target = target
         entry = mock.Mock()
-        entry.response.toDict.return_value = {'answers': ['ok']}
+        entry.response.toDict.return_value = {
+            'answers': [{'answer': [{'type': 'text', 'value': 'ok'}], 'expectJson': False, 'tokens': None}]
+        }
 
         with mock.patch.object(module, 'getObject', return_value=entry):
             endpoint._run_text_pipeline('q', 44, 55, {'correlationId': '55'})
@@ -3231,13 +3316,38 @@ class TestNoReplyReasonLength:
     def test_a_runaway_exception_message_is_clipped(self):
         module = sys.modules['_discord_node.IEndpoint']
         endpoint = self._endpoint()
-        endpoint._run_with_optional_typing = mock.AsyncMock(side_effect=RuntimeError('x' * 5000))
+        long_reason = 'error ' * 1000
+        endpoint._run_with_optional_typing = mock.AsyncMock(side_effect=RuntimeError(long_reason))
 
         asyncio.run(endpoint._process_message(_make_message(content='question')))
 
         payload = endpoint._emit_event_pipeline.call_args.args[2]
         assert len(payload['reason']) == module.MAX_NO_REPLY_REASON_CHARS
-        assert payload['reason'] == 'x' * module.MAX_NO_REPLY_REASON_CHARS
+        assert payload['reason'] == long_reason[: module.MAX_NO_REPLY_REASON_CHARS]
+
+    def test_a_reason_with_token_and_url_is_sanitized(self):
+        token = 'MTEy' + '.' + 'Gq' + '.' + 'qav1-secret-xyz987'
+        endpoint = self._endpoint()
+        endpoint._bot_token = token
+        raw = f'download failed for Bot {token} at https://discord.com/api/v10/{token}/messages'
+        endpoint._run_with_optional_typing = mock.AsyncMock(side_effect=RuntimeError(raw))
+
+        asyncio.run(endpoint._process_message(_make_message(content='question')))
+
+        reason = endpoint._emit_event_pipeline.call_args.args[2]['reason']
+        assert token not in reason
+        assert 'qav1-secret' not in reason
+        assert 'discord.com' not in reason
+        assert 'Bot <redacted>' in reason
+        assert '<url>' in reason
+
+    @pytest.mark.parametrize('empty_reason', ['', None])
+    def test_falsy_reason_is_preserved(self, empty_reason):
+        endpoint = self._endpoint()
+
+        asyncio.run(endpoint._emit_no_reply_event({'messageId': '1'}, empty_reason))
+
+        assert endpoint._emit_event_pipeline.call_args.args[2] == {'reason': empty_reason}
 
     def test_a_short_reason_is_untouched(self):
         endpoint = self._endpoint()
@@ -3883,8 +3993,93 @@ class TestLifecycle:
         asyncio.run(endpoint._bot_runner())
 
         assert endpoint._fatal_error is not None
-        assert 'login failed' in endpoint._fatal_error
+        assert endpoint._fatal_error == 'Discord Bot: login failed (invalid token)'
         assert endpoint._shutdown_event.is_set()
+
+    @pytest.mark.parametrize('exc_type', [discord.HTTPException, RuntimeError])
+    def test_gateway_error_sanitizes_token_url_newlines_and_length(self, exc_type):
+        token = '.'.join(['MTEyMzQ1Njc4' + 'OTAxMjM0NTY3OA', 'GqA1bc', 'qa-r14-secret-0123456789xyz'])
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = token
+        raw = f'403 Forbidden (error code: 0): Forbidden for Bot {token}\nsee https://discord.com/x\n' + 'detail ' * 80
+        endpoint._bot.start = mock.AsyncMock(side_effect=exc_type(raw))
+
+        with (
+            mock.patch.object(_ENDPOINT_MODULE, 'monitorStatus') as status,
+            mock.patch.object(_ENDPOINT_MODULE, 'debug') as log,
+        ):
+            asyncio.run(endpoint._bot_runner())
+
+        assert endpoint._fatal_error is not None
+        assert endpoint._fatal_error.startswith('Discord Bot: gateway error - ')
+        assert '\n' not in endpoint._fatal_error
+        assert len(endpoint._fatal_error) <= 300
+        assert token not in endpoint._fatal_error
+        assert 'qa-r14-secret' not in endpoint._fatal_error
+        assert 'discord.com' not in endpoint._fatal_error
+        assert 'Bot <redacted>' in endpoint._fatal_error
+        assert '<url>' in endpoint._fatal_error
+
+        status.assert_called_once_with(endpoint._fatal_error)
+        assert log.called
+        for call in log.call_args_list:
+            logged = ' '.join(str(arg) for arg in call.args)
+            assert token not in logged
+            assert 'qa-r14-secret' not in logged
+            assert 'discord.com' not in logged
+            assert '\n' not in logged
+
+    def test_fail_scrubs_active_short_synthetic_bot_token(self):
+        short_token = 'MTEy' + '.' + 'Gq' + '.' + 'qav1-secret-xyz987'
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = short_token
+
+        with mock.patch.object(_ENDPOINT_MODULE, 'monitorStatus') as status:
+            endpoint._fail(f'Discord Bot: gateway error - Forbidden for {short_token}')
+
+        assert short_token not in endpoint._fatal_error
+        assert 'qav1-secret' not in endpoint._fatal_error
+        status.assert_called_once_with(endpoint._fatal_error)
+
+    def test_sanitize_error_scrubs_active_token_before_provider_sanitization(self):
+        tok = 'short-secret-1234'
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = tok
+
+        assert endpoint._sanitize_error(f'Forbidden for Bot {tok}') == 'Forbidden for Bot <redacted>'
+        assert endpoint._sanitize_error(f'GET https://discord.com/api/{tok}/messages') == 'GET <url>'
+
+        for reps in (71, 73):
+            clipped = endpoint._sanitize_error('err ' * reps + tok)
+            assert 'short-secret' not in clipped
+            assert tok not in clipped
+            assert len(clipped) <= 300
+
+        # Percent-encoded token decoded by unquote is still caught by the post-pass.
+        encoded_tok = 'tok-part:secret-9'
+        endpoint._connection_token = encoded_tok
+        assert endpoint._sanitize_error('bad tok-part%3Asecret-9') == 'bad <redacted>'
+
+    def test_thread_starter_sanitizes_active_token_on_fetch_error(self):
+        tok = 'short-secret-9999'
+        endpoint = self._runner_endpoint()
+        endpoint._bot_token = tok
+        starter = types.SimpleNamespace(reference=None)
+        thread = types.SimpleNamespace(
+            id=42,
+            parent=types.SimpleNamespace(
+                fetch_message=mock.AsyncMock(side_effect=RuntimeError(f'denied for {tok} at https://discord.com/x'))
+            ),
+        )
+
+        with mock.patch.object(_ENDPOINT_MODULE, 'debug') as log:
+            result = asyncio.run(endpoint._thread_starter(starter, thread))
+
+        assert result is None
+        logged = ' '.join(str(arg) for arg in log.call_args.args)
+        assert tok not in logged
+        assert 'discord.com' not in logged
+        assert '<redacted>' in logged
 
     def test_privileged_intents_failure_records_fatal(self):
         endpoint = self._runner_endpoint()

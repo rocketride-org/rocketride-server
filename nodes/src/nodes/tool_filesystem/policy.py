@@ -51,6 +51,9 @@ from typing import Any, NamedTuple
 #: The logical type of the File Store sink (services.store.json). It declares no write switch: writing is its job.
 SINK_TYPE = 'rocketride.filestore'
 
+#: The logical type of the File Store source (services.source.json). Its config lives on IEndpoint, not policy.
+SOURCE_TYPE = 'rocketride.filestore_source'
+
 #: The longest lifetime, in seconds, of a signed download URL the sink emits (the schema's maximum).
 MAX_URL_EXPIRES_IN = 3600
 

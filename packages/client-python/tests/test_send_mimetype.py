@@ -171,44 +171,30 @@ class _Starting(_Scripted):
 
 def _send_to(transport):
     """Send one small payload to a one-frame server over ``transport``; return the result or the error."""
-    from rocketride.mixins import data as data_module
-
     client = DataMixin(module='TEST', transport=transport)
     transport.client = client
     client._connect_result = ONE_FRAME_SERVER
 
     loop = asyncio.new_event_loop()
-    backoff = data_module._PIPE_OPEN_RETRY_BACKOFF_SECONDS
-    data_module._PIPE_OPEN_RETRY_BACKOFF_SECONDS = 0
     try:
         return loop.run_until_complete(client.send(CONTROL_ID, 'hello'))
     except Exception as error:
         return error
     finally:
-        data_module._PIPE_OPEN_RETRY_BACKOFF_SECONDS = backoff
         loop.close()
 
 
-def test_a_one_frame_request_to_a_listener_still_starting_is_sent_once_more():
-    """What a pipe's open does for the same answer: the frame never reached the pipeline, so nothing ran."""
-    transport = _Starting(failures=1)
-
-    assert _send_to(transport) == {'pipeId': 7, 'controlId': CONTROL_ID}
-    assert [message['arguments']['subcommand'] for message in transport.sent] == ['process', 'process']
-    # Each attempt is a request of its own
-    assert transport.sent[0]['seq'] != transport.sent[1]['seq']
-
-
-def test_a_one_frame_request_is_not_sent_a_third_time_nor_again_for_any_other_failure():
-    """The retry is one, and only for the listener's own signature: any other refusal may have run."""
+@pytest.mark.parametrize('message', ['Connect call failed', 'the parser refused it'])
+def test_a_refused_one_frame_request_is_sent_once_and_raised_with_the_server_message(message):
+    """A listener still starting is refused like any other failure: the frame goes once, and its answer is raised."""
     from rocketride.core import PipeException
 
-    starting = _Starting(failures=5)
-    assert isinstance(_send_to(starting), PipeException) and len(starting.sent) == 2
+    # A success follows the first failure: a second frame would take it
+    transport = _Starting(failures=1, message=message)
+    error = _send_to(transport)
 
-    refused = _Starting(failures=5, message='the parser refused it')
-    error = _send_to(refused)
-    assert isinstance(error, PipeException) and 'the parser refused it' in str(error) and len(refused.sent) == 1
+    assert isinstance(error, PipeException) and str(error) == message
+    assert [sent['arguments']['subcommand'] for sent in transport.sent] == ['process']
 
 
 def test_a_pipe_opened_with_no_type_is_still_octet_stream():
@@ -268,10 +254,13 @@ def _submit_arguments(data, mimetype=None):
     """Submit one inline payload and return the arguments the request carried."""
     from rocketride.mixins.execution import ExecutionMixin
 
+    class _Submitting(ExecutionMixin, DataMixin):
+        """The execution half with the data half ``submit()`` sends its one request through (``_request_cancellable``)."""
+
     transport = _SubmitScripted()
-    client = ExecutionMixin(module='TEST', transport=transport)
-    # The real client gains this from the events mixin; this one is the execution half alone,
-    # and ``submit()`` reads it on every call
+    client = _Submitting(module='TEST', transport=transport)
+    # The real client gains this from the events mixin; this one is the execution and data halves
+    # alone, and ``submit()`` reads it on every call
     client._on_trace = None
     transport.client = client
 

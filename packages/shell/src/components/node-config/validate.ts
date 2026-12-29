@@ -168,14 +168,52 @@ export function validateLeafValue(descriptor: Record<string, unknown>, value: un
 		const item = arrayItem(descriptor as ServiceProperty);
 		const missing = item && nullItem(item, list);
 		if (missing) return `${missing} needs a value`;
-		if (item && typeof item.type === 'string' && item.type !== 'array' && item.type !== 'object') {
+		// A list's elements are checked against a scalar item, and a list item recurses into its own item, as the
+		// engine checks them; the fields of a list's rows (an object item) are left to the engine
+		if (item && typeof item.type === 'string' && item.type !== 'object') {
 			for (let index = 0; index < list.length; index++) {
-				const problem = validateLeafValue(item, list[index]);
+				// A list of constants: each element is held to the constant, as the engine holds it
+				const problem = item.type === 'constant' ? constantProblem(item as Record<string, unknown>, list[index]) : validateLeafValue(item, list[index]);
 				if (problem) return `item ${index + 1} ${problem}`;
 			}
 		}
 	}
 	return null;
+}
+
+/**
+ * The problem with a value stored on a `constant` leaf — rocketlib's rule. The
+ * node reads the constant whatever is stored, so a stored value that is not
+ * the constant would be dropped without a word; nothing stored, or the
+ * constant itself, passes.
+ *
+ * @param descriptor - The constant leaf.
+ * @param stored - The value stored at its path.
+ * @returns The problem message, or null.
+ */
+function constantProblem(descriptor: Record<string, unknown>, stored: unknown): string | null {
+	if (stored === undefined || stored === null || stored === '') return null;
+	if (sameValue(stored, descriptor.default)) return null;
+	return `is fixed by the node at ${JSON.stringify(descriptor.default ?? null)} and cannot be set; remove it`;
+}
+
+/**
+ * Whether two values are the same JSON value (rocketlib's `_same_value`).
+ *
+ * @param one - A value.
+ * @param other - Another value.
+ * @returns True when they are equal, member by member.
+ */
+function sameValue(one: unknown, other: unknown): boolean {
+	if (Array.isArray(one) || Array.isArray(other)) {
+		return Array.isArray(one) && Array.isArray(other) && one.length === other.length && one.every((member, index) => sameValue(member, other[index]));
+	}
+	if (one !== null && other !== null && typeof one === 'object' && typeof other === 'object') {
+		const mine = Object.keys(one as object);
+		const theirs = other as Record<string, unknown>;
+		return mine.length === Object.keys(theirs).length && mine.every((key) => Object.prototype.hasOwnProperty.call(theirs, key) && sameValue((one as Record<string, unknown>)[key], theirs[key]));
+	}
+	return one === other;
 }
 
 /**
@@ -318,15 +356,67 @@ export function validateConfig(schema: Partial<INodeSchema> | undefined, config:
 		}
 	}
 
-	// Step 3: reachable leaves (a stale selector is already reported)
+	// Step 3: reachable leaves (a stale selector is already reported). A constant resolves to its default
+	// whatever is stored, so its STORED value is what is checked (`constantProblem`), as the engine does
 	for (const entry of leaves) {
 		if (stale.has(entry.path) || !isReachable(config, entry, byPath, dotted)) continue;
+		if (entry.property.type === 'constant') {
+			// Not the root `type`: the engine's key, which the pipeline's own checks judge
+			const problem = entry.path === 'type' ? null : constantProblem(entry.property, getAtPath(config, entry.path, dotted));
+			if (problem) problems.push({ path: entry.path, message: problem });
+			continue;
+		}
 		const message = validateLeafValue(entry.property, effectiveValue(config, entry.property, dotted), true);
 		if (message) problems.push({ path: entry.path, message });
 	}
 
-	// Step 4: deprecated things in use
+	// Step 4: the bounds one setting takes from another, on the reachable leaves' values
+	problems.push(
+		...boundProblems(
+			leaves.filter((entry) => !stale.has(entry.path) && isReachable(config, entry, byPath, dotted)),
+			config,
+			dotted
+		)
+	);
+
+	// Step 5: deprecated things in use
 	return withWarnings(problems, deprecationWarnings(properties, config, dotted));
+}
+
+// =============================================================================
+// Bounds named by another setting
+// =============================================================================
+
+/**
+ * Every reachable leaf's `exclusiveMaximumOf` against the value of the
+ * setting it names — rocketlib's `_bound_problems`. The other setting is
+ * found by its short name (the last path segment) among the reachable
+ * leaves, the first leaf of a name keeping it, as the engine does. A rule
+ * whose other setting is not reached, or either value not a number, is not
+ * judged here; both settings are named, never a value.
+ *
+ * @param reachable - The reachable leaves, in schema order.
+ * @param config - The node's stored config.
+ * @param dotted - The declared names holding a dot.
+ * @returns One problem per leaf whose value is not below the other's.
+ */
+function boundProblems(reachable: ILeafEntry[], config: IConfigTree | undefined, dotted: ReadonlySet<string>): IConfigProblem[] {
+	const byName = new Map<string, { path: string; value: unknown; property: ServiceProperty }>();
+	for (const entry of reachable) {
+		const name = entry.path.slice(entry.path.lastIndexOf('.') + 1);
+		if (!byName.has(name)) byName.set(name, { path: entry.path, value: effectiveValue(config, entry.property, dotted), property: entry.property });
+	}
+	const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+	const problems: IConfigProblem[] = [];
+	for (const [name, mine] of byName) {
+		const other = (mine.property as Record<string, unknown>).exclusiveMaximumOf;
+		if (typeof other !== 'string' || other === name) continue;
+		const limit = byName.get(other);
+		if (limit && isNumber(mine.value) && isNumber(limit.value) && mine.value >= limit.value) {
+			problems.push({ path: mine.path, message: `must be < the value of "${limit.path}"` });
+		}
+	}
+	return problems;
 }
 
 /**

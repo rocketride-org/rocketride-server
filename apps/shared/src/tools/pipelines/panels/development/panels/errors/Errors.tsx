@@ -38,7 +38,7 @@ const styles: Record<string, CSSProperties> = {
 		fontSize: '11px',
 		fontWeight: 600,
 		lineHeight: 1,
-		color: '#fff',
+		color: 'var(--rr-fg-button)',
 		backgroundColor: 'var(--rr-brand)',
 	},
 	content: {
@@ -70,11 +70,11 @@ const styles: Record<string, CSSProperties> = {
 		whiteSpace: 'nowrap',
 	},
 	errorBadge: {
-		color: '#fff',
+		color: 'var(--rr-fg-button)',
 		backgroundColor: 'var(--rr-color-error)',
 	},
 	warningBadge: {
-		color: '#fff',
+		color: 'var(--rr-fg-button)',
 		backgroundColor: 'var(--rr-color-warning)',
 	},
 	message: {

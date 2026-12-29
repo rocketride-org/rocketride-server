@@ -16,8 +16,10 @@ and commit history, plus GitHub's GraphQL API through the `graphql` tool. Useful
 agents that manage codebases, triage issues, automate releases, or operate CI/CD
 pipelines, and for apps that read repositories with credentials held on the server.
 
-Uses the **requests** library to call the GitHub REST API v3 (`https://api.github.com`,
-API version `2022-11-28`) with Bearer-token auth and a 30-second request timeout. API
+Uses the **requests** library to call the GitHub REST API v3 of the connection's GitHub
+(`https://api.github.com` for GitHub.com, or a GitHub Enterprise Server's
+`https://<host>/api/v3`; API version `2022-11-28`) with Bearer-token auth and a 30-second
+request timeout. API
 responses are stripped of noisy fields (`node_id`, `_links`, gravatar data, etc.) so the
 agent gets compact, useful output.
 
@@ -31,6 +33,8 @@ mutating tool when the agent should only inspect.
 **GitHub assistant**
 
 `chat → agent_rocketride → response_answers`
+
+The agent's LLM (`llm_anthropic`), memory (`memory_internal`) and this GitHub tool attach to it on its control channels; the agent needs both the LLM and the memory to run.
 
 <div align="center">
 
@@ -550,17 +554,63 @@ starts. The credential is sent as an `Authorization: Bearer` header on every req
 there is no unauthenticated mode. Credentials are never tool arguments, so no client call
 carries one.
 
-A GitHub connection holds exactly one of two credentials:
+Every GitHub connection holds its **API URL** (`apiUrl`): the REST API of the GitHub it
+reaches, `https://api.github.com` (the default) for GitHub.com, `https://api.<name>.ghe.com`
+for GitHub Enterprise Cloud with data residency, or `https://<host>/api/v3` for a GitHub
+Enterprise Server. Every request starts there: the tools, the App's installation lookups and
+token mints, and the `graphql` tool, whose endpoint is found from it
+(`https://api.github.com/graphql`, or a GitHub Enterprise Server's
+`https://<host>/api/graphql`). The node takes a URL with a host and an optional base
+path only: one that carries a login, a query or a fragment, or that the HTTP
+client could read as another host than it shows (a backslash, a control character, port 0),
+stops the pipeline at start, before anything is sent, with a message that never repeats the
+URL. The check is the shared connection-URL rule the MCP, HTTP request and Git nodes use.
 
-| The connection holds | Fields | The node sends |
+A plain `http` URL is taken too, in the same form (`http://<host>:<port>/api/v3`), for a test
+server or a GitHub Enterprise Server reached without TLS. Over `http` the token, or the
+installation token an App mints, travels unencrypted, and so does everything the tools send
+and read: anyone on the network path can read and reuse it. In the GitHub App mode the node also sends
+the App's own short-lived JWT (valid for under ten minutes) to find the installation and mint
+its token. That JWT names the App, not one installation, so while it is valid a reader of it
+can ask GitHub for a token of any installation of the App, not only the one the connection
+names. The private key never leaves the server. Use `http` only on a network you
+trust. For GitHub.com and GHE.com (`github.com`, `ghe.com` and their subdomains) `http` is
+refused at start: those hosts always have `https`, and over `http` they answer with a
+redirect to it, so every call would work while first sending the token unencrypted. No
+other scheme is taken.
+
+The API URL is where requests start. The node follows a redirect the server answers with,
+under one of two rules, by the scheme of the request that was answered:
+
+- A request sent over `https` is redirected only to an `https` URL. A redirect to any other
+  scheme is refused before it is followed. On a redirect to another host, or to another port,
+  the HTTP client (`requests`) drops the `Authorization` header, so the credential stays with
+  the API URL's host; no cookie travels with a redirect either. A `307` or `308` redirect,
+  though, resends the method and the body as they are, so a write's body (a file's content,
+  GraphQL variables) can still reach another `https` host when the configured server redirects
+  there. Point the API URL only at a server you trust with that data.
+- A request sent over `http` is redirected only to the server that answered it: the same
+  scheme, host and port. A redirect to another host, to another port or to `https` is refused
+  before it is followed. An `http` answer can be changed by anyone on the network path, so it
+  may not choose another server for the node to call from inside the engine's network. A
+  server that redirects `http` to `https` is given its `https` URL as the connection's API URL.
+
+A refused redirect sends nothing to its target, and the call fails as a transport failure
+whose message never repeats the URL.
+
+A GitHub connection states its **credential mode** (`credentialMode`), one of two:
+
+| Mode | Fields | The node sends |
 | --- | --- | --- |
-| A personal access token | `pat` | the token, as given |
-| A GitHub App | `appId`, `privateKey`, and an optional `installationId` | installation tokens it mints with the App |
+| `pat`: a personal access token | `pat` | the token, as given |
+| `app`: a GitHub App | `appId`, `privateKey`, and an optional `installationId` | installation tokens it mints with the App |
 
-The connection type's `oneOf` says so when the connection is saved, and the node checks it
-again at start, before anything is sent: a connection holding a token and an App ID or
-private key together, or neither, stops the pipeline with a message saying which to keep or
-add, and never a value. The installation ID is read with the App only. A token with spaces
+The connection stores its mode, and the node reads it to choose; it never infers the mode
+from which fields hold a value. The server refuses a connection saved without its mode's
+required fields (the token; the App ID and private key) or with another mode's fields, and
+hands the node its mode's fields only. The node checks them again at start, before anything
+is sent: a mode it does not know, or a missing token, App ID or private key, stops the
+pipeline with a message saying what to add, and never a value. A token with spaces
 or line breaks in it stops the pipeline at start, without the token. A field of the
 connection that holds `<REDACTED>` (the mark left where a credential was taken out) stops
 the pipeline at start, before anything is sent, with a message naming the field and never
@@ -584,7 +634,7 @@ person's account and must be rotated by hand.
 ### GitHub App installation token
 
 The option for unattended pipelines against an organization's repositories. The
-connection holds:
+connection's `app` mode holds:
 
 - `appId`: the numeric App ID from the GitHub App's settings page.
 - `privateKey`: the PEM private key generated for the App (RSA; uploaded as a file).

@@ -2,6 +2,7 @@
 	"title": "Web Scraper",
 	"version": "1.0.0",
 	"protocol": "rocketride.scraper_beautifulsoup://",
+	"permission": "destructive",
 	"classType": ["tool"],
 	"capabilities": ["invoke"],
 	"register": "filter",
@@ -71,7 +72,7 @@
 		"scraper.allowPattern": {
 			"type": "string",
 			"title": "URL pattern (regex)",
-			"description": "Python regex matched from the start of the URL. It must begin with the literal scheme and host, closed by /, \\?, (?=/|$) or $, e.g. ^https://news\\.ycombinator\\.com/",
+			"description": "Python regex matched from the start of the URL. It must begin with the literal scheme and host, closed by `/`, `\\?`, `(?=/|$)` or `$`, e.g. `^https://news\\.ycombinator\\.com/`",
 			"default": ""
 		},
 		"scraper.urlAllowList": {

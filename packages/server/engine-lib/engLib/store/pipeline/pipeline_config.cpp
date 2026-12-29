@@ -167,6 +167,12 @@ Error PipelineConfig::validate(bool sourceRequired) noexcept {
         return APERR(Ec::InvalidParam,
                      "This pipeline was saved without its format marker: add \"schema\": 2 to the pipeline");
 
+    // [Rule 14] Optional pipeline.avoidMocks must be a boolean (or null/absent)
+    // so downstream stack hashing never sees unsupported values.
+    const json::Value &avoidMocks = readOnly["avoidMocks"];
+    if (!avoidMocks.isNull() && !avoidMocks.isBool())
+        return APERR(Ec::InvalidParam, "'pipeline.avoidMocks' must be a boolean");
+
     // `pipeline.version` IS NO LONGER READ. It said which of several shapes
     // a pipeline was in, and the engine converted the older ones; nothing
     // converts now, so the member means nothing. A pipeline may still carry

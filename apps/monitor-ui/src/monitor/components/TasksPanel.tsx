@@ -4,527 +4,261 @@
 // =============================================================================
 
 // =============================================================================
-// TASKS GRID — Running and completed pipeline tasks (CardDataGrid, host-agnostic)
+// TASKS PAGE — every task (TaskControl) the engine map carries
 // =============================================================================
 
 /**
- * TasksPanel — the All Tasks CardDataGrid shared by every server-monitor host
- * (admin-ui, monitor-ui, rocket-ui, the VSCode webview).
+ * TasksPanel — a row is one task: the server's TaskControl, a caller's run
+ * of a pipeline. The page is fed by the engine map, which the server pushes,
+ * so it neither pages from the server nor polls; a local clock moves the
+ * elapsed and idle cells on.
  *
- * Data modes follow the props (data-in, callbacks-out; no shell imports):
- *  - `listTasks` present — REMOTE: every page request (browse, sort, filter,
- *    search) goes through the fetcher, which the host binds to its client's
- *    `listTasks`; the host drives the quiet 3s refetch through
- *    `onRefetchReady`. The `tasks` snapshot then feeds ONLY the header's
- *    running/completed counts.
- *  - `listTasks` absent — LOCAL: rows come from the `tasks` snapshot prop
- *    (the pushed dashboard snapshot), applied silently on each change.
+ * Two views over the same filter:
+ *  - "By agent" (default): one row per agent (pipeline address), so a
+ *    hundred callers of one agent are one line; a row opens to its tasks.
+ *  - "All tasks": the flat task grid (the shell CardDataGrid, LOCAL mode).
  *
- * Layout persistence rides the grid config channel via the stable
- * 'server-tasks' tableId — the hosting shell (web workspace prefs or the
- * VSCode extension bridge) answers it; no persistence prop is threaded.
+ * Clicking a task or an engine hands it to the host's detail pane
+ * (`onPick`). Another page can hand a filter over (`filter`); it is applied
+ * each time it changes.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import type { GridCellComponent as CellComponent } from 'shell';
-import type { ListPageRequest, ListPageResponse } from 'rocketride';
-import { Card } from 'shell';
-import { CardDataGrid } from 'shell';
-import { badgeEl, monoEl, mutedEl } from 'shell';
-import type { GridColumnDefinition } from 'shell';
-import type { IDataGridHandle, IDataGridPage, IDataGridPageRequest } from 'shell';
-import type { DashboardTask } from '../types';
-import { formatNumber, formatUptime } from 'shell';
-import { TaskRecordPanel, taskStatusText, taskStatusVariant } from './TaskRecordPanel';
+import { Button, Card, CardDataGrid, Chip, EmptyState, InputField, SelectMenu, ToggleGroup } from 'shell';
+import type { IMonitorFilter, IEngineMapView, TaskCellState } from '../engineMap/model';
+import { TASK_CELL_STATES, plural } from '../engineMap/model';
+import { StateTag } from '../engineMap/visuals';
+import type { MonitorPick, PickHandler } from '../engineMap/visuals';
+import { AgentTable } from './tasks/AgentTable';
+import type { IAgentRow } from './tasks/taskRows';
+import { agentRows, taskMatches, toTaskRow } from './tasks/taskRows';
+import type { ITaskRow } from './tasks/taskRows';
+import { taskColumns } from './tasks/taskColumns';
+import { useNow } from './tasks/useNow';
 
 // =============================================================================
 // TYPES
 // =============================================================================
 
-/** Flattened grid row: one dashboard task, pre-derived to display fields. */
-interface TaskRow extends Record<string, unknown> {
-	/** Internal task identifier (stable row key). */
-	id: string;
-	/** Display name (falls back to the task id when unnamed). */
-	name: string;
-	/** Secondary identity line: provider, launch type, project id prefix. */
-	detail: string;
-	/** Source component identifier. */
-	source: string;
-	/** Runtime duration in seconds. */
-	elapsed: number;
-	/** CPU utilisation percent of the running task; null when completed. */
-	cpu: number | null;
-	/** Resident CPU memory in MB of the running task; null when completed. */
-	mem: number | null;
-	/** Items completed so far. */
-	completions: number;
-	/** Seconds since last activity. */
-	idle: number;
-	/** Time-to-live in seconds (0 = no timeout). */
-	ttl: number;
-	/** Whether the task has finished. */
-	completed: boolean;
-	/** Exit code (completed tasks only). */
-	exitCode: number | null;
-	/** Derived state label (the Status cell / enum filter value). */
-	status: string;
-}
-
 /** Props for the {@link TasksPanel} component. */
 export interface ITasksPanelProps {
-	/**
-	 * Snapshot task rows (the dashboard snapshot): feeds the header's
-	 * running/completed counts in both modes, and the grid rows plus record
-	 * panel in LOCAL mode. Null while the snapshot has not loaded yet (the
-	 * header counts stay hidden).
-	 */
-	tasks?: DashboardTask[] | null;
-	/**
-	 * Optional server-paginated fetcher — presence switches the grid to
-	 * REMOTE mode. Hosts bind it to their client's `listTasks`.
-	 */
-	listTasks?: (req: ListPageRequest) => Promise<ListPageResponse<DashboardTask>>;
-	/**
-	 * Receives the grid's silent current-page refetch trigger (REMOTE mode
-	 * only) so the HOST owns the polling cadence.
-	 */
-	onRefetchReady?: (refetch: () => void) => void;
+	/** The engine map view (from useEngineMap().view). */
+	map: IEngineMapView;
+	/** Open a task or an engine in the detail pane. */
+	onPick: PickHandler;
+	/** A filter handed over by another page ("show these tasks"); applied when it changes. */
+	filter?: IMonitorFilter;
+	/** Why the engine map could not be subscribed (from useEngineMap().error), or null. */
+	mapError?: string | null;
 }
+
+/** The page's two views. */
+type TasksView = 'agents' | 'all';
+
+/** Why the page has no rows to show: the map was refused, no map yet, no tasks, or none that match. */
+export type TasksEmptyReason = 'unavailable' | 'waiting' | 'none' | 'nomatch';
+
+/**
+ * Why the page has no rows to show, or null when it has some.
+ *
+ * A refused subscription comes first, as on the Engines page: after a refusal
+ * no snapshot is on its way, so "waiting" would never end.
+ *
+ * @param map - The engine map view.
+ * @param mapError - Why the engine map could not be subscribed, or null.
+ * @param matching - How many tasks pass the filter.
+ * @returns The reason, or null.
+ */
+export function tasksEmptyReason(map: Pick<IEngineMapView, 'ready' | 'tasks'>, mapError: string | null | undefined, matching: number): TasksEmptyReason | null {
+	if (mapError) return 'unavailable';
+	if (!map.ready) return 'waiting';
+	if (map.tasks.length === 0) return 'none';
+	if (matching === 0) return 'nomatch';
+	return null;
+}
+
+// =============================================================================
+// CONSTANTS
+// =============================================================================
+
+/** How often the elapsed and idle cells move on (ms). Local only: no request. */
+const CLOCK_TICK_MS = 5000;
+
+/** The view switch. */
+const VIEW_OPTIONS: { id: TasksView; label: string; title: string }[] = [
+	{ id: 'agents', label: 'By agent', title: 'One row per agent (pipeline address); open a row for its tasks' },
+	{ id: 'all', label: 'All tasks', title: 'One row per task' },
+];
+
+/** The state selector's "any state" row id. */
+const ANY_STATE = 'any';
 
 // =============================================================================
 // STYLES
 // =============================================================================
 
 const styles = {
-	// Muted running/completed counts in the card header's action slot.
+	// The page: the tools row over the card.
+	page: {
+		display: 'flex',
+		flexDirection: 'column',
+		gap: 12,
+	} as CSSProperties,
+
+	// The tools row: view switch, text filter, state selector, active flags.
+	tools: {
+		display: 'flex',
+		flexWrap: 'wrap',
+		alignItems: 'center',
+		gap: 12,
+	} as CSSProperties,
+
+	// Width of the text filter.
+	query: {
+		width: 320,
+		maxWidth: '100%',
+	} as CSSProperties,
+
+	// Width of the state selector.
+	state: {
+		width: 200,
+	} as CSSProperties,
+
+	// Muted summary in the card header's action slot.
 	headerCount: {
 		fontSize: 11,
 		color: 'var(--rr-text-secondary)',
 	} as CSSProperties,
+
+	// Room around the empty state inside the card.
+	empty: {
+		padding: 16,
+	} as CSSProperties,
 };
-
-/** DOM styles for the grid cell formatters (cells render outside React). */
-const domStyles = {
-	// Primary line of the two-line Task cell.
-	cellTitle: {
-		fontWeight: '500',
-		color: 'var(--rr-text-primary)',
-	} as Partial<CSSStyleDeclaration>,
-
-	// Secondary identity line of the two-line Task cell.
-	cellSub: {
-		fontSize: '11px',
-		color: 'var(--rr-text-disabled)',
-		marginTop: '2px',
-	} as Partial<CSSStyleDeclaration>,
-
-	// Fixed-width gauge block (bar + trailing value label).
-	gaugeWrap: {
-		display: 'inline-flex',
-		flexDirection: 'column',
-		width: '80px',
-	} as Partial<CSSStyleDeclaration>,
-
-	// Right-aligned value label above the gauge bar.
-	gaugeLabel: {
-		fontSize: '10px',
-		color: 'var(--rr-text-disabled)',
-		marginBottom: '2px',
-		textAlign: 'right',
-	} as Partial<CSSStyleDeclaration>,
-
-	// Gauge track (background).
-	gaugeTrack: {
-		height: '4px',
-		background: 'color-mix(in srgb, var(--rr-border) 30%, transparent)',
-		borderRadius: '2px',
-		overflow: 'hidden',
-	} as Partial<CSSStyleDeclaration>,
-
-	// Gauge fill (width set per cell from the value).
-	gaugeFill: {
-		height: '100%',
-		borderRadius: '2px',
-	} as Partial<CSSStyleDeclaration>,
-
-	// Warning tint for a TTL / Idle pair past 80% of its timeout.
-	ttlWarning: {
-		color: 'var(--rr-color-warning)',
-	} as Partial<CSSStyleDeclaration>,
-};
-
-// =============================================================================
-// HELPERS
-// =============================================================================
-
-/** Display-row keys the task wire rows carry under different names. */
-const WIRE_FIELD_MAP: Record<string, string> = {
-	elapsed: 'elapsedTime',
-	completions: 'completedCount',
-	idle: 'idleTime',
-};
-
-/**
- * Display-only fields with no wire scalar (cpu/mem live under the nested
- * `metrics` object, status is derived client-side) — the server's key
- * whitelist cannot resolve them, so they never ride a remote request and
- * their columns drop header sorting in REMOTE mode.
- */
-const DISPLAY_ONLY_FIELDS = new Set(['cpu', 'mem', 'status']);
-
-/**
- * Translate a grid page request's sort and filter keys from display-row
- * fields to the wire keys the list API paginates on, dropping the
- * display-only fields the server cannot resolve.
- *
- * @param req - The grid page request.
- * @returns The wire-keyed sorters and filters.
- */
-function toWireRequest(req: IDataGridPageRequest): { sort: { field: string; dir: 'asc' | 'desc' }[]; filters: Record<string, string | string[]> } {
-	// Step 1: sorters — rename mapped fields, drop display-only ones.
-	const sort = req.sort
-		.filter((s) => !DISPLAY_ONLY_FIELDS.has(s.field))
-		.map((s) => (WIRE_FIELD_MAP[s.field] ? { ...s, field: WIRE_FIELD_MAP[s.field] } : s));
-	// Step 2: filters — range bounds ride as `${field}__gte` / `${field}__lte`
-	// keys, so the rename applies to the BASE field with the suffix kept.
-	const filters: Record<string, string | string[]> = {};
-	for (const [key, value] of Object.entries(req.filters)) {
-		const match = /^(.*?)(__gte|__lte)?$/.exec(key);
-		const base = match?.[1] ?? key;
-		const suffix = match?.[2] ?? '';
-		if (DISPLAY_ONLY_FIELDS.has(base)) continue;
-		filters[`${WIRE_FIELD_MAP[base] ?? base}${suffix}`] = value;
-	}
-	return { sort, filters };
-}
-
-/**
- * Flatten one task wire row (the dashboard snapshot keys the list API
- * returns) into its grid display row: derived identity line, live metrics
- * only while running, and the derived status label.
- *
- * @param task - The task wire row.
- * @returns The grid row.
- */
-function taskRow(task: DashboardTask): TaskRow {
-	// Metrics only exist while a task runs; completed rows show placeholders.
-	const m = task.metrics as Record<string, number> | null;
-	return {
-		id: task.id,
-		name: task.name || task.id,
-		detail: `${task.provider} · ${task.launchType} · ${task.projectId?.slice(0, 8) ?? ''}`,
-		source: task.source,
-		elapsed: task.elapsedTime,
-		cpu: task.completed ? null : (m?.cpu_percent ?? 0),
-		mem: task.completed ? null : (m?.cpu_memory_mb ?? 0),
-		completions: task.completedCount,
-		idle: task.idleTime,
-		ttl: task.ttl,
-		completed: task.completed,
-		exitCode: task.exitCode,
-		status: taskStatusText(task),
-	};
-}
-
-/**
- * Build a mini gauge cell (value label over a tinted fill bar) for the CPU
- * and Memory columns of running tasks.
- *
- * @param pct - Fill percentage (clamped to 100).
- * @param label - Value label rendered above the bar.
- * @param color - CSS color of the fill.
- * @returns The gauge element.
- */
-function gaugeEl(pct: number, label: string, color: string): HTMLElement {
-	// Step 1: fixed-width block so gauges align down the column.
-	const wrap = document.createElement('span');
-	Object.assign(wrap.style, domStyles.gaugeWrap);
-	// Step 2: numeric label above the bar.
-	const text = document.createElement('span');
-	Object.assign(text.style, domStyles.gaugeLabel);
-	text.textContent = label;
-	// Step 3: track + clamped fill.
-	const track = document.createElement('span');
-	Object.assign(track.style, domStyles.gaugeTrack);
-	track.style.display = 'block';
-	const fill = document.createElement('span');
-	Object.assign(fill.style, domStyles.gaugeFill);
-	fill.style.display = 'block';
-	fill.style.background = color;
-	fill.style.width = `${Math.min(pct, 100)}%`;
-	track.appendChild(fill);
-	wrap.append(text, track);
-	return wrap;
-}
 
 // =============================================================================
 // COMPONENT
 // =============================================================================
 
 /**
- * Tasks grid — all pipeline tasks as a CardDataGrid with CPU/Memory gauges,
- * elapsed time, completion counts, TTL/idle time, and status badges;
- * clicking a row opens the task record panel.
+ * Tasks page — every task as a row, grouped by agent or flat, with the
+ * engine each points to, its own completions, its idle time and its state.
  *
  * @param props - {@link ITasksPanelProps}.
- * @returns The card-hosted grid plus its record panel.
+ * @returns The tools row and the task card.
  */
-export const TasksPanel: React.FC<ITasksPanelProps> = ({ tasks, listTasks, onRefetchReady }) => {
-	// Stable snapshot list (the fallback while the snapshot is still loading
-	// would otherwise be a fresh [] every render).
-	const snapshotTasks = useMemo<DashboardTask[]>(() => tasks ?? [], [tasks]);
+export const TasksPanel: React.FC<ITasksPanelProps> = ({ map, onPick, filter, mapError }) => {
+	// ── Filter and view state ─────────────────────────────────────────────
+	const [viewMode, setViewMode] = useState<TasksView>('agents');
+	const [query, setQuery] = useState(filter?.query ?? '');
+	const [state, setState] = useState<TaskCellState | ''>(filter?.state ?? '');
+	const [attentionOnly, setAttentionOnly] = useState(Boolean(filter?.attentionOnly));
+	const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
 
-	// ── Record panel state ────────────────────────────────────────────────
-	// The latest fetched page of WIRE rows (REMOTE), captured by the fetcher:
-	// the record panel re-resolves its task here on every render, so each
-	// poll refresh keeps the open panel live (and the panel holds its
-	// last-known snapshot if the row pages out rather than auto-closing).
-	const [pageRows, setPageRows] = useState<DashboardTask[]>([]);
-	const [selectedId, setSelectedId] = useState<string | null>(null);
-
-	// Imperative grid handle: the host's poll re-requests the current page.
-	const gridRef = useRef<IDataGridHandle>(null);
-
-	// Request sequence: page requests and the poll refetch can overlap, and
-	// only the latest response may win the pageRows capture.
-	const fetchSeqRef = useRef(0);
-
-	/**
-	 * Fetch one page of tasks for the grid (REMOTE mode). Browsing, header
-	 * sorting, filtering, and the title-bar search all ride the host's
-	 * `listTasks` fetcher, which resolves everything server-side and returns
-	 * the filtered total.
-	 *
-	 * @param req - The grid page request (1-based page, like the list APIs).
-	 * @returns The page of display rows and the total row count.
-	 */
-	const fetchTasks = useCallback(
-		async (req: IDataGridPageRequest): Promise<IDataGridPage<TaskRow>> => {
-			// Step 1: LOCAL grids never call this; the guard keeps TS honest.
-			if (!listTasks) return { rows: [], total: 0 };
-			const seq = ++fetchSeqRef.current;
-			// Step 2: one server-paginated call. The server whitelists sort and
-			// filter keys against the WIRE row keys, so display fields translate
-			// to their wire names first (display-only fields never ride along);
-			// the search term forwards verbatim and matches across ALL pages.
-			const { sort, filters } = toWireRequest(req);
-			const resp = await listTasks({
-				page: req.page,
-				page_size: req.size,
-				sort,
-				filters,
-				...(req.search !== undefined ? { search: req.search } : {}),
-			});
-			// Step 3: capture the wire rows for the record panel lookup, then
-			// flatten them (dashboard snapshot keys) for display.
-			const wireRows = resp?.rows ?? [];
-			if (seq === fetchSeqRef.current) setPageRows(wireRows);
-			return { rows: wireRows.map(taskRow), total: resp?.total ?? 0 };
-		},
-		[listTasks]
-	);
-
-	// Hand the silent current-page refetch (no page reset) up to the host —
-	// the host owns usePolling and calls it on each tick (REMOTE mode only;
-	// LOCAL grids refresh through the `tasks` prop instead).
+	// A filter handed over by another page replaces the page's own, each time it changes
 	useEffect(() => {
-		if (!listTasks || !onRefetchReady) return;
-		onRefetchReady(() => {
-			gridRef.current?.refetch();
+		if (!filter) return;
+		setQuery(filter.query ?? '');
+		setState(filter.state ?? '');
+		setAttentionOnly(Boolean(filter.attentionOnly));
+	}, [filter]);
+
+	// The clock for the elapsed and idle cells: re-renders only, asks the server for nothing
+	const now = useNow(CLOCK_TICK_MS);
+
+	// Columns are built once: in-cell links read the latest pick handler at click time
+	const pickRef = useRef(onPick);
+	pickRef.current = onPick;
+	const pick = useCallback((target: MonitorPick) => pickRef.current(target), []);
+	const columns = useMemo(() => taskColumns(false, pick), [pick]);
+	const agentColumns = useMemo(() => taskColumns(true, pick), [pick]);
+
+	// ── Rows ──────────────────────────────────────────────────────────────
+	const matching = useMemo(() => map.tasks.filter((task) => taskMatches(task, { query, state, attentionOnly })), [map.tasks, query, state, attentionOnly]);
+	const agents = useMemo(() => agentRows(matching, map), [matching, map]);
+	const rows = useMemo<ITaskRow[]>(() => (viewMode === 'all' ? matching.map((task) => toTaskRow(task, map, now, false)) : []), [viewMode, matching, map, now]);
+
+	/** Open or close one agent of the "By agent" view. */
+	const toggleAgent = useCallback((address: string) => {
+		setExpanded((current) => {
+			const next = new Set(current);
+			if (next.has(address)) next.delete(address);
+			else next.add(address);
+			return next;
 		});
-	}, [listTasks, onRefetchReady]);
+	}, []);
 
-	// LOCAL rows: the snapshot tasks flattened to display rows (identity
-	// change applies silently — scroll, page, and sort preserved).
-	const localRows = useMemo<TaskRow[]>(() => snapshotTasks.map(taskRow), [snapshotTasks]);
+	/** "Show all N tasks of this agent": the flat view, filtered to that agent's address. */
+	const showAllOf = useCallback((agent: IAgentRow) => {
+		setQuery(agent.address);
+		setViewMode('all');
+	}, []);
 
-	// Header counts: running vs completed split of the polled snapshot.
-	const runningCount = snapshotTasks.filter((t) => !t.completed).length;
-	const completedCount = snapshotTasks.length - runningCount;
+	/** Clear every filter. */
+	const clearFilter = (): void => {
+		setQuery('');
+		setState('');
+		setAttentionOnly(false);
+	};
 
-	/**
-	 * Task list column definitions — DOM formatters from the stock cell
-	 * factories plus the mini gauge builder. `rrDefault` marks the default
-	 * view (array order = display order); numeric columns declare
-	 * `rrType: 'number'` (Min/Max filter, right-aligned); status is an enum
-	 * with a declared `rrOptions` vocabulary (remote grids have no distinct
-	 * endpoint to derive a checklist from). Sorting is remote: header clicks
-	 * ride the page request to the server — except the display-only columns
-	 * (CPU / Memory / Status), whose values have no wire scalar; those sort
-	 * locally in LOCAL mode and drop header sorting in REMOTE mode.
-	 */
-	const remote = Boolean(listTasks);
-	const columns = useMemo<GridColumnDefinition[]>(
-		() => [
-			{
-				title: 'Task',
-				field: 'name',
-				rrType: 'string',
-				rrDefault: true,
-				rrDescription: 'Task display name (pipeline filename, config name, or source id; the internal task id when unnamed); the second line shows provider, launch type (launch or execute), and the first 8 characters of the project id.',
-				headerSort: true,
-				// Two-line cell: name over the provider / launch-type / project line.
-				formatter: (cell: CellComponent) => {
-					const row = cell.getRow().getData() as TaskRow;
-					const wrap = document.createElement('div');
-					const title = document.createElement('div');
-					Object.assign(title.style, domStyles.cellTitle);
-					title.textContent = row.name;
-					const sub = document.createElement('div');
-					Object.assign(sub.style, domStyles.cellSub);
-					sub.textContent = row.detail;
-					wrap.append(title, sub);
-					return wrap;
-				},
-			},
-			{
-				title: 'Source',
-				field: 'source',
-				rrType: 'string',
-				rrDefault: true,
-				rrDescription: 'Source component identifier the task was launched from (the source node id of the pipeline).',
-				headerSort: true,
-			},
-			{
-				title: 'Elapsed',
-				field: 'elapsed',
-				rrType: 'number',
-				rrDefault: true,
-				rrDescription: 'Runtime duration in seconds since the task started, rendered as a compact duration (e.g. 4m 7s).',
-				hozAlign: 'right',
-				headerHozAlign: 'right',
-				headerSort: true,
-				sorter: 'number',
-				formatter: (cell: CellComponent) => monoEl(formatUptime(cell.getValue() as number)),
-			},
-			{
-				title: 'CPU',
-				field: 'cpu',
-				rrType: 'number',
-				rrDefault: true,
-				rrDescription: 'CPU utilisation of the running task as a percentage of one core (the cpu_percent metric); completed tasks report none.',
-				hozAlign: 'right',
-				headerHozAlign: 'right',
-				headerSort: !remote,
-				sorter: 'number',
-				// Mini gauge while running; muted placeholder once completed.
-				formatter: (cell: CellComponent) => {
-					const cpu = cell.getValue() as number | null;
-					if (cpu === null) return mutedEl('-');
-					return gaugeEl(cpu, `${cpu.toFixed(0)}%`, 'var(--rr-border-focus)');
-				},
-			},
-			{
-				title: 'Memory',
-				field: 'mem',
-				rrType: 'number',
-				rrDefault: true,
-				rrDescription: 'Resident CPU memory of the running task in MB (the cpu_memory_mb metric); the gauge scales against a 2048 MB reference; completed tasks report none.',
-				hozAlign: 'right',
-				headerHozAlign: 'right',
-				headerSort: !remote,
-				sorter: 'number',
-				// Mini gauge while running; muted placeholder once completed.
-				formatter: (cell: CellComponent) => {
-					const mem = cell.getValue() as number | null;
-					if (mem === null) return mutedEl('-');
-					return gaugeEl((mem / 2048) * 100, `${mem.toFixed(0)}M`, 'var(--rr-accent)');
-				},
-			},
-			{
-				title: 'Completions',
-				field: 'completions',
-				rrType: 'number',
-				rrDefault: true,
-				rrDescription: 'Items the task has completed so far (the completedCount progress counter); 0 renders as a muted placeholder.',
-				hozAlign: 'right',
-				headerHozAlign: 'right',
-				headerSort: true,
-				sorter: 'number',
-				formatter: (cell: CellComponent) => {
-					const count = cell.getValue() as number;
-					return count > 0 ? monoEl(formatNumber(count)) : mutedEl('-');
-				},
-			},
-			{
-				title: 'TTL / Idle',
-				field: 'idle',
-				rrType: 'number',
-				rrDefault: true,
-				rrDescription: 'Seconds since the task last saw activity, over its time-to-live in seconds (0 TTL = no idle timeout); the pair turns warning-colored when idle time passes 80% of the TTL.',
-				hozAlign: 'right',
-				headerHozAlign: 'right',
-				headerSort: true,
-				sorter: 'number',
-				// idle / ttl pair; '-' when completed, 'none' when no timeout is set.
-				formatter: (cell: CellComponent) => {
-					const row = cell.getRow().getData() as TaskRow;
-					if (row.completed) return mutedEl('-');
-					if (row.ttl === 0) return mutedEl('none');
-					const el = monoEl(`${formatUptime(row.idle)} / ${formatUptime(row.ttl)}`);
-					if (row.idle / row.ttl > 0.8) Object.assign(el.style, domStyles.ttlWarning);
-					return el;
-				},
-			},
-			{
-				title: 'Status',
-				field: 'status',
-				rrType: 'enum',
-				rrDefault: true,
-				// Declared filter vocabulary: the stable state families the status
-				// derivation produces (failed cells additionally carry the exit
-				// code). A remote grid has no distinct-value endpoint, so without
-				// rrOptions the enum filter would fall back to a plain text input.
-				rrOptions: ['running', 'completed', 'failed', 'idle (ttl)'],
-				rrDescription: 'Task state: the live status message while running (falling back to running), idle (ttl) near the idle timeout, completed on a clean exit, failed (code) otherwise.',
-				headerSort: !remote,
-				formatter: (cell: CellComponent) => {
-					const row = cell.getRow().getData() as TaskRow;
-					// Badge family shared with the record panel's Status section.
-					return badgeEl(taskStatusVariant(row.completed, row.exitCode, row.status), String(cell.getValue() ?? ''));
-				},
-			},
-		],
-		[remote]
-	);
+	const summary = <span style={styles.headerCount}>{`${plural(matching.length, 'task')} in ${plural(agents.length, 'agent')}`}</span>;
 
-	// The record panel resolves against whichever WIRE rows back the grid:
-	// the latest fetched page (REMOTE) or the live snapshot (LOCAL).
-	const panelRows = listTasks ? pageRows : snapshotTasks;
+	// ── Empty: the map refused, no snapshot yet, no tasks, or nothing matches ──
+	const emptyReason = tasksEmptyReason(map, mapError, matching.length);
+	let empty: React.ReactNode = null;
+	if (emptyReason === 'unavailable') {
+		empty = <EmptyState title="The engine map is not available" description={mapError ?? undefined} />;
+	} else if (emptyReason === 'waiting') {
+		empty = <EmptyState title="Waiting for the engine map" description="The server sends every task once this monitor subscribes." />;
+	} else if (emptyReason === 'none') {
+		empty = <EmptyState title="No tasks" description="No task is running on this server right now." />;
+	} else if (emptyReason === 'nomatch') {
+		empty = (
+			<EmptyState
+				title="No task matches the filter"
+				description="Change the text or the state, or clear the filter."
+				action={
+					<Button variant="secondary" small onClick={clearFilter}>
+						Clear filter
+					</Button>
+				}
+			/>
+		);
+	}
 
 	return (
-		<>
-			{/* ── All tasks ─────────────────────────────────────────────
-			   The grid IS the card: its header carries the title, the
-			   running/completed counts (`actions`), and the search box.
-			   REMOTE mode: fetchPage + remoteSort resolve paging, sorting,
-			   filtering, and search server-side; the host's 3s poll
-			   silently re-requests the current page. LOCAL mode: the
-			   snapshot rows apply silently in place. Clicking a row opens
-			   the task record panel. */}
-			<Card noBodyPadding>
-				<CardDataGrid<TaskRow>
-					ref={gridRef}
-					title="All Tasks"
-					actions={
-						tasks != null ? (
-							<span style={styles.headerCount}>
-								{runningCount} running · {completedCount} completed
-							</span>
-						) : undefined
-					}
-					columns={columns}
-					{...(listTasks ? { fetchPage: fetchTasks, remoteSort: true } : { data: localRows })}
-					tableId="server-tasks"
-					emptyTitle="No tasks"
-					onRowClick={(row) => setSelectedId(row.id)}
-				/>
-			</Card>
+		<div style={styles.page}>
+			{/* ── Tools: view switch, text filter, state selector ─────────── */}
+			<div style={styles.tools}>
+				<ToggleGroup<TasksView> aria-label="View" options={VIEW_OPTIONS} value={viewMode} onChange={setViewMode} />
+				<div style={styles.query}>
+					<InputField type="search" placeholder="Filter by agent, caller, org or rung" aria-label="Filter tasks" value={query} onChange={(event) => setQuery(event.target.value)} />
+				</div>
+				<div style={styles.state}>
+					<SelectMenu aria-label="State" placeholder="Any state" value={state ? <StateTag state={state} /> : undefined} options={[{ id: ANY_STATE, label: 'Any state', selected: state === '' }, ...TASK_CELL_STATES.map((option) => ({ id: option, label: <StateTag state={option} />, selected: state === option }))]} onSelect={(id) => setState(id === ANY_STATE ? '' : (id as TaskCellState))} />
+				</div>
+				{attentionOnly && <Chip label="Needs attention" onRemove={() => setAttentionOnly(false)} />}
+			</div>
 
-			{/* ── Task record panel (row click) ───────────────────────────── */}
-			<TaskRecordPanel taskId={selectedId} tasks={panelRows} onClose={() => setSelectedId(null)} />
-		</>
+			{/* ── Tasks ──────────────────────────────────────────────────────
+			    Empty: a card with the reason. "All tasks": the grid IS the
+			    card (LOCAL rows, re-derived on each map change and clock
+			    tick, applied silently). "By agent": a card holding the agent
+			    table, each open agent listing its tasks in the same grid. */}
+			{empty != null ? (
+				<Card header="All Tasks" headerActions={summary}>
+					<div style={styles.empty}>{empty}</div>
+				</Card>
+			) : viewMode === 'all' ? (
+				<Card noBodyPadding>
+					<CardDataGrid<ITaskRow> title="All Tasks" actions={summary} columns={columns} data={rows} tableId="server-task-controls" emptyTitle="No tasks" onRowClick={(row) => pick({ type: 'task', id: row.id })} />
+				</Card>
+			) : (
+				<Card header="All Tasks" headerActions={summary} noBodyPadding>
+					<AgentTable agents={agents} view={map} now={now} expanded={expanded} onToggle={toggleAgent} columns={agentColumns} onPick={pick} onShowAll={showAllOf} />
+				</Card>
+			)}
+		</div>
 	);
 };

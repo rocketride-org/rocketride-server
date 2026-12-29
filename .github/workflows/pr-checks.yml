@@ -1,7 +1,10 @@
 name: PR checks
 
+# pull_request, not pull_request_target: GitHub's default Actions policy blocks
+# pull_request_target in public repositories, so this workflow ended in
+# startup_failure on every PR push from 2026-10-30.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, edited, synchronize]
 
 permissions:
@@ -15,6 +18,9 @@ concurrency:
 jobs:
   label:
     name: Auto-label
+    # A PR from a fork gets a read-only token on pull_request, so labeler
+    # cannot write labels there. Skip the job instead of failing it.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Label PR
@@ -22,14 +28,3 @@ jobs:
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
           sync-labels: true
-
-  discord-notify:
-    needs: [label]
-    if: always()
-    uses: ./.github/workflows/discord-pr.yml
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
-      checks: read
-    secrets: inherit

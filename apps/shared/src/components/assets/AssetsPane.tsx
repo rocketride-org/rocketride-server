@@ -203,8 +203,8 @@ const styles = {
 		padding: '3px 0',
 		fontSize: 11,
 		textAlign: 'center',
-		color: '#fff',
-		background: 'rgba(31,35,40,0.78)',
+		color: 'var(--rr-text-primary)',
+		background: 'var(--rr-bg-widget)',
 	} as CSSProperties,
 	iconMeta: {
 		fontSize: 12.5,

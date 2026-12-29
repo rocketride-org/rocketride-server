@@ -29,8 +29,18 @@ import json5
 import pytest
 from rocketlib.config import ConfigError
 
+from ai.common.agent import AgentRunError
 from ai.common.chat import ChatCall
-from ai.common.schema import Answer, AssistantMessage, QuestionHistory, ReasoningBlock, TextBlock, ToolCallBlock
+from ai.common.schema import (
+    Answer,
+    AssistantMessage,
+    QuestionHistory,
+    ReasoningBlock,
+    TextBlock,
+    TextItem,
+    ToolCallBlock,
+)
+from ai.common.util import ExplainedError
 
 langchain_core = pytest.importorskip('langchain_core')
 from langchain_core.language_models.chat_models import BaseChatModel  # noqa: E402
@@ -680,10 +690,13 @@ def test_a_provider_failure_on_the_native_path_is_not_hidden(wave):
     host = Host(chat)
     driver = _driver(wave)
 
-    answer, trace = driver._run(context=_context(wave, host, native_tools=True), question=_question(wave))
+    with pytest.raises(AgentRunError) as failed:
+        driver._run(context=_context(wave, host, native_tools=True), question=_question(wave))
 
-    assert answer.startswith('LLM error:') and 'invalid api key' in answer
+    trace = failed.value.trace
+    assert str(failed.value) == 'Planning the next step failed. The agent run failed.'
     assert trace['stop_reason'] == 'error' and 'native_fallback' not in trace
+    assert 'invalid api key' in trace['error']
     assert (host.turns, host.texts) == (1, 0), 'no silent retry on the JSON path'
 
 
@@ -693,9 +706,85 @@ def test_a_failed_json_retry_keeps_the_fallback_reason_for_the_trace(wave, monke
     host = Host(JsonChat([]))  # the JSON question after the refusal has no reply to give
     driver = _driver(wave)
 
-    answer, trace = driver._run(context=_context(wave, host, native_tools=True), question=_question(wave))
+    with pytest.raises(AgentRunError) as failed:
+        driver._run(context=_context(wave, host, native_tools=True), question=_question(wave))
 
-    assert answer.startswith('LLM error:')
+    trace = failed.value.trace
     assert trace['stop_reason'] == 'error'
     assert 'json-only-model does not support native tool calling' in trace['native_fallback']
     assert (host.turns, host.texts) == (1, 1)
+
+
+def test_an_explained_failure_keeps_its_sentence_on_the_native_path(wave):
+    """The model node's own sentence crosses the invoke, so the run fails with it, as on the JSON path."""
+
+    class Refused(ScriptedChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            raise ExplainedError('The provider refused the API key.')
+
+    chat = _native_chat([])
+    chat._llm = Refused(replies=[], requests=[], bound=[])
+    chat.map_exception = lambda e: e
+    host = Host(chat)
+    driver = _driver(wave)
+
+    with pytest.raises(AgentRunError) as failed:
+        driver._run(context=_context(wave, host, native_tools=True), question=_question(wave))
+
+    assert str(failed.value) == (
+        'Planning the next step failed: The provider refused the API key. The agent run failed.'
+    )
+    assert (host.turns, host.texts) == (1, 0)
+
+
+@pytest.mark.parametrize('where', ['question', 'history'])
+def test_a_question_with_items_is_planned_with_json(wave, monkeypatch, where):
+    """A turn takes no items, so a question that carries them goes the JSON way, and the trace says why."""
+    warnings = []
+    monkeypatch.setattr(wave.planner, 'warning', warnings.append)
+    host = Host(JsonChat([{'done': True, 'answer': 'Twelve.'}]))
+    driver = _driver(wave)
+    question = _question(wave)
+    if where == 'question':
+        question.items = [TextItem(value='Count the orders in the attached file.')]
+    else:
+        question.addHistory(QuestionHistory(role='user', content=[TextItem(value='Earlier question.')]))
+
+    answer, trace = driver._run(context=_context(wave, host, native_tools=True), question=question)
+
+    assert answer == 'Twelve.'
+    assert trace['native_fallback'] == 'the question carries items, which a turn-mode Question cannot'
+    assert (host.turns, host.texts) == (0, 1)
+    assert len(warnings) == 1
+
+
+@pytest.mark.parametrize('fenced', [False, True])
+def test_a_json_answer_with_memory_refs_is_read_as_its_value(wave, fenced):
+    """The driver then fills the refs string by string, so a table cannot break the JSON."""
+    items = [{'type': 'text', 'text': '{{memory.ref:wave-0.r0:markdown_table:rows}}'}]
+    text = json5.dumps(items, quote_keys=True, trailing_commas=False)
+    if fenced:
+        text = f'```json\n{text}\n```'
+
+    plan, problems = wave.planner.normalize_turn(_turn(TextBlock(text=text), stop='end_turn'))
+
+    assert problems == []
+    assert plan['done'] and plan['answer'] == items
+
+
+@pytest.mark.parametrize('text', ['[{"type": "text", "text": "Twelve."}]', 'Rows: {{memory.ref:wave-0.r0}}'])
+def test_any_other_final_answer_stays_as_written(wave, text):
+    plan, _ = wave.planner.normalize_turn(_turn(TextBlock(text=text), stop='end_turn'))
+
+    assert plan['answer'] == text
+
+
+@pytest.mark.parametrize('expect_json', [False, True])
+def test_the_native_prompt_asks_for_json_only_for_a_json_question(wave, expect_json):
+    question = _question(wave)
+    question.expectJson = expect_json
+
+    q = wave.planner._build_wave_question(context=_context(wave), question=question, waves=[], native=True)
+
+    assert ('This question asks for JSON' in q.getSystemPrompt()) is expect_json
+    assert not q.expectJson

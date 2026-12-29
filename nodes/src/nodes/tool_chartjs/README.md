@@ -57,9 +57,7 @@ The internal prompt requires `type`, `data` with `labels` and `datasets`, and `o
 
 ## Schema
 
-| Field | Type | Description | Default |
-|---|---|---|---|
-| `tool_chartjs.serverName` | `string` | **Server name**<br/>Namespace prefix for the tool: <serverName>.generate_chart | `"chartjs"` |
+_No configuration fields._
 
 ## Source
 

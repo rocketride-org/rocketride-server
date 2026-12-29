@@ -89,7 +89,10 @@ rocketride validate ./chat.pipe
 When the name finds no connection you may use, `validate` reports the file as
 `invalid`, exits with status 1, and names the node:
 `connection: llm_1: no OpenAI connection called "OpenAI" is available to you`.
-Add the connection, validate again (it reports `valid`), then start it:
+Add the connection in Settings > Agent Connections (in the RocketRide VS Code
+extension or the RocketRide web app; a local engine serves the web app at its
+own address, such as `http://localhost:5565/`, with Settings in the sidebar
+footer), validate again (it reports `valid`), then start it:
 
 ```bash
 rocketride start --pipeline ./chat.pipe
@@ -116,9 +119,13 @@ segment: the pipeline's `project_id` (`webhook-example`) and its source
 (`source_1`), under your developer id. On a local engine the developer id is
 `rocketride`, so this pipeline is `rocketride.webhook-example.source_1`; on
 RocketRide Cloud it is your organization's. The request must carry an API key
-as a bearer token, in the header only (a URL never carries a credential): on a
-local engine, the key the engine requires, which is the `ROCKETRIDE_APIKEY` you
-set for the CLI. A request without one is refused with 401. See
+as a bearer token, `Authorization: Bearer rr_...`, in the header only (a URL never
+carries a credential): on RocketRide Cloud, your `rr_` key; on a local engine, the
+key the engine was started with (`RR_APIKEY`), which is also the
+`ROCKETRIDE_APIKEY` you set for the CLI. A request without one is refused with 401.
+A query string that names `auth`, `token`, `teamId` or `runKind` is refused with
+HTTP 400; any other query-string name is passed to the pipeline as a per-call
+parameter. See
 [Endpoint authentication](/operate/security#endpoint-authentication).
 
 The LLM in this pipeline listens on the `questions` lane, so send the question
@@ -158,12 +165,90 @@ fields left out:
 A webhook call is one HTTP request and one answer: the reply to the `POST`
 carries the pipeline's result. A webhook call is not retried or deduplicated by RocketRide:
 if your caller retries, the pipeline processes the body again. An error inside the
-pipeline is reported in the body of that reply, not delivered later: the object
-gets an `error` key and still has `"status": "OK"`, so check for `error`, not
-`status`. A failed model call is different: the LLM node returns it as the
-answer, a string that starts with `**LLM error**`, and the object has no
-`error` key, so also check the answer text. Each
+pipeline is reported in the body of that reply, not delivered later: the reply is
+`200`, the object gets an `error` key and its `status` can be `"OK"` or
+`"Error"`, so check for `error`, not `status`. A failed model call is different:
+the LLM node returns it as the answer, a string that starts with `**LLM error**`,
+and the object has no `error` key, so also check the answer text. Each
 result list under `body` has one entry per result the response node collected.
+
+### When a call is refused
+
+A call the server refuses answers `400` (other fields left out here):
+
+```json
+{
+  "status": "Error",
+  "error": {
+    "message": "Your pipeline is not running ('rocketride.webhook-example.source_1'; tried @spec, @me)",
+    "code": "TASK_NOT_REGISTERED"
+  }
+}
+```
+
+- `error.code` says why: no such pipeline (`TASK_NOT_REGISTERED`), one you may
+  not call (`TASK_PERMISSION_DENIED`), a plan or credits that do not cover it
+  (`SUBSCRIPTION_REQUIRED`, `OUT_OF_CREDITS`), an engine that could not serve it
+  (`TASK_ENGINE_UNAVAILABLE`, `TASK_ENGINE_START_FAILED`).
+- A `400` whose `error` has a `code` means no node received any of the body, so
+  sending it again processes nothing twice. It can help after
+  `TASK_ENGINE_UNAVAILABLE`, `TASK_ENGINE_START_FAILED`, `TASK_STOPPED` or
+  `TASK_COMPLETED`; the other codes need something changed first.
+- A form is refused this way only when every part was. Otherwise it answers
+  `200`, and each part that failed has its own `error`.
+- Two refusals stay `200` with the `error` on the object: a parameter value the
+  pipeline does not accept (`TASK_PARAM_REJECTED`), and one without a `code`.
+- A form that is broken or over a limit, and an unsupported packing, also answer
+  `400`.
+- A raw body sent without a length (in chunks or with gzip) that grows past
+  250 MiB, as sent or once unpacked, answers `413`; nothing ran.
+- A form, with or without a question part, that comes to more than 250 MiB in
+  all, its files included (as sent and, with gzip, once unpacked too), answers
+  `413` as soon as it passes that; the rest is not read and nothing ran. Send a
+  larger file alone as the request's body.
+- In a form with files, a question part sent as a file part may be at most
+  4 MiB: a larger one answers `413` before any of it is read, and nothing is
+  stored or run. One sent as a plain field (no filename) may be at most 1 MiB,
+  as any field: a larger one answers `400`. Send the images, audio and video as
+  file parts of the form, not inside the question.
+- When the endpoint answers before a body sent in chunks has all arrived, the
+  answer carries `Connection: close` and the rest is not read. The rest of a
+  body with a length is read, so its sender gets the answer.
+- The refused objects are also listed under `data.objects`.
+
+### Large, typed and compressed bodies
+
+A JSON or question body, or a form part with a filename, reaches a pipeline that
+reads JSON or questions as one value of up to 250 MB, whatever chunks it is sent
+in. So send one JSON document per request: several in one body are no valid JSON.
+
+A form part with a filename is sent on under its own type. So is a part without
+one when its type is a question, JSON (an object or an array), an image (but not
+SVG, which is text), audio, video, PDF or `lane/<name>`. Any other part without a
+filename is sent on as plain text, unless its type is not a text type and its
+bytes are not text. A part without a filename that names no charset is read in
+the one the form's own `Content-Type` names.
+
+A body sent with `Content-Encoding: gzip` is unpacked as it arrives. It is
+stopped once more than 1 MiB, and more than 100 times the bytes received so far,
+has come out, and a form once it has come to more than 250 MiB (`413`). A form sent with
+gzip is also stopped once the parts it holds in memory (parts without a filename,
+and files of up to 1 MiB) come to more than 16 MiB, and any gzip body once its
+zero padding and empty members come to more than 64 KiB. A raw body sent
+with gzip or without a length (in chunks) reaches the pipeline once all of it has
+arrived, with its real size. Such a body may be at most 250 MiB, as sent and once
+unpacked: a larger one answers `413` and nothing runs. It is also read whole before a missing pipeline,
+a lack of access to it or of credits is found, since the open that checks them
+needs its size; a key limited to other endpoints is refused before. Send a large
+body unpacked, with its `Content-Length`: it goes on as it arrives, and a refusal
+is answered as soon as the open is refused. A gzip body that is
+damaged, cut short or stopped is never taken for a whole one, and nothing runs
+on it: a raw body answers `200` with the `error` on the object; a form answers
+`400`.
+
+Another known packing (`br`, `zstd`, `deflate`, `zip` and the like) is refused
+with `400`, also when the header is there by mistake and the body is plain. To
+store a `.gz` file as it is, send it without the header.
 
 ### Parameters
 
@@ -244,6 +329,37 @@ Give the LLM a persona by adding a `prompt` node:
 ```
 
 Then wire `llm_1` to receive from `prompt_1` instead of `source_1`.
+
+## Publish and share it
+
+To serve the pipeline by address without keeping a dev `rocketride start` run
+alive, deploy a version and publish it to yourself (`@me`) or a team
+(`@<team>`):
+
+```bash
+rocketride deploy add ./chat.pipe --comment "v1"
+rocketride deploy publish webhook-example 1 --team @me
+```
+
+Stop any dev run (`rocketride stop --token <token>`). The published pipeline
+finds `llm_1`'s connection by the name it names, `OpenAI`, as the dev run did. A
+run with no person behind it, such as a webhook call, starts at the level the
+pipeline was published on: published to `@me`, your own `OpenAI` connection
+serves it; published to a team, add a team or workspace connection of that name
+in **Settings > Agent Connections**.
+
+Once published, call the same webhook URL — the server starts the published
+pipeline on the first request:
+
+```bash
+curl -X POST "http://localhost:5565/webhook/rocketride.webhook-example.source_1" \
+  -H "Authorization: Bearer $ROCKETRIDE_APIKEY" \
+  -H "Content-Type: application/rocketride-question" \
+  -d '{"type":"question","questions":[{"text":"What is RocketRide?"}]}'
+```
+
+See [CLI reference: `deploy`](/connect/cli#deploy) for team targets,
+versioning, and schedules.
 
 ## Next steps
 

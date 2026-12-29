@@ -32,6 +32,7 @@ import { IIconProps } from './types';
  * @param props - Standard icon props for controlling color, size, style, and opacity.
  */
 const PdfIcon: FunctionComponent<IIconProps> = ({
+	// Literal: the PDF file-type mark's own red (third-party mark); no theme token
 	color = '#CC4B4C',
 	height = '20',
 	style,

@@ -139,7 +139,7 @@ describe("submit() classifies the payload it captured, not a later one", () => {
 	// through a dynamic `import()`, which jest refuses without --experimental-vm-modules. The stub's
 	// `readFile` yields, which is what makes the window the case needs.
 
-	type Loaded = { readFile: (file: string, encoding: string) => Promise<string> };
+	type Loaded = { readFile: (file: string) => Promise<Uint8Array> };
 
 	function clientWithStubbedFileLoad(sent: Packet[], onRead?: () => void): RocketRideClient {
 		const client = new RocketRideClient({ uri: 'ws://127.0.0.1:9', auth: 'test' });
@@ -152,7 +152,7 @@ describe("submit() classifies the payload it captured, not a later one", () => {
 				// The window: the caller's swap happens while this is pending
 				await new Promise((resolve) => setTimeout(resolve, 0));
 				if (onRead) onRead();
-				return JSON.stringify({ pipeline: { schema: 2, project_id: 'p-1', components: [] } });
+				return Buffer.from(JSON.stringify({ pipeline: { schema: 2, project_id: 'p-1', components: [] } }), 'utf-8');
 			},
 		});
 		return client;

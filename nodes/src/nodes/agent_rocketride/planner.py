@@ -250,7 +250,16 @@ _NATIVE_FORMAT = """\
         Scalar values (numbers, names, computed results) come from scratch — write them
         directly. Bulk or tabular data that was never loaded into scratch must be
         referenced with {{memory.ref:key:format}} or {{memory.ref:key:format:path}} —
-        the system will fetch, extract, and format it before delivering the answer."""
+        the system will fetch, extract, and format it before delivering the answer.
+        When an Answer Format instruction is given, the final answer is that JSON array alone,
+        in place of plain text; memory refs go inside its text items."""
+
+# Added on the native path for a JSON question, whose final reply must be JSON. The JSON
+# path's prompt is in expectJson mode, a turn may not be.
+_NATIVE_JSON_ANSWER = """
+
+        This question asks for JSON: the final answer is a JSON object or array, with nothing
+        around it, in place of plain text."""
 
 _JSON_FORMAT = """\
         Respond with one of these shapes (valid fenced JSON only):
@@ -284,7 +293,9 @@ _JSON_FORMAT = """\
           Scalar values (numbers, names, computed results) come from scratch — write them
           directly. Bulk or tabular data that was never loaded into scratch must be
           referenced with {{memory.ref:key:format}} or {{memory.ref:key:format:path}} —
-          the system will fetch, extract, and format it before delivering the answer."""
+          the system will fetch, extract, and format it before delivering the answer.
+          When an Answer Format instruction is given, answer is that JSON array itself
+          (not a string holding it); memory refs go inside its text items."""
 
 _NATIVE_QUESTION = 'Plan the next set of tool calls, or reply with the final answer if the goal is already met.'
 
@@ -393,6 +404,11 @@ def _reply_shape(reply: Any) -> str:
 # ---------------------------------------------------------------------------
 # Private helpers — Question builder
 # ---------------------------------------------------------------------------
+
+
+def _has_items(question: Question) -> bool:
+    """True when the question, or an entry of its history, carries items rather than only text."""
+    return bool(question.items) or any(not isinstance(e.content, str) for e in question.history or [])
 
 
 def _build_wave_question(
@@ -517,6 +533,8 @@ def _build_wave_question(
     format_text = _JSON_FORMAT
     if native:
         format_text = _NATIVE_FORMAT
+        if question.expectJson:
+            format_text += _NATIVE_JSON_ANSWER
     q.addInstruction('Response Format', format_text)
 
     # ------------------------------------------------------------------
@@ -735,6 +753,10 @@ def normalize_plan(reply: Any) -> Tuple[Dict[str, Any], List[str]]:
     return plan, problems
 
 
+# A reply that is one fenced block, the JSON inside it in group 1.
+_FENCE = re.compile(r'```(?:json)?[ \t]*\n(.*?)\n?```', re.DOTALL)
+
+
 def _turn_notes(text: str) -> Optional[Dict[str, Any]]:
     """Read a native reply's text as notes: one JSON object (fenced or not) of reply fields only.
 
@@ -742,7 +764,7 @@ def _turn_notes(text: str) -> Optional[Dict[str, Any]]:
     user) is left alone unless every key in it is one of the reply's own fields.
     """
     body = text.strip()
-    fence = re.fullmatch(r'```(?:json)?[ \t]*\n(.*?)\n?```', body, re.DOTALL)
+    fence = _FENCE.fullmatch(body)
     if fence:
         body = fence.group(1)
     try:
@@ -752,6 +774,23 @@ def _turn_notes(text: str) -> Optional[Dict[str, Any]]:
     if not isinstance(value, dict) or not value or not set(value) <= _REPLY_KEYS - {'tool_calls'}:
         return None
     return value
+
+
+def _json_with_refs(text: str) -> Any:
+    """The value of a JSON final answer that holds memory refs, else the text as written.
+
+    The driver fills the refs of a JSON value string by string. Filled into the JSON text
+    itself, a table's line breaks and quotes would leave it unreadable.
+    """
+    if '{{memory.ref:' not in text:
+        return text
+    body = text.strip()
+    fence = _FENCE.fullmatch(body)
+    try:
+        value = json.loads(fence.group(1) if fence else body)
+    except ValueError:
+        return text
+    return value if isinstance(value, (dict, list)) else text
 
 
 def _read_calls(blocks: List[ToolCallBlock]) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -847,7 +886,7 @@ def normalize_turn(answer: Any) -> Tuple[Dict[str, Any], List[str]]:
     else:
         final = notes.get('answer') if notes is not None else text
         reply['done'] = True
-        reply['answer'] = final if isinstance(final, str) else ''
+        reply['answer'] = _json_with_refs(final) if isinstance(final, str) else ''
 
     plan, more = normalize_plan(reply)
     problems += [_NO_TURN if p == 'it set done=true without an answer' else p for p in more if p != _NOTHING_TO_DO]
@@ -886,14 +925,9 @@ def _ask_turn(
     try:
         answer = agent_base.call_llm_turn(context, q)
     except Exception as exc:
-        if is_tools_unsupported(exc):
+        if is_tools_unsupported(exc) or getattr(exc, 'code', None) == 'tools_unsupported':
             raise _NoNativeTools(str(exc)) from exc
         raise
-    error = getattr(answer, 'error', None)
-    if error is not None:
-        if error.code == 'tools_unsupported':
-            raise _NoNativeTools(error.message)
-        raise RuntimeError(f'{error.code}: {error.message}')
     if getattr(answer, 'message', None) is None:
         raise _NoNativeTools('the LLM node answered with text, not a model turn')
     # Log the shape of the turn, never its content: a turn can carry the model's
@@ -933,9 +967,9 @@ def _plan_with(
         wave_prompt.addInstruction('CRITICAL', 'Your previous reply was not usable: ' + '; '.join(problems) + fix)
         try:
             result, problems = ask(wave_prompt, 'retry result')
-        except Exception as exc:
+        except _NoNativeTools as exc:
             # The first reply's notes are all this round produced. They go with the
-            # error, so the driver can still answer from them.
+            # refusal, so the JSON fallback plans with them.
             if safe_str(first_scratch or '').strip():
                 exc.wave_scratch = first_scratch
             raise
@@ -984,9 +1018,10 @@ def plan(
 
     By default the model writes its tool calls as JSON in its reply. With ``native``
     the tools go to the LLM node in a turn-mode Question and the calls are read from
-    the model's turn (see ``normalize_turn``). When the LLM node cannot do that, this
-    round is planned the JSON way, a warning is logged, and the result carries
-    ``native_fallback`` (why) so the driver plans the rest of the run the JSON way too.
+    the model's turn (see ``normalize_turn``). When the LLM node cannot do that, or the
+    question carries items, this round is planned the JSON way, a warning is logged, and
+    the result carries ``native_fallback`` (why) so the driver plans the rest of the run
+    the JSON way too.
 
     Args:
         agent_base: The driver instance — used to call ``call_llm`` for
@@ -1026,6 +1061,12 @@ def plan(
 
     fallback = ''
     native_scratch = ''
+    if native and _has_items(question):
+        # A turn-mode Question takes no items (images, audio, video), and the history it is
+        # given as context is text. Plan the JSON way, which sends them to the model.
+        fallback = 'the question carries items, which a turn-mode Question cannot'
+        native = False
+        warning(f'rocketride wave: native tool calling is not available ({fallback}); using JSON tool calls')
     if native:
         wave_prompt = _build_wave_question(**build, native=True)
         log_request(wave_prompt)
@@ -1061,8 +1102,6 @@ def plan(
         if fallback:
             # The run ends on this error, so the driver copies why it was on the JSON path into the trace.
             exc.native_fallback = fallback
-        if native_scratch and not getattr(exc, 'wave_scratch', ''):
-            exc.wave_scratch = native_scratch
         raise
     if native_scratch and not safe_str(result.get('scratch', '')).strip():
         result['scratch'] = native_scratch

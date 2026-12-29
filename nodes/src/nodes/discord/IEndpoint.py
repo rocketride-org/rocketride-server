@@ -54,6 +54,8 @@ depends(requirements)
 import discord
 from discord.ext import commands
 
+from ai.common.egress_chat import sanitize_provider_message
+from ai.common.schema import Answer
 from ai.common.utils import parse_bool
 
 from .capture import CaptureWriter, capture_row, is_valid_source_label
@@ -412,7 +414,7 @@ class IEndpoint(IEndpointBase):
             block = parameters.get('discord')
             return block if isinstance(block, dict) else parameters
         except Exception as e:
-            debug(f'Discord _get_discord_config: EXCEPTION {e}')
+            debug(f'Discord _get_discord_config: EXCEPTION {self._sanitize_error(e)}')
             return {}
 
     # -------------------------------------------------------------------------
@@ -734,7 +736,7 @@ class IEndpoint(IEndpointBase):
         except Exception as e:
             # Startup validation failed (e.g. missing token): fail the source
             # promptly rather than blocking forever with no bot.
-            debug(f'Discord _startup raised: {e}')
+            debug(f'Discord _startup raised: {self._sanitize_error(e)}')
             self._stop_capture()
             raise
 
@@ -753,7 +755,7 @@ class IEndpoint(IEndpointBase):
             shutdown_future = asyncio.run_coroutine_threadsafe(self._shutdown(), server_loop)
             shutdown_future.result(timeout=10)
         except Exception as e:
-            debug(f'Discord _shutdown raised: {e}')
+            debug(f'Discord _shutdown raised: {self._sanitize_error(e)}')
 
         # After the handlers have stopped producing events, so the drain is
         # bounded by what is already queued.
@@ -885,8 +887,28 @@ class IEndpoint(IEndpointBase):
             else:
                 self._fail('Discord Bot: enable the Message Content Intent in the Developer Portal')
         except Exception as e:
-            debug(f'Discord _bot_runner: EXCEPTION {e}')
-            self._fail(f'Discord Bot: gateway error - {e}')
+            detail = self._sanitize_error(e)
+            debug(f'Discord _bot_runner: EXCEPTION {detail}')
+            self._fail(f'Discord Bot: gateway error - {detail}' if detail else 'Discord Bot: gateway error')
+
+    def _sanitize_error(self, message: object) -> str:
+        """Sanitize provider or exception text and strip any active bot token."""
+        text = str(message)
+        tokens = sorted(
+            {
+                t
+                for attr in ('_bot_token', '_connection_token')
+                if len(t := str(getattr(self, attr, '') or '').strip()) >= 8
+            },
+            key=len,
+            reverse=True,
+        )
+        for token in tokens:
+            text = text.replace(token, '0' * 24)
+        text = sanitize_provider_message(text)
+        for token in tokens:
+            text = text.replace(token, '<redacted>')
+        return text
 
     def _fail(self, message: str):
         """Record a terminal Gateway failure and unblock _run so it fails.
@@ -901,6 +923,7 @@ class IEndpoint(IEndpointBase):
         Returns:
             None
         """
+        message = self._sanitize_error(message)
         if self._fatal_error is None:
             self._fatal_error = message
         monitorStatus(message)
@@ -938,7 +961,7 @@ class IEndpoint(IEndpointBase):
             try:
                 await self._bot.close()
             except Exception as e:
-                debug(f'Discord _shutdown: close error {e}')
+                debug(f'Discord _shutdown: close error {self._sanitize_error(e)}')
 
         if self._bot_task is not None:
             self._bot_task.cancel()
@@ -1028,7 +1051,7 @@ class IEndpoint(IEndpointBase):
             if wait:
                 await task
         except Exception as e:
-            debug(f'Discord _on_message: EXCEPTION {e}')
+            debug(f'Discord _on_message: EXCEPTION {self._sanitize_error(e)}')
 
     def _mark_handled(self, message_id: Any) -> bool:
         """Remember a message id; False when it was already handled.
@@ -1163,7 +1186,7 @@ class IEndpoint(IEndpointBase):
                     and (not guild_ids or str(getattr(getattr(channel, 'guild', None), 'id', None)) in guild_ids)
                 ]
         except Exception as e:
-            debug(f'Discord backfill error: {e}')
+            debug(f'Discord backfill error: {self._sanitize_error(e)}')
             return
 
         for channel in channels:
@@ -1178,7 +1201,7 @@ class IEndpoint(IEndpointBase):
                         continue
                     await self._on_message(message, wait=True)
             except Exception as e:
-                debug(f'Discord backfill: skipping channel {getattr(channel, "id", "?")}: {e}')
+                debug(f'Discord backfill: skipping channel {getattr(channel, "id", "?")}: {self._sanitize_error(e)}')
 
     def _answered_in_history(self, messages: List[Any]) -> set:
         """Ids in a fetched backfill window that the bot already answered.
@@ -1254,6 +1277,35 @@ class IEndpoint(IEndpointBase):
         """
         text = answer if isinstance(answer, str) else str(answer or '')
         return text if text.strip() else ''
+
+    @staticmethod
+    def _pipeline_answer(results: Dict[str, Any], meta: Dict[str, Any]) -> str:
+        """The text of the pipeline's first answer, read as an Answer in whatever form the response node wrote it.
+
+        A failed model call is the answer's ``error``, never its text: nothing
+        of it is returned to be posted, and the failure is recorded on the
+        object's metadata as ``_pipelineError`` (``model_error``), with no part
+        of the provider's message. Images, audio and video in the answer are
+        not text and are not posted.
+
+        Args:
+            results (Dict[str, Any]): The pipeline's response (``entry.response.toDict()``).
+            meta (Dict[str, Any]): The object's metadata contract.
+
+        Returns:
+            str: The answer's text; '' when there is no answer or it failed.
+
+        Raises:
+            ValueError: The answers entry is not an answer of this release.
+        """
+        answers = results.get('answers', [])
+        if not answers:
+            return ''
+        answer = Answer.fromEntry(answers[0])
+        if answer.error is not None:
+            meta['_pipelineError'] = 'model_error'
+            return ''
+        return answer.getText()
 
     def _message_metadata(self, message: discord.Message) -> Dict[str, Any]:
         """Build the stable downstream metadata contract for one message."""
@@ -1748,7 +1800,7 @@ class IEndpoint(IEndpointBase):
         try:
             history = [item async for item in thread.history(limit=50)]
         except Exception as e:
-            debug(f'Discord: pause-state history fetch failed: {e}')
+            debug(f'Discord: pause-state history fetch failed: {self._sanitize_error(e)}')
             return None
 
         paused = False
@@ -1790,7 +1842,7 @@ class IEndpoint(IEndpointBase):
         try:
             history = [item async for item in message.channel.history(limit=limit, before=message)]
         except Exception as e:
-            debug(f'Discord: thread history fetch failed: {e}')
+            debug(f'Discord: thread history fetch failed: {self._sanitize_error(e)}')
             return ''
 
         starter_type = getattr(getattr(discord, 'MessageType', None), 'thread_starter_message', None)
@@ -1843,8 +1895,7 @@ class IEndpoint(IEndpointBase):
             entries.append((str(name), str(content)))
         return format_thread_transcript(entries, max_chars)
 
-    @staticmethod
-    async def _thread_starter(starter: Any, thread: Any) -> Any:
+    async def _thread_starter(self, starter: Any, thread: Any) -> Any:
         """The parent-channel message a thread's starter message stands for.
 
         Tried in the order discord.py offers it: the referenced message sent
@@ -1866,7 +1917,10 @@ class IEndpoint(IEndpointBase):
         try:
             return await thread.parent.fetch_message(thread.id)
         except Exception as e:
-            debug(f'Discord: could not read the message thread {getattr(thread, "id", "?")} was started from: {e}')
+            debug(
+                f'Discord: could not read the message thread {getattr(thread, "id", "?")} was started from: '
+                f'{self._sanitize_error(e)}'
+            )
             return None
 
     @staticmethod
@@ -1933,7 +1987,7 @@ class IEndpoint(IEndpointBase):
                     reply_target_is_bot = getattr(author, 'id', None) == bot_user_id
                     reply_target_is_author = author_id is not None and getattr(author, 'id', None) == author_id
             except Exception as e:
-                debug(f'Discord: could not look up the message replied to: {e}')
+                debug(f'Discord: could not look up the message replied to: {self._sanitize_error(e)}')
 
         return is_aimed_at_someone_else(
             is_bot_mentioned=is_mentioned,
@@ -1961,7 +2015,10 @@ class IEndpoint(IEndpointBase):
             await message.add_reaction(emoji)
             return True
         except Exception as e:
-            debug(f'Discord: reaction {_shown_entry(str(emoji))} failed (grant "Add Reactions"): {e}')
+            debug(
+                f'Discord: reaction {_shown_entry(str(emoji))} failed (grant "Add Reactions"): '
+                f'{self._sanitize_error(e)}'
+            )
             return False
 
     async def _skip_reason(self, message: discord.Message) -> Optional[str]:
@@ -2271,7 +2328,7 @@ class IEndpoint(IEndpointBase):
             except ShuttingDown:
                 await self._emit_no_reply_event(metadata, 'shutdown')
             except Exception as e:
-                debug(f'Discord _process_message: EXCEPTION {e}')
+                debug(f'Discord _process_message: EXCEPTION {self._sanitize_error(e)}')
                 if getattr(self, '_emit_no_reply', False):
                     await self._emit_no_reply_event(metadata, str(e))
 
@@ -2461,6 +2518,12 @@ class IEndpoint(IEndpointBase):
                     retry=attempt,
                 ),
             )
+            # A failed model call is recorded on this retry's copy, not returned as text
+            if meta.get('_pipelineError') == 'model_error':
+                debug(f'Discord: retry {attempt} for {message.id} failed on the model, not an answer')
+                if errors is not None:
+                    errors.append('model_error')
+                return ''
             answer = self._answer_text(answer)
             reply = sanitize_reply(answer, markers, self._handoff_alias()) if answer else ''
             # The raw answer and what sanitizing left of it: either may be the
@@ -2514,7 +2577,7 @@ class IEndpoint(IEndpointBase):
         try:
             file_data = await attachment.read()
         except Exception as e:
-            debug(f'Discord: attachment {attachment.filename} error: {e}')
+            debug(f'Discord: attachment {attachment.filename} error: {self._sanitize_error(e)}')
             processing_errors.append(str(e))
             return '', None
         if not file_data:
@@ -2619,7 +2682,7 @@ class IEndpoint(IEndpointBase):
             typing_cm = message.channel.typing()
             await typing_cm.__aenter__()
         except Exception as e:
-            debug(f'Discord: typing indicator failed to start: {e}')
+            debug(f'Discord: typing indicator failed to start: {self._sanitize_error(e)}')
             typing_cm = None
 
         try:
@@ -2629,7 +2692,7 @@ class IEndpoint(IEndpointBase):
                 try:
                     await typing_cm.__aexit__(None, None, None)
                 except Exception as e:
-                    debug(f'Discord: typing indicator failed to close: {e}')
+                    debug(f'Discord: typing indicator failed to close: {self._sanitize_error(e)}')
 
     async def _process_attachment(
         self,
@@ -2703,7 +2766,7 @@ class IEndpoint(IEndpointBase):
         except (PipelineTimeout, ShuttingDown):
             raise  # the whole message is given up, not just this attachment
         except Exception as e:
-            debug(f'Discord: attachment {attachment.filename} error: {e}')
+            debug(f'Discord: attachment {attachment.filename} error: {self._sanitize_error(e)}')
             if meta is not None:
                 meta['_pipelineError'] = str(e)
             return ''
@@ -2929,10 +2992,9 @@ class IEndpoint(IEndpointBase):
             self._send_sse(pipe, 'message', obj_meta, payload)
             pipe.writeText(text)
             pipe.close()
-            results = entry.response.toDict()
-            answers = results.get('answers', [])
+            answer = self._pipeline_answer(entry.response.toDict(), meta)
             monitorCompleted(len(text.encode('utf-8')))
-            return answers[0] if answers else ''
+            return answer
         except Exception as e:
             monitorFailed(len(text.encode('utf-8')))
             debug(f'Discord: text pipeline error: {e}')
@@ -3039,10 +3101,9 @@ class IEndpoint(IEndpointBase):
                 pipe.writeTagEndStream()
                 pipe.writeTagEndObject()
             pipe.close()
-            results = entry.response.toDict()
-            answers = results.get('answers', [])
+            answer = self._pipeline_answer(entry.response.toDict(), meta)
             monitorCompleted(len(file_data))
-            return answers[0] if answers else ''
+            return answer
         except Exception as e:
             monitorFailed(len(file_data))
             debug(f'Discord: binary pipeline error ({mime_type}): {e}')
@@ -3101,10 +3162,11 @@ class IEndpoint(IEndpointBase):
     async def _emit_no_reply_event(self, metadata: Dict[str, Any], reason: str, text: Optional[str] = None):
         """Emit one ``no_reply`` event.
 
-        The reason is clipped to :data:`MAX_NO_REPLY_REASON_CHARS` here, at the
+        The reason is sanitized and clipped to :data:`MAX_NO_REPLY_REASON_CHARS` here, at the
         one place every reason passes through: a reason built from an exception
-        message is unbounded, and the clip keeps the event bounded. (Capture
-        keys such a reason as ``error``, not by its text.)
+        message is unbounded and may contain tokens or URLs, and the clip keeps
+        the event bounded. (Capture keys such a reason as ``error``, not by its
+        text.)
 
         Args:
             metadata (Dict[str, Any]): The message's metadata contract.
@@ -3119,7 +3181,8 @@ class IEndpoint(IEndpointBase):
         """
         if not getattr(self, '_emit_no_reply', False):
             return
-        payload: Dict[str, Any] = {'reason': str(reason)[:MAX_NO_REPLY_REASON_CHARS]}
+        sanitized_reason = self._sanitize_error(reason)[:MAX_NO_REPLY_REASON_CHARS] if reason else reason
+        payload: Dict[str, Any] = {'reason': sanitized_reason}
         if text is not None:
             payload['text'] = text
         await asyncio.to_thread(self._emit_event_pipeline, metadata, 'no_reply', payload)
@@ -3243,11 +3306,11 @@ class IEndpoint(IEndpointBase):
                     posted_chunks.append(chunk)
                     pinged_role_ids.extend(chunk_pings)
                 except Exception as e2:
-                    debug(f'Discord: send retry failed, abandoning remaining chunks: {e2}')
+                    debug(f'Discord: send retry failed, abandoning remaining chunks: {self._sanitize_error(e2)}')
                     complete = False
                     break
             except Exception as e:
-                debug(f'Discord: send failed, abandoning remaining chunks: {e}')
+                debug(f'Discord: send failed, abandoning remaining chunks: {self._sanitize_error(e)}')
                 complete = False
                 break
         destination = destinations[0] if destinations else self._reply_mode
@@ -3426,7 +3489,9 @@ class IEndpoint(IEndpointBase):
                         # Usually a missing "Create Public Threads" /
                         # "Send Messages in Threads": reply in the channel
                         # instead of losing the whole answer.
-                        debug(f'Discord: create_thread failed, replying in the channel instead: {e}')
+                        debug(
+                            f'Discord: create_thread failed, replying in the channel instead: {self._sanitize_error(e)}'
+                        )
                         thread = _THREAD_FALLBACK
                 else:
                     # DMs and other non-threadable channels cannot host a

@@ -65,6 +65,7 @@ def _boot(monkeypatch, unreadable=None):
             """Take a module; the task module leaves its server on app.state, as the real one does."""
             if name == 'task':
                 self.app.state.task = SimpleNamespace(subscribe_server_bus=lambda: None)
+                self.app.state.app_build = SimpleNamespace(start=lambda: None)
 
         async def serve(self):
             """Return at once, having been asked to serve."""

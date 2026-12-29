@@ -181,17 +181,19 @@ stream that arrived with no description, or with an empty one, gets no `source` 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `grabber.duration` | `number` | **Duration  (in seconds) for frame extraction (0=end of video)** | `0` |
-| `grabber.max_frames` | `number` | **Maximum number of frames to extract (0=unlimited)** | `0` |
-| `grabber.min_scene_gap` | `number` | **Minimum gap between scenes (seconds)**<br/>Minimum time gap between extracted frames. Helps reduce burst detections in high-motion segments. Set to 0 to disable. | `0` |
-| `grabber.percent` | `number` | **Percentage change for frame** | `0.4` |
-| `grabber.profile` | `string` | **Frame grabber mode** | `"interval"` |
-| `grabber.second.interval` | `number` | **Interval (in seconds) between frames** | `5` |
-| `grabber.start_time` | `number` | **Start time (in seconds) for frame extraction (0=beginning)** | `0` |
-| `grabber.watermark` | `string` | **Watermark extracted frames** | `"no"` |
-| `grabber.watermark_filename` | `string` | **Include file name** | `"yes"` |
-| `grabber.watermark_location` | `string` | **Watermark position** | `"bottom_right"` |
-| `grabber.watermark_timestamp` | `string` | **Include timestamp** | `"yes"` |
+| `profile` | `string (selector)` | **Frame grabber mode**<br/>One of: `interval`, `transition`, `key`, `frames` | `"interval"` |
+| `start_time` | `number` | **Start time (in seconds) for frame extraction (0=beginning)** | `0` |
+| `duration` | `number` | **Duration  (in seconds) for frame extraction (0=end of video)** | `0` |
+| `watermark` | `string (selector)` | **Watermark extracted frames**<br/>One of: `no`, `yes` | `"no"` |
+| `yes.watermark_location` | `string` | **Watermark position** | `"bottom_right"` |
+| `yes.watermark_filename` | `string` | **Include file name** | `"yes"` |
+| `yes.watermark_timestamp` | `string` | **Include timestamp** | `"yes"` |
+| `interval.interval` | `number` | **Interval (in seconds) between frames** | `5` |
+| `transition.percent` | `number` | **Percentage change for frame** | `0.4` |
+| `transition.min_scene_gap` | `number` | **Minimum gap between scenes (seconds)**<br/>Minimum time gap between extracted frames. Helps reduce burst detections in high-motion segments. Set to 0 to disable. | `0` |
+| `transition.max_frames` | `integer` | **Maximum number of frames to extract (0=unlimited)** | `0` |
+| `key.max_frames` | `integer` | **Maximum number of frames to extract (0=unlimited)** | `0` |
+| `frames.list` | `array<integer>` | **Frame numbers**<br/>The frames to extract, counted from 0 at the start of the video. A frame before the start time, after the duration or past the end of the video is not extracted. | `[]` |
 
 ## Dependencies
 

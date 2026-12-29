@@ -25,9 +25,10 @@
 Global (connection-level) state for the HydraDB database node.
 
 Reads the resolved config, fetches the node's ``hydradb`` connection when the
-pipeline starts and builds the HydraDB REST client from its key: HydraDB's
-public API, or a private deployment at the connection's Custom endpoint (with
-its CA, when it names one). Building the client performs no network I/O.
+pipeline starts and builds the HydraDB REST client from its key and database:
+HydraDB's public API, or a private deployment at the connection's Custom
+endpoint (with its CA, when it names one). Building the client performs no
+network I/O.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ class IGlobal(IGlobalBase):
     """HydraDB-specific global connection state."""
 
     client: Optional[HydraDBClient] = None
+    #: The database every call reads and writes in, trimmed (the connection's field)
     database: str = ''
     #: The collection every call reads and writes in, trimmed (the node's setting, never a call's)
     collection: str = ''
@@ -55,13 +57,13 @@ class IGlobal(IGlobalBase):
     # ------------------------------------------------------------------
 
     def beginGlobal(self) -> None:
-        """Fetch the node's HydraDB connection and build the client from its key (no network I/O here).
+        """Fetch the node's HydraDB connection and build the client from its key and database (no network I/O here).
 
-        The schema marks the database required, so the resolver has refused a
-        config without one. The collection is the node's setting too, read here
-        once, so a call cannot point the node at another collection; the
-        instance passes it to every client method. The result count is a
-        per-call parameter.
+        The database is the connection's, so one published pipeline serves each
+        caller from that caller's own database. The collection is the node's
+        setting, read here once, so a call cannot point the node at another
+        collection; the instance passes it to every client method. The result
+        count is a per-call parameter.
 
         The node reads no environment variable (R427). An engine whose
         environment still names a private deployment in HYDRA_DB_BASE_URL, which
@@ -70,7 +72,8 @@ class IGlobal(IGlobalBase):
 
         Raises:
             ValueError: The configured collection is absent or blank after
-                trimming; the start fails before the connection is fetched.
+                trimming (the start fails before the connection is fetched),
+                or the connection's database is.
         """
         # deferred: engine-path imports; a client one caller shares keeps no cookies, and trusts the usual
         # roots, the server's outbound CA and the connection's own CA
@@ -78,8 +81,6 @@ class IGlobal(IGlobalBase):
         from ai.common.utils.outbound import connection_httpx_kwargs
 
         config = self.config
-
-        self.database = config.database.strip()
 
         # The collection is the node's setting, not a param: a call cannot widen the node to
         # another collection. An absent, None or blank value fails the start rather than let the
@@ -89,9 +90,13 @@ class IGlobal(IGlobalBase):
         if not self.collection:
             raise ValueError('graph_hydradb: the Collection setting is required: name the collection every call uses')
 
-        # The connection's key, and its private deployment and that deployment's CA when it names them
+        # The connection's key and database, and its private deployment and that deployment's CA when it names them
         creds = self.server.credentials('hydradb')
         fields = creds.fields
+        database = str(fields.get('database') or '').strip()
+        if not database:
+            raise ValueError('graph_hydradb: the connection has no database: name the HydraDB database it works in')
+        self.database = database
         # A deployment that names its CA is trusted through it and the server's outbound CA only; one naming none
         # through certifi's roots and the server's outbound CA
         ca = str(fields.get('caCertificate') or '')

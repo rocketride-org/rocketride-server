@@ -6,8 +6,8 @@
 """Bedrock signs with the access key of its AWS connection, never with keys of its own settings.
 
 The node fetches its ``aws`` connection once, in ``beginGlobal``, and builds its chat from the connection's access key
-ID, secret access key and session token (temporary credentials); the region and the model stay the node's. The chat is
-a recorded stand-in: nothing calls AWS.
+ID, secret access key and session token (temporary credentials), and sends every request to the connection's Region;
+the model stays the node's. The chat is a recorded stand-in: nothing calls AWS.
 """
 
 import importlib
@@ -23,8 +23,12 @@ from rocketlib.testing.credentials import CredentialRefused, StandInServer
 
 NODE_DIR = Path(__file__).resolve().parents[2] / 'src' / 'nodes' / 'llm_bedrock'
 
-#: The access key of the node's AWS connection, as the stand-in server serves it
-CONNECTION = {'accessKeyId': 'AKIDCONNECTION', 'secretAccessKey': 'connection-secret-example'}  # gitleaks:allow
+#: The access key and the Region of the node's AWS connection, as the stand-in server serves them
+CONNECTION = {
+    'accessKeyId': 'AKIDCONNECTION',
+    'secretAccessKey': 'connection-secret-example',  # gitleaks:allow
+    'region': 'eu-west-1',
+}
 
 #: Every chat the node built: its arguments
 BUILT: list = []
@@ -66,8 +70,8 @@ def _iglobal(monkeypatch, server):
     monkeypatch.setitem(sys.modules, f'{package}.bedrock', SimpleNamespace(Chat=_Chat))
     cls = importlib.import_module(f'{package}.IGlobal').IGlobal
     monkeypatch.setattr(cls, 'server', server, raising=False)
-    # The control's resolved config, as the chat reads it: the region and the model are the node's
-    config = SimpleNamespace(node=SimpleNamespace(provider='rocketride.llm_bedrock'), region='eu-west-1')
+    # The control's resolved config, as the chat reads it: the model is the node's, the region is not
+    config = SimpleNamespace(node=SimpleNamespace(provider='rocketride.llm_bedrock'))
     monkeypatch.setattr(cls, 'config', config, raising=False)
     glb = cls()
     glb.IEndpoint = SimpleNamespace(endpoint=SimpleNamespace(bag={}))
@@ -78,23 +82,24 @@ def _iglobal(monkeypatch, server):
 # ==== The service file ================================================================
 
 
-def test_the_node_takes_an_aws_connection_holding_its_access_key():
+def test_the_node_takes_an_aws_connection_holding_its_access_key_and_region():
     services = _services()
     block = services.get('credentials') or {}
     assert block.get('type') == 'aws' and block.get('label') == 'AWS' and block.get('description')
     assert 'when' not in block
     # The shared AWS fields (core/services.common.aws.json), as every node of the type lists them
-    assert block.get('properties') == ['aws.accessKeyId', 'aws.secretAccessKey', 'aws.sessionToken']
+    assert block.get('properties') == ['aws.accessKeyId', 'aws.secretAccessKey', 'aws.sessionToken', 'aws.region']
     definitions = services['propertyDefinitions']
-    # The keys are no setting of the node's, nor a form of its own; the region stays the node's own
+    # The keys and the region are no setting of the node's, nor a form of its own
     assert not [name for name in definitions if name.startswith('llm_bedrock_connection.')]
     assert not {'llm_bedrock.accessKey', 'llm_bedrock.secretKey'} & set(definitions)
     assert 'llm_bedrock.accessKey' not in services['properties']
     assert 'llm_bedrock.secretKey' not in services['properties']
-    assert 'llm_bedrock.region' in services['properties']
-    # The automated test adds a connection with a mock key: the mocked SDK sends nothing
+    assert 'llm_bedrock.region' not in definitions and 'llm_bedrock.region' not in services['properties']
+    # The automated test adds a connection with a mock key and a Region: the mocked SDK sends nothing
     connection = services['test']['connection']
-    assert set(connection['fields']) == {'accessKeyId'} and set(connection['secretFields']) == {'secretAccessKey'}
+    assert set(connection['fields']) == {'accessKeyId', 'region'}
+    assert set(connection['secretFields']) == {'secretAccessKey'}
 
 
 # ==== The connection ===================================================================
@@ -107,9 +112,10 @@ def test_the_keys_are_the_connections_fetched_once_and_the_chat_closed_at_the_en
     glb.beginGlobal()
     assert server.fetches == ['aws'], 'one fetch, in beginGlobal'
     (chat,) = BUILT
-    assert chat.args[0] == 'rocketride.llm_bedrock' and chat.args[1].region == 'eu-west-1'
-    # A connection holding no session token: a long-term key, signed with alone
+    assert chat.args[0] == 'rocketride.llm_bedrock' and not hasattr(chat.args[1], 'region')
+    # A connection holding no session token: a long-term key, signed with alone, in the connection's Region
     assert chat.args[3:] == ('AKIDCONNECTION', 'connection-secret-example', None)
+    assert chat.kwargs == {'region': 'eu-west-1'}
     # Every call's model is checked against what the connection allows
     assert chat.connection is not None and chat.connection.fields == CONNECTION
 

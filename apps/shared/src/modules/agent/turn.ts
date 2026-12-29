@@ -40,10 +40,10 @@ import type { StopReason } from 'rocketride';
 import type { ChatCard } from 'shell';
 
 import type { ApprovalMode } from './host';
-import type { KeyTrouble } from './model';
+import { MEDIA_MODEL_NOUNS, MEDIA_TITLES, type KeyTrouble, type MediaKind } from './model';
 import { UUID_RE } from './sessions';
 import { redactText } from './toolkits/common';
-import { tokensText, uncountedText, type Tokens } from './usage';
+import { durationText, tokensText, uncountedText, type Tokens } from './usage';
 import type { StopReason as LoopStop } from './wave/plan';
 import type { Adapter } from './wave/session';
 
@@ -68,6 +68,10 @@ export interface TurnFile {
 	change: 'added' | 'modified' | 'deleted' | 'renamed';
 	/** Where a renamed file came from. */
 	from?: string;
+	/** Lines the turn added, net of its own reverts; unset when unknown (not text, too big, a folder delete, a scaffold, a pure rename). */
+	added?: number;
+	/** Lines the turn removed; set together with `added`. */
+	removed?: number;
 }
 
 /** One check result: a check_app step on an app, or the validate of a pipeline's latest save. */
@@ -108,12 +112,18 @@ export interface TurnUsage {
  * asks the last two itself, before any model: `model_key` when no model
  * connection can serve at all (the row draws the key card, and the message
  * waits for the key), and `pasted_key` for a model provider's key the person
- * typed into the chat, which may be saved as that provider's connection.
+ * typed into the chat, which may be saved as that provider's connection. `media` comes from a generate tool
+ * called for a kind of media the person has not set up (no model chosen, or its node cannot run for them): the
+ * chat opens the model panel on that kind, and choosing a model carries the turn on.
  */
 export interface NeedsInputRequest {
 	/** A short id; the reply that answers a model's request says "(answering request <id>)" to the model. */
 	id: string;
-	kind: 'question' | 'connection' | 'model_key' | 'pasted_key';
+	kind: 'question' | 'connection' | 'model_key' | 'pasted_key' | 'sample' | 'media';
+	/** For a media model: the kind the agent needs one for. */
+	media?: MediaKind;
+	/** For a sample: the running upload page's address; `node` is its source. */
+	address?: string;
 	/** What the user is asked, as the turn's answer shows it. */
 	question: string;
 	/** For a question: the answers offered, each a button that sends it. */
@@ -143,6 +153,28 @@ export interface NeedsInputRequest {
 	label?: string;
 	/** The id of the turn whose user message answered it. Unset while it is open. */
 	answeredBy?: string;
+	/**
+	 * What the user answered, on one line and cut to ANSWER_MAX: the reply a model's request (question or
+	 * connection) took, a choice's text, or CONTINUE_TEXT for Continue. Unset while open, for a model key or
+	 * a pasted key, and in sessions saved before it was kept.
+	 */
+	answer?: string;
+}
+
+/** The longest stored answer, ellipsis included. */
+const ANSWER_MAX = 60;
+
+/** A reply as a request keeps it: its first line, cut to ANSWER_MAX. */
+export function briefAnswer(text: string): string {
+	const line = text.trim().split('\n', 1)[0]?.trim() ?? '';
+	return line.length > ANSWER_MAX ? `${line.slice(0, ANSWER_MAX - 1)}…` : line;
+}
+
+/** One wired input of a pipeline: `to` receives `lane` from `from`. */
+export interface Wire {
+	to: string;
+	lane: string;
+	from: string;
 }
 
 /**
@@ -161,6 +193,20 @@ export interface RunRecord {
 	scopeKey: string;
 	/** The conversation (session id) that started it. */
 	conversationId: string;
+	/** The workspace file it runs, as the file is saved now; unset once the agent saves another version of it, and for a run of no file. */
+	path?: string;
+	/** The pipeline's wired inputs, when the run records a trace of its requests (runTrace.ts). */
+	wires?: Wire[];
+	/** Where in the run log the last traced request was read, so the next account starts there and not at the run's start. */
+	logSeq?: number;
+	/**
+	 * True when the run's pipeline holds a node that may make media (media.ts readPipelineMedia), or could not be read to say it holds
+	 * none: each request sent into the run counts as a generate_media call (approval.ts, MEDIA_CAP). Set by the ledger
+	 * (rocketrideClient.ts RunLedger) from the pipeline the call that started or restarted the run sent, else from the
+	 * one the run's control holds (an app's pipe by reference sends none, and a run that ignored the pipeline sent runs
+	 * its own), since the record keeps no pipeline of its own; left out for a run that makes none.
+	 */
+	media?: boolean;
 }
 
 /** How one turn ended. */
@@ -189,6 +235,15 @@ export interface TurnResult {
 	runsStarted?: RunRecord[];
 	/** Whether the turn's file changes could be undone when it ended; unset for a turn that changed no file. */
 	undoAvailable?: boolean;
+	/** Wall time of the turn in ms, from execute's start to its end, waits on the user included; unset in turns saved before it was kept. */
+	durationMs?: number;
+	/** Of that, the time at least one question to the user was open (approval cards, consent, the unsaved-changes dialog); unset for a turn that never reached the run (refused, a key asked or pasted). */
+	waitMs?: number;
+}
+
+/** A turn's own working time: its wall time less the time it waited on the user; undefined when its wall time was not kept. */
+export function thinkMs({ durationMs, waitMs }: Pick<TurnResult, 'durationMs' | 'waitMs'>): number | undefined {
+	return durationMs === undefined ? undefined : Math.max(0, durationMs - (waitMs ?? 0));
 }
 
 /** A turn as the session file keeps it: always linked to its row. */
@@ -266,8 +321,8 @@ export type AgentEvents = {
 			/** The retry on a fresh task after a retryable failure. */
 			fresh: boolean;
 			outcome: 'answered' | 'unsupported' | 'failed' | 'timeout' | 'stopped';
-			/** Why the provider stopped writing, on an answered native turn (a refusal and max_tokens show here); 'none' otherwise. */
-			stop: StopReason | 'none';
+			/** Why the provider stopped writing, on an answered native turn (a refusal and max_tokens show here): a reason known by name, 'other' for any other; 'none' when there was none. */
+			stop: StopKind;
 			/** For failed and timeout: whether one fresh try may fix it. */
 			retryable?: boolean;
 			/** Whether it counts toward the turn's usage: false only for a request that cannot have been billed. */
@@ -290,6 +345,22 @@ export type AgentEvents = {
 		wave: number;
 	};
 };
+
+/** The stop reasons this version knows by name; a server may send one it does not. */
+const STOP_KINDS = ['end_turn', 'tool_use', 'max_tokens', 'stop_sequence', 'refusal'] as const;
+
+/** Why a request's reply stopped, as it is reported: a reason known by name, 'other' for any other, 'none' when there was none. */
+export type StopKind = (typeof STOP_KINDS)[number] | 'other' | 'none';
+
+/**
+ * A reply's stop reason as a closed kind, so the report never carries a string a server made up.
+ *
+ * @param reason - The answer's stop reason, as the server sent it.
+ * @returns The reason when this version knows it by name, else 'other'.
+ */
+export function stopKind(reason: StopReason): StopKind {
+	return STOP_KINDS.find((kind) => kind === reason) ?? 'other';
+}
 
 export type AgentEvent = keyof AgentEvents;
 
@@ -452,6 +523,14 @@ const OPEN_CONNECTION = 'Open connection…';
 /** Its label when the provider refused the key the connection holds: it is opened to put the right key in. */
 const FIX_KEY = 'Fix the key';
 
+/** The button that opens a sample request's upload page. */
+export const OPEN_UPLOAD = 'open-upload';
+
+/** The button for a user who has no sample, and what each of the request's replies sends. */
+export const NO_SAMPLE = 'no-sample';
+export const NO_SAMPLE_TEXT = 'I have no sample. Go on without one.';
+export const SAMPLE_READY_TEXT = 'I uploaded a sample.';
+
 /** The Continue button of a connection request. */
 export const CONTINUE = 'continue';
 
@@ -466,6 +545,25 @@ export const KEY_ADDED = 'key-added';
 
 /** The button that saves a pasted key as its provider's connection. */
 export const SAVE_KEY = 'save-key';
+
+/** A media request's button that opens the model panel on its kind. */
+export const OPEN_MODELS = 'open-models';
+
+/** What the model panel reports once the person chose a model for a media request's kind: the turn carries on. */
+export const MEDIA_CHOSEN = 'media-chosen';
+
+/** A media request's button, and what the panel reports when it is closed with the kind still off: the kind stays off. */
+export const LEAVE_MEDIA_OFF = 'leave-media-off';
+
+/** What a media request's reply says once a model is chosen. */
+export function mediaChosenText(kind: MediaKind): string {
+	return `I chose ${MEDIA_MODEL_NOUNS[kind]}. Go on.`;
+}
+
+/** What a media request's reply says when the person leaves the kind off. */
+export function mediaLeftOffText(kind: MediaKind): string {
+	return `Leave ${kind} generation off.`;
+}
 
 /** The body kind of a row whose turn asks for a model key: the host draws the key card in its bubble. */
 export const MODEL_KEY_BODY = 'model-key';
@@ -513,6 +611,14 @@ export function choiceAction(index: number): string {
 	return `choice:${index}`;
 }
 
+/** Opens the paragraph the code adds to a turn's answer from the real check results (run.ts). */
+export const CHECKED = 'Checked: ';
+
+/** A check as a line. */
+export function checkLine(c: TurnCheck): string {
+	return `${c.target}: ${c.summary || c.status.replace('_', ' ')}`;
+}
+
 /**
  * The card the chat shows under a turn's row, for every outcome:
  *
@@ -528,7 +634,6 @@ export function choiceAction(index: number): string {
 export function turnCard(turn: TurnResult): ChatCard {
 	const files = turn.files.filter((f) => f.change !== 'deleted').map((f) => f.path);
 	const deleted = turn.files.filter((f) => f.change === 'deleted').map((f) => `Deleted ${f.path}`);
-	const checkLine = (c: TurnCheck): string => `${c.target}: ${c.summary || c.status.replace('_', ' ')}`;
 	const withFiles = ({ lines: own = [], ...card }: ChatCard): ChatCard => {
 		const lines = [...own, ...deleted];
 		return { ...card, ...(lines.length ? { lines } : {}), ...(files.length ? { files } : {}) };
@@ -549,16 +654,19 @@ export function turnCard(turn: TurnResult): ChatCard {
 }
 
 /**
- * What a turn shows in its row's meta line: the model that answered first, so a change shows row by row, then what it used.
+ * What a turn shows in its row's meta line: the model it asked, so a change shows row by row, then what it used, then how long it took.
+ * Each part shows only when known, so an older saved turn leaves the time off.
  *
- * @returns "claude-sonnet-5-5 · 12,345 tokens" from the provider's counts, which include thinking; "· 12,345 tokens + 1 request
- *   not counted" when some came back without counts; "· 2 requests not counted" when none had counts; '' when nothing was counted.
+ * @returns "claude-sonnet-5-5 · 12,345 tokens · 38s" from the provider's counts, which include thinking; "12,345 tokens + 1 request
+ *   not counted" when some came back without counts; "2 requests not counted" when none had counts; "claude-sonnet-5-5 · 4s" when
+ *   nothing was counted; '' when nothing is known.
  */
-export function usageMeta({ model, usage }: TurnResult): string {
+export function usageMeta({ model, usage, ...times }: TurnResult): string {
+	const took = thinkMs(times);
 	const { tokens, uncounted } = usage;
 	const shown = tokens ? tokensText(tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite) : '';
 	const used = uncounted ? [shown, uncountedText(uncounted)].filter(Boolean).join(' + ') : shown;
-	return used && model ? `${model} · ${used}` : used;
+	return [model ?? '', used, took === undefined ? '' : durationText(took)].filter(Boolean).join(' · ');
 }
 
 /**
@@ -590,6 +698,8 @@ function requestParts(request: NeedsInputRequest | undefined): Pick<ChatCard, 'l
 	switch (request.kind) {
 		case 'question':
 			return { actions: (request.choices ?? []).map((choice, i) => ({ id: choiceAction(i), label: choice, ...(disabled ? { disabled } : {}) })) };
+		case 'sample':
+			return { actions: [{ id: OPEN_UPLOAD, label: 'Upload a file' }, { id: CONTINUE, label: "I've uploaded it", ...(disabled ? { disabled } : {}) }, { id: NO_SAMPLE, label: 'No sample', ...(disabled ? { disabled } : {}) }] };
 		case 'connection':
 			return {
 				...(request.node && request.text ? { lines: [`${request.title || request.node}: ${request.text}`] } : {}),
@@ -601,6 +711,9 @@ function requestParts(request: NeedsInputRequest | undefined): Pick<ChatCard, 'l
 		case 'pasted_key':
 			// step: the session shows Save only while the page holds the key (AgentSession.withCards)
 			return { actions: [{ id: SAVE_KEY, label: saveKeyLabel(request.label ?? request.type ?? '') }] };
+		case 'media':
+			// step: the model panel opens on the kind, as it does by itself when the request arrives; the choice there carries the turn on
+			return request.media ? { actions: [{ id: OPEN_MODELS, label: 'Choose a model' }, { id: LEAVE_MEDIA_OFF, label: `Leave ${MEDIA_TITLES[request.media]} off`, ...(disabled ? { disabled } : {}) }] } : {};
 		default:
 			// step: a saved session can hold a kind no longer asked (ask_user's old `variable`): Continue still answers it
 			return { lines: [UNKNOWN_REQUEST_LINE], actions: [{ id: CONTINUE, label: 'Continue', ...(disabled ? { disabled } : {}) }] };

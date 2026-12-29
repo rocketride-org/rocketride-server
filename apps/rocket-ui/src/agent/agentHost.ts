@@ -30,13 +30,14 @@
  */
 
 import { appSlugOf } from 'rocketride';
-import { scopedPrefs, type Documents, type PrefsStore, type RocketRideClient } from 'shell';
+import { scopedPrefs, toolDocUri, type Documents, type PrefsStore, type RocketRideClient } from 'shell';
 import { modelSetting, parseModelChoice, type ModelChoice } from 'shared/modules/agent/model';
 import { GRANTS, grantsFrom, type AgentDevSession, type AgentHost, type ApprovalControls, type ApprovalPrefs, type ApprovalSettings, type PreviewApp } from 'shared/modules/agent/host';
 import { messageOf } from 'shared/modules/agent/toolkits/common';
 import type { AgentReport } from 'shared/modules/agent/turn';
 import type { AppBuilderStage, FrameOptions } from 'shared/tools/appdev';
 import { STAGE_PREF_KEY } from 'shared/tools/appdev/views/builder/AppBuilderScreen';
+import { openToolDocKey, openToolDocument } from 'shared/tools/pipelines/components/pipeline-actions/openTool';
 import { AGENT_MODEL_KEY, APPROVAL_SETTING_KEYS } from 'shared/tools/toolSettings';
 import { getDocs } from '../docs';
 import { appPrefsStore } from '../surfaces/devtools/devToolPins';
@@ -46,6 +47,7 @@ import { packAppSource } from '../surfaces/preview/session/pack';
 import { openWorkspaceFile } from '../surfaces/workspace/vfs/openWorkspaceFile';
 import { getWorkspace, listStoredDir, type Workspace } from '../surfaces/workspace/vfs/workspace';
 import { openAppPage, RunRecorder, STOP_RUNS_LIMIT_MS } from './appPage';
+import { MediaFeed } from './mediaFeed';
 import { editorControl } from './editorControls';
 import { bootHiddenPreview } from './hiddenPreview';
 import { builderUri, showBeside } from './userView';
@@ -167,8 +169,8 @@ export function agentDevSession(session: WebDevSession): AgentDevSession {
 // APPROVALS — the user's settings behind the agent's approvals
 // =============================================================================
 
-/** Writes one setting: the workspace's updateSetting. */
-type SettingWriter = (key: string, value: string | boolean) => void;
+/** Writes one setting, or resets it to its default (undefined): the workspace's updateSetting. */
+type SettingWriter = (key: string, value: string | boolean | undefined) => void;
 
 /** The writer RocketApp last pushed. A write comes back through RocketApp's next push, so the workspace is the one source. */
 let writeSetting: SettingWriter | null = null;
@@ -228,14 +230,18 @@ const approvalFeed = new ApprovalFeed();
 /** The last pick as the settings now stand; undefined for none (the setting's empty default) or a garbled value. */
 let lastModel: ModelChoice | undefined;
 
+/** The person's media settings, the page's one feed: every host built here hands out the same one, and a write goes through the workspace's writer. */
+const mediaFeed = new MediaFeed((key, value) => writeSetting?.(key, value));
+
 /**
- * Pushes the workspace settings into the agent's approvals and last model.
+ * Pushes the workspace settings into the agent's approvals, last model and media settings.
  * RocketApp calls it on every settings change.
  */
 export function feedApprovalSettings(settings: Readonly<Record<string, unknown>>, write: SettingWriter): void {
 	writeSetting = write;
 	approvalFeed.push(settings);
 	lastModel = parseModelChoice(settings[AGENT_MODEL_KEY]);
+	mediaFeed.push(settings);
 }
 
 // =============================================================================
@@ -368,6 +374,7 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		},
 		approvals: { run: approvalFeed.run, controls: approvalFeed.controls },
 		lastModel: { read: () => lastModel, write: (choice) => writeSetting?.(AGENT_MODEL_KEY, modelSetting(choice)) },
+		media: mediaFeed,
 		// step: while another team's workspace is current an old run finds no editor, so it opens no
 		// dialog, and an answer given after a switch saves and discards nothing
 		editor: (path) => {
@@ -383,6 +390,11 @@ export function createRocketAgentHost(client: RocketRideClient, ws: Workspace, r
 		// step: a file link on a turn's card opens the file the way the Explorer does, in this host's team only
 		// an app's .rrapp opens the builder of exactly its folder, which the agent may have given another app's id
 		openFile: async (path) => current() && openWorkspaceFile(path, { appByFolder: true }),
+		// step: the Playground bound to the running upload page, as the canvas opens a dropper's own button
+		openUpload: (address, node) => {
+			const docs = getDocs();
+			if (current() && docs) openToolDocument(docs, toolDocUri('rocketride.playground', openToolDocKey(address, node)), 'Upload a sample', () => undefined);
+		},
 		report,
 	};
 }

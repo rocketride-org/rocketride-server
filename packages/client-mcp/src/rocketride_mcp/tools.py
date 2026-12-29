@@ -28,6 +28,7 @@ import json
 import logging
 import os
 import urllib.parse
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -79,11 +80,20 @@ def format_tools(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return formatted
 
 
+def _file_uri_to_path(uri: str) -> Optional[str]:
+    parsed = urllib.parse.urlparse(uri)
+    if parsed.netloc and parsed.netloc.lower() != 'localhost':
+        return None
+    path = urllib.request.url2pathname(parsed.path or '')
+    return path if path else None
+
+
 async def execute_tool(
     *,
     client: RocketRideClient,
     filepath: Optional[str],
     name: Optional[str],
+    allowed_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Execute a tool by sending file bytes to a running pipeline.
 
@@ -97,11 +107,39 @@ async def execute_tool(
         return {'error': 'filepath is required', 'status': 400}
     # Resolve and validate path
     try:
-        decoded = urllib.parse.unquote(filepath)
-        if decoded.startswith('file://'):
-            parsed = urllib.parse.urlparse(decoded)
-            decoded = parsed.path or ''
-        resolved_path = str(Path(decoded).expanduser().resolve(strict=True))
+        if filepath.lower().startswith('file://'):
+            uri_path = _file_uri_to_path(filepath)
+            if uri_path is None:
+                if allowed_root is not None:
+                    return {'error': 'Filepath is outside the allowed directory', 'status': 403}
+                return {'error': 'Invalid filepath', 'status': 400}
+            decoded = uri_path
+        else:
+            decoded = urllib.parse.unquote(filepath)
+        if allowed_root is not None:
+            try:
+                root = Path(allowed_root).expanduser().resolve(strict=True)
+            except (OSError, RuntimeError, ValueError):
+                return {'error': 'Allowed directory is not available', 'status': 500}
+            if not root.is_dir():
+                return {'error': 'Allowed directory is not available', 'status': 500}
+            try:
+                candidate = Path(decoded).expanduser()
+            except RuntimeError:
+                return {'error': 'Filepath is outside the allowed directory', 'status': 403}
+            if not candidate.is_absolute():
+                candidate = root / candidate
+            # Check confinement before requiring existence so paths outside
+            # root cannot be probed for existence or permissions.
+            if not candidate.resolve(strict=False).is_relative_to(root):
+                return {'error': 'Filepath is outside the allowed directory', 'status': 403}
+            resolved = candidate.resolve(strict=True)
+            if not resolved.is_relative_to(root):
+                return {'error': 'Filepath is outside the allowed directory', 'status': 403}
+            resolved_path = str(resolved)
+        else:
+            candidate = Path(decoded).expanduser()
+            resolved_path = str(candidate.resolve(strict=True))
     except Exception:
         return {'error': 'Invalid filepath', 'status': 400}
 
@@ -130,8 +168,11 @@ async def execute_tool(
     if not pipeline_obj:
         return {'error': f'Tool "{name}" not found', 'status': 404}
 
-    with open(resolved_path, 'rb') as f:
-        binary_data = f.read()
+    try:
+        with open(resolved_path, 'rb') as f:
+            binary_data = f.read()
+    except OSError:
+        return {'error': 'Unable to read filepath', 'status': 400}
 
     if convenience_tool:
         # A private one-shot run: the bundled pipeline carries no project_id,
