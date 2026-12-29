@@ -93,10 +93,13 @@
  * top level or, for a type with modes, in the mode chosen, `user.grant`) draws no
  * input for its grant: under what it allows, the shell's
  * SignInControl asks the provider for exactly that, and hands back the grant
- * and what it really covers. A mode that holds no sign-in field (a service
+ * and what it really covers. What the connection allows is narrowed to that
+ * only where the grant covers less than was asked ({@link allowedAfterSignIn}):
+ * an access allowed "All" stays all, and every setting the sign-in does not
+ * ask for stays as it was. A mode that holds no sign-in field (a service
  * account's key) draws no sign-in. An add needs the sign-in, and so does an
  * edit moved to a sign-in mode it holds no grant in; it sends the grant under
- * that field's path and what it covers as `scopes`. Signing in
+ * that field's path and what the connection then allows as `scopes`. Signing in
  * again on an edit sends the same; the server makes a signed-out connection
  * active when it stores the new grant. The control reads the host's OAuth environment
  * (OAuthEnvProvider around the pane); without one it renders disabled.
@@ -142,7 +145,7 @@ import type { ConnectionPaneRequest, ConnectionTestTarget, IAgentConnectionsCont
 import { ConnectionTestView } from './ConnectionTestView';
 import { CREDENTIAL_MODE, CREDENTIAL_NAME_HINT, connectionNameFor, credentialNameProblem, credentialTypeLabel, errorMessage, modeTitle, withModes } from './connectionForm';
 import { nameKey, ownerWords } from './connections';
-import { CHANGED_ELSEWHERE, ONLY_YOURS, addLevels, allValuesQuestion, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, chosenModeInline, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, leftModeSecrets, levelHeading, notAdvanced, levelKey, NO_MODE_SAVED, pointsToWords, providedForLabel, rangeProblem, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInPathOf, signInPaths, signInTypeOf, startingLevel, startingScopes, statesNoMode, testVerb, withoutFields, withoutTypedSecrets } from './model';
+import { CHANGED_ELSEWHERE, ONLY_YOURS, addLevels, allValuesQuestion, allowedAfterSignIn, allowsNothingQuestion, buildConnectionCreate, buildConnectionUpdate, changedElsewhere, chosenModeInline, configOfConnection, connectionDraftDirty, connectionPaneTitle, connectionStatusWords, declaredSecrets, deleteConfirmMessage, destinationRefusal, disableQuestion, disabledForViewer, keyAgainNotes, keyAgainRefusal, keptEdits, keyFieldPaths, leftModeSecrets, levelHeading, notAdvanced, levelKey, NO_MODE_SAVED, pointsToWords, providedForLabel, rangeProblem, removableSecretPaths, renameWarning, savedWithWarnings, scopesCopy, scopesEqual, sharedSentence, shownVerdict, signInPathOf, signInPaths, signInTypeOf, startingLevel, startingScopes, statesNoMode, testVerb, withoutFields, withoutTypedSecrets } from './model';
 import type { IKeyAgainRefusal, ITestRun } from './model';
 import type { AgentConnectionsStore, IStoreActions } from './store';
 import { TypeTile } from './TypeTile';
@@ -1076,7 +1079,9 @@ function PaneForm({ mode, request, type, source, context: ctx, connections, acti
 							signedIn={signedIn}
 							onSignedIn={(result) => {
 								setGrant(result.grant);
-								setAllowed(result.allowed);
+								// Narrowed only where the grant covers less than was asked: "All" stays all, and every
+								// setting the sign-in does not ask for is kept
+								setAllowed((was) => allowedAfterSignIn(signIn, was, result.allowed));
 							}}
 							disabled={locked}
 						/>

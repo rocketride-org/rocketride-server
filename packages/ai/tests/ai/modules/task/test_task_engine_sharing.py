@@ -61,8 +61,8 @@ from rocketride.types.task import TASK_STATE
 from ai.account.audience import audience_fields
 from ai.account.models import AccountInfo
 from ai.common import node_config
-from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL
-from ai.modules.task import deploy_events, run_log, task_control, task_engine, task_server
+from ai.constants import CONST_DEFAULT_MAX_THREADS, CONST_ENGINE_IDLE_TTL, CONST_SPEND_ALLOW_MAX_SECONDS
+from ai.modules.task import credit_watch, deploy_events, run_log, task_control, task_engine, task_server
 from ai.modules.task.commands.cmd_data import DataCommands
 from ai.modules.task.commands.cmd_task import TaskCommands
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl
@@ -238,11 +238,11 @@ def members(monkeypatch):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """Drive the idle clocks of controls, engines and the ttl pass by hand."""
+    """Drive the idle clocks of controls, engines and the ttl pass, and the credit watch's, by hand."""
     fake_clock = _Clock()
     fake_time = SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if not name.startswith('_')})
     fake_time.monotonic = lambda: fake_clock.now
-    for module in (task_control, task_engine, task_server):
+    for module in (credit_watch, task_control, task_engine, task_server):
         monkeypatch.setattr(module, 'time', fake_time)
     return fake_clock
 
@@ -267,6 +267,9 @@ def _server() -> TaskServer:
     ts._engine_restarts = {}
     ts._restart_tasks = set()
     ts._release_tasks = set()
+    ts._credit_stops = set()
+    # As the real server does at its start: an empty credit watch that tells this server when an org stops
+    credit_watch.credit_watch.reset(on_stop=ts._stop_spend)
     ts._ttl_stops = set()
     ts._start_stops = set()
     ts._connections = {}
@@ -3348,6 +3351,10 @@ class _Deployments:
     async def check_spend(self, org_id):
         """No balance in memory: the org may always open a pipe."""
         return None
+
+    async def spend_allow_seconds(self, org_id):
+        """No balance to run out of: the server looks at the org again after its longest wait."""
+        return CONST_SPEND_ALLOW_MAX_SECONDS
 
     async def concurrency_limit(self, org_id):
         """No plan in memory: no limit on the org's active controls."""

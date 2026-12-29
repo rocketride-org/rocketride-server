@@ -59,6 +59,8 @@ When you use someone else's published app, you pay for your usage. The app's pub
 
 Your balance is checked when a run or request starts. If it is below what your plan allows, the request is refused with an "out of credits" error, and nothing is charged for it. Add tokens or change your plan, then try again.
 
+Pipelines that are already running are told when your organization runs out: a scan or a listener stops at its next item. Work that was already in flight finishes and is charged, so your balance can end slightly below zero.
+
 ## Seeing your usage
 
 - **A running pipeline's status** shows the tokens it has used so far, split into CPU, GPU inference and GPU memory. Usage through a connection is recorded, not charged, so it is not among them. On a shared engine, you see only your own share.

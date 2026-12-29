@@ -30,7 +30,8 @@
  * keeps from its form: Test, Discard changes?, a connection's problem, save
  * warnings, the key entered again when an edit moves where it goes, what a
  * connection allows (drawn from the type, a new one starting as its type
- * starts one, an override copying it, an edit sending it when it changed),
+ * starts one, an override copying it, an edit sending it when it changed, a
+ * sign-in narrowing it only where the grant covers less than was asked),
  * removing a held optional secret, and a type with credential modes (its
  * selector, the sign-in only in the mode that holds it and its grant sent
  * under that mode's path, an add limited to the modes a node takes, the
@@ -58,7 +59,11 @@ import NodeConfigForm from '../../components/node-config/NodeConfigForm';
 import type { INodeConfigFormProps } from '../../components/node-config/NodeConfigForm';
 import { ToggleGroup } from '../../components/toggle-group/ToggleGroup';
 import SignInControl from '../../components/node-config/widgets/SignInControl';
+import { coveredAccesses, requestedScopes } from '../../components/node-config/signIn';
+import type { ISignInResult, SignInAllowed } from '../../components/node-config/signIn';
 import { find, findAll, shallow } from '../../util/testShallow';
+
+import type { CredentialTypeScope } from 'rocketride';
 
 import type { AgentConnectionsApi, ConnectionPaneRequest, ConnectionTestTarget, IAgentConnectionsContext, IConnection, IConnectionRecord, IConnectionType, ICreateConnectionInput, IUpdateConnectionInput } from './api';
 import { ConnectionPaneOver } from './ConnectionPane';
@@ -1337,6 +1342,43 @@ const signInOf = (tree: React.ReactElement): AnyProps | undefined => find(tree, 
 /** What a finished Google sign-in hands back: the grant, and the accesses it covers. */
 const SIGNED_IN = { grant: '{"refresh_token":"new-refresh-0001"}', allowed: { driveAccess: ['readonly'], gmailAccess: ['send'] } };
 
+/** What signing the signed-out c4 in again hands back: the one access it allows, Drive read only, covered. */
+const SIGNED_IN_AGAIN = { grant: SIGNED_IN.grant, allowed: { driveAccess: ['readonly'] } };
+
+/** Google's API scope root, as the sign-in table names its scopes. */
+const GOOGLE_API = 'https://www.googleapis.com/auth';
+
+/** A setting of Google's that no sign-in asks for: a vision model. */
+const VISION_MODEL: CredentialTypeScope = {
+	field: 'model',
+	kind: 'choice',
+	title: 'Vision Model',
+	choices: [
+		{ value: 'gemini-3-flash-preview', title: 'Gemini 3 Flash Preview', service: 'llm_vision_gemini', serviceTitle: 'Gemini Vision' },
+		{ value: 'gemini-3-pro-preview', title: 'Gemini 3 Pro Preview', service: 'llm_vision_gemini', serviceTitle: 'Gemini Vision' },
+	],
+};
+
+/**
+ * The sample workspace with Google allowing a vision model beside its accesses.
+ *
+ * @param connections - The connections, besides the sample's.
+ * @returns The options.
+ */
+const sampleWithVision = (connections: IMemoryConnectionSeed[] = []): IMemoryAgentConnectionsOptions => {
+	const seeded = sampleFor('member');
+	return { ...seeded, types: TYPES.map((type) => (type.type === 'google' ? { ...type, scopes: [...(type.scopes ?? []), VISION_MODEL] } : type)), connections: [...seeded.connections!, ...connections] };
+};
+
+/**
+ * What a finished Google sign-in hands back for what the control asks, the grant naming the scopes given.
+ *
+ * @param asked - What the control asks for (its `allowed`).
+ * @param grantedScope - The scopes the person granted, space-separated; absent: every scope asked.
+ * @returns The result.
+ */
+const googleSignIn = (asked: SignInAllowed, grantedScope?: string): ISignInResult => ({ grant: SIGNED_IN.grant, allowed: coveredAccesses('google', asked, grantedScope ?? requestedScopes('google', asked).join(' '), []) });
+
 test('a sign-in connection not signed in: no grant input, the sign-in under what it allows, and Add waits for it', async () => {
 	const { store } = await loaded('member');
 	const tree = pane(store, { mode: 'add', full: true, type: 'google' }).tree();
@@ -1383,12 +1425,15 @@ test('signed out: signing in again sends the grant and what it covers, and no st
 		},
 	}));
 	const { tree } = pane(store, { mode: 'edit', connectionId: 'c4' });
-	signInOf(tree())!.onSignedIn(SIGNED_IN);
+	signInOf(tree())!.onSignedIn(SIGNED_IN_AGAIN);
 	formOf(tree()).onSubmit({});
+	await settle();
+	// c4 allows no Gmail, and the sign-in adds no access the connection did not allow: the save asks first
+	button(tree(), 'Save anyway')!.onClick();
 	await settle();
 	await settle();
 	assert.equal(sent.length, 1);
-	assert.deepEqual(sent[0], { scopes: SIGNED_IN.allowed, secretFields: { grant: SIGNED_IN.grant } });
+	assert.deepEqual(sent[0], { scopes: SIGNED_IN_AGAIN.allowed, secretFields: { grant: SIGNED_IN.grant } });
 	assert.equal('status' in sent[0], false);
 });
 
@@ -1397,14 +1442,17 @@ test('signed out: the sign-in offers itself again, and signing in makes it activ
 	const { tree, calls } = pane(store, { mode: 'edit', connectionId: 'c4' });
 	assert.equal(signInOf(tree())!.signedIn, false);
 	assert.deepEqual(signInOf(tree())!.allowed, { driveAccess: ['readonly'] });
-	signInOf(tree())!.onSignedIn(SIGNED_IN);
+	signInOf(tree())!.onSignedIn(SIGNED_IN_AGAIN);
 	const now = tree();
 	assert.ok(button(now, 'Save'));
 	formOf(now).onSubmit({});
 	await settle();
+	// c4 allows no Gmail, so the save asks first
+	button(tree(), 'Save anyway')!.onClick();
+	await settle();
 	await settle();
 	const row = await api.getConnection('c4');
-	assert.deepEqual([row.status, row.scopes], ['active', SIGNED_IN.allowed]);
+	assert.deepEqual([row.status, row.scopes], ['active', SIGNED_IN_AGAIN.allowed]);
 	assert.deepEqual(api.secretsOf('c4'), { grant: SIGNED_IN.grant });
 	assert.equal(calls.saved.length, 1);
 	// Saved: signed in, what it covers shown, nothing left to save
@@ -1423,6 +1471,53 @@ test('read only: someone else sign-in connection shows signed in, and its sign-i
 	await store.reload();
 	const control = signInOf(pane(store, { mode: 'view', connectionId: 'g2' }).tree())!;
 	assert.deepEqual([control.signedIn, control.disabled], [true, true]);
+});
+
+test('signed in with everything granted: Add keeps "All" for every access and every other setting, and so does the saved connection', async () => {
+	const created: ICreateConnectionInput[] = [];
+	const { store, api } = await loadedOver(sampleWithVision(), (base) => ({
+		createConnection: async (input: ICreateConnectionInput) => {
+			created.push(input);
+			return base.createConnection(input);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'add', full: true, type: 'google' });
+	nameField(tree()).onChange({ target: { value: 'Google work' } });
+	const everything = { driveAccess: '*', gmailAccess: '*', model: '*' };
+	assert.deepEqual(allowedOf(tree())!.value, everything);
+	// The person grants every scope asked at the consent screen
+	signInOf(tree())!.onSignedIn(googleSignIn(signInOf(tree())!.allowed));
+	assert.deepEqual(allowedOf(tree())!.value, everything);
+	formOf(tree()).onSubmit({});
+	await settle();
+	await settle();
+	assert.deepEqual(
+		created.map((input) => input.scopes),
+		[everything],
+	);
+	const added = (await api.listConnections()).find((connection) => connection.name === 'Google work')!;
+	assert.deepEqual(added.scopes, everything);
+});
+
+test('signing in again keeps every setting the sign-in does not ask for, and narrows an access only to what was granted', async () => {
+	const sent: IUpdateConnectionInput[] = [];
+	const signedOut: IMemoryConnectionSeed = { id: 'g5', name: 'Google vision', type: 'google', level: { kind: 'user' }, ownerName: 'Rod', fields: {}, scopes: { driveAccess: '*', gmailAccess: ['readonly'], model: '*' }, status: 'auth_required', secrets: { grant: '{"refresh_token":"sample-refresh-5e0a"}' } };
+	const { store, api } = await loadedOver(sampleWithVision([signedOut]), (base) => ({
+		updateConnection: async (connectionId: string, changes: IUpdateConnectionInput) => {
+			sent.push(changes);
+			return base.updateConnection(connectionId, changes);
+		},
+	}));
+	const { tree } = pane(store, { mode: 'edit', connectionId: 'g5' });
+	assert.deepEqual(signInOf(tree())!.allowed, { driveAccess: '*', gmailAccess: ['readonly'], model: '*' });
+	// Drive granted read only at the consent screen, Gmail as asked
+	signInOf(tree())!.onSignedIn(googleSignIn(signInOf(tree())!.allowed, `${GOOGLE_API}/drive.readonly ${GOOGLE_API}/gmail.readonly`));
+	formOf(tree()).onSubmit({});
+	await settle();
+	await settle();
+	const kept = { driveAccess: ['readonly'], gmailAccess: ['readonly'], model: '*' };
+	assert.deepEqual(sent, [{ scopes: kept, secretFields: { grant: SIGNED_IN.grant } }]);
+	assert.deepEqual((await api.getConnection('g5')).scopes, kept);
 });
 // =============================================================================
 // A SETTING THAT ALLOWS NOTHING
@@ -1841,11 +1936,14 @@ test('signed out in its user mode: signing in again sends the grant under user.g
 	}));
 	const { tree } = pane(store, { mode: 'edit', connectionId: 'c4' });
 	assert.equal(signInOf(tree())!.signedIn, false);
-	signInOf(tree())!.onSignedIn(SIGNED_IN);
+	signInOf(tree())!.onSignedIn(SIGNED_IN_AGAIN);
 	formOf(tree()).onSubmit(formOf(tree()).config);
 	await settle();
+	// c4 allows no Gmail, so the save asks first
+	button(tree(), 'Save anyway')!.onClick();
 	await settle();
-	assert.deepEqual(sent, [{ scopes: SIGNED_IN.allowed, secretFields: { 'user.grant': SIGNED_IN.grant } }]);
+	await settle();
+	assert.deepEqual(sent, [{ scopes: SIGNED_IN_AGAIN.allowed, secretFields: { 'user.grant': SIGNED_IN.grant } }]);
 	assert.equal((await api.getConnection('c4')).status, 'active');
 	// A connection in its API key mode draws no sign-in at all
 	assert.equal(signInOf(pane(store, { mode: 'edit', connectionId: 'g3' }).tree()), undefined);

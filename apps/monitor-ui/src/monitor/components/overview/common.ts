@@ -31,7 +31,7 @@ export const AGENT_COLOR = 'var(--rr-chart-blue)';
 /** The colour of a neutral band or bar (no state of its own). */
 export const NEUTRAL_COLOR = 'var(--rr-text-disabled)';
 
-/** The background cards are drawn on: what an SVG label's halo is painted with. */
+/** The background cards are drawn on: what an unfilled node of the load map is filled with. */
 export const PAPER_COLOR = 'var(--rr-bg-paper)';
 
 /** The CPU percent at which an engine is drawn at full shade. */

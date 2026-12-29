@@ -30,18 +30,23 @@
  * (its sign-in field by the mode chosen, what a person must give in that
  * mode, and its fields as "More options" draws them, the held secrets a move
  * to another mode removes, a connection that states no mode, and where a key
- * goes read in the mode the fields state). Run via `./builder shell:test`.
+ * goes read in the mode the fields state); and what a connection allows once
+ * a sign-in finished ("All" kept unless the grant covers less). Run via
+ * `./builder shell:test`.
  */
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { ServiceProperty } from 'rocketride';
+import type { CredentialScopes, ServiceProperty } from 'rocketride';
 
+import { coveredAccesses, requestedScopes } from '../../components/node-config/signIn';
+import type { SignInAllowed } from '../../components/node-config/signIn';
 import type { IConnection, IConnectionType } from './api';
 import {
 	SAVE_BEFORE_TEST_HINT,
 	addLevels,
+	allowedAfterSignIn,
 	buildConnectionCreate,
 	buildConnectionUpdate,
 	canWriteLevel,
@@ -743,4 +748,45 @@ test("where the key goes counts only the fields of the mode the fields state, an
 	const cloud = heldConnection({ url: 'https://c.example', credentialMode: 'cloud' });
 	assert.deepEqual(sendingChanges(cloud, TWO_MODES, { url: 'https://c.example', credentialMode: 'own' }, ['url', 'own.port']), ['own.port']);
 	assert.deepEqual(sendingChanges(cloud, TWO_MODES, { url: 'https://c.example', credentialMode: 'cloud' }, ['url', 'own.port']), []);
+});
+
+// =============================================================================
+// WHAT A SIGN-IN LEAVES A CONNECTION ALLOWING
+// =============================================================================
+
+/** Google's API scope root, as the sign-in table names its scopes. */
+const GOOGLE_API = 'https://www.googleapis.com/auth';
+
+test('a sign-in that grants everything asked keeps "All" as all, and every setting it does not ask for as it was', () => {
+	// Created with every setting on "All, including ones added later": a model, a bucket name, a range and three accesses
+	const allowed: CredentialScopes = { model: '*', bucket: ['*'], temperature: { min: 0, max: 2 }, calendarAccess: '*', docsAccess: '*', driveAccess: '*' };
+	const asked: SignInAllowed = { calendarAccess: '*', docsAccess: '*', driveAccess: '*' };
+	const covered = coveredAccesses('google', asked, requestedScopes('google', asked).join(' '), []);
+	// The sign-in reports the levels it covers spelled out; the connection keeps its "All"
+	assert.deepEqual(covered, { driveAccess: ['readonly', 'write'], docsAccess: ['readonly', 'write'], calendarAccess: ['readonly', 'write'] });
+	const after = allowedAfterSignIn('google', allowed, covered);
+	assert.deepEqual(after, allowed);
+	// A copy: nothing the caller holds shares it
+	assert.notEqual(after.bucket, allowed.bucket);
+	// A list the grant covers every level of stays that list
+	assert.deepEqual(allowedAfterSignIn('google', { driveAccess: ['readonly'] }, { driveAccess: ['readonly'] }), { driveAccess: ['readonly'] });
+	// A Microsoft grant that names no scope covers what was asked: "All" stays all
+	const word: SignInAllowed = { wordAccess: '*' };
+	assert.deepEqual(allowedAfterSignIn('microsoft', { wordAccess: '*', model: '*' }, coveredAccesses('microsoft', word, undefined, requestedScopes('microsoft', word))), { wordAccess: '*', model: '*' });
+});
+
+test('a sign-in granted less at the consent screen narrows only those accesses, to the levels the grant covers', () => {
+	const allowed: CredentialScopes = { model: '*', calendarAccess: '*', docsAccess: ['readonly', 'write'], driveAccess: '*' };
+	const asked: SignInAllowed = { calendarAccess: '*', docsAccess: ['readonly', 'write'], driveAccess: '*' };
+	// Drive read only, Docs and Calendar in full: the full scope covers its read-only level
+	const covered = coveredAccesses('google', asked, `${GOOGLE_API}/drive.readonly ${GOOGLE_API}/documents ${GOOGLE_API}/calendar`, []);
+	assert.deepEqual(allowedAfterSignIn('google', allowed, covered), { model: '*', calendarAccess: '*', docsAccess: ['readonly', 'write'], driveAccess: ['readonly'] });
+});
+
+test('an access the grant covers none of allows nothing, and one that allowed nothing still does', () => {
+	const allowed: CredentialScopes = { driveAccess: '*', gmailAccess: [], docsAccess: '*' };
+	const asked: SignInAllowed = { driveAccess: '*', gmailAccess: [], docsAccess: '*' };
+	const covered = coveredAccesses('google', asked, `${GOOGLE_API}/documents`, []);
+	// Never left out of the map: a create fills a setting left out with "All"
+	assert.deepEqual(allowedAfterSignIn('google', allowed, covered), { driveAccess: [], gmailAccess: [], docsAccess: '*' });
 });
