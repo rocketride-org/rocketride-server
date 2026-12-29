@@ -25,6 +25,7 @@
 const { randomUUID } = require('node:crypto');
 const { readFile, rename, rm, writeFile } = require('node:fs/promises');
 const path = require('node:path');
+const { retryTransientLock } = require('../../../scripts/lib/fs');
 
 /**
  * Ensure Node can resolve the files in a generated module directory.
@@ -46,7 +47,7 @@ async function writeModuleTypeMarker(directory, type) {
 	const temporary = path.join(directory, `.package-${randomUUID()}.tmp`);
 	try {
 		await writeFile(temporary, content, 'utf8');
-		await rename(temporary, marker);
+		await retryTransientLock(() => rename(temporary, marker));
 	} finally {
 		await rm(temporary, { force: true });
 	}

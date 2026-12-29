@@ -44,7 +44,10 @@ test('creates a missing module marker and leaves an unchanged marker untouched',
 	assert.equal((await stat(marker)).mtimeMs, oldTime.getTime());
 });
 
-test('replaces a stale module marker without changing what an existing reader sees', async (t) => {
+// Windows does not rename over an open file.
+const skip = process.platform === 'win32';
+
+test('replaces a stale module marker without changing what an existing reader sees', { skip }, async (t) => {
 	const directory = await mkdtemp(path.join(os.tmpdir(), 'rr-module-type-'));
 	t.after(() => rm(directory, { recursive: true, force: true }));
 	const marker = path.join(directory, 'package.json');
