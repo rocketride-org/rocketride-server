@@ -126,7 +126,7 @@ describe('the "Set release body" step', { skip }, () => {
 		'a ** b **c** (**d** `**`, ``a**b``, ``a`**``)',
 		'(\\` and ``)',
 		'(a **b** c) **d**',
-		'(one\n  2. two\n  #3 three\n      - four\n  ```x``` five)',
+		'(one\n  2. two\n  #3 three\n      - four\n  ####### seven\n  ```x``` five)',
 	];
 
 	// Code that holds what looks like an entry
@@ -223,19 +223,9 @@ describe('the "Set release body" step', { skip }, () => {
 	});
 
 	it('does not close a heading with the marks of a later paragraph', () => {
-		const next = [
-			'\n  ',
-			'- ',
-			'1. ',
-			'> ',
-			'# ',
-			'<div>',
-			'---\n  ',
-			'===\n  ',
-			'***\n  ',
-			'~~~\n  ',
-			'```sh\n  ',
-		];
+		const list = ['- ', '\t- ', '1. '];
+		const block = ['', '---', '===', '***', '- - -', '|---|', '~~~', '```sh'].map((line) => `${line}\n  `);
+		const next = [...list, '> ', '# ', '<!-- -->', '<DIV>', ...block];
 		const open = next.flatMap((start) =>
 			['a **word**', 'word**'].map((end) => `- **not closed\n  ${start}${end} b`)
 		);
@@ -244,7 +234,7 @@ describe('the "Set release body" step', { skip }, () => {
 		assert.ok(notes.endsWith(`\n\n### Fixed\n- **big** …\n${open.join('\n')}`));
 		const long = open.map((entry) => entry + 'x'.repeat(130_000)).join('\n');
 		const shortened = release(false, null, changelogOf(false, `### Fixed\n${long}`)).notes;
-		assert.match(shortened, /shortened: 0 of 22 entries are complete, .* heading, and 22 are left out\./);
+		assert.match(shortened, /shortened: 0 of 30 entries are complete, .* heading, and 30 are left out\./);
 	});
 
 	it('gives the others the room of what cannot be shown', () => {

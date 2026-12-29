@@ -461,15 +461,18 @@ jobs:
                 return 0
               }
               # Whether this line of an entry is no more part of the paragraph above
-              # it. Six spaces or more in, or a number other than 1, begin nothing.
-              function ends_paragraph(text) {
-                if (text !~ /[^ \t]/) return 1
-                if (match(text, /^ +/)) {
-                  if (RLENGTH > 5) return 0
-                  text = substr(text, RLENGTH + 1)
-                }
-                return text ~ /^(([-+*]|1[.)])[ \t]+[^ \t]|#+([ \t]|$)|>|```+[^`]*$|~~~)/ ||
-                       text ~ /^(=+|-+|\*\*\*+|___+)[ \t]*$/ || text ~ /^<(!--|(details|div|p|pre|table)[ >])/
+              # it: a blank line, or one that begins a new block. Six spaces or more
+              # in, or with a number other than 1, a line begins nothing.
+              function ends_paragraph(text,   marks) {
+                if (match(text, /^ *\t/) && RLENGTH < 5) text = "    " substr(text, RLENGTH + 1)
+                match(text, /^ */)
+                if (RLENGTH > 5 || text ~ /^ *\t/) return text !~ /[^ \t]/
+                text = substr(text, RLENGTH + 1)
+                marks = text
+                gsub(/[ \t]/, "", marks)
+                return marks == "" || text ~ /^(([-+*]|1[.)])[ \t]+[^ \t]|##?#?#?#?#?([ \t]|$)|>|```+[^`]*$|~~~)/ ||
+                       marks ~ /^(=+|\*\*\*+|___+|[|:]*-[-|:]*)$/ ||
+                       tolower(text) ~ /^<(!--|(pre|\/?(blockquote|details|div|h[1-6r]|ol|p|summary|table|ul))([ \t]|\/?>|$))/
               }
               # Code outside of an entry may hold what looks like an entry. It ends
               # at a fence of the same kind, at least as long as the first. A fence
