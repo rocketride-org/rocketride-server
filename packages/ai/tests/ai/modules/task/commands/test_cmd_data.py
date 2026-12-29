@@ -38,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import time
+import tracemalloc
 from types import MethodType, SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, MagicMock
@@ -1155,28 +1156,36 @@ STAMP_BUDGET = 0.5
 
 
 def _stamp(prepare):
-    """Stamp one 64 KB write frame through ``prepare``: its cost in reference units, and whether its data was copied."""
+    """Stamp one 1 MB write frame through ``prepare``: its cost in reference units, and the most memory it held."""
     control = MagicMock(address='acme.docBrain.webhook_1', rung='me', orgId='org-1', env={}, trace_level=None)
     control.control_id = '=control/' + 'a' * 32
     control.env_team = 'team-1'
     conn = MagicMock(_account_info=_caller(), request_context=None)
-    arguments = {'subcommand': 'write', 'pipeId': 1, 'data': b'x' * 65536, '_caller': {'userId': 'x'}}
+    arguments = {'subcommand': 'write', 'pipeId': 1, 'data': b'x' * 2**20, '_caller': {'userId': 'x'}}
 
     def frame():
         return prepare(conn, control, arguments, correlation_id='req', admitted_params=None)
 
     # The first call pays for what later ones reuse (a mock's attributes, a cache)
-    copied = frame()['data'] is not arguments['data']
-    return instructions_run(frame) / instructions_run(lambda: copy.deepcopy(_REFERENCE)), copied
+    frame()
+    units = instructions_run(frame) / instructions_run(lambda: copy.deepcopy(_REFERENCE))
+    tracemalloc.start()
+    try:
+        held = tracemalloc.get_traced_memory()[0]
+        tracemalloc.reset_peak()
+        frame()
+        return units, tracemalloc.get_traced_memory()[1] - held
+    finally:
+        tracemalloc.stop()
 
 
 def test_the_stamp_and_record_cost_stays_within_its_budget():
     """The per-frame additions (strip, stamp, record) cost at most STAMP_BUDGET units of reference work."""
     assert _server() is not None
-    units, copied = _stamp(caller_stamp.prepare)
+    units, memory = _stamp(caller_stamp.prepare)
     assert units < STAMP_BUDGET, f'a frame costs {units:.2f} reference units (budget {STAMP_BUDGET})'
-    # A copy is C code, which the units do not count
-    assert not copied, "the frame's data was copied"
+    # A copy of the frame's 1 MB is C code, which the units do not count: the stamp holds about 1 KB
+    assert memory < 2**19, f'the stamp held {memory} bytes: it copied the frame'
 
 
 def test_the_stamp_budget_fails_when_a_frame_does_that_much_more_work():

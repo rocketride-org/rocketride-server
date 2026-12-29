@@ -22,7 +22,9 @@ def instructions_run(call: Callable[[], Any]) -> int:
     that work too asserts it separately.
     """
     monitoring = sys.monitoring
-    tool, instruction = monitoring.PROFILER_ID, monitoring.events.INSTRUCTION
+    instruction = monitoring.events.INSTRUCTION
+    # Any free id: a profiler or a coverage run may hold its own
+    tool = next(free for free in range(6) if monitoring.get_tool(free) is None)
     thread, count = threading.get_ident(), 0
 
     def step(code: CodeType, offset: int) -> None:
