@@ -41,6 +41,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import ai.modules.task.task_scheduler as sched_mod
+from ai.account.deployment_backend import _actor_record
 from ai.modules.task.task_scheduler import TaskScheduler
 from ai.modules.task.task_server import ControlRegistry
 from ai.modules.task.types import TaskError
@@ -50,6 +51,10 @@ from tests.loop_sleep import break_after, patch_module_sleep
 # ============================================================================
 # Helpers
 # ============================================================================
+
+
+# The scheduler as the audit trail stores it: a name without a user id
+_BY_SCHEDULER = {'userId': None, 'display': 'Scheduler', 'email': ''}
 
 
 def _dep(
@@ -251,6 +256,8 @@ class TestStartRun:
         dispatch.assert_not_awaited()
         account_stub.deployments_set_state.assert_awaited_once()
         assert account_stub.deployments_set_state.await_args.args[3] == 'errored'
+        # The scheduler is no user: an id here breaks the write on SaaS, where it is a foreign key
+        assert _actor_record(account_stub.deployments_set_state.await_args.args[4]) == _BY_SCHEDULER
 
     @pytest.mark.asyncio
     async def test_a_version_whose_deploy_failed_never_fires_and_marks_errored(
@@ -538,6 +545,7 @@ class TestUnfitSchedule:
         dispatch.assert_not_awaited()
         paused = account_stub.deployments_schedule_set_paused.await_args.args
         assert paused[:5] == ('org-1', '=team/team-1', 'proj-1', 'src-1', True)
+        assert _actor_record(paused[5]) == _BY_SCHEDULER
         account_stub.deployments_set_state.assert_not_awaited()
 
         # The heap holds no entry for it, the guard reopened, the surfaces told

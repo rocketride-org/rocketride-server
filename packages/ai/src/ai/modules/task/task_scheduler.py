@@ -75,8 +75,9 @@ if TYPE_CHECKING:
 
 
 # The audit identity used when the SCHEDULER itself mutates a deployment
-# (e.g. marking it errored after a failed dispatch).
-_SCHEDULER_ACTOR = {'userId': 'system:scheduler', 'display': 'Scheduler', 'email': ''}
+# (e.g. marking it errored after a failed dispatch). No user id: it names a
+# row of the users table on SaaS, and the scheduler has none.
+_SCHEDULER_ACTOR = {'userId': None, 'display': 'Scheduler', 'email': ''}
 
 # Placeholder token held in _active_tokens while a dispatch is starting up.
 # It closes the guard gap between "tick decided to fire" and "dispatch
