@@ -1,1 +1,2 @@
 - **nodes, server (Postgres over TLS)**: a connection with TLS mode `verify-full` and no root certificate now accepts a database whose certificate the system trusts. On Windows it refused every server.
+- **nodes (Postgres, ClickHouse, Atlas)**: on Linux and macOS a connection that uses the system's certificates now takes `SSL_CERT_FILE` and `SSL_CERT_DIR` as OpenSSL does. A path that is missing or empty no longer brings the default certificates back, and `SSL_CERT_DIR` may list several folders.

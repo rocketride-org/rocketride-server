@@ -802,6 +802,10 @@ def _system_roots_pem() -> str:
     """
     The machine's trusted roots as PEM text, read once per process: OpenSSL's default file and directory, or on
     Windows the ROOT store (which is neither). Empty when none can be read.
+
+    As in OpenSSL, ``SSL_CERT_FILE`` and ``SSL_CERT_DIR`` each replace their own default once set, also when what
+    they name is empty or missing: the default would trust roots the operator took out. ``cafile`` and ``capath``
+    of the paths do not tell that case from an unset variable.
     """
     if os.name == 'nt':
         pems = [
@@ -810,7 +814,11 @@ def _system_roots_pem() -> str:
             if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust) and _is_readable(der)
         ]
         return ''.join(pems)
-    return _store_roots_pem(ssl.get_default_verify_paths())
+    paths = ssl.get_default_verify_paths()
+    return _store_roots_pem(
+        os.environ.get(paths.openssl_cafile_env, paths.openssl_cafile),
+        os.environ.get(paths.openssl_capath_env, paths.openssl_capath),
+    )
 
 
 def _is_readable(der: bytes) -> bool:
@@ -827,32 +835,30 @@ def _is_readable(der: bytes) -> bool:
 _HASHED_NAME = re.compile(r'[0-9a-f]{8}\.[0-9]+')
 
 
-def _store_roots_pem(paths: Any) -> str:
+def _store_roots_pem(file: str, directories: str) -> str:
     """
-    The roots of OpenSSL's default store as PEM text: its file, then the certificates of its directory (Debian and
+    The roots of an OpenSSL store as PEM text: its file, then the certificates of its directories (Debian and
     Ubuntu keep the store as a directory, one root per file under its subject hash) that the file does not hold,
-    each root once. Both, as OpenSSL reads them: ``SSL_CERT_FILE`` alone moves the file and leaves the directory.
-    Empty when neither holds one or can be read.
+    each root once. Both, as OpenSSL reads them. Empty when neither holds one or can be read.
 
     Args:
-        paths: ``ssl.get_default_verify_paths()``.
+        file: The store's file.
+        directories: The store's directory, or several with ``os.pathsep`` between them.
     """
     in_file = ''
-    for candidate in (paths.cafile, paths.openssl_cafile):
-        if candidate and os.path.isfile(candidate):
-            with open(candidate, 'r', encoding='ascii', errors='replace') as f:
-                in_file = f.read()
-            break
+    if os.path.isfile(file):
+        with open(file, 'r', encoding='ascii', errors='replace') as f:
+            in_file = f.read()
     known = {block.replace('\r\n', '\n') for block in _CERTIFICATE.findall(in_file)}
-    for directory in (paths.capath, paths.openssl_capath):
-        if not directory or not os.path.isdir(directory):
+    roots: Dict[str, None] = {}
+    for directory in directories.split(os.pathsep):
+        if not os.path.isdir(directory):
             continue
         try:
             names = sorted(name for name in os.listdir(directory) if _HASHED_NAME.fullmatch(name))
         except OSError:
             # A directory that is there but cannot be listed holds nothing this process can read
             continue
-        roots: Dict[str, None] = {}
         for name in names:
             try:
                 with open(os.path.join(directory, name), 'r', encoding='ascii', errors='replace') as f:
@@ -861,9 +867,9 @@ def _store_roots_pem(paths: Any) -> str:
                 continue
             for block in _CERTIFICATE.findall(text):
                 roots.setdefault(block.replace('\r\n', '\n'), None)
-        if roots:
-            return '\n'.join([in_file.rstrip(), *(root for root in roots if root not in known)]).strip() + '\n'
-    return in_file
+    if not roots:
+        return in_file
+    return '\n'.join([in_file.rstrip(), *(root for root in roots if root not in known)]).strip() + '\n'
 
 
 def _bundle_path() -> str:

@@ -315,7 +315,8 @@ def system_roots_pem() -> str:
 
     if sys.platform == 'win32':
         return outbound._system_roots_pem()
-    return outbound._store_roots_pem(ssl.get_default_verify_paths()._replace(cafile=None, capath=None))
+    paths = ssl.get_default_verify_paths()
+    return outbound._store_roots_pem(paths.openssl_cafile, paths.openssl_capath)
 
 
 @functools.lru_cache(maxsize=1)

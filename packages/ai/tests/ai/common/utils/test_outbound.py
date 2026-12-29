@@ -646,9 +646,14 @@ def test_the_file_text_is_the_base_the_operators_and_the_connections_or_pinned_t
     assert on_system.count('BEGIN CERTIFICATE') > 2
 
 
-def _system_text(monkeypatch, paths, own):
-    """``connection_roots_pem(own, base='system')`` as a POSIX host reads OpenSSL's ``paths``."""
-    monkeypatch.setattr(outbound.ssl, 'get_default_verify_paths', lambda: paths)
+def _system_text(monkeypatch, own, *, file='', directory='', environ=None):
+    """``connection_roots_pem(own, base='system')`` on a POSIX host whose OpenSSL keeps its default store there."""
+    built_in = ('SSL_CERT_FILE', str(file), 'SSL_CERT_DIR', str(directory))
+    monkeypatch.setattr(ssl._ssl, 'get_default_verify_paths', lambda: built_in)
+    for name in ('SSL_CERT_FILE', 'SSL_CERT_DIR'):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in (environ or {}).items():
+        monkeypatch.setenv(name, value)
     # On Windows the base is the ROOT store, not OpenSSL's paths
     monkeypatch.setattr(outbound.os, 'name', 'posix')
     outbound._system_roots_pem.cache_clear()
@@ -662,7 +667,7 @@ def _roots(tmp_path, *names):
     """A self-signed certificate's PEM text for each name, each certificate named for itself (``public_ca``)."""
     texts = []
     for name in names:
-        (tmp_path / name).mkdir()
+        (tmp_path / name).mkdir(parents=True)
         cert, _ = tls_test_server.make_cert(tmp_path / name, f'Root {name}')
         texts.append(Path(cert).read_text(encoding='ascii'))
     return texts
@@ -681,13 +686,7 @@ def test_a_machine_store_kept_as_a_directory_is_the_system_base_of_the_file_text
     (store / 'disabled.pem').write_text(other, encoding='ascii')
     (store / '12345678.0.bak').write_text(other, encoding='ascii')
     (store / 'nested').mkdir()
-    paths = types.SimpleNamespace(
-        cafile=None,
-        capath=str(store),
-        openssl_cafile=str(tmp_path / 'no-such-cert.pem'),
-        openssl_capath=str(store),
-    )
-    on_system = _system_text(monkeypatch, paths, own)
+    on_system = _system_text(monkeypatch, own, file=tmp_path / 'no-such-cert.pem', directory=store)
     # Each root of the store once, then the connection's own CA
     found = [_der(block) for block in outbound._CERTIFICATE.findall(on_system)]
     assert sorted(found) == sorted([_der(one), _der(two), _der(own)])
@@ -703,9 +702,60 @@ def test_a_machine_store_kept_as_a_file_and_a_directory_is_read_as_both(tmp_path
     store.mkdir()
     (store / '0a1b2c3d.0').write_text(in_both, encoding='ascii')
     (store / '9f8e7d6c.0').write_text(in_directory, encoding='ascii')
-    paths = types.SimpleNamespace(cafile=str(bundle), capath=str(store), openssl_cafile=None, openssl_capath=str(store))
-    found = [_der(block) for block in outbound._CERTIFICATE.findall(_system_text(monkeypatch, paths, own))]
+    text = _system_text(monkeypatch, own, directory=store, environ={'SSL_CERT_FILE': str(bundle)})
+    found = [_der(block) for block in outbound._CERTIFICATE.findall(text)]
     assert sorted(found) == sorted([_der(in_file), _der(in_both), _der(in_directory), _der(own)])
+
+
+@pytest.mark.parametrize(
+    'environ, trusted',
+    [
+        ({}, {'default file', 'default directory'}),
+        ({'SSL_CERT_DIR': ['empty']}, {'default file'}),
+        ({'SSL_CERT_DIR': ['missing']}, {'default file'}),
+        ({'SSL_CERT_DIR': []}, {'default file'}),
+        ({'SSL_CERT_DIR': ['first', 'empty', 'second']}, {'default file', 'first', 'second'}),
+        ({'SSL_CERT_FILE': ['missing']}, {'default directory'}),
+        ({'SSL_CERT_FILE': []}, {'default directory'}),
+        ({'SSL_CERT_FILE': ['corporate.pem']}, {'corporate', 'default directory'}),
+        ({'SSL_CERT_FILE': ['corporate.pem'], 'SSL_CERT_DIR': ['empty']}, {'corporate'}),
+        ({'SSL_CERT_FILE': ['corporate.pem'], 'SSL_CERT_DIR': ['missing']}, {'corporate'}),
+        ({'SSL_CERT_FILE': ['missing'], 'SSL_CERT_DIR': ['missing']}, set()),
+    ],
+    ids=[
+        'unset',
+        'dir empty',
+        'dir missing',
+        'dir blank',
+        'dir list',
+        'file missing',
+        'file blank',
+        'file',
+        'file and dir empty',
+        'file and dir missing',
+        'both missing',
+    ],
+)
+def test_a_store_the_environment_names_replaces_the_default_one(tmp_path, monkeypatch, ca, environ, trusted):
+    """As in OpenSSL, also when what it names is empty or missing: the default would trust what was taken out."""
+    _, _, own = ca
+    names = ('default file', 'default directory', 'corporate', 'first', 'second')
+    roots = dict(zip(names, _roots(tmp_path / 'made', *names)))
+    for name in ('default directory', 'first', 'second'):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / '0a1b2c3d.0').write_text(roots[name], encoding='ascii')
+    (tmp_path / 'empty').mkdir()
+    (tmp_path / 'default.pem').write_text(roots['default file'], encoding='ascii')
+    (tmp_path / 'corporate.pem').write_text(roots['corporate'], encoding='ascii')
+    text = _system_text(
+        monkeypatch,
+        own,
+        file=tmp_path / 'default.pem',
+        directory=tmp_path / 'default directory',
+        environ={name: os.pathsep.join(str(tmp_path / part) for part in parts) for name, parts in environ.items()},
+    )
+    found = [_der(block) for block in outbound._CERTIFICATE.findall(text)]
+    assert sorted(found) == sorted([_der(own), *(_der(roots[name]) for name in trusted)])
 
 
 def test_a_windows_root_openssl_cannot_read_is_left_out(tmp_path, monkeypatch):
@@ -741,12 +791,12 @@ def test_a_store_directory_that_cannot_be_listed_is_passed_over(tmp_path, monkey
         return listdir(path)
 
     monkeypatch.setattr(outbound.os, 'listdir', listing)
-    paths = types.SimpleNamespace(cafile=None, capath=str(refused), openssl_cafile=None, openssl_capath=str(store))
-    found = [_der(block) for block in outbound._CERTIFICATE.findall(_system_text(monkeypatch, paths, own))]
-    assert sorted(found) == sorted([_der(root), _der(own)])
+    both = os.pathsep.join([str(refused), str(store)])
+    text = _system_text(monkeypatch, own, environ={'SSL_CERT_DIR': both})
+    assert sorted(_der(block) for block in outbound._CERTIFICATE.findall(text)) == sorted([_der(root), _der(own)])
     # Nothing readable at all: the system part is empty, the connection's CA is still there
-    paths = types.SimpleNamespace(cafile=None, capath=str(refused), openssl_cafile=None, openssl_capath=None)
-    assert _system_text(monkeypatch, paths, own).strip() == roots_pem(extra_pem=own, public=False).strip()
+    text = _system_text(monkeypatch, own, directory=refused)
+    assert text.strip() == roots_pem(extra_pem=own, public=False).strip()
 
 
 def test_an_unknown_base_is_refused():
