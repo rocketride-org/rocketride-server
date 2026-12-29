@@ -1,3 +1,7 @@
+---
+description: "Per-component reference for the shell API that RocketRide apps import from 'shell': host chrome, sidebar, overlays, status bar and the other UI parts."
+---
+
 # RocketRide App UI Components
 
 Generated from the component gallery — the gallery inside the App Builder's

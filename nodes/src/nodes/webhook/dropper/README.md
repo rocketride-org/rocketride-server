@@ -5,10 +5,6 @@ date: 2026-04-09
 sidebar_position: 1
 ---
 
-<head>
-  <title>Drag & Drop - RocketRide Documentation</title>
-</head>
-
 ## What it does
 
 Source node for file uploads. Users drop files in the Playground; each upload is sent through the pipeline for processing, and the results are shown in the Playground.

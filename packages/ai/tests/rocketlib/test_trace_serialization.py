@@ -180,11 +180,12 @@ def test_a_value_the_full_trace_cannot_serialize_leaves_an_error_and_the_engine_
         assert data['questions']['tools'][0]['inputSchema'] == {'n': 1e30}
     for data in _trace_data(lines, 'question-below-64-bits', 'questions'):
         assert data['questions']['tools'][0]['inputSchema'] == {'n': -1e30}
+    # An answer's content is its list of items: a JSON answer is one json item
     for data in _trace_data(lines, 'answer-past-64-bits', 'answers'):
-        assert data['answers']['answer'] == {'n': 1e30}
+        assert data['answers']['answer'] == [{'type': 'json', 'value': {'n': 1e30}}]
 
     # An ordinary one is traced whole, as before
     for data in _trace_data(lines, 'question-ordinary', 'questions'):
         assert data['questions']['tools'][0]['inputSchema'] == {'n': 7}
     for data in _trace_data(lines, 'answer-ordinary', 'answers'):
-        assert data['answers']['answer'] == {'n': 7}
+        assert data['answers']['answer'] == [{'type': 'json', 'value': {'n': 7}}]

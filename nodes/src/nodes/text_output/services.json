@@ -113,7 +113,8 @@
 			"properties": [
 				{
 					"base": "anonymize",
-					"hidden": false
+					"hidden": false,
+					"description": "Leave off. Text Output writes text unchanged and refuses this setting at validation and at start. To mask sensitive content, place the Anonymize node before this one."
 				}
 			]
 		},

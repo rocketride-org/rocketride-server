@@ -132,12 +132,11 @@ This node is marked **experimental**.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `normalize_facts.decimal_format` | `string` | **Decimal format**<br/>Number format. 'auto'/'us': comma = thousands separator, dot = decimal point. 'eu': dot = thousands separator, comma = decimal point. | `"auto"` |
-| `normalize_facts.default_currency` | `string` | **Default currency**<br/>3-letter ISO code to tag when none is detected in the label or value (anything else is ignored with a warning). Leave empty to keep facts untagged. | `""` |
-| `normalize_facts.label_field` | `string` | **Label field**<br/>The fact field holding the free-text metric label (mapped to a standard metric name). | `"label"` |
-| `normalize_facts.label_to_metric` | `object` | **Label→metric overrides**<br/>JSON map of {synonym: metric} merged over the built-in mapping (user entries win). Case-insensitive. | `{}` |
-| `normalize_facts.profile` | `string` | **Normalization**<br/>Deterministic fact normalization configuration | `"default"` |
-| `normalize_facts.value_field` | `string` | **Value field**<br/>The fact field holding the raw numeric value to parse. | `"value"` |
+| `label_field` | `string` | **Label field**<br/>The fact field holding the free-text metric label (mapped to a standard metric name). | `"label"` |
+| `value_field` | `string` | **Value field**<br/>The fact field holding the raw numeric value to parse. | `"value"` |
+| `default_currency` | `string` | **Default currency**<br/>3-letter ISO 4217 code to tag when none is detected in the label or value (stored upper-case). Leave empty to keep facts untagged. | `""` |
+| `decimal_format` | `string` | **Decimal format**<br/>Number format. 'auto'/'us': comma = thousands separator, dot = decimal point. 'eu': dot = thousands separator, comma = decimal point. | `"auto"` |
+| `label_to_metric` | `object` | **Label→metric overrides**<br/>JSON map of {synonym: metric} merged over the built-in mapping (user entries win). Case-insensitive. | `{}` |
 
 ## Source
 

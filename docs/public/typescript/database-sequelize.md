@@ -1,5 +1,6 @@
 ---
 title: Sequelize over Pipelines
+description: "The deprecated Sequelize driver for querying a database through a RocketRide pipeline from TypeScript. Prefer the Drizzle driver."
 sidebar_position: 13
 ---
 

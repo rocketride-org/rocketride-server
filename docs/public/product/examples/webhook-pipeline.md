@@ -119,9 +119,13 @@ segment: the pipeline's `project_id` (`webhook-example`) and its source
 (`source_1`), under your developer id. On a local engine the developer id is
 `rocketride`, so this pipeline is `rocketride.webhook-example.source_1`; on
 RocketRide Cloud it is your organization's. The request must carry an API key
-as a bearer token, in the header only (a URL never carries a credential): on a
-local engine, the key the engine requires, which is the `ROCKETRIDE_APIKEY` you
-set for the CLI. A request without one is refused with 401. See
+as a bearer token, `Authorization: Bearer rr_...`, in the header only (a URL never
+carries a credential): on RocketRide Cloud, your `rr_` key; on a local engine, the
+key the engine was started with (`RR_APIKEY`), which is also the
+`ROCKETRIDE_APIKEY` you set for the CLI. A request without one is refused with 401.
+A query string that names `auth`, `token`, `teamId` or `runKind` is refused with
+HTTP 400; any other query-string name is passed to the pipeline as a per-call
+parameter. See
 [Endpoint authentication](/operate/security#endpoint-authentication).
 
 The LLM in this pipeline listens on the `questions` lane, so send the question
@@ -198,6 +202,15 @@ A call the server refuses answers `400` (other fields left out here):
   `400`.
 - A raw body sent without a length (in chunks or with gzip) that grows past
   250 MiB, as sent or once unpacked, answers `413`; nothing ran.
+- A form, with or without a question part, that comes to more than 250 MiB in
+  all, its files included (as sent and, with gzip, once unpacked too), answers
+  `413` as soon as it passes that; the rest is not read and nothing ran. Send a
+  larger file alone as the request's body.
+- In a form with files, a question part sent as a file part may be at most
+  4 MiB: a larger one answers `413` before any of it is read, and nothing is
+  stored or run. One sent as a plain field (no filename) may be at most 1 MiB,
+  as any field: a larger one answers `400`. Send the images, audio and video as
+  file parts of the form, not inside the question.
 - When the endpoint answers before a body sent in chunks has all arrived, the
   answer carries `Connection: close` and the rest is not read. The rest of a
   body with a length is read, so its sender gets the answer.

@@ -7,7 +7,7 @@
 three multimedia lanes (image, audio, video).
 
 Each lane accumulates BEGIN/WRITE/END and emits a single entry
-``{mime_type, <lane>, metadata}`` where ``metadata`` is the descriptor parsed from the
+``{mimeType, <lane>, metadata}`` where ``metadata`` is the descriptor parsed from the
 BEGIN payload. Drives the real ``IInstance`` with real descriptor helpers.
 """
 
@@ -78,7 +78,7 @@ def _make_instance():
 
 
 def test_all_three_media_lanes_emit_same_shape_with_metadata():
-    """Media lanes image / audio / video - each produce one {mime_type, <lane>, metadata} entry."""
+    """Media lanes image / audio / video - each produce one {mimeType, <lane>, metadata} entry."""
     cases = [
         ('writeImage', 'image', 'image/png'),
         ('writeAudio', 'audio', 'audio/mpeg'),
@@ -93,8 +93,8 @@ def test_all_three_media_lanes_emit_same_shape_with_metadata():
         entry = entries[0]
 
         # Identical shape across all three lanes.
-        assert set(entry.keys()) == {'mime_type', lane, 'metadata'}, f'{lane}: keys differ'
-        assert entry['mime_type'] == mime
+        assert set(entry.keys()) == {'mimeType', lane, 'metadata'}, f'{lane}: keys differ'
+        assert entry['mimeType'] == mime
         assert base64.b64decode(entry[lane]) == b'\x00\x01\x02\x03'  # the accumulated stream
 
         # metadata is WHAT THE PRODUCER SENT, as it sent it: this node does not curate it.
@@ -118,7 +118,7 @@ def test_media_lane_without_descriptor_omits_metadata():
     inst.writeImage(AVI_ACTION.END, 'image/png', b'')
 
     entry = inst.instance.currentObject.response['image'][0]
-    assert set(entry.keys()) == {'mime_type', 'image'}
+    assert set(entry.keys()) == {'mimeType', 'image'}
     assert 'metadata' not in entry
 
 

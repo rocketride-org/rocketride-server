@@ -68,7 +68,7 @@ import type { GridColumnDefinition, HeaderFilterMode, IColumnFormat, IExportColu
 import { FilterStrip } from './FilterStrip';
 import type { IGridFilterDef } from './FilterStrip';
 import type { IDataGridPersistence } from './persistence';
-import { copyLayout } from './persistence';
+import { copyLayout, writeMeasuredLayout } from './persistence';
 import { createMessageGridPersistence } from './gridConfigChannel';
 
 // One lazy shared message adapter backs every grid that supplies only a
@@ -1560,7 +1560,11 @@ function DataGridInner<Row extends Record<string, unknown>>(props: IDataGridProp
 						persistenceReaderFunc: (_id: string, type: string) => {
 							return copyLayout(persistenceRef.current?.read(tableId!, type) ?? false);
 						},
-						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => persistenceRef.current?.write(tableId!, type, blob),
+						// Through writeMeasuredLayout: a column layout measured while
+						// the grid is hidden (no width) is never saved.
+						persistenceWriterFunc: (_id: string, type: string, blob: unknown) => {
+							if (persistenceRef.current) writeMeasuredLayout(persistenceRef.current, tableId!, type, blob, containerRef.current);
+						},
 					}
 				: {}),
 			...options,

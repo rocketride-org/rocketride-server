@@ -1,3 +1,7 @@
+---
+description: "What must pass before a pull request can merge, and how to reproduce each CI check on your own machine."
+---
+
 # CI Gates
 
 What has to pass before a PR can merge, and how to reproduce each check on your
@@ -31,6 +35,11 @@ in `.github/workflows/docs-schemas.yml`, which triggers on PRs into `develop`
 (and pushes to it) that touch doc-related paths — `docs/**`, `docs/docusaurus/**`,
 node READMEs and `services*.json`, the validators, and the lockfile.
 
+The **Changelog entry** check is a workflow of its own too
+(`.github/workflows/changelog.yml`): it is red when a pull request into
+`develop` changes the product and adds no file to `changelog.d/`
+([rules](../../changelog.d/README.md)). It is not a required check.
+
 CodeQL is GitHub's "Default setup" (repo Settings → Code security), not a job in
 this workflow; findings land in the Security tab.
 
@@ -63,9 +72,9 @@ request, the `changes` job chooses them, as the repository variable
 
 - **unset, or anything but `on` (shadow)**: every suite, or only
   `shell:test shared:test rocket-ui:test client-typescript:test` when every
-  changed file is under `packages/shell/`, `packages/client-typescript/` or
-  `apps/`. The job also runs the pick below, and its summary shows what the pick
-  would run, to compare.
+  changed file is under `packages/shell/`, `packages/client-typescript/`,
+  `apps/` or `changelog.d/`. The job also runs the pick below, and its summary
+  shows what the pick would run, to compare.
 - **`on`**: the pick below. A pick that fails or takes over 10 minutes, a base
   branch that has no pick, or outputs the job cannot read start the build, even
   of a pull request with no code, and run every suite and `container:test`.

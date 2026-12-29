@@ -182,14 +182,13 @@ This node is marked **experimental**.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `schema_validate.amount_field` | `string` | **Amount field**<br/>The fact field holding the numeric amount (presence and sign checks). | `"amount"` |
-| `schema_validate.category_field` | `string` | **Category field**<br/>The fact field holding the declared classification (e.g. revenue, expense) — checked against the metric. | `"category"` |
-| `schema_validate.category_metric_map` | `object` | **Category → metric keywords**<br/>Map of canonical category to metric keyword substrings that imply it. Drives the cost-as-revenue check. Leave unset to use the built-in map covering revenue, expense, asset, and liability; set an explicit empty map to disable the metric/category mismatch check. |  |
-| `schema_validate.currency_field` | `string` | **Currency field**<br/>The fact field holding the currency code (presence check only). | `"currency"` |
-| `schema_validate.metric_field` | `string` | **Metric field**<br/>The fact field naming the line item (e.g. 'Cost of goods sold') — the classifier input for the mismatch check. | `"metric"` |
-| `schema_validate.profile` | `string` | **Validation**<br/>Schema validation configuration | `"default"` |
-| `schema_validate.require_provenance` | `string` | **Require provenance**<br/>Severity for a fact that arrives with no usable provenance list (absent, empty, or not a list). Set to 'off' to disable the flag; a provenance entry is still appended. | `"error"` |
-| `schema_validate.sign` | `string` | **Sign check severity**<br/>Severity for a sign-convention violation (e.g. an expense with a positive amount). Set to 'off' to disable the check. | `"warning"` |
+| `amount_field` | `string` | **Amount field**<br/>The fact field holding the numeric amount (presence and sign checks). | `"amount"` |
+| `currency_field` | `string` | **Currency field**<br/>The fact field holding the currency code (presence check only). | `"currency"` |
+| `metric_field` | `string` | **Metric field**<br/>The fact field naming the line item (e.g. 'Cost of goods sold') - the classifier input for the mismatch check. | `"metric"` |
+| `category_field` | `string` | **Category field**<br/>The fact field holding the declared classification (e.g. revenue, expense) - checked against the metric. | `"category"` |
+| `category_metric_map` | `object` | **Category to metric keywords**<br/>Map of canonical category to metric keyword substrings that imply it. Drives the cost-as-revenue check. The default map covers revenue, expense, asset, and liability; set an explicit empty map to disable the metric/category mismatch check. | `{"revenue":["revenue","revenues","sales","net sales","turnover","income","net income","gross profit","operating income","earnings","proceeds","bookings"],"expense":["cost","costs","expense","expenses","cogs","cost of goods","cost of revenue","opex","operating expense","depreciation","amortization","impairment","interest expense","tax","spend"],"asset":["asset","assets","cash","receivable","receivables","inventory","goodwill"],"liability":["liability","liabilities","payable","payables","debt","loan","borrowing"]}` |
+| `sign` | `string` | **Sign check severity**<br/>Severity for a sign-convention violation (e.g. an expense with a positive amount). Set to 'off' to disable the check. | `"warning"` |
+| `require_provenance` | `string` | **Require provenance**<br/>Severity for a fact that arrives with no usable provenance list (absent, empty, or not a list). Set to 'off' to disable the flag; a provenance entry is still appended. | `"error"` |
 
 ## Source
 

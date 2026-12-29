@@ -49,7 +49,8 @@ Objects already marked failed upstream are not written. The node writes only non
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `local_text_output.exclude` | `string` | **exclude**<br/>Which paths to exclude from the output path, if not required put N/A. e.g Users/Downloads/ or N/A | `"N/A"` |
+| `storePath` | `string` | **Store path**<br/>The folder on the pipeline host that the .txt files are written below, for example C:\output on Windows or /var/rocketride/output on Linux. A local path only: this node does not write to S3, Azure Blob, SharePoint or OneDrive. |  |
+| `exclude` | `string` | **Exclude prefix**<br/>Which paths to exclude from the output path, if not required put N/A. e.g Users/Downloads/ or N/A | `"N/A"` |
 
 ## Source
 

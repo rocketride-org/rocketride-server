@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -21,6 +22,10 @@ _NODE_SRC = os.path.join(os.path.dirname(__file__), '..', '..', 'src', 'nodes', 
 sys.path.insert(0, _NODE_SRC)
 
 from mcp_streamable_http_client import McpHttpStatusError, McpStreamableHttpClient  # noqa: E402
+
+#: How long a test waits for something that must happen, and the timeout of a request that must not time out:
+#: a catcher for a hang, never a measure of speed
+_HANG_GUARD_S = 60.0
 
 
 def _start_server(mode_ref: dict, closed: threading.Event, stop: threading.Event) -> tuple[ThreadingHTTPServer, str]:
@@ -62,13 +67,15 @@ def _start_server(mode_ref: dict, closed: threading.Event, stop: threading.Event
                 self.end_headers()
                 self._drip(body, interval=0.08)
             elif mode == 'late_headers_then_stall':
-                stop.wait(0.45)
                 body = json.dumps({'jsonrpc': '2.0', 'id': mid, 'result': {'tools': []}}).encode()
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
                 self.send_header('Content-Length', str(len(body)))
+                # Told before the headers leave, so every read the client starts after them knows of it
+                mode_ref['headers_sent'].set()
                 self.end_headers()
-                stop.wait(5.0)
+                # The body never comes: only the client's deadline ends this request
+                stop.wait()
             elif mode == 'header_drip':
                 raw_headers = (
                     b'HTTP/1.1 200 OK\r\n'
@@ -149,45 +156,88 @@ def mcp_server():
         server.server_close()
 
 
+@pytest.fixture()
+def read_waits(monkeypatch):
+    """Every wait this thread gave a socket (``settimeout``), in order: what a clamped read was allowed, with no clock read."""
+    waits: list[float] = []
+    me = threading.get_ident()
+    real = socket.socket.settimeout
+
+    def recording(sock, value):
+        if value is not None and threading.get_ident() == me:
+            waits.append(value)
+        real(sock, value)
+
+    monkeypatch.setattr(socket.socket, 'settimeout', recording)
+    return waits
+
+
+def _cut_off_mid_drip(closed: threading.Event) -> bool:
+    """Whether the server found its socket closed while it still had bytes of the drip to write.
+
+    A drip is 200 bytes or more, one each 0.05 to 0.08 seconds, and each byte arrives well inside the
+    request's timeout: only a deadline over the whole response ends the request before the drip does.
+    That the drip was cut is the proof, with no clock read; the wait is a hang guard.
+    """
+    return closed.wait(_HANG_GUARD_S)
+
+
+def _recovers(http: httpx.Client, url: str, mode_ref: dict) -> None:
+    """The pool serves a clean request after it dropped the timed-out connection (under a timeout that is a hang guard)."""
+    mode_ref['mode'] = 'ok'
+    assert McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=_HANG_GUARD_S).list_tools() == []
+
+
 @pytest.mark.parametrize('mode', ['json_drip', 'sse_drip_no_newline'])
 def test_slow_drip_times_out_closes_socket_and_pool_recovers(mcp_server, mode):
     url, mode_ref, closed = mcp_server
     mode_ref['mode'] = mode
     with httpx.Client() as http:
         client = McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=0.35)
-        started = time.monotonic()
         with pytest.raises(TimeoutError, match='timed out'):
             client.list_tools()
-        elapsed = time.monotonic() - started
-        assert elapsed < 1.5
-        assert closed.wait(1.0)
-
-        # The pooled client still serves a clean request after dropping the timed-out connection.
-        mode_ref['mode'] = 'ok'
-        assert client.list_tools() == []
+        assert _cut_off_mid_drip(closed), 'the server wrote its whole drip: no deadline cut the request'
+        _recovers(http, url, mode_ref)
 
 
-def test_late_headers_share_total_deadline(mcp_server):
+def test_late_headers_share_total_deadline(mcp_server, monkeypatch, read_waits):
+    """The body's reads are given what the headers left of the deadline, not the timeout afresh.
+
+    The client's clock is the test's: once the server has sent its headers, all of the timeout but a
+    tenth of a second is spent. The body never comes, so a read was then allowed that tenth at most; a
+    body read given the timeout afresh would be allowed all of it.
+    """
+    from types import SimpleNamespace
+
+    import mcp_streamable_http_client as mod
+
     url, mode_ref, _ = mcp_server
     mode_ref['mode'] = 'late_headers_then_stall'
+    headers_sent = mode_ref['headers_sent'] = threading.Event()
+    left = 0.1
+    real = time.monotonic
+
+    def clock() -> float:
+        return real() + (_HANG_GUARD_S - left if headers_sent.is_set() else 0.0)
+
+    monkeypatch.setattr(mod, 'time', SimpleNamespace(monotonic=clock))
     with httpx.Client() as http:
-        client = McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=0.8)
-        started = time.monotonic()
+        client = McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=_HANG_GUARD_S)
         with pytest.raises(TimeoutError, match='timed out'):
             client.list_tools()
-        assert time.monotonic() - started < 1.05
+    assert headers_sent.is_set()
+    assert min(read_waits) < 1.0, f'no read was held to what was left of the deadline: {read_waits}'
 
 
 def test_slow_drip_error_body_does_not_hang(mcp_server):
-    url, mode_ref, _ = mcp_server
+    url, mode_ref, closed = mcp_server
     mode_ref['mode'] = 'error_drip'
     with httpx.Client() as http:
         client = McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=0.35)
-        started = time.monotonic()
         with pytest.raises(McpHttpStatusError) as exc_info:
             client.list_tools()
         assert exc_info.value.status == 500
-        assert time.monotonic() - started < 1.5
+        assert _cut_off_mid_drip(closed), 'the client read the whole dripped error body'
 
 
 def test_normal_sse_and_json_succeed_and_restore_stream_read(mcp_server):
@@ -252,17 +302,13 @@ def test_total_deadline_covers_slow_headers_and_redirects(mcp_server, mode):
     mode_ref['mode'] = mode
     with httpx.Client(follow_redirects=True) as http:
         client = McpStreamableHttpClient(endpoint=url, http_client=http, timeout_s=0.35)
-        started = time.monotonic()
+        # A chain of two hops, 0.2 and 0.3 seconds: each is inside the timeout, so only a deadline over
+        # both ends the request. The drips are proved cut below
         with pytest.raises(TimeoutError, match='timed out'):
             client.list_tools()
-        elapsed = time.monotonic() - started
-        assert elapsed < 1.2
         if mode != 'redirect_chain_slow':
-            assert closed.wait(1.0)
-
-        # Pool recovers cleanly after aborting the timed-out connection.
-        mode_ref['mode'] = 'ok'
-        assert client.list_tools() == []
+            assert _cut_off_mid_drip(closed), 'the server wrote its whole drip: no deadline cut the request'
+        _recovers(http, url, mode_ref)
 
 
 def test_missing_httpcore_internals_logs_warning_and_request_still_completes(mcp_server, monkeypatch):
@@ -312,22 +358,23 @@ def hooked_sync_stream():
         peer.close()
 
 
-def test_hooked_read_takes_timeout_by_position(hooked_sync_stream):
+def test_hooked_read_takes_timeout_by_position(hooked_sync_stream, read_waits):
     """The HTTP/2 reads in httpcore call ``read(n, timeout)``: no TypeError, and the thread deadline still cuts it."""
     import httpcore
 
     mod, stream, peer = hooked_sync_stream
     peer.sendall(b'hello')
-    assert stream.read(5, 1.0) == b'hello'
+    assert stream.read(5, _HANG_GUARD_S) == b'hello'
 
+    del read_waits[:]
     with mod._enforce_total_deadline(time.monotonic() + 0.3, req_id='pos-read'):
-        started = time.monotonic()
         with pytest.raises(httpcore.ReadTimeout):
-            stream.read(5, 5.0)
-        assert time.monotonic() - started < 2.0
+            stream.read(5, _HANG_GUARD_S)
+    # The socket was allowed what the deadline left (0.3 seconds, give or take a rounding), not the minute passed by position
+    assert read_waits and max(read_waits) < 1.0, read_waits
 
 
-def test_hooked_start_tls_takes_timeout_by_position(hooked_sync_stream):
+def test_hooked_start_tls_takes_timeout_by_position(hooked_sync_stream, read_waits):
     """The proxy tunnel in httpcore calls ``start_tls(ctx, host, timeout)``: no TypeError, and the thread deadline still cuts it."""
     import ssl
 
@@ -336,11 +383,11 @@ def test_hooked_start_tls_takes_timeout_by_position(hooked_sync_stream):
     mod, stream, _peer = hooked_sync_stream
     ctx = ssl.create_default_context()
     with mod._enforce_total_deadline(time.monotonic() + 0.3, req_id='pos-tls'):
-        started = time.monotonic()
         # The peer never answers the ClientHello, so only the deadline can end the handshake.
         with pytest.raises(httpcore.ConnectTimeout):
-            stream.start_tls(ctx, 'example.invalid', 5.0)
-        assert time.monotonic() - started < 2.0
+            stream.start_tls(ctx, 'example.invalid', _HANG_GUARD_S)
+    # The handshake was allowed what the deadline left (0.3 seconds, give or take a rounding), not the minute passed by position
+    assert read_waits and max(read_waits) < 1.0, read_waits
 
 
 def test_hooked_connect_tcp_takes_timeout_by_position(mcp_server):

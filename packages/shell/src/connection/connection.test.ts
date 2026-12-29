@@ -735,18 +735,36 @@ test('a callback that completes the sign-in raises auth:complete once, with is_n
 	}
 });
 
+/**
+ * Runs `body` with `Date.now` standing at `at`: a duration read from it is exact, whatever the machine's speed.
+ *
+ * @param at - What `Date.now` answers while `body` runs.
+ * @param body - The work.
+ * @returns What `body` returns.
+ */
+async function withClockAt<T>(at: number, body: () => Promise<T>): Promise<T> {
+	const real = Date.now;
+	Date.now = () => at;
+	try {
+		return await body();
+	} finally {
+		Date.now = real;
+	}
+}
+
 test('auth:complete carries the round trip since startOAuth as duration_ms, and the stamp is gone once read', async () => {
-	const page = callbackPage([[AUTH_START_STAMP, String(Date.now() - 41_000)]]);
-	await withGlobals(page.globals, async () => {
-		resetTelemetryHostForTests();
-		const { manager } = callbackManager();
-		await manager.bootstrap();
-		const [complete] = peekQueuedCaptures();
-		const duration = complete.props.duration_ms;
-		assert.equal(typeof duration, 'number');
-		assert.ok(Number(duration) >= 41_000 && Number(duration) < 51_000, `about 41 s, got ${String(duration)}`);
-		assert.equal(page.session.data.has(AUTH_START_STAMP), false, 'read once and removed, so a later completion cannot reuse it');
-	});
+	const now = Date.now();
+	const page = callbackPage([[AUTH_START_STAMP, String(now - 41_000)]]);
+	await withClockAt(now, () =>
+		withGlobals(page.globals, async () => {
+			resetTelemetryHostForTests();
+			const { manager } = callbackManager();
+			await manager.bootstrap();
+			const [complete] = peekQueuedCaptures();
+			assert.equal(complete.props.duration_ms, 41_000);
+			assert.equal(page.session.data.has(AUTH_START_STAMP), false, 'read once and removed, so a later completion cannot reuse it');
+		})
+	);
 });
 
 test('auth:complete pins is_authed true for a sign-in and for a waitlisted sign-up', async () => {
@@ -781,27 +799,29 @@ test('auth:start pins is_authed false, so its replay on the callback page does n
 
 test('a consented signup completion keeps attribution only in the credential and preserves round-trip duration', async () => {
 	const signup = signupContext();
-	const page = callbackPage([[AUTH_START_STAMP, String(Date.now() - 41_000)], ['rr:auth:signup', JSON.stringify(signup)]]);
-	const local = recordingSession([['rr_consent_v1', JSON.stringify({ v: 1, choice: 'accepted', at: Date.now() })]]);
-	await withGlobals({ ...page.globals, localStorage: local.storage, navigator: {} }, async () => {
-		resetTelemetryHostForTests();
-		const { manager, exchanged } = callbackManager({ ...authenticatedResult, isNewUser: true });
-		await manager.bootstrap();
-		const credential = exchanged[0];
-		assert.ok(typeof credential === 'object');
-		const resolveSignup = credential.signupProperties;
-		assert.ok(typeof resolveSignup === 'function');
-		assert.deepEqual(resolveSignup(), signup, 'the native send boundary still resolves current context');
-		const [complete] = peekQueuedCaptures();
-		assert.equal(complete.event, 'auth:complete');
-		assert.equal(complete.props.is_new, true);
-		assert.equal(complete.props.signupProperties, undefined);
-		assert.equal(complete.props.signup_properties, undefined);
-		assert.equal(typeof complete.props.duration_ms, 'number');
-		assert.ok(Number(complete.props.duration_ms) >= 41_000 && Number(complete.props.duration_ms) < 51_000);
-		assert.equal(page.session.data.has(AUTH_START_STAMP), false);
-		assert.equal(page.session.data.has('rr:auth:signup'), false);
-	});
+	const now = Date.now();
+	const page = callbackPage([[AUTH_START_STAMP, String(now - 41_000)], ['rr:auth:signup', JSON.stringify(signup)]]);
+	const local = recordingSession([['rr_consent_v1', JSON.stringify({ v: 1, choice: 'accepted', at: now })]]);
+	await withClockAt(now, () =>
+		withGlobals({ ...page.globals, localStorage: local.storage, navigator: {} }, async () => {
+			resetTelemetryHostForTests();
+			const { manager, exchanged } = callbackManager({ ...authenticatedResult, isNewUser: true });
+			await manager.bootstrap();
+			const credential = exchanged[0];
+			assert.ok(typeof credential === 'object');
+			const resolveSignup = credential.signupProperties;
+			assert.ok(typeof resolveSignup === 'function');
+			assert.deepEqual(resolveSignup(), signup, 'the native send boundary still resolves current context');
+			const [complete] = peekQueuedCaptures();
+			assert.equal(complete.event, 'auth:complete');
+			assert.equal(complete.props.is_new, true);
+			assert.equal(complete.props.signupProperties, undefined);
+			assert.equal(complete.props.signup_properties, undefined);
+			assert.equal(complete.props.duration_ms, 41_000);
+			assert.equal(page.session.data.has(AUTH_START_STAMP), false);
+			assert.equal(page.session.data.has('rr:auth:signup'), false);
+		})
+	);
 });
 
 test('auth:complete reports no duration for a stamp that is not this round trip', async () => {
