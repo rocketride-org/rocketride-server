@@ -1,3 +1,7 @@
+---
+description: "How an external service reads RocketRide runtime logs, lifecycle events and pipeline traces: endpoints, authentication and the events the server sends."
+---
+
 # RocketRide Observability & Tracing Integration Guide
 
 This document describes how an external service (e.g. an "agents database") consumes

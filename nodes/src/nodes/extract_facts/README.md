@@ -58,13 +58,12 @@ The built-in prompts request one object for each logical record, not a separate 
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `facts.column` | `string` | **Field**<br/>Name of the target fact field | `"field"` |
-| `facts.defval` | `string` | **Default Value** | `""` |
-| `facts.fields` | `array` |  |  |
-| `facts.include_provenance` | `boolean` | **Include Provenance**<br/>Auto-attach provenance (page, table id, row, column, source text, confidence) to every emitted fact. | `true` |
-| `facts.profile` | `string` |  | `"default"` |
-| `facts.type` | `string` | **Type** | `"text"` |
-| `facts.validate` | `boolean` | **Validate**<br/>Run a second validator prompt pass that double-checks extracted facts and reconciles on disagreement. | `true` |
+| `fields` | `array` | **Fields**<br/>The facts to extract from each record. |  |
+| `fields[].column` | `string` | **Field**<br/>Name of the target fact field | `"field"` |
+| `fields[].type` | `string` | **Type** | `"text"` |
+| `fields[].defval` | `string` | **Default Value** | `""` |
+| `validate` | `boolean` | **Validate**<br/>Run a second validator prompt pass that double-checks extracted facts and reconciles on disagreement. | `true` |
+| `include_provenance` | `boolean` | **Include Provenance**<br/>Auto-attach provenance (page, table id, row, column, source text, confidence) to every emitted fact. | `true` |
 
 ## Source
 

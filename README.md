@@ -20,7 +20,7 @@
 </p>
 
 <p>
- RocketRide gives you one place to build, run, debug and deploy AI agents, alone or as multi-agent systems, from the tools you already use: your coding agent over MCP, your terminal, your code or your IDE. Use any model, any tool, any framework. Equipped with deep observability and backed by a battle-tested, high-throughput C++ engine, what you build is production-ready the moment it runs. <strong>It harnesses the whole stack behind your AI applications, not only the agents.</strong>
+ RocketRide gives you one place to build, run, debug and deploy AI agents from the tools you already use: your coding agent over MCP, your terminal, your code or your IDE. Use any model, any tool, any framework. Equipped with deep observability and backed by a battle-tested, high-throughput C++ engine, what you build is production-ready the moment it runs. <strong>It harnesses the whole stack behind your AI applications, not only the agents.</strong>
 </p>
 
 <p>
@@ -78,7 +78,7 @@ _Drop pipelines into any Python or TypeScript app with a few lines of code, no i
 claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
 ```
 
-For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/). For a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/).
+For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/http/connect/). For a self-hosted engine, or an API key instead of sign-in, follow the [coding-agents start page](https://docs.rocketride.ai/quickstart/coding-agents/). A coding agent can follow the [agent onboarding skill](https://docs.rocketride.ai/agent-onboarding/SKILL.md) on its own.
 
 ## Features
 
@@ -97,11 +97,15 @@ For Cursor, follow [Connect a Client](https://docs.rocketride.ai/connect/mcp/htt
 
 - **Engine:** pipelines run in a separate engine process; the VS Code extension starts one, `docker run` or RocketRide Cloud host it.
 - **Agents:** they plan, call tools and hand off to other agents. Not yet: resuming after the engine stops, or pausing for a person ([How agents run](https://docs.rocketride.ai/concepts/how-agents-run)).
+- **Loops:** a draft, critique and revise loop runs inside one agent run, with the draft held in memory; a person approves between runs ([Human approval and review loops](https://docs.rocketride.ai/guides/human-in-the-loop)).
+- **Size:** one script that calls one model once does not need an engine. A pipeline with several steps, or one engine serving many callers, does ([When to use RocketRide](https://docs.rocketride.ai/guides/when-to-use-rocketride)).
 - **Portable:** a `.pipe` file uses the same format locally, self-hosted and on Cloud; a few nodes work on only one side ([Portability](https://docs.rocketride.ai/operate/portability)).
 - **Webhooks:** one request, one answer, no retries; read failures in the response body.
 - **Testing, debugging, status:** [pytest guide](https://docs.rocketride.ai/guides/testing-pipelines), [debugging](https://docs.rocketride.ai/guides/debugging), [versioning](https://docs.rocketride.ai/support/versioning-and-stability), [CHANGELOG](CHANGELOG.md).
 
 ## Quick Start
+
+Not sure whether you need RocketRide Cloud or your own engine? [Operate](https://docs.rocketride.ai/operate) compares them and gives a copyable start for each.
 
 ### From a coding agent (MCP)
 
@@ -140,7 +144,7 @@ rocketride login --uri https://api.rocketride.ai
 Run the engine in Docker. The engine reads its key from `RR_APIKEY`; clients send the same `rr_` key as `ROCKETRIDE_APIKEY`:
 
 ```bash
-docker run -d --name rocketride-engine --platform linux/amd64 \
+docker run -d -i --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   -e RR_APIKEY=rr_local \

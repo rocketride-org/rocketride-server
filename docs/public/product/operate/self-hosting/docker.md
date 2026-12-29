@@ -6,10 +6,12 @@ description: The RocketRide engine ships as a published container image, the sam
 
 # Run the Engine in Docker
 
+The engine ships as a published container image, the same one the
+[VS Code extension's Docker mode](/clients/vscode) pulls. Run it with `docker run`; the quickstart below has the one command.
+
 RocketRide is an open source AI meta-harness with an enterprise-grade runtime built on C++, for companies and pro-builders building durable AI at production scale.
 
-The engine ships as a published container image, the same one the
-[VS Code extension's Docker mode](/clients/vscode) pulls:
+The image name:
 
 ```text
 ghcr.io/rocketride-org/rocketride-engine
@@ -23,7 +25,7 @@ ghcr.io/rocketride-org/rocketride-engine
 ## Quickstart
 
 ```bash
-docker run -d --name rocketride-engine --platform linux/amd64 \
+docker run -d -i --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   -v rocketride-home:/home/rocketride \
@@ -177,7 +179,7 @@ first, then run the whole block at once: it runs in a subshell with
   docker rm -f rocketride-engine
 
   # The docker run command you started it with, with both volumes: replace this one with yours
-  docker run -d --name rocketride-engine --platform linux/amd64 \
+  docker run -d -i --name rocketride-engine --platform linux/amd64 \
     -p 127.0.0.1:5565:5565 \
     -v rocketride-data:/opt/data \
     -v rocketride-home:/home/rocketride \
@@ -272,6 +274,7 @@ services:
   engine:
     image: ghcr.io/rocketride-org/rocketride-engine:latest
     platform: linux/amd64
+    stdin_open: true
     ports:
       - '127.0.0.1:5565:5565'
     volumes:

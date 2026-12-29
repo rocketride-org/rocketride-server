@@ -55,8 +55,8 @@ signs in with `/mcp`, so sign-ins stay per person.
 
 ### Cursor
 
-[![Add RocketRide to Cursor](https://cursor.com/deeplink/mcp-install-dark.svg#gh-light-mode-only)](https://cursor.com/install-mcp?name=rocketride&config=eyJ1cmwiOiJodHRwczovL2FwaS5yb2NrZXRyaWRlLmFpL21jcCJ9)
-[![Add RocketRide to Cursor](https://cursor.com/deeplink/mcp-install-light.svg#gh-dark-mode-only)](https://cursor.com/install-mcp?name=rocketride&config=eyJ1cmwiOiJodHRwczovL2FwaS5yb2NrZXRyaWRlLmFpL21jcCJ9)
+[<img src="https://cursor.com/deeplink/mcp-install-dark.svg#gh-light-mode-only" alt="Add RocketRide to Cursor" width="126" height="28" />](https://cursor.com/install-mcp?name=rocketride&config=eyJ1cmwiOiJodHRwczovL2FwaS5yb2NrZXRyaWRlLmFpL21jcCJ9)
+[<img src="https://cursor.com/deeplink/mcp-install-light.svg#gh-dark-mode-only" alt="Add RocketRide to Cursor" width="126" height="28" />](https://cursor.com/install-mcp?name=rocketride&config=eyJ1cmwiOiJodHRwczovL2FwaS5yb2NrZXRyaWRlLmFpL21jcCJ9)
 
 1. Click **Add to Cursor** and confirm the install in Cursor. If the button
    does not open Cursor, use the
@@ -134,6 +134,17 @@ grok mcp add --transport http rocketride https://api.rocketride.ai/mcp \
 
 Grok reads the variable each time it starts, so set `ROCKETRIDE_APIKEY` in your
 shell profile (for example `export ROCKETRIDE_APIKEY=rr_...` in `~/.zshrc`).
+
+**Which variables you need.** For the hosted server, none beyond the key: send
+it as the `Authorization: Bearer rr_...` header, from `ROCKETRIDE_APIKEY` where
+your client supports reading a variable (Cursor and Grok above). The RocketRide
+SDKs and CLI use `ROCKETRIDE_URI` for the engine address and `ROCKETRIDE_APIKEY`
+for the key. The CLI's deploy commands use `ROCKETRIDE_DEPLOY_URI` and
+`ROCKETRIDE_DEPLOY_APIKEY` instead and do not fall back to the first pair, so set
+both pairs if you deploy from the CLI. There is no Anthropic or other model-provider variable to set for
+MCP: a pipeline's model key is a connection. The model node names it in its
+config (`"connection": "Anthropic"`), and you add one by that name in Settings >
+Agent Connections.
 
 **Cloud agents.** Cursor's hosted cloud agents do not read
 `~/.cursor/mcp.json`. Add the server at

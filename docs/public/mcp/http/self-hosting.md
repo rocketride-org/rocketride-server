@@ -1,5 +1,6 @@
 ---
-title: Self-hosting
+title: "Self-host the MCP Server"
+sidebar_label: "Self-hosting"
 sidebar_position: 4
 description: Every RocketRide engine serves the MCP endpoint automatically, with nothing extra to install or start. Find the URL for a self-hosted engine.
 ---
@@ -55,7 +56,7 @@ A Docker command that works end to end (MCP calls then use
 `Authorization: Bearer rr_local`):
 
 ```bash
-docker run -d --name rocketride-engine --platform linux/amd64 \
+docker run -d -i --name rocketride-engine --platform linux/amd64 \
   -p 127.0.0.1:5565:5565 \
   -v rocketride-data:/opt/data \
   --restart unless-stopped \

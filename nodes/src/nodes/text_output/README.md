@@ -59,7 +59,7 @@ For each object, the node writes `<the connection's store path>/<the object's ow
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `parameters.anonymize` | `boolean` | **Anonymize Classified Information**<br/>Enable it if you want to mask any sensitive data in the text. If you leave it disabled, the text will be output as it is.<br/><br/>For example, if you enable it, then the text "SSN: 064 70 6733" will become "SSN: ***********". If you disable it, the text will remain "SSN: 064 70 6733". | `false` |
+| `parameters.anonymize` | `boolean` | **Anonymize Classified Information**<br/>Leave off. Text Output writes text unchanged and refuses this setting at validation and at start. To mask sensitive content, place the Anonymize node before this one. | `false` |
 
 ## Dependencies
 
