@@ -4834,13 +4834,14 @@ class TaskServer(DAPBase):
             org_id: The paying org.
 
         Returns:
-            The engine of each control the org pays for, and each private
-            engine the org owns, once each.
+            Every engine a control the org pays for holds (its own, and each
+            one it still finishes earlier requests on after a move), and each
+            private engine the org owns, once each.
         """
         engines: Dict[int, TaskEngine] = {}
         for control in self._task_control.for_org(org_id):
-            if control.task is not None:
-                engines[id(control.task)] = control.task
+            for engine in control.held_engines():
+                engines[id(engine)] = engine
         for engine in self._engines.values():
             if not engine.shared and engine.org_id == org_id:
                 engines[id(engine)] = engine
@@ -4898,14 +4899,23 @@ class TaskServer(DAPBase):
         while True:
             await asyncio.sleep(CONST_SPEND_SWEEP_SECONDS)
             try:
-                await self.sweep_credit()
+                self.sweep_credit()
             except Exception as e:  # noqa: BLE001 - the sweep outlives one failed pass
                 self.debug_message(f'Error during the credit sweep: {e}')
 
-    async def sweep_credit(self) -> None:
-        """One pass of the credit sweep: the engines still to be told, then the orgs that are due."""
+    def sweep_credit(self) -> List['asyncio.Future[Optional[str]]']:
+        """
+        One pass of the credit sweep: the engines still to be told, then a read of each org that is due.
+
+        The pass waits for nothing: each org's read runs on its own, so a
+        slow answer about one org never delays the look at another, or the
+        next pass.
+
+        Returns:
+            The reads this pass started (``CreditWatch.sweep``).
+        """
         self._send_credit_stops()
-        await credit_watch.sweep(self._paying_orgs())
+        return credit_watch.sweep(self._paying_orgs())
 
     @staticmethod
     async def _concurrency_limit_of(control: TaskControl) -> Optional[int]:

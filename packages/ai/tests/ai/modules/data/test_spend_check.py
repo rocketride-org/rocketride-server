@@ -325,8 +325,8 @@ def test_one_paying_units_question_does_not_hold_up_another_units_pipe(channel):
     assert order[-2:] == ['answered for slow', 'opened for slow']
 
 
-def test_the_locks_of_units_whose_allow_has_passed_are_dropped(channel, monkeypatch):
-    """The table of locks holds the units asked about in the last window, not every control the engine ever served."""
+def test_the_allows_of_units_whose_window_has_passed_are_dropped_and_no_lock_is_kept(channel, monkeypatch):
+    """The allows are the ones of the last window, and a lock lives only while a pipe is asking: not one per control ever served."""
     from ai.modules.data.caller_context import set_pending_caller
 
     clock = [1000.0]
@@ -348,7 +348,53 @@ def test_the_locks_of_units_whose_allow_has_passed_are_dropped(channel, monkeypa
     finally:
         set_pending_caller(None)
 
-    assert len(data_server._allowed_units) == 1 and len(data_server._asking) == 1
+    assert len(data_server._allowed_units) == 1 and data_server._asking == {}
+
+
+def test_a_units_lock_is_there_while_its_question_is_out_and_gone_after(channel):
+    during = []
+    channel.meanwhile = lambda: during.append({unit: asking.borrowers for unit, asking in data_server._asking.items()})
+
+    data_server.require_credit()
+
+    assert during == [{None: 1}] and data_server._asking == {}
+
+
+@pytest.mark.parametrize('outcome', ['refused', 'unanswered', 'stopped'])
+def test_no_lock_is_kept_for_a_unit_that_was_refused_never_answered_or_told_to_forget(channel, outcome):
+    """None of the three leaves an allow behind, and none may leave the unit's lock behind either."""
+    if outcome == 'refused':
+        channel.refusal = REFUSAL
+    elif outcome == 'unanswered':
+        channel.error = ChannelUnavailable('the engine has not connected')
+    else:
+        channel.meanwhile = data_server.forget_allows
+
+    if outcome == 'stopped':
+        data_server.require_credit()
+    else:
+        with pytest.raises((OutOfCreditsError, RuntimeError)):
+            data_server.require_credit()
+
+    assert data_server._asking == {} and data_server._allowed_units == {}
+
+
+def test_a_refusal_ends_the_allow_so_a_late_answer_after_it_opens_nothing(channel, monkeypatch):
+    """Allowed, then refused, then an answer that never comes: the allow from before the refusal does not open the pipe."""
+    clock = [1000.0]
+    monkeypatch.setattr(data_server.time, 'monotonic', lambda: clock[0])
+    data_server.require_credit()
+    clock[0] += data_server.CONST_SPEND_ALLOW_SECONDS + 1.0
+    channel.refusal = REFUSAL
+    with pytest.raises(OutOfCreditsError):
+        data_server.require_credit()
+
+    channel.refusal = None
+    channel.error = ChannelError('spend.check', 'timeout')
+    with pytest.raises(RuntimeError) as refused:
+        data_server.require_credit()
+
+    assert str(refused.value) == 'No credit check answered: timeout'
 
 
 # ---------------------------------------------------------------------------

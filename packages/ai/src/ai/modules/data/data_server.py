@@ -17,13 +17,14 @@ Primary Responsibilities:
 Designed for integration with a FastAPI application and built on top of the ai.web debug server stack.
 """
 
+import contextlib
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional, Tuple
 import hashlib
 import hmac
 from fastapi import WebSocket
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import engLib
 from hosting import is_hosted
 from starlette.websockets import WebSocketState
@@ -308,30 +309,53 @@ _allowed_units: Dict[tuple, float] = {}
 # one answer. Two units never wait for each other: a shared engine serves many controls, and one lock for all
 # of them put every pipe the engine opened behind whichever question was out (measured 2026-12-28: 23 controls
 # on one engine, each asked about every five seconds, one after another). ``_tables`` guards the dictionaries
-# only and is never held across a question.
+# only and is never held across a question. A unit's lock is kept only while a thread holds it or waits for it
+# (``_Asking.borrowers``): the key names a control, so a lock kept longer would stay for every control the
+# engine ever served.
 _tables = threading.Lock()
-_asking: Dict[Optional[tuple], threading.Lock] = {}
+
+
+@dataclass
+class _Asking:
+    """The lock one paying unit's questions are asked under, and how many threads hold it or wait for it."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    borrowers: int = 0
+
+
+_asking: Dict[Optional[tuple], _Asking] = {}
 
 # How many times EaaS has told this task to forget its allows (``forget_allows``). A question that was out
 # when one arrived was answered from before it: its allow is not kept, and a late answer to it opens nothing
 _stops = 0
 
 
-def _asking_lock(unit: Optional[tuple]) -> threading.Lock:
+@contextlib.contextmanager
+def _one_question_at_a_time(unit: Optional[tuple]) -> Iterator[None]:
     """
-    The lock the questions about one paying unit are asked under, made the first time the unit is seen.
+    Hold the lock one paying unit's questions are asked under, for the body.
+
+    The lock is made for the first thread that needs it and dropped when the
+    last one that holds it or waits for it is done. A thread counts from
+    before it starts to wait, so a lock another thread is about to take is
+    never dropped, and two threads of one unit never get two locks.
 
     Args:
         unit: The paying unit, or None for a binding without a caller.
-
-    Returns:
-        The unit's lock.
     """
     with _tables:
-        lock = _asking.get(unit)
-        if lock is None:
-            lock = _asking[unit] = threading.Lock()
-        return lock
+        asking = _asking.get(unit)
+        if asking is None:
+            asking = _asking[unit] = _Asking()
+        asking.borrowers += 1
+    try:
+        with asking.lock:
+            yield
+    finally:
+        with _tables:
+            asking.borrowers -= 1
+            if not asking.borrowers:
+                del _asking[unit]
 
 
 def forget_allows() -> None:
@@ -368,7 +392,7 @@ def require_credit() -> None:
         if caller
         else None
     )
-    with _asking_lock(unit):
+    with _one_question_at_a_time(unit):
         # Step 1: a recent allow for the same paying unit answers without asking
         now = time.monotonic()
         with _tables:
@@ -403,14 +427,20 @@ def require_credit() -> None:
             # No answer and no recent allow: no pipe
             raise RuntimeError(f'No credit check answered: {getattr(e, "message", e)}') from None
         if reply.body.get('refusal'):
+            # A refusal ends the allow the unit held: a late answer after it must open nothing
+            with _tables:
+                if unit is not None:
+                    _allowed_units.pop(unit, None)
+                else:
+                    _allowed_until = 0.0
             # The answer names which refusal it is; credit is the unnamed one
             if reply.body.get('code') == SubscriptionRequiredError.code:
                 raise SubscriptionRequiredError(reply.body['refusal'], address=unit[1] if unit else '')
             raise OutOfCreditsError(reply.body['refusal'])
         # Step 3: remember the allow for this unit only, for as long as the server said it stands
         # (an answer that names no time stands for the shortest), and forget every allow that can
-        # no longer answer for a late one, with its lock when nobody holds it: the key names a
-        # control, so without this the tables would keep one entry per control the engine ever served
+        # no longer answer for a late one: the key names a control, so without this the table would
+        # keep one entry per control the engine ever served
         valid_for = float(reply.body.get('validFor') or CONST_SPEND_ALLOW_SECONDS)
         now = time.monotonic()
         with _tables:
@@ -422,9 +452,6 @@ def require_credit() -> None:
                 spent = now - CONST_SPEND_LATE_GRACE_SECONDS
                 for expired in [key for key, until in _allowed_units.items() if until <= spent]:
                     del _allowed_units[expired]
-                    lock = _asking.get(expired)
-                    if expired != unit and lock is not None and not lock.locked():
-                        del _asking[expired]
                 _allowed_units[unit] = now + valid_for
             else:
                 _allowed_until = now + valid_for

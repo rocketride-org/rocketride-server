@@ -22,6 +22,7 @@ refusal starts nothing and leaves a live control as it was.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -546,7 +547,7 @@ async def test_a_repoint_is_refused_and_the_control_stays_on_its_version(catalog
     check = _refusing(deployments)
     # The org ran out since the first call, and the sweep has looked at it again
     clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
-    await ts.sweep_credit()
+    await asyncio.gather(*ts.sweep_credit())
     deployments.deploy('=team/team-1', version=2, pipeline=sharing._pipeline(instructions=['v2']))
 
     with pytest.raises(OutOfCreditsError):

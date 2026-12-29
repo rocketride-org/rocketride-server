@@ -18,6 +18,7 @@ Times are driven by hand (``clock``); nothing here waits.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -47,6 +48,11 @@ def ledger(monkeypatch):
     monkeypatch.setattr(ai.account.account, 'check_spend', answers.check_spend, raising=False)
     monkeypatch.setattr(ai.account.account, 'spend_allow_seconds', answers.spend_allow_seconds, raising=False)
     return answers
+
+
+async def _swept(reads) -> None:
+    """Wait for the reads a sweep started (the sweep itself waits for none); a failed read is the sweep's to log."""
+    await asyncio.gather(*reads, return_exceptions=True)
 
 
 def _watch(stops=None) -> CreditWatch:
@@ -209,11 +215,11 @@ async def test_a_refused_org_is_read_again_after_the_shortest_wait_and_a_top_up_
 async def test_a_sweep_reads_only_the_orgs_that_are_due(ledger, clock):
     watch = _watch()
     ledger.spend_allow_seconds.side_effect = lambda org_id: 10.0 if org_id == 'org-low' else 200.0
-    await watch.sweep(['org-low', 'org-rich'])
+    await _swept(watch.sweep(['org-low', 'org-rich']))
     assert ledger.check_spend.await_count == 2
 
     clock.advance(10)
-    await watch.sweep(['org-low', 'org-rich', 'org-low'])
+    await _swept(watch.sweep(['org-low', 'org-rich', 'org-low']))
 
     assert [call.args for call in ledger.check_spend.await_args_list[2:]] == [('org-low',)]
 
@@ -222,11 +228,11 @@ async def test_a_sweep_reads_only_the_orgs_that_are_due(ledger, clock):
 async def test_a_sweep_finds_the_org_that_ran_out_and_stops_it(ledger, clock):
     stops: list = []
     watch = _watch(stops)
-    await watch.sweep(['org-1', 'org-2'])
+    await _swept(watch.sweep(['org-1', 'org-2']))
 
     clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     ledger.check_spend.side_effect = lambda org_id: REFUSAL if org_id == 'org-2' else None
-    await watch.sweep(['org-1', 'org-2'])
+    await _swept(watch.sweep(['org-1', 'org-2']))
 
     assert stops == ['org-2']
     assert (watch.refusal('org-1'), watch.refusal('org-2')) == (None, REFUSAL)
@@ -242,7 +248,7 @@ async def test_one_orgs_failed_read_does_not_keep_the_sweep_from_the_others(ledg
         return None
 
     ledger.check_spend.side_effect = answer
-    await watch.sweep(['org-a', 'org-b'])
+    await _swept(watch.sweep(['org-a', 'org-b']))
 
     assert not watch.due('org-b', clock.now)
     # The failed one is due still: the next sweep reads it again
@@ -250,16 +256,42 @@ async def test_one_orgs_failed_read_does_not_keep_the_sweep_from_the_others(ledg
 
 
 @pytest.mark.asyncio
+async def test_a_slow_answer_about_one_org_holds_up_neither_another_org_nor_the_next_sweep(ledger, clock):
+    stops: list = []
+    watch = _watch(stops)
+    answer = asyncio.Event()
+
+    async def check(org_id):
+        if org_id == 'org-slow':
+            await answer.wait()
+            return None
+        return REFUSAL
+
+    ledger.check_spend.side_effect = check
+    started = watch.sweep(['org-slow', 'org-broke'])
+    assert len(started) == 2
+    await started[0]  # org-broke: the list is in the orgs' order
+
+    assert stops == ['org-broke'] and not started[1].done()
+    # The next sweep starts no second read of the org still being read
+    assert watch.sweep(['org-slow', 'org-broke']) == []
+
+    answer.set()
+    await started[1]
+    assert watch.refusal('org-slow') is None and not watch.due('org-slow', clock.now)
+
+
+@pytest.mark.asyncio
 async def test_an_org_with_no_open_work_is_forgotten_once_its_verdict_is_due(ledger, clock):
     watch = _watch()
-    await watch.sweep(['org-1', 'org-gone'])
+    await _swept(watch.sweep(['org-1', 'org-gone']))
 
     # Not due yet: kept, so a request that arrives for it reads no account
-    await watch.sweep(['org-1'])
+    await _swept(watch.sweep(['org-1']))
     assert not watch.due('org-gone', clock.now)
 
     clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
-    await watch.sweep(['org-1'])
+    await _swept(watch.sweep(['org-1']))
     assert ledger.check_spend.await_count == 3  # org-1 twice, org-gone once
     assert await watch.verdict('org-gone') is None
     assert ledger.check_spend.await_count == 4
@@ -283,7 +315,7 @@ async def test_the_server_sweeps_each_paying_org_once_however_many_controls_it_p
 
     ledger.check_spend.reset_mock()
     clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
-    await ts.sweep_credit()
+    await _swept(ts.sweep_credit())
 
     assert sorted(call.args for call in ledger.check_spend.await_args_list) == [('org-a',), ('org-b',)]
 
@@ -307,11 +339,37 @@ async def test_an_org_that_runs_out_has_the_engines_of_its_controls_told_and_no_
     monkeypatch.setattr(TaskEngine, 'forget_credit', forget)
     clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     ledger.check_spend.side_effect = lambda org_id: REFUSAL if org_id == 'org-a' else None
-    await ts.sweep_credit()
+    await _swept(ts.sweep_credit())
     await asyncio.gather(*ts._release_tasks)
 
     # Once, though two of the org's controls run on it
     assert told == [a.task]
+
+
+@pytest.mark.asyncio
+async def test_an_engine_a_control_still_finishes_earlier_requests_on_is_told_too(
+    catalog, engines, clock, ledger, monkeypatch
+):
+    """After a move the control runs on a new engine while the old one drains its open requests: both hold allows."""
+    ts = sharing._server()
+    control = await sharing._start(ts, sharing._pipeline(), user='user-a', org='org-a')
+    other = await sharing._start(ts, sharing._pipeline(), user='user-b', org='org-b', threads=4, args=['--isolated'])
+    # The control still finishes requests on the other engine, as after a restart onto a new one
+    control.draining.append(SimpleNamespace(engine=other.task))
+    told: list = []
+
+    async def forget(self):
+        told.append(self)
+        return True
+
+    monkeypatch.setattr(TaskEngine, 'forget_credit', forget)
+    clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
+    ledger.check_spend.side_effect = lambda org_id: REFUSAL if org_id == 'org-a' else None
+    await _swept(ts.sweep_credit())
+    await asyncio.gather(*ts._release_tasks)
+
+    # Each once, in no particular order
+    assert len(told) == 2 and set(told) == {control.task, other.task}
 
 
 @pytest.mark.asyncio
@@ -330,14 +388,14 @@ async def test_an_engine_that_could_not_be_told_is_told_again_on_the_next_pass(
     monkeypatch.setattr(TaskEngine, 'forget_credit', forget)
     clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
     ledger.check_spend.return_value = REFUSAL
-    await ts.sweep_credit()
+    await _swept(ts.sweep_credit())
     await asyncio.gather(*ts._release_tasks)
     assert told == [control.task]
 
     # Two more passes: the second one delivers it, and the third has nothing left to send
-    await ts.sweep_credit()
+    await _swept(ts.sweep_credit())
     await asyncio.gather(*ts._release_tasks)
-    await ts.sweep_credit()
+    await _swept(ts.sweep_credit())
     await asyncio.gather(*ts._release_tasks)
 
     assert told == [control.task, control.task]

@@ -51,7 +51,7 @@ finishes and is charged.
 
 import asyncio
 import time
-from typing import Callable, Dict, Iterable, NamedTuple, Optional
+from typing import Callable, Dict, Iterable, List, NamedTuple, Optional
 
 from rocketlib import debug
 
@@ -160,6 +160,34 @@ class CreditWatch:
             return self._verdicts[org_id].refusal
         return await self._read(org_id)
 
+    def _reading_of(self, org_id: str) -> 'asyncio.Future[Optional[str]]':
+        """
+        The read of the account about the org: the one under way, or a new one started now.
+
+        A read runs to its end whoever waits for it. One that fails is logged here, since nobody may be
+        waiting (the sweep waits for none), and remembers nothing: the org stays due.
+
+        Args:
+            org_id: The paying org.
+
+        Returns:
+            The read: its result is the account's refusal or None, its exception the read's failure.
+        """
+        reading = self._reading.get(org_id)
+        if reading is None:
+            reading = self._reading[org_id] = asyncio.ensure_future(self._ask(org_id))
+
+            def ended(done: 'asyncio.Future[Optional[str]]') -> None:
+                # The next caller starts a new read
+                if self._reading.get(org_id) is done:
+                    del self._reading[org_id]
+                failure = None if done.cancelled() else done.exception()
+                if failure is not None:
+                    debug(f'Credit watch: org {org_id} could not be read: {failure}')
+
+            reading.add_done_callback(ended)
+        return reading
+
     async def _read(self, org_id: str) -> Optional[str]:
         """
         Ask the account about the org, joining a read already under way.
@@ -173,20 +201,8 @@ class CreditWatch:
         Raises:
             Exception: The read failed (every caller waiting on it gets the same failure).
         """
-        reading = self._reading.get(org_id)
-        if reading is None:
-            reading = self._reading[org_id] = asyncio.ensure_future(self._ask(org_id))
-
-            def ended(done: 'asyncio.Future[Optional[str]]') -> None:
-                # The next caller starts a new read; a failure nobody waited for is not left unread
-                if self._reading.get(org_id) is done:
-                    del self._reading[org_id]
-                if not done.cancelled():
-                    done.exception()
-
-            reading.add_done_callback(ended)
         # A caller that is cancelled leaves the read to the others waiting on it
-        return await asyncio.shield(reading)
+        return await asyncio.shield(self._reading_of(org_id))
 
     async def _ask(self, org_id: str) -> Optional[str]:
         """
@@ -215,16 +231,21 @@ class CreditWatch:
             self._on_stop(org_id)
         return refusal or None
 
-    async def sweep(self, org_ids: Iterable[str]) -> None:
+    def sweep(self, org_ids: Iterable[str]) -> List['asyncio.Future[Optional[str]]']:
         """
-        Look again at each of the orgs whose verdict is due, and forget the orgs nobody names any more.
+        Start a read of each of the orgs whose verdict is due, and forget the orgs nobody names any more.
 
-        One org's failed read is logged and leaves its verdict as it was, due
-        still, so the next sweep reads it again; the other orgs are read all
-        the same.
+        Waits for nothing. Each org is read on its own, so a slow answer
+        about one org delays neither the look at another nor the next sweep;
+        an org whose read is still under way is not read a second time. A
+        failed read is logged and leaves the org's verdict as it was, due
+        still, so the next sweep reads it again.
 
         Args:
             org_ids: The orgs that pay for the server's open work now.
+
+        Returns:
+            The reads this sweep started, for a caller that wants to wait for them.
         """
         watched = {org_id for org_id in org_ids if org_id}
         now = time.monotonic()
@@ -232,14 +253,12 @@ class CreditWatch:
         # arrives for it later reads it afresh)
         for org_id in [known for known in self._verdicts if known not in watched and self.due(known, now)]:
             del self._verdicts[org_id]
-        # Step 2: the due ones, each read once
-        for org_id in sorted(watched):
-            if not self.due(org_id, now):
-                continue
-            try:
-                await self._read(org_id)
-            except Exception as e:  # noqa: BLE001 - one org's ledger failure must not end the sweep
-                debug(f'Credit watch: org {org_id} could not be read: {e}')
+        # Step 2: the due ones that are not being read already, each started once
+        return [
+            self._reading_of(org_id)
+            for org_id in sorted(watched)
+            if self.due(org_id, now) and org_id not in self._reading
+        ]
 
 
 # The one watch of this process; see the module docstring

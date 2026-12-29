@@ -1125,7 +1125,7 @@ async def test_out_of_credit_is_refused_before_any_bytes_reach_the_engine(
     # The account ran dry after the start (which asked once, plan 0 S9), and the sweep looked at the org again
     check.return_value = 'no credit left'
     clock.advance(CONST_SPEND_ALLOW_MAX_SECONDS)
-    await ts.sweep_credit()
+    await asyncio.gather(*ts.sweep_credit())
     await asyncio.gather(*ts._release_tasks)
     with pytest.raises(OutOfCreditsError):
         await _opened(ts, conn)
