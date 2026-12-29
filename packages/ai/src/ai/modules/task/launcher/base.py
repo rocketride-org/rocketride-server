@@ -229,6 +229,19 @@ class LaunchSpec:
     # start's error, with the values the engine masks in the task's output (TaskEngine.masked_cut_text); it gets the
     # text the runtime read, before the 4000-character cut
     scrub: Callable[[str], str] = field(default=as_written, repr=False, compare=False)
+    # Told by hand_over(); a start cut short after it may have left work done
+    on_hand_over: Optional[Callable[[], None]] = field(default=None, repr=False, compare=False)
+
+    def hand_over(self) -> None:
+        """
+        Say that the task is about to get what it needs to work: every runtime calls this as it starts it.
+
+        Called before the step that does it, since a stop can cut that step short with the task already at work.
+        A task that is due a launch line works only once it has the line, which goes out as the start returns: for
+        one, nothing is said.
+        """
+        if self.on_hand_over is not None and self.launch_line is None:
+            self.on_hand_over()
 
 
 def check_launch_line(launcher: 'Launcher', line: Optional[bytes]) -> None:
@@ -660,4 +673,9 @@ class Launcher(abc.ABC):
 
     @abc.abstractmethod
     async def start(self, spec: LaunchSpec) -> Launch:
-        """Start a task; on any failure release what was taken and raise."""
+        """
+        Start a task; on any failure release what was taken and raise.
+
+        A runtime calls ``spec.hand_over()`` right before the step after which the task can work: without it, a
+        start cut short later tells the caller that nothing ran.
+        """

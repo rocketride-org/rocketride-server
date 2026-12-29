@@ -62,13 +62,15 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         # meanwhile) spends what is left of it, and never less than a 2 s
         # floor (run_log._STOP_SEAL_FLOOR_SECONDS) once the deadline has
         # passed, so such a run still gets its end; never a fresh bound. No
-        # listener restarts behind either seal. A failure never stops the
-        # shutdown
+        # listener restarts behind either seal. The starts still under way
+        # are stopped here for a server that never began to serve: the
+        # scheduler, whose stop waits for its own, was running already. A
+        # failure never stops the shutdown
         from ai.constants import CONST_LOG_STOP_SEAL_SECONDS
         from ai.modules.task.run_log import end_live_runs, release_process_spool_dirs
 
         deadline = asyncio.get_running_loop().time() + CONST_LOG_STOP_SEAL_SECONDS
-        task_server.stop_listener_restarts()
+        task_server.stop_starts()
         try:
             await end_live_runs(deadline=deadline)
         except Exception as e:
@@ -84,6 +86,8 @@ def initModule(server: WebServer, config: Dict[str, Any]):
         release_process_spool_dirs()
 
     server._user_shutdown = _shutdown
+    # The hook waits for the open calls first, and a call may be waiting for a task to start
+    server.on_stopping(task_server.stop_starts)
 
     # Register our routes - authentication handled in listen() before accepting
     server.add_socket('/task/service', task_server.listen, public=True)

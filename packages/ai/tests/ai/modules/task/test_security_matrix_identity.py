@@ -52,7 +52,7 @@ from ai.modules.task.address import (
 from ai.modules.task.commands.cmd_misc import MiscCommands
 from ai.modules.task.commands.cmd_monitor import MonitorCommands, owner_key
 from ai.modules.task.task_control import RESOLVE_ATTACH, DeploymentRef, TaskControl, mint_control_id
-from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer
+from ai.modules.task.task_server import ControlRegistry, EngineRegistry, TaskServer, _RejoinReleases
 from ai.modules.task.types import TaskError
 from ai.modules.task.trace_owner import TraceOwners
 
@@ -67,7 +67,8 @@ def _server() -> TaskServer:
     ts = TaskServer.__new__(TaskServer)
     ts._engines_stopping = set()
     ts._task_control = ControlRegistry()
-    ts._engines = EngineRegistry()
+    ts._rejoin_releases = _RejoinReleases(ts._release_control_globals)
+    ts._engines = EngineRegistry(on_unregister=ts._rejoin_releases.forget_engine)
     ts._engine_unavailable = {}
     ts.trace_owners = TraceOwners()
     ts._deployment_revoked = {}
