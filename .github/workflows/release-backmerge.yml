@@ -98,6 +98,11 @@ jobs:
               echo "conflicts=false" >> "$GITHUB_OUTPUT"
             else
               echo "conflicts=true" >> "$GITHUB_OUTPUT"
+              # A run that pushed main and then failed: the person still needs
+              # the instructions for a branch that is main.
+              if [ "$(git rev-parse "origin/$BRANCH")" = "$(git rev-parse origin/main)" ]; then
+                echo "is_main=true" >> "$GITHUB_OUTPUT"
+              fi
             fi
             exit 0
           fi
