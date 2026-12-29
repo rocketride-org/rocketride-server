@@ -50,15 +50,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { appSlugOf, devContainerNameOf, registryIdOf } from 'rocketride';
 import type { CSSProperties } from 'react';
 import { keepKeyboard, type KeyboardKeeper } from './releaseFocus';
-import { useShellConnection, ConnectionManager, scopedPrefs, Button, EmptyState } from 'shell';
+import { useShellConnection, ConnectionManager, scopedPrefs, Banner, Button, EmptyState } from 'shell';
 import { AppBuilderScreen } from 'shared/tools/appdev/views';
-import type { AppSummary } from 'shared/tools/appdev';
+import type { AppSummary, WatchStatus } from 'shared/tools/appdev';
 import { pickStoredApp, readAppPackage, scanApps } from './session/appStore';
 import { getWorkspaceVfs } from '../workspace/vfs/workspace';
 import type { StoredApp } from './session/appStore';
 import { createWebAppBuilderHost } from './session/webHost';
 import { createDevPreviewPage } from './session/devPreviewPage';
 import { builderSession, HELD_MESSAGE, type WebDevSession } from './session/devSession';
+import { documentApprovalSlot, workingCopyGone } from './session/savedApproval';
+import { builderUri } from '../../agent/userView';
 import { answerPreviewMessage } from './session/previewHandshake';
 import { appPrefsStore } from '../devtools/devToolPins';
 import { getDocs } from '../../docs';
@@ -67,6 +69,7 @@ import { StageBar } from '../mode/builderStage';
 import { closeBeside } from '../mode/stagePlace';
 import { BuilderPreviewBar, type PreviewFrame } from './BuilderPreviewBar';
 import { FirstBuildCover, useFirstBuild } from './FirstBuildCover';
+import { BUILD_FAILED, buildingTitle, failureShownBy, previewCover } from './firstBuild';
 
 // =============================================================================
 // STYLES
@@ -115,8 +118,8 @@ const styles: Record<string, CSSProperties> = {
 		background: 'var(--rr-bg-default)',
 		borderRadius: 'inherit',
 	},
-	// Over the preview while a held builder waits for an approval: the message and the user's Reload preview.
-	heldOverlay: {
+	// Over the preview while it shows no build of the app: the held message and the user's Approve and run, or what the build is doing.
+	coverOverlay: {
 		position: 'absolute',
 		inset: 0,
 		display: 'flex',
@@ -125,6 +128,8 @@ const styles: Record<string, CSSProperties> = {
 		padding: 16,
 		background: 'var(--rr-bg-default)',
 	},
+	// Above the preview, never over it: a failed build told beside the preview's own sign-in (failureShownBy `banner`).
+	failure: { flexShrink: 0, maxHeight: 120, overflowY: 'auto', padding: 8, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
 };
 
 // =============================================================================
@@ -139,9 +144,14 @@ const styles: Record<string, CSSProperties> = {
  * @param props.liveUrl - The rrdev linked-preview URL.
  * @param props.reloadSeq - Bumping remounts the iframe.
  * @param props.onIframe - Exposes the live iframe element to the provider.
- * @param props.held - The held builder's message and Reload preview action, shown over the preview while
+ * @param props.held - The held builder's message and Approve and run action, shown over the preview while
  *   it waits for an approval with nothing built (WebDevSession.awaitingApproval); null otherwise. `byChat`:
  *   a Rocket chat's approval may let the changes in too (an agent-opened builder), not only the user's.
+ * @param props.waiting - What the build is doing while no build of the app is in the preview (previewCover:
+ *   building, or failed with its reason), shown over the preview shell, which has nothing of the app to show
+ *   until one is; null otherwise.
+ * @param props.failure - Why the build failed, told in a banner above the preview while nothing covers it and no bar
+ *   tells it (Coder, under the preview's own sign-in: failureShownBy `banner`); null otherwise.
  * @param props.keepsKeyboard - Builder's stage, where a chat is beside the app: the app has the keyboard only while the person is in it.
  */
 const PreviewSurface: React.FC<{
@@ -149,8 +159,10 @@ const PreviewSurface: React.FC<{
 	reloadSeq: number;
 	onIframe: (el: HTMLIFrameElement | null) => void;
 	held: { onReload: () => void; byChat: boolean } | null;
+	waiting: { title: string; description?: string } | null;
+	failure: { reason?: string } | null;
 	keepsKeyboard: boolean;
-}> = ({ liveUrl, reloadSeq, onIframe, held, keepsKeyboard }) => {
+}> = ({ liveUrl, reloadSeq, onIframe, held, waiting, failure, keepsKeyboard }) => {
 	const [loaded, setLoaded] = useState(false);
 	// step: a reload starts hidden again
 	useEffect(() => {
@@ -172,6 +184,11 @@ const PreviewSurface: React.FC<{
 	}, [keepsKeyboard]);
 	return (
 		<div ref={rootRef} style={styles.previewRoot}>
+			{failure && (
+				<div style={styles.failure}>
+					<Banner variant="error">{BUILD_FAILED} {failure.reason}</Banner>
+				</div>
+			)}
 			<div style={styles.iframeWrap}>
 				<iframe
 					key={reloadSeq}
@@ -185,12 +202,17 @@ const PreviewSurface: React.FC<{
 					}}
 				/>
 				{held && (
-					<div style={styles.heldOverlay}>
+					<div style={styles.coverOverlay}>
 						<EmptyState
 							title={HELD_MESSAGE}
-							description={held.byChat ? "Rocket's changes run only once you or a Rocket chat approves them." : "Rocket's changes run here once you reload the preview."}
-							action={<Button variant="primary" small onClick={held.onReload}>Reload preview</Button>}
+							description={held.byChat ? 'Rocket changed this app. Its changes run here once you approve them, or once a Rocket chat does.' : 'Rocket changed this app. Its changes run here once you approve them.'}
+							action={<Button variant="primary" small onClick={held.onReload}>Approve and run</Button>}
 						/>
+					</div>
+				)}
+				{!held && waiting && (
+					<div style={styles.coverOverlay}>
+						<EmptyState title={waiting.title} description={waiting.description} />
 					</div>
 				)}
 			</div>
@@ -227,12 +249,17 @@ const AppBuilderProvider: React.FC<{
 
 	// ── Resolve the working copy ─────────────────────────────────────────
 	const [stored, setStored] = useState<StoredApp | null | undefined>(undefined);
+	// Completed scans, counted: a scan that finds no copy again (null twice) changes nothing in `stored`, and the
+	// removal check below must still run after it
+	const [scans, setScans] = useState(0);
 	useEffect(() => {
 		if (!client || !isConnected) return;
 		let cancelled = false;
 		void scanApps().then((apps) => {
+			if (cancelled) return;
 			// step: an open by folder shows that folder only, and only while its manifest still has the id
-			if (!cancelled) setStored(pickStoredApp(apps, appId, folder));
+			setStored(pickStoredApp(apps, appId, folder));
+			setScans((n) => n + 1);
 		});
 		return () => {
 			cancelled = true;
@@ -248,7 +275,8 @@ const AppBuilderProvider: React.FC<{
 	const storedName = stored?.name;
 	const [session, setSession] = useState<WebDevSession | null>(null);
 	/**
-	 * The working copy (folder and name) the user's Reload preview on a held builder approved (approveByUser):
+	 * The working copy (folder and name) whose session of a builder opened by folder was made the user's, by their
+	 * own approval (approveByUser) or by the user's approval kept with the document (WebDevSession.restoreSaved):
 	 * a re-scan's new session of exactly that copy is the user's too; one of another folder or name starts held.
 	 */
 	const userApprovedRef = useRef<{ folder: string; name: string } | null>(null);
@@ -265,16 +293,40 @@ const AppBuilderProvider: React.FC<{
 		// step: a builder opened by folder is the agent's (show_view), fresh or restored after a page reload: it
 		// adopts no change on its own, and every session of it, a split's or a re-scan's too, links the folder's
 		// last approved build and builds the files only through an approval. One the user opened, or made theirs
-		// with Reload preview, keeps the default and re-renders on every save, until it holds the agent's changes
-		const next = builderSession(client, appId, storedFolder, storedName, { byFolder: folder !== undefined && userApprovedRef.current === null, holdAgentChanges });
+		// with Approve and run, keeps the default and re-renders on every save, until it holds the agent's changes.
+		// Every session of a builder opened by folder keeps what an approval let it run with the document, and a
+		// held one runs it again with nothing asked while the files are exactly that (documentApprovalSlot)
+		const docs = getDocs();
+		const saved = folder !== undefined && docs ? documentApprovalSlot(docs, builderUri(appId, folder)) : undefined;
+		const next = builderSession(client, appId, storedFolder, storedName, { byFolder: folder !== undefined && userApprovedRef.current === null, holdAgentChanges, saved });
 		setSession(next);
 		void next.open();
 		return () => {
 			if (next.holdsAgentChanges) heldFolderRef.current = storedFolder;
+			// step: a session of a builder opened by folder that is the user's now was made theirs by an approval of theirs
+			if (folder !== undefined && !next.agentOpened) userApprovedRef.current = { folder: storedFolder, name: storedName };
 			next.dispose();
 			setSession(null);
 		};
 	}, [client, storedFolder, storedName, appId, folder]);
+
+	// ── A document whose folder is gone keeps no approval ────────────────
+	// The document names its folder; once no working copy answers to it (the folder renamed or removed, or its
+	// manifest id changed), the approval kept with it is dropped, so it can never cover another folder's files. A scan
+	// also leaves out a folder it could not read, so the drop waits for the folder itself to confirm it (workingCopyGone),
+	// asked again after every completed scan that finds no copy (`scans`), so a check that could not tell once (the store
+	// unreachable) is repeated once a reconnect's scan can ask.
+	useEffect(() => {
+		const docs = getDocs();
+		if (stored !== null || folder === undefined || !docs) return undefined;
+		let cancelled = false;
+		void workingCopyGone(appId, folder, getWorkspaceVfs()).then((gone) => {
+			if (!cancelled && gone) documentApprovalSlot(docs, builderUri(appId, folder)).write(null);
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [stored, scans, appId, folder]);
 
 	// ── Preview state ────────────────────────────────────────────────────
 	const [reloadSeq, setReloadSeq] = useState(0);
@@ -283,34 +335,44 @@ const AppBuilderProvider: React.FC<{
 
 	// ── Held with nothing approved ───────────────────────────────────────
 	// A held builder (the agent's, by folder) whose build stopped for want of an approval, with no build in
-	// the preview, says so over the preview and offers the user's own Reload preview. So does a builder the
+	// the preview, says so over the preview and offers the user's own Approve and run. So does a builder the
 	// user opened once it holds a change the agent wrote (WebDevSession.holdsAgentChanges).
+	// Until a build of the app has loaded into the preview, its shell has nothing of the app to show, so the
+	// preview says what the build is doing instead (previewCover).
 	const [awaitingApproval, setAwaitingApproval] = useState(false);
 	const [unbuilt, setUnbuilt] = useState(false);
+	const [showsBuild, setShowsBuild] = useState(false);
+	const [watch, setWatch] = useState<WatchStatus>({ state: 'idle' });
 	useEffect(() => {
 		if (!session) {
 			setAwaitingApproval(false);
 			setUnbuilt(false);
+			setShowsBuild(false);
+			setWatch({ state: 'idle' });
 			return;
 		}
 		const read = (): void => {
 			setAwaitingApproval(session.awaitingApproval);
 			setUnbuilt(session.hasUnbuiltChanges);
+			setShowsBuild(session.showsBuild);
+			setWatch(session.watch);
 		};
 		const off = session.subscribeWatch(read);
 		const offUnbuilt = session.subscribeUnbuilt(read);
+		const offPreview = session.subscribePreview(read);
 		return () => {
 			off();
 			offUnbuilt();
+			offPreview();
 		};
 	}, [session]);
 
 	/**
-	 * The user's Reload preview: on a held builder, or one of the user's that holds the agent's changes, it is
-	 * the user's own approval (approveByUser), then the preview reloads and builds.
+	 * The preview's reload (the held panel's Approve and run, the bar's Run changes and Refresh): on a held
+	 * builder, or one of the user's that holds the agent's changes, it is the user's own approval
+	 * (approveByUser), then the preview reloads and builds.
 	 */
 	const reloadPreview = useCallback((): void => {
-		if (session?.agentOpened) userApprovedRef.current = { folder: session.folder, name: session.appName };
 		session?.approveByUser();
 		setReloadSeq((n) => n + 1);
 	}, [session]);
@@ -512,6 +574,11 @@ const AppBuilderProvider: React.FC<{
 	if (!isConnected) return waiting('Connect to a server to open the App Builder.');
 	if (stored === null) return waiting(`No working copy for "${appId}" in your store.`);
 	if (stored === undefined || !host || !app || !liveUrl) return waiting('Loading app…');
+	// a preview given no session (previewSessionToken: no sign-in of its own, Inherit Auth off) shows its own sign-in
+	const signsIn = !previewToken && !inheritAuth;
+	const cover = previewCover({ signsIn, awaitingApproval, showsBuild, watch: watch.state });
+	// a failed build is told in one place: the cover, the stage's bar, or (Coder, under the preview's own sign-in) a banner
+	const failureAt = failureShownBy({ signsIn, awaitingApproval, showsBuild, watch: watch.state, firstBuildCover: firstBuild.view !== null, bar: stageOn });
 
 	return (
 		<div style={styles.root}>
@@ -522,6 +589,7 @@ const AppBuilderProvider: React.FC<{
 					frame={frame}
 					firstBuild={firstBuild.view !== null}
 					unbuilt={unbuilt}
+					tellsFailure={failureAt === 'bar'}
 					onFrame={setFrame}
 					publishing={publishing}
 					onPublishing={setPublishing}
@@ -550,7 +618,9 @@ const AppBuilderProvider: React.FC<{
 								onIframe={(el) => {
 									iframeRef.current = el;
 								}}
-								held={awaitingApproval ? { onReload: reloadPreview, byChat: session?.agentOpened === true } : null}
+								held={cover === 'held' ? { onReload: reloadPreview, byChat: session?.agentOpened === true } : null}
+								waiting={cover === 'building' ? { title: buildingTitle(app.name) } : cover === 'failed' ? { title: BUILD_FAILED, description: watch.reason } : null}
+								failure={failureAt === 'banner' ? { reason: watch.reason } : null}
 							/>
 						}
 					/>

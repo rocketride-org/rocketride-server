@@ -50,7 +50,7 @@ import asyncio
 import copy
 import time
 from types import MethodType, SimpleNamespace
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -154,12 +154,14 @@ class _View:
     def descriptor_of(self, key):
         return {'type': TYPES.get(type(self._defaults.get(key)), 'string')}
 
-    def overlay(self, params):
+    def overlay(self, params, names=None):
+        # As ConfigView.overlay: a refusal calls each setting by the name ``names`` gives it, else by its key
         for key, value in params.items():
+            label = (names or {}).get(key, key)
             if key not in self.param_keys:
-                raise rocketlib.ConfigError(f'"{key}" is not a parameter of this node')
+                raise rocketlib.ConfigError(f'"{label}" is not a parameter of this node')
             if not isinstance(value, (str, list)):
-                raise rocketlib.ConfigError(f'"{key}" must be a string')
+                raise rocketlib.ConfigError(f'"{label}" must be a string')
         return self
 
 
@@ -353,6 +355,20 @@ async def _start(
 def _copy(**kwargs):
     """The same shape under another project id: another control of the owner on the same engine."""
     return _pipeline(project_id='docBrainCopy', **kwargs)
+
+
+def frame_written(on_send: Optional[Callable[[], None]]) -> None:
+    """
+    A stand-in for ``TaskEngine._send_data`` writes its frame: it calls ``on_send`` there, as the real one does.
+
+    The real data path calls the caller's ``on_send`` once, right before the frame's write; a one-frame request is
+    marked sent there, or stopped there by a cancel that came first (``InFlightRequest.sending``, which raises).
+
+    Args:
+        on_send: What the caller passed, or None.
+    """
+    if on_send is not None:
+        on_send()
 
 
 # =============================================================================
@@ -1751,9 +1767,16 @@ def _data_conn(ts, control):
 
 @pytest.fixture
 def serving(monkeypatch):
-    """Engines that answer data requests at once."""
+    """Engines that answer data requests at once, each frame written as the real data path writes it."""
+
+    async def answered(
+        request: Dict[str, Any], *, stream: bool = False, on_send: Optional[Callable[[], None]] = None
+    ) -> Dict[str, Any]:
+        frame_written(on_send)
+        return {'body': {'ok': True}}
+
     monkeypatch.setattr(TaskEngine, 'wait_for_running', AsyncMock())
-    monkeypatch.setattr(TaskEngine, '_send_data', AsyncMock(return_value={'body': {'ok': True}}))
+    monkeypatch.setattr(TaskEngine, '_send_data', AsyncMock(side_effect=answered))
 
 
 @pytest.mark.asyncio

@@ -34,6 +34,7 @@ import asyncio
 
 import pytest
 
+from rocketride.mixins.data import DataMixin
 from rocketride.mixins.execution import ExecutionMixin
 from rocketride.mixins.services import ServicesMixin
 
@@ -41,8 +42,8 @@ from rocketride.mixins.services import ServicesMixin
 APP = {'appId': 'store.viewer', 'pipe': 'pipelines/doc.pipe', 'version': 3}
 
 
-class _Client(ExecutionMixin, ServicesMixin):
-    """The execution and services verbs over a recorded request path."""
+class _Client(ExecutionMixin, DataMixin, ServicesMixin):
+    """The execution and services verbs over a recorded request path; ``submit()`` sends through the data half's cancellable request."""
 
     TRACE_REQUEST = 0
     TRACE_SUCCESS = 1

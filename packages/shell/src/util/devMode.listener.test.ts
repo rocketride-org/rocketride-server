@@ -110,6 +110,8 @@ interface BrowserOpts {
 	sameOriginParent?: boolean;
 	/** The page URL's query string. */
 	search?: string;
+	/** The dev boot config an authoring embedder injected into the page (window.__rrDevBoot). */
+	bootConfig?: { appId: string };
 }
 
 /** Installs a stub browser on globalThis; `listeners` collects window `message` listeners. */
@@ -141,6 +143,7 @@ function stubBrowser(opts: BrowserOpts, listeners: Listener[]): { parent: LivePa
 		requestAnimationFrame: () => 0,
 		matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
 		navigator: { userAgent: 'node' },
+		...(opts.bootConfig ? { __rrDevBoot: opts.bootConfig } : {}),
 	};
 	// A window is its own `self`, and a top-level window is also its own `top`
 	// and `parent`: the shell compares all four (`window.self !== window.top`,
@@ -163,7 +166,7 @@ function clearBrowser(): void {
 }
 
 /** Boots the dev hooks (development build) on a stub page and returns the page. */
-async function bootShell(opts: { framed: boolean; origin?: string; ancestorOrigin?: string; sameOriginParent?: boolean; search?: string; nodeEnv?: string }): Promise<LivePage> {
+async function bootShell(opts: { framed: boolean; origin?: string; ancestorOrigin?: string; sameOriginParent?: boolean; search?: string; nodeEnv?: string; bootConfig?: { appId: string } }): Promise<LivePage> {
 	process.env.NODE_ENV = opts.nodeEnv ?? 'development';
 	const listeners: Listener[] = [];
 	const b = stubBrowser({ ...opts, origin: opts.origin ?? CLOUD }, listeners);
@@ -432,6 +435,41 @@ test('a dev flavor served from the cloud origin never self-registers from its UR
 	assert.deepEqual(fetched, [], 'no request was made');
 	assert.equal(loader.isDevRemote('org_bare'), false);
 	await assert.rejects(loader.waitForDevRemote('org.bare'), /loopback dev server/, 'the hold falls into its published fallback instead of waiting 30s');
+});
+
+test("an authored preview page (the web App Builder's blob page: no rrdev=1, a framed session that starts empty) is a dev preview locked to its boot config's app: its load is held for the builder's registration until the hold's deadline, and nothing probes a URL convention or fails the hold", async (t) => {
+	const fetched: string[] = [];
+	globalThis.fetch = async (input: string | URL | Request): Promise<Response> => {
+		fetched.push(String(input));
+		return new Response('{}', { status: 404 });
+	};
+	let now = 1_000;
+	t.mock.method(performance, 'now', () => now);
+	// step: the preview iframe (framed, same-origin parent) and the debug tab (top level, opened by the builder)
+	for (const framed of [true, false]) {
+		now = 1_000;
+		// step: a new iframe document starts with an empty frame-local session; earlier cases here left theirs in this module's copy
+		stubBrowser({ framed, origin: 'http://localhost:5565' }, []);
+		gate.sessionScopedStore().clear();
+		await bootShell({ framed, origin: 'http://localhost:5565', sameOriginParent: framed, search: '', bootConfig: { appId: 'pidigits' } });
+		await new Promise((r) => setTimeout(r, 20));
+		const label = framed ? 'framed' : 'top level';
+		assert.equal(gate.tabSession().dev, false, `${label}: the URL and the tab session say nothing`);
+		assert.equal(loader.isDevPreviewPage(), true, `${label}: the boot config makes it a dev preview`);
+		assert.equal(loader.previewLockedAppId(), 'pidigits', label);
+		// step: the layout holds its loading state for the locked app instead of the unresolvable screen (ShellLayout devPending)
+		assert.equal(loader.isDevPreviewPending('pidigits'), true, label);
+		assert.equal(loader.isDevPreviewPending('other'), false, `${label}: only the locked app is held`);
+		const outcome = await Promise.race([
+			loader.waitForDevRemote('pidigits').then(() => 'registered', () => 'failed'),
+			new Promise<string>((r) => setTimeout(() => r('waiting'), 20)),
+		]);
+		assert.equal(outcome, 'waiting', `${label}: the hold waits for the builder`);
+		// step: past the deadline the hold ends, and the screen names the dev build that never came (ShellLayout devLockedApp)
+		now = loader.DEV_REMOTE_TIMEOUT_MS + 1;
+		assert.equal(loader.isDevPreviewPending('pidigits'), false, label);
+	}
+	assert.deepEqual(fetched, [], 'no URL-convention probe');
 });
 
 test('a page on another loopback port gets nothing from a loopback dev shell that holds the seeded token (real listener)', async () => {
