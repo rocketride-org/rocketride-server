@@ -367,7 +367,7 @@ async def test_a_change_after_the_last_look_is_overwritten_as_before(then, accou
     account_stub.review_ladder = False
     account_stub.deployments_versions, account_stub.deployments_get = backend.versions, backend.get
     account_stub.deployments_artifact, account_stub.deployments_set_state = backend.artifact, backend.set_state
-    account_stub.deployments_deploy = backend.deploy
+    account_stub.deployments_deploy, account_stub.deployments_history = backend.deploy, backend.history
     conn, place = _make_conn(_account_info()), {'projectId': 'p', 'teamId': '=team/team-1'}
     await conn._deploy_deploy({}, {**place, 'version': 1})
 
