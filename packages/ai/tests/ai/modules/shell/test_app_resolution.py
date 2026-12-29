@@ -245,21 +245,9 @@ def test_versioned_pipe_active_and_non_raster_files_are_sandboxed_attachments(mo
     assert resp.headers['content-disposition'] == 'attachment'
 
 
-@pytest.mark.parametrize(
-    ('name', 'media_type'),
-    [
-        ('icon.png', None),
-        ('photo.jpg', None),
-        ('anim.gif', None),
-        ('shot.webp', 'image/webp'),
-        ('hero.avif', 'image/avif'),
-    ],
-)
-def test_versioned_pipe_raster_images_stay_inline_and_sandboxed(monkeypatch, name, media_type):
+@pytest.mark.parametrize('name', ['icon.png', 'photo.jpg', 'anim.gif', 'shot.webp', 'hero.avif'])
+def test_versioned_pipe_raster_images_stay_inline_and_sandboxed(monkeypatch, name):
     """Passive raster images stay viewable inline while still carrying sandbox CSP and nosniff."""
-    # Patch types that may be absent from minimal OS mime.types or older stdlib tables.
-    if media_type is not None:
-        monkeypatch.setattr(shell_mod.mimetypes, 'guess_type', lambda _path: (media_type, None))
     client = _client(monkeypatch, files={f'pipe/acme.doc/v4/dir/{name}': b'\x89PNG'})
     resp = client.get(f'/pipelines/acme.doc/v4/{name}')
 
@@ -359,6 +347,33 @@ def test_a_versioned_file_answers_one_byte_range(monkeypatch, headers, status, b
         assert resp.headers['content-length'] == str(len(resp.content))
     if status != 416:
         assert resp.headers['accept-ranges'] == 'bytes'
+
+
+@pytest.mark.parametrize(
+    'method, headers, status, content_range',
+    [('GET', {'Range': 'bytes=0-3'}, 206, 'bytes 0-3/15'), ('HEAD', {}, 200, None)],
+    ids=['range', 'head'],
+)
+@pytest.mark.parametrize(
+    'url, key',
+    [
+        ('/apps/rocketride.home/v7/page.html', 'app/rocketride.home/v7/dir/page.html'),
+        ('/pipelines/acme.doc/v4/page.html', 'pipe/acme.doc/v4/dir/page.html'),
+    ],
+    ids=['app', 'pipe'],
+)
+def test_a_range_or_head_of_an_html_file_is_still_a_sandboxed_download(
+    monkeypatch, url, key, method, headers, status, content_range
+):
+    """The 206 and the HEAD answer carry the same protective headers as the whole file."""
+    client = _client(monkeypatch, files={key: b'<h1>hello</h1>\n'})
+
+    resp = client.request(method, url, headers=headers)
+
+    assert resp.status_code == status
+    assert resp.headers.get('content-range') == content_range
+    assert resp.headers['content-disposition'] == 'attachment'
+    assert 'sandbox' in resp.headers['content-security-policy']
 
 
 def test_a_video_carries_a_validator_and_resumes_under_it(monkeypatch):
