@@ -129,9 +129,11 @@ CASES = {
     'llm_openai_api': (
         'openai_client.py',
         {
-            'refused key': (_refused, 'Invalid API key.'),
-            'rate limit': (_limited, 'Rate limit exceeded. Please try again later.'),
-            'timed out': (lambda: openai.APITimeoutError(request=REQUEST), 'Request to the API timed out.'),
+            **_first_use('OpenAI-Compatible API', 'the endpoint'),
+            'timed out': (
+                lambda: openai.APITimeoutError(request=REQUEST),
+                f'OpenAI-Compatible API: could not reach the endpoint (timed out): {FIX}',
+            ),
         },
     ),
     'llm_qwen': (

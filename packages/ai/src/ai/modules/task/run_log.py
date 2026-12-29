@@ -80,6 +80,7 @@ from ai.constants import (
     CONST_LOG_HISTORY_SECONDS,
     CONST_LOG_STATUS_SAMPLE_SECONDS,
     CONST_LOG_STOP_SEAL_SECONDS,
+    CONST_SHUTDOWN_REASON,
     CONST_LOG_READ_MAX_EVENTS,
     CONST_LOG_READ_MAX_BYTES,
     CONST_LOG_SEGMENT_FETCH_BYTES,
@@ -963,7 +964,7 @@ async def end_live_runs(bound_seconds: float = CONST_LOG_STOP_SEAL_SECONDS, *, d
             # end_run takes the writer's lock, so an end already in flight is
             # waited for here, and finds the writer closed (or retries a pending flush)
             if stored is None or writer.has_pending_flush:
-                stored = await writer.end_run('interrupted', 'the server stopped', reason='shutdown')
+                stored = await writer.end_run('interrupted', 'the server stopped', reason=CONST_SHUTDOWN_REASON)
             if not stored:
                 if writer.has_pending_flush:
                     await writer._tear_down()
@@ -2522,6 +2523,7 @@ class RunLogWriter:
                     teamId=self._team_id,
                 )
             )
+            prev_end_time = self._control.get('endTime')
             self._append_event(begin)
             self._active_has_chapter_start = True
 
@@ -2533,10 +2535,10 @@ class RunLogWriter:
             # the honest completion the dead process never wrote (self-healing
             # on every open).
             chapters: List[Dict[str, Any]] = self._control.setdefault('chapters', [])
-            stream_last = float(self._control.get('endTime') or begin['body']['eventTime'])
+            stream_last = float(prev_end_time) if prev_end_time is not None else float(begin['body']['eventTime'])
             for chapter in chapters:
                 if chapter.get('endTime') is None:
-                    dangling_end = min(stream_last, begin['body']['eventTime'])
+                    dangling_end = min(stream_last, float(begin['body']['eventTime']))
                     # Never end a chapter before it began (clock edge cases).
                     chapter['endTime'] = max(dangling_end, float(chapter.get('beginTime') or 0))
                     chapter['outcome'] = 'interrupted'
@@ -3021,16 +3023,9 @@ class RunLogWriter:
             # continuous truth again.
             self._kf_complete = True
 
-        # A live reader reads this writer's catalog: one that names no active segment (a delete-all discarded it)
-        # names this one at once, not from the next control write on
-        if self._control.get('active') is None:
-            self._control['active'] = {
-                'id': seg_id,
-                'startTime': self._active_start_time,
-                'endTime': self._control.get('endTime'),
-                'chapterStart': self._active_has_chapter_start,
-                'seq': self._active_start_seq,
-            }
+        # A live reader reads this writer's catalog: name this segment at once (also after a delete-all
+        # discarded the active descriptor), not from the next control write on
+        self._sync_active_descriptor()
 
     def _track(self, message: Dict[str, Any]) -> None:
         """Advance the continuum's lastSeq and time span from one stamped event (before encoding)."""
@@ -3052,6 +3047,7 @@ class RunLogWriter:
         # The chapter marker (the sequence and times were tracked before encoding)
         if message.get('event') == 'apaevt_log_lifecycle' and message.get('body', {}).get('action') == 'run-begin':
             self._active_has_chapter_start = True
+            self._sync_active_descriptor()
 
         # Size seal AFTER the write (write-then-check): checking before would
         # loop forever on any event larger than the segment target — an
@@ -3344,6 +3340,7 @@ class RunLogWriter:
         self._active_start_time = None
         self._active_start_seq = None
         self._active_has_chapter_start = False
+        self._sync_active_descriptor()
 
         self._upload_queue.append(seg_id)
         self._apply_retention()
@@ -3441,6 +3438,14 @@ class RunLogWriter:
         except Exception as e:
             self._debug(f'run-log {self._stream}: failed deleting evicted segment {seg_id}: {e}')
 
+    def _warn(self, detail: str) -> None:
+        """Report a run-log failure to both the debug channel and the server log at warning level."""
+        message = f'run-log {self._stream}: {detail}'
+        self._debug(message)
+        from rocketlib import warning
+
+        warning(message)
+
     async def _drain_uploads(self) -> bool:
         """
         Upload queued sealed segments (oldest first).
@@ -3476,7 +3481,7 @@ class RunLogWriter:
                 except Exception as e:
                     # Leave it queued — reads still serve from the spool copy.
                     self._last_store_error = str(e)
-                    self._debug(f'run-log {self._stream}: upload of segment {seg_id} failed (will retry): {e}')
+                    self._warn(f'upload of segment {seg_id} failed (will retry): {e}')
                     return False
                 # Evicted while the upload was awaited (retention on an append,
                 # or a reader's delete): it was still spooled, so neither
@@ -3565,7 +3570,7 @@ class RunLogWriter:
         except asyncio.CancelledError:
             return
         except Exception as e:
-            self._debug(f'run-log {self._stream}: worker error: {e}')
+            self._warn(f'worker error: {e}')
         finally:
             if self._worker is asyncio.current_task():
                 self._worker = None
@@ -3766,6 +3771,20 @@ class RunLogWriter:
     # CONTROL FILE
     # =========================================================================
 
+    def _sync_active_descriptor(self, control: Optional[Dict[str, Any]] = None) -> None:
+        """Keep ``control['active']`` (``self._control`` by default) in sync with the open active segment."""
+        target = self._control if control is None else control
+        if self._active_path is not None:
+            target['active'] = {
+                'id': int(target.get('nextSegmentId', 0)),
+                'startTime': self._active_start_time,
+                'endTime': target.get('endTime'),
+                'chapterStart': self._active_has_chapter_start,
+                'seq': self._active_start_seq,
+            }
+        else:
+            target.pop('active', None)
+
     async def _write_control(self, control: Optional[Dict[str, Any]] = None) -> bool:
         """
         Persist the control file to the store (single-writer, whole-object).
@@ -3780,16 +3799,7 @@ class RunLogWriter:
         # active descriptor — only mid-run state lives here, and only that
         # mid-run tail dies with the container (accepted crash-loss window).
         target = self._control if control is None else control
-        if self._active_path is not None:
-            target['active'] = {
-                'id': int(target.get('nextSegmentId', 0)),
-                'startTime': self._active_start_time,
-                'endTime': target.get('endTime'),
-                'chapterStart': self._active_has_chapter_start,
-                'seq': self._active_start_seq,
-            }
-        else:
-            target.pop('active', None)
+        self._sync_active_descriptor(target)
 
         try:
             # One request: cancelled (a bounded stop), it leaves the stored control as it was
@@ -3807,7 +3817,7 @@ class RunLogWriter:
             return True
         except Exception as e:
             self._last_store_error = str(e)
-            self._debug(f'run-log {self._stream}: control write failed: {e}')
+            self._warn(f'control write failed: {e}')
             return False
 
 
@@ -4416,7 +4426,17 @@ class RunLogReader:
             'segments' (startTime/endTime/chapterStart only — the activity
             spans), 'startTime', 'endTime', 'horizonSeq', 'completed'.
         """
-        control = await self._load_control()
+        key = writer_key(self._scope_id, self._stream)
+        writer = WRITERS.get(key)
+        if writer is not None and not writer.is_opening and writer._control:
+            control = writer._control
+        else:
+            async with stream_lock(key):
+                writer = WRITERS.get(key)
+                if writer is not None and not writer.is_opening and writer._control:
+                    control = writer._control
+                else:
+                    control = await self._load_control()
         spans = [
             {
                 # id + seq make the spans directly addressable by the raw
@@ -4429,13 +4449,33 @@ class RunLogReader:
             }
             for seg in self._routable_segments(control)
         ]
+        chapters = control.get('chapters', [])
+        completed = control.get('completed', True)
+        if writer is None:
+            stream_last = control.get('endTime')
+            chapters = [
+                (
+                    {
+                        **ch,
+                        'endTime': max(
+                            float(stream_last) if stream_last is not None else float(ch.get('beginTime') or 0),
+                            float(ch.get('beginTime') or 0),
+                        ),
+                        'outcome': 'interrupted',
+                    }
+                    if ch.get('endTime') is None
+                    else ch
+                )
+                for ch in chapters
+            ]
+            completed = True
         return {
-            'chapters': control.get('chapters', []),
+            'chapters': chapters,
             'segments': spans,
             'startTime': control.get('startTime'),
             'endTime': control.get('endTime'),
             'horizonSeq': control.get('horizonSeq', 0),
-            'completed': control.get('completed', True),
+            'completed': completed,
         }
 
     @staticmethod

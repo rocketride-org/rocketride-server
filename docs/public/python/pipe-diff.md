@@ -1,6 +1,7 @@
 ---
 title: Pipeline Diff (rocketride diff)
 sidebar_label: Pipeline Diff
+description: "rocketride diff compares .pipe files by behavior and leaves out canvas position and viewport churn that a plain git diff shows."
 sidebar_position: 14
 ---
 

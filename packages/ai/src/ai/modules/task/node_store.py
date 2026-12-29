@@ -313,27 +313,39 @@ async def requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
 
 
 async def _read_requirement_files(node: Dict[str, Any]) -> Dict[str, str]:
-    """Read a node version's requirement files: its ``dist/`` folder's, else its package's."""
+    """Read a node version's requirement files: its ``dist/`` copy when verified by digest, else its package's."""
     from ai.account.deployment_backend import artifact_content_dir
     from ai.account.node_deploy import read_package
     from ai.account.store import Store
-    from ai.common.node_packages import is_requirement_file, node_files
+    from ai.common.node_packages import NodePackageInvalid, content_digest, is_requirement_file, node_files
 
-    # Step 1: the files kept apart from the package. The listing names every file under the folder by its
-    # path in the store
-    store = Store.instance()._store
-    root = f'{artifact_content_dir(str(node.get("artifactPath") or ""))}/dist/'
-    found: Dict[str, bytes] = {}
-    for path in await store.list_files(root):
-        if path.startswith(root) and is_requirement_file(path[len(root) :]):
-            found[path[len(root) :]] = await store.read_bytes(path)
+    # Step 1: the files kept apart from the package, trusted only when the version records a
+    # requirementsSha256 digest and the dist/ copy matches it byte for byte.
+    req_sha = str(node.get('requirementsSha256') or '')
+    if req_sha:
+        store = Store.instance()._store
+        root = f'{artifact_content_dir(str(node.get("artifactPath") or ""))}/dist/'
+        found: Dict[str, bytes] = {}
+        for path in await store.list_files(root):
+            if path.startswith(root) and is_requirement_file(path[len(root) :]):
+                found[path[len(root) :]] = await store.read_bytes(path)
+        if content_digest(found) == req_sha:
+            return {rel: found[rel].decode('utf-8') for rel in sorted(found)}
+        warning(
+            f'NODE_REQUIREMENTS_DIGEST_MISMATCH: {node.get("nodeId") or node.get("module")} '
+            'dist/ requirement files do not match its digest; reading from package'
+        )
 
-    # Step 2: none there: a version stored before they were kept apart, or a node that has none. The
-    # package holds the whole node folder, so it answers both
-    if not found:
-        with zipfile.ZipFile(io.BytesIO(await read_package(node))) as archive:
-            files = node_files(archive, str(node.get('module') or ''))
-        found = {rel: data for rel, data in files.items() if is_requirement_file(rel)}
+    # Step 2: no requirementsSha256 (stored before the digest was recorded) or dist/ did not match:
+    # read from the package and verify it against the version's sha256.
+    with zipfile.ZipFile(io.BytesIO(await read_package(node))) as archive:
+        files = node_files(archive, str(node.get('module') or ''))
+    expected_sha = str(node.get('sha256') or '')
+    if expected_sha and content_digest(files) != expected_sha:
+        raise NodePackageInvalid(
+            f'Node {node.get("nodeId") or node.get("module")}: package digest does not match {expected_sha}'
+        )
+    found = {rel: data for rel, data in files.items() if is_requirement_file(rel)}
 
     # As stored: a file that is not UTF-8 raises, never a guess at its text
     return {rel: found[rel].decode('utf-8') for rel in sorted(found)}

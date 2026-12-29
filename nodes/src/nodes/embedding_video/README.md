@@ -69,18 +69,13 @@ MP4 (`video/mp4`), AVI (`video/x-msvideo`), QuickTime (`video/quicktime`), and W
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `embedding.duration` | `number` | **Duration (in seconds) for frame extraction (0=end of video)** | `0` |
-| `embedding.interval` | `number` | **Interval (in seconds) between frames**<br/>Time in seconds between extracted frames | `5` |
-| `embedding.maxVideoSizeMB` | `number` | **Maximum video file size (MB)**<br/>Maximum allowed video file size in megabytes. Videos exceeding this limit will be rejected. | `500` |
-| `embedding.max_frames` | `number` | **Maximum number of frames to extract (0=unlimited)**<br/>Limit the total number of frames extracted from the video. Set to 0 for unlimited. | `50` |
-| `embedding.model` | `string` | **Model name**<br/>Hugging Face model to use for frame embedding |  |
-| `embedding.profile` | `string` | **Model**<br/>Embedding model for video frames | `"openai-patch16"` |
-| `embedding.start_time` | `number` | **Start time (in seconds) for frame extraction (0=beginning)** | `0` |
-
-## Dependencies
-
-- `transformers`
-- `accelerate`
+| `profile` | `string (selector)` | **Model**<br/>Embedding model for video frames<br/>One of: `custom`, `openai-patch16`, `openai-patch32`, `google16x224` | `"openai-patch16"` |
+| `custom.model` | `string` | **Model name**<br/>Hugging Face model to use for frame embedding |  |
+| `extraction.interval` | `number` | **Interval (in seconds) between frames**<br/>Time in seconds between extracted frames | `5` |
+| `extraction.max_frames` | `integer` | **Maximum number of frames to extract (0=unlimited)**<br/>Limit the total number of frames extracted from the video. Set to 0 for unlimited. | `50` |
+| `extraction.start_time` | `number` | **Start time (in seconds) for frame extraction (0=beginning)** | `0` |
+| `extraction.duration` | `number` | **Duration (in seconds) for frame extraction (0=end of video)** | `0` |
+| `extraction.maxVideoSizeMB` | `number` | **Maximum video file size (MB)**<br/>Maximum allowed video file size in megabytes. Videos exceeding this limit will be rejected. | `500` |
 
 ## Source
 

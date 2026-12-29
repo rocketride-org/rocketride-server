@@ -1,3 +1,7 @@
+---
+description: "Contributor overview of RocketRide nodes: what a node is, how nodes connect, and how to add, prototype and publish a new node."
+---
+
 # Pipeline Nodes
 
 A node is the unit you build pipelines from. Each one does a single job (parse a

@@ -291,7 +291,13 @@ def test_a_responses_stream_that_fails_after_its_first_text_raises_the_mapped_er
 def test_a_conversation_stream_that_fails_after_its_first_text_raises_the_mapped_error():
     """The turn and item path (``_converse``): text reached the caller, so the failure is mapped as its retry's would be."""
     import pytest
-    from langchain_core.messages import AIMessageChunk, HumanMessage
+
+    # _converse streams real langchain messages; stand-ins for the two classes would prove nothing about it
+    messages = pytest.importorskip(
+        'langchain_core.messages',
+        reason='langchain_core is not installed (a node dependency; the saas Server Tests job does not carry it)',
+    )
+    AIMessageChunk, HumanMessage = messages.AIMessageChunk, messages.HumanMessage
 
     pieces = [AIMessageChunk(content='The first words of it. '), AIMessageChunk(content='More')]
     chat = _MappingChat(_FailingStream(pieces, TimeoutError('read')))

@@ -1,5 +1,6 @@
 ---
-title: Error Handling
+title: "Error Handling (Python SDK)"
+sidebar_label: Error Handling
 sidebar_position: 9
 description: "What the RocketRide Python SDK raises and when: authentication, connection, pipe and command errors, plus the exception hierarchy."
 ---
@@ -26,6 +27,8 @@ What the SDK raises, when, and how to catch it.
 | `Answer.getJson()` on non-JSON content | `ValueError` |
 
 With a `request_timeout` on the client or a timeout on the call, a request the server does not take and answer in time fails with the message `Request timed out after <n>ms`, where `<n>` is the timeout in milliseconds. The timeout covers sending the request as well as waiting for its answer, so a server that has stopped reading cannot hold a send past it; a streamed write's frames are held to the client's `request_timeout` the same way. With neither (the default), it waits for an answer.
+
+**`connect()` times out or cannot connect.** The error is a `ConnectionError` whose message is the socket error (for example `timed out during opening handshake`), or `asyncio.TimeoutError` when the login request after the handshake exceeds your `timeout`; neither names the address. Print the `uri` you passed to `RocketRideClient`, and for a self-hosted engine check that it answers before you look at your code: `curl -s -o /dev/null -w '%{http_code}\n' http://<host>:<port>/version` (the host and port from that `uri`, https for a `wss://` uri) returns `200` when the engine is up (`/version` needs no key). If that works, the engine is up and the address is right; the problem is then the key, the client version, or a proxy in front of the engine that does not pass the WebSocket upgrade on `/task/service` (a proxy can answer `/version` and still refuse the upgrade). If it does not, start the engine or fix the address first. See [Start an engine and check it](/quickstart/sdk-integration#start-an-engine-and-check-it).
 
 `disconnect()` waits at most 5 seconds for the server to take and answer `deauth`, then closes the connection anyway; that timeout does not raise, though a failure while closing the connection still can.
 
@@ -84,8 +87,10 @@ error context, plus `code` and `hint`:
   the request, and the message says what to do: send it again when its
   engine stopped before taking it; after an operator stopped the engine,
   call again by address on a new pipe; at the organization's limit of
-  active runs, stop one or wait, then start again; with `mayHaveRun: true` the run was withdrawn
-  while your pipe was open on it, the request may have run in part, and
+  active runs, stop one or wait, then start again; while the server is stopping,
+  call again once it is back; with `mayHaveRun: true` the run was withdrawn
+  while your pipe was open on it, or the server's stop ended the run of a
+  scan or listener source as it started: it may have run in part, and
   whether to send it again is your call),
   `TASK_PERMISSION_DENIED` (the address or control id names something you may
   not reach: a control id not yours or gone, a team or org root that is not

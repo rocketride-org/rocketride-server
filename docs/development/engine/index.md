@@ -1,3 +1,7 @@
+---
+description: "Contributor overview of the RocketRide engine: the C++ core that runs JSON pipeline tasks through a plugin architecture."
+---
+
 # RocketRide Engine
 
 The RocketRide Engine is a high-performance, modular data processing engine built in C++17. It executes JSON/manifest-based tasks through a plugin architecture, supporting data pipelines, multi-source data access, metadata indexing, file classification, and network communication.

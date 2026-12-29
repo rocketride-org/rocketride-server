@@ -53,9 +53,8 @@ def test_a_released_hold_ends_the_engine_level_door_handles(monkeypatch):
     monkeypatch.setattr(doors_service, 'end_binding', lambda engine_id, cid: ended.append((engine_id, cid)))
     engine = TaskEngine.__new__(TaskEngine)
     engine._holds = {'=control/aaaa': True}
-    # A hold's end also drops the control's status notes (release pops them): the stand-in holds none
-    engine._control_notes = {}
     engine._bindings = {}
+    engine._control_notes = {}
     engine._task_metrics = None
     engine.engine_id = 7
     engine._server = SimpleNamespace()
@@ -95,6 +94,7 @@ def test_the_engine_records_the_dispatch_flag_with_the_binding_and_reads_it_back
 
     engine = TaskEngine.__new__(TaskEngine)
     engine._bindings = {}
+    engine._control_notes = {}
     engine._task_metrics = None
     engine.engine_id = 7
     install(None)
@@ -114,6 +114,7 @@ def _admitting_server():
 
     engine = TaskEngine.__new__(TaskEngine)
     engine._bindings = {}
+    engine._control_notes = {}
     engine._task_metrics = None
     engine._holds = {'=control/aaaa': True}
     engine.engine_id = 7

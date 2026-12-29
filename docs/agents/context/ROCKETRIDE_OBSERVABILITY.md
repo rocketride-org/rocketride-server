@@ -1,3 +1,7 @@
+---
+description: "How an external service reads RocketRide runtime logs, lifecycle events and pipeline traces: endpoints, authentication and the events the server sends."
+---
+
 # RocketRide Observability & Tracing Integration Guide
 
 This document describes how an external service (e.g. an "agents database") consumes
@@ -689,9 +693,9 @@ runs; the live-broadcast equivalents are the `apaevt_task` begin/end events.
 // Run ended
 {
   action: "run-end",
-  outcome: "ok" | "error" | "cancelled",
+  outcome: "ok" | "error" | "cancelled" | "interrupted",  // interrupted: the server stopped under the run
   detail: string,              // human-readable exit message
-  reason?: "user" | "ttl"      // why a requested stop happened
+  reason?: string              // why a requested stop happened: "user", "ttl", "shutdown" (the server's own), ...
 }
 
 // A call put the run on the version its rung publishes now (the chapter
@@ -817,8 +821,8 @@ if (org) {
   one, this lists them all. A pinned version's run (`:<version>`) logs into a
   continuum of its own that is not listed: open it with `version`.
 - **`chapters`** returns per-run `beginTime`, `beginSeq`, `endTime` (null
-  while the run is live), `outcome` (`"ok" | "error" | "cancelled"`, null
-  while live), and `traceLevel` (the run's own level, or a higher one that a
+  while the run is live), `outcome` (`"ok" | "error" | "cancelled" |
+  "interrupted"`, null while live), and `traceLevel` (the run's own level, or a higher one that a
   request in it was recorded at, see 5.3), plus segment activity spans and the retention horizon.
 - **`read`** pages events by seq or time range (`fromSeq`/`toSeq`,
   `fromTime`/`toTime`); a `nextSeq` in the response is your continuation

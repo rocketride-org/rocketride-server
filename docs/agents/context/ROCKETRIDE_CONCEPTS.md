@@ -1,3 +1,7 @@
+---
+description: "The shared RocketRide model for agents: apps, pipelines and components, the workspace, the connection and credentials, and the deploy and publish lifecycle."
+---
+
 # RocketRide Concepts — the shared model
 
 Everything in this file is true across the whole platform — apps, pipelines,
