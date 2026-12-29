@@ -415,7 +415,21 @@ function customTokens(selector, definitions) {
 }
 
 /** "Change the model" section: switch to a listed model, or name one the catalog does not list. */
-function changeModelBlock(dir) {
+/** A README's hand-written text: the generated blocks taken out, so a model id they list does not count as named. */
+function handWritten(doc) {
+	let text = doc;
+	for (const [start, end] of [
+		[START, END],
+		[MODEL_START, MODEL_END],
+	]) {
+		const s = text.indexOf(start);
+		const e = text.indexOf(end);
+		if (s !== -1 && e > s) text = text.slice(0, s) + text.slice(e + end.length);
+	}
+	return text;
+}
+
+function changeModelBlock(dir, docPath) {
 	const found = modelService(dir);
 	if (!found) return '';
 	const { data, definitions, selector } = found;
@@ -428,7 +442,12 @@ function changeModelBlock(dir) {
 	const listed = Object.entries(selector.enum).filter(
 		([key, body]) => key !== 'custom' && !(body && body.deprecated) && !isImage(body),
 	);
-	const pick = listed.find(([key]) => key !== selector.default) || listed[0];
+	// Prefer a model the README's own text names (its Models table), so the example is one the reader can find
+	// there; a model the catalog sync added without a table row is used only when the text names none.
+	const prose = docPath ? handWritten(readFileSync(docPath, 'utf8')) : '';
+	const named = listed.filter(([key]) => prose.includes(`\`${key}\``));
+	const pool = named.length ? named : listed;
+	const pick = pool.find(([key]) => key !== selector.default) || pool[0];
 	if (!pick) return '';
 	const connectionPair = connection ? `"connection": ${JSON.stringify(connection)}, ` : '';
 	const customConfig = connection ? `    "connection": ${JSON.stringify(connection)},\n` : '';
@@ -546,7 +565,7 @@ function main() {
 			continue;
 		}
 		const wrote = injectBlock(docPath, generateBlock(dir, name));
-		if (injectModelBlock(docPath, changeModelBlock(dir)) || wrote) updated++;
+		if (injectModelBlock(docPath, changeModelBlock(dir, docPath)) || wrote) updated++;
 	}
 	console.log(`nodes:docs-generate updated ${updated} docs, skipped ${skipped} without a co-located doc`);
 }

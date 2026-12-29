@@ -80,7 +80,7 @@ The model settings (the selector, a custom model id and its token limits) and ex
 To switch models, set `model` in the node's `config` to a model id from the Models table below. The model's token limits come with it, so nothing else changes:
 
 ```json
-{ "id": "llm_1", "provider": "rocketride.llm_anthropic", "config": { "connection": "Anthropic", "model": "claude-opus-5-6" } }
+{ "id": "llm_1", "provider": "rocketride.llm_anthropic", "config": { "connection": "Anthropic", "model": "claude-fable-5-2" } }
 ```
 
 For a model that is not listed, set `model` to `custom` and give the model id and its context limit under `custom`:
