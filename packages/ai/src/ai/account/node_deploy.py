@@ -95,8 +95,12 @@ _ENGINE_IMPORTED_MODULES = frozenset(
     | {form for name in ('IGlobal', 'IEndpoint', 'IValidator') for form in (f'{name}.py', f'{name}/__init__.py')}
 )
 
-# A requirement line that names an index, a direct reference (name @ ...), a URL or a local path, instead of a package
-_UNSAFE_REQUIREMENT = re.compile(r'^\s*[-.~]|[/\\@]|\bfile:', re.IGNORECASE)
+# A requirement line that names an index, a direct reference (name @ ...), a URL or a local path, instead of a package.
+# uv puts an environment variable's value in for ${NAME} when it installs, so a line holding one could name any of them
+_UNSAFE_REQUIREMENT = re.compile(r'^\s*[-.~]|[/\\@]|\$\{|\bfile:', re.IGNORECASE)
+
+# A comment as uv reads one: a # at the line's start or after a space. In "pkg#/x" uv reads a path, not a comment
+_REQUIREMENT_COMMENT = re.compile(r'(?:^|[ \t])#.*')
 
 # The drawing an icon may hold; the canvas inlines it, so nothing that runs, loads or styles the page
 _SVG_ELEMENTS = {
@@ -337,7 +341,7 @@ def inspect_package(data: bytes, developer_id: Optional[str]) -> Dict[str, Any]:
             if text.startswith('\ufeff'):
                 text = text[1:]
             for line in text.splitlines():
-                if '\ufeff' in line or _UNSAFE_REQUIREMENT.search(line.split('#', 1)[0]):
+                if '\ufeff' in line or _UNSAFE_REQUIREMENT.search(_REQUIREMENT_COMMENT.sub('', line)):
                     raise NodePackageInvalid(f'{name}: {line.strip()!r} is not a package name')
         # A module the engine imports by name that does not compile fails every run: compiled here, never run
         elif name in _ENGINE_IMPORTED_MODULES:

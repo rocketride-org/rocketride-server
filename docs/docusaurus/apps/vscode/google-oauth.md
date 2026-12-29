@@ -1,5 +1,6 @@
 ---
 title: Google Account Sign-In
+description: "How the Login with Google button works for nodes that call Google services, such as the Gmail tool, from the VS Code extension."
 sidebar_position: 4
 ---
 

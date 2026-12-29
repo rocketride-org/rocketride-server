@@ -161,13 +161,12 @@ list while still returning the raw response under `result`.
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `hydradb.collection` | `string` | **Collection**<br/>Collection scope within the database (per-user/workspace partition for memories). Every tool call stays in it: a call cannot name another. | `"default"` |
-| `hydradb.max_results` | `integer` | **Max results**<br/>Default maximum number of results returned by recall_memory. | `10` |
-| `hydradb.profile` | `string` |  | `"default"` |
+| `collection` | `string` | **Collection**<br/>Collection scope within the database (per-user/workspace partition for memories). Every tool call stays in it: a call cannot name another. | `"default"` |
+| `max_results` | `integer` | **Max results**<br/>Default maximum number of results returned by recall_memory. | `10` |
 
 ## Dependencies
 
-- `requests`
+- `httpx`
 
 ## Source
 

@@ -5,7 +5,7 @@
      stages assets/, so a relative image link here would 404 on the
      published page. Keep this one banner absolute. -->
 <p align="center">
-  <img src="https://raw.githubusercontent.com/rocketride-org/rocketride-server/main/docs/public/mcp/stdio/assets/banner-mcp.png" alt="RocketRide MCP Server" width="900" />
+  <img src="https://raw.githubusercontent.com/rocketride-org/rocketride-server/main/docs/public/mcp/stdio/assets/banner-mcp.png" alt="RocketRide MCP Server" width="900" height="352" />
 </p>
 
 <p align="center">
@@ -13,14 +13,14 @@
 </p>
 
 <p align="center">
-  <a href="https://glama.ai/mcp/servers/rocketride-org/rocketride-server"><img src="https://glama.ai/mcp/servers/rocketride-org/rocketride-server/badges/score.svg" alt="Glama MCP Score" /></a>
+  <a href="https://glama.ai/mcp/servers/rocketride-org/rocketride-server"><img src="https://glama.ai/mcp/servers/rocketride-org/rocketride-server/badges/score.svg" alt="Glama MCP Score" width="110" height="20" /></a>
 </p>
 
 <p align="center">
   <a href="https://pypi.org/project/rocketride-mcp/"><img src="https://img.shields.io/pypi/v/rocketride-mcp?color=222223&label=PyPI" alt="PyPI" /></a>
   <a href="https://github.com/rocketride-org/rocketride-server"><img src="https://img.shields.io/github/stars/rocketride-org/rocketride-server?style=flat&color=238636&label=GitHub&logo=github&logoColor=white" alt="GitHub" /></a>
-  <a href="https://discord.gg/PMXrtenMsY"><img src="https://img.shields.io/badge/Discord-Join-370b7a?logo=discord&logoColor=white" alt="Discord" /></a>
-  <a href="https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE"><img src="https://img.shields.io/badge/License-MIT-41b6e6" alt="MIT License" /></a>
+  <a href="https://discord.gg/PMXrtenMsY"><img src="https://img.shields.io/badge/Discord-Join-370b7a?logo=discord&logoColor=white" alt="Discord" width="99" height="20" /></a>
+  <a href="https://github.com/rocketride-org/rocketride-server/blob/develop/LICENSE"><img src="https://img.shields.io/badge/License-MIT-41b6e6" alt="MIT License" width="82" height="20" /></a>
 </p>
 
 > [!WARNING]
@@ -127,6 +127,7 @@ Tool results include both human-readable text and structured data:
 
 - **Text content**: Confirmation message plus extracted text from the pipeline result
 - **Structured content**: Raw pipeline result in `structuredContent.result` for programmatic access
+- **Media**: every image, audio and video the pipeline returns, an answer's media item and a Return Image, Return Audio or Return Video entry alike, comes as a `resource_link` block to the stored file, never as bytes. Media the pipeline returned by value is stored in your `.tmp` folder first (`.tmp/<32 hex digits><ext>`, with a link valid for one hour), and its entry in `structuredContent.result` then holds `mimeType`, `path`, `url` and `urlExpires`. A `data:` url counts as bytes by value: it is never sent. An app on a protocol version before 2025-06-18 gets no `resource_link` blocks: the link is in the result's JSON. One result stores at most 100 files and 64 MiB. Media past that, or media the store refuses (no `.tmp`, a failed write), is described by its `mimeType` and `size` with `inline: true` and an `unlinked` note, still without its bytes. A Return lane entry's `metadata` keeps only numbers, booleans and strings of up to 256 characters (no `data:` url), and none of it past 4,096 characters.
 
 ## MCP Resources
 
@@ -231,13 +232,15 @@ result = await session.get_prompt(
 
 These are the install and config commands for the deprecated `rocketride-mcp` package. New setups should use the built-in server above.
 
+There is no `rocketride mcp --transport stdio` command: the `rocketride` CLI does not start an MCP server. The stdio server is the separate `rocketride-mcp` package, and its command is `rocketride-mcp`.
+
 ### Installation
 
 ```bash
 pip install rocketride-mcp
 ```
 
-Requires Python 3.10+ and `rocketride` >= 1.0.4. Then configure your MCP client (see the client examples below) and ask your AI assistant to process files through your running RocketRide pipelines.
+Requires Python 3.10+ and `rocketride` >= 2.0.0. Then configure your MCP client (see the client examples below) and ask your AI assistant to process files through your running RocketRide pipelines.
 
 ### Configuration
 
@@ -300,7 +303,11 @@ Add to `.cursor/mcp.json` in your workspace:
 claude mcp add rocketride -- rocketride-mcp
 ```
 
-Set `ROCKETRIDE_URI` and `ROCKETRIDE_AUTH` in your environment before running.
+Set `ROCKETRIDE_URI` and `ROCKETRIDE_AUTH` in your environment before running, or pass them to the server with `-e`:
+
+```bash
+claude mcp add rocketride -e ROCKETRIDE_URI=ws://localhost:5565 -e ROCKETRIDE_AUTH=your-api-key -- rocketride-mcp
+```
 
 #### Command line
 

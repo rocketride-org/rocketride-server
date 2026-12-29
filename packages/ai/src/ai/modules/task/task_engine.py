@@ -89,8 +89,10 @@ from ai.constants import (
     CONST_ISOLATED_ARG,
     CONST_CANCEL_WAIT_TIMEOUT_SECONDS,
     CONST_STOP_WAIT_TIMEOUT,
+    CONST_SHUTDOWN_REASON,
     CONST_STATUS_UPDATE_FREQ,
     CONST_MAX_READY_TIME,
+    CONST_METRICS_SIGNAL_WAIT,
     CONST_READY_POLL_INTERVAL,
     CONST_STATUS_UPDATE_CANCEL_TIMEOUT,
     CONST_FAILURE_RECORD_TIMEOUT,
@@ -153,7 +155,7 @@ from .task_home import (
     task_home_env,
 )
 from .launcher.base import CONST_AUTOTERM_FLAG, CONST_ENGINE_SET_ARGS, CONST_LAUNCH_LINE_FLAG
-from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, wait_through_cancels
+from .launcher.base import CONST_CONTAINER_ENGINE_DIR, CONST_ENVS_DIR, finish_through_cancels, wait_through_cancels
 from .launcher.base import TOLD_NOT_STARTED, LauncherError
 from .engine_key import (
     IndexMap,
@@ -2244,6 +2246,10 @@ class TaskEngine(DAPBase):
     # holder reads the end (holder_exit_text) goes by it, not by a stop asked for after the end; None before an end
     _ended_stop: Optional[Tuple[Optional[str]]] = None
 
+    # This run's start failed before its runtime returned a launch, and not because the server stops: that stop, come
+    # while the failure was undone or since, is not why the run ended (_teardown)
+    _failed_by_itself = False
+
     # The runtime's start while it runs (start_task): a stop cancels it, and the runtime removes what it made
     _launching: Optional[asyncio.Task] = None
 
@@ -2597,6 +2603,9 @@ class TaskEngine(DAPBase):
         self._in_flight: int = 0
         self._in_flight_zero: Optional[asyncio.Event] = None
         self._drain_aborted: bool = False
+        # A stop that waits for no billing was asked for (stop_task), and what ends such a wait under way
+        self._signal_at_once: bool = False
+        self._signal_wait_over: Optional[asyncio.Future] = None
 
         # Why the engine is unavailable to its holders (an ops stop), or None
         self.unavailable_reason: Optional[str] = None
@@ -2681,6 +2690,9 @@ class TaskEngine(DAPBase):
         self._pipelineTraceLevel = trace_level
         self._task_name: Optional[str] = _args.get('name', None)
         self._launch: Optional[Launch] = None
+        # The runtime went on to give this run's task what it needs to work (LaunchSpec.hand_over), whether or not
+        # its start then came back with a launch
+        self._handed_over = False
 
         # Status tracking
         self._status = TASK_STATUS()
@@ -3496,7 +3508,9 @@ class TaskEngine(DAPBase):
         except Exception as e:
             self.debug_message(f'Could not answer the task: {e}')
 
-    async def _send_data(self, data: Dict[str, Any], *, stream: bool = False) -> None:
+    async def _send_data(
+        self, data: Dict[str, Any], *, stream: bool = False, on_send: Optional[Callable[[], None]] = None
+    ) -> None:
         """
         Send data requests to task's data communication channel.
 
@@ -3508,8 +3522,23 @@ class TaskEngine(DAPBase):
         waits for that connection and never dials by itself. A task that did
         not report (an older ``node.py``) is connected on first use.
 
+        ``on_send`` is the caller's last word before the frame goes out. It is
+        called once, synchronously, after every wait of this call (the
+        connection, ``_data_lock``, a dial) and with nothing awaited between
+        it and the data client's write of the frame to its socket, so a frame
+        sent to this engine once it has returned is written after this one on
+        the same connection (or on a connection that replaced it, which never
+        had this frame). It is not called when this call refuses the frame
+        before then (the engine ending or draining, no connection, another
+        provider). The data client's own refusal of a connection that has
+        closed or is closing comes after it: the frame is then not written,
+        and this call raises. What ``on_send`` raises goes to the caller, and
+        nothing is written.
+
         Args:
             data: Data processing request
+            stream: The frame is one of a pipe's stream (see above).
+            on_send: Called as described above; None for none.
 
         Returns:
             Response from pipeline's data processing system
@@ -3520,6 +3549,7 @@ class TaskEngine(DAPBase):
             TaskError: TASK_STOPPED with ``mayHaveRun``: the engine ended while it had the request, or before a later
                 frame of a pipe open on it; the request may have run in part, and is never sent again by the server.
             RuntimeError: If the task is not running or the connection fails
+            Exception: What ``on_send`` raised.
         """
         args = data.get('arguments', {})
 
@@ -3528,7 +3558,8 @@ class TaskEngine(DAPBase):
         if self._is_terminating:
             raise await self._kept_by_end(args)
         # While gracefully draining (STOPPING before _is_terminating), allow validated continuation frames for
-        # admitted bindings so open streams can send their final write/close and settle their in-flight bracket
+        # admitted bindings so open streams can send their final write/close and settle their in-flight bracket.
+        # A one-frame request is a binding too, and names no pipe: its cancel reaches it by the stamped id alone
         if getattr(self, 'state', None) is EngineState.STOPPING:
             args_check = data.get('arguments') if isinstance(data, dict) else None
             subcommand = args_check.get('subcommand') if isinstance(args_check, dict) else None
@@ -3539,7 +3570,7 @@ class TaskEngine(DAPBase):
             is_continuation = (
                 not getattr(self, '_drain_aborted', False)
                 and subcommand in ('write', 'write_stream', 'close', 'cancel')
-                and pipe_id is not None
+                and (pipe_id is not None or subcommand == 'cancel')
                 and isinstance(cid, str)
                 and bool(cid)
                 and isinstance(bindings, dict)
@@ -3581,6 +3612,10 @@ class TaskEngine(DAPBase):
             # If one was specified, make sure it matches our pipeline
             if provider and provider != self._provider:
                 raise RuntimeError(f'You are looking for a "{provider}", but this pipeline isn\'t it')
+
+        # The caller's last word: from here nothing is awaited before the client writes the frame
+        if on_send is not None:
+            on_send()
 
         try:
             # A stream frame: an event of this connection's own numbering (build_event), no reply
@@ -4366,6 +4401,11 @@ class TaskEngine(DAPBase):
                 self._end_output()
                 self._teardown_done.set()
 
+    def _mark_run_logs_ending(self) -> None:
+        """Let this run write its own outcome when the server's stop finds its log still open (``end_live_runs``)."""
+        for writer in [*self._run_logs.values(), *self._run_logs_left.values()]:
+            writer.mark_ending()
+
     async def _teardown(self) -> None:
         """
         The body of _terminated(): stop the run's resources, set the terminal
@@ -4380,10 +4420,8 @@ class TaskEngine(DAPBase):
         if zero is not None:
             zero.set()
 
-        # This run's end is on its way: a server stop that finds its writers
-        # now lets this teardown write its own outcome (end_live_runs)
-        for writer in [*self._run_logs.values(), *self._run_logs_left.values()]:
-            writer.mark_ending()
+        # This run's end is on its way
+        self._mark_run_logs_ending()
 
         # What the run was before it ended decides what it becomes: a crash
         # after RUNNING leaves holders dormant, an end before it is a start
@@ -4400,6 +4438,9 @@ class TaskEngine(DAPBase):
         # ended, so the reason is read again after that wait
         stop_reason = self._stop_reason
         end_observed = self._crash is not None or self._launch is None or self._launch.returncode is not None
+        if self._failed_by_itself and stop_reason == CONST_SHUTDOWN_REASON:
+            # The run's record says what the start's error says, and what the scheduler records
+            self._stop_reason = stop_reason = None
 
         # Refused output lines still waiting for their window's summary: a run
         # that ended reports nothing more, and leaves no task behind. Only
@@ -4722,12 +4763,14 @@ class TaskEngine(DAPBase):
         # is recorded; a real termination completes the chapter with its
         # outcome. Best-effort — never blocks or breaks teardown.
         # A ttl-window expiry is SUCCESS: the run stayed up exactly as
-        # configured, then shut down. Only a real stop (or abnormal exit)
-        # reads as cancelled; a crash, or a start that failed, is an error.
+        # configured, then shut down. A run the server's own stop ended was
+        # interrupted, as end_live_runs records the running ones. Only a real
+        # stop (or abnormal exit) reads as cancelled; a crash, or a start that
+        # failed, is an error.
         if (self._crash or start_failed) and stop_reason is None:
             outcome = 'error'
         elif self._status.state == TASK_STATE.CANCELLED.value:
-            outcome = 'ok' if stop_reason == 'ttl' else 'cancelled'
+            outcome = {'ttl': 'ok', CONST_SHUTDOWN_REASON: 'interrupted'}.get(stop_reason, 'cancelled')
         elif self._status.exitCode == 0:
             outcome = 'ok'
         else:
@@ -6680,7 +6723,12 @@ class TaskEngine(DAPBase):
             # Gate billing accumulation on pipeline readiness so users
             # are not charged for startup time (model loading, deps, etc.)
             if self._task_metrics:
-                self._task_metrics.set_service_up(service_up)
+                if service_up:
+                    self._task_metrics.set_service_up(True)
+                else:
+                    # One last reading of what the task used, then the gate closes: the CPU
+                    # since the last sample is the run's tail and is billed
+                    self._task_metrics.close_billing()
 
             # Readiness never touches the notes: they are what the nodes
             # published (merge_status_notes), and a database node announces
@@ -6866,11 +6914,14 @@ class TaskEngine(DAPBase):
         Called when the pipeline reports its service up: the subprocess has
         loaded its pipeline and is ready for data. From here an abnormal exit
         is a crash that leaves the holders dormant (plan 7.2); before it, a
-        failed start is not retried.
+        failed start is not retried. A report that arrives once the run is
+        ending changes nothing: a start cut short must not read as one that
+        succeeded (wait_for_running).
         """
+        if self.state not in (EngineState.NEW, EngineState.STARTING, EngineState.RUNNING):
+            return
         self._status.state = TASK_STATE.RUNNING.value
-        if self.state in (EngineState.NEW, EngineState.STARTING):
-            self.state = EngineState.RUNNING
+        self.state = EngineState.RUNNING
 
     def send_scheduled_updates(self):
         """Mark status as updated for next broadcast cycle."""
@@ -6946,7 +6997,9 @@ class TaskEngine(DAPBase):
             TimeoutError: If no subprocess events for 30 seconds
             TaskError: ``TASK_COMPLETED`` for a completion that is no start
                 (see above); ``TASK_STOPPED`` with the exit message for a run
-                stopped or failed before it confirmed running
+                stopped or failed before it confirmed running;
+                ``TASK_ENGINE_UNAVAILABLE``, reason ``shutdown``, for one
+                the server's own stop ended
         """
         while True:
             # Check current state
@@ -6967,6 +7020,8 @@ class TaskEngine(DAPBase):
 
             # If we were cancelled, throw an error
             if current_state == TASK_STATE.CANCELLED.value:
+                if self._ended_stop == (CONST_SHUTDOWN_REASON,):
+                    raise self._ended_by_the_servers_stop(start=start)
                 raise TaskError(TaskError.STOPPED, self.holder_exit_text('Task was stopped'))
 
             # Calculate timeouts
@@ -7523,12 +7578,15 @@ class TaskEngine(DAPBase):
         # startup failure before the new one exists is not recorded with the
         # old exit code.
         self._launch = None
+        self._handed_over = False
         # The lookups of this start see the definitions of the nodes its pipeline names, seeded and published,
         # as they were resolved for the run's owner when its control was built
         node_store.use({**self.platform_nodes, **self.nodes})
 
         # Whether the runtime refused the launch: the error is then its own
         launch_refused = False
+        # The failure this start ran into by itself, whatever stop or cancel came since (_failed_by_itself)
+        own_failure: Optional[BaseException] = None
         try:
             # Make sure some of our start is initialized in case we are restarting
             self._status.completed = False
@@ -7547,6 +7605,7 @@ class TaskEngine(DAPBase):
             self._crash = None
             self._process_killed = False
             self._start_failed = False
+            self._failed_by_itself = False
             components = (self._pipeline or {}).get('components')
             self._not_a_source = not_a_source_sentence(self.source, components)
             self._node_no_source = not_a_source_sentence(self.source, components, shown="The pipeline's source")
@@ -7561,6 +7620,7 @@ class TaskEngine(DAPBase):
             self.engine_id = self._server.next_engine_id()
             self._is_terminating = False
             self._drain_aborted = False
+            self._signal_at_once = False
             self._reset_channel_state()
             # A writer open that failed is suppressed for the rest of ITS run
             # only: storage may have recovered by this launch
@@ -7711,7 +7771,7 @@ class TaskEngine(DAPBase):
             # environment) found no process to end: honour it here instead of
             # starting one
             if self._stop_reason is not None:
-                raise RuntimeError('the task was stopped before it started')
+                raise self._stopped_before_start()
 
             # This launch's own folder, as its task sees it: under the engine's folder on this host for a
             # child process, under the image's for a container or a pod (which makes it itself)
@@ -7740,6 +7800,7 @@ class TaskEngine(DAPBase):
                     debug_attach=debug_attach,
                     env_dir=env_dir,
                     scrub=self.masked_cut_text,
+                    on_hand_over=self._note_hand_over,
                 )
             )
             # A task of its own, which a stop cancels: a pod can stay Pending for the whole start timeout
@@ -7749,16 +7810,19 @@ class TaskEngine(DAPBase):
                 self._launch = await asyncio.shield(self._launching)
             except asyncio.CancelledError:
                 if not asyncio.current_task().cancelling():
-                    raise RuntimeError('the task was stopped before it started') from None
+                    raise self._stopped_before_start() from None
                 # This start itself was cancelled (the server stopping): so is the runtime's; a launch it made is ended
                 self._cancel_launching()
                 # Waited for through further cancels (a server stop cancels a listener restart twice): the run ends,
                 # and a launch it brings is killed, only once the runtime's start has ended
                 await wait_through_cancels(self._launching)
-                if not self._launching.cancelled() and self._launching.exception() is None:
-                    self._launch = self._launching.result()
-                    self._process_killed = True
-                    self._launch.kill()
+                if not self._launching.cancelled():
+                    own_failure = self._launching.exception()
+                    launch_refused = own_failure is not None
+                    if own_failure is None:
+                        self._launch = self._launching.result()
+                        self._process_killed = True
+                        self._launch.kill()
                 raise
             except Exception:
                 launch_refused = True
@@ -7771,7 +7835,7 @@ class TaskEngine(DAPBase):
             # nothing to end: end the task here
             if self._stop_reason is not None:
                 self._launch.kill()
-                raise RuntimeError('the task was stopped before it started')
+                raise self._stopped_before_start()
 
             # The stdio reader carries the engine's events, and its end is what
             # ends the run (on_disconnected calls _terminated()). A run without
@@ -7868,9 +7932,18 @@ class TaskEngine(DAPBase):
             # is ended by the teardown, which records a failed start: a child
             # that exited 0 by itself meanwhile did not complete a run
             self._start_failed = True
+            # No failure of its own: this start was cancelled, or its error is the one the server's stop gives
+            cut_short = isinstance(e, asyncio.CancelledError) or getattr(e, 'reason', None) == CONST_SHUTDOWN_REASON
+            if self._launch is None and not cut_short:
+                own_failure = e
+            self._failed_by_itself = own_failure is not None
+            # stop_starts leaves an engine that runs already, also while its start still sends the begin event
+            unstopped = self._stop_reason is None and not self._terminated_called
+            if cut_short and unstopped and self._server.is_stopping() is True:
+                self._stop_reason = CONST_SHUTDOWN_REASON
             # Masked before the teardown, which stops masking the values of the controls that let go meanwhile: only
             # the error's first characters, so the mask's work on the loop stays small however large the error is
-            said = repr(e)
+            said = repr(e if own_failure is None else own_failure)
             if len(said) > CONST_STARTUP_FAILURE_KEPT:
                 kept = self.masked_cut_text(said[:CONST_STARTUP_FAILURE_KEPT])
                 more = len(said) - CONST_STARTUP_FAILURE_KEPT
@@ -7892,19 +7965,95 @@ class TaskEngine(DAPBase):
                 # A refusal that names no kind (a port pool used up) is told as the general one, never in its own words
                 launch_line = f'Engine "{self.engine_key}" failed to launch: {said}'
                 reason = e.told if isinstance(e, LauncherError) else TOLD_NOT_STARTED
-            if launch_line:
-                # Before the teardown, which a cancel can cut short: a hosted client is not told what this line says
+            if launch_line and own_failure is not None:
+                # Before the teardown, whatever that runs into: a hosted client is not told what this line says
                 warning(launch_line)
-            await self._terminated()
+            # A cancel that comes meanwhile (a server stop cancels a listener restart) would leave the run log open
+            await finish_through_cancels(self._terminated())
             self.debug_message(failure)
-            if launch_line:
+            # The error says what the run's record says: a launched task fails its start in many ways once the stop
+            # signals it (a closed pipe)
+            ended_by = self._ended_stop[0] if self._ended_stop else self._stop_reason
+            if ended_by == CONST_SHUTDOWN_REASON and not cut_short:
+                raise self._ended_by_the_servers_stop() from e
+            if launch_line and not cut_short:
+                if own_failure is None:
+                    warning(launch_line)
                 raise self._launch_failure(reason) from e
             raise
+
+    def _stopped_before_start(self) -> RuntimeError:
+        """The error of a start that a stop cut short; when it was the server's own stop, it says so."""
+        if self._stop_reason == CONST_SHUTDOWN_REASON:
+            return self._ended_by_the_servers_stop()
+        return RuntimeError('the task was stopped before it started')
+
+    def _ended_by_the_servers_stop(self, *, start: bool = True) -> TaskError:
+        """
+        The error of a start that the server's own stop ended, or of a request that waited for it.
+
+        A source that runs by itself works as soon as the runtime handed its task over, before the runtime's start
+        returns and before the engine reads running: that run may have done some of its work. Any other takes no
+        request before the engine reads running.
+
+        Args:
+            start: False for a request that waited to be served: nothing of it ran.
+        """
+        began = start and self.self_driven and (self._handed_over or self._launch is not None)
+        return TaskError.server_stopping(may_have_run=began, engineKey=self.engine_key)
+
+    def _note_hand_over(self) -> None:
+        """The runtime hands this run's task over (``LaunchSpec.hand_over``)."""
+        self._handed_over = True
 
     def _cancel_launching(self) -> None:
         """Cancel the runtime's start once: a second would cut short the removal of a runtime not guarding its own."""
         if self._launching is not None and not self._launching.cancelling():
             self._launching.cancel()
+
+    async def _sample_before_signal(self, reason: str) -> Optional[asyncio.CancelledError]:
+        """
+        Bill what the task used up to now, before a stop signal may end it.
+
+        The sample is taken while the billing gate is open; one that fails is
+        logged, and the signal goes on. The signal waits
+        ``CONST_METRICS_SIGNAL_WAIT`` for it at most when the user or the TTL
+        stops the task. For any other reason (a consent, a connection or a
+        deployment withdrawn) it does not wait, and such a stop ends the wait
+        of one under way (``stop_task``). A sample not through by then goes on
+        beside the signal, and the engine's down report is read as at any end.
+
+        Args:
+            reason: Why the task is stopped (``stop_task``).
+
+        Returns:
+            The cancel that cut the wait short, which the caller raises once its signal is sent: a
+            stop that was cancelled (the server's shutdown does) still signals the task.
+        """
+        metrics = self._task_metrics
+        if metrics is None:
+            return None
+
+        async def sample() -> None:
+            """The sample; what it fails of is logged."""
+            try:
+                await metrics.sample_now()
+            except Exception as e:  # noqa: BLE001 - a stop never waits on its billing
+                self.debug_message(f'The last reading before the stop signal failed: {e}')
+
+        # Kept: the loop holds no strong reference to a task
+        self._signal_sample = asyncio.ensure_future(sample())
+        self._signal_wait_over = asyncio.get_running_loop().create_future()
+        waits = reason in ('user', 'ttl') and not getattr(self, '_signal_at_once', False)
+        try:
+            await asyncio.wait(
+                {self._signal_sample, self._signal_wait_over},
+                timeout=CONST_METRICS_SIGNAL_WAIT if waits else 0,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        except asyncio.CancelledError as e:
+            return e
+        return None
 
     async def stop_task(self, reason: str = 'user', *, graceful: bool = False) -> None:
         """
@@ -7917,9 +8066,10 @@ class TaskEngine(DAPBase):
         removes what it made, and the start ends the run.
 
         Args:
-            reason: WHY the stop happens — 'user' (explicit request) or
-                'ttl' (the run window elapsed). Drives the recorded run
-                outcome: a ttl expiry is a successful run, not a cancel.
+            reason: WHY the stop happens — 'user' (explicit request),
+                'ttl' (the run window elapsed) or 'shutdown' (the server
+                stops). Drives the recorded run outcome: a ttl expiry is a
+                successful run, not a cancel.
             graceful: When True, wait up to ``CONST_CANCEL_WAIT_TIMEOUT_SECONDS``
                 for in-flight requests to finish before signalling the subprocess.
         """
@@ -7928,6 +8078,12 @@ class TaskEngine(DAPBase):
             zero = getattr(self, '_in_flight_zero', None)
             if zero is not None:
                 zero.set()
+        if reason not in ('user', 'ttl'):
+            # The stop under way holds the lock: its wait for billing ends now (_sample_before_signal)
+            self._signal_at_once = True
+            over = getattr(self, '_signal_wait_over', None)
+            if over is not None and not over.done():
+                over.set_result(None)
 
         try:
             # Prevent race conditions
@@ -7975,6 +8131,8 @@ class TaskEngine(DAPBase):
                     except asyncio.CancelledError:
                         self._is_terminating = True
                         if engine is not None and engine.returncode is None:
+                            # As below: read first, and a second cancel cuts the wait, never the signal
+                            await self._sample_before_signal(reason)
                             with contextlib.suppress(ProcessLookupError):
                                 engine.terminate()
                         raise
@@ -7982,6 +8140,9 @@ class TaskEngine(DAPBase):
                 self._is_terminating = True
 
                 self._cancel_launching()
+                if engine is None:
+                    # The start ends the run once its runtime has undone it, and it may have failed before this stop
+                    self._mark_run_logs_ending()
 
                 # Handle subprocess termination
                 if engine is not None and engine.returncode is None:
@@ -7991,7 +8152,14 @@ class TaskEngine(DAPBase):
                     try:
                         # Phase 1: Graceful termination
                         self.debug_message('Sending termination signal to subprocess')
-                        engine.terminate()
+                        # What the task used up to now is read first: once the signal is taken the
+                        # process, container or pod may be gone before the next sample
+                        cut = await self._sample_before_signal(reason)
+                        try:
+                            engine.terminate()
+                        finally:
+                            if cut is not None:
+                                raise cut
 
                         try:
                             await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)
@@ -7999,7 +8167,12 @@ class TaskEngine(DAPBase):
                         except asyncio.TimeoutError:
                             # Phase 2: Force termination
                             self.debug_message('Graceful termination timed out, force-killing subprocess')
-                            engine.kill()
+                            cut = await self._sample_before_signal(reason)
+                            try:
+                                engine.kill()
+                            finally:
+                                if cut is not None:
+                                    raise cut
 
                             try:
                                 await asyncio.wait_for(engine.wait(), timeout=CONST_CANCEL_WAIT_TIMEOUT_SECONDS)

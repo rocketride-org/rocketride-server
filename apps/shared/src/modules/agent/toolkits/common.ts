@@ -163,28 +163,33 @@ export function secretKind(name: string): SecretKind | null {
 	return TOKEN_WORD.test(joined) ? 'token' : null;
 }
 
-/** Copies a value, hiding its strings when `secret` (a secret-named key sits above it). */
-function redactValue(value: unknown, secret: boolean, hide: (text: string) => string): unknown {
+/**
+ * Copies a value, hiding its strings when a secret-named key sits above it (`kind`), and its numbers too unless that key
+ * is a token's: a number there is a count or a limit (`max_token: 4096`), as in `findSecrets`.
+ */
+function redactValue(value: unknown, kind: SecretKind | null, hide: (text: string) => string): unknown {
 	if (typeof value === 'string') {
 		// a control id (a task row's `token`) is a handle the model passes back, not a secret
-		if (!secret || PLACEHOLDER.test(value) || isControlId(value)) return value;
+		if (kind === null || PLACEHOLDER.test(value) || isControlId(value)) return value;
 		// a marker stands for the value as its file wrote it, which a .pipe writes JSON-escaped
 		const marked = hide(JSON.stringify(value).slice(1, -1));
 		return MARKER.test(marked) ? marked : REDACTED;
 	}
-	if (Array.isArray(value)) return value.map((item) => redactValue(item, secret, hide));
+	if (typeof value === 'number' && kind === 'secret') return REDACTED;
+	if (Array.isArray(value)) return value.map((item) => redactValue(item, kind, hide));
 	if (!isWalkable(value)) return value;
 
 	const out: Record<string, unknown> = {};
 	for (const [key, child] of Object.entries(value)) {
-		out[key] = redactValue(child, secret || secretKind(key) !== null, hide);
+		const own = secretKind(key);
+		out[key] = redactValue(child, kind === 'secret' || own === 'secret' ? 'secret' : (kind ?? own), hide);
 	}
 	return out;
 }
 
 /**
  * Copies a value with every string under a secret-named key (see `secretKind`) replaced by
- * `[redacted]`. That includes `token`: node configs use it for real secrets. `${NAME}`
+ * `[redacted]`, and every number there but a token's (a count). That includes `token`: node configs use it for real secrets. `${NAME}`
  * placeholders, control ids (getTasks and task-status rows carry one as `token`), and file markers stay, and a value `hide` turns into a marker shows as that
  * marker: `[redacted]` copied into a file would be saved over the key. Returns a deep copy;
  * the input is not changed.
@@ -192,7 +197,7 @@ function redactValue(value: unknown, secret: boolean, hide: (text: string) => st
  * @param hide - Hides the values the run's file tools hid.
  */
 export function redactSecrets<T>(value: T, hide: (text: string) => string = (text) => text): T {
-	return redactValue(value, false, hide) as T;
+	return redactValue(value, null, hide) as T;
 }
 
 // =============================================================================
@@ -218,6 +223,8 @@ export interface SecretSpan {
 	sure: boolean;
 	/** The model connection type a key of its shape is issued for (`anthropic`); unset when the shape names no one provider's. */
 	type?: string;
+	/** For a bare number under its key: the quote its replacement needs to stay a JSON string (`"`, or `\"` inside a JSON string). */
+	quote?: string;
 	/** The credential mode of that type the key is, for a type with modes (Google's `apiKey`); unset for a type without. */
 	credentialMode?: string;
 }
@@ -259,8 +266,25 @@ const SHAPES: ReadonlyArray<{ kind: string; sure: boolean; pattern: RegExp; type
 	{ kind: 'a password in a URL', sure: true, pattern: /(?<=\b[a-z][\w+.-]*:\/\/[^\s/:@?#«»]*:)[^\s/@?#«»]+(?=@)/gi },
 ];
 
-/** A JSON string or number under its key, escapes allowed: group 1 is the key, group 2 a string's value as written, group 3 a number. */
-const JSON_FIELD = /"((?:[^"\\\n]|\\.){1,100})"\s*:\s*(?:"((?:[^"\\\n]|\\.)*)"|(-?\d[\d.eE+-]*))/g;
+/**
+ * A JSON string or number under its key, escapes allowed: group 1 is the key, group 2 a string's value as
+ * written, group 3 a number. `slashes` is how many backslashes precede each quote: 0 in plain JSON, 1 in JSON
+ * inside a JSON string (`\"password\": \"…\"`), 3 one string deeper. A backslash of the field's own is then
+ * written `slashes + 1` times, and a line break or tab around the colon is an escape with
+ * `(slashes + 1) / 2` of them.
+ */
+function jsonField(slashes: number): RegExp {
+	const quote = `${slashes > 0 ? '(?<!\\\\)' : ''}\\\\{${slashes}}"`;
+	const plain = '[^"\\\\\\n]';
+	const escape = `\\\\{${slashes + 1}}`;
+	const char = `(?:${plain}|${escape}(?:${escape}|\\\\{${slashes}}"|${plain}))`;
+	const close = `\\\\{${slashes}}"`;
+	const space = slashes > 0 ? `(?:\\s|\\\\{${(slashes + 1) / 2}}[nrt])*` : '\\s*';
+	return new RegExp(`${quote}(${char}{1,100})${close}${space}:${space}(?:${close}(${char}*)${close}|(-?\\d[\\d.eE+-]*))`, 'g');
+}
+
+/** {@link jsonField} at each depth looked at, by its backslashes: plain JSON, and JSON up to three strings deep. */
+const JSON_FIELDS: ReadonlyArray<{ slashes: number; pattern: RegExp }> = [0, 1, 3, 7].map((slashes) => ({ slashes, pattern: jsonField(slashes) }));
 
 /** A plain number. Under a token name it is a count or a limit (`"max_token": "4096"`), not a secret. */
 const NUMBER = /^-?\d+(?:\.\d+)?$/;
@@ -322,15 +346,24 @@ function credentials(text: string): SecretSpan[] {
 			if (!touchesMarker(m.index, m.index + m[0].length)) spans.push({ start: m.index, end: m.index + m[0].length, kind, sure, ...(type ? { type } : {}), ...(credentialMode ? { credentialMode } : {}) });
 		}
 	}
-	for (const m of text.matchAll(JSON_FIELD)) {
-		const [whole, key, quoted, number] = m;
-		const named = secretKind(unescapeJson(key));
-		const raw = quoted ?? number;
-		const value = quoted === undefined ? number : unescapeJson(quoted);
-		// A control id (a run's `token`) is the one secret-named value the model is meant to read. A key that holds a marker is not a key the file had.
-		if (!named || holdsNoSecret(value, named) || isControlId(value) || touchesMarker(m.index, m.index + whole.length)) continue;
-		const end = m.index + whole.length - (quoted === undefined ? 0 : 1);
-		spans.push({ start: end - raw.length, end, kind: `the "${key}" field`, sure: false });
+	for (const { slashes, pattern } of JSON_FIELDS) {
+		// each string around the field escapes it once more
+		const plain = (raw: string): string => {
+			for (let n = slashes; n >= 0; n = n > 0 ? (n - 1) / 2 : -1) raw = unescapeJson(raw);
+			return raw;
+		};
+		const quote = `${'\\'.repeat(slashes)}"`;
+		for (const m of text.matchAll(pattern)) {
+			const [whole, rawKey, quoted, number] = m;
+			const key = plain(rawKey);
+			const named = secretKind(key);
+			const raw = quoted ?? number;
+			const value = quoted === undefined ? number : plain(quoted);
+			// A control id (a run's `token`) is the one secret-named value the model is meant to read. A key that holds a marker is not a key the file had.
+			if (!named || holdsNoSecret(value, named) || isControlId(value) || touchesMarker(m.index, m.index + whole.length)) continue;
+			const end = m.index + whole.length - (quoted === undefined ? 0 : quote.length);
+			spans.push({ start: end - raw.length, end, kind: `the "${key}" field`, sure: false, ...(quoted === undefined ? { quote } : {}) });
+		}
 	}
 	return spans.sort((a, b) => a.start - b.start);
 }
@@ -371,13 +404,14 @@ export function replaceSpans<T extends { start: number; end: number }>(text: str
 
 /**
  * Hides every credential in a text (see `findSecrets`) as `[redacted]`.
- * `${NAME}` placeholders, file markers and the run token stay.
+ * `${NAME}` placeholders, file markers and the run token stay. A number is
+ * replaced by a string, so JSON stays JSON.
  *
  * @param text - Text on its way to the model, the chat or the session file.
  */
 export function redactText(text: string): string {
 	const spans = findSecrets(text);
-	return spans.length === 0 ? text : replaceSpans(text, spans, () => REDACTED);
+	return spans.length === 0 ? text : replaceSpans(text, spans, (_found, { quote = '' }) => `${quote}${REDACTED}${quote}`);
 }
 
 /**

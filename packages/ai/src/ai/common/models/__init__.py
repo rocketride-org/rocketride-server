@@ -13,6 +13,7 @@ Subpackages:
 - gliner: GLiNER (zero-shot NER)
 - ocr: EasyOCR, DocTR, Surya, TrOCR
 - transformers: SentenceTransformer, pipeline, AutoModel, AutoTokenizer
+- vision: image models, including ImageGenerator (text-to-image, diffusers)
 
 The loaders use a unified interface so the model server can work with any
 model type without model-specific branching.
@@ -56,6 +57,9 @@ from .vision import (
     PoseEstimatorLoader,
     PoseEstimator,
 )
+
+# Text-to-image generation (diffusers; served)
+from .vision.image_generation import ImageGenerationCancelled, ImageGenerator, ImageGeneratorLoader
 
 # Detection / segmentation backends (relocated under vision/)
 from .vision.detection import MmGDinoLoader, RFDetrLoader
@@ -118,6 +122,10 @@ __all__ = [
     # Pose estimation (served)
     'PoseEstimatorLoader',
     'PoseEstimator',
+    # Image generation (served)
+    'ImageGeneratorLoader',
+    'ImageGenerator',
+    'ImageGenerationCancelled',
     # Detection / segmentation (plain backends)
     'Mask2FormerInstanceLoader',
     'Mask2FormerSemanticLoader',

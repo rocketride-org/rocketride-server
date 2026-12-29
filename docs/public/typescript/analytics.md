@@ -1,5 +1,7 @@
 ---
-title: Analytics
+title: "Analytics (TypeScript SDK)"
+sidebar_label: Analytics
+description: "The rocketride/analytics module in the TypeScript SDK: bound per-app event reporters, capture options, event names and limits."
 sidebar_position: 12
 ---
 

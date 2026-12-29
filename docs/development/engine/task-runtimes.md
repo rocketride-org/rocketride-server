@@ -1,3 +1,7 @@
+---
+description: "How the engine server runs each pipeline task as a child process, a container or a Kubernetes Job, and how to test all three."
+---
+
 # Testing the task runtimes
 
 The engine server (`ai/eaas.py`) runs every pipeline as a **task**, and
@@ -445,10 +449,11 @@ Get-CimInstance Win32_Process -Filter "Name='engine.exe'" |
 chosen before `docker create` runs, so a create timed out on its way is
 removed by that name: the rollback looks for it for another 60 s, as the
 daemon may make it after its CLI is killed. One made later still is never
-started, and stays until the engine's next start sweeps it. A start stopped
-during the create waits for the create's answer, then removes the container.
-It carries two labels: `rocketride.task` (the task id) and `rocketride.eas`
-(the engine instance).
+started, and goes with the sweep of abandoned starts
+([below](#cleaning-up-and-common-problems)). A start stopped during the
+create waits for the create's answer, then removes the container. It carries
+two labels: `rocketride.task` (the task id) and `rocketride.eas` (the engine
+instance).
 
 ```bash
 docker ps --filter label=rocketride.task
@@ -478,9 +483,13 @@ as they were. A start stopped during `kubectl create` waits for the create's
 answer, then deletes the Job: the API server makes it even when its kubectl
 is killed. A create timed out on its way is looked for the same way, for
 another 60 s, and its Job deleted; the API server gives up a request after
-60 s by default, and a Job it makes later still is left to the engine's
-next start sweep. A create refused because a Job of that name exists
-deletes nothing: that Job is another run's.
+60 s by default. When the API server makes the Job after that, its pod ends by
+itself once it runs, as nobody sends it a task, and one that stays `Pending`
+goes with the sweep of abandoned starts
+([below](#cleaning-up-and-common-problems)). A create refused because a Job of
+that name exists deletes nothing: that Job is another run's. The pod's
+annotation `rocketride.start-timeout` holds the `RR_K8S_START_TIMEOUT` of the
+engine that made it, for that sweep.
 
 ```bash
 kubectl -n rocketride-tasks get jobs,pods -l rocketride.task -L rocketride.task,rocketride.eas
@@ -493,7 +502,9 @@ The pod's spec holds no environment values. The server itself keeps
 `kubectl` processes: one `get pods --watch` for all its tasks, and per task an
 `attach` that carries its input and output. With `RR_K8S_REACH` at its
 default, `auto`, a server outside the cluster adds a `port-forward` per task;
-`forward` adds one wherever the server runs, and `pod` never does:
+`forward` adds one wherever the server runs, and `pod` never does. Each CPU
+reading, and the last one before a task's end, also starts a short-lived
+`exec` of `cat` in the task's container:
 
 ```bash
 # Linux / macOS
@@ -509,9 +520,32 @@ Get-CimInstance Win32_Process -Filter "Name='kubectl.exe'" | Select-Object Proce
 
 The engine removes a task's container or Job when the task ends, and at
 startup it removes what an earlier run of the **same instance** left
-(`RR_DOCKER_INSTANCE`, `RR_K8S_INSTANCE`). A server that is killed removes
-nothing, and a test run killed before its teardown leaves its tasks behind. To
-look, and to clear by hand:
+(`RR_DOCKER_INSTANCE`, `RR_K8S_INSTANCE`). While it runs, its cleanup loop
+(once a minute) does two things more, in the background:
+
+- **A removal that failed is tried again**, about once a minute, until the
+  container or Job is gone: the daemon or the cluster refused it, or it did not
+  end in time. That holds for a task's end, a start that failed and the sweep at
+  startup. A warning names the object and the reason once (`... was not removed
+  (<reason>); it may still run, ...`). A published docker port stays taken
+  meanwhile, since the container may hold it, and goes back to the pool with the
+  container. The list is in memory: what an engine still holds when it ends is
+  left to the next start of the same instance. It holds 1000 at most, and past
+  that only containers that keep a port: the warning then says that the engine
+  does not try again, and what it names is left to that next start, or to you.
+- **Abandoned starts are swept** every five minutes, whichever instance made
+  them. Under docker, a task container that does not run and is more than ten
+  minutes old: no start takes that long to run it. Under k8s, a task pod still
+  `Pending` five minutes past the start timeout its engine wrote on it
+  (`rocketride.start-timeout`), counted from when the sweeping engine first saw
+  it. The pod is deleted by its own name, never the Job its labels name, since
+  whoever may create pods can write any label; the Job then fails and goes
+  after its TTL. A pod without the annotation is left alone, and so is a Job
+  that has no pod, as when admission refuses it. A sweep that fails is a
+  warning, once until one works again.
+
+A server that is killed removes nothing, and a test run killed before its
+teardown leaves its tasks behind. To look, and to clear by hand:
 
 ```bash
 docker ps -a --filter label=rocketride.task

@@ -43,7 +43,7 @@ export { DATABASE_CLASS_TYPE, endpointFromChoice } from './discovery';
 export type { SqlNodeChoice } from './discovery';
 export { createSqlSession, probeSqlEndpoint } from './session';
 export {
-	loadSavedDatabases, resetSavedDatabases, useSavedDatabases, useSavedDatabasesStatus, useOutdatedDatabases,
+	loadSavedDatabases, resetSavedDatabases, useSavedDatabases, useSavedDatabasesStatus, useSavedDatabasesFailure, useOutdatedDatabases,
 	upsertSavedDatabase, newDatabaseId, deleteSavedDatabase, getSavedDatabase, getOutdatedDatabases,
 	applySavedDatabases, subscribeSavedDatabases, getSavedDatabasesSnapshot, getSavedDatabasesStatus,
 } from './savedDatabases';

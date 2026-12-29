@@ -707,6 +707,8 @@ class ControlStats:
         failedCount: Bindings closed failed.
         completedSize: Bytes written through bindings that completed.
         failedSize: Bytes written through bindings that failed.
+        failedStreak: Bindings that failed since the last one that completed: the
+            monitor reads a control as failing from it (``engine_map``).
     """
 
     totalCount: int = 0
@@ -714,6 +716,19 @@ class ControlStats:
     failedCount: int = 0
     completedSize: int = 0
     failedSize: int = 0
+    failedStreak: int = 0
+
+    def completed(self, size: int = 0) -> None:
+        """One binding closed without failure, having written ``size`` bytes."""
+        self.completedCount += 1
+        self.completedSize += size
+        self.failedStreak = 0
+
+    def failed(self, size: int = 0) -> None:
+        """One binding closed failed, having written ``size`` bytes."""
+        self.failedCount += 1
+        self.failedSize += size
+        self.failedStreak += 1
 
     @property
     def in_flight(self) -> int:
@@ -833,11 +848,14 @@ class Drain:
         index_map: Author id <-> stack index of the pipeline they opened
             under: their flow events name components as that pipeline did,
             whatever the control's new pipeline calls its stack indexes.
+        since: When the drain began (``time.time()``): the monitor shows how
+            long requests have been finishing there.
     """
 
     engine: 'TaskEngine'
     global_key: str
     index_map: Optional[IndexMap] = field(default=None, compare=False)
+    since: float = field(default_factory=time.time, compare=False)
 
 
 # ==== The control ==============================================================
@@ -1124,6 +1142,9 @@ class TaskControl:
     # of its spec and one a restart moved it off): every record is kept until
     # its pipe ends, and a frame resolves to the one its tree names
     open_pipes: Dict[int, List[OpenPipe]] = field(default_factory=dict)
+    # The pipes that ended when their engine gave their slot to a later open, by traceId, newest last (capped):
+    # a late frame of one is answered by that engine, which knows whether it reaped the pipe idle
+    handed_on: Dict[str, OpenPipe] = field(default_factory=dict, repr=False, compare=False)
     stats: ControlStats = field(default_factory=ControlStats)
 
     # The resolved config views of the components the parameters map targets,

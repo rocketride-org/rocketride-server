@@ -1,0 +1,12 @@
+# Plugin Gemini media core: the Interactions API (client.interactions), which Google's image, speech and video
+# pages call, is in google-genai 2.x. 2.34.0 or later: the node sends each create once by setting the
+# resource's sdk_configuration.retry_config and passing automatic_continuation=False, both that version's.
+# Below 3: the same ceiling as llm_gemini, whose client options this node builds on
+google-genai>=2.34.0,<3
+
+# Google deps
+google-api-core
+google-auth
+googleapis-common-protos
+proto-plus
+protobuf

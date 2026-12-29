@@ -1,3 +1,7 @@
+---
+description: "Three validated example pipelines to adapt when a request resembles one, instead of designing a pipeline from scratch."
+---
+
 # Worked Examples
 
 Three real, validated pipelines. When a request resembles one, **adapt the example** instead of

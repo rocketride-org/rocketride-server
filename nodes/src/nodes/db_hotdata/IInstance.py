@@ -40,7 +40,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from ai.common.schema import Answer, Question
+from ai.common.schema import Answer, AnswerError, Question
 from ai.common.utils import normalize_tool_input
 from rocketlib import IInstanceBase, debug, error, tool_function, warning
 from rocketlib.types import IInvokeLLM
@@ -1264,13 +1264,15 @@ ORDER BY table_schema, table_name, ordinal_position"""
         )
 
     def _emitError(self, message: str, lanes) -> None:
-        """Emit a failure to the wired lanes, structurally distinguishable from prose."""
+        """Emit a failure to the wired lanes: the text lane gets the message, the answers lane a failed answer.
+
+        The answer carries the message as its ``error`` and no content, so a
+        caller tells it from an answer without reading the words.
+        """
         if 'text' in lanes:
             self.instance.writeText(message)
         if 'answers' in lanes:
-            answer = Answer()
-            answer.setAnswer(json.dumps({'error': message}))
-            self.instance.writeAnswers(answer)
+            self.instance.writeAnswers(Answer(error=AnswerError(code='provider_error', message=message)))
 
     # ------------------------------------------------------------------
     # Natural language to SQL
@@ -1366,9 +1368,11 @@ ORDER BY table_schema, table_name, ordinal_position"""
         q.addQuestion(question_text)
 
         result = self.instance.invoke(IInvokeLLM.Ask(question=q))
-        if not result or not getattr(result, 'answer', None):
+        # The reply is a text answer: its text items are the SQL (a failed call has none)
+        text = result.getText() if result else ''
+        if not text.strip():
             raise RuntimeError('db_hotdata: the connected LLM did not return a query')
-        return strip_sql_fences(result.answer)
+        return strip_sql_fences(text)
 
     def _validate_generated_sql(self, sql: str) -> Tuple[str, str]:
         """Return (cleaned_sql, error). Error is '' when the SQL is acceptable.
