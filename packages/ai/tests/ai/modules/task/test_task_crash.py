@@ -378,9 +378,9 @@ async def test_log_file_keeps_monitor_protocol_on_stdout(server, tmp_path):
         log_arg = shlex.quote(log_arg)
     client = await _connect(server['uri'], None)
     try:
-        # Isolated, so the run's own arguments reach its engine: a shared engine does not apply them
+        # Isolated: a shared engine drops a run's own args. Traced: a stopped engine logs nothing on Windows
         run = await asyncio.wait_for(
-            client.use(pipeline=_pipeline(server['provider']), args=['--isolated', log_arg]),
+            client.use(pipeline=_pipeline(server['provider']), args=['--isolated', '--trace=Python', log_arg]),
             timeout=30,
         )
         await client.terminate(run['token'])
