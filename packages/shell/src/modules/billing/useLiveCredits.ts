@@ -133,6 +133,8 @@ export function useLiveCredits(client: ICreditsClient | null, orgId: string, cre
 		if (!client || !orgId) return undefined;
 		let open = true;
 		const refresh = oneAtATime(async () => {
+			// A read queued behind one that was out when the page or the org was left is not sent
+			if (!open) return;
 			try {
 				const { since, balance } = await readUnder(reply, () => client.billing.getCreditBalance(orgId));
 				if (open) setRead({ orgId, since, balance });
