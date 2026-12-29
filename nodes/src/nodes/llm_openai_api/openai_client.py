@@ -236,6 +236,10 @@ class Chat(ChatBase):
 
     _llm: ChatOpenAI
 
+    #: The node's logical type, which names it in a failed call's sentence; a chat built without
+    #: ``__init__`` (a test's ``__new__``) is the OpenAI-Compatible API one
+    _provider: str = ''
+
     SUPPORTS_NATIVE_TOOLS = True
 
     def __init__(
@@ -369,7 +373,13 @@ class Chat(ChatBase):
         return super().is_retryable_error(error)
 
     def map_exception(self, error: Exception) -> Exception:
-        """Name what went wrong on a call in one sentence, and where to fix it."""
+        """
+        Word a failed openai call as one of this node's own sentences (``ExplainedError``), never the provider's text.
+
+        The sentence is ``ai.common.provider_errors.first_use_error``'s: a refused key, a model that does not exist,
+        an unreachable / timed-out / TLS-refused endpoint, a rate limit, or any other answer named by its HTTP
+        status; the provider's words are in the run log only.
+        """
         if self._provider == 'rocketride.llm_nebius':
             node, service = 'Nebius', 'Nebius'
         else:

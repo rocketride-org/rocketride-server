@@ -65,13 +65,13 @@ def test_map_exception_distinguishes_provider_failures(monkeypatch):
     assert e401.__cause__ is None and e401.__suppress_context__
 
     e404 = chat.map_exception(_status_error(404, 'model gpt-qa does not exist'))
-    assert 'model does not exist' in str(e404) and 'model gpt-qa does not exist' in str(e404)
+    assert 'model does not exist' in str(e404) and 'model gpt-qa does not exist' not in str(e404)
 
     e429 = chat.map_exception(_status_error(429, 'too many requests'))
-    assert 'rate limit' in str(e429) and 'too many requests' in str(e429)
+    assert 'rate limit' in str(e429) and 'too many requests' not in str(e429)
 
     e500 = chat.map_exception(_status_error(500, 'upstream crashed'))
-    assert 'HTTP 500' in str(e500) and 'upstream crashed' in str(e500)
+    assert 'HTTP 500' in str(e500) and 'upstream crashed' not in str(e500)
 
     timeout = chat.map_exception(openai.APITimeoutError(request=_REQ))
     assert 'timed out' in str(timeout)
