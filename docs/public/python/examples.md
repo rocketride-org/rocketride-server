@@ -189,9 +189,9 @@ async def main():
         question.addExample('Summarize X', {'summary': '...', 'keywords': ['a', 'b']})
         question.addQuestion('Summarize the main points and list keywords.')
         response = await client.chat(token=token, question=question)
-        answer_text = (response.get('answers') or [None])[0]
-        answer = Answer(expectJson=True)
-        answer.setAnswer(answer_text or '')
+        answer = Answer.fromResult(response)
+        if answer.error:
+            raise RuntimeError(answer.error.message)
         if answer.isJson():
             structured = answer.getJson()
         else:

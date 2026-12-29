@@ -65,6 +65,9 @@ async def check(message: str) -> dict:
 
     Returns:
         The agent's reply, parsed as JSON.
+
+    Raises:
+        SystemExit: When the run failed, or the agent's reply was not JSON.
     """
     async with RocketRideClient() as client:
         task = await client.use(filepath=str(PIPE), token=f'booking-approval-{uuid.uuid4().hex[:8]}')
@@ -74,8 +77,9 @@ async def check(message: str) -> dict:
             result = await client.chat(token=task['token'], question=question)
         finally:
             await client.terminate(task['token'])
-    answer = Answer(expectJson=True)
-    answer.setAnswer(result['answers'][0])
+    answer = Answer.fromResult(result)
+    if answer.error:
+        sys.exit(f'The agent failed: {answer.error.message}')
     return answer.getJson()
 
 

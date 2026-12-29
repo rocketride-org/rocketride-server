@@ -147,9 +147,8 @@ question.addExample('Summarize X', { summary: '...', keywords: ['a', 'b'] });
 question.addQuestion('Summarize the main points and list keywords.');
 
 const response = await client.chat({ token, question });
-const answerText = response?.answers?.[0];
-const answer = new Answer(true); // expectJson — so isJson()/getJson() engage
-answer.setAnswer(answerText ?? '');
+const answer = Answer.fromResult(response);
+if (answer.error) throw new Error(answer.error.message);
 const structured = answer.isJson() ? answer.getJson() : answer.getText();
 console.log(structured);
 
