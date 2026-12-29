@@ -3712,6 +3712,29 @@ class DataConn(DAPConn):
         return candidates
 
     # =========================================================================
+    # CREDIT
+    # =========================================================================
+
+    async def on_rrext_spend_stop(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Forget this task's credit allows: an org that pays for work on this engine ran out of credit.
+
+        EaaS sends it on its own (``TaskEngine.forget_credit``). The pipes
+        already open run on; the next pipe each paying unit opens asks EaaS
+        again (``data_server.require_credit``).
+
+        Args:
+            request (Dict[str, Any]): The DAP request; it carries no arguments.
+
+        Returns:
+            Dict[str, Any]: An empty DAP response.
+        """
+        from .data_server import forget_allows
+
+        forget_allows()
+        return self.build_response(request)
+
+    # =========================================================================
     # CPROFILE COMMANDS
     # =========================================================================
 

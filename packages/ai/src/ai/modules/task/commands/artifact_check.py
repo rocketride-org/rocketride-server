@@ -62,8 +62,12 @@ ARTIFACT_WAIT_SECONDS = 30.0
 MAX_READS = 2
 LATE_AFTER_SECONDS = 10.0
 
-#: What :func:`look_at_rung` saw of a rung: its deployment, or the last removal of one that serves nothing
-RungLook = Tuple[Optional[Dict[str, Any]], Optional[int]]
+#: What :func:`look_at_rung` saw of a rung: its deployment (None for one that serves nothing), and the history
+#: line of the last request that moved or removed it, as read before the deployment and again after it
+RungLook = Tuple[Optional[Dict[str, Any]], Optional[int], Optional[int]]
+
+#: The history actions that move a rung's pointer or take it away. Disabling, enabling and schedules are none.
+MOVES = ['deploy', 'rollback', 'remove']
 
 _slots = asyncio.Semaphore(MAX_READS)
 
@@ -131,8 +135,14 @@ async def look_at_rung(account: Any, org_id: str, team_id: str, project_id: str)
     """
     What a rung serves now, for :func:`require_not_overtaken` to compare with a later look.
 
-    A removed deployment reads as none at all, so for a rung that serves nothing the look also holds the history
-    line of its last removal: one deployed and removed between two looks has a new one.
+    The look holds the history line of the rung's last move (:data:`MOVES`), which is a position in the history
+    and never a time: two moves have two lines however close together they were made. So a rung moved away and
+    back to the version it served, and one deployed and removed again, both read as moved, although what the rung
+    serves reads the same before and after.
+
+    The line is read before the deployment and again after it, as no one read gives both. A move that lands
+    during a look is then told from the look itself: the earlier look answers for the line it read first, the
+    later look for the line it read last (:func:`require_not_overtaken`), and such a move lies between the two.
 
     Args:
         account: The account singleton.
@@ -141,16 +151,19 @@ async def look_at_rung(account: Any, org_id: str, team_id: str, project_id: str)
         project_id: The registry name.
 
     Returns:
-        The rung's deployment (``deployments_get``) and None; or None and the ``seq`` of its last removal, None for
-        a rung nothing was ever removed from.
+        The rung's deployment (``deployments_get``), None for one that serves nothing; and the ``seq`` of its last
+        move as read before the deployment and as read after it, each None for a rung never deployed to.
     """
+
+    async def last_move() -> Optional[int]:
+        moves = await account.deployments_history(
+            org_id, project_id, team_id, {'filters': {'action': MOVES}, 'page': 1, 'page_size': 1}
+        )
+        return next((row.get('seq') for row in moves['rows']), None)
+
+    first = await last_move()
     deployment = await account.deployments_get(org_id, team_id, project_id)
-    if deployment:
-        return deployment, None
-    removals = await account.deployments_history(
-        org_id, project_id, team_id, {'filters': {'action': ['remove']}, 'page': 1, 'page_size': 1}
-    )
-    return None, next((row.get('seq') for row in removals['rows']), None)
+    return deployment or None, first, await last_move()
 
 
 def require_not_overtaken(
@@ -177,13 +190,12 @@ def require_not_overtaken(
     Raises:
         ValueError: The rung was moved to another version, or removed.
     """
-
-    def move(look: RungLook) -> Any:
-        deployment, last_removal = look
-        return (deployment.get('version'), deployment.get('deployedAt')) if deployment else last_removal
-
-    serves, _last_removal = now
-    if move(now) == move(before) or (serves or {}).get('version') == version:
+    # The oldest line the earlier look read against the newest the later look read: a move made during either
+    # look lies between them. The version too: it tells a rung at another version whatever the history answers
+    served, first_line, _last = before
+    serves, _first, last_line = now
+    same_version = (served or {}).get('version') == (serves or {}).get('version')
+    if (same_version and first_line == last_line) or (serves or {}).get('version') == version:
         return
     stands = f'it is at version {serves["version"]} now' if serves else 'it was removed'
     left = (
