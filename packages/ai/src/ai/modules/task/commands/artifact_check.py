@@ -62,8 +62,12 @@ ARTIFACT_WAIT_SECONDS = 30.0
 MAX_READS = 2
 LATE_AFTER_SECONDS = 10.0
 
-#: What :func:`look_at_rung` saw of a rung: its deployment, or the last removal of one that serves nothing
+#: What :func:`look_at_rung` saw of a rung: its deployment (None for one that serves nothing), and the history
+#: line of the last request that moved or removed it
 RungLook = Tuple[Optional[Dict[str, Any]], Optional[int]]
+
+#: The history actions that move a rung's pointer or take it away. Disabling, enabling and schedules are none.
+MOVES = ['deploy', 'rollback', 'remove']
 
 _slots = asyncio.Semaphore(MAX_READS)
 
@@ -131,8 +135,12 @@ async def look_at_rung(account: Any, org_id: str, team_id: str, project_id: str)
     """
     What a rung serves now, for :func:`require_not_overtaken` to compare with a later look.
 
-    A removed deployment reads as none at all, so for a rung that serves nothing the look also holds the history
-    line of its last removal: one deployed and removed between two looks has a new one.
+    The look holds the history line of the rung's last move (:data:`MOVES`), which is a position in the history
+    and never a time: two moves have two lines however close together they were made. So a rung moved away and
+    back to the version it served, and one deployed and removed again, both read as moved, although what the rung
+    serves reads the same before and after.
+
+    The line is read first: a move that lands between the two reads is then one the later look sees as new.
 
     Args:
         account: The account singleton.
@@ -141,16 +149,15 @@ async def look_at_rung(account: Any, org_id: str, team_id: str, project_id: str)
         project_id: The registry name.
 
     Returns:
-        The rung's deployment (``deployments_get``) and None; or None and the ``seq`` of its last removal, None for
-        a rung nothing was ever removed from.
+        The rung's deployment (``deployments_get``), None for one that serves nothing; and the ``seq`` of its last
+        move, None for a rung that was never deployed to.
     """
-    deployment = await account.deployments_get(org_id, team_id, project_id)
-    if deployment:
-        return deployment, None
-    removals = await account.deployments_history(
-        org_id, project_id, team_id, {'filters': {'action': ['remove']}, 'page': 1, 'page_size': 1}
+    moves = await account.deployments_history(
+        org_id, project_id, team_id, {'filters': {'action': MOVES}, 'page': 1, 'page_size': 1}
     )
-    return None, next((row.get('seq') for row in removals['rows']), None)
+    last_move = next((row.get('seq') for row in moves['rows']), None)
+    deployment = await account.deployments_get(org_id, team_id, project_id)
+    return deployment or None, last_move
 
 
 def require_not_overtaken(
@@ -179,10 +186,11 @@ def require_not_overtaken(
     """
 
     def move(look: RungLook) -> Any:
-        deployment, last_removal = look
-        return (deployment.get('version'), deployment.get('deployedAt')) if deployment else last_removal
+        # The version too: a look whose history line is not the newest yet still tells a rung at another version
+        deployment, last_move = look
+        return (deployment.get('version') if deployment else None), last_move
 
-    serves, _last_removal = now
+    serves, _last_move = now
     if move(now) == move(before) or (serves or {}).get('version') == version:
         return
     stands = f'it is at version {serves["version"]} now' if serves else 'it was removed'
