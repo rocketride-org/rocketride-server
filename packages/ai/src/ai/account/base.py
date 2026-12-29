@@ -39,7 +39,7 @@ from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Se
 
 from rocketlib import debug
 
-from ai.constants import CONST_SPEND_ALLOW_MAX_SECONDS
+from ai.constants import CONST_SPEND_ALLOW_SECONDS
 
 # The answer to every account subcommand that read, wrote or listed a stored
 # environment variable (get_env, set_env, update_env, env_keys). Nothing
@@ -623,9 +623,12 @@ class AccountBase(ABC):
             org_id: The paying org ``check_spend`` just allowed.
 
         Returns:
-            Seconds. OSS has no balance to run out of: the longest.
+            Seconds. An edition that does not say how long an allow may stand
+            gets the shortest: the org is asked about again that soon, as it
+            was before the server kept a record. OSS has no balance, so there
+            the read it costs is ``check_spend`` answering None.
         """
-        return CONST_SPEND_ALLOW_MAX_SECONDS
+        return CONST_SPEND_ALLOW_SECONDS
 
     async def concurrency_limit(self, org_id: str) -> Optional[int]:
         """

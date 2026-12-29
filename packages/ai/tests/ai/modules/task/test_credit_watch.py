@@ -25,6 +25,7 @@ import pytest
 
 import ai.account
 from ai.constants import CONST_SPEND_ALLOW_MAX_SECONDS, CONST_SPEND_ALLOW_SECONDS, CONST_SPEND_STOP_COMMAND
+from ai.account.base import AccountBase
 from ai.modules.task.credit_watch import CreditWatch
 from ai.modules.task.task_engine import TaskEngine
 from ai.modules.task.types import EngineState
@@ -123,6 +124,26 @@ async def test_an_allowed_org_is_looked_at_again_after_the_time_the_account_name
 
     assert not watch.due('org-1', start + waits - 0.5)
     assert watch.due('org-1', start + waits)
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_names_no_time_has_its_org_looked_at_again_after_the_shortest_wait(
+    ledger, clock, monkeypatch
+):
+    """An edition that leaves ``spend_allow_seconds`` to the base (a saas build before its half lands, say)."""
+
+    async def unnamed(org_id):
+        return await AccountBase.spend_allow_seconds(ai.account.account, org_id)
+
+    monkeypatch.setattr(ai.account.account, 'spend_allow_seconds', unnamed, raising=False)
+    watch = _watch()
+    assert await watch.verdict('org-1') is None
+
+    # The org runs out right after the read: it is refused once the shortest wait has passed, not minutes later
+    ledger.check_spend.return_value = REFUSAL
+    clock.advance(CONST_SPEND_ALLOW_SECONDS + 1)
+
+    assert await watch.verdict('org-1') == REFUSAL
 
 
 @pytest.mark.asyncio
@@ -318,6 +339,23 @@ async def test_the_server_sweeps_each_paying_org_once_however_many_controls_it_p
     await _swept(ts.sweep_credit())
 
     assert sorted(call.args for call in ledger.check_spend.await_args_list) == [('org-a',), ('org-b',)]
+
+
+@pytest.mark.asyncio
+async def test_a_private_engines_owner_org_is_swept_and_its_engine_told_though_it_pays_for_no_control(
+    catalog, engines, clock, ledger
+):
+    """Work a private engine opens itself (a scan, a listener) is its owner's, whoever pays for the control on it."""
+    ts = sharing._server()
+    control = await sharing._start(ts, sharing._pipeline(), user='user-a', org='org-a', threads=4, args=['--isolated'])
+    engine = control.task
+    assert not engine.shared and engine.is_live
+    # The engine's owner is an org that pays for no live control of this server
+    engine.org_id = 'org-owner'
+    assert not [held for held in ts._task_control.for_org('org-owner')]
+
+    assert ts._paying_orgs() == {'org-a', 'org-owner'}
+    assert ts._engines_paid_by('org-owner') == [engine]
 
 
 @pytest.mark.asyncio

@@ -186,6 +186,17 @@ def test_a_late_answer_opens_the_pipe_on_a_recent_allow_and_asks_again_next_time
     assert len(channel.asked) == 3
 
 
+def test_a_late_answer_refuses_a_unit_that_was_never_allowed_even_right_after_boot(channel, monkeypatch):
+    """The clock is still under the grace (a minute after boot on Linux): no allow at all is not an allow at 0."""
+    monkeypatch.setattr(data_server.time, 'monotonic', lambda: 10.0)
+    channel.error = ChannelError('spend.check', 'timeout')
+
+    with pytest.raises(RuntimeError) as refused:
+        data_server.require_credit()
+
+    assert str(refused.value) == 'No credit check answered: timeout'
+
+
 def test_a_late_answer_refuses_the_pipe_once_the_last_allow_is_too_old(channel, monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(data_server.time, 'monotonic', lambda: clock[0])
