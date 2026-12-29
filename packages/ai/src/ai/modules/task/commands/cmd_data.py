@@ -49,7 +49,14 @@ from .. import caller_stamp, store_gate
 from ..address import refuse_team_option
 from ..task_control import OpenPipe, control_identity_stamps, is_control_id
 from ..types import SessionChanged, TaskError, require_session, session_standing, standing_holds
-from .engine_access import engine_for, refuse_data_to_self_driven, wait_running
+from .engine_access import (
+    engine_for,
+    is_stop_pass_through,
+    refuse_data_to_self_driven,
+    stopped_error,
+    stopped_in_flight,
+    wait_running,
+)
 
 #: The refusal of a frame whose session was replaced before it went out (R314).
 _SESSION_CHANGED = 'The session changed while the request was prepared: send it again'
@@ -534,6 +541,7 @@ class DataCommands(DAPConn):
             # The publication the frame went out on is read now: a repoint
             # while the engine answers moves the control, not this request
             publication = control.publication()
+            index_map = getattr(control, 'index_map', None) if pipe_id is None else None
             succeeded = False
             body = None
             kept = False
@@ -549,14 +557,23 @@ class DataCommands(DAPConn):
                 # the answer: its events reach it stamped with its own number
                 # of the request, which it has held since before it sent it
                 seq = request.get('seq') if subcommand == 'process' else None
-                self._claim(control, claimed, publication, seq if isinstance(seq, int) else None, frame.trace_level)
+                self._claim(
+                    control,
+                    claimed,
+                    publication,
+                    seq if isinstance(seq, int) else None,
+                    index_map=index_map,
+                    trace_level=frame.trace_level,
+                )
                 frame.engine.bind_tree(frame.correlation_id, claimed)
             if subcommand == 'process':
                 # A one-frame request is in flight from its send to its answer (ControlStats.in_flight)
                 control.stats.totalCount += 1
+            stopped = stopped_in_flight(self._server, control)
             if one_frame is not None:
                 # Where a cancel that comes once the frame has gone goes: the request's engine, under its id
                 one_frame.going_to(control, frame.engine, frame.correlation_id)
+
             try:
                 try:
                     body = await self._forward(control, frame, request, arguments, one_frame=one_frame)
@@ -571,8 +588,14 @@ class DataCommands(DAPConn):
                                 or ''
                             )
                             await record_object_error(self._server, control, frame.engine, err_text, err_trace)
-                except RuntimeError as exc:
-                    if subcommand in ('close', 'process') and is_object_runtime_error(exc):
+                except Exception as exc:
+                    if not is_stop_pass_through(exc) and stopped():
+                        raise stopped_error(control, self._server) from None
+                    if (
+                        isinstance(exc, RuntimeError)
+                        and subcommand in ('close', 'process')
+                        and is_object_runtime_error(exc)
+                    ):
                         err_trace = (frame.record.trace_id if frame.record is not None else '') or claimed or ''
                         await record_object_error(self._server, control, frame.engine, str(exc), err_trace)
                     raise
@@ -605,20 +628,23 @@ class DataCommands(DAPConn):
                         # close do, by what the engine answered
                         self._note_processed(control, arguments, succeeded and not object_failed(body))
 
+                if object_failed(body) and stopped():
+                    raise stopped_error(control, self._server)
+
                 # Step 4: a successful open is a binding the control now has open,
                 # answered with the control it opened on: an open that named an
                 # address learns the id its later frames name. A standalone tool
                 # call was a binding that opened and closed; so was a one-frame
                 # request, answered with its control as an open is
                 if subcommand == 'open':
-                    kept = self._record_open(control, frame, body, caller, publication)
+                    kept = self._record_open(control, frame, body, caller, publication, index_map=index_map)
                     if kept:
                         self._stamp_control(body, control, publication[1])
                 elif subcommand == 'close' and isinstance(body, dict):
                     version = frame.record.version if frame.record is not None else publication[1]
                     self._stamp_control(body, control, version)
                 elif subcommand == 'tool' and pipe_id is None:
-                    self._note_borrowed(control, frame, body, publication)
+                    self._note_borrowed(control, frame, body, publication, index_map=index_map)
                 elif subcommand == 'process' and isinstance(body, dict):
                     self._stamp_control(body, control, publication[1])
                     # The tree ran under another id than the one claimed (the
@@ -627,7 +653,7 @@ class DataCommands(DAPConn):
                     # it answered is this control's too, for what arrives late
                     ran_as = _answered_trace(body)
                     if ran_as and ran_as != claimed:
-                        self._claim(control, ran_as, publication, trace_level=frame.trace_level)
+                        self._claim(control, ran_as, publication, index_map=index_map, trace_level=frame.trace_level)
                         self._server.trace_owners.release(ran_as)
                         frame.engine.bind_tree(frame.correlation_id, ran_as)
             finally:
@@ -1243,6 +1269,8 @@ class DataCommands(DAPConn):
             ):
                 _stream_settled(frame.record)
             control.end_request()
+            if frame.record is not None:
+                frame.record.last_activity = control.last_activity
             # The engine the frame went to dates its idle time from it, at the
             # instant the control's own clock just took: a pipe finishing on an
             # engine a restart moved the control off keeps that engine from
@@ -1257,6 +1285,7 @@ class DataCommands(DAPConn):
         body: Any,
         opener: Tuple[str, str, str],
         publication: Tuple[str, Optional[int]],
+        index_map: Any = None,
     ) -> bool:
         """
         Record a successful open on the control: the slot, its engine, its request tree and who opened it.
@@ -1305,10 +1334,11 @@ class DataCommands(DAPConn):
                 correlation_id=frame.correlation_id,
                 opener=opener,
                 version=publication[1],
+                last_activity=control.last_activity,
             )
         )
         control.stats.totalCount += 1
-        self._claim(control, trace_id, publication, trace_level=frame.trace_level)
+        self._claim(control, trace_id, publication, index_map=index_map, trace_level=frame.trace_level)
         # The tree is the binding's on the engine: it is final when the binding ends (R327)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
         return True
@@ -1351,6 +1381,7 @@ class DataCommands(DAPConn):
         trace_id: str,
         publication: Tuple[str, Optional[int]],
         request_seq: Optional[int] = None,
+        index_map: Any = None,
         trace_level: str = '',
     ) -> None:
         """
@@ -1365,6 +1396,7 @@ class DataCommands(DAPConn):
             trace_id: The tree's wire traceId.
             publication: The publication the request went out on (``TaskControl.publication`` then).
             request_seq: The opener's number of a one-frame request (``TraceOwner.request_seq``), else None.
+            index_map: The pipeline component map the request opened under.
             trace_level: The level the request runs at.
         """
         team, version = publication
@@ -1379,6 +1411,7 @@ class DataCommands(DAPConn):
             version=version,
             app_id=control.app_id,
             request_seq=request_seq,
+            index_map=index_map if index_map is not None else getattr(control, 'index_map', None),
             trace_level=trace_level,
         )
 
@@ -1506,7 +1539,12 @@ class DataCommands(DAPConn):
         record.engine.end_binding(record.correlation_id)
 
     def _note_borrowed(
-        self, control: 'TaskControl', frame: '_Frame', body: Any, publication: Tuple[str, Optional[int]]
+        self,
+        control: 'TaskControl',
+        frame: '_Frame',
+        body: Any,
+        publication: Tuple[str, Optional[int]],
+        index_map: Any = None,
     ) -> None:
         """
         A standalone tool call opened and closed a binding in one frame: claim and release its tree.
@@ -1526,7 +1564,7 @@ class DataCommands(DAPConn):
             return
         control.stats.totalCount += 1
         control.stats.completed()
-        self._claim(control, trace_id, publication, trace_level=frame.trace_level)
+        self._claim(control, trace_id, publication, index_map=index_map, trace_level=frame.trace_level)
         self._server.trace_owners.release(trace_id)
         frame.engine.bind_tree(frame.correlation_id, trace_id)
 

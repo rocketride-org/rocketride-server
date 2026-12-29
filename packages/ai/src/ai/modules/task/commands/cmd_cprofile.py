@@ -57,8 +57,9 @@ Architecture:
 - An engine records that a session is open on it and who opened it
   (``TaskEngine.profiling``). A session on an engine outlives the connection
   that opened it (the CLI starts, reads and stops one from separate
-  invocations): any stop ends it, and a connection's close ends only the
-  server process's own session (``release_profiler``)
+  invocations): a stop through the control that opened it ends it, the
+  control dropping its hold on the engine releases it, and a connection's
+  close ends only the server process's own session (``release_profiler``)
 """
 
 import asyncio
@@ -66,10 +67,13 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Dict, Any, Optional
 from ai.common.dap import DAPConn, TransportBase
 from .engine_access import engine_for, wait_running
 from ..engine_key import key_owner
+from ..types import TaskError, TaskPermissionDenied
 from ai.common.cprofile_manager import profiler
 
 # Only import for type checking to avoid circular import errors
 if TYPE_CHECKING:
+    from ..task_control import TaskControl
+    from ..task_engine import TaskEngine
     from ..task_server import TaskServer
 
 
@@ -222,17 +226,15 @@ class CProfileCommands(DAPConn):
         error.required = PROFILE_REQUIRED
         raise error
 
-    async def _proxy(
-        self, request: Dict[str, Any], target: str, *, starts: bool = False, stops: bool = False
-    ) -> Dict[str, Any]:
+    async def _proxy(self, request: Dict[str, Any], target: str, *, action: Optional[str] = None) -> Dict[str, Any]:
         """
         Forward a cProfile command to what ``target`` names: a registered process, else a control's engine.
 
         Args:
             request: The original inbound DAP request from the client.
             target: A registered profile target's name, or a control id.
-            starts: The command starts a session (passed on to the control's engine).
-            stops: The command stops a session (passed on to the control's engine).
+            action: ``'start'``, ``'stop'`` or ``'status'`` (passed on to the control's engine), else None.
+                A registered process's session stops for any authorized caller, so its status's owned is active.
 
         Returns:
             DAP response with the target's result body.
@@ -243,7 +245,7 @@ class CProfileCommands(DAPConn):
         """
         proxy = _PROFILE_TARGETS.get(target) if isinstance(target, str) else None
         if proxy is None:
-            return await self._proxy_to_task(request, target, starts=starts, stops=stops)
+            return await self._proxy_to_task(request, target, action=action)
 
         # A registered process serves every tenant: operators only
         sys_perms = getattr(self._account_info, 'sysPermissions', None) or []
@@ -252,10 +254,18 @@ class CProfileCommands(DAPConn):
             error.required = PROCESS_PROFILE_REQUIRED
             raise error
 
-        return self.build_response(request, body=await proxy(self, request))
+        body = await proxy(self, request)
+        if action == 'status' and isinstance(body, dict):
+            # A registered process's session stops for any authorized caller: owned (can stop) is active
+            body = {**body, 'owned': bool(body.get('active'))}
+        return self.build_response(request, body=body)
 
     async def _proxy_to_task(
-        self, request: Dict[str, Any], target: str, *, starts: bool = False, stops: bool = False
+        self,
+        request: Dict[str, Any],
+        target: str,
+        *,
+        action: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Forward a cProfile command to a pipeline's engine subprocess.
@@ -267,18 +277,24 @@ class CProfileCommands(DAPConn):
         running, then sends the request via Task._send_data().  The subprocess response body is re-wrapped
         with the original inbound request's seq so the client can correlate it.
 
+        A start or stop is scoped to the control (``_owner`` is
+        ``control:<key>``, R14-C04-04-b1): the session outlives the connection
+        that opened it, so a later invocation on the same control stops it, and
+        it is released when the control drops its hold on the engine.
+
         The engine records who profiles it (``TaskEngine.profiling``): a start
         the engine answered ``started`` records the requesting user, and a
-        stop through any connection, answered or not, clears the record, since
-        the engine holds one session and any stop ends it; except a stop the
-        engine refused because it named a session other than the active one,
-        which keeps running. The connection's close leaves the session open.
+        stop clears it, answered or not, unless the engine refused it because
+        another control's session is open on it or it named a session other
+        than the active one (that session runs on). The connection's close
+        leaves the session open.
 
         Args:
             request: The original inbound DAP request from the client.
             target: The control id naming which pipeline to profile.
-            starts: The request opens a profile session.
-            stops: The request ends the engine's profile session.
+            action: ``'start'`` when the request opens a profile session,
+                ``'stop'`` when it ends one, ``'status'`` when it reads one
+                (the answer then says whether this control may stop it), else None.
 
         Returns:
             DAP response with the subprocess result body.
@@ -298,10 +314,53 @@ class CProfileCommands(DAPConn):
         else:
             self._check_profile_access(held.engine_key if held is not None else None, held is None or held.shared)
 
+        # A control whose engine crashed must not silently spawn a fresh engine
+        # on stop/status/report/threads calls and report as if no session ever
+        # ran (R14-C05-08-b1). Starting a new session explicitly restarts it.
+        def _check_not_crashed() -> None:
+            if control.dormant and getattr(control.task, 'dormant_reason', None) == 'crash':
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    'The task engine crashed and its profiling session and data were lost; '
+                    'start a new profiling session to restart the engine',
+                    reason='crash',
+                )
+            tracked = control.profile_engine
+            if (
+                tracked is not None
+                and tracked is not control.task
+                and getattr(tracked, 'dormant_reason', None) == 'crash'
+            ):
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    'The task engine crashed and was restarted; the active profiling session and its data were lost',
+                    reason='crash',
+                )
+
+        if action != 'start':
+            _check_not_crashed()
+
         # The engine to profile: one that stopped on its inactivity timer
         # starts again under the same key (plan 7.2), after the caller's team
         # access is re-checked for the restart
-        task = await engine_for(self, control, 'task.control')
+        task = await engine_for(
+            self,
+            control,
+            'task.control',
+            before_start=_check_not_crashed if action != 'start' else None,
+        )
+
+        # Re-check after engine_for in case a concurrent crash/restart replaced
+        # the profiled engine while awaiting, or clear stale non-crash references.
+        prev_engine = control.profile_engine
+        if action != 'start' and prev_engine is not None and prev_engine is not task:
+            if getattr(prev_engine, 'dormant_reason', None) == 'crash':
+                raise TaskError(
+                    TaskError.ENGINE_UNAVAILABLE,
+                    'The task engine crashed and was restarted; the active profiling session and its data were lost',
+                    reason='crash',
+                )
+            control.profile_engine = None
 
         # Judged again on the engine the request is actually forwarded to: a
         # restart during the waits may have moved the control onto another
@@ -309,31 +368,63 @@ class CProfileCommands(DAPConn):
 
         # A request into the engine is activity of this control only, and in
         # flight through it until the answer comes back
+        control_key = getattr(control, 'key', None)
+        # Forward without the server-to-engine control keys: a client may not
+        # name the engine-side owner or ask for a release. The server names
+        # the owner itself: a start or stop is the control's
+        fwd_args = dict(request.get('arguments') or {})
+        for private_key in ('_owner', '_release', 'detached'):
+            fwd_args.pop(private_key, None)
+        if action in ('start', 'stop') and control_key:
+            fwd_args['_owner'] = f'control:{control_key}'
+        fwd_request = {**request, 'arguments': fwd_args}
+
+        stop_ended = False
         control.begin_request()
         subprocess_response: Optional[Dict[str, Any]] = None
         try:
             # Wait for the task to reach running state (engine_start_failed if it never does)
             await wait_running(task)
 
-            # Forward the command — _send_data builds a fresh DAP envelope
-            # with its own seq for the eaas→subprocess hop
-            # Forward without the server-to-engine control keys: a client may
-            # not name the engine-side owner or ask for a release, so every
-            # engine session belongs to the data link and any stop ends it
-            proxied_args = dict(request.get('arguments') or {})
-            for private_key in ('_owner', '_release', 'detached'):
-                proxied_args.pop(private_key, None)
-            subprocess_response = await task._send_data({**request, 'arguments': proxied_args})
+            if action == 'start':
+                if control_key:
+                    async with task.profiler_control_lock(control_key):
+                        subprocess_response = await self._start_profile(task, control, fwd_request)
+                else:
+                    subprocess_response = await self._start_profile(task, control, fwd_request)
+            elif action == 'stop' and control_key:
+                async with task.profiler_control_lock(control_key):
+                    stopped_gen = task.profiler_generation(control_key)
+                    subprocess_response = await task._send_data(fwd_request)
+                    body = subprocess_response.get('body')
+                    if isinstance(body, dict) and body.get('status') == 'completed':
+                        cleared = task.complete_profiler(control_key, generation=stopped_gen)
+                        if (cleared or stopped_gen is None) and control.profile_engine is task:
+                            control.profile_engine = None
+            else:
+                subprocess_response = await task._send_data(fwd_request)
+                body = subprocess_response.get('body')
+                if action == 'stop' and isinstance(body, dict) and body.get('status') == 'completed':
+                    if control.profile_engine is task:
+                        control.profile_engine = None
+            stop_ended = True
         finally:
             control.end_request()
 
-            # A stop ends the engine's one session, whoever opened it (the
-            # engine's profiler belongs to its data channel): nobody profiles
-            # it any more, also when the stop failed on the way. Not when the
-            # engine refused it for naming another session: that one runs on,
-            # and the engine must not stop on its inactivity timer mid-profile
-            if stops and not _refused_on_session(subprocess_response):
-                task.profiling = None
+            # A stop ends the engine's session: nobody profiles it any more,
+            # also when the stop failed on the way. Only a stop the engine
+            # refused because another control's session is open on it (an
+            # error naming that session's owner, R14-C04-04-b1) or because it
+            # named another session (_refused_on_session) leaves the record:
+            # that session runs on, and the engine must not idle-stop mid-profile
+            if action == 'stop':
+                stop_body = subprocess_response.get('body') if stop_ended else None
+                # cprofile_manager.stop sets ``owner`` only when another control holds the session
+                refused = (
+                    isinstance(stop_body, dict) and stop_body.get('status') == 'error' and bool(stop_body.get('owner'))
+                )
+                if not refused and not _refused_on_session(stop_body and {'body': stop_body}):
+                    task.profiling = None
 
             # The request may have been the last one open on a control its
             # creator released (or one a restart moved off an engine): it
@@ -342,11 +433,76 @@ class CProfileCommands(DAPConn):
 
         # A session the engine opened is its user's until a stop, from any connection
         body = subprocess_response.get('body')
-        if starts and isinstance(body, dict) and body.get('status') == 'started':
+        if action == 'start' and isinstance(body, dict) and body.get('status') == 'started':
             task.profiling = str(getattr(self._account_info, 'userId', '') or '')
+
+        # An engine's session stops through the control that started it
+        # (control:<key>): owned (can stop) is an active session that control opened
+        if action == 'status' and isinstance(body, dict):
+            owner = f'control:{control_key}' if control_key else None
+            body = {**body, 'owned': bool(body.get('active') and owner is not None and body.get('owner') == owner)}
 
         # Re-wrap with the original client request seq
         return self.build_response(request, body=body)
+
+    async def _start_profile(
+        self,
+        task: 'TaskEngine',
+        control: 'TaskControl',
+        fwd_request: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Flush retired releases, claim profiler ownership, forward start, and reconcile the response."""
+        control_key = getattr(control, 'key', None)
+        if not control_key:
+            subprocess_response = await task._send_data(fwd_request)
+            body = subprocess_response.get('body')
+            if isinstance(body, dict):
+                if body.get('status') == 'started':
+                    control.profile_engine = task
+                elif control.profile_engine is not task:
+                    control.profile_engine = None
+            return subprocess_response
+
+        await task.flush_pending_profiler_releases(for_control=control_key)
+        if control_key not in task.holds:
+            raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+        gen, prior_confirmed = task.claim_profiler(control_key)
+
+        # Forward the command — _send_data builds a fresh DAP envelope
+        # with its own seq for the eaas->subprocess hop
+        try:
+            subprocess_response = await task._send_data(fwd_request)
+        except BaseException:
+            if control_key not in task.holds:
+                await task.release_profiler(control_key, force=True)
+            raise
+
+        body = subprocess_response.get('body')
+        status = body.get('status') if isinstance(body, dict) else None
+        if status == 'started':
+            if not task.confirm_profiler(control_key, gen):
+                if control_key not in task.holds:
+                    await task.release_profiler(control_key, force=True)
+                raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+            control.profile_engine = task
+            return subprocess_response
+
+        if control_key not in task.holds:
+            await task.release_profiler(control_key, force=True)
+            raise TaskPermissionDenied('Access denied: not your control, or it no longer exists')
+
+        if status == 'error':
+            if body.get('owner') == f'control:{control_key}' and task.confirm_profiler(control_key, gen):
+                # The session the engine has open is this control's own (an earlier start whose answer never
+                # came back): kept as this control's, so its stop or its hold's release ends it
+                control.profile_engine = task
+                if task.profiling is None:
+                    task.profiling = str(getattr(self._account_info, 'userId', '') or '')
+                return subprocess_response
+            task.abort_provisional_profiler(control_key, gen, prior_confirmed)
+        if control.profile_engine is not task:
+            control.profile_engine = None
+        return subprocess_response
 
     async def on_rrext_cprofile_start(self, request: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -374,7 +530,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode — forward to engine subprocess
         if target:
-            return await self._proxy(request, target, starts=True)
+            return await self._proxy(request, target, action='start')
 
         # Direct mode — profile the local process
         self._check_profile_access(None, True)
@@ -389,7 +545,8 @@ class CProfileCommands(DAPConn):
         If target is None, stops profiling on the local process.
         If target is a control id, proxies to the engine subprocess.
         A local session stops only for the connection that started it; an
-        engine session stops for any authorized caller.
+        engine session stops through the control that started it
+        (``control:<key>``, R14-C04-04-b1).
 
         Args:
             request (Dict[str, Any]): DAP request containing:
@@ -407,7 +564,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            return await self._proxy(request, target, stops=True)
+            return await self._proxy(request, target, action='stop')
 
         # Direct mode
         self._check_profile_access(None, True)
@@ -430,7 +587,7 @@ class CProfileCommands(DAPConn):
             Dict[str, Any]: DAP response with active, owner, session, runtime,
             and owned: whether this caller can stop the session. A local
             session stops only for the connection that started it; an
-            engine's stops for any authorized caller, so there owned is active.
+            engine's stops only through the control that started it.
 
         Usage Example:
         { "command": "rrext_cprofile_status" }
@@ -441,16 +598,7 @@ class CProfileCommands(DAPConn):
 
         # Proxy mode
         if target:
-            response = await self._proxy(request, target)
-            body = response.get('body')
-            if isinstance(body, dict):
-                # An engine's session, and a registered process's, stops for any authorized caller:
-                # owned (can stop) is active
-                response = {
-                    **response,
-                    'body': {**body, 'owned': bool(body.get('active'))},
-                }
-            return response
+            return await self._proxy(request, target, action='status')
 
         # Direct mode
         self._check_profile_access(None, True)
@@ -570,6 +718,6 @@ class CProfileCommands(DAPConn):
         Called on disconnect to stop an abandoned session of the server
         process; a silent no-op when this connection does not own it. A
         session on an engine is not touched: it outlives the connection that
-        opened it, and any stop ends it.
+        opened it, and its control's stop or hold drop ends it.
         """
         profiler.release(self._owner_id())

@@ -12,6 +12,8 @@ Create `changelog.d/<issue number>-<a few words>.<section>.md`, in lower case, f
 
 Write what changes for the people who use the product. Start the entry with `- **scope**:` and indent every further line by two spaces. A file may hold several entries.
 
+When the notes of a release are too long for GitHub, many entries show only their bold start. So `- **engine (a task stopped during a scan)**:` says more there than `- **engine**:`.
+
 | Section      | For                                                                |
 | ------------ | ------------------------------------------------------------------ |
 | `breaking`   | a change that makes someone edit their code, pipelines or settings |

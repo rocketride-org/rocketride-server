@@ -1,0 +1,1 @@
+- **engine**: on Linux, a server started without an open stdin, as `docker run -d` does without `-i`, no longer uses a full CPU core while idle (#4961)

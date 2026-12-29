@@ -143,9 +143,10 @@ class S3Store(IStore):
         ``DeleteObject``. An identity with exactly the object permissions the store uses on its prefix passes; one
         that may read or list but not write is refused here, not at the first write. Nothing at bucket or account
         level (``HeadBucket``, ``ListAllMyBuckets``, ``CreateBucket``) is asked. The requests go on a client of
-        their own with 5 s to connect, 5 s to read and one attempt each, on a thread of their own, and the whole
-        probe is held to ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked then does not hold the
-        start). An object whose read or delete failed is deleted once more, as far as the identity may.
+        their own bounded to ``PROBE_TIMEOUT_SECONDS`` to connect and read with one attempt each, on a thread of
+        their own, and the whole probe is held to ``PROBE_TIMEOUT_SECONDS`` (``call_within``: a call still blocked
+        then does not hold the start). An object whose read or delete failed is deleted once more, as far as the
+        identity may.
 
         The answer is classed by S3's error code:
         - ``NoSuchBucket`` (or a 404) on the write: the bucket is missing; refused as missing.
@@ -175,8 +176,14 @@ class S3Store(IStore):
             """
             from botocore.config import Config
 
-            # The probe's own client: short timeouts and one attempt, so a wrong store is refused promptly
-            config = Config(connect_timeout=5, read_timeout=5, retries={'mode': 'standard', 'total_max_attempts': 1})
+            # The probe's own client: bounded strictly above PROBE_TIMEOUT_SECONDS with one attempt, so a slow-but-working
+            # store passes while call_within deterministically wins the overall deadline on a hung request
+            sdk_timeout = PROBE_TIMEOUT_SECONDS + 1
+            config = Config(
+                connect_timeout=sdk_timeout,
+                read_timeout=sdk_timeout,
+                retries={'mode': 'standard', 'total_max_attempts': 1},
+            )
             client = self._new_client(config)
 
             # Write: the request a missing bucket or a read-only identity fails

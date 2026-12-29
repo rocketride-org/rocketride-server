@@ -269,9 +269,10 @@ class TaskError(RuntimeError):
         # never a component, a schema path or the value sent
         # (``parameters.resolve_call_params``, ``TaskControl.check_params``)
         PARAM_REJECTED: ('errors',),
-        # True when an engine may have had the request: it may have run in part, and cost money
+        # True when an engine may have had the request: it may have run in part, and cost money.
+        # ENGINE_UNAVAILABLE also says why the engine is down (``reason='crash'``, ``reason='shutdown'`` while the server stops)
         STOPPED: ('mayHaveRun',),
-        ENGINE_UNAVAILABLE: ('mayHaveRun',),
+        ENGINE_UNAVAILABLE: ('reason', 'mayHaveRun'),
     }
 
     def __init__(self, code: str, message: str, **fields: Any):

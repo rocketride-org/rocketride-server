@@ -957,7 +957,7 @@ async def test_unowned_traced_status_user_note_drops_detail_routing_and_run_log(
         on_event=AsyncMock(),
     )
     t._server = SimpleNamespace(
-        trace_owners=SimpleNamespace(owner=lambda _wire: None),
+        trace_owners=SimpleNamespace(owner=lambda _wire: None, is_forgotten=lambda _wire: False),
         control_by_key=lambda key: ctrl_b if key == 'ctrl-b' else None,
         emit_ops=AsyncMock(),
     )
@@ -3540,7 +3540,7 @@ async def test_a_start_the_servers_stop_ended_says_when_its_source_may_have_work
     t.self_driven, t._launch = self_driven, MagicMock() if launched else None
     with pytest.raises(TaskError) as waited:
         await TaskEngine.wait_for_running(t, start=start)
-    assert waited.value.wire_fields() == ({'mayHaveRun': True} if may_have_run else {})
+    assert waited.value.wire_fields() == {'reason': 'shutdown', **({'mayHaveRun': True} if may_have_run else {})}
     assert ('may have run in part' in str(waited.value)) is may_have_run
     if start:
         assert t._stopped_before_start().wire_fields() == waited.value.wire_fields()
@@ -3866,7 +3866,7 @@ async def test_a_start_that_fails_after_its_launch_gives_the_servers_stop_as_the
     assert before == [False] and t._failed_by_itself is False
     if reason == 'shutdown':
         assert (ended.value.code, ended.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'shutdown')
-        assert ended.value.wire_fields() == {'mayHaveRun': True}
+        assert ended.value.wire_fields() == {'reason': 'shutdown', 'mayHaveRun': True}
     elif isinstance(failure, OSError):
         assert ended.value.code == TaskError.ENGINE_START_FAILED
     else:
@@ -3961,7 +3961,7 @@ async def _fields_of_a_start_the_server_cut(launcher, reached, monkeypatch, *, s
     Start a scan's engine on ``launcher``, and have the server's stop end it once ``reached`` is set (#4532).
 
     Returns:
-        The wire fields of the start's error.
+        The wire fields of the start's error beside its ``reason``, which says the server's stop ended it.
     """
     monkeypatch.setattr('ai.modules.task.task_engine.warning', MagicMock())
     t = _starting_task(launcher)
@@ -3973,7 +3973,10 @@ async def _fields_of_a_start_the_server_cut(launcher, reached, monkeypatch, *, s
         with pytest.raises(TaskError) as cut:
             await asyncio.wait_for(start, timeout=5)
     assert (cut.value.code, cut.value.reason) == (TaskError.ENGINE_UNAVAILABLE, 'shutdown')
-    return cut.value.wire_fields()
+    fields = cut.value.wire_fields()
+    # TASK_ENGINE_UNAVAILABLE carries its reason on the wire
+    assert fields.pop('reason') == 'shutdown'
+    return fields
 
 
 class _MadeLate:
@@ -5041,6 +5044,28 @@ async def test_process_exit_code_used_when_no_exit_event():
 
 
 @pytest.mark.asyncio
+async def test_fatal_console_output_becomes_exit_message_and_error_outcome():
+    """R08-C05-03-b1: a startup fatal exit without >EXIT surfaces the Fatal: line even before a backtrace."""
+    t = _ending_task(1, was_running=False)
+    t._status_trace = [
+        'Fatal: Failed to open log file /nonexistent/dir/x.log 2\n',
+        '  #0 0x1234 backtrace frame\n',
+    ]
+    logged = []
+    t.debug_task_message = lambda msg, **kw: logged.append(msg)
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    expected = 'Fatal: Failed to open log file /nonexistent/dir/x.log 2'
+    assert t._status.exitCode == 1
+    assert t._status.exitMessage == expected
+    assert any(f'terminated abnormally with exit code 1: {expected}' in m for m in logged)
+    assert run_log.end_run.await_args.args[:2] == ('error', expected)
+
+
+@pytest.mark.asyncio
 async def test_exit_event_wins_over_process_exit_code():
     t = _exit_task(exit_event_seen=True)
     t._status.exitMessage = 'Completed'
@@ -5771,6 +5796,29 @@ async def test_a_start_that_failed_never_completes_whatever_its_exit_code():
     assert t.state is EngineState.FAILED and t.dormant_reason is None
     assert run_log.end_run.await_args.args[0] == 'error'
     t._server.engine_crashed.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'exit_code, stop_reason, expected_outcome',
+    [
+        (137, None, 'error'),
+        (143, 'ttl', 'ok'),
+        (143, 'user', 'cancelled'),
+    ],
+)
+async def test_post_ready_unrequested_nonzero_exit_records_error_while_preserving_ttl_and_user_stop(
+    exit_code, stop_reason, expected_outcome
+):
+    """#4987307889: an unrequested nonzero exit after readiness records outcome='error', not 'cancelled'."""
+    t = _ending_task(exit_code, was_running=True)
+    t._stop_reason = stop_reason
+    run_log = AsyncMock()
+    t._run_logs = {'dev.user-1.acme.proj-test.src-id': run_log}
+
+    await TaskEngine._terminated(t)
+
+    assert run_log.end_run.await_args.args[0] == expected_outcome
 
 
 # ---------------------------------------------------------------------------
