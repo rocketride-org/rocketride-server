@@ -50,7 +50,7 @@
 // A host with a start screen (AgentHost.startScreen; rocket-ui's in Builder
 // mode) draws that in place of the chat, with its own prompt box, until the
 // first message: the start screen IS this conversation, so its first prompt
-// continues the same session in place. It adds a key and opens the
+// continues the same session in place. It picks the models and opens the
 // connection screen through the conversation (AgentStartModel), so the same
 // connection pane opens over it.
 //
@@ -63,7 +63,8 @@
 // The session is held open while a view of it is mounted.
 //
 // Beside the composer, ApprovalModeSwitch sets the approval mode for every agent chat (the Settings setting),
-// and ModelPicker sets this conversation's model.
+// and the model button (useModelPicker) this conversation's chat model and the person's media settings, the nodes and
+// models every chat generates media with, in a tray it opens inside the composer's box (ModelTray).
 //
 // An open conversation's session is loaded once and shared by its tabs. Only
 // a real close (its last tab, or a team switch, from the host's onChatClosed)
@@ -81,14 +82,14 @@ import { openAgentSession, reportAgentSession, useAgentSessionState } from '../.
 import type { AgentMascotState } from '../../modules/agent/agentStatus';
 import { findAgentHost, type AgentStartModel, type AgentStartViewProps, type ApprovalControls, type ApprovalMode } from '../../modules/agent/host';
 import type { ProviderOffer } from '../../modules/agent/model';
-import { readModelOffers } from '../../modules/agent/modelEngine';
-import { KEY_ADDED, KEY_NEEDED, MODEL_KEY_BODY } from '../../modules/agent/turn';
+import { readMediaOffers, readModelOffers } from '../../modules/agent/modelEngine';
+import { KEY_ADDED, KEY_NEEDED, LEAVE_MEDIA_OFF, MEDIA_CHOSEN, MODEL_KEY_BODY } from '../../modules/agent/turn';
 import { APPROVAL_MODE_TEXT } from '../toolSettings';
 import { segmentAvatar } from './AgentAvatar';
 import { AgentMascot } from './AgentMascot';
 import { keyProviders } from './modelKey';
 import { ADD_KEY_TITLE, ModelKeyCard } from './ModelKeyCard';
-import { ModelPicker } from './ModelPicker';
+import { useModelPicker, type ModelPickerAsk } from './ModelPicker';
 import { drawsChecks, proseWithoutChecks, turnOutcome } from './TurnOutcome';
 
 // =============================================================================
@@ -269,8 +270,11 @@ function paneRequestFor(found: IConnection | undefined, type: string, name: stri
 	return { mode: found.canEdit ? 'edit' : 'view', connectionId: found.id, ...from };
 }
 
-/** What the model picker shows. */
+/** The chat providers the model panel shows. */
 const readOffers = () => readModelOffers(getClient);
+
+/** The media nodes the model panel shows. */
+const readMedia = () => readMediaOffers(getClient);
 
 // =============================================================================
 // STATUS REPORT
@@ -570,6 +574,9 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 	 * A press on a turn's card: a file opens in its editor, the connection button opens the connection pane (remembering the row),
 	 * Save saves a pasted key, a choice or Continue is sent as the reply, and Undo adds a note row saying what it did.
 	 */
+	// step: the agent's ask for a media model the model button's tray is opened for, and the row whose card holds it;
+	// a new object each time it opens (by itself as the request arrives, or from the card's Choose a model)
+	const [mediaAsk, setMediaAsk] = useState<{ ask: ModelPickerAsk; messageId: number } | null>(null);
 	const handleCardAction = useCallback(
 		(messageId: number, action: ChatCardAction) => {
 			const done = session.cardAction(messageId, action, {
@@ -581,10 +588,27 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 				send: handleSend,
 				note: addSystemMessage,
 				saveKey,
+				openModels: (kind, question) => setMediaAsk({ ask: { kind, question }, messageId }),
 			});
 			if (done) setEnds((n) => n + 1);
 		},
 		[session, handleSend, addSystemMessage, openFrom, saveKey]
+	);
+	// step: a media request that arrives while this view is open opens the model button's tray on its kind by itself,
+	// once; one the conversation was opened with waits for its card's Choose a model (it may be old news)
+	const openAsk = session.mediaAsk;
+	const askedFor = useRef<string | undefined>(openAsk?.id);
+	useEffect(() => {
+		if (!openAsk || askedFor.current === openAsk.id) return;
+		askedFor.current = openAsk.id;
+		setMediaAsk({ ask: { kind: openAsk.kind, question: openAsk.question }, messageId: openAsk.messageId });
+	}, [openAsk?.id, openAsk?.kind, openAsk?.question, openAsk?.messageId]);
+	/** The ask the tray served is answered: a model chosen for the kind carries the turn on; Disabled chosen for it leaves the kind off. */
+	const askEnded = useCallback(
+		(chosen: boolean) => {
+			if (mediaAsk) handleCardAction(mediaAsk.messageId, { kind: 'action', id: chosen ? MEDIA_CHOSEN : LEAVE_MEDIA_OFF });
+		},
+		[mediaAsk, handleCardAction]
 	);
 
 	/**
@@ -717,29 +741,21 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		},
 		[handleSend]
 	);
-	// step: the conversation's model picker, drawn by the composer, or by the start screen while it shows;
-	// the connection also redraws the picker, since nothing can be read before it
-	const picker = useMemo(
-		() => <ModelPicker session={session} disabled={isTyping} offers={readOffers} refreshKey={`${ends}:${isConnected}`} onOpenConnection={openConnection} onPicked={focusComposer} />,
-		[session, isTyping, ends, isConnected, openConnection, focusComposer]
-	);
-	// step: the start screen's model: the turn's own rule, the picker, the connection pane over this conversation, and a key added as
-	// the person's own connection, after which the conversation starts on that provider, as the key card's does
+	// step: the conversation's model button, on the composer's bar, and the tray it opens in the composer's box;
+	// the connection also redraws them, since nothing can be read before it
+	const picker = useModelPicker({ session, mediaStore: findAgentHost()?.media, disabled: isTyping, offers: readOffers, mediaOffers: readMedia, refreshKey: `${ends}:${isConnected}`, onOpenConnection: openConnection, onPicked: focusComposer, ask: mediaAsk?.ask, onAskEnded: askEnded });
+	// step: the start screen's model: the turn's own rule, the setter and the connection pane over this conversation. Its
+	// tray draws the same model panel the composer's button opens; a key its panel adds is saved as the person's own
+	// connection by the panel, which then sets the provider's default model, and the media models are the person's
+	// settings, which the panel reads and writes itself (AgentHost.media)
 	const startModel = useMemo<AgentStartModel>(
 		() => ({
 			pick: (providers, readyOnes, unread) => session.modelAmong(providers, readyOnes, unread),
 			set: (choice) => session.setModel(choice),
-			picker,
 			// a new connection saved on the pane starts the conversation on its provider (paneSaved); a found one keeps the model
 			openConnection: (type, name, service) => openFrom(null, type, name, service, null, true),
-			addKey: async (provider, key) => {
-				const type = types.find((candidate) => candidate.type === provider.credentialType);
-				if (!type) throw new Error('This server does not offer that kind of connection.');
-				await addKeyConnection(type, key, provider.credentialModes);
-				choose(provider);
-			},
 		}),
-		[session, picker, openFrom, types, choose]
+		[session, openFrom]
 	);
 	// The draft the start screen writes on every change of its box, typed or filled by code (a starting point):
 	// the composer reads it when it is drawn, and each write pulses the reporter, so 'listening' follows the box with no input event
@@ -775,13 +791,14 @@ const AgentConversation: React.FC<{ session: AgentSession; isConnected: boolean 
 		boxes?.[boxes.length - 1]?.focus();
 	}, [startOn]);
 
-	// Along the composer box's bottom edge: the approval switch at the left, the model picker at the right
+	// Along the composer box's bottom edge: the approval switch at the left, the model button at the right; its tray in the box above them
 	const composerControls = useMemo(
 		() => ({
 			start: approvals && <ApprovalModeSwitch controls={approvals} />,
-			end: picker,
+			end: picker.button,
+			tray: picker.tray,
 		}),
-		[approvals, picker]
+		[approvals, picker.button, picker.tray]
 	);
 
 	return (

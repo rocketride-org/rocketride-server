@@ -4,7 +4,7 @@ A RocketRide transformation node that merges multiple pipeline inputs into a sin
 
 ## What it does
 
-Assembles a structured `Question` object from multiple pipeline inputs and emits it downstream. This is the primary mechanism for injecting retrieved documents, extracted text, and table content into a question before it reaches an LLM or agent node. A question arriving on the `questions` lane is carried forward whole (its conversation, context, documents, instructions, examples and goals, and its role, `expectJson`, filter and type), so prompt nodes can be chained and joined; the rules are under Notes.
+Assembles a structured `Question` object from multiple pipeline inputs and emits it downstream. This is the primary mechanism for injecting retrieved documents, extracted text, and table content into a question before it reaches an LLM or agent node. A question arriving on the `questions` lane is carried forward whole (its items, its conversation, context, documents, instructions, examples and goals, and its role, `expectJson`, filter, type and `mediaReturn`), so prompt nodes can be chained and joined; the rules are under Notes.
 
 Use Prompt instead of Question when a downstream LLM needs a question together
 with instructions or accumulated context. Use Question when text only needs to
@@ -52,9 +52,10 @@ If no `instructions` are configured, the default profile supplies a single instr
 ### Questions are carried whole
 
 A question arriving on the `questions` lane is carried forward whole, whoever put
-its parts there: its questions, its conversation (history, or messages and tools),
+its parts there: its questions, its items (text with an image, audio or video), its
+conversation (history, whose entries hold text or items, or messages and tools),
 its context, documents, instructions, `examples` and `goals`, and its `role`,
-`expectJson`, `filter` and `type`. A client's question (a `chat()` question with its
+`expectJson`, `filter`, `type` and `mediaReturn`. A client's question (a `chat()` question with its
 own instructions, context, documents, role or filter) reaches the next node with all
 of them; so does a question an upstream node built or added to. So prompt nodes
 chain (prompt → prompt) and join (two prompt branches → one prompt):
@@ -68,9 +69,10 @@ chain (prompt → prompt) and join (two prompt branches → one prompt):
   too. Within one question nothing is dropped.
 - A turn has one conversation: the history, or the messages and tools, come from the
   first question that has them.
-- A question has one `role`, `expectJson`, `filter` and `type`: where two questions
-  differ in one of them, the first value received wins. A field left at the Question
-  default (no role, `expectJson` false, the default filter, type `question`) is no
+- A question has one `role`, `expectJson`, `filter`, `type` and `mediaReturn`: where
+  two questions differ in one of them, the first value received wins. A field left at
+  the Question default (no role, `expectJson` false, the default filter, type
+  `question`, no `mediaReturn`) is no
   value, so a later question that sets it is the first value received; when no
   question sets it, the emitted question keeps the default. The node has no setting
   of its own for these.

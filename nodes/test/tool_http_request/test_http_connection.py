@@ -19,6 +19,7 @@ is captured (``_capture_transport``).
 from __future__ import annotations
 
 import json
+import ssl
 import types
 from pathlib import Path
 
@@ -517,6 +518,15 @@ def _outbound_stand_in(monkeypatch):
     outbound.connection_roots_pem = connection_roots_pem
     # As the real helper writes a call's keywords: the file to verify against, or nothing without one
     outbound.connection_requests_kwargs = lambda ca_file: {'verify': ca_file} if ca_file else {}
+
+    def connection_context(ca_pem='', *, base='system', pinned=False):
+        # A context of the real type, recorded with what it was asked for (the real helper's is test_ssl_pinned's)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        outbound.contexts.append((ca_pem, pinned, context))
+        return context
+
+    outbound.contexts = []
+    outbound.connection_context = connection_context
     outbound.pinned_refusal = lambda error, ca_pem: 'NOT SIGNED BY THE CONNECTION CA' if ca_pem.strip() else None
     monkeypatch.setitem(__import__('sys').modules, 'ai.common.utils.outbound', outbound)
     return outbound
@@ -534,6 +544,10 @@ def test_a_connection_with_its_own_ca_verifies_every_call_against_it_and_the_ope
     assert iglobal.IGlobal.ca_bundle is None
     _call(iinstance, control, 'https://api.example.com/v2/users')
     assert sent['verify'] == str(bundle)
+    # And the session verifies with a context pinned to the same CA: one urllib3 built from the file would trust the
+    # machine's store beside it once the process has switched to the OS trust store
+    [(asked_ca, pinned, context)] = outbound.contexts
+    assert (asked_ca, pinned) == (CA_PEM, True) and sent['context'] is context
     # Gone with the control
     control.endGlobal()
     assert not bundle.exists() and control.ca_bundle is None and control.ca_pem == ''
@@ -594,7 +608,7 @@ def test_a_connection_with_no_ca_and_every_other_mode_verify_as_before(node_modu
     control, _asked = _connected(monkeypatch, iglobal)
     assert outbound.asked == [] and control.ca_bundle is None
     _call(iinstance, control, 'https://api.example.com/v2/users')
-    assert 'verify' not in sent
+    assert 'verify' not in sent and 'context' not in sent and outbound.contexts == []
 
 
 def test_a_server_not_signed_by_the_connections_ca_is_refused_in_words(node_modules, monkeypatch):
@@ -604,7 +618,7 @@ def test_a_server_not_signed_by_the_connections_ca_is_refused_in_words(node_modu
     _outbound_stand_in(monkeypatch)
     monkeypatch.setattr(http_client, '_validate_public_url', lambda url: ())
 
-    def untrusted(req_kwargs, addresses):
+    def untrusted(req_kwargs, addresses, context=None):
         raise requests.exceptions.SSLError('certificate verify failed: unable to get local issuer certificate')
 
     monkeypatch.setattr(http_client, '_request_with_validated_addresses', untrusted)

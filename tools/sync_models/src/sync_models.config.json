@@ -224,7 +224,10 @@
 			"model_filter": {
 				"include_prefixes": ["gemini-", "models/gemini-"],
 				"exclude_prefixes": [],
-				"exclude_patterns": ["embedding", "aqa", "attribution"]
+				// The image, speech and video models are the Gemini media nodes' (image_generate_gemini,
+				// audio_generate_gemini, video_generate_gemini), never this text node's: "image" and
+				// "nano-banana" are the image models, "tts" the speech models, "omni" the video model
+				"exclude_patterns": ["embedding", "aqa", "attribution", "image", "nano-banana", "tts", "omni"]
 			},
 			// Verified token limits from Google (source of truth).
 			// Google API returns input_token_limit directly but these override
@@ -241,7 +244,9 @@
 				"models/gemini-2.5-flash-image": 65536,
 				"models/gemini-3.1-pro-preview-customtools": 1048576,
 				// Google's model pages (aistudio.google.com/docs/models/<model>) give these
-				// windows; the models API reports other figures for some of them.
+				// windows; the models API reports other figures for some of them. This node
+				// lists none of the image models (exclude_patterns above): their windows are
+				// kept here because the vision node, which does list them, must pin the same
 				"models/gemini-3-pro-image": 65536,
 				"models/gemini-3.1-flash-image": 131072,
 				"models/gemini-nano-banana-2.1": 131072,

@@ -147,7 +147,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-haiku-5-5": {
@@ -155,7 +156,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-sonnet-5-5": {
@@ -163,7 +165,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-opus-5-5": {
@@ -171,7 +174,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-fable-5-1": {
@@ -179,7 +183,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-opus-5": {
@@ -187,7 +192,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-sonnet-5": {
@@ -195,7 +201,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-fable-5": {
@@ -204,7 +211,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-opus-4-8": {
@@ -213,7 +221,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-opus-4-7": {
@@ -222,7 +231,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-sonnet-4-6": {
@@ -231,7 +241,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-opus-4-6": {
@@ -240,7 +251,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 1000000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 128000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-opus-4-5": {
@@ -249,7 +261,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 64000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-haiku-4-5": {
@@ -258,7 +271,8 @@
 					"properties": [
 						{ "name": "modelTotalTokens", "type": "constant", "default": 200000 },
 						{ "name": "modelOutputTokens", "type": "constant", "default": 64000 },
-						{ "name": "reasoning", "type": "constant", "default": true }
+						{ "name": "reasoning", "type": "constant", "default": true },
+						{ "name": "mediaInput", "type": "constant", "default": ["image"] }
 					]
 				},
 				"claude-sonnet-4-5": {

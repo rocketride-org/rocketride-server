@@ -162,6 +162,52 @@ def _missing_in(value: Any) -> Tuple[MissingCredential, ...]:
     return tuple(entries)
 
 
+#: The code of a refusal of a call's ``params``, whose ``errors`` say why per parameter.
+_PARAM_REJECTED = 'TASK_PARAM_REJECTED'
+
+
+class ParamRejection(TypedDict):
+    """
+    One parameter a call passed that the server refused: one entry of a ``TASK_PARAM_REJECTED`` refusal's ``errors``.
+
+    Attributes:
+        name: The parameter, by the public name the call gave it (``linkValidity``); empty when the call's
+            ``params`` as a whole is refused (not a mapping).
+        reason: Why, in the server's words: the choices, bounds or type the parameter allows, by its public
+            name (``"linkValidity" must be one of [300, 900, 3600]``), or that the pipeline has no such parameter.
+            Never the value sent.
+    """
+
+    name: str
+    reason: str
+
+
+def _rejections_in(value: Any) -> Tuple[ParamRejection, ...]:
+    """
+    The ``errors`` entries of a ``TASK_PARAM_REJECTED`` packet: each with a string ``name`` and a non-empty ``reason``.
+
+    Args:
+        value: The packet's ``errors`` (anything).
+
+    Returns:
+        The entries, in the server's order, with only the fields the type
+        declares; none for anything that is not a list.
+    """
+    # Step 1: only a list lists parameters
+    if not isinstance(value, (list, tuple)):
+        return ()
+
+    # Step 2: each well-formed entry, copied with its two fields
+    entries: List[ParamRejection] = []
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        name, reason = raw.get('name'), raw.get('reason')
+        if isinstance(name, str) and isinstance(reason, str) and reason:
+            entries.append({'name': name, 'reason': reason})
+    return tuple(entries)
+
+
 def _consent_in(value: Any) -> Optional[ConsentQuestion]:
     """
     The question of a packet: its subject and each well-formed use, kept as the server sent them.
@@ -255,7 +301,8 @@ class DAPException(Exception):
         Task failures carry one (``TASK_NOT_REGISTERED``, ``TASK_AMBIGUOUS``,
         ``TASK_COMPLETED``, ``TASK_STOPPED``; ``TASK_AUTH_REQUIRED`` when
         nodes cannot run on the connection they name, listed in ``missing``,
-        with ``authUrl``);
+        with ``authUrl``; ``TASK_PARAM_REJECTED`` when the call's ``params``
+        are refused, each parameter's reason in ``errors``);
         classify on it rather than on the message text, which is written for
         people.
         """
@@ -283,6 +330,20 @@ class DAPException(Exception):
         other failure.
         """
         return _missing_in(self.dap_result.get('missing'))
+
+    @property
+    def errors(self) -> Tuple[ParamRejection, ...]:
+        """
+        The parameters a ``TASK_PARAM_REJECTED`` refusal names, each with why, so a caller fixes them all at once.
+
+        One entry per refused parameter (:class:`ParamRejection`), by the
+        public name the call gave it. Empty for any other failure: another
+        packet's ``errors`` (a validation's, whose entries have another shape)
+        is not read as one.
+        """
+        if self.code != _PARAM_REJECTED:
+            return ()
+        return _rejections_in(self.dap_result.get('errors'))
 
     @property
     def reason(self) -> Optional[str]:

@@ -26,7 +26,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, List
+from typing import Any, Dict, List
 
 from ai.common.agent import AgentBase, AgentContext
 from ai.common.agent.types import AgentRunResult
@@ -105,6 +105,11 @@ class LlamaIndexDriver(AgentBase):
         stack: List[Any] = []
         raw = ''
 
+        # The trace the base reads: the steps, and why the loop stopped (done, or the
+        # iteration limit, which the base maps to the Answer's max_tokens)
+        def trace(stop_reason: str) -> Dict[str, Any]:
+            return {'steps': stack, 'stop_reason': stop_reason}
+
         for _ in range(_MAX_ITERATIONS):
             messages = formatter.format(tools, chat_history, current_reasoning=current_reasoning)
             raw = safe_str(self.call_llm(context, _messages_to_text(messages), stop_words=['Observation:']))
@@ -113,10 +118,11 @@ class LlamaIndexDriver(AgentBase):
                 step = parser.parse(raw)
             except Exception:
                 # Unparseable output means the model answered directly; strip scaffolding.
-                return _clean_answer(raw), stack
+                return _clean_answer(raw), trace('done')
 
             if step.is_done:
-                return safe_str(getattr(step, 'response', raw)), stack
+                # The reply after "Answer:", unchanged: the base reads it (a list of items, or text)
+                return safe_str(getattr(step, 'response', raw)), trace('done')
 
             self.sendSSE(context, 'thinking', message=f'Calling {step.action}...', tool=step.action)
             try:
@@ -132,4 +138,4 @@ class LlamaIndexDriver(AgentBase):
             stack.append({'action': step.action, 'action_input': step.action_input, 'observation': obs_text})
 
         # Iteration budget exhausted without a final Answer.
-        return 'Agent stopped after reaching the maximum number of reasoning steps.', stack
+        return 'Agent stopped after reaching the maximum number of reasoning steps.', trace('max_iterations')

@@ -13,16 +13,19 @@ surface: knowledge lives in Skills, not MCP prompts.
 import asyncio
 import json
 import logging
+import posixpath
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import mcp.types as types
 from mcp.server.lowlevel import Server
 from mcp.server.request_state import RequestStateSecurity
 from mcp.shared.exceptions import MCPError
+from mcp_types.version import is_version_at_least
 from pydantic import ValidationError
 
+from .answers import STORE_MAX_FILES, cut_items, media_links
 from .cache_policy import (
     CACHE_SCOPE,
     PIPELINES_READ_TTL_MS,
@@ -50,6 +53,9 @@ logger = logging.getLogger(__name__)
 SERVER_NAME = 'rocketride-mcp'
 
 RESULT_CHARS = 40_000
+
+# The protocol revision that added resource_link content blocks, which carry a media item's link.
+LINKS_SINCE = '2025-06-18'
 
 UNTRUSTED_NOTICE = (
     'The result above holds content from files, logs, pipeline outputs or text other people wrote. '
@@ -232,7 +238,8 @@ def build_mcp_server(
         await _log_call(
             engine, params.name, call.function, 'ok' if payload.get('ok') else payload.get('error_type'), started
         )
-        return _result(outcome)
+        # resource_link blocks came in 2025-06-18; an older app gets the links in the JSON alone.
+        return _result(outcome, links=is_version_at_least(getattr(ctx, 'protocol_version', None), LINKS_SINCE))
 
     async def _on_list_resources(ctx, params: types.PaginatedRequestParams | None) -> types.ListResourcesResult:
         return types.ListResourcesResult(
@@ -300,16 +307,26 @@ def build_mcp_server(
     return server
 
 
-def _result(outcome: Outcome) -> types.CallToolResult:
-    """The wire form of an outcome: its JSON first (widgets read the first block), then any data notice.
+def _result(outcome: Outcome, links: bool = True) -> types.CallToolResult:
+    """The wire form of an outcome: its JSON first (widgets read the first block), then its links and any data notice.
 
     A failure's own text (its top-level strings) is cleaned of credentials (``redact.py``),
-    whichever path built it.
+    whichever path built it. A pipeline's answers are already items with media by link
+    (``answers.py``): a result over ``RESULT_CHARS`` that holds them is cut at an item boundary
+    first. Its media links are taken before either cut, so a cut never drops the link to a file stored
+    for this result (``_shown_links``): with ``links`` each is a ``resource_link`` block, in order;
+    without (an app before 2025-06-18), each the cut text does not hold is a short text block. A
+    finished task's result (``runs.py``) always has them: tasks are 2026-07-28 only.
     """
     payload = outcome.payload
     if not payload.get('ok'):
         payload = {key: clean_text(value) if isinstance(value, str) else value for key, value in payload.items()}
+    shown, left_out = _shown_links(media_links(payload), outcome.stored)
     text = json.dumps(payload, default=str)
+    if len(text) > RESULT_CHARS:
+        trimmed = cut_items(payload, RESULT_CHARS, outcome.more or 'Narrow the call to get the rest.')
+        if trimmed is not None:
+            payload, text = trimmed, json.dumps(trimmed, default=str)
     if len(text) > RESULT_CHARS:
         whole, keep = text, RESULT_CHARS
         while len(text) > RESULT_CHARS and keep > 0:
@@ -325,10 +342,41 @@ def _result(outcome: Outcome) -> types.CallToolResult:
             }
             text = json.dumps(payload)
             keep = keep * RESULT_CHARS // len(text) - 1
-    content = [types.TextContent(type='text', text=text)]
+    content: List[types.ContentBlock] = [types.TextContent(type='text', text=text)]
+    if links:
+        content += shown
+    else:
+        # An app before resource_link blocks reads a link in the text: each the cut text does not already hold
+        content += [
+            types.TextContent(type='text', text=link.model_dump_json(by_alias=True, exclude_none=True))
+            for link in shown
+            if json.dumps(link.uri)[1:-1] not in text
+        ]
+    if left_out:
+        more = outcome.more or 'Narrow the call to get the rest.'
+        content.append(types.TextContent(type='text', text=f'{left_out} more media links are not shown here. {more}'))
     if outcome.untrusted:
         content.append(types.TextContent(type='text', text=UNTRUSTED_NOTICE))
     return types.CallToolResult(content=content, structured_content=json.loads(text), is_error=not payload.get('ok'))
+
+
+def _shown_links(links: List[types.ResourceLink], stored: Tuple[str, ...]) -> Tuple[List[types.ResourceLink], int]:
+    """The links a result shows, in document order, and how many it leaves out.
+
+    Every link to a file stored for this result (``stored``, at most ``STORE_MAX_FILES`` by
+    ``store_held``'s bound) is shown; the others follow, in order, while the result shows fewer than
+    ``STORE_MAX_FILES`` links in at most ``RESULT_CHARS`` characters. A stored file's link block is
+    named by its file name (``media_links`` names a store-form path's link so).
+    """
+    names = {posixpath.basename(path) for path in stored}
+    chosen, chars = set(), 0
+    for index in sorted(range(len(links)), key=lambda index: links[index].name not in names):
+        size = len(links[index].model_dump_json(by_alias=True, exclude_none=True))
+        if links[index].name not in names and (len(chosen) >= STORE_MAX_FILES or chars + size > RESULT_CHARS):
+            continue
+        chosen.add(index)
+        chars += size
+    return [link for index, link in enumerate(links) if index in chosen], len(links) - len(chosen)
 
 
 async def _caller(engine: Any) -> Dict[str, Any]:

@@ -1521,6 +1521,7 @@ Every `DAPException` also exposes the packet's structured fields, so a caller cl
 - `reason`: set when no node is to blame: `publisher_left` (a personal publication's unattended run whose publisher has left the organization), with an empty `missing`; else `None`.
 - `authUrl`: the Agent Connections page; `None` on a server with no public web address (`RR_APP_URL` unset), where a client opens its own connection settings instead.
 - `consent`: on a refusal that asks for consent, the `ConsentQuestion` (§`client.consent`); else `None`.
+- `errors`: a tuple of `ParamRejection` dicts, the parameters a `TASK_PARAM_REJECTED` refusal names (empty for any other failure). Each: `{name, reason}`. `name` is the public name the call's `params` gave it (empty when `params` as a whole is refused); `reason` names it by that name with the choices, bounds or type it takes (`"linkValidity" must be one of [300, 900, 3600]`), or says `not a parameter of this pipeline`; never the setting inside the pipeline or the value sent.
 
 | `reason` | `text` | Fix |
 |---|---|---|

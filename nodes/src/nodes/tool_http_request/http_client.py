@@ -31,6 +31,7 @@ params) and returns a structured response dict.  Uses the ``requests`` library.
 from __future__ import annotations
 
 import re
+import ssl
 import time
 from typing import Any, Dict, Optional
 from urllib.parse import quote, urlsplit
@@ -112,16 +113,19 @@ def execute_request(
         req_kwargs['timeout'] = min(timeout, MAX_TIMEOUT_SECONDS)
     else:
         req_kwargs['timeout'] = DEFAULT_TIMEOUT_SECONDS
+    context = None
     if ca_bundle:
         # Deferred: an engine-path import, reached only on a connection that gives its own CA
-        from ai.common.utils.outbound import connection_requests_kwargs
+        from ai.common.utils.outbound import connection_context, connection_requests_kwargs
 
-        # The connection's own CA and the operator's only: the public roots are not in the file
+        # The connection's own CA and the operator's only: the public roots are not in the file, and the session
+        # verifies with a pinned context, since one urllib3 built would trust the machine's store beside the file
         req_kwargs.update(connection_requests_kwargs(ca_bundle))
+        context = connection_context(ca_pem, pinned=True)
 
     transport_error = None
     try:
-        resp = _request_with_validated_addresses(req_kwargs, validated_addresses)
+        resp = _request_with_validated_addresses(req_kwargs, validated_addresses, context)
     except requests.RequestException as error:
         transport_error = _pinned_refusal(error, ca_pem) or _sanitize_transport_error(error)
     if transport_error is not None:
@@ -136,13 +140,16 @@ def execute_request(
 # ---------------------------------------------------------------------------
 
 
-def _request_with_validated_addresses(req_kwargs: Dict[str, Any], addresses: tuple[ResolvedAddress, ...]):
+def _request_with_validated_addresses(
+    req_kwargs: Dict[str, Any], addresses: tuple[ResolvedAddress, ...], context: Optional[ssl.SSLContext] = None
+):
     """Execute one request using only the DNS addresses already validated.
 
     The shared pinned session ignores environment proxies and ``.netrc``,
-    keeps a custom CA bundle, and connects only to ``addresses``.
+    keeps a custom CA bundle, and connects only to ``addresses``; ``context``,
+    when given, is the TLS context it verifies with (a connection's pinned CA).
     """
-    with pinned_session(addresses) as session:
+    with pinned_session(addresses, context) as session:
         return session.request(**req_kwargs)
 
 
