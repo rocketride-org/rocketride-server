@@ -11,6 +11,7 @@ import type { Props } from '@theme/DocItem/Content';
 import { LuClipboard } from 'react-icons/lu';
 import { SiMarkdown } from 'react-icons/si';
 import { markdownUrl, withTrailingSlash } from '../../../lib/format.mjs';
+import TrustBlock from '../../../components/TrustBlock';
 
 /**
  * The TechArticle JSON-LD node for one doc page. Optional fields are added only
@@ -106,6 +107,7 @@ export default function DocItemContent({ children }: Props): ReactNode {
 				</header>
 			)}
 			<MDXContent>{children}</MDXContent>
+			<TrustBlock />
 		</div>
 	);
 }

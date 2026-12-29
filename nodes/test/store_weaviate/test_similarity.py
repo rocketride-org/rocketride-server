@@ -17,12 +17,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from .test_record_updates import _load_store_class
 
-
-def _store() -> object:
+@pytest.fixture
+def store(weaviate_driver) -> object:
     """A Store with no client, on the cosine metric every collection is created with."""
-    store_class = _load_store_class()
+    store_class = weaviate_driver.Store
     store = store_class.__new__(store_class)
     store.similarity = store_class.similarityDict['cosine']
     return store
@@ -52,36 +51,36 @@ def _point(distance: float | None, object_id: str = 'doc-1') -> SimpleNamespace:
         (1.0, 0.5),  # an unrelated vector
     ],
 )
-def test_a_cosine_distance_becomes_a_score_with_one_as_the_best_match(distance: float, score: float) -> None:
-    docs = _store()._convertToDocs([_point(distance)])
+def test_a_cosine_distance_becomes_a_score_with_one_as_the_best_match(store, distance: float, score: float) -> None:
+    docs = store._convertToDocs([_point(distance)])
 
     assert len(docs) == 1
     assert docs[0].score == pytest.approx(score)
 
 
-def test_a_closer_match_scores_higher_than_a_farther_one() -> None:
-    docs = _store()._convertToDocs([_point(0.1, 'near'), _point(0.9, 'far')])
+def test_a_closer_match_scores_higher_than_a_farther_one(store) -> None:
+    docs = store._convertToDocs([_point(0.1, 'near'), _point(0.9, 'far')])
 
     scores = {doc.metadata.objectId: doc.score for doc in docs}
     assert scores['near'] > scores['far']
 
 
-def test_an_identical_vector_passes_the_default_retrieval_score() -> None:
+def test_an_identical_vector_passes_the_default_retrieval_score(store) -> None:
     """The default ``vector.score`` is 0.7: the best possible match must not fall under it."""
-    docs = _store()._convertToDocs([_point(0.0)])
+    docs = store._convertToDocs([_point(0.0)])
 
     assert docs[0].score >= 0.7
 
 
 @pytest.mark.parametrize('distance', [1.7, 2.0])
-def test_a_match_near_the_opposite_vector_is_dropped(distance: float) -> None:
+def test_a_match_near_the_opposite_vector_is_dropped(store, distance: float) -> None:
     """A score under 0.20 is not returned at all."""
-    assert _store()._convertToDocs([_point(distance)]) == []
+    assert store._convertToDocs([_point(distance)]) == []
 
 
-def test_a_result_without_a_distance_scores_zero() -> None:
+def test_a_result_without_a_distance_scores_zero(store) -> None:
     """A keyword or filter fetch asks for no distance: the chunk is kept with a zero score."""
-    docs = _store()._convertToDocs([_point(None)])
+    docs = store._convertToDocs([_point(None)])
 
     assert len(docs) == 1
     assert docs[0].score == 0.0

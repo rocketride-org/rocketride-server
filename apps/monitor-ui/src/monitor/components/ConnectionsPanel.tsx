@@ -34,6 +34,8 @@ import { badgeEl, monoEl, mutedEl } from 'shell';
 import type { GridColumnDefinition } from 'shell';
 import type { IDataGridHandle, IDataGridPage, IDataGridPageRequest } from 'shell';
 import type { DashboardConnection } from '../types';
+import type { IEngineMapView } from '../engineMap/model';
+import type { PickHandler } from '../engineMap/visuals';
 import { formatNumber, formatTime, formatTimeAgo } from 'shell';
 import { ConnectionRecordPanel } from './ConnectionRecordPanel';
 
@@ -66,6 +68,14 @@ export interface IConnectionsPanelProps {
 	 * only) so the HOST owns the polling cadence.
 	 */
 	onRefetchReady?: (refetch: () => void) => void;
+	/**
+	 * The engine map view (from useEngineMap().view). With it and `onPick`,
+	 * the record panel links each attached task it can match to that task.
+	 * Optional: hosts without the map get the plain task names.
+	 */
+	map?: IEngineMapView;
+	/** Open a task in the host's detail pane (the record panel's task links). */
+	onPick?: PickHandler;
 }
 
 // =============================================================================
@@ -191,7 +201,7 @@ function msgCounterEl(count: number, direction: 'in' | 'out'): HTMLElement {
  * @param props - {@link IConnectionsPanelProps}.
  * @returns The card-hosted grid plus its record panel.
  */
-export const ConnectionsPanel: React.FC<IConnectionsPanelProps> = ({ connections, listConnections, onRefetchReady }) => {
+export const ConnectionsPanel: React.FC<IConnectionsPanelProps> = ({ connections, listConnections, onRefetchReady, map, onPick }) => {
 	// ── Record panel state ────────────────────────────────────────────────
 	// The latest fetched page (REMOTE), captured by the fetcher: the record
 	// panel re-resolves its connection here on every render, so each poll
@@ -323,7 +333,7 @@ export const ConnectionsPanel: React.FC<IConnectionsPanelProps> = ({ connections
 				field: 'attachedTasks',
 				rrType: 'strings',
 				rrDefault: true,
-				rrDescription: 'Display names of the tasks this connection is monitoring (a JSON string array); the cell shows how many.',
+				rrDescription: 'Display names of the tasks this connection is monitoring (a JSON string array); the cell shows how many, and the record panel links each one it can match to its task.',
 				// Array-valued column — not a sortable scalar on the server.
 				headerSort: false,
 				hozAlign: 'right',
@@ -455,7 +465,7 @@ export const ConnectionsPanel: React.FC<IConnectionsPanelProps> = ({ connections
 			</Card>
 
 			{/* ── Connection record panel (row click) ─────────────────────── */}
-			<ConnectionRecordPanel connectionId={selectedId} connections={panelRows} onClose={() => setSelectedId(null)} />
+			<ConnectionRecordPanel connectionId={selectedId} connections={panelRows} onClose={() => setSelectedId(null)} map={map} onPick={onPick} />
 		</>
 	);
 };

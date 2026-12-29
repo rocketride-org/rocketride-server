@@ -180,7 +180,7 @@ export type ListingPatch = AppListingPatch;
 
 /** One pre-flight readiness check row. */
 export interface PreflightCheck {
-	/** Stable id ("manifest", "appid", "name", "icon", "readme", "include", "desc", "pricing"). */
+	/** Stable id ("manifest", "appid", "name", "icon", "readme", "include", "env-files", "desc", "pricing"). */
 	id: string;
 	/** Check outcome. */
 	state: 'pass' | 'warn' | 'fail';
@@ -273,7 +273,7 @@ export interface AppErrorRow {
 
 /** Watch/build state for the DEV badge over the preview. */
 export interface WatchStatus {
-	/** Watch state word. `held`: nothing was built because the preview waits for the user's Reload preview. */
+	/** Watch state word. `held`: nothing was built because the preview waits for the user's approval (Approve and run). */
 	state: 'idle' | 'installing' | 'building' | 'ok' | 'held' | 'error';
 	/** Last build duration in ms, when known. */
 	durationMs?: number;

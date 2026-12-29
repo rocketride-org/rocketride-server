@@ -9,9 +9,11 @@ A provider's error text can carry the request's URL, a token from its query
 string and the key it was sent with. The driver logged that text whole when
 planning failed, and handed it to the caller as ``LLM error: <text>``; the
 executor did the same for a failing tool call and for the format fallback's
-model call. The log lines now name the exception's type alone, and the text
-that reaches the caller or the model passes through
-``ai.common.egress_chat.sanitize_provider_message`` first.
+model call. Text that reaches a log line or the model now passes through
+``ai.common.egress_chat.sanitize_provider_message`` first, and a failed
+planning call reaches the caller as the agent's own sentence, with none of it:
+its log line names the exception's type, and its sanitized cause is in the
+run's trace.
 
 Each test runs the node's own code with only the model call or the tool call
 replaced by one that raises with such a text, and records every line the
@@ -86,21 +88,27 @@ def _context(wave):
     )
 
 
-def test_a_failed_planning_call_logs_the_type_and_answers_with_sanitized_text(wave, driver, logged):
-    """The planner's own model call raises, so the driver's error line, trace and answer used to carry the text."""
+def test_a_failed_planning_call_logs_the_type_and_traces_the_sanitized_cause(wave, driver, logged):
+    """Planning fails: the log names the type, the trace keeps the sanitized cause, the caller gets our sentence."""
+    from ai.common.agent import AgentRunError
+
     question = wave.rocketride_agent.Question()
     question.addQuestion('How many rows does the sales table have?')
 
-    answer, trace = driver._run(context=_context(wave), question=question)
+    with pytest.raises(AgentRunError) as raised:
+        driver._run(context=_context(wave), question=question)
 
-    assert 'rocketride wave plan failed run_id=run-1: RuntimeError' in logged
+    assert [line for line in logged if line.startswith('rocketride wave plan failed')] == [
+        'rocketride wave plan failed run_id=run-1: RuntimeError'
+    ]
+    assert str(raised.value) == 'Planning the next step failed. The agent run failed.'
+    assert raised.value.code == 'provider_error'
+    cause = raised.value.trace['error']
+    assert cause.startswith('RuntimeError: ')
+    assert 'was refused' in cause, 'the sanitized cause keeps the words that say what happened'
+    assert _leaks(cause) == []
+    assert raised.value.trace['stop_reason'] == 'error'
     assert [line for line in logged if _leaks(line)] == []
-    assert answer.startswith('LLM error: ')
-    assert 'was refused' in answer, 'the sanitized text keeps the words that say what happened'
-    assert _leaks(answer) == []
-    assert trace['stop_reason'] == 'error'
-    assert trace['error'].startswith('RuntimeError: ')
-    assert _leaks(trace['error']) == []
 
 
 def test_a_failed_fallback_answer_reports_sanitized_text(wave, driver, logged):

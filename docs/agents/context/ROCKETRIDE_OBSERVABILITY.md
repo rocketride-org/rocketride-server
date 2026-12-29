@@ -1,3 +1,7 @@
+---
+description: "How an external service reads RocketRide runtime logs, lifecycle events and pipeline traces: endpoints, authentication and the events the server sends."
+---
+
 # RocketRide Observability & Tracing Integration Guide
 
 This document describes how an external service (e.g. an "agents database") consumes
@@ -31,7 +35,7 @@ The features that _do_ exist:
 | Engine stdout/stderr-style log lines                                      | DAP event with `event: 'output'` (forwarded as `EVENT_TYPE.OUTPUT`) | Per task           |
 | Real-time node→UI custom messages (`monitorSSE`)                          | DAP event `apaevt_sse`                                              | Per pipe           |
 | File upload progress                                                      | DAP event `apaevt_status_upload`                                    | Per upload         |
-| Server/admin dashboard events (connection added/removed, monitor changes) | DAP event `apaevt_dashboard`                                        | Server-wide        |
+| Dashboard events (connection added/removed, monitor changes) and the engine map (tasks, engines, pipes, IGlobal sets) | DAP event `apaevt_dashboard` (§5.7)                  | Per account; the map per viewer |
 | Run-boundary markers in recorded streams (`run-begin`/`run-end`/`restart`) | DAP event `apaevt_log_lifecycle` (recorded streams only, see §5.8) | Per run            |
 | Recorded, replayable run history (chapters, segments, event replay)       | DAP command `rrext_log` / SDK `log` sub-client (see §8)             | Per stream, per run |
 
@@ -177,19 +181,31 @@ Valid values:
 | `FLOW`      | 16  | Pipeline component flow events (requires `pipelineTraceLevel` on execute, see §5) |
 | `TASK`      | 32  | Lifecycle: `running`, `begin`, `end`, `restart`                                   |
 | `SSE`       | 64  | Custom node-to-UI messages emitted by nodes via `monitorSSE()`                    |
-| `DASHBOARD` | 128 | Server-level events (connections, monitor changes)                                |
+| `DASHBOARD` | 128 | Account events (connections, monitor changes) and the engine map; `task.monitor`, wildcard only |
 | `BILLING`   | 256 | Billing ledger events (credits/debits), org-scoped                                |
 | `DEPLOY`    | 512 | Deployment-change invalidations (pointer, state, schedule, run mutations), org-scoped |
-| `ALL`       | 1023 | Everything above (`OPS` excluded)                                                |
+| `ALL`       | 1023 | Everything above (`OPS` and `MODEL` excluded)                                    |
 | `OPS`       | 1024 | Engine-level output of a SHARED engine as `apaevt_ops` (§5.3b); `sys.admin` only, wildcard only |
+| `MODEL`     | 2048 | Model server events as `apaevt_model`, where the server relays them from its model server; `sys.admin` only, wildcard only |
 
 You may also send the bitmask as an integer (`"types": 36` = SUMMARY|TASK).
 
-`OPS` and `DASHBOARD` are platform-wide: subscribing either on the `*`
+`OPS` and `MODEL` are platform-wide: subscribing either of them on the `*`
 wildcard requires `sys.admin` (or the server's internal identity) and is
-otherwise refused with a `PermissionError`, and `OPS` on anything but `*` is
-refused for everyone. Because `ALL` includes `DASHBOARD`, a non-admin
-subscribing `*` with `ALL` is refused too: name the types you want (§4.3).
+otherwise refused with a `PermissionError`, and `OPS` or `MODEL` on anything
+but `*` is refused for everyone. Neither is part of `ALL`: an operator names
+them. Both are checked again at delivery, so a subscription that outlives the
+permission receives nothing more.
+`DASHBOARD` on the `*` wildcard requires `task.monitor`: it carries the events
+of your own account and the engine map of the tasks you may see (§5.7).
+Because `ALL` includes `DASHBOARD`, a credential without `task.monitor`
+subscribing `*` with `ALL` is refused: name the types you want (§4.3).
+
+`MODEL` is served by a deployment, not by the server itself: the server only
+gates the subscription and tells whatever registered for it
+(`register_subscription_listener` in `cmd_monitor.py`), which then sends the
+new subscriber the current state. A server with no such relay accepts an
+operator's `MODEL` subscription and sends nothing on it.
 
 ### 4.2 Subscription scopes
 
@@ -555,10 +571,99 @@ event).
 }
 ```
 
-### 5.7 `apaevt_dashboard`: server admin events (subscribe to `DASHBOARD`)
+### 5.7 `apaevt_dashboard`: account events and the engine map (subscribe to `DASHBOARD`)
 
-Connection lifecycle, monitor-change audit events, etc. Useful if you want to
-record _who_ subscribed/unsubscribed to monitors (operator-level audit).
+Delivered through a `*` subscription that names `DASHBOARD`, to a credential
+holding `task.monitor`. The body's `action` says what it is.
+
+**Account events.** Connection lifecycle (`connection_added`,
+`connection_removed`, `connection_updated`), monitor changes
+(`monitor_changed`), `task_removed` and `task_error`. Each is sent to the
+connections of the user it concerns. `auth_failed` (a rejected sign-in) names
+no user and goes to `sys.admin` only.
+
+**The engine map.** A wildcard `DASHBOARD` subscription also carries the **engine map**: every
+task you may see, the engine process each one points to, the pipes it has
+open, and the IGlobal sets inside each engine. It is pushed, never polled:
+
+- Subscribing answers with one event whose `action` is `engine_map`: the whole
+  map (`controls`, `engines`, `globalSets`) and `seq: 0`.
+- If your `task.monitor` permission lapses while you are subscribed, you are
+  sent one empty `engine_map` carrying `lapsed: true`: the map is empty because
+  you may not see it, not because nothing is running. Nothing more is sent
+  until the permission returns, and then the whole map, without `lapsed`.
+- A key scoped to endpoints receives no server events, so it is sent no engine
+  map at all, with or without `task.monitor`: use a key without an endpoint
+  scope to monitor.
+- After that, at most once a second, `engine_map_update` events carry the rows
+  that changed, each one whole, and `removed` (the ids of the rows that left),
+  with the next `seq`.
+
+Keep the rows by id (`controlId` for a task, `id` for an engine and for a set),
+replace a row when one arrives and drop the ids in `removed`. A gap in `seq`
+means an update was lost: subscribe again and the server answers with a new
+snapshot (every wildcard `DASHBOARD` subscription is answered with one).
+
+```ts
+// One task (the server's TaskControl): a caller's run of a pipeline
+{
+  controlId: string,             // unique per task; two tasks can share an address
+  name: string, address: string, projectId: string | null, source: string | null,
+  runKind: "dev" | "deploy", rung: string, trigger: string,
+  userId, userName, callerId, callerName, teamId, orgId, orgName,   // each string | null
+  ownerKind: "user" | "team" | "org", ownerId: string | null, envTeam: string | null,
+  state: "running" | "starting" | "dormant" | "awaiting" | "stopped",
+  status: string | null,
+  failing: boolean,              // its requests are not working right now
+  failingReason: "requests" | "engine" | null,
+  startTime: number, lastActivity: number, ttl: number,
+  requestsInFlight: number,
+  engineId: string | null,       // the engine it points to; null when on none
+  globalKey: string,
+  draining: [{ engineId, globalKey, since }],     // engines it moved off, still finishing requests there
+  stats: { total, completed, failed, completedSize, failedSize, failedStreak },
+  openPipes: [{ engineId, slot, traceId, bytes, openerId, openerName }]
+}
+
+// One engine process
+{
+  id: string,                    // the engine's id in the map (not its engine key)
+  kind: "shared" | "private" | "self-driven",
+  shape: string[],               // provider of each component, entry source first
+  state: "starting" | "running" | "stopping" | "stopped" | "failed",
+  startTime: number,
+  // Process figures: absent from a SHARED engine's row unless you are sys.admin
+  // (on a standalone server its one user is sent them)
+  key?: string, pid?: number | null, threads?: number | null,
+  cpuPercent?: number, memoryMb?: number, holders?: number
+}
+
+// The IGlobals one caller of one task has inside one engine
+{
+  id: string, engineId: string, controlId: string,
+  callerId, callerName, orgId, orgName,            // each string | null
+  globalKey: string,
+  state: "ready" | "releasing", releasingSince: number | null,
+  current: boolean,              // false for a set of an earlier configuration
+  nodes: [{ id, provider, releasing }],
+  builtAt: number
+}
+```
+
+What you see follows what you may see elsewhere: your own tasks, a team's
+with the team view, the org's as its admin (`sys.admin` sees every task). On a
+shared engine you are sent the engine's kind, shape and state and your own
+tasks on it; its CPU, memory, pid and holder count are other people's work
+too, and go to `sys.admin` only (on a standalone server, where every task is
+its one user's, that user is sent them). A task is `failing` when its last three
+requests all failed (one that completes clears it) or when its engine crashed
+and has not come back.
+
+The SDK types are `DashboardEngineMapEvent` (`DashboardEngineMap` |
+`DashboardEngineMapUpdate`), `EngineMapControl`, `EngineMapEngine` and
+`EngineMapGlobalSet` in TypeScript, and `DASHBOARD_ENGINE_MAP_EVENT`,
+`ENGINE_MAP_CONTROL`, `ENGINE_MAP_ENGINE` and `ENGINE_MAP_GLOBAL_SET` in
+Python. The activity events stay in `DashboardEvent` / `DASHBOARD_EVENT`.
 
 ### 5.8 `apaevt_log_lifecycle`: run boundaries in recorded streams
 
@@ -588,9 +693,9 @@ runs; the live-broadcast equivalents are the `apaevt_task` begin/end events.
 // Run ended
 {
   action: "run-end",
-  outcome: "ok" | "error" | "cancelled",
+  outcome: "ok" | "error" | "cancelled" | "interrupted",  // interrupted: the server stopped under the run
   detail: string,              // human-readable exit message
-  reason?: "user" | "ttl"      // why a requested stop happened
+  reason?: string              // why a requested stop happened: "user", "ttl", "shutdown" (the server's own), ...
 }
 
 // A call put the run on the version its rung publishes now (the chapter
@@ -715,8 +820,8 @@ if (org) {
   one, this lists them all. A pinned version's run (`:<version>`) logs into a
   continuum of its own that is not listed: open it with `version`.
 - **`chapters`** returns per-run `beginTime`, `beginSeq`, `endTime` (null
-  while the run is live), `outcome` (`"ok" | "error" | "cancelled"`, null
-  while live), and `traceLevel` (the run's own level, or a higher one that a
+  while the run is live), `outcome` (`"ok" | "error" | "cancelled" |
+  "interrupted"`, null while live), and `traceLevel` (the run's own level, or a higher one that a
   request in it was recorded at, see 5.3), plus segment activity spans and the retention horizon.
 - **`read`** pages events by seq or time range (`fromSeq`/`toSeq`,
   `fromTime`/`toTime`); a `nextSeq` in the response is your continuation

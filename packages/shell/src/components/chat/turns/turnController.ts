@@ -8,7 +8,8 @@
  * `useChatMessages` is a `useSyncExternalStore` adapter over it. One turn runs at a time; a send
  * during a turn becomes a queued row the running request may take, else it opens the next turn.
  * It also owns the turn's "Needs your OK" cards (`ChatTurn.ask`): not rows, never saved, and ended
- * as not answered by Stop, the turn settling or a clear, so no card outlives its turn.
+ * as not answered by Stop, the turn settling or a clear, so no card outlives its turn. A result the
+ * request finishes before its answer can go in at once (`ChatTurn.showResult`), so a Stop keeps it.
  */
 
 import type { ChatAskAnswer, ChatAskCard, ChatAsking, ChatAskView, ChatMessage, ChatStatusSink, ChatTurn, ChatTurnPhase, ChatTurnView, TextResult } from '../types';
@@ -219,6 +220,11 @@ export class TurnController {
 			signal: turn.abort.signal,
 			takeQueued: () => (this.slot.phase === 'running' && this.slot.turn === turn ? this.takeQueued() : []),
 			ask: (card) => this.ask(turn, card),
+			showResult: (result) => {
+				if (!this.holds(turn)) return;
+				this.insert(resultRow(this.mint(), result));
+				this.publish();
+			},
 		};
 		this.publish();
 		new Promise<TextResult[]>((resolve) => resolve(this.o.request()(opening.text, sink, handle))).then(
@@ -242,7 +248,7 @@ export class TurnController {
 	 * never get anything approved.
 	 */
 	private ask(turn: LiveTurn, card: ChatAskCard): ChatAsking {
-		if (this.slot.phase !== 'running' || this.slot.turn !== turn) return { answer: Promise.resolve('stopped'), approve: () => undefined };
+		if (this.slot.phase !== 'running' || this.slot.turn !== turn) return { answer: Promise.resolve('stopped'), approve: () => undefined, update: () => undefined };
 		const id = this.mint();
 		let resolve: (answer: ChatAskAnswer) => void = () => undefined;
 		const answer = new Promise<ChatAskAnswer>((settle) => {
@@ -250,7 +256,21 @@ export class TurnController {
 		});
 		this.setAsks([...this.asks, { id, turn, card, resolve }]);
 		this.publish();
-		return { answer, approve: () => this.answerAsk(id, 'approve') };
+		return { answer, approve: () => this.answerAsk(id, 'approve'), update: (next) => this.updateAsk(id, next) };
+	}
+
+	/**
+	 * Replaces a waiting card's content: it keeps its id, its place and its
+	 * answer, and the view draws it as it now reads. An id that no longer waits
+	 * does nothing.
+	 *
+	 * @param id - The card's id.
+	 * @param card - What the card says from now on.
+	 */
+	private updateAsk(id: number, card: ChatAskCard): void {
+		if (!this.asks.some((a) => a.id === id)) return;
+		this.setAsks(this.asks.map((a) => (a.id === id ? { ...a, card } : a)));
+		this.publish();
 	}
 
 	/**
@@ -283,9 +303,7 @@ export class TurnController {
 			clearTimeout(this.slot.grace);
 			this.insert(closingRow(this.progressOf(turn), this.mint(), clockTime()));
 		} else if (how.kind === 'answered') {
-			for (const a of how.answers) {
-				this.insert({ id: this.mint(), text: a.text, sender: 'bot', timestamp: clockTime(), ...(a.key ? { resultKey: a.key } : {}) });
-			}
+			for (const a of how.answers) this.insert(resultRow(this.mint(), a));
 		} else if (how.kind === 'failed') {
 			const text = how.error instanceof Error ? how.error.message : 'An unexpected error occurred. Please try again.';
 			this.insert({ id: this.mint(), text, sender: 'bot', isError: true, timestamp: clockTime() });
@@ -360,6 +378,11 @@ function unqueued(row: ChatMessage): ChatMessage {
 /** v0's row time: the local hour and minute. */
 function clockTime(): string {
 	return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+/** The bot row of one result, returned or shown while the turn works: its text, key, items and error flag. */
+function resultRow(id: number, result: TextResult): ChatMessage {
+	return { id, text: result.text, sender: 'bot', timestamp: clockTime(), ...(result.key ? { resultKey: result.key } : {}), ...(result.items ? { items: result.items } : {}), ...(result.isError ? { isError: true } : {}) };
 }
 
 /** A status row; its `sseType` is what the "Thinking…" fold looks for. */

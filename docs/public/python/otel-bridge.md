@@ -1,6 +1,7 @@
 ---
 title: OpenTelemetry Bridge
 sidebar_label: OpenTelemetry Bridge
+description: "Export live RocketRide pipeline traces and metrics to any OpenTelemetry collector over OTLP with the Python OpenTelemetry bridge."
 sidebar_position: 13
 ---
 
@@ -85,7 +86,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Open [http://localhost:16686](http://localhost:16686), select the **rocketride-engine**
+Open `http://localhost:16686` in a browser, select the **rocketride-engine**
 service, and click **Find Traces**. You'll see one trace per run: a task root span, a pipe
 span per object, and component child spans underneath.
 

@@ -1,3 +1,7 @@
+---
+description: "The schema for the Python and TypeScript client docs: the package README sources and the site pages in docs/public."
+---
+
 # Client docs schema
 
 The Python and TypeScript client docs live in `docs/public/python/` and

@@ -45,8 +45,8 @@ The node runs captioning only when the `text` lane has a listener. If image deco
 
 | Field | Type | Description | Default |
 |---|---|---|---|
-| `caption.profile` | `string` | **Model** | `"florence-base"` |
-| `caption.task` | `string` | **Granularity**<br/>How detailed the caption should be. | `"caption"` |
+| `profile` | `string (selector)` | **Model**<br/>One of: `florence-base` | `"florence-base"` |
+| `task` | `string` | **Granularity**<br/>How detailed the caption should be. | `"caption"` |
 
 ## Source
 

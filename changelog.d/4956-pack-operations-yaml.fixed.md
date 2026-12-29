@@ -1,0 +1,1 @@
+- **builder**: the release archive, and the Docker image made from it, include `operations.yaml`, so the engine starts from them.
