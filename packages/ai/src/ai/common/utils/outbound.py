@@ -879,11 +879,17 @@ def _subject(certificate: bytes) -> Any:
         return certificate
 
 
-def _stored_pem(der: bytes) -> str:
-    """The certificate as PEM text, with the trust settings behind it, if any; '' when OpenSSL cannot read it."""
+def _stored_pem(der: bytes, certificate: bytes) -> str:
+    """
+    The certificate as PEM text, with the trust settings behind it, if any; '' when OpenSSL cannot read it.
+
+    Args:
+        der: The certificate and all that stands behind it.
+        certificate: The content of its first element, the certificate alone.
+    """
     pem = ssl.DER_cert_to_PEM_cert(der)
-    if _is_readable(der):
-        return pem
+    if der.index(certificate) + len(certificate) == len(der):
+        return pem if _is_readable(der) else ''
     # Trust settings go under a label of their own, and OpenSSL reads them from a file alone
     pem = pem.replace(' CERTIFICATE', ' TRUSTED CERTIFICATE')
     import tempfile
@@ -944,7 +950,7 @@ def _certificates_before_damage(text: str) -> Mapping[str, Any]:
     for der, certificate in _certificates(text):
         if certificate not in read and len(read) == count:
             break
-        pem = _stored_pem(der)
+        pem = _stored_pem(der, certificate)
         if not pem:
             break
         read.add(certificate)

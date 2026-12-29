@@ -873,6 +873,7 @@ def test_a_root_openssl_cannot_read_costs_what_it_costs_openssl(tmp_path, monkey
         ({'.0': 'a?b', '.1': 'c'}, 'ac'),
         ({'.0': 'a!b', '.1': 'c'}, 'ac'),
         ({'.0': 'a+b', '.1': 'c'}, 'ac'),
+        ({'.0': 'a*b', '.1': 'c'}, 'ac'),
         ({'.0': 'a>b', '.1': 'c'}, 'ac'),
         ({'.0': 'a<b', '.1': 'c'}, 'ac'),
         ({'.0': '#a'}, 'a'),
@@ -888,6 +889,7 @@ def test_a_root_openssl_cannot_read_costs_what_it_costs_openssl(tmp_path, monkey
         'damaged inside',
         'damaged trust settings',
         'more behind the certificate',
+        'two certificates in one',
         'more on the last line',
         'another label on the last line',
         'one commented out',
@@ -896,14 +898,15 @@ def test_a_root_openssl_cannot_read_costs_what_it_costs_openssl(tmp_path, monkey
     ],
 )
 def test_a_directory_gives_the_roots_openssl_finds_in_it(tmp_path, monkeypatch, ca, files, trusted):
-    """It opens a hash's files from .0 on up to the first name not there; it cannot read those in ``?!+><``."""
+    """It opens a hash's files from .0 on up to the first name not there; it cannot read those in ``?!+*><``."""
     _, _, own = ca
     *texts, other = _roots(tmp_path / 'made', 'a', 'b', 'c', 'other')
     texts = dict(zip('abc', texts))
     texts['?'] = _UNREADABLE[0]
     # A TRUSTED certificate with something behind it that is no trust settings
-    body = base64.b64encode(_der(other) + b'\x30\x05\x01').decode()
-    texts['!'] = f'-----BEGIN TRUSTED CERTIFICATE-----\n{body}\n-----END TRUSTED CERTIFICATE-----\n'
+    for sign, behind in (('!', b'\x30\x05\x01'), ('*', _der(other))):
+        body = base64.b64encode(_der(other) + behind).decode()
+        texts[sign] = f'-----BEGIN TRUSTED CERTIFICATE-----\n{body}\n-----END TRUSTED CERTIFICATE-----\n'
     texts['+'] = texts['!'].replace('TRUSTED ', '')
     texts['>'] = other.strip() + ' # disabled\n'
     texts['<'] = other.replace('END ', 'END X509 ')
