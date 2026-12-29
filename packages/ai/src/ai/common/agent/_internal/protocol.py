@@ -741,7 +741,7 @@ def _call_array(raw: str) -> Optional[Tuple[Dict[str, Any], int]]:
             return None
         at = candidate[2]
     containers, prose = _containers_before(raw, at)
-    if any(raw[start] == '{' for start in containers):
+    if any(raw[start] == '{' for start in containers[prose:]):
         return None
     if len(containers) == prose:
         # The brackets before the call are prose. Yet with a comma and another call after it, one of them may
@@ -1005,7 +1005,9 @@ def parse_reply(raw: Any, *, allow_parallel: bool = False) -> Optional[ParsedRep
             line = max(raw.rfind('\n', 0, at), raw.rfind('\r', 0, at)) + 1
             # Only a new line can introduce a later envelope. A template's extra
             # brace does not authorize a nested call, nor does a mixed sentinel reply.
-            if not raw[line:at].strip() and not any(raw[pos] == '{' for pos in _containers_before(raw, at)[0]):
+            # A brace that holds prose or code is no object around it.
+            containers, prose = _containers_before(raw, at)
+            if not raw[line:at].strip() and not any(raw[pos] == '{' for pos in containers[prose:]):
                 obj = parsed
     if not isinstance(obj, dict):
         salvaged = _salvage_final_content(raw)

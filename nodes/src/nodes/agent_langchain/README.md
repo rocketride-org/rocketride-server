@@ -126,8 +126,10 @@ leaves in the text before a call is not an array around it, and the call runs.
   inside the answer.
 - A valid envelope can follow a preamble containing braces or ordinary JSON.
   When the first object is not an envelope, a standalone envelope on a later
-  line is read. Nested objects, including calls after a brace that never closes,
-  whatever stands between them, and quoted examples are not dispatched. Replies
+  line is read. Nested objects, including calls inside an unclosed object that
+  holds only JSON or comments before them, and quoted examples are not
+  dispatched. A brace that prose or code leaves open, such as `function f() {`
+  and a line of code, is no such object, and the envelope after it is read. Replies
   mixing this fallback with `FINAL>>>` are retried instead of guessing.
 - A `content` that is not a string (a JSON object, array, number or boolean) is
   delivered as JSON text. One that holds a number JSON cannot write back

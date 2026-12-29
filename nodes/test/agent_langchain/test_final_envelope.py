@@ -126,13 +126,20 @@ ANSWERED = {
         1,
         '[https://a.com](https://a.com) shows it:\n{"type":"tool_call","name":"crm.get_deal","args":{}}',
     ),
+    'final_after_an_open_code_block': (
+        'function f() {\n  x\n{"type":"final","content":"Deal 42 is won."}',
+        1,
+        'Deal 42 is won.',
+    ),
 }
 
-# Text before a tool call that leaves a bracket open, or seems to.
+# Text before a tool call that leaves a bracket or a brace open, or seems to.
 BRACKETS = {
     'link': 'See [https://a.com](https://a.com) first.',
     'range': 'The range is [0, 1).',
     'glob': 'Checking [src/*] now.',
+    'escaped_json': 'The tool returned {\\"id\\":\\"7\\"} for "Acme".',
+    'open_code_block': 'function f() {\n  x',
 }
 
 # Replies with no answer to deliver: (reply, what the error says about it).

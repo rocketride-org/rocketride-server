@@ -252,6 +252,27 @@ def test_a_bracket_in_prose_is_not_the_array_around_a_call(prose, parallel):
 
 @pytest.mark.parametrize('parallel', [False, True])
 @pytest.mark.parametrize(
+    'prose',
+    [
+        'The tool returned {\\"id\\":\\"7\\"} for "Acme".\n',
+        'Reading {src//lib}.\n',
+        "x = '{'\n",
+        'function f() {\n  x\n',
+    ],
+    ids=['escaped_json', 'path', 'quoted_brace', 'open_code_block'],
+)
+def test_a_brace_in_prose_is_not_an_object_around_an_envelope(prose, parallel):
+    """Escaped JSON, a path or a block of code before an envelope leaves a brace open, or seems to."""
+    call = protocol.parse_reply(prose + json.dumps(CALLS[0]), allow_parallel=parallel)
+    assert [(entry['name'], entry['args']) for entry in call.tool_calls] == [('crm.get', {'id': 1})]
+    final = protocol.parse_reply(prose + '{"type":"final","content":"Done."}', allow_parallel=parallel)
+    assert final.content == 'Done.'
+    batch = protocol.parse_reply(prose + ARRAY, allow_parallel=parallel)
+    assert len(batch.tool_calls) == 2 if parallel else batch is None
+
+
+@pytest.mark.parametrize('parallel', [False, True])
+@pytest.mark.parametrize(
     'opening',
     ['[https://a.com](https://a.com) shows it', '[0, 1) is the range', '[src/*] holds it', '[1] and [0, 1) show it'],
 )
