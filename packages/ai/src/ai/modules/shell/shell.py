@@ -57,7 +57,6 @@ derived from request headers.
 
 import hashlib
 import math
-import mimetypes
 import os
 import posixpath
 import re
@@ -494,6 +493,84 @@ _BUNDLE_CACHE = 'private, max-age=3600, immutable'
 # external fetches stay blocked by default-src 'none' and sandbox).
 _PIPE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 _PIPE_INLINE_TYPES = frozenset({'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'})
+
+# A version's serving tree is third-party content on the MAIN origin, for apps
+# and pipes alike. The shell loads only subresources from it (the inline types
+# below). A page-type file (HTML, SVG, XML, PDF) renders as a page when its URL
+# is opened, and an HTML, SVG or XML page can run the developer's script with
+# the shell's origin and the signed-in user's storage. A page-type file, and any
+# file whose extension the table below does not list, is served as a download
+# in an opaque-origin sandbox. It keeps its real type, so an <img> still shows
+# an SVG icon. The inline types get no sandbox: a worker takes its CSP from its
+# script's response. nosniff comes from the server's global middleware.
+_INLINE_BUNDLE_TYPES = frozenset(
+    {
+        'text/javascript',
+        'text/css',
+        'application/json',
+        'application/wasm',
+        'text/plain',
+    }
+)
+_INLINE_BUNDLE_PREFIXES = ('font/', 'audio/', 'video/', 'image/')
+_SANDBOXED_DOWNLOAD_HEADERS = {'Content-Security-Policy': 'sandbox', 'Content-Disposition': 'attachment'}
+
+# Each file's type, fixed here rather than read from the host's mimetypes
+# table: on Windows that table comes from the registry, so the same file could
+# get different headers on different hosts. Any other extension is served as
+# application/octet-stream, a sandboxed download.
+_BUNDLE_TYPES_BY_EXTENSION = {
+    '.js': 'text/javascript',
+    '.mjs': 'text/javascript',
+    '.cjs': 'text/javascript',
+    '.css': 'text/css',
+    '.json': 'application/json',
+    '.map': 'application/json',
+    '.wasm': 'application/wasm',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.avif': 'image/avif',
+    '.ico': 'image/vnd.microsoft.icon',
+    '.svg': 'image/svg+xml',
+    '.html': 'text/html',
+    '.htm': 'text/html',
+    '.txt': 'text/plain',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+    '.ogg': 'audio/ogg',
+    '.xml': 'application/xml',
+    '.xhtml': 'application/xhtml+xml',
+    '.pdf': 'application/pdf',
+}
+
+
+def _bundle_media_type(name: str) -> str:
+    """The served type of one serving-tree file, the same on every host (see above)."""
+    dot = name.rfind('.')
+    known = _BUNDLE_TYPES_BY_EXTENSION.get(name[dot:].lower()) if dot > 0 else None
+    return known or 'application/octet-stream'
+
+
+def _bundle_headers(media_type: str) -> dict:
+    """Response headers for one serving-tree file of the given type (see above)."""
+    headers = {'Cache-Control': _BUNDLE_CACHE, 'Vary': 'Service-Worker'}
+    inline = media_type in _INLINE_BUNDLE_TYPES or (
+        media_type.startswith(_INLINE_BUNDLE_PREFIXES) and 'svg' not in media_type
+    )
+    if not inline:
+        headers.update(_SANDBOXED_DOWNLOAD_HEADERS)
+    return headers
+
+
 # sha256('<token>.<kind>.<id>') -> {'dirs': {version: serving_dir}, 'expiry',
 # 'resolvedAt', 'floor', 'appId', 'subscription', 'org'} — HARD expiry; every
 # deploy change also drops the artifact's entries (invalidate_app_serving,
@@ -870,6 +947,11 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     HEAD asks the store for the size only.
     """
     _safe_segments(rest)
+    # Never a service worker (the browser marks a registration fetch with
+    # `Service-Worker: script`): one would sit on the MAIN origin and intercept
+    # requests after the version is revoked. Same oracle-free 404 as a miss.
+    if 'service-worker' in request.headers:
+        raise HTTPException(status_code=404, detail='Not found', headers={'Vary': 'Service-Worker'})
     dirs = await _version_dirs_for(
         request.cookies.get(_APP_COOKIE, ''), kind, artifact_id, want=version, path='/'.join(rest)
     )
@@ -886,8 +968,7 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     # Each serving tree is read the way its one writer wrote it: a pipe's store/ files raw
     # (the file store's write), an app's dist/ through write_bytes, so through read_bytes
     where = f'{serving_dir}/{"/".join(rest)}'
-    guessed_type, encoding = mimetypes.guess_type(rest[-1])
-    media_type = (guessed_type or 'application/octet-stream').lower()
+    media_type = _bundle_media_type(rest[-1])
     # A browser keeps a partial answer only with a strong validator. A version's files never change, so the
     # version names them. Media only: other types are compressed on the way out, which is another representation.
     etag = f'"{kind}-v{version}"' if media_type.startswith(('video/', 'audio/')) else ''
@@ -906,7 +987,7 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
         raise HTTPException(status_code=404, detail='Not found')
     if wanted is not None and chunks is None:
         return Response(status_code=416, headers={'Content-Range': f'bytes */{size}', 'Cache-Control': 'no-store'})
-    headers = {'Cache-Control': _BUNDLE_CACHE, 'Accept-Ranges': 'bytes'}
+    headers = {**_bundle_headers(media_type), 'Accept-Ranges': 'bytes'}
     if etag:
         headers['ETag'] = etag
     if media_type == 'text/html':
@@ -916,7 +997,8 @@ async def _serve_versioned(request: Request, kind: str, artifact_id: str, versio
     if kind == 'pipe':
         headers['Content-Security-Policy'] = _PIPE_CSP
         headers['X-Content-Type-Options'] = 'nosniff'
-        if encoding is not None or media_type not in _PIPE_INLINE_TYPES:
+        # A compressed name (.gz, .svgz) has no type in the fixed table, so it is already a download
+        if media_type not in _PIPE_INLINE_TYPES:
             headers['Content-Disposition'] = 'attachment'
     if chunks is not None:
         headers['Content-Range'] = f'bytes {start}-{stop - 1}/{size}'
