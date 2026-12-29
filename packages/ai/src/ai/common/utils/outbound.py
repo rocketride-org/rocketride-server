@@ -43,13 +43,14 @@ the SharePoint connector, and SDKs that build a transport with no proxy hook.
 import atexit
 import http.client
 import functools
+import itertools
 import os
 import re
 import socket
 import ssl
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, Optional
+from typing import Any, Dict, Iterator, Mapping, Optional
 from urllib.parse import quote, unquote, urlsplit
 
 __all__ = [
@@ -813,7 +814,8 @@ def _system_roots_pem() -> str:
             for der, encoding, trust in ssl.enum_certificates('ROOT')  # type: ignore[attr-defined]
             if encoding == 'x509_asn' and (trust is True or '1.3.6.1.5.5.7.3.1' in trust)
         ]
-        return ''.join(ssl.DER_cert_to_PEM_cert(der) for der in _readable(ders))
+        # A client refuses a whole file for one certificate it cannot read
+        return ''.join(ssl.DER_cert_to_PEM_cert(der) for der in ders if _subject(der) is not None)
     paths = ssl.get_default_verify_paths()
     return _store_roots_pem(
         os.environ.get(paths.openssl_cafile_env, paths.openssl_cafile),
@@ -821,34 +823,68 @@ def _system_roots_pem() -> str:
     )
 
 
-def _readable(certificates: Iterable[Any]) -> List[Any]:
-    """The certificates, each PEM text or DER, that OpenSSL reads: a client refuses a whole file for one it cannot."""
+@functools.lru_cache(maxsize=1024)
+def _subject(certificate: Any) -> Any:
+    """
+    The subject of a certificate, PEM text or DER; None when OpenSSL cannot read it.
+
+    One that is no CA's has no subject here and stands for itself.
+    """
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    kept = []
-    for certificate in certificates:
-        try:
-            context.load_verify_locations(cadata=certificate)
-        except (ssl.SSLError, TypeError):  # TypeError: text that is not ASCII
-            continue
-        kept.append(certificate)
-    return kept
+    try:
+        context.load_verify_locations(cadata=certificate)
+    except (ssl.SSLError, TypeError):  # TypeError: text that is not ASCII
+        return None
+    return next((ca['subject'] for ca in context.get_ca_certs()), certificate)
 
 
-#: A certificate's name in an OpenSSL store directory: its subject hash and a sequence number (a CRL's ends in .rN).
-#: OpenSSL looks a root up by this name alone, so no other file of the directory is in the store
-_HASHED_NAME = re.compile(r'[0-9a-f]{8}\.[0-9]+')
+#: The first certificate of a subject in an OpenSSL store directory, named for the subject's hash; the next of the
+#: same hash end in .1, .2 (a CRL's in .rN)
+_FIRST_OF_HASH = re.compile(r'[0-9a-f]{8}\.0')
+
+
+def _directory_roots(directory: str) -> Iterator[str]:
+    """
+    The certificates OpenSSL finds in a store directory, as PEM text.
+
+    It looks a root up by its hashed name alone, from .0 on, and stops at the first name that is not there: a root
+    behind the gap, or under any other name, is not in the store. A file it cannot read, or a link to nothing, is
+    passed over; of a file with a damaged certificate it takes those before it.
+    """
+    try:
+        names = sorted(name for name in os.listdir(directory) if _FIRST_OF_HASH.fullmatch(name))
+    except OSError:
+        # A directory that is missing or cannot be listed holds nothing this process can read
+        return
+    for name in names:
+        for number in itertools.count():
+            path = os.path.join(directory, f'{name[:-1]}{number}')
+            if not os.path.lexists(path):
+                break
+            try:
+                with open(path, 'r', encoding='ascii', errors='replace') as f:
+                    blocks = _CERTIFICATE.findall(f.read())
+            except OSError:
+                continue
+            roots = (block.replace('\r\n', '\n') for block in blocks)
+            yield from itertools.takewhile(lambda root: _subject(root) is not None, roots)
 
 
 def _store_roots_pem(file: str, directories: str) -> str:
     """
-    The roots of an OpenSSL store as PEM text: its file, then the certificates of its directories (Debian and
-    Ubuntu keep the store as a directory, one root per file under its subject hash) that the file does not hold,
-    each root once. Both, as OpenSSL reads them: a certificate it cannot read costs a file all of its roots, and a
-    directory that one alone. Empty when neither holds one or can be read.
+    The roots of an OpenSSL store as PEM text, for a client that takes a file.
+
+    They are the file's, then those of the directories (Debian and Ubuntu keep the store as one), as OpenSSL reads
+    them. It takes nothing from a file with one certificate it cannot read. It looks for a subject in the file, then
+    in each directory in turn, and stops where it finds one: a CA's old certificate in a directory does not count
+    beside its new one in the file.
 
     Args:
         file: The store's file.
         directories: The store's directory, or several with ``os.pathsep`` between them.
+
+    Returns:
+        The text; '' when neither holds a root or can be read.
     """
     in_file = ''
     try:
@@ -857,25 +893,12 @@ def _store_roots_pem(file: str, directories: str) -> str:
             in_file = f.read()
     except OSError:  # an ssl.SSLError too
         pass
-    known = {block.replace('\r\n', '\n') for block in _CERTIFICATE.findall(in_file)}
-    roots: Dict[str, None] = {}
+    found = {_subject(block) for block in _CERTIFICATE.findall(in_file)}
+    added = []
     for directory in directories.split(os.pathsep):
-        if not os.path.isdir(directory):
-            continue
-        try:
-            names = sorted(name for name in os.listdir(directory) if _HASHED_NAME.fullmatch(name))
-        except OSError:
-            # A directory that is there but cannot be listed holds nothing this process can read
-            continue
-        for name in names:
-            try:
-                with open(os.path.join(directory, name), 'r', encoding='ascii', errors='replace') as f:
-                    text = f.read()
-            except OSError:
-                continue
-            for block in _CERTIFICATE.findall(text):
-                roots.setdefault(block.replace('\r\n', '\n'), None)
-    added = _readable(root for root in roots if root not in known)
+        roots = {root: _subject(root) for root in _directory_roots(directory)}
+        added += [root for root, subject in roots.items() if subject not in found]
+        found.update(roots.values())
     if not added:
         return in_file
     return '\n'.join([in_file.rstrip(), *added]).strip() + '\n'

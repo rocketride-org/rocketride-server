@@ -758,6 +758,25 @@ def test_a_store_the_environment_names_replaces_the_default_one(tmp_path, monkey
     assert sorted(found) == sorted([_der(own), *(_der(roots[name]) for name in trusted)])
 
 
+def test_a_cas_old_certificate_does_not_count_beside_its_new_one(tmp_path, monkeypatch, ca):
+    """As in OpenSSL, which looks for a subject in the file, then in each directory, and stops where it finds one."""
+    _, _, own = ca
+    made = {}
+    for key in ('file', 'first', 'second', 'first again', 'second again'):
+        (tmp_path / key).mkdir()
+        subject = {'file': 'Rotated', 'first': 'Rotated', 'second': 'Rotated'}.get(key, 'Other')
+        made[key] = Path(tls_test_server.make_cert(tmp_path / key, subject)[0]).read_text(encoding='ascii')
+    bundle, first, second = tmp_path / 'default.pem', tmp_path / 'certs 1', tmp_path / 'certs 2'
+    bundle.write_text(made['file'], encoding='ascii')
+    for store, name in ((first, 'first'), (second, 'second')):
+        store.mkdir()
+        (store / '0a1b2c3d.0').write_text(made[name], encoding='ascii')
+        (store / '9f8e7d6c.0').write_text(made[f'{name} again'], encoding='ascii')
+    text = _system_text(monkeypatch, own, file=bundle, directory=os.pathsep.join([str(first), str(second)]))
+    found = [_der(block) for block in outbound._CERTIFICATE.findall(text)]
+    assert sorted(found) == sorted([_der(made['file']), _der(made['first again']), _der(own)])
+
+
 #: Certificates in form only: no DER inside, and not even ASCII
 _UNREADABLE = [
     f'-----BEGIN CERTIFICATE-----\n{text}\n-----END CERTIFICATE-----\n' for text in ('MIIBbad0', 'd\u00e9j\u00e0')
@@ -780,6 +799,32 @@ def test_a_root_openssl_cannot_read_costs_what_it_costs_openssl(tmp_path, monkey
     text = _system_text(monkeypatch, own, file=bundle, directory=store)
     found = [_der(block) for block in outbound._CERTIFICATE.findall(text)]
     assert sorted(found) == sorted([_der(in_directory), _der(own), *([_der(in_file)] if place == 'directory' else [])])
+
+
+@pytest.mark.parametrize(
+    'files, trusted',
+    [
+        ({'.0': 'a', '.1': 'b', '.2': 'c'}, 'abc'),
+        ({'.0': 'a', '.2': 'c'}, 'a'),
+        ({'.1': 'b', '.2': 'c'}, ''),
+        ({'.0': 'a', '.01': 'b', '.1.bak': 'c'}, 'a'),
+        ({'.0': 'ab', '.1': 'c'}, 'abc'),
+        ({'.0': 'a?b', '.1': 'c'}, 'ac'),
+        ({'.0': '?', '.1': 'b'}, 'b'),
+        ({'.0': '', '.1': 'b'}, 'b'),
+    ],
+    ids=['in a row', 'a gap', 'no first', 'other names', 'two in a file', 'damaged inside', 'damaged', 'blank'],
+)
+def test_a_directory_gives_the_roots_openssl_finds_in_it(tmp_path, monkeypatch, ca, files, trusted):
+    """It opens a hash's files from .0 on up to the first name not there; ``?`` is a certificate it cannot read."""
+    _, _, own = ca
+    texts = dict(zip('abc', _roots(tmp_path / 'made', *'abc')), **{'?': _UNREADABLE[0]})
+    store = tmp_path / 'certs'
+    store.mkdir()
+    for suffix, content in files.items():
+        (store / f'0a1b2c3d{suffix}').write_text(''.join(texts[letter] for letter in content), encoding='ascii')
+    found = outbound._CERTIFICATE.findall(_system_text(monkeypatch, own, directory=store))
+    assert sorted(map(_der, found)) == sorted([_der(own), *(_der(texts[letter]) for letter in trusted)])
 
 
 def test_a_windows_root_openssl_cannot_read_is_left_out(tmp_path, monkeypatch):
