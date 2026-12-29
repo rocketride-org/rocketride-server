@@ -547,6 +547,19 @@ class TestNestedSchema:
         assert field['type'] == ['object']
         assert keyword not in field
 
+    @pytest.mark.parametrize(
+        'prop',
+        [
+            {'type': 'object', 'not': {'$ref': '#/$defs/Node'}},
+            {'type': 'array', 'contains': {'oneOf': [{'enum': ['A', 'B']}, {'enum': ['B', 'C']}]}, 'maxContains': 1},
+        ],
+        ids=['recursive-not', 'counted-contains'],
+    )
+    def test_a_loosened_predicate_falls_back_instead_of_refusing_valid_values(self, prop):
+        node = {'type': 'object', 'required': ['p'], 'properties': {'p': {'$ref': '#/$defs/Node'}}}
+        field = _shown({'properties': {'value': prop}, 'required': ['value'], '$defs': {'Node': node}}, 'value')
+        assert not {'not', 'contains', 'maxContains'} & field.keys()
+
     def test_required_nullable_reference_keeps_a_null_choice(self):
         prop = {'anyOf': [{'type': 'string'}, {'$ref': '#/$defs/Null'}]}
         schema = {'properties': {'x': prop}, 'required': ['x'], '$defs': {'Null': {'type': 'null'}}}

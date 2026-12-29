@@ -204,6 +204,7 @@ def _shown_schema(prop: dict, root: dict, budget: _ExpansionBudget) -> Optional[
                 source = source[part.replace('~1', '/').replace('~0', '~')]
             budget.charge(source)
             if ref in refs:
+                budget.text_constraints += 1
                 source = {k: source[k] for k in ('type', 'description') if k in source}
             target = expand(source, refs | {ref}, hints)
 
@@ -224,8 +225,8 @@ def _shown_schema(prop: dict, root: dict, budget: _ExpansionBudget) -> Optional[
             elif key in _SCHEMA_KEYS and isinstance(value, dict):
                 before = budget.text_constraints
                 out[key] = expand(value, refs)
-                if key in ('not', 'if') and budget.text_constraints != before:
-                    # A description alone matches everything, which reverses the meaning under negation.
+                if key in ('not', 'if', 'contains') and budget.text_constraints != before:
+                    # A looser subschema matches too much: that reverses `not` and `if` and miscounts `contains`.
                     raise ValueError('predicate requires a structural constraint')
             elif key in _SCHEMA_LISTS and isinstance(value, list):
                 # CrewAI otherwise silently removes arrays from an unrestricted union branch.
