@@ -228,6 +228,17 @@ SHARED_EXIT_CRASHED = 'The shared engine stopped unexpectedly'
 SHARED_EXIT_START_FAILED = 'The shared engine failed to start'
 
 
+def _serialize_trace_json(value: Any) -> Tuple[str, int]:
+    """Serialize ``value`` as UTF-8 JSON (falling back to ASCII escapes on lone surrogates) and return ``(text, utf8_bytes)``."""
+    text = json.dumps(value, ensure_ascii=False)
+    try:
+        encoded = text.encode('utf-8')
+    except UnicodeEncodeError:
+        text = json.dumps(value, ensure_ascii=True)
+        encoded = text.encode('utf-8')
+    return text, len(encoded)
+
+
 def cap_trace_payload(trace: Any) -> Any:
     """Clamp one trace payload to ``CONST_TRACE_PAYLOAD_CAP`` serialized bytes.
 
@@ -249,28 +260,28 @@ def cap_trace_payload(trace: Any) -> Any:
     if not trace:
         return trace
     try:
-        raw = json.dumps(trace)
+        raw, raw_bytes = _serialize_trace_json(trace)
     except (TypeError, ValueError):
         # Unserializable payloads fail later anyway — leave them for the
         # transport's own error handling rather than masking the bug here.
         return trace
-    if len(raw) <= CONST_TRACE_PAYLOAD_CAP:
+    if raw_bytes <= CONST_TRACE_PAYLOAD_CAP:
         return trace
     # The bound must hold for the marker AS IT TRAVELS: `preview` holds
     # already-serialized JSON text, and re-serializing it escapes every
     # quote/backslash (control chars become 6-byte \uXXXX escapes), so an
     # object-heavy preview inflates well past its slice length. Size the
-    # serialized marker and trim proportionally until it fits.
+    # serialized UTF-8 marker and trim proportionally until it fits.
     preview = raw[:CONST_TRACE_PREVIEW_BYTES]
     while preview:
-        marker = {'truncated': True, 'originalBytes': len(raw), 'preview': preview}
-        size = len(json.dumps(marker))
+        marker = {'truncated': True, 'originalBytes': raw_bytes, 'preview': preview}
+        _, size = _serialize_trace_json(marker)
         if size <= CONST_TRACE_PAYLOAD_CAP:
             return marker
         # Proportional trim converges in a couple of passes; the -1 makes
         # progress even when the ratio rounds to no change.
         preview = preview[: max(0, len(preview) * CONST_TRACE_PAYLOAD_CAP // size - 1)]
-    return {'truncated': True, 'originalBytes': len(raw), 'preview': ''}
+    return {'truncated': True, 'originalBytes': raw_bytes, 'preview': ''}
 
 
 def cap_status_message(message: Any) -> Any:
@@ -4606,9 +4617,32 @@ class TaskEngine(DAPBase):
                     self._process_killed = False
         return engine.returncode
 
-    def _last_output_reason(self) -> Optional[str]:
-        """The task's last refusal, error, warning, or C++ ``Fatal:`` console line (for abnormal exits)."""
-        said = abnormal_end_reason(self._status.errors, self._status.warnings)
+    def _refusal_exit_message(self) -> Optional[str]:
+        """Return the task's last self-refusal warning text, stripped of its Warning*...*file:line wrapper.
+
+        A node is named by its id (``rocketride.x``), not its folder, as the server log names it.
+        """
+        for entry in reversed(self._status.warnings):
+            text = str(entry)
+            if text.startswith('Warning*'):
+                text = text[len('Warning*') :]
+                body, sep, loc = text.rpartition('*')
+                if sep and ':' in loc:
+                    text = body
+            if text.startswith('Refusing to run: '):
+                return named_by_node(text, {*self.platform_nodes, *self.nodes})
+        return None
+
+    def _last_output_reason(self, *, was_running: bool = False) -> Optional[str]:
+        """The task's last refusal, error, warning, or C++ ``Fatal:`` console line (for abnormal exits).
+
+        A refusal is a start's: one a task said before it confirmed running is not why it ended later, so a
+        run that was running leaves its refusals out.
+        """
+        warnings = self._status.warnings
+        if was_running:
+            warnings = [w for w in warnings or [] if not (isinstance(w, str) and 'Refusing to run:' in w)]
+        said = abnormal_end_reason(self._status.errors, warnings)
         if said:
             return said
         for chunk in reversed(getattr(self, '_status_trace', ())):
@@ -4618,7 +4652,9 @@ class TaskEngine(DAPBase):
                     return text[:500]
         return None
 
-    async def _apply_process_exit_code(self, exit_code: Optional[int], stop_reason: Optional[str]) -> None:
+    async def _apply_process_exit_code(
+        self, exit_code: Optional[int], stop_reason: Optional[str], *, was_running: bool = False
+    ) -> None:
         """Record the subprocess exit code when the task sent no >EXIT event this run.
 
         ``stop_reason`` is the stop asked for before the run ended (read once
@@ -4647,7 +4683,14 @@ class TaskEngine(DAPBase):
         """
         if not self._exit_event_seen and stop_reason is None:
             self._status.exitCode = exit_code if exit_code is not None else 1
-            self._status.exitMessage = (self._last_output_reason() if self._status.exitCode != 0 else None) or 'Stopped'
+            if self._status.exitCode != 0:
+                # A refusal before running is said cleanly, its node by id; else what the run last said
+                said = (None if was_running else self._refusal_exit_message()) or self._last_output_reason(
+                    was_running=was_running
+                )
+            else:
+                said = None
+            self._status.exitMessage = said or 'Stopped'
             if exit_code == 0 and self._launcher.isolated:
                 self._crash = (
                     'the task ended without reporting its end, as it does when its connection to the engine drops'
@@ -4788,7 +4831,7 @@ class TaskEngine(DAPBase):
                 self._settling_stop = None
 
         reported = self._crash
-        await self._apply_process_exit_code(exit_code, stop_reason)
+        await self._apply_process_exit_code(exit_code, stop_reason, was_running=was_running)
 
         # The engine reported nothing: the console still shows the crash. It is
         # engine-level output, so it reaches the holders of a private engine

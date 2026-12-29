@@ -13,6 +13,7 @@ from rocketlib.config import coerce
 from ai.account.base import OutOfCreditsError, SubscriptionRequiredError
 from ai.common.handshake_gate import handshake_gate
 from ai.common.schema import AudioItem, ImageItem, MediaValue, Question, VideoItem
+from ai.common.utils import allocate_keys
 from ai.constants import CONST_HTTP_KEPT_MAX_BYTES, CONST_HTTP_UNPACK_WRITE_BYTES
 from ai.web import WebServer, response, Request, Result, Header, formatException
 from ai.modules.task.address import Target, check_endpoint_scope, format_target, parse_target
@@ -1024,31 +1025,11 @@ class RequestProcessing:
                 self._client.debug_message('No form data found')
                 return dataResults
 
-            # Extract just the keys to count duplicates
-            all_keys = [key for key, value in all_items]
-
-            # First pass: count occurrences of each key
-            key_counts = {}
-            for key in all_keys:
-                key_counts[key] = key_counts.get(key, 0) + 1
-
-            # Second pass: create unique keys in submission order
-            key_counters = {}  # Track current counter for each key
-            keyed: List[Tuple[str, Any]] = []
-
-            for key, value in all_items:
-                # Determine unique key based on whether this key appears multiple times
-                if key_counts[key] > 1:
-                    # Key appears multiple times, use counter
-                    if key not in key_counters:
-                        key_counters[key] = 0
-                    else:
-                        key_counters[key] += 1
-                    unique_key = f'{key}_{key_counters[key]}'
-                else:
-                    # Key is unique, use as-is
-                    unique_key = key
-                keyed.append((unique_key, value))
+            # Unique keys in submission order: a repeated name becomes name_0, name_1, ...
+            keyed: List[Tuple[str, Any]] = [
+                (unique_key, value)
+                for unique_key, (_, value) in zip(allocate_keys([k for k, _ in all_items]), all_items)
+            ]
 
             # A form with ONE part marked as a question and other parts is that question, its files attached to
             # it: one object, one run. More than one cannot say which the files belong to. A question
