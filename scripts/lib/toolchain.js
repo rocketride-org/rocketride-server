@@ -137,6 +137,8 @@ async function getBuildBaseEnv(task) {
 		env.CC = 'clang';
 		env.CXX = 'clang++';
 	}
+	// Unnamed, CMake takes cc for the assembler files of a port, and that may be gcc
+	if (isLinux()) env.ASM = env.CC;
 	if (!llvmOverlayLogged && (overlay || hasTools)) {
 		const bits = [];
 		if (overlay) bits.push(`LLVM ${overlay.LLVM18}`);

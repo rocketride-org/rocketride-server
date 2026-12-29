@@ -13,12 +13,18 @@ const path = require('node:path');
 const { getBuildBaseEnv } = require('./toolchain');
 
 test(
-	'with the system clang, a CC and a CXX of the shell do not reach vcpkg',
+	'with the system clang, a CC, a CXX and an ASM of the shell do not reach vcpkg',
 	{ skip: process.platform !== 'linux' },
 	async (t) => {
 		// A home with no ~/toolchains, so the clang on PATH is the system one
 		const home = fs.mkdtempSync(path.join(os.tmpdir(), 'rr-home-'));
-		const env = { HOME: home, SUDO_USER: '', CC: '/opt/clang-14/bin/clang', CXX: '/opt/clang-14/bin/clang++' };
+		const env = {
+			HOME: home,
+			SUDO_USER: '',
+			CC: '/opt/clang-14/bin/clang',
+			CXX: '/opt/clang-14/bin/clang++',
+			ASM: '/usr/bin/gcc',
+		};
 		const before = { ...process.env };
 		t.after(() => {
 			for (const name of Object.keys(env)) {
@@ -29,7 +35,7 @@ test(
 		});
 		Object.assign(process.env, env);
 
-		const { CC, CXX } = await getBuildBaseEnv();
-		assert.deepStrictEqual({ CC, CXX }, { CC: 'clang', CXX: 'clang++' });
+		const { CC, CXX, ASM } = await getBuildBaseEnv();
+		assert.deepStrictEqual({ CC, CXX, ASM }, { CC: 'clang', CXX: 'clang++', ASM: 'clang' });
 	}
 );

@@ -414,7 +414,8 @@ Ubuntu, and macOS**:
      The builder points the build at it via `PATH`/`CC`/`CXX`/`LD_LIBRARY_PATH`.
 - **One compiler on Linux** — with a system clang the builder sets `CC=clang` and
   `CXX=clang++`, whatever the shell has, so the `clang` in `PATH` builds vcpkg,
-  the engine and the C++ nodes.
+  the engine and the C++ nodes. In every case it also sets `ASM` to that clang:
+  CMake would take `cc`, which may be gcc, for the assembler files of a package.
 - **`dump_syms`** (crash-symbol generator) is fetched into `~/toolchains/bin`
   (root-free, checked against a pinned sha256) and added to the build `PATH`.
 - To move to another LLVM or `dump_syms` release, change the version and its
@@ -459,7 +460,7 @@ run on 22.04. So release/CI builds run on the **oldest supported LTS** (currentl
 ### Building manually with clang
 
 To compile outside the builder (e.g. a raw `cmake`/`ninja` invocation), source the
-env helper to point `CC`/`CXX`/`PATH`/`LD_LIBRARY_PATH` at the same toolchain:
+env helper to point `CC`/`CXX`/`ASM`/`PATH`/`LD_LIBRARY_PATH` at the same toolchain:
 
 ```bash
 . scripts/setenvs.sh

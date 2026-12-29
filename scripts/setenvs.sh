@@ -1,4 +1,4 @@
-# Source this to point CC/CXX/PATH at the RocketRide clang toolchain for manual
+# Source this to point CC/CXX/ASM/PATH at the RocketRide clang toolchain for manual
 # builds, matching what the builder uses:
 #
 #     . scripts/setenvs.sh
@@ -31,5 +31,7 @@ else
     export CXX=clang++
     echo "RocketRide: using system clang ($(command -v clang 2>/dev/null || echo 'not found'))"
 fi
+# The assembler: unnamed, CMake takes cc, which may be gcc
+export ASM="$CC"
 
 unset _rr_home
