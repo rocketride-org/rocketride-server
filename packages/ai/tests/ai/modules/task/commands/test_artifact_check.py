@@ -30,6 +30,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from ai.account import deployment_backend
 from ai.account.deployment_backend import FileDeploymentBackend
 from ai.account.store import StorageError, StorageNotFoundError
 from ai.account.store_providers.filesystem.filesystem import FilesystemStore
@@ -278,8 +279,10 @@ async def test_a_version_the_registry_does_not_hold_is_left_to_the_pointer_write
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('then', ['rollback', 'remove', 'disable', 'the same version'])
-async def test_a_slow_deploy_never_undoes_what_was_done_meanwhile(then, account_stub, tmp_path):  # noqa: F811
+async def test_a_slow_deploy_never_undoes_what_was_done_meanwhile(then, account_stub, tmp_path, monkeypatch):  # noqa: F811
     """The artifact of version 2 is slow; a later command on the same place is answered first."""
+    # Clock resolution must not decide whether two deployments of one version count as different moves.
+    monkeypatch.setattr(deployment_backend, 'time', SimpleNamespace(time=lambda: 1_800_000_000.0))
     backend = FileDeploymentBackend(FilesystemStore(f'filesystem://{tmp_path}'))
     actor = {'userId': 'user-1', 'display': 'A', 'email': 'a@example.com'}
     for number in (1, 2):
@@ -288,6 +291,7 @@ async def test_a_slow_deploy_never_undoes_what_was_done_meanwhile(then, account_
     account_stub.review_ladder = False
     account_stub.deployments_versions, account_stub.deployments_get = backend.versions, backend.get
     account_stub.deployments_deploy, account_stub.deployments_set_state = backend.deploy, backend.set_state
+    account_stub.deployments_history = backend.history
     reading, go_on = asyncio.Event(), asyncio.Event()
 
     async def artifact(org_id, project_id, version):

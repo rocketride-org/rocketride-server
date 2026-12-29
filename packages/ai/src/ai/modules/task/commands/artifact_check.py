@@ -62,7 +62,7 @@ ARTIFACT_WAIT_SECONDS = 30.0
 MAX_READS = 2
 LATE_AFTER_SECONDS = 10.0
 
-#: What :func:`look_at_rung` saw of a rung: its deployment, or the last removal of one that serves nothing
+#: What :func:`look_at_rung` saw of a rung: its deployment and the last pointer-changing history sequence
 RungLook = Tuple[Optional[Dict[str, Any]], Optional[int]]
 
 _slots = asyncio.Semaphore(MAX_READS)
@@ -131,8 +131,8 @@ async def look_at_rung(account: Any, org_id: str, team_id: str, project_id: str)
     """
     What a rung serves now, for :func:`require_not_overtaken` to compare with a later look.
 
-    A removed deployment reads as none at all, so for a rung that serves nothing the look also holds the history
-    line of its last removal: one deployed and removed between two looks has a new one.
+    The last pointer-changing history sequence distinguishes redeployments even when the wall clock does not
+    advance. Enable/disable and schedule edits do not move the pointer.
 
     Args:
         account: The account singleton.
@@ -141,16 +141,17 @@ async def look_at_rung(account: Any, org_id: str, team_id: str, project_id: str)
         project_id: The registry name.
 
     Returns:
-        The rung's deployment (``deployments_get``) and None; or None and the ``seq`` of its last removal, None for
-        a rung nothing was ever removed from.
+        The rung's deployment (``deployments_get``), or None, and the ``seq`` of its last deploy, rollback or removal
+        (None when there is no such history).
     """
     deployment = await account.deployments_get(org_id, team_id, project_id)
-    if deployment:
-        return deployment, None
-    removals = await account.deployments_history(
-        org_id, project_id, team_id, {'filters': {'action': ['remove']}, 'page': 1, 'page_size': 1}
+    moves = await account.deployments_history(
+        org_id,
+        project_id,
+        team_id,
+        {'filters': {'action': ['deploy', 'rollback', 'remove']}, 'page': 1, 'page_size': 1},
     )
-    return None, next((row.get('seq') for row in removals['rows']), None)
+    return deployment, next((row.get('seq') for row in moves['rows']), None)
 
 
 def require_not_overtaken(
@@ -179,10 +180,10 @@ def require_not_overtaken(
     """
 
     def move(look: RungLook) -> Any:
-        deployment, last_removal = look
-        return (deployment.get('version'), deployment.get('deployedAt')) if deployment else last_removal
+        deployment, last_move = look
+        return (deployment.get('version'), deployment.get('deployedAt'), last_move) if deployment else last_move
 
-    serves, _last_removal = now
+    serves, _last_move = now
     if move(now) == move(before) or (serves or {}).get('version') == version:
         return
     stands = f'it is at version {serves["version"]} now' if serves else 'it was removed'
