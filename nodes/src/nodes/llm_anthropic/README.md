@@ -146,8 +146,7 @@ enter.
 A question may carry images (items naming a file in the caller's `.tmp/`). Every model in
 the selector takes them except the retired `claude-sonnet-4-5` and `claude-opus-4-1`; a
 custom model takes text only. One image may hold at most 7,500,000 bytes (Claude's 10 MB
-limit, base64 included). Audio and video are refused as `invalid_request` before anything
-is read or sent.
+limit, base64 included). Audio and video are refused before anything is read or sent.
 
 ### Extended thinking
 

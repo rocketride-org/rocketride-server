@@ -22,7 +22,7 @@ Add that URL to your MCP client and sign in through your browser when it prompts
 claude mcp add --transport http rocketride --scope user https://api.rocketride.ai/mcp
 ```
 
-If your client cannot open a browser, or for CI and scripts, send a RocketRide API key as a bearer token instead:
+If your client cannot sign in through a browser, or for CI and scripts, send a RocketRide API key as a bearer token instead:
 
 ```text
 Authorization: Bearer rr_...
