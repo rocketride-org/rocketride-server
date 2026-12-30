@@ -53,6 +53,8 @@ export class MonitorBroker {
 	private counts = new Map<string, Map<string, number>>();
 	/** The parsed key behind each keyString (for the SDK calls and the replay). */
 	private keys = new Map<string, MonitorKey>();
+	/** The last subscribe or unsubscribe of each key: the next one of that key starts when it has settled. */
+	private turns = new Map<string, Promise<void>>();
 
 	/**
 	 * @param getClient - The connection's current client, or undefined when there is none.
@@ -64,6 +66,33 @@ export class MonitorBroker {
 	) {}
 
 	/**
+	 * Run one subscribe or unsubscribe of a key after the one before it.
+	 *
+	 * The broker's count and the client's references are changed in two steps
+	 * with a request between them, so two realms acting on one key at once
+	 * could leave them apart: an unsubscribe that ran while another realm's
+	 * subscribe was still being answered took the count to one without
+	 * telling the client, and when that subscribe was then refused the count
+	 * went to zero with the client still holding the first realm's reference.
+	 * One at a time, each step sees the count and the references agree.
+	 *
+	 * @param ks - The key's registry string.
+	 * @param step - The subscribe or unsubscribe.
+	 * @returns What the step answers.
+	 */
+	private inTurn(ks: string, step: () => Promise<void>): Promise<void> {
+		const before = this.turns.get(ks) ?? Promise.resolve();
+		const mine = before.then(step);
+		// The chain goes on whatever this step answered; the caller gets its answer
+		const settled = mine.catch(() => undefined);
+		this.turns.set(ks, settled);
+		void settled.then(() => {
+			if (this.turns.get(ks) === settled) this.turns.delete(ks);
+		});
+		return mine;
+	}
+
+	/**
 	 * One realm subscribes. The engine is asked every time: a type nobody held
 	 * is taken, and the types already held are sent again so the engine
 	 * answers this subscriber as it answered the first.
@@ -71,8 +100,12 @@ export class MonitorBroker {
 	 * @param params - The key and the types.
 	 * @throws What the engine refused with; the references of this call are then not held.
 	 */
-	async add({ key, types }: { key: MonitorKey; types: string[] }): Promise<void> {
+	add({ key, types }: { key: MonitorKey; types: string[] }): Promise<void> {
 		const ks = monitorKeyString(key);
+		return this.inTurn(ks, () => this.addNow(ks, key, types));
+	}
+
+	private async addNow(ks: string, key: MonitorKey, types: string[]): Promise<void> {
 		const counts = this.counts.get(ks) ?? new Map<string, number>();
 		const fresh: string[] = [];
 		for (const t of types) {
@@ -117,8 +150,12 @@ export class MonitorBroker {
 	 *
 	 * @param params - The key and the types.
 	 */
-	async remove({ key, types }: { key: MonitorKey; types: string[] }): Promise<void> {
+	remove({ key, types }: { key: MonitorKey; types: string[] }): Promise<void> {
 		const ks = monitorKeyString(key);
+		return this.inTurn(ks, () => this.removeNow(ks, key, types));
+	}
+
+	private async removeNow(ks: string, key: MonitorKey, types: string[]): Promise<void> {
 		const counts = this.counts.get(ks);
 		if (!counts) return;
 		const dead: string[] = [];
@@ -161,5 +198,6 @@ export class MonitorBroker {
 	clear(): void {
 		this.counts.clear();
 		this.keys.clear();
+		this.turns.clear();
 	}
 }

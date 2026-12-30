@@ -131,6 +131,53 @@ test('a refused subscribe holds nothing, so the next one reaches the engine as a
 	assert.equal(client.refs.size, 0);
 });
 
+test('an unsubscribe while the subscribe of another realm is refused leaves no reference with the client', async () => {
+	const client = fakeClient();
+	const broker = new MonitorBroker(() => client, () => undefined);
+	// Realm A holds the subscription
+	await broker.add({ key: DASHBOARD, types: ['dashboard'] });
+
+	// Realm B's subscribe is on its way to the engine, which has not answered
+	let refuseB: (err: Error) => void = () => undefined;
+	const answered = new Promise<void>((_resolve, reject) => {
+		refuseB = reject;
+	});
+	const add = client.addMonitor.bind(client);
+	client.addMonitor = async (key, types) => {
+		client.calls.push(`add ${types.join(',')} (waiting)`);
+		// The SDK takes the references back when the engine refuses
+		await answered;
+		await add(key, types);
+	};
+	const subscribeB = broker.add({ key: DASHBOARD, types: ['dashboard'] });
+	// Realm A unsubscribes meanwhile
+	const unsubscribeA = broker.remove({ key: DASHBOARD, types: ['dashboard'] });
+
+	refuseB(new Error('permission denied'));
+	await assert.rejects(subscribeB, /permission denied/);
+	await unsubscribeA;
+
+	// Nobody holds the subscription: neither registry keeps a reference
+	assert.equal(client.refs.size, 0);
+	client.addMonitor = add;
+	client.calls.length = 0;
+	await broker.add({ key: DASHBOARD, types: ['dashboard'] });
+	// And the next subscribe is a first one again: its reference stays with the client
+	assert.deepEqual(client.calls, ['add dashboard']);
+	assert.equal(client.refs.get('dashboard'), 1);
+});
+
+test('subscribes and unsubscribes of one key run in the order they were asked for', async () => {
+	const client = fakeClient();
+	const broker = new MonitorBroker(() => client, () => undefined);
+
+	// Not awaited one by one: three realms act on the key at once
+	await Promise.all([broker.add({ key: DASHBOARD, types: ['dashboard'] }), broker.add({ key: DASHBOARD, types: ['dashboard'] }), broker.remove({ key: DASHBOARD, types: ['dashboard'] }), broker.remove({ key: DASHBOARD, types: ['dashboard'] })]);
+
+	assert.deepEqual(client.calls, ['add dashboard', 'add dashboard', 'remove dashboard', 'remove dashboard']);
+	assert.equal(client.refs.size, 0);
+});
+
 test('a reconnect replays each key once with its merged types', async () => {
 	const client = fakeClient();
 	const errors: string[] = [];
