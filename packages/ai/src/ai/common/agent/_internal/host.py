@@ -531,14 +531,25 @@ class WaitingFiles:
         """
         Put the files of a request that failed back, ahead of any asked for since: each once per run.
 
+        Only as many as the next request has room for: files asked for while the failed request was
+        out wait already, and one request carries no more than ``FILES_PER_REQUEST``. A file that
+        does not fit, or that waits again already, is left out and keeps its one return: the model
+        asks for it again. The room, the run's record and the insert are one step under the lock.
+
         Args:
-            items: The files the failed request carried.
-            sends: The run's record of files that went back (``QuestionMedia.may_go_back``).
+            items: The files the failed request carried, in the order asked.
+            sends: The run's record of files that went back (``QuestionMedia.may_go_back``), asked
+                only for a file that fits.
         """
-        back = [item for item in items if sends.may_go_back(item.value.path)]
         with self._lock:
             waiting = {item.value.path for item in self._items}
-            self._items[:0] = [item for item in back if item.value.path not in waiting]
+            back: List[MediaItem] = []
+            for item in items:
+                if len(self._items) + len(back) >= FILES_PER_REQUEST:
+                    break
+                if item.value.path not in waiting and sends.may_go_back(item.value.path):
+                    back.append(item)
+            self._items[:0] = back
 
 
 #: The name of the tool the agent itself offers its model: send me this file with my next request.

@@ -599,6 +599,125 @@ def test_an_asked_for_file_goes_back_after_a_failed_request_only_once():
     assert again[0]['sent'] is True
 
 
+class _WatchedLock:
+    """The waiting list's lock, watched: whether it is held now, and how often it was taken."""
+
+    def __init__(self) -> None:
+        self.held = False
+        self.taken = 0
+
+    def __enter__(self) -> '_WatchedLock':
+        assert not self.held, 'the lock was taken while it was held'
+        self.held = True
+        self.taken += 1
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.held = False
+
+
+class _WatchingSends:
+    """The run's record of sends, noting for each question it is asked whether the waiting list's lock was held."""
+
+    def __init__(self, lock: _WatchedLock, *, grants: bool = True, returns: bool = True) -> None:
+        self._lock, self._grants, self._returns = lock, grants, returns
+        self.asked_under_lock: List[bool] = []
+        self.went_back: List[str] = []
+
+    def may_send_again(self, path: str) -> bool:
+        self.asked_under_lock.append(self._lock.held)
+        return self._grants
+
+    def may_go_back(self, path: str) -> bool:
+        self.asked_under_lock.append(self._lock.held)
+        if self._returns:
+            self.went_back.append(path)
+        return self._returns
+
+
+def test_letting_a_file_in_is_one_step_under_the_waiting_lists_lock():
+    """
+    The duplicate check, the room check, the run's grant and the append happen under one hold of the lock.
+
+    Seen without any thread: the lock is taken exactly once for one ``admit``, and it is held at the
+    moment the run is asked for the grant, which comes after the two checks and before the append. Two
+    holds, or a grant asked outside the lock, would let a second caller in between.
+    """
+    import ai.common.agent._internal.host as host
+
+    waiting = host.WaitingFiles()
+    lock = _WatchedLock()
+    waiting._lock = lock
+    sends = _WatchingSends(lock)
+
+    assert waiting.admit(_image(CAT), sends) == ''
+    assert (lock.taken, sends.asked_under_lock, lock.held) == (1, [True], False)
+
+    # A duplicate is refused under one hold too, before the run is asked for anything
+    assert waiting.admit(_image(CAT), sends) == host.WaitingFiles.WAITING
+    assert (lock.taken, sends.asked_under_lock) == (2, [True])
+
+    # Taking the files for a prompt, and putting them back after its request failed, are one hold each
+    taken = waiting.take()
+    assert lock.taken == 3 and [item.value.path for item in taken] == [CAT]
+    waiting.put_back(taken, sends)
+    assert (lock.taken, sends.asked_under_lock) == (4, [True, True])
+    assert len(waiting) == 1
+
+
+def test_a_failed_requests_files_go_back_only_as_far_as_the_next_request_has_room():
+    """
+    Four files went with a request; while it was out, the model's other tool calls asked for four more.
+
+    The request fails. Its files do not go back on top of the four that wait: one request carries no more
+    than its limit. Those that do not fit keep their one return, so nothing is used up for a file that was
+    not sent again.
+    """
+    import ai.common.agent._internal.host as host
+
+    limit = host.FILES_PER_REQUEST
+    first = [_image(f'.tmp/first{n}.png') for n in range(limit)]
+    since = [_image(f'.tmp/since{n}.png') for n in range(limit)]
+    sends = host.QuestionMedia([*first, *since])
+    waiting = host.WaitingFiles()
+
+    for item in first:
+        assert waiting.admit(item, sends) == ''
+    out = waiting.take()
+    for item in since:
+        assert waiting.admit(item, sends) == ''
+    waiting.put_back(out, sends)
+
+    assert [item.value.path for item in waiting.take()] == [item.value.path for item in since]
+    # None of the first four used its return: each may still go back once
+    assert all(sends.may_go_back(item.value.path) for item in first)
+
+
+def test_a_failed_requests_files_fill_the_room_there_is_in_the_order_asked():
+    import ai.common.agent._internal.host as host
+
+    limit = host.FILES_PER_REQUEST
+    first = [_image(f'.tmp/first{n}.png') for n in range(limit)]
+    since = [_image('.tmp/since.png')]
+    sends = host.QuestionMedia([*first, *since])
+    waiting = host.WaitingFiles()
+
+    for item in first:
+        waiting.admit(item, sends)
+    out = waiting.take()
+    waiting.admit(since[0], sends)
+    waiting.put_back(out, sends)
+
+    # The failed request's files first, as many as fit beside the one asked for since
+    assert [item.value.path for item in waiting.take()] == [
+        *(item.value.path for item in first[: limit - 1]),
+        '.tmp/since.png',
+    ]
+    # The one left out kept its return; the ones put back used theirs
+    assert sends.may_go_back(first[-1].value.path) is True
+    assert not any(sends.may_go_back(item.value.path) for item in first[:-1])
+
+
 def test_files_asked_for_side_by_side_never_exceed_what_one_request_carries():
     """
     A driver can call tools on one context from several threads (a wave of agent_rocketride).
