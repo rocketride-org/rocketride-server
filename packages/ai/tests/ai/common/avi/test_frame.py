@@ -34,7 +34,6 @@ a downstream node fails the frame: the failed frame must not be sent again under
 frame's number and timestamp, and the frames behind it in the same read must still be sent.
 """
 
-import io
 import queue
 import struct
 import subprocess
@@ -49,6 +48,8 @@ from rocketlib import AVI_ACTION
 from ai.common.avi import frame as F
 from ai.common.avi import reader as R
 from ai.common.avi.frame import VideoFrameExtractor, frames_select
+
+from .conftest import ChunkedStdout, drive
 
 #: The catalog's test video: 25 fps, 74 s, so frame N sits at N / 25 seconds.
 _VIDEO = Path(__file__).resolve().parents[6] / 'testdata' / 'video' / 'BBC - Tear down this wall.mp4'
@@ -546,28 +547,6 @@ def test_frames_mode_with_an_empty_list_extracts_nothing():
 # =============================================================================
 
 
-class _ChunkedStdout(io.RawIOBase):
-    """Feeds fixed chunks to `_data_process`, whatever size it asks for."""
-
-    def __init__(self, chunks):
-        """Keep the chunks to hand out, in order."""
-        self._chunks = list(chunks)
-
-    def read(self, _size=-1):
-        """Return the next chunk, then an empty read for end of stream."""
-        return self._chunks.pop(0) if self._chunks else b''
-
-
-def _drive(extractor, chunks):
-    """Run the reader's data thread loop over `chunks`, without ffmpeg.
-
-    `_data_process` is what hands decoded bytes to `onData()` in production, and it is
-    where a frame callback's exception is caught, logged and kept for `stop()`.
-    """
-    extractor.stdout = _ChunkedStdout(chunks)
-    extractor._data_process()
-
-
 class _FailingConsumer:
     """A frame callback that raises for the frames `fails` picks, and records every call."""
 
@@ -625,7 +604,7 @@ def test_a_frame_error_is_raised_when_the_next_frame_waits_for_its_info(monkeypa
     its showinfo entry, the pass ends there with that PNG still buffered for a later
     read, as before, and the failed frame's error is still raised.
     """
-    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0.01)
+    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0)
     warnings = []
     monkeypatch.setattr(F, 'warning', warnings.append)
     first, second = _png(width=1), _png(width=2)
@@ -660,7 +639,7 @@ def test_one_failed_frame_does_not_shift_the_frames_after_it(monkeypatch):
     for number in range(4):
         extractor.onInfo(_info(number, float(number)))
 
-    _drive(extractor, pngs)
+    drive(extractor, pngs)
 
     assert consumer.attempts == [(png, n, float(n)) for n, png in enumerate(pngs)]
     assert consumer.ended, 'the end-of-stream marker still reaches the callback'
@@ -688,7 +667,7 @@ def test_a_persistent_failure_never_sends_the_same_frame_twice(monkeypatch):
     for number in range(4):
         extractor.onInfo(_info(number, float(number)))
 
-    _drive(extractor, pngs)
+    drive(extractor, pngs)
 
     images = [image for image, _number, _ts in consumer.attempts]
     assert len(images) == len(set(images)), 'a frame was sent to the callback more than once'
@@ -718,7 +697,7 @@ def test_frames_behind_a_failed_frame_in_the_same_read_are_sent(monkeypatch):
     for number in range(8):
         extractor.onInfo(_info(number, float(number)))
 
-    _drive(extractor, [pngs[i] + pngs[i + 1] for i in range(0, 8, 2)])
+    drive(extractor, [pngs[i] + pngs[i + 1] for i in range(0, 8, 2)])
 
     assert consumer.attempts == [(png, n, float(n)) for n, png in enumerate(pngs)]
     assert consumer.ended, 'the end-of-stream marker still reaches the callback'
@@ -772,7 +751,7 @@ def test_a_frame_that_fails_in_the_final_flush_fails_the_video(monkeypatch):
     frame goes out in the final flush. Its error ended the reader's data thread, `stop()`
     returned normally, and the video completed without the frame and without an error.
     """
-    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0.01)
+    monkeypatch.setattr(F, '_FRAME_INFO_TIMEOUT', 0)
     monkeypatch.setattr(F, 'warning', lambda message: None)
     errors = []
     monkeypatch.setattr(R, 'rocketlib_error', errors.append)
@@ -780,7 +759,7 @@ def test_a_frame_that_fails_in_the_final_flush_fails_the_video(monkeypatch):
     consumer = _FailingConsumer(fails=lambda attempt: True)
     extractor = _failing_extractor(consumer)
 
-    class LateEntry(_ChunkedStdout):
+    class LateEntry(ChunkedStdout):
         """An output whose frame's showinfo entry comes with its end."""
 
         def read(self, _size=-1):
