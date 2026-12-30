@@ -166,73 +166,61 @@ interface TextReply {
 }
 
 // =============================================================================
-// EXTRACTION — finding the JSON in the model's text
+// SCAN — one walk of the reply, finding the JSON at its top level
 // =============================================================================
 
-/** The first fenced block tagged json. */
-const JSON_FENCE = /```json\b[ \t]*\r?\n?([\s\S]*?)```/i;
-
-/** The first fenced block with no language tag. */
-const PLAIN_FENCE = /```[ \t]*\r?\n([\s\S]*?)```/;
-
-/** A JSON value found in a reply and where it starts there; with none found, `at` is the reply's end. */
-type Found = Parsed & { at: number };
-
 /**
- * Finds the JSON in a reply. Tries the whole text, then the first json fence, then
- * the first plain fence, then the text from the first `{` to the last `}`, and keeps
- * the first that parses. A reply that is JSON as a whole is read as that alone: a
- * fence inside one of its strings is that string's text. Trying on until one parses
- * lets a fence cut short by a ``` inside the answer text still be read.
+ * Where a JSON value can open in a reply: an object, by its first key (quoted either way, or bare) or
+ * by its close, with any arrays opened around it. The quote may be curly, a backtick or escaped, a
+ * comment may stand before it, and zero-width characters count as space. Any other `{` is a brace in
+ * prose, matched alone.
  */
-function extractJson(text: string): Found {
-	const sources: [string, number][] = [[text, 0]];
-	for (const fence of [JSON_FENCE.exec(text), PLAIN_FENCE.exec(text)]) if (fence) sources.push([fence[1], fence.index]);
-	const open = text.indexOf('{');
-	const close = text.lastIndexOf('}');
-	if (open !== -1 && close > open) sources.push([text.slice(open, close + 1), open]);
+const JSON_OPEN = /(?:\[\s*)*\{[\s\u200b-\u200d\u2060]*(?:["'`\\/}\u2018-\u201f]|[\w$]+\s*:)|\{/g;
 
-	for (const [source, at] of sources) {
-		const parsed = tryParse(source);
-		if (parsed.ok) return { ...parsed, at };
-	}
-	return embeddedReply(text);
-}
+/** What a string can open with, straight or curly: text with none of these holds no string. */
+const QUOTE = /["'`\u2018-\u201f]/;
 
 /** The keys that make a JSON object a reply: a call, a plan of calls, or a finish. */
 const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
 
 /**
- * The first reply-shaped JSON object written inside prose, for a model that explains itself around
- * its call or writes several objects in one reply. Each `{` is tried to its matching `}` (quotes
- * and escapes respected); an object with none of the reply's keys is passed over. Braces that close
- * are read whole or not at all, so a call inside a plan that did not parse (single quotes, say) is a
- * value there. So is a `{"` left open: a call inside a plan that was cut short is never run alone.
+ * Walks a reply once and returns the JSON values at its top level, in order, and whether a tool-call
+ * markup call opens there after them. A reply that is JSON as a whole is that one value. Otherwise
+ * each value runs from its opening to the bracket that closes it, with strings and their escapes
+ * passed over, so a fence, a call or markup inside a string is that string's text. The walk ends at
+ * the first value that does not parse, closed or cut short: where it ends is unknown, so nothing
+ * after its opening is top level. One with no quote in it holds no string, so it ends where it
+ * closes and is prose: an object literal or a style rule. The walk ends at markup too: JSON after
+ * that is a parameter's value. Braces in prose that close are passed over whole; markup that opens
+ * inside them, or after one left open, is read only when no quote stands between the two.
  */
-function embeddedReply(text: string): Found {
-	for (let open = text.indexOf('{'), next = 0; open !== -1; open = text.indexOf('{', next)) {
-		const json = /^\{\s*"/.test(text.slice(open));
-		next = json ? text.length : open + 1;
-		let depth = 0;
-		let quoted = false;
-		for (let at = open; at < text.length; at++) {
+function scanReply(text: string): { values: unknown[]; markup: boolean } {
+	const whole = tryParse(text);
+	if (whole.ok) return { values: [whole.value], markup: false };
+	const values: unknown[] = [];
+	for (let from = 0; ; ) {
+		JSON_OPEN.lastIndex = MARKUP_CALL.lastIndex = from;
+		const brace = JSON_OPEN.exec(text);
+		const open = brace?.index ?? text.length;
+		const call = MARKUP_CALL.exec(text)?.index ?? text.length;
+		if (call < open) return { values, markup: true };
+		let at = open;
+		for (let depth = 0, quoted = false; at < text.length; at++) {
 			const ch = text[at];
 			if (quoted) {
 				if (ch === '\\') at++;
 				else if (ch === '"') quoted = false;
-				continue;
-			}
-			if (ch === '"') quoted = true;
-			else if (ch === '{') depth++;
-			else if (ch === '}' && --depth === 0) {
-				const parsed = tryParse(text.slice(open, at + 1));
-				if (parsed.ok && isJsonObject(parsed.value) && REPLY_KEYS.some((key) => key in (parsed.value as Record<string, unknown>))) return { ...parsed, at: open };
-				next = at + 1;
-				break;
-			}
+			} else if (ch === '"') quoted = true;
+			else if (ch === '{' || ch === '[') depth++;
+			else if ((ch === '}' || ch === ']') && --depth === 0) break;
 		}
+		const parsed = tryParse(text.slice(open, at + 1));
+		const json = brace?.[0] !== '{';
+		if (parsed.ok) values.push(parsed.value);
+		else if (at >= text.length || call < at) return { values, markup: !json && call < text.length && !QUOTE.test(text.slice(open, call)) };
+		else if (json && QUOTE.test(text.slice(open, at))) return { values, markup: false };
+		from = at + 1;
 	}
-	return { ok: false, at: text.length };
 }
 
 // =============================================================================
@@ -403,7 +391,7 @@ const MARKUP_OPEN = /<([^\s<>/"'=]{0,24})\s*\w*calls\s*>(?=\s*<\1\s*invoke\s)/;
 const MARKUP_BLOCK = /<([^\s<>/"'=]{0,24})\s*(\w*calls)\s*>(\s*<\1\s*invoke\s[\s\S]*?)<\/\1\s*\2\s*>/g;
 const MARKUP_INVOKE = /<([^\s<>/"'=]{0,24})\s*invoke\s+name="([^"]+)"\s*>([\s\S]*?)<\/\1\s*invoke\s*>/g;
 /** An opened call, with or without the wrapper around it, and wider than MARKUP_INVOKE reads: JSON after a call written loosely is still a value. */
-const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s/i;
+const MARKUP_CALL = /<[^\s<>/"'=]{0,24}\s*invoke\s/gi;
 const MARKUP_PARAMETER = /<([^\s<>/"'=]{0,24})\s*parameter\s+name="([^"]+)"\s+string="(true|false)"\s*>([\s\S]*?)<\/\1\s*parameter\s*>/g;
 
 /**
@@ -414,7 +402,11 @@ const MARKUP_PARAMETER = /<([^\s<>/"'=]{0,24})\s*parameter\s+name="([^"]+)"\s+st
 function markupReply(text: string): TextReply | undefined {
 	const toolCalls: ToolCall[] = [];
 	let whole = true;
-	const outside = text.replace(MARKUP_BLOCK, (_block, _marker, _tag, calls: string) => {
+	let end = -1;
+	const outside = text.replace(MARKUP_BLOCK, (block: string, _marker, _tag, calls: string, at: number) => {
+		// a brace between two blocks may open JSON that holds the later one in a string
+		if (end >= 0 && text.slice(end, at).includes('{')) whole = false;
+		end = at + block.length;
 		const besideCalls = calls.replace(MARKUP_INVOKE, (_call, _mark, tool: string, body: string) => {
 			const args: [string, unknown][] = [];
 			const besideArgs = body.replace(MARKUP_PARAMETER, (_parameter, _own, key: string, isText: string, value: string) => {
@@ -430,10 +422,8 @@ function markupReply(text: string): TextReply | undefined {
 		if (besideCalls.trim()) whole = false;
 		return '';
 	});
-	const before = text.slice(0, MARKUP_OPEN.exec(text)?.index);
-	// markup inside a brace left open is a value of JSON that did not parse (its quotes unescaped, say), not a call
-	if (!whole || toolCalls.length === 0 || MARKUP_OPEN.test(outside) || before.split('{').length > before.split('}').length) return undefined;
-	return { thought: before.trim(), toolCalls, done: false, answer: '', problems: [] };
+	if (!whole || toolCalls.length === 0 || MARKUP_OPEN.test(outside)) return undefined;
+	return { thought: text.slice(0, MARKUP_OPEN.exec(text)?.index).trim(), toolCalls, done: false, answer: '', problems: [] };
 }
 
 // =============================================================================
@@ -443,25 +433,20 @@ function markupReply(text: string): TextReply | undefined {
 /**
  * Turns the model's text reply into a TextReply, repairing what is safe and naming each dropped
  * thing in words the model can act on. `done` holds only when the reply asked to finish with a non-
- * blank answer and no call was dropped. Only the first form found runs, and where the reply's JSON starts
- * decides it. Markup from there on is not looked for: inside the JSON it is a string's text. Markup that
- * opens before it makes the reply markup, unless JSON is whole before that markup: JSON after the opening
- * is a parameter's value, never a call. Markup is otherwise read only when the JSON gave nothing to act on.
+ * blank answer and no call was dropped. Only the first form at the reply's top level runs (scanReply):
+ * the first JSON value shaped like a reply, else markup when the JSON before it gave nothing to act on.
  * @param text - Bare JSON, JSON in a fence or among prose, or tool-call markup.
  */
 function parseReply(text: string): TextReply {
-	const json = extractJson(text);
-	const head = text.slice(0, json.at);
-	const open = Math.min(...[MARKUP_OPEN, MARKUP_CALL].map((markup) => markup.exec(head)?.index ?? head.length));
-	const first = open < head.length ? extractJson(head.slice(0, open)) : json;
-	const reply = first.ok || open === head.length ? jsonReply(first) : unusable('the tool-call markup was cut short or malformed');
-	return reply.done || reply.toolCalls.length > 0 ? reply : (markupReply(text) ?? reply);
+	const { values, markup } = scanReply(text);
+	const found = values.find((value) => isJsonObject(value) && REPLY_KEYS.some((key) => key in value)) ?? values[0];
+	const reply = found !== undefined || !markup ? jsonReply(found) : unusable('the tool-call markup was cut short or malformed');
+	return !markup || reply.done || reply.toolCalls.length > 0 ? reply : (markupReply(text) ?? reply);
 }
 
-/** Reads a reply written as JSON, the format the model was asked for. */
-function jsonReply(parsed: Parsed): TextReply {
-	if (!parsed.ok) return unusable('the reply was not valid JSON');
-	const reply = parsed.value;
+/** Reads a reply written as JSON, the format the model was asked for; undefined when no JSON was found. */
+function jsonReply(reply: unknown): TextReply {
+	if (reply === undefined) return unusable('the reply was not valid JSON');
 	if (!isJsonObject(reply)) return unusable(`the reply was a JSON ${jsonType(reply)}, not an object`);
 
 	const problems: string[] = [];

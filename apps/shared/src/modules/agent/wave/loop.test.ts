@@ -221,7 +221,7 @@ test('a text reply that is only an answer finishes the run, and a wrapped conclu
 	const found = await loop(scripted([prose, done('listed')], false), [list]);
 	assert.deepEqual({ ran: list.seen.length - before, answer: found.answer }, { ran: 1, answer: 'listed' });
 	// a plan cut short runs none of its calls
-	await loop(scripted([raw('{"tool_calls": [{"tool": "list_components", "args": {}}, {"tool": "list_comp'), done('ok')], false), [list]);
+	for (const cut of ['{"tool_calls": [', '[']) await loop(scripted([raw(`${cut}{"tool": "list_components", "args": {}}, {"tool": "list_comp`), done('ok')], false), [list]);
 	assert.equal(list.seen.length - before, 1);
 });
 
@@ -245,15 +245,23 @@ test('a text reply in provider tool-call markup runs its calls with their values
 	const list = stub('list_components');
 	const content = '{"tool": "list_components", "args": {}}\nconst a = <b>{"x"}</b>;\n// </invoke>\n';
 	const whole = markup('list_components', content);
-	const result = await loop(scripted([raw(`Looking at {} first.\n${whole}`), done('listed')], false), [list]);
+	// braces in prose before the call are prose: an empty pair, an object literal, a style rule, one left open
+	const result = await loop(scripted([raw(`Looking at {} and {a: 1} first, .card { color: red } and the open brace {.\n${whole}`), done('listed')], false), [list]);
 	assert.deepEqual({ seen: list.seen, answer: result.answer }, { seen: [{ content, limit: 20 }], answer: 'listed' });
 	await loop(scripted([raw(`{} ${whole.slice(0, whole.lastIndexOf('</'))}`), done('ok')], false), [list]);
 	// a call with no wrapper around it runs nothing either: the JSON in its value is not a plan
 	await loop(scripted([raw(whole.slice(whole.indexOf('\n') + 1, whole.lastIndexOf('\n'))), done('ok')], false), [list]);
 	await loop(scripted([raw(`{} ${markup('.no_such_tool', content)}`), done('ok')], false), [list]);
-	// a call inside a string of JSON that did not parse is a value too: markup behind unescaped quotes, JSON behind single ones
-	await loop(scripted([raw(`{"tool": "write_file", "args": {"content": "${whole}"}}`), done('ok')], false), [list]);
-	await loop(scripted([raw(`{'tool': 'write_file', 'args': {'content': '{"tool": "list_components", "args": {}}'}}`), done('ok')], false), [list]);
+	// a call inside a string of JSON that did not parse is a value too: markup behind unescaped quotes, with
+	// or without braces that seem to close the JSON before it, and JSON, fenced or not, behind single quotes;
+	// so is one behind curly quotes or after a comment, and one in JSON that follows a real markup call
+	const inner = '{"tool": "list_components", "args": {}}';
+	const single = (content: string) => `{'tool': 'write_file', 'args': {'content': '${content}'}}`;
+	const broken = `{"tool": "write_file", "args": {"content": "}} ${whole}"}}`;
+	const curly = `{\u201ctool\u201d: \u201cwrite_file\u201d, \u201cargs\u201d: {\u201ccontent\u201d: \u201c}} ${inner} ${whole}\u201d}}`;
+	for (const reply of [`{"tool": "write_file", "args": {"content": "${whole}"}}`, broken, single(inner), single('```json\n' + inner + '\n```'), curly, `{ // write it\n${single(`}} ${inner}`).slice(1)}`, `${markup('.no_such_tool', '')}\n${broken}`]) {
+		await loop(scripted([raw(reply), done('ok')], false), [list]);
+	}
 	assert.equal(list.seen.length, 1);
 	// only the first form runs: markup after a whole JSON plan is ignored
 	await loop(scripted([raw(`${JSON.stringify({ tool: 'list_components', args: { first: true } })}\n${whole}`), done('ok')], false), [list]);
