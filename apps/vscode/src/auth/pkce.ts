@@ -57,7 +57,7 @@ export function generatePkce(): PkceChallenge {
 /**
  * Build the Zitadel authorization URL for the PKCE flow.
  *
- * NOTE: a line-for-line twin of shell/src/util/pkce.ts buildAuthUrl — a
+ * NOTE: a twin of shell/src/util/pkce.ts buildAuthUrl without its state, provider and registration options — a
  * shared single home is blocked on that module's DOM types (sessionStorage
  * in its browser-flow helpers fails the ext-host compile); unifying needs a
  * pure-leaf split inside packages/shell first.
