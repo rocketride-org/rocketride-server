@@ -37,6 +37,7 @@ import { clientHoldsPlatformPlan } from '../shared/util/subscriptionGate';
 import { getLogger } from '../shared/util/output';
 import { icons } from '../shared/util/icons';
 import { probeServer } from '../shared/util/serverProbe';
+import { LatestPublish } from '../shared/util/latestPublish';
 
 // =============================================================================
 // TYPES
@@ -101,15 +102,12 @@ export function registerVscodeSettingsOps(bus: IOpBus, deps: ISettingsOpsDeps): 
 
 	// ── Cloud auth change feed — stored AND staged changes push one status.
 	const cloudAuth = CloudAuthProvider.getInstance();
-	// What the pages were last told about refused credentials, so a
-	// connection status tick pushes only when that changed.
-	let pushedRejected = '';
-	const onAuthChanged = (): void => {
-		void buildCloudStatus().then((status) => {
-			pushedRejected = JSON.stringify(status.rejected);
-			broadcast('host.cloud.statusChanged', status);
-		});
-	};
+	// The status takes several reads to build, and a second change can come
+	// while the first is being built: the feed publishes only the build
+	// started last, and compares a connection tick against what was last
+	// published only when no build is on its way (latestPublish.ts).
+	const cloudStatus = new LatestPublish<CloudAuthStatus>(buildCloudStatus, (status) => JSON.stringify(status.rejected), (status) => broadcast('host.cloud.statusChanged', status));
+	const onAuthChanged = (): void => cloudStatus.refresh();
 	cloudAuth.onDidChange.on('changed', onAuthChanged);
 	context.subscriptions.push({ dispose: () => cloudAuth.onDidChange.removeListener('changed', onAuthChanged) });
 
@@ -117,9 +115,7 @@ export function registerVscodeSettingsOps(bus: IOpBus, deps: ISettingsOpsDeps): 
 	// store: it begins when a connection is refused and ends when one
 	// succeeds, so the connections' own status changes push it too.
 	const onConnectionChanged = (): void => {
-		void refusedCredentials().then((rejected) => {
-			if (JSON.stringify(rejected) !== pushedRejected) onAuthChanged();
-		});
+		void refusedCredentials().then((rejected) => cloudStatus.refreshIfChanged(JSON.stringify(rejected)));
 	};
 	for (const manager of [getConnectionManager(), DeployManager.getDeployInstance()]) {
 		if (!manager) continue;
