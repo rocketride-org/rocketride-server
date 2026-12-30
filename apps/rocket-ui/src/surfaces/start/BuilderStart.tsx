@@ -678,7 +678,8 @@ export const BuilderStart: React.FC<AgentStartViewProps> = ({ sessionId, disable
 				<div data-rr-tour="builder-ideas" role="group" aria-label="Starting points" style={styles.starters}>
 					{STARTERS.map(({ label, fill: text }) => (
 						<span key={label} style={styles.starter}>
-							<Button variant="ghost" small disabled={disabled} onClick={() => fill(text)}>
+							{/* Not while a connect is being saved: the tray cannot close then (closeTray), so the box a starting point fills would stay undrawn */}
+							<Button variant="ghost" small disabled={disabled || connectBusy} onClick={() => fill(text)}>
 								{label}
 							</Button>
 						</span>
