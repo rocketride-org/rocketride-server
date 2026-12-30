@@ -788,7 +788,7 @@ class TestFileDownloadCap:
     @patch.object(requests.Session, 'request')
     def test_file_download_over_10mib_raises_instead_of_returning_it(self, mock_request):
         mock_request.return_value = _resp(content=b'x' * (10 * 1024 * 1024 + 1))
-        with pytest.raises(ValueError, match='10 MiB'):
+        with pytest.raises(ValueError, match='over the 10485760-byte cap'):
             _instance().file_download({'file_id': 7})
 
     @patch.object(requests.Session, 'request')
@@ -804,7 +804,7 @@ class TestFileDownloadCap:
         resp = _resp()
         resp.raw = Endless()
         mock_request.return_value = resp
-        with pytest.raises(ValueError, match='10 MiB'):
+        with pytest.raises(ValueError, match='over the 10485760-byte cap'):
             _instance().file_download({'file_id': 7})
         assert mock_request.call_args[1]['stream'] is True
         assert read == [64 * 1024] * 160 + [1]
@@ -824,7 +824,7 @@ class TestFileDownloadCap:
         resp = _resp()
         resp.raw = CutAfterCap(b'x' * (10 * 1024 * 1024 + 1))
         mock_request.return_value = resp
-        with pytest.raises(ValueError, match=r'^file_download: file 7 is over'):
+        with pytest.raises(ValueError, match=r'^Pipedrive GET /files/7/download: the response is over'):
             _instance().file_download({'file_id': 7})
 
     @patch.object(requests.Session, 'request')
@@ -834,6 +834,24 @@ class TestFileDownloadCap:
         resp.raw = Mock(read=Mock(side_effect=requests.ConnectionError('Read timed out')))
         mock_request.return_value = resp
         with pytest.raises(ValueError, match=r'^Pipedrive request failed: ConnectionError on GET /files/7/download$'):
+            _instance().file_download({'file_id': 7})
+
+    @patch.object(requests.Session, 'request')
+    def test_a_body_over_the_cap_raises_instead_of_coming_back_with_an_added_byte(self, mock_request):
+        """The capped read returns the bytes Pipedrive sent or raises; it never pads the body for a later check."""
+        mock_request.return_value = _resp(content=b'x' * 11)
+        with pytest.raises(ValueError, match='over the 10-byte cap'):
+            call_envelope(TEST_TOKEN, 'GET', '/files/7/download', raw=True, max_bytes=10, session=_SESSION)
+
+    @patch.object(requests.Session, 'request')
+    def test_a_refused_download_whose_body_breaks_off_names_the_call(self, mock_request):
+        """A streamed error body is read inside the request's error handling, so requests' own error never surfaces."""
+        resp = _resp(403)
+        type(resp).content = property(Mock(side_effect=requests.exceptions.ChunkedEncodingError('incomplete chunk')))
+        mock_request.return_value = resp
+        with pytest.raises(
+            ValueError, match=r'^Pipedrive request failed: ChunkedEncodingError on GET /files/7/download$'
+        ):
             _instance().file_download({'file_id': 7})
 
     @patch('time.sleep')

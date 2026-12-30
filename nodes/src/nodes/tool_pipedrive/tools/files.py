@@ -195,11 +195,6 @@ class FilesMixin(PipedriveToolsBase):
         content = self._call('GET', f'/files/{file_id}/download', raw=True, max_bytes=_MAX_DOWNLOAD)
         if not isinstance(content, (bytes, bytearray)):
             return {'file_id': file_id, 'content': content}
-        if len(content) > _MAX_DOWNLOAD:
-            raise ValueError(
-                f'file_download: file {file_id} is over the {_MAX_DOWNLOAD}-byte (10 MiB) cap; the rest was not read. '
-                'Retrieve this file out of band.'
-            )
         if as_text == '1':
             return {'file_id': file_id, 'text': content.decode('utf-8', errors='replace')}
         return {
