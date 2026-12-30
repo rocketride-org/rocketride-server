@@ -44,6 +44,7 @@ import type { Zippable } from 'fflate';
 import type { RocketRideClient } from 'shell';
 import { defaultStoreBlock, normalizePosixPath, pipeStoreFiles, validateStoreBlock } from 'rocketride';
 import type { PipeStoreBlock } from 'rocketride';
+import { isEnvFile } from 'shared/modules/vfs/envFiles';
 import { getStagedWorkspace, workspaceStorePath } from '../workspace/vfs/workspace';
 
 // =============================================================================
@@ -116,9 +117,10 @@ function committedStorePath(pipeDir: string, rel: string): string {
  * @param pipeDir - The pipe's workspace directory.
  * @param rel - The file's path relative to the pipe's directory.
  * @returns The bytes.
- * @throws Error naming the file when it carries an uncommitted change or cannot be read.
+ * @throws Error naming the file when it is a `.env` file (never read: what is packed is published), carries an uncommitted change or cannot be read.
  */
 async function readOne(client: RocketRideClient, pipeDir: string, rel: string): Promise<Uint8Array> {
+	if (isEnvFile(rel)) throw new Error(`${rel} is a .env file: deploys never include one. Take it out of the README or the store block.`);
 	const [entry] = await client.fsReadMany([committedStorePath(pipeDir, rel)]);
 	if (!entry?.ok || !entry.data) throw new Error(`The pipeline's store listing names ${rel}, but there is no such file beside the pipe (${entry?.error ?? 'unreadable'}).`);
 	return entry.data;
@@ -203,7 +205,7 @@ function readmeTextOf(rel: string, bytes: Uint8Array): string {
  * @returns The pipe dict, its store block and the zip.
  * @throws Error when the pipe is not valid JSON, its `store` block is malformed,
  *   a packed file carries an uncommitted change (manual commit mode), a listed
- *   file is missing, escapes the pipe's directory or breaches its cap, the
+ *   file is missing, is a `.env` file, escapes the pipe's directory or breaches its cap, the
  *   README is not UTF-8 text, or the zip is over the deploy cap.
  */
 export async function packPipe(client: RocketRideClient, pipePath: string): Promise<PackedPipe> {

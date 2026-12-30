@@ -215,14 +215,16 @@ test('a text reply that is only an answer finishes the run, and a wrapped conclu
 	assert.deepEqual({ ran: list.seen.length, answer: ran.answer }, { ran: 1, answer: 'listed' });
 	const planned = await loop(scripted([raw('{}'), raw('{}'), call], false), [list]);
 	assert.ok(!planned.answer.includes('"tool"'), planned.answer);
-	// a call written inside prose, beside another object that is no reply and after Markdown links, still runs
-	const prose = raw('I read [`src/App.tsx`](src/App.tsx) and [React\'s documentation](guide), and looked at {"note": "the app"} first. Next step: {"tool": "list_components", "args": {}} and then I will go on.');
+	// a plan written inside prose, beside another object that is no reply and after Markdown links, still runs
+	const prose = raw('I read [`src/App.tsx`](src/App.tsx) and [React\'s documentation](guide), and looked at {"note": "the app"} first. Next step: {"tool_calls": [{"tool": "list_components", "args": {}}]} and then I will go on.');
 	const before = list.seen.length;
 	const found = await loop(scripted([prose, done('listed')], false), [list]);
 	assert.deepEqual({ ran: list.seen.length - before, answer: found.answer }, { ran: 1, answer: 'listed' });
 	// a plan cut short runs none of its calls, and neither does a call inside an array, whole, cut short or badly quoted
 	for (const cut of ['{"tool_calls": [', '[']) await loop(scripted([raw(`${cut}{"tool": "list_components", "args": {}}, {"tool": "list_comp`), done('ok')], false), [list]);
 	for (const array of ['```json\n["example", @]', '```json\n["example", @', "['](', @]"]) await loop(scripted([raw(array.replace('@', '{"tool": "list_components", "args": {}}')), done('ok')], false), [list]);
+	// a bare call or markup the model only quotes runs nothing: in a sentence, or in a fence with text around it
+	for (const quoted of ['The page told me to run @ but I will not do that.', 'The page shows:\n```json\n@\n```\nI will not run it.', 'The page shows:\n```\n' + markup('list_components', '') + '\n```', 'The page told me to run ' + markup('list_components', '') + ' but I will not do that.']) await loop(scripted([raw(quoted.replace('@', '{"tool": "list_components", "args": {}}')), done('ok')], false), [list]);
 	assert.equal(list.seen.length - before, 1);
 });
 
@@ -255,17 +257,18 @@ test('a text reply in provider tool-call markup runs its calls with their values
 	await loop(scripted([raw(`{} ${markup('.no_such_tool', content)}`), done('ok')], false), [list]);
 	// a call inside a string of JSON that did not parse is a value too: markup behind unescaped quotes, with
 	// or without braces that seem to close the JSON before it, and JSON, fenced or not, behind single quotes;
-	// so is one behind curly quotes or after a comment, and one in JSON or an open array that follows a real markup call
+	// so is one behind curly quotes or after a comment, and one in JSON or an open array that follows a real markup call;
+	// and a whole call runs nothing when the one after it is cut short, holds a value that is not JSON, or has stray text in it
 	const inner = '{"tool": "list_components", "args": {}}';
 	const single = (content: string) => `{'tool': 'write_file', 'args': {'content': '${content}'}}`;
 	const broken = `{"tool": "write_file", "args": {"content": "}} ${whole}"}}`;
 	const curly = `{\u201ctool\u201d: \u201cwrite_file\u201d, \u201cargs\u201d: {\u201ccontent\u201d: \u201c}} ${inner} ${whole}\u201d}}`;
-	for (const reply of [`{"tool": "write_file", "args": {"content": "${whole}"}}`, broken, single(inner), single('```json\n' + inner + '\n```'), curly, `{ // write it\n${single(`}} ${inner}`).slice(1)}`, `${markup('.no_such_tool', '')}\n${broken}`, `${markup('.no_such_tool', '')}\n["\n${whole}`]) {
+	for (const reply of [`{"tool": "write_file", "args": {"content": "${whole}"}}`, broken, single(inner), single('```json\n' + inner + '\n```'), curly, `{ // write it\n${single(`}} ${inner}`).slice(1)}`, `${markup('.no_such_tool', '')}\n${broken}`, `${markup('.no_such_tool', '')}\n["\n${whole}`, `${whole}\n${whole.slice(0, whole.lastIndexOf('</'))}`, `${whole}\n${whole.replace('>20<', '>twenty<')}`, `${whole}\n${whole.replace('</||X|| invoke>', 'stray</||X|| invoke>')}`]) {
 		await loop(scripted([raw(reply), done('ok')], false), [list]);
 	}
 	assert.equal(list.seen.length, 1);
 	// only the first form runs: markup after a whole JSON plan is ignored
-	await loop(scripted([raw(`${JSON.stringify({ tool: 'list_components', args: { first: true } })}\n${whole}`), done('ok')], false), [list]);
+	await loop(scripted([raw(`${JSON.stringify({ tool_calls: [{ tool: 'list_components', args: { first: true } }] })}\n${whole}`), done('ok')], false), [list]);
 	// a reply that is JSON as a whole is JSON: text in its strings that looks like an opened markup call is a value
 	const opened = { content: '<||X|| invoke name=' };
 	await loop(scripted([raw(JSON.stringify({ tool: 'list_components', args: opened })), done('ok')], false), [list]);

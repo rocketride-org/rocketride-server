@@ -275,6 +275,15 @@ export interface AgentHost {
 	 */
 	packApp(folder: string): Promise<Uint8Array>;
 	/**
+	 * Packs one saved pipeline with its README, and the files the README and its store block name, as the
+	 * Deploy card packs it. Hosts with no such packer leave it out, and a `deploy.add` with `deployTo` is refused.
+	 *
+	 * @param path - The `.pipe` file's workspace path.
+	 * @returns The pipeline as it goes into the zip (the server refuses one that differs), and the zip.
+	 * @throws When a file it names is missing, carries an uncommitted change, is a `.env` file, lies outside the pipeline's folder or is over its cap.
+	 */
+	packPipe?(path: string): Promise<{ pipeline: Record<string, unknown>; data: Uint8Array }>;
+	/**
 	 * The running dev session for an app. A plain lookup: the app listings use it to mark which apps are
 	 * open, so it must never start a preview.
 	 *

@@ -30,8 +30,8 @@
  * - Each call is prepared first and named as its act, so the approval list (`approval.ts`) rates it
  *   before the client is touched. Methods that need a callback, bytes or a live object are refused.
  * - `{ "filepath": ... }` for `use`, `submit`, `restart`, `validate` and `deploy.add` is read from the run's workspace
- *   view, unsaved edits included, and passed as `pipeline`. A `deploy.add` with `deployTo` also sends the
- *   pipeline and its README as the zip the server needs to make it live (pipePackage.ts).
+ *   view, unsaved edits included, and passed as `pipeline`. A `deploy.add` with `deployTo` sends the saved
+ *   pipeline and its README as the zip the server needs to make it live, packed by the host (`packPipe`).
  * - Results go through `toolText`, except `getService(s)` (static schemas, not redacted) and the run
  *   token of a `use`, `submit` or `deploy.run` result, which stays readable. A media item an answer
  *   holds inline keeps everything but its bytes (withoutMediaBytes).
@@ -51,7 +51,6 @@ import type { RunRecord } from '../turn';
 import { clip, isJsonObject, isWalkable, messageOf, pipelineArg, redactSecrets, requireClient, textArg, toolText, unwrap, workspacePath, type ClientGetter, type JsonObject } from './common';
 import { envRefusal } from './filesystem';
 import { readPipelineMedia } from './media';
-import { packWorkspacePipe } from './pipePackage';
 import { AGENT_TRACE_LEVEL, requestTrace, tracedWires } from './runTrace';
 
 // =============================================================================
@@ -203,19 +202,22 @@ function paramsOf(raw: unknown): unknown[] {
 	throw new Error(`params must be an array of the method's arguments in order, such as [{"filepath": "pipelines/chat.pipe"}] for use, or ["<projectId>", "<teamId>"] for deploy.get.`);
 }
 
+/** The host's pipeline packer (`AgentHost.packPipe`): the pipeline as it goes into the zip, and the zip. */
+type PackPipe = (path: string) => Promise<{ pipeline: JsonObject; data: Uint8Array }>;
+
 /**
  * Reads a workspace pipeline named by `filepath` and passes it as `pipeline`,
  * so the user's unsaved edits are what runs. A `use`, `submit` or `restart`
  * given an inline pipeline is refused; `use` and `submit` may name a deployed app's own pipe by
  * reference (`{ app: { appId, pipe, version } }`), which the server loads from that version. For
  * `deploy.add`, a pipe with no name or project id is refused here, before the registry sees it; so is one
- * given `deployTo` that is inline or has no real README, since the server would not make it live. One
- * that passes with `deployTo` is sent with its README, zipped.
+ * given `deployTo` that is inline, since the server would not make it live. One that passes with
+ * `deployTo` is sent as the host packs it (`pack`): the saved file with its README, zipped.
  *
  * @returns The arguments as the client takes them, and the workspace path of the file read, when one was.
  * @throws RefusedError for a `.env` file (never read); when the file cannot be read, a run is given an inline pipeline or an incomplete app reference, or `deploy.add` is given a pipeline it refuses; the message says how to fix it.
  */
-async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspaceFileSystem): Promise<{ params: unknown[]; path?: string }> {
+async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspaceFileSystem, pack?: PackPipe): Promise<{ params: unknown[]; path?: string }> {
 	if (!PIPELINE_METHODS.has(method) || !isJsonObject(params[0])) return { params };
 
 	let options: JsonObject = params[0];
@@ -244,7 +246,10 @@ async function withPipelineFile(method: string, params: unknown[], vfs: IWorkspa
 		// step: only going live needs the README (the server refuses a deployTo without one); an add that only stores goes as it is
 		if (options.deployTo) {
 			if (path === undefined) throw new Error('deploy.add with deployTo takes a pipeline saved in the workspace, because its README is uploaded with it. Write both to pipelines/<id>/, then pass {"filepath": "pipelines/<id>/<id>.pipe"} in place of "pipeline".');
-			options = { ...options, ...(await packWorkspacePipe(vfs, path, pipeline)) };
+			if (!pack) throw new Error('Nothing was stored: deploy.add with deployTo is not available here, because this host cannot pack a pipeline with its README.');
+			// step: the packer sends the saved file, so text an open editor has not saved would be left out
+			if (vfs.isDirty(path)) throw new Error(`Nothing was stored: ${path} has unsaved changes in an open editor, and deploy.add with deployTo sends the saved file. Ask the user to save it, then call deploy.add again.`);
+			options = { ...options, ...(await pack(path)) };
 		}
 	}
 	return { params: options === params[0] ? params : [options, ...params.slice(1)], path };
@@ -377,6 +382,8 @@ export class RocketRideClientToolkit extends AgentToolkit {
 	private readonly allow?: (question: ConsentQuestion) => Promise<boolean>;
 	/** Gives the running call one more use of the checked client once the user allowed it (the run's approvals). */
 	private readonly renew?: (method: string, params: readonly unknown[]) => boolean;
+	/** Packs a saved pipeline with its README for a `deploy.add` that goes live (the host's packer). */
+	private readonly pack?: PackPipe;
 
 	/**
 	 * Builds the toolkit.
@@ -384,8 +391,9 @@ export class RocketRideClientToolkit extends AgentToolkit {
 	 * @param runs - The run ledger, when the run keeps one.
 	 * @param allow - Asks the user a refused run's consent question, when the conversation can show it; without it the refusal is the call's failure.
 	 * @param renew - The run's approvals' renew, so the retry of an asked call the user allowed passes the checked client.
+	 * @param pack - The host's pipeline packer (`host.packPipe`); without it a `deploy.add` with `deployTo` is refused.
 	 */
-	constructor(client: ClientGetter, vfs: IWorkspaceFileSystem, hide = (text: string): string => text, runs?: Pick<RunLedger, 'afterCall' | 'owned'>, allow?: (question: ConsentQuestion) => Promise<boolean>, renew?: (method: string, params: readonly unknown[]) => boolean) {
+	constructor(client: ClientGetter, vfs: IWorkspaceFileSystem, hide = (text: string): string => text, runs?: Pick<RunLedger, 'afterCall' | 'owned'>, allow?: (question: ConsentQuestion) => Promise<boolean>, renew?: (method: string, params: readonly unknown[]) => boolean, pack?: PackPipe) {
 		super();
 		this.client = client;
 		this.vfs = vfs;
@@ -393,6 +401,7 @@ export class RocketRideClientToolkit extends AgentToolkit {
 		this.runs = runs;
 		this.allow = allow;
 		this.renew = renew;
+		this.pack = pack;
 	}
 
 	tools(): AgentTool[] {
@@ -424,7 +433,7 @@ export class RocketRideClientToolkit extends AgentToolkit {
 		const method = methodName(textArg(args, 'method'));
 		const given = paramsOf(args.params);
 		const { owner, fn } = resolveMethod(requireClient(this.client), method);
-		const { params, path } = await withPipelineFile(method, given, this.vfs);
+		const { params, path } = await withPipelineFile(method, given, this.vfs, this.pack);
 		const version = path === undefined ? undefined : this.vfs.version(path);
 		const shaped = method === 'chat' ? chatParams(params) : params;
 		// step: a run the agent starts records its flow, so each answer can say what every step received

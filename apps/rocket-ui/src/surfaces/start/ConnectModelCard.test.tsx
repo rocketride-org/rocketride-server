@@ -257,8 +257,9 @@ test('the ideas under the prompt box stay while the person types', async () => {
 	const root = createRoot(container as unknown as HTMLElement);
 	try {
 		await act(() => root.render(<BuilderStart sessionId="s" disabled={false} onSend={() => undefined} model={MODEL} />));
-		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
 		const shown = (): number => elementsUnder(container).filter((e) => e.tagName === 'LI' && e.getAttribute('data-hidden') === null).length;
+		// the ideas show once the workspace's apps are read
+		for (let i = 0; i < 50 && shown() === 0; i++) await act(() => new Promise((resolve) => setImmediate(resolve)));
 		const before = shown();
 		assert.ok(before > 0, 'the apps are read');
 		await act(() => propsOf(find(container, 'TEXTAREA')).onChange?.({ target: { value: 'My own app' } }));

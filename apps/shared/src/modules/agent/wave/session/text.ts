@@ -191,7 +191,8 @@ const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
 
 /**
  * Walks a reply once and returns the JSON values at its top level, in order, and whether a tool-call
- * markup call opens there after them. A reply that is JSON as a whole is that one value. Otherwise
+ * markup call opens there after them. A reply that is JSON as a whole, or one fence of it, is that one
+ * value (`whole`). Otherwise
  * each value runs from its opening to the bracket that closes it, with strings and their escapes
  * passed over, so a fence, a call or markup inside a string is that string's text. The walk ends at
  * the first value that does not parse, closed or cut short: where it ends is unknown, so nothing
@@ -200,9 +201,9 @@ const REPLY_KEYS = ['tool', 'tool_calls', 'answer', 'done'];
  * that is a parameter's value. Braces in prose that close are passed over whole; markup that opens
  * inside them, or after one left open, is read only when no quote stands between the two.
  */
-function scanReply(text: string): { values: unknown[]; markup: boolean } {
-	const whole = tryParse(text);
-	if (whole.ok) return { values: [whole.value], markup: false };
+function scanReply(text: string): { values: unknown[]; markup: boolean; whole?: true } {
+	const whole = tryParse((WHOLE_FENCE.exec(text)?.[1] ?? text).trim());
+	if (whole.ok) return { values: [whole.value], markup: false, whole: true };
 	const values: unknown[] = [];
 	for (let from = 0, call = -1; ; ) {
 		JSON_OPEN.lastIndex = MARKUP_CALL.lastIndex = from;
@@ -413,7 +414,8 @@ function markupReply(text: string): TextReply | undefined {
 	const outside = text.replace(MARKUP_BLOCK, (block: string, _marker, _tag, calls: string, at: number) => {
 		// a later block must stand at top level too, after no brace but an empty pair: one may open JSON that holds it
 		const gap = text.slice(Math.max(end, 0), at).replace(/\{\s*\}/g, '');
-		if (end >= 0 && (gap.includes('{') || !scanReply(gap + block).markup)) whole = false;
+		// a block inside a fence is shown, not called: an odd count of fence marks before it leaves one open
+		if (gap.split('```').length % 2 === 0 || (end >= 0 && (gap.includes('{') || !scanReply(gap + block).markup))) whole = false;
 		end = at + block.length;
 		const besideCalls = calls.replace(MARKUP_INVOKE, (_call, _mark, tool: string, body: string) => {
 			const args: [string, unknown][] = [];
@@ -430,7 +432,8 @@ function markupReply(text: string): TextReply | undefined {
 		if (besideCalls.trim()) whole = false;
 		return '';
 	});
-	if (!whole || toolCalls.length === 0 || MARKUP_OPEN.test(outside)) return undefined;
+	// text after the markup means it was shown, not called: a provider's own markup ends the reply
+	if (!whole || toolCalls.length === 0 || MARKUP_OPEN.test(outside) || text.slice(end).trim()) return undefined;
 	return { thought: text.slice(0, MARKUP_OPEN.exec(text)?.index).trim(), toolCalls, done: false, answer: '', problems: [] };
 }
 
@@ -443,11 +446,14 @@ function markupReply(text: string): TextReply | undefined {
  * thing in words the model can act on. `done` holds only when the reply asked to finish with a non-
  * blank answer and no call was dropped. Only the first form at the reply's top level runs (scanReply):
  * the first JSON value shaped like a reply, else markup when the JSON before it gave nothing to act on.
+ * A bare `{tool, args}` is a call only as the whole reply or the whole of one fence, and markup only
+ * outside fences: among other text either may be a call the model is quoting, from a page it read, say.
  * @param text - Bare JSON, JSON in a fence or among prose, or tool-call markup.
  */
 function parseReply(text: string): TextReply {
-	const { values, markup } = scanReply(text);
+	const { values, markup, whole } = scanReply(text);
 	const found = values.find((value) => isJsonObject(value) && REPLY_KEYS.some((key) => key in value)) ?? values[0];
+	if (!whole && isJsonObject(found) && (found.tool_calls ?? null) === null && bareCall(found)) return unusable('a tool call with other text around it is not run');
 	const reply = found !== undefined || !markup ? jsonReply(found) : unusable('the tool-call markup was cut short or malformed');
 	return !markup || reply.done || reply.toolCalls.length > 0 ? reply : (markupReply(text) ?? reply);
 }

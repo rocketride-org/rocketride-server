@@ -323,10 +323,12 @@ export const PlanFootCard: React.FC<PlanFootCardProps> = ({ state, collapsed, an
 	const percent = ringPercent(tokens, allowance);
 	const status = held ? STATUS_WORDS[plan.status]?.word : undefined;
 	const name = planName(plan);
-	const lines = [name, tokensLeft(tokens, allowance), nextTokens(plan), announcements ? `${announcements} announcement${announcements === 1 ? '' : 's'}` : '', big ? OPEN_TO[big] : ''].filter(Boolean);
+	// The rail says nothing of the balance beyond its bar and count, but a payment past due shows there too
+	const due = alert === 'due' ? alert : null;
+	const lines = [name, alertWords(due), tokensLeft(tokens, allowance), nextTokens(plan), announcements ? `${announcements} announcement${announcements === 1 ? '' : 's'}` : '', big ? OPEN_TO[big] : ''].filter(Boolean);
 	return (
 		<>
-		{collapsed && <RailButton summary={planSummary(name, tokens, allowance, null)} lines={lines} onExpand={onExpand} />}
+		{collapsed && <RailButton summary={planSummary(name, tokens, allowance, due)} lines={lines} onExpand={onExpand} />}
 		<section className={DK.plan} aria-label="Plan and tokens">
 			<div className={DK.planTop}>
 				<span className={DK.planName}>{name}</span>
@@ -355,6 +357,11 @@ export const PlanFootCard: React.FC<PlanFootCardProps> = ({ state, collapsed, an
 			<div className={DK.count} aria-hidden="true">
 				{compactCount(tokens)}
 			</div>
+			{collapsed && due && (
+				<span className={DK.due} aria-hidden="true">
+					!
+				</span>
+			)}
 		</section>
 		</>
 	);
