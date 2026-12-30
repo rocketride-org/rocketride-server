@@ -233,7 +233,7 @@ test('a text conclusion wrapped in JSON under any key shows its text, and a tool
 		const answer = await conclude(reply);
 		assert.ok(answer.includes('The game is built.') && !answer.includes('{'), answer);
 	}
-	for (const call of [JSON.stringify({ thought: 'one more file', tool_calls: [{ tool: 'write_file', args: { content: 'SOURCE' } }] }), JSON.stringify({ name: 'write_file', input: { content: 'SOURCE' } }), markup('write_file', 'SOURCE')]) {
+	for (const call of [JSON.stringify({ thought: 'one more file', tool_calls: [{ tool: 'write_file', args: { content: 'SOURCE' } }] }), JSON.stringify({ name: 'write_file', input: { content: 'SOURCE' } }), JSON.stringify({ answer: { tool: 'write_file', args: { content: 'SOURCE' } } }), markup('write_file', 'SOURCE')]) {
 		const answer = await conclude(call);
 		assert.ok(answer.includes('the model returned no text') && !answer.includes('SOURCE'), answer);
 	}

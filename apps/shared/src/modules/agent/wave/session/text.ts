@@ -358,7 +358,8 @@ function plainConclusion(text: string): string {
 		const markup = MARKUP_OPEN.exec(text);
 		return markup ? text.slice(0, markup.index).trim() : text;
 	}
-	const answer = isJsonObject(parsed.value) ? asText(parsed.value.answer) : '';
+	const inner = isJsonObject(parsed.value) ? parsed.value.answer : undefined;
+	const answer = typeof inner === 'object' ? allText(inner) : asText(inner);
 	return answer.trim() ? answer : allText(parsed.value);
 }
 
