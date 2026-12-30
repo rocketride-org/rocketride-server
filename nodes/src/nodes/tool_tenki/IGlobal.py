@@ -1033,7 +1033,10 @@ class CallerSession:
         """Look up the home once per create or resume; take it and the resume count together."""
         # Step 1: under the lock, so parallel first calls warm it up once
         with self._session_lock:
-            if self.session is session and self._warm_id != session.id:
+            if self.session is not session:
+                # Recover before checking a path against a home this handle no longer holds.
+                raise SessionNotFoundError('another call dropped this session')
+            if self._warm_id != session.id:
                 self._home = self._warm_up(session)
                 self._warm_id = session.id
                 # A resume of this session given up on has landed after all (it runs): a new running stretch
@@ -1047,8 +1050,7 @@ class CallerSession:
                             f'lifetime: {e}'
                         )
                 self._given_up = None  # it runs, however it got there, so a later pause gets a budget of its own
-            # A parallel call may have dropped this handle. Never borrow its replacement's home.
-            return self._resumes, self._home if self._warm_id == session.id else LEGACY_HOME
+            return self._resumes, self._home
 
     @staticmethod
     def _warm_up(session: Sandbox) -> str:
@@ -1069,9 +1071,11 @@ class CallerSession:
                 ) from e
             try:
                 result = process.wait(timeout=_WARM_UP_WAIT_SECS)
+                if result.timed_out:
+                    raise SandboxError('the sandbox did not report its home directory in time')
                 # A custom image may have a different HOME, or no printenv. Keep its previous path limit
                 # without refusing commands that do not use it. Only a confirmed v2 home changes the root.
-                if result.exit_code == 0 and not result.timed_out and result.stdout_text.rstrip('\n') == SANDBOX_HOME:
+                if result.exit_code == 0 and result.stdout_text.rstrip('\n') == SANDBOX_HOME:
                     return SANDBOX_HOME
                 return LEGACY_HOME
             except SandboxError:

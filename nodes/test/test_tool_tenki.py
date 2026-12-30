@@ -1389,6 +1389,40 @@ def test_a_home_lookup_that_never_starts_is_reported_and_tried_again(monkeypatch
     assert inst.list_files({})['entries'] == []
 
 
+def test_a_home_lookup_times_out_without_caching_the_old_home(monkeypatch, logs):
+    session = _Session(home='/home/sandbox')
+    start = session.start
+
+    def time_out_once(*argv, **kwargs):
+        session.start = start
+        assert argv == ('printenv', 'HOME')
+        return _Process(session, argv, result=_Result(argv=list(argv), timed_out=True))
+
+    session.start = time_out_once
+    inst, _ = _instance(monkeypatch, session)
+    first = inst.list_files({})
+    assert inst.list_files({})['path'] == '/home/sandbox'
+    assert 'in time' in first['error']
+
+
+def test_a_session_replaced_before_the_home_lookup_retries_on_the_new_one(monkeypatch, logs):
+    old, fresh = _Session(home='/home/sandbox'), _Session('sb-2', home='/home/sandbox')
+    inst, _ = _used(monkeypatch, old, fresh)
+    holder = inst._session()
+    get_session = holder._get_session
+
+    def another_call_replaces_it(events):
+        session = get_session(events)
+        holder._get_session = get_session
+        old.state = 'TERMINATED'
+        assert inst.write_file({'path': 'a', 'content': 'x'})['session'] == 'replaced'
+        return session
+
+    holder._get_session = another_call_replaces_it
+    result = inst.write_file({'path': '/home/sandbox/b', 'content': 'y'})
+    assert result['session'] == 'replaced' and fresh.files['/home/sandbox/b'] == 'y'
+
+
 def test_a_paused_session_is_resumed_never_replaced_warmed_up_again_and_the_call_retried(monkeypatch, logs):
     session = _Session(files={'/home/tenki/notes.txt': 'kept'})
     inst, client = _used(monkeypatch, session)
